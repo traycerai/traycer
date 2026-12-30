@@ -19,6 +19,8 @@ import {
   DAY_ONE,
   DAY_TWO,
   drawRun,
+  gitlabPlace,
+  type Outside,
   IDLE,
   renderedInput,
   outsideRow,
@@ -100,9 +102,8 @@ function compare(
 }
 
 function counts(result: FoldedOutsideRows) {
-  return [...result.lines.values()].map(({ count, answered, active }) => ({
+  return [...result.lines.values()].map(({ count, active }) => ({
     count,
-    answered,
     active,
   }));
 }
@@ -123,7 +124,7 @@ describe("incremental outside activity revisions", () => {
     const original = compare(project, inputFor([ask, reply, later]));
     const originalRows = original.rows.map((row) => row.key);
     const originalCounts = counts(original);
-    expect(originalCounts).toEqual([{ count: 2, answered: 0, active: 1 }]);
+    expect(originalCounts).toEqual([{ count: 2, active: 1 }]);
     expect(original.targets.has("ask")).toBe(true);
 
     const inserted = compare(project, inputFor([ask, middle, reply, later]));
@@ -168,25 +169,30 @@ describe("incremental outside activity revisions", () => {
         turn("answer", DAY_ONE + 2, [posted("post-ask", DAY_ONE + 2, "ask")]),
       ]),
     );
-    expect(counts(checking)).toEqual([{ count: 1, answered: 0, active: 1 }]);
-    expect(counts(confirmed)).toEqual([{ count: 1, answered: 1, active: 0 }]);
+    expect(counts(checking)).toEqual([{ count: 1, active: 1 }]);
+    expect(counts(confirmed)).toEqual([{ count: 1, active: 0 }]);
     expect([...confirmed.lines.keys()]).toEqual([...checking.lines.keys()]);
     expect(original.rows.map((row) => row.key)).toEqual(originalRows);
     expect(counts(original)).toEqual(originalCounts);
   });
 });
 
-function discordArrival(id: string, at: number) {
-  const row = outsideRow({ ...priya(id, at), provider: "discord" });
+function placeArrival(input: Outside) {
+  const row = outsideRow(input);
   if (row.message.kind !== "external")
     throw new Error("expected external message");
   return { ...row, message: { ...row.message, replyable: false } };
 }
 
-it("counts actual Discord deliveries without treating silent messages as unanswered", () => {
-  const messages = ["sent", "quiet", "failed", "checking"].map((id, i) =>
-    discordArrival(id, DAY_ONE + i),
-  );
+it("counts Discord messages, checking posts and failures", () => {
+  const messages = ["sent", "quiet", "failed", "checking"].map((id, i) => {
+    const arrival = priya(id, DAY_ONE + i);
+    return placeArrival({
+      ...arrival,
+      provider: "discord",
+      place: { ...arrival.place, asked: id !== "quiet" },
+    });
+  });
   const at = DAY_ONE + 5;
   const blocks = [
     posted("sent-post", at, "sent"),
@@ -215,76 +221,81 @@ it("counts actual Discord deliveries without treating silent messages as unanswe
   const [line] = foldOutsideActivity(input).lines.values();
   expect(line).toMatchObject({
     count: 5,
-    answered: 1,
-    unanswered: 1,
     failed: 1,
     active: 1,
   });
   const card = previewConversations(line).find(
     ({ group }) => group.provider === "discord",
   );
-  expect(card?.counts).toEqual([
-    "4 messages",
-    "1 answered",
-    "1 in progress",
-    "1 not sent",
-  ]);
-  expect(
-    line.conversations
-      .filter((group) => group.answered)
-      .map((group) => group.provider),
-  ).toEqual(["discord"]);
+  expect(card?.counts).toEqual(["4 messages", "1 in progress", "1 not sent"]);
 });
 
-it("looks for a later post to a Discord message even when it cannot be replied to directly", () => {
-  const messages = [
-    discordArrival("incoming", DAY_ONE),
-    ownerRow("human", DAY_ONE + 1),
-    turn("later", DAY_ONE + 2, [
-      posted("post", DAY_ONE + 2, "incoming"),
-      reply("send", DAY_ONE + 3, null),
-    ]),
-  ];
-  const skeleton = rowSkeletonOf("chat", messages);
-  const input = {
-    skeleton,
-    rows: skeleton.map((entry, ordinal) => ({
-      kind: "placeholder" as const,
-      key: entry.rowId,
-      ordinal,
-      entry,
-      provenance: "index" as const,
-    })),
-    turnEvents: new Map(),
-    opened: new Set<string>(),
-  };
-  const project = createActivityProjection();
-  const [pending] = project(input).lines.values();
-  expect(pending).toMatchObject({
-    answered: 0,
-    unanswered: 0,
-    replySearchAfter: 0,
-  });
-  const mixed = skeleton.find((entry) => entry.outside?.kind === "mixed");
-  if (!mixed) throw new Error("expected a mixed row");
-  const credited = project({
-    ...input,
-    activityReplies: {
-      get: (id) =>
-        id === mixed.rowId
-          ? {
-              bodyDigest: mixed.bodyDigest,
-              credits: [{ answers: "incoming", status: "posted" }],
-            }
-          : undefined,
-    },
-  });
-  expect(credited.lines.get(pending.id)).toMatchObject({
-    answered: 1,
-    unanswered: 0,
-    replySearchAfter: null,
-  });
-});
+it.each(["discord", "gitlab"])(
+  "finds a checking %s post in a mixed row",
+  (provider) => {
+    const incoming = priya("incoming", DAY_ONE);
+    const pendingPost = post("post", DAY_ONE + 2, "incoming", {
+      status: "checking",
+      cause: null,
+      dismissed: false,
+    });
+    if (!pendingPost.connectorPost) throw new Error("expected connector post");
+    const messages = [
+      placeArrival({
+        ...incoming,
+        provider,
+        place:
+          provider === "gitlab"
+            ? gitlabPlace("issue-9")
+            : { ...incoming.place, asked: false },
+      }),
+      ownerRow("human", DAY_ONE + 1),
+      turn("later", DAY_ONE + 2, [
+        {
+          ...pendingPost,
+          connectorPost: { ...pendingPost.connectorPost, provider },
+        },
+        reply("send", DAY_ONE + 3, null),
+      ]),
+    ];
+    const skeleton = rowSkeletonOf("chat", messages);
+    const input = {
+      skeleton,
+      rows: skeleton.map((entry, ordinal) => ({
+        kind: "placeholder" as const,
+        key: entry.rowId,
+        ordinal,
+        entry,
+        provenance: "index" as const,
+      })),
+      turnEvents: new Map(),
+      opened: new Set<string>(),
+    };
+    const project = createActivityProjection();
+    const [pending] = project(input).lines.values();
+    expect(pending).toMatchObject({
+      active: 0,
+      checkPostsAfter: 0,
+    });
+    const mixed = skeleton.find((entry) => entry.outside?.kind === "mixed");
+    if (!mixed) throw new Error("expected a mixed row");
+    const checking = project({
+      ...input,
+      checkingPosts: {
+        get: (id) =>
+          id === mixed.rowId
+            ? {
+                bodyDigest: mixed.bodyDigest,
+                posts: [{ target: "incoming", kind: "checking" }],
+              }
+            : undefined,
+      },
+    });
+    expect(checking.lines.get(pending.id)).toMatchObject({
+      active: 1,
+    });
+  },
+);
 
 it("keeps a restored tab's mixed boundaries without fetching earlier turns", () => {
   const input = inputFor([
@@ -347,6 +358,28 @@ function withMissingRows(
     }),
   };
 }
+
+it("skips later mixed rows when every arrival already has a placed post", () => {
+  const messages = [
+    outsideRow(priya("first", DAY_ONE)),
+    turn("sent", DAY_ONE + 1, [posted("post", DAY_ONE + 1, "first")]),
+    ownerRow("cut", DAY_ONE + 2),
+    outsideRow(priya("second", DAY_ONE + 3)),
+    ownerRow("later", DAY_ONE + 4),
+    turn("mixed", DAY_ONE + 5, [
+      posted("other", DAY_ONE + 5, "second"),
+      reply("send", DAY_ONE + 6, null),
+    ]),
+  ];
+  const input = {
+    ...inputFor(messages),
+    skeleton: rowSkeletonOf("chat", messages),
+  };
+  const folded = foldOutsideActivity(withMissingRows(input, [5]));
+  expect(
+    [...folded.lines.values()].map((line) => line.checkPostsAfter),
+  ).toEqual([null, 3]);
+});
 
 it("keeps the latest answer in the preview while an earlier reply on the same line loads", () => {
   const messages = [
@@ -552,7 +585,7 @@ it("changes only the newly identified sender beside 5,000 outside arrivals", () 
   );
   const before = view.result.current;
   const [line] = before.folded.lines.values();
-  expect([line.count, line.answered]).toEqual([5000, 1]);
+  expect(line.count).toBe(5000);
   const update = (displayName: string, avatarUrl: string) => {
     view.rerender([collaboratorEntry("other", { displayName, avatarUrl })]);
     const after = view.result.current;
@@ -622,28 +655,4 @@ it("extends the prefix without rebuilding unchanged carried arrivals on every pa
       ),
     ),
   ).toBe(true);
-});
-
-it("counts an answered arrival once with the worker alone or the bot also replying", () => {
-  const ask = outsideRow(priya("ask", DAY_ONE));
-  if (ask.message.kind !== "external")
-    throw new Error("outside input expected");
-  const workerAnswer = { chatId: "jo", sendId: "reply" };
-  const credited = {
-    ...ask,
-    message: { ...ask.message, replyable: false, workerAnswer },
-  };
-  const project = createActivityProjection();
-  expect(counts(project(inputFor([ask])))[0].answered).toBe(0);
-  for (const messages of [
-    [credited],
-    [credited, turn("bot", DAY_ONE + 1, [posted("block", DAY_ONE + 1, "ask")])],
-  ]) {
-    const result = compare(project, inputFor(messages));
-    expect(counts(result)).toEqual([{ count: 1, answered: 1, active: 0 }]);
-    expect(
-      [...result.lines.values()][0].conversations[0].parts[0].arrival
-        ?.workerAnswer,
-    ).toEqual(workerAnswer);
-  }
 });

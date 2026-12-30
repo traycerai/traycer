@@ -814,6 +814,7 @@ const CANVAS_REGIONS = [
   "thinking",
   "timestamps",
   "contextUsage",
+  "messageQueue",
   "changedFiles",
   "runningAgents",
   "background",

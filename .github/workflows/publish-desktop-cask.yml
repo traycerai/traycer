@@ -139,7 +139,7 @@ jobs:
         env:
           VERSION: ${{ steps.resolve.outputs.version }}
           HOMEBREW_VERSIONED_ONLY: ${{ inputs.homebrew_versioned_only }}
-          TARGET_HOMEBREW_VERSION: "4.5.0"
+          TARGET_HOMEBREW_VERSION: "5.1.12"
         shell: bash
         run: |
           set -euo pipefail

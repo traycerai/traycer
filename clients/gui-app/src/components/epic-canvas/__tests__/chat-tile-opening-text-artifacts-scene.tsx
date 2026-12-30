@@ -9,10 +9,8 @@ import {
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-} from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
+import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
 import {
   ArtifactIndexAcquiringContext,
   ArtifactIndexSessionContext,

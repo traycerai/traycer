@@ -316,6 +316,7 @@ beforeEach(() => {
       byId: { "art-1": artifactProjection("art-1") },
     },
     artifactRecordMode: WHOLE_LIST_MODE,
+    snapshotLoaded: true,
   });
 });
 
@@ -556,6 +557,20 @@ describe.each(RENDERERS)("a sent mention, %s", (_name, draw) => {
 
     expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
       "This artifact is no longer in the task",
+    );
+    expect(spies.openTaskArtifact).not.toHaveBeenCalled();
+  });
+
+  it("says an absent artifact can't be opened yet while the whole list is unanswered", async () => {
+    const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
+    if (handle === null) throw new Error("the task is not warm");
+    handle.store.setState({ snapshotLoaded: false });
+    drawn(draw, artifact(OPEN_TASK, "art-gone"), true);
+
+    await userEvent.click(chip());
+
+    expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+      "This artifact can't be opened yet",
     );
     expect(spies.openTaskArtifact).not.toHaveBeenCalled();
   });
@@ -1154,7 +1169,7 @@ describe("a mention chosen during a markdown file lookup", () => {
     "keeps the file lookup when the %s refuses to open",
     async (_kind, attrs, read, notice) => {
       harness.terminalReachable = false;
-      spies.openTaskChat.mockReturnValue(false);
+      spies.openTaskChat.mockReturnValue(null);
       await choose(attrs, read);
       if (attrs.contextType === "chat")
         expect(spies.openTaskChat).toHaveBeenCalledTimes(1);
@@ -1216,6 +1231,16 @@ it("renders the factory icon in an epic reference", () => {
   ).not.toBeNull();
 });
 
+function signInAs(userId: string): void {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId, userName: "V", email: "v@example.com" },
+      { userId, username: "V" },
+      [],
+    );
+}
+
 describe("Tracy chat mention chip", () => {
   const TRACY_CHAT = { ...chat(TRACY_TASK, "tracy-bot"), label: "Tracy" };
 
@@ -1253,17 +1278,25 @@ describe("Tracy chat mention chip", () => {
       );
     });
 
+    it("stops and starts being hers as the account changes under it", async () => {
+      drawnInComposer();
+      drawn(draw, TRACY_CHAT, true);
+      await readsAnswered("epic.getTaskContexts");
+      expect(screen.getAllByTestId("tracy-glyph")).toHaveLength(2);
+
+      act(() => signInAs("user-2"));
+      expect(screen.getAllByText("Tracy")).toHaveLength(2);
+      expect(screen.queryByTestId("tracy-glyph")).toBeNull();
+      expect(screen.queryByRole("button")).toBeNull();
+
+      act(() => signInAs("user-1"));
+      expect(screen.getAllByTestId("tracy-glyph")).toHaveLength(2);
+    });
+
     it.each([
       {
         viewer: "another member",
-        become: () =>
-          useAuthStore
-            .getState()
-            .setSignedIn(
-              { userId: "user-2", userName: "V", email: "v@example.com" },
-              { userId: "user-2", username: "V" },
-              [],
-            ),
+        become: () => signInAs("user-2"),
       },
       {
         viewer: "a signed-out viewer",

@@ -135,13 +135,16 @@ export function jumpTo(cursor: CommGraphTimeCursor | null): void {
   });
 }
 
+/** Asserts the drawn rows are exactly those of `events`, in that order. */
+export function expectDrawnRows(events: ReadonlyArray<CommGraphEvent>): void {
+  expect(messageRows().map((row) => row.dataset.testid)).toEqual(
+    events.map((row) => `comm-graph-detail-row-host-a-${row.id}`),
+  );
+}
+
 /** Asserts the drawn rows are exactly `from` to `to`, in that order. */
 export function expectDrawn(from: number, to: number): void {
-  expect(messageRows().map((row) => row.dataset.testid)).toEqual(
-    numberedEvents(from, to).map(
-      (row) => `comm-graph-detail-row-host-a-${row.id}`,
-    ),
-  );
+  expectDrawnRows(numberedEvents(from, to));
 }
 
 export const LIST_HEIGHT = 400;
@@ -158,28 +161,35 @@ export const WRAPPING_TEXT = "wraps past its preview";
 /**
  * jsdom has no layout. This gives the list a view `LIST_HEIGHT` tall over rows
  * stacked in their order and moved by `scrollTop`, which stays in range as a
- * browser's does. A row is `ROW_HEIGHT` tall, twice that once it has its
- * toggle.
+ * browser's does. A row is `ROW_HEIGHT` tall, half of that without a text and
+ * twice that once it has its toggle.
  */
 export function layOutList(): void {
   const scrollTops = new WeakMap<Element, number>();
   const isList = (element: Element): boolean =>
     element.getAttribute("data-testid") === LIST_TEST_ID;
-  const heightOfRow = (row: Element): number =>
-    row.getAttribute("data-collapsible") === "true"
-      ? ROW_HEIGHT * 2
-      : ROW_HEIGHT;
-  const heightOfFirst = (list: Element, count: number): number =>
-    Array.from(list.children)
-      .slice(0, count)
-      .reduce((height, row) => height + heightOfRow(row), 0);
-  const heightOfRows = (list: Element): number =>
-    heightOfFirst(list, list.children.length);
+  const heightOfRow = (row: Element): number => {
+    const isCollapsible = row.getAttribute("data-collapsible");
+    if (isCollapsible === "true") return ROW_HEIGHT * 2;
+    const isBare = isCollapsible === "false" && row.childElementCount === 1;
+    return isBare ? ROW_HEIGHT / 2 : ROW_HEIGHT;
+  };
+  const clampScrollTop = (held: number, totalHeight: number): number => {
+    const furthest = Math.max(0, totalHeight - LIST_HEIGHT);
+    return Math.min(furthest, Math.max(0, held));
+  };
+  const heightOfRows = (list: Element): number => {
+    const { children } = list;
+    let total = 0;
+    for (let index = 0; index < children.length; index += 1) {
+      total += heightOfRow(children[index]);
+    }
+    return total;
+  };
   const scrollTopOf = (element: Element): number => {
     const held = scrollTops.get(element) ?? 0;
     if (!isList(element)) return held;
-    const furthest = Math.max(0, heightOfRows(element) - LIST_HEIGHT);
-    return Math.min(furthest, Math.max(0, held));
+    return clampScrollTop(held, heightOfRows(element));
   };
   vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(
     function (this: Element) {
@@ -211,10 +221,15 @@ export function layOutList(): void {
       if (list === null || !isList(list)) {
         return DOMRect.fromRect({ height: isList(this) ? LIST_HEIGHT : 0 });
       }
+      const { children } = list;
+      let y = 0;
+      let totalHeight = 0;
+      for (let index = 0; index < children.length; index += 1) {
+        if (children[index] === this) y = totalHeight;
+        totalHeight += heightOfRow(children[index]);
+      }
       return DOMRect.fromRect({
-        y:
-          heightOfFirst(list, Array.from(list.children).indexOf(this)) -
-          scrollTopOf(list),
+        y: y - clampScrollTop(scrollTops.get(list) ?? 0, totalHeight),
         height: heightOfRow(this),
       });
     },

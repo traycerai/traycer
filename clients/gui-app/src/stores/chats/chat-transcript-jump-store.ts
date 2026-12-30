@@ -1,28 +1,18 @@
-/**
- * Cross-tile transcript jumps: "open this chat AND scroll it to this anchor".
- *
- * `ChatScrollToBlockContext` already covers scrolling from INSIDE a mounted
- * chat tile, but a jump from another tile (the communication-graph timeline)
- * has no such context - the target tile may not even be mounted yet when the
- * jump is issued. So the request is parked here by chat id and the chat tile
- * picks it up on its next render, whether that is the current one or the first
- * one after `openTile` mounts it. Host identity is part of the key:
- * separate hosts may legitimately expose the same chat id.
- *
- * Session-only and deliberately not persisted: a jump is a navigation intent,
- * not reading position (that belongs to the global reading-position service). Requests are
- * CONSUMED - the tile clears the entry once it has acted - so a remount does
- * not replay an old jump, and a repeat jump to the same anchor still fires
- * because `requestId` advances.
- */
+/** Session-only navigation to a transcript anchor in one canvas occurrence. */
 import { create } from "zustand";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatScrollCardKind } from "@/components/chat/chat-scroll-to-block";
 
 export type ChatTranscriptJumpTarget =
   /** The current end of the transcript. */
   | { readonly kind: "end" }
   /** A tool / sub-agent card inside the transcript. */
-  | { readonly kind: "block"; readonly blockId: string }
+  | {
+      readonly kind: "block";
+      readonly blockId: string;
+      readonly messageId?: string;
+    }
   /** A delivered message row. */
   | { readonly kind: "message"; readonly messageId: string }
   /**
@@ -91,149 +81,137 @@ export type ChatTranscriptJumpTarget =
 /** The two ways a bot's chat or thread is drawn. */
 export type BotChatView = "conversation" | "detailed";
 
-export interface ChatTranscriptJumpRequest {
+/** Takes a jump back, for good. */
+export type TakeBackJump = () => void;
+
+interface ChatTranscriptJump {
+  readonly tileInstanceId: string;
+  readonly chatId: string;
+  readonly publicId: string | null;
   readonly target: ChatTranscriptJumpTarget;
-  readonly requestId: number;
-  /**
-   * The one tile of the chat this jump is for, or `null` for every tile of it.
-   * A jump from another surface names the chat; find inside a tile names the
-   * tile, because the same chat can be open in two and only the one the
-   * reader is searching should move.
-   */
-  readonly tileInstanceId: string | null;
-  /**
-   * The landing scrolls visibly to the row instead of appearing there, so the
-   * reader sees which way they moved: a reply's quote, with the view of the
-   * chat it was pressed in, the only one it lands in. Every other jump lands
-   * in one frame.
-   */
   readonly glide?: BotChatView;
-  /**
-   * For a press inside the tile on a block its rows do not hold: the card the
-   * landing expands. Such a jump gives way to the next navigation in the tile.
-   */
   readonly card?: ChatScrollCardKind;
 }
 
+export interface ChatTranscriptJumpRequest extends ChatTranscriptJump {
+  readonly requestId: number;
+  readonly signal: AbortSignal;
+  /** Aborted only when the jump is taken back. `signal` is aborted by its
+   *  landing too, before the landing has centred its card. */
+  readonly takenBack: AbortSignal;
+  readonly hold: (
+    holdOrdinal: (ordinal: number) => () => void,
+    ordinal: number | null,
+  ) => void;
+}
+
 interface ChatTranscriptJumpStore {
-  readonly requestsByChatId: Readonly<
+  readonly requestsByTileId: Readonly<
     Record<string, ChatTranscriptJumpRequest | undefined>
   >;
-  readonly requestJump: (
-    hostId: string,
-    chatId: string,
-    target: ChatTranscriptJumpTarget,
-  ) => void;
-  /** {@link requestJump}, for one tile of the chat only. */
-  readonly requestTileJump: (
-    hostId: string,
-    chatId: string,
+  readonly requestJump: (jump: ChatTranscriptJump) => TakeBackJump;
+  readonly finishJump: (
     tileInstanceId: string,
-    target: ChatTranscriptJumpTarget,
-  ) => void;
-  /** {@link requestTileJump}, landed with a visible scroll (`glide`). */
-  readonly requestTileGlideJump: (
-    hostId: string,
-    chatId: string,
-    tileInstanceId: string,
-    pressed: {
-      readonly target: ChatTranscriptJumpTarget;
-      readonly view: BotChatView;
-    },
-  ) => void;
-  /** {@link requestTileJump} to a block, for a press inside the tile. */
-  readonly requestPressedBlock: (
-    hostId: string,
-    chatId: string,
-    tileInstanceId: string,
-    pressed: { readonly blockId: string; readonly card: ChatScrollCardKind },
-  ) => void;
-  readonly consumeJump: (
-    hostId: string,
-    chatId: string,
-    requestId: number,
+    requestId: number | null,
   ) => void;
 }
 
-export function chatTranscriptJumpKey(hostId: string, chatId: string): string {
-  return JSON.stringify([hostId, chatId]);
-}
-
-/** The parked request as the tile `tileInstanceId` sees it. */
-export function chatTranscriptJumpForTile(
-  request: ChatTranscriptJumpRequest | undefined,
-  tileInstanceId: string,
-): ChatTranscriptJumpRequest | undefined {
-  if (request === undefined) return undefined;
-  if (request.tileInstanceId === null) return request;
-  return request.tileInstanceId === tileInstanceId ? request : undefined;
-}
-
-/**
- * Re-exported, not restated: the host builds this same id when it numbers a
- * notification-anchor row's ordinal, so the string lives in the shared row
- * projection and this store consumes it for its jump targets.
- */
+/** Same event anchor the host uses when it numbers the row. */
 export { chatTranscriptEventRowId } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+
+export const TRANSCRIPT_JUMP_TTL_MS = 30_000;
 
 let nextRequestId = 0;
 
 export const useChatTranscriptJumpStore = create<ChatTranscriptJumpStore>(
-  (set) => {
-    const park = (
-      hostId: string,
-      chatId: string,
-      fields: Omit<ChatTranscriptJumpRequest, "requestId">,
+  (set, get) => {
+    const finishJump = (
+      tileInstanceId: string,
+      requestId: number | null,
     ): void => {
-      nextRequestId += 1;
-      const request: ChatTranscriptJumpRequest = {
-        ...fields,
-        requestId: nextRequestId,
-      };
-      const key = chatTranscriptJumpKey(hostId, chatId);
-      set((state) => ({
-        requestsByChatId: { ...state.requestsByChatId, [key]: request },
-      }));
+      const current = get().requestsByTileId[tileInstanceId];
+      if (
+        current === undefined ||
+        (requestId !== null && current.requestId !== requestId)
+      ) {
+        return;
+      }
+      const requests = { ...get().requestsByTileId };
+      delete requests[tileInstanceId];
+      set({ requestsByTileId: requests });
     };
+
     return {
-      requestsByChatId: {},
-      requestJump: (hostId, chatId, target) => {
-        park(hostId, chatId, { target, tileInstanceId: null });
-      },
-      requestTileJump: (hostId, chatId, tileInstanceId, target) => {
-        park(hostId, chatId, { target, tileInstanceId });
-      },
-      requestTileGlideJump: (hostId, chatId, tileInstanceId, pressed) => {
-        park(hostId, chatId, {
-          target: pressed.target,
-          tileInstanceId,
-          glide: pressed.view,
+      requestsByTileId: {},
+      requestJump: (jump) => {
+        const controller = new AbortController();
+        const takeBack = new AbortController();
+        let release: (() => void) | undefined;
+        let heldWith: ((ordinal: number) => () => void) | undefined;
+        let heldOrdinal: number | null = null;
+        const request: ChatTranscriptJumpRequest = {
+          ...jump,
+          requestId: ++nextRequestId,
+          signal: controller.signal,
+          takenBack: takeBack.signal,
+          hold: (holdOrdinal, ordinal) => {
+            if (
+              controller.signal.aborted ||
+              (holdOrdinal === heldWith && ordinal === heldOrdinal)
+            )
+              return;
+            release?.();
+            heldWith = holdOrdinal;
+            heldOrdinal = ordinal;
+            release = ordinal === null ? undefined : holdOrdinal(ordinal);
+          },
+        };
+        const deadline = setTimeout(
+          () => finishJump(jump.tileInstanceId, request.requestId),
+          TRANSCRIPT_JUMP_TTL_MS,
+        );
+        const stopCanvas = useEpicCanvasStore.subscribe((state, before) => {
+          if (
+            state.canvasByTabId === before.canvasByTabId &&
+            state.openTabOrder === before.openTabOrder
+          )
+            return;
+          const isOpen = state.openTabOrder.some(
+            (tabId) =>
+              state.canvasByTabId[tabId]?.tilesByInstanceId[
+                jump.tileInstanceId
+              ] !== undefined,
+          );
+          if (!isOpen) finishJump(jump.tileInstanceId, request.requestId);
         });
-      },
-      requestPressedBlock: (hostId, chatId, tileInstanceId, pressed) => {
-        park(hostId, chatId, {
-          target: { kind: "block", blockId: pressed.blockId },
-          tileInstanceId,
-          card: pressed.card,
-        });
-      },
-      consumeJump: (hostId, chatId, requestId) =>
-        set((state) => {
-          const key = chatTranscriptJumpKey(hostId, chatId);
-          const current = state.requestsByChatId[key];
-          // Only the exact request that was handled is cleared: a newer jump
-          // issued while the tile was mounting must survive.
-          if (current === undefined || current.requestId !== requestId) {
-            return state;
+        const stopAuth = useAuthStore.subscribe((state, before) => {
+          if (state.profile?.userId !== before.profile?.userId) {
+            finishJump(jump.tileInstanceId, request.requestId);
           }
-          return {
-            requestsByChatId: Object.fromEntries(
-              Object.entries(state.requestsByChatId).filter(
-                ([id]) => id !== key,
-              ),
-            ),
-          };
-        }),
+        });
+        const stop = useChatTranscriptJumpStore.subscribe(
+          ({ requestsByTileId }) => {
+            if (requestsByTileId[jump.tileInstanceId] === request) return;
+            stop();
+            stopCanvas();
+            stopAuth();
+            clearTimeout(deadline);
+            controller.abort();
+            release?.();
+          },
+        );
+        set(({ requestsByTileId }) => ({
+          requestsByTileId: {
+            ...requestsByTileId,
+            [jump.tileInstanceId]: request,
+          },
+        }));
+        return () => {
+          takeBack.abort();
+          finishJump(jump.tileInstanceId, request.requestId);
+        };
+      },
+      finishJump,
     };
   },
 );

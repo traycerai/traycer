@@ -8,6 +8,7 @@ import { transformWithOxc } from "vite";
 import { compiledReadProblems } from "./vite/compiled-reads";
 import { defineConfig } from "vitest/config";
 import { vitestRunTemp } from "../../scripts/vitest-run-temp";
+import { VitestShardSequencer } from "./scripts/vitest-shard-sequencer.ts";
 
 const availableParallelism =
   typeof os.availableParallelism === "function"
@@ -137,7 +138,7 @@ const MAX_TEST_WORKERS = Math.min(
 // correct as they stand; their cases hold that once they run compiled.
 // Keep the subscribed render inputs and the guard probe on the same transform.
 const REACT_COMPILER_REGRESSION_FILES =
-  /[/\\](?:terminal-palette|terminal-theme|terminal-theme-hint|use-pool-tier|secrets-settings-panel|draft-surface-provider|message-bot-button|draft-new-route-components|bot-connector-settings-read|use-fenced-catalog|canvas-artifact-surface|canvas-comments|canvas-outlines|diff-content-primitive|diff-worker-pool-provider|workspace-file-renderer|composer-prompt-editor|use-traycer-reference-open|use-comment-target-stands|use-epic-index-(?:question|selection-summary|subtree-descendants)|use-workspace-file-list-subscription|shared-stream-subscription|use-header-tabs|use-header-tab-appearance|use-pr-(?:list|detail)-subscription|auth-brand-splash|auth-landing-page|use-auth-splash-cover|relative-time|routing-card|use-environment-members-query|use-git-list-changed-files-subscription|workspace-file-tile|worktrees-enrichment|use-worktree-task-titles|teardown-agent-names|resource-monitor-popover|use-comm-graph-jump|comm-graph-agent-detail-surface|top-level-tab-host|split-slot-chooser|landing-terminal-tile|use-terminal-tile-bootstrap|use-host-terminal-bootstrap|terminal-tile|use-diff-highlight-ready|composer\.source|command-palette|sidebar-artwork|dock-modes|use-host-client-for|use-host-stream-client-for|use-providers-login-ownership|epic-tab-existence-reconciler|chat-routing-menu|tab-appearance-menu|chat-accumulated-changes-panel|chat-pinned-stack|react-compiler-harness-probe|chat-serving-witness|sandbox-tile-state-frame|code-block|use-chat-migration-run|use-sandbox-list-query|use-sandbox-resources-query|use-sandbox-settings-status|pending-sandbox-sends|new-conversation-modal|use-host-scope|deferred-component|deferred-pages|use-artifact-tab-answer|use-index-artifact-content|use-confirmed-artifact-row|use-artifact-pin|use-artifact-card-facts)\.(?:ts|tsx)$/;
+  /[/\\](?:terminal-palette|terminal-theme|terminal-theme-hint|use-pool-tier|secrets-settings-panel|draft-surface-provider|message-bot-button|draft-new-route-components|bot-connector-settings-read|use-fenced-catalog|canvas-artifact-surface|artifact-version-state|deleted-artifacts-tile|use-epic-file-artifact-version|canvas-comments|canvas-outlines|diff-content-primitive|diff-worker-pool-provider|workspace-file-renderer|composer-prompt-editor|use-traycer-reference-open|use-comment-target-stands|use-workspace-file-list-subscription|shared-stream-subscription|use-header-tabs|use-header-tab-appearance|use-pr-(?:list|detail)-subscription|auth-brand-splash|auth-landing-page|use-auth-splash-cover|relative-time|routing-card|use-environment-members-query|use-git-list-changed-files-subscription|workspace-file-tile|worktrees-enrichment|use-worktree-task-titles|teardown-agent-names|resource-monitor-popover|use-comm-graph-jump|comm-graph-agent-detail-surface|top-level-tab-host|split-slot-chooser|landing-terminal-tile|use-terminal-tile-bootstrap|use-host-terminal-bootstrap|terminal-tile|use-diff-highlight-ready|composer\.source|command-palette|sidebar-artwork|dock-modes|use-host-client-for|use-host-stream-client-for|use-providers-login-ownership|epic-tab-existence-reconciler|chat-routing-menu|tab-appearance-menu|chat-accumulated-changes-panel|chat-pinned-stack|react-compiler-harness-probe|chat-serving-witness|sandbox-tile-state-frame|code-block|use-chat-migration-run|use-sandbox-list-query|use-sandbox-resources-query|use-sandbox-settings-status|pending-sandbox-sends|new-conversation-modal|use-host-scope|deferred-component|deferred-pages|use-artifact-tab-answer|use-index-artifact-content|use-confirmed-artifact-row|use-artifact-pin|use-artifact-card-facts|epic-sidebar|use-artifact-row-delete|use-epic-index-artifact-delete|use-mutation-state-of|indexed-bulk-delete-scope|epic-sidebar-artifact-tree|switcher-row-menu-gate|artifact-index-selection-provider|switcher-artifacts-list|artifact-card-segment|mention-open-button|tab-group-view|use-epic-route-synchronization|use-artifact-rename-delete|switcher-row-actions|use-epic-node-mutations|artifact-row-menu-items|indexed-bulk-export-actions|use-index-artifact-nested-export-offer|use-epic-index-subtree-read|use-index-export-eligibility|use-epic-export-artifacts-mutation|use-index-artifact-export|use-epic-index-question|use-live-artifact-status|use-mention-names-in-text|use-artifact-page-tree|use-artifact-index-viewport|use-artifact-index-reveal|artifact-index-tree-panel|use-paged-sidebar-scroll-anchor|use-scroll-area-window)\.(?:ts|tsx)$/;
 
 // The compiler runs after the JSX transform, and the suite's transform is the
 // development one: `jsxDEV(..., this)` passes `this`, the compiler bails on
@@ -327,7 +328,10 @@ export default defineConfig({
       "./__tests__/test-file-reset.ts",
       "./__tests__/test-browser-apis.ts",
     ],
-    sequence: { setupFiles: "list" },
+    sequence: {
+      setupFiles: "list",
+      sequencer: VitestShardSequencer,
+    },
     include: [
       "__tests__/**/*.test.ts",
       "__tests__/**/*.test.tsx",

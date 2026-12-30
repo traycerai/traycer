@@ -35,6 +35,7 @@ import {
   useMobileTranscriptQuestionEditing,
   useMobileTranscriptQuestionView,
 } from "@/hooks/ui/use-mobile-question-editing";
+import type { StatusColumn } from "@/lib/layout/status-column";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
@@ -64,7 +65,10 @@ const mockSession = vi.hoisted<{ handle: ChatSessionStoreHandle | null }>(
   () => ({ handle: null }),
 );
 
-vi.mock("@/lib/registries/chat-session-registry", () => ({
+vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/registries/chat-session-registry")
+  >()),
   useExistingChatSessionHandle: () => mockSession.handle,
 }));
 vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
@@ -105,6 +109,14 @@ vi.mock("@/components/notifications/mobile-notifications-button", () => ({
   MobileNotificationsButton: () => (
     <button type="button" aria-label="Notifications" />
   ),
+}));
+const duo = vi.hoisted<{ column: StatusColumn | null }>(() => ({
+  column: null,
+}));
+vi.mock("@/lib/layout/status-column", () => ({
+  readStatusColumn: () => duo.column,
+  useStatusColumn: () => duo.column,
+  useClockReach: () => undefined,
 }));
 vi.mock("@/components/layout/status-bar/app-status-bar", () => ({
   AppStatusBar: () => <div data-testid="app-status-bar" />,
@@ -164,6 +176,7 @@ afterEach(() => {
   cleanup();
   session.handle.dispose();
   mockSession.handle = null;
+  duo.column = null;
   useAuthStore.setState({ profile: null });
   setPhoneLayoutOnly(false);
   window.innerWidth = width;
@@ -373,6 +386,26 @@ describe("mobile question editing of a transcript question", () => {
     ).toBe("at rest");
   });
 
+  it.each(["open", "open-upright"] as const)(
+    "hides the iPhone Duo's rail (%s) with the header, and brings it back after",
+    async (column) => {
+      duo.column = column;
+      await openTextQuestion(<button type="button">Outside</button>);
+      settle();
+      expect(screen.queryByRole("button", { name: "Usage limits" })).toBeNull();
+      expect(
+        screen.queryByRole("button", { name: "Notifications" }),
+      ).toBeNull();
+
+      focus(screen.getByRole("button", { name: "Outside" }));
+      settle();
+      expect(screen.getByRole("button", { name: "Usage limits" })).toBeTruthy();
+      expect(
+        screen.getByRole("button", { name: "Notifications" }),
+      ).toBeTruthy();
+    },
+  );
+
   it("never drops the layout while the static answer box becomes the editor", async () => {
     seat([{ id: "q1", input: TEXT_QUESTION }]);
     await renderShell(
@@ -404,7 +437,7 @@ describe("mobile question editing of a transcript question", () => {
     expect(editingKind(front)).toBe("transcript");
   });
 
-  it("covers the Other answer of a choice question", async () => {
+  it("covers the typed answer of a choice question", async () => {
     seat([{ id: "q1", input: OTHER_QUESTION }]);
     await renderShell(
       <Tile name="Front" chatId="chat-front">
@@ -412,7 +445,7 @@ describe("mobile question editing of a transcript question", () => {
       </Tile>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Other" }));
+    fireEvent.click(screen.getByRole("button", { name: "Something else" }));
     settle();
 
     expect(document.activeElement).toBe(liveEditor().dom);
@@ -747,7 +780,7 @@ describe("mobile question editing of an interview", () => {
   it.each([
     { field: "free-text", options: [] },
     {
-      field: "Other",
+      field: "Type your answer",
       options: [{ label: "Nothing", description: "", preview: null }],
     },
   ])("marks the card from its $field answer", async ({ field, options }) => {
@@ -767,8 +800,8 @@ describe("mobile question editing of an interview", () => {
       </Tile>,
     );
 
-    if (field === "Other") {
-      fireEvent.click(screen.getByRole("button", { name: "Other" }));
+    if (field === "Type your answer") {
+      fireEvent.click(screen.getByRole("button", { name: "Something else" }));
     }
     focus(screen.getByRole("textbox"));
     settle();

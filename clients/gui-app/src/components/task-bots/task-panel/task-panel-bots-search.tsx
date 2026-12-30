@@ -1,3 +1,5 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
+import { BotStateMarks } from "./bot-state-marks";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   memo,
@@ -45,12 +47,7 @@ import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useVirtualKeyboardInsetWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
 import { openThread } from "@/lib/bots-in-tasks";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
-import {
-  openInMobileTile,
-  openInSidePane,
-  openInBotsPane,
-  taskChatTileRef,
-} from "@/lib/bots-in-tasks/open-task-pane";
+import { openTaskChatInPane } from "@/lib/bots-in-tasks/open-task-pane";
 import {
   CHAT_POWERS_ROW_LINE,
   omitsTeamMigrationLine,
@@ -71,7 +68,7 @@ import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { isMobileApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { useChatSearchStore } from "@/stores/chat-search/chat-search-store";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { requestPlacedTranscriptJump } from "@/lib/chats/request-placed-transcript-jump";
 import {
   CHAT_ARCHIVE_VISIBILITY,
   useChatArchiveVisibility,
@@ -387,77 +384,60 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   };
   const openSubject = useCallback(
     (subject: TaskSearchSubject, hit: ChatSearchMessageHit | null) => {
+      const target = hit === null ? null : chatSearchHitJumpTarget(hit);
       switch (subject.kind) {
         case "bot":
-          openBotTab(epicId, subject.chat, sessionHostId, mobileTarget);
-          break;
-        case "thread":
-          openThread(epicId, subject.chat.id, mobileTarget);
-          break;
-        case "agent":
-          openAgentChat(epicId, sessionHostId, subject.chat, mobileTarget);
-          break;
-        case "teammate-bot":
-        case "teammate-thread": {
-          const host = openCloud(
-            subject.chat,
-            titleOf(subject),
-            subject.kind === "teammate-bot" ? "bots" : "side",
+          return requestPlacedTranscriptJump(
+            openBotTab(epicId, subject.chat, sessionHostId, mobileTarget),
+            target,
           );
-          if (hit)
-            useChatTranscriptJumpStore
-              .getState()
-              .requestJump(
-                host,
-                subject.chat.identity.chatId,
-                chatSearchHitJumpTarget(hit),
-              );
-          return;
-        }
+        case "thread":
+          return requestPlacedTranscriptJump(
+            openThread(epicId, subject.chat.id, mobileTarget),
+            target,
+          );
+        case "agent":
+          return requestPlacedTranscriptJump(
+            openAgentChat(epicId, sessionHostId, subject.chat, mobileTarget),
+            target,
+          );
+        case "teammate-bot":
+        case "teammate-thread":
+          return requestPlacedTranscriptJump(
+            openCloud(
+              subject.chat,
+              titleOf(subject),
+              subject.kind === "teammate-bot" ? "bots" : "side",
+            ),
+            target,
+          );
         case "other": {
           const message = other.find((row) => row.subject === subject)?.message;
-          if (hit && message && message.hostId !== sessionHostId) {
-            const node = taskChatTileRef({
-              taskId: epicId,
-              chatId: subject.chatId,
-              name: subject.title,
-              ownerHostId: message.hostId,
-              ownerUserId: message.match.ownerUserId,
-              sessionHostId,
-            });
-            if (!openInMobileTile(epicId, node, mobileTarget)) {
-              if (subject.titleKind === "bot") openInBotsPane(epicId, node);
-              else openInSidePane(epicId, node);
-            }
-            useChatTranscriptJumpStore
-              .getState()
-              .requestJump(
-                node.hostId,
-                subject.chatId,
-                chatSearchHitJumpTarget(hit),
-              );
-            return;
-          }
-          openHit(
-            chatSearchOpenTarget({ epicId, chatId: subject.chatId }, hit),
+          const source = chatSearchOpenTarget(
+            message?.match ?? { epicId, chatId: subject.chatId },
+            hit,
           );
-          return;
+          if (hit && message && message.hostId !== sessionHostId) {
+            return requestPlacedTranscriptJump(
+              openTaskChatInPane(
+                {
+                  taskId: epicId,
+                  chatId: source.chatId,
+                  publicId: source.publicId,
+                  name: subject.title,
+                  ownerHostId: message.hostId,
+                  ownerUserId: message.match.ownerUserId,
+                  sessionHostId,
+                },
+                mobileTarget,
+                subject.titleKind === "bot" ? "bots" : "threads",
+              ),
+              target,
+            );
+          }
+          return openHit(source);
         }
       }
-      if (hit === null) return;
-      // Parked under the host the chat's tile reads its jumps under: its owner's
-      // for a live tile, the session host's for a published copy.
-      const tileHostId = taskChatTileRef({
-        taskId: epicId,
-        chatId: subject.chat.id,
-        name: subject.chat.title,
-        ownerHostId: subject.chat.hostId,
-        ownerUserId: subject.chat.userId,
-        sessionHostId,
-      }).hostId;
-      useChatTranscriptJumpStore
-        .getState()
-        .requestJump(tileHostId, subject.chat.id, chatSearchHitJumpTarget(hit));
     },
     [epicId, mobileTarget, openCloud, openHit, other, sessionHostId],
   );
@@ -1102,6 +1082,20 @@ function ThreadResultRow(
   return <OwnResultRow {...props} title={title} />;
 }
 
+function useMovingLine(epicId: string, chatId: string): ReactNode {
+  const move = useChatRowMove(epicId, chatId);
+  return (
+    move && (
+      <BotStateMarks
+        state={move.state}
+        activity={move.activity}
+        pausedService={null}
+        className={undefined}
+      />
+    )
+  );
+}
+
 /**
  * One of the person's own bots, threads or agents: read-only or set aside as
  * the panel's own row says, and not opened while set aside.
@@ -1117,7 +1111,7 @@ function OwnResultRow(
 ): ReactNode {
   const { subject } = props;
   const powers = useChatRowPowers(subject.chat.id, subject.chat.hostId);
-  const kindLine = ownKindLine(subject);
+  const moving = useMovingLine(props.epicId, subject.chat.id);
   const omitMigration = omitsTeamMigrationLine(
     powers,
     subject.kind === "bot" && subject.ordinaryTeamChat === true,
@@ -1129,11 +1123,12 @@ function OwnResultRow(
       title={props.title}
       kindLabel={ownKindLabel(subject)}
       line={
-        powers === "full" || omitMigration
-          ? kindLine
-          : CHAT_POWERS_ROW_LINE[powers]
+        moving ??
+        (powers === "full" || omitMigration
+          ? ownKindLine(subject)
+          : CHAT_POWERS_ROW_LINE[powers])
       }
-      lineNamesKind={powers === "full"}
+      lineNamesKind={moving === null && powers === "full"}
       openable={powers !== "set-aside"}
       notice={null}
       lineWraps={false}
@@ -1228,6 +1223,7 @@ function TeammateResultRow(
   },
 ): ReactNode {
   const { subject } = props;
+  const moving = useMovingLine(props.epicId, subject.chat.identity.chatId);
   const teammate = useTeammateChatLine(props.epicId, subject.chat);
   const threadLead = teammate.locked ? (
     <Lock className="size-3.5" aria-hidden />
@@ -1260,16 +1256,19 @@ function TeammateResultRow(
         subject.kind === "teammate-bot" ? "Teammate's bot" : "Teammate's thread"
       }
       line={
-        words === null ? (
+        moving ??
+        (words === null ? (
           <TeammateLine {...teammate} />
         ) : (
           <NotUpdatedLine words={words} inDrawer={inDrawer} />
-        )
+        ))
       }
       lineNamesKind={false}
       openable={props.openable}
-      notice={words === null || inDrawer ? null : words.notice}
-      lineWraps={words !== null && inDrawer}
+      notice={
+        moving !== null || words === null || inDrawer ? null : words.notice
+      }
+      lineWraps={moving === null && words !== null && inDrawer}
     />
   );
 }

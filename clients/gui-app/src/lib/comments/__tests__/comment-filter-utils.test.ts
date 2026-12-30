@@ -136,7 +136,7 @@ describe("sortThreadsByDocumentOrder", () => {
 
     const listed = sortThreadsByDocumentOrder(
       threads,
-      deriveFrameCommentPositions(threads, [], new Set(["box"])),
+      deriveFrameCommentPositions(threads, [], new Set(["box"]), new Map()),
     );
 
     expect(listed.map(({ thread }) => pins.get(thread.threadId))).toEqual([
@@ -192,8 +192,9 @@ describe("sortThreadsByDocumentOrder", () => {
       threads,
       deriveFrameCommentPositions(
         threads,
-        [{ path: board, source }],
+        [{ path: board, source, reading: false }],
         new Set(),
+        new Map(),
       ),
     );
 

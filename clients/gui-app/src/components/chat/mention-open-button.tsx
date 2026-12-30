@@ -15,6 +15,7 @@ import { toast } from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { MentionTarget } from "@/components/chat/mention-target";
 import { useFileLinkDragSource } from "@/components/chat/use-file-link-drag-source";
+import { useTaskArtifactLookup } from "@/components/chat/use-task-artifact-lookup";
 import { useTaskReference } from "@/components/chat/use-task-reference";
 import { useClickNotDrag } from "@/components/chat/use-click-not-drag";
 import type { ListedChatRow } from "@/components/chat/agent-reference-resolution";
@@ -77,8 +78,6 @@ import {
 import { displayTitle } from "@/lib/display-title";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useOpenLink } from "@/lib/links/open-link";
-import { projectionDisplaysArtifactRecords } from "@/lib/registries/artifact-index-seam";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { mergeRefs } from "@/lib/merge-refs";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
@@ -89,10 +88,6 @@ import {
   type MarkdownFileLink,
 } from "@/markdown/links/markdown-link-context";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
-import { isOpenableEpicNodeKind } from "@/stores/epics/canvas/types";
-import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-subscribe";
-import { useRegisteredArtifactIndexSession } from "@/hooks/epic/use-registered-artifact-index-session";
-import { useArtifactPinOn } from "@/stores/epics/artifact-index/use-artifact-pin";
 
 /**
  * What a click on a mention comes to, decided at the click from what the
@@ -136,18 +131,6 @@ const CHAT_NOT_READY = {
   kind: "not-ready",
   notice: "This chat can't be opened yet",
 } as const satisfies MentionOpening;
-const ARTIFACT_GONE: MentionOpening = {
-  kind: "gone",
-  notice: "This artifact is no longer in the task",
-};
-const ARTIFACT_NOT_HERE: MentionOpening = {
-  kind: "not-allowed",
-  notice: "This artifact can't be opened here",
-};
-const ARTIFACT_NOT_READY: MentionOpening = {
-  kind: "not-ready",
-  notice: "This artifact can't be opened yet",
-};
 const TERMINAL_GONE: MentionOpening = {
   kind: "gone",
   notice: "This terminal is no longer open",
@@ -565,7 +548,7 @@ function heldChatOpening(
   if (row.pendingMove) return CHAT_NOT_READY;
   const opened = (): boolean =>
     isOwnListedChat(row)
-      ? openTaskChat(taskId, row.record.id, mobileTarget)
+      ? openTaskChat(taskId, row.record.id, mobileTarget) !== null
       : openListedTaskChat(
           taskId,
           {
@@ -661,38 +644,17 @@ function ArtifactChip(
   },
 ): ReactNode {
   const { access, taskId, artifactId, ...rest } = props;
-  // Where the task is read through the index lane, the chip holds the
-  // artifact's pin while it is on screen and opens on its answer.
-  const indexSession = useRegisteredArtifactIndexSession(taskId);
-  const pinned = useArtifactPinOn(indexSession, artifactId, "row");
+  const lookUp = useTaskArtifactLookup(taskId, artifactId);
   const viewTabId = useEpicViewTabId();
   const resolve = (): MentionOpening => {
     if (access.kind === "refused") return access.opening;
-    const handle = getOpenEpicRegistry().peek(taskId);
-    if (handle === null) return ARTIFACT_GONE;
-    let artifact: Pick<EpicIndexArtifact, "id" | "kind" | "title">;
-    if (indexSession === null) {
-      const state = handle.store.getState();
-      const artifacts = state.artifacts.byId;
-      if (!Object.hasOwn(artifacts, artifactId)) {
-        // Only a whole list can say an artifact is not in the task.
-        return projectionDisplaysArtifactRecords(state)
-          ? ARTIFACT_GONE
-          : ARTIFACT_NOT_READY;
-      }
-      artifact = artifacts[artifactId];
-    } else {
-      if (pinned === null || pinned.state === "pending") {
-        return ARTIFACT_NOT_READY;
-      }
-      if (pinned.state !== "live") return ARTIFACT_GONE;
-      artifact = pinned.row.artifact;
-    }
-    if (!isOpenableEpicNodeKind(artifact.kind)) return ARTIFACT_NOT_HERE;
+    const found = lookUp();
+    if (found.kind !== "live") return found;
+    const { artifact, hostId } = found;
     return {
       kind: "open",
       run: () => {
-        openTaskArtifact(taskId, artifact, handle.hostId);
+        openTaskArtifact(taskId, artifact, hostId);
         return "opened";
       },
       drag:
@@ -705,7 +667,7 @@ function ArtifactChip(
                 id: artifactId,
                 type: artifact.kind,
                 name: displayTitle(artifact.title, artifact.kind),
-                hostId: handle.hostId,
+                hostId,
               },
             }
           : undefined,

@@ -6,7 +6,10 @@ import {
   type VoiceAnswerOutcome,
   type VoiceAnsweredField,
 } from "@traycer-clients/shared/host-client/voice-sessions";
-import { fileEditBadgeLabel } from "@traycer/protocol/host/agent/gui/approval-text";
+import {
+  askedPost,
+  fileEditBadgeLabel,
+} from "@traycer/protocol/host/agent/gui/approval-text";
 import { deriveToolInputDetail } from "@traycer/protocol/host/agent/gui/tool-input-detail";
 import type {
   ChatApprovalState,
@@ -18,9 +21,15 @@ import type {
   ChatRequestInput,
   InterviewAnswer,
   InterviewQuestion,
+  ToolInputDetail,
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { questionAllowsCustomAnswer } from "@/components/chat/segments/interview-custom-answer";
+import {
+  listeningAsk,
+  listeningVolume,
+} from "@/components/chat/segments/request-card-text";
+import { relayedPermissionPlace } from "@/lib/chats/relayed-permission-place";
 import { wereSaid } from "@/lib/voice/said-words";
 import { canBeHeardWhole } from "@/lib/voice/spoken-length";
 import { MORE_ON_SCREEN_LINE } from "@/lib/voice/spoken-reply";
@@ -65,6 +74,7 @@ export interface QuestionCard {
 export interface ApprovalCard {
   readonly kind: "approval";
   readonly key: string;
+  readonly from?: string;
   /** What it asks to do, in the same words when read out and when read back. */
   readonly asks: string;
   /** What can be decided by voice. */
@@ -218,7 +228,13 @@ function approvalCard(approval: ChatApprovalState): SpokenCard {
   return sayableApproval({
     kind: "approval",
     key: `approval:${approval.approvalId}`,
-    asks: approval.kind === "plan" ? PLAN_ASKS : readCall(approval),
+    asks:
+      approval.kind === "plan"
+        ? PLAN_ASKS
+        : readCall(
+            approval,
+            deriveToolInputDetail(approval.toolName, approval.input),
+          ),
     offers: ["allow", "deny"],
     settles: { kind: "approval", approvalId: approval.approvalId },
   });
@@ -235,9 +251,11 @@ function sayableApproval(card: ApprovalCard): SpokenCard {
  * The call by its description, which can be the agent's own summary, and then
  * the command behind it, or that there is one.
  */
-function readCall(call: ChatApprovalState): string {
+function readCall(
+  call: ChatApprovalState,
+  detail: ToolInputDetail | null,
+): string {
   const described = describedCall(call);
-  const detail = deriveToolInputDetail(call.toolName, call.input);
   if (detail?.kind !== "command") return clipped(described);
   const command = oneLine(detail.command);
   const isSayable = SAYABLE_COMMAND_RE.test(detail.command.trim());
@@ -344,13 +362,17 @@ function readEdit(edit: ChatFileEditApprovalState): string {
   return more === 0 ? said : `${said} and ${more} more, on screen`;
 }
 
+export function interviewCardKey(blockId: string): string {
+  return `interview:${blockId}`;
+}
+
 function interviewCard(
   blockId: string,
   questions: ReadonlyArray<InterviewQuestion>,
 ): SpokenCard {
   return questionCard({
     kind: "question",
-    key: `interview:${blockId}`,
+    key: interviewCardKey(blockId),
     fields: questions.map((question, index) => ({
       fieldId: String(index),
       label: question.question,
@@ -400,24 +422,68 @@ function requestCard(request: ChatRequest): SpokenCard {
         ),
         settles: { kind: "request", requestId: request.id },
       });
-    case "permission": {
-      const { allowScopes, approval } = request.payload;
-      const offers: ApprovalCard["offers"] = [
-        ...allowScopes.map((scope) => SCOPE_DECISIONS[scope]),
-        "deny",
-      ];
-      return sayableApproval({
-        kind: "approval",
-        key,
-        asks:
-          approval.kind === "tool"
-            ? readCall(approval.card)
-            : readEdit(approval.card),
-        offers,
-        settles: { kind: "permission", requestId: request.id },
-      });
-    }
+    case "permission":
+      return requestApprovalCard(request, key);
   }
+}
+
+function requestApprovalCard(
+  request: Extract<ChatRequest, { kind: "permission" }>,
+  key: string,
+): SpokenCard {
+  const { allowScopes, relayed } = request.payload;
+  const asks = readPermission(request.payload);
+  if (asks === null) {
+    return { kind: "onScreen", key, line: APPROVAL_ON_SCREEN_LINE };
+  }
+  return sayableApproval({
+    kind: "approval",
+    key,
+    ...(relayed === undefined
+      ? {}
+      : { from: relayedPermissionPlace(relayed.source) }),
+    asks,
+    offers:
+      relayed === undefined
+        ? [...allowScopes.map((scope) => SCOPE_DECISIONS[scope]), "deny"]
+        : ["allow", "deny"],
+    settles: { kind: "permission", requestId: request.id },
+  });
+}
+
+function readPermission(
+  payload: Extract<ChatRequest, { kind: "permission" }>["payload"],
+): string | null {
+  const { relayed } = payload;
+  const { approval } = relayed ?? payload;
+  const change = relayed?.change;
+  if (change !== undefined) {
+    const { toolName, description } = approval.card;
+    const post =
+      change.provider === "jira" ? askedPost(toolName, description) : null;
+    return clipped(
+      oneLine(`${change.question} ${post?.sends ?? change.subject}`),
+    );
+  }
+  const listening = relayed?.listening;
+  if (listening !== undefined) {
+    return clipped(
+      oneLine(joined([listeningAsk(listening), listeningVolume(listening)])),
+    );
+  }
+  if (approval.kind === "fileEdit") return readEdit(approval.card);
+  const detail = deriveToolInputDetail(
+    approval.card.toolName,
+    approval.card.input,
+  );
+  if (
+    relayed !== undefined &&
+    detail?.kind === "command" &&
+    !SAYABLE_COMMAND_RE.test(detail.command.trim())
+  ) {
+    return null;
+  }
+  return readCall(approval.card, detail);
 }
 
 const SCOPE_DECISIONS: Readonly<
@@ -468,7 +534,11 @@ export function cardReading(
   if (card.kind === "approval") {
     return {
       ...choices,
-      text: joined([`Permission needed: ${card.asks}`, choices.text]),
+      text: joined([
+        card.from ?? "",
+        `Permission needed: ${card.asks}`,
+        choices.text,
+      ]),
     };
   }
   const label = clipped(oneLine(card.fields[fieldIndex].label));
@@ -544,8 +614,12 @@ const DECISION_WORDS: Readonly<Record<VoiceAnswerDecision, string>> = {
 /** A choice in words, as it is read back and as the route is told it was. */
 export function choiceWords(choice: CardChoice, fieldIndex: number): string {
   switch (choice.kind) {
-    case "decision":
-      return `${DECISION_WORDS[choice.decision]}: ${choice.card.asks}`;
+    case "decision": {
+      const words = `${DECISION_WORDS[choice.decision]}: ${choice.card.asks}`;
+      return choice.card.from === undefined
+        ? words
+        : joined([choice.card.from, words]);
+    }
     case "skip":
       return choice.card.kind === "question" ? SKIP_WORDS : LEAVE_WORDS;
     case "value":

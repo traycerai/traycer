@@ -1,3 +1,5 @@
+import { useTileBodyVisibleWhile } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-store-context";
 import { useHoldChatPaint } from "./chat-first-paint";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
@@ -238,6 +240,7 @@ export interface ChatTimelineProps {
     fromIndex: number,
     toIndex: number,
     topIndex: number,
+    bottomIndex: number,
   ) => void;
   readonly taskTitle: string;
   readonly backgroundToolBlockIds: ReadonlySet<string>;
@@ -578,33 +581,42 @@ export const ChatTimeline = memo(function ChatTimeline({
   const setupTranscript = use(SandboxSetupTranscriptContext);
   const shownListener = use(TranscriptShownContext);
   const drawsList = rows.length > 0;
-  useLayoutEffect(() => {
-    if (drawsList) shownListener?.mounted();
-  }, [drawsList, shownListener]);
+  const rowsHeld = useRowsHeldUnseen(shownListener);
+  const waitingForRows = drawsList && rowsHeld;
+  const visible = useTileBodyVisibleWhile(waitingForRows);
   // Shown once the list holds the rows it shows at the heights they are drawn
   // at: it can become ready on a first measure its rows have since left, and
   // move them a frame later when it takes their new size.
   const loadedRef = useRef(false);
-  const shownReportedRef = useRef(false);
   const reportShownOnceMeasured = useCallback((): void => {
     const list = listRef.current;
     if (
       shownListener === null ||
       !loadedRef.current ||
-      shownReportedRef.current ||
+      !visible ||
+      shownListener.isShown() ||
       list === null ||
       !listHoldsDrawnSizes(list, rows.length)
     )
       return;
-    shownReportedRef.current = true;
     shownListener.shown();
-  }, [listRef, rows.length, shownListener]);
+  }, [listRef, rows.length, shownListener, visible]);
   const handleLoad = useCallback((): void => {
     loadedRef.current = true;
     reportShownOnceMeasured();
   }, [reportShownOnceMeasured]);
-  const rowsHeld = useRowsHeldUnseen(shownListener);
-  useHoldChatPaint(drawsList && rowsHeld);
+  useLayoutEffect(() => {
+    // An empty timeline unmounts the list. The next one needs its own load.
+    if (!drawsList) {
+      loadedRef.current = false;
+      return;
+    }
+    shownListener?.mounted();
+    // A move can finish after the list loaded. Check its current measurements
+    // when the listener attaches and when a retained tab becomes visible.
+    reportShownOnceMeasured();
+  }, [drawsList, shownListener, reportShownOnceMeasured]);
+  useHoldChatPaint(waitingForRows);
   const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
     string | null
   >(null);
@@ -678,6 +690,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         info.startBuffered,
         info.endBuffered + 1,
         info.start,
+        info.end,
       );
     },
     [onVisibleRowRangeChange],
@@ -1035,14 +1048,11 @@ export const ChatTimeline = memo(function ChatTimeline({
             // tell apart arrive on the same signal. The library treats any row
             // object it cannot prove equal as a structural data change, and while
             // that channel is on it arms an MVCP anchor lock on every such pass.
-            // A held lock stops the library recalculating item positions inline
-            // and defers them to an animation frame; a row that grows is laid out
-            // by the browser immediately while the offsets of the rows after it
-            // are only rewritten a frame later, so the frame in between paints
-            // those rows inside the grown row's band. A streaming reply hands over
-            // a changed array on every token, well inside the lock's 300ms expiry,
-            // so leaving DATA on holds that lock - and that overlap - for the
-            // whole stream.
+            // A held lock anchors every pass on one row and leaves new sizes to
+            // an animation frame; until it runs, the patched library only draws
+            // the rows in their new places. A streaming reply hands over a changed
+            // array on every token, well inside the lock's 300ms expiry, so
+            // leaving DATA on would hold that lock for the whole stream.
             //
             // The rows themselves distinguish the two: a streaming token changes a
             // row's CONTENT in place, while an insert, a removal, a move, or a
@@ -1114,9 +1124,11 @@ function useRowsHeldUnseen(listener: TranscriptShownListener | null): boolean {
 /** Whether the list holds each row it draws at the height it is drawn at. */
 function listHoldsDrawnSizes(list: LegendListRef, rowCount: number): boolean {
   const state = list.getState();
+  let drawn = false;
   for (let index = 0; index < rowCount; index += 1) {
     const element: unknown = state.elementAtIndex(index);
     if (!(element instanceof HTMLElement)) continue;
+    drawn = true;
     const size = state.sizeAtIndex(index);
     if (
       size === undefined ||
@@ -1124,7 +1136,7 @@ function listHoldsDrawnSizes(list: LegendListRef, rowCount: number): boolean {
     )
       return false;
   }
-  return true;
+  return drawn;
 }
 
 /** The list's content box and item box, as Legend List lays them out. */
@@ -1452,9 +1464,9 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 /**
  * The gaps around a row of a bot's conversation. Under every row is the
  * `gap-2` a turn has between items when it is drawn whole, a split turn's
- * inner boundary included; a bubble's actions take no room: the capsule on
- * its top edge rises into the gap above it, which its row's paint clip
- * reaches over (`index.css`). A new run stands apart by
+ * inner boundary included; a bubble's actions take no room: the capsule
+ * stands beside it, which its row's paint clip reaches over (`index.css`). A
+ * new run stands apart by
  * more, above the row that follows a run's end, so a run that grows leaves
  * every row already drawn as it was. A phone's runs stand closer.
  */
@@ -1656,7 +1668,7 @@ function CourierRowContent(props: {
   return (
     <>
       {leading.map((segment) => (
-        <CourierLine key={segment.id} item={segment} />
+        <CourierLine key={segmentKey(segment)} item={segment} />
       ))}
       {received === null ? null : (
         <CourierBotExchangeLine

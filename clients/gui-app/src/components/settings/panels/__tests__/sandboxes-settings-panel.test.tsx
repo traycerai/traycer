@@ -75,6 +75,7 @@ import {
   refusal,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { sandboxesPanelBinding } from "./sandboxes-panel-binding";
 import {
   offlineSandboxHost,
   sandboxHostEntry,
@@ -109,6 +110,10 @@ import {
   menuLines,
   openRowMenu,
 } from "./sandbox-row-menu-fixture";
+import { sandboxUsageAnswer } from "@/components/usage-analytics/__tests__/sandbox-usage-answers";
+import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
+import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
 import { toast } from "sonner";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -267,15 +272,9 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   useHostBinding: () => {
     const authnBinding = requireTeamEnvironmentAuthnBinding();
     const sandboxBinding = mocks.binding ?? mocks.fallbackBinding;
-    return {
-      ...authnBinding,
-      ...(sandboxBinding ?? {}),
-      // The list is cached under its `auth`'s identity, so authn members go onto that object.
-      auth:
-        sandboxBinding === null
-          ? { ...authnBinding.auth }
-          : Object.assign(sandboxBinding.auth, authnBinding.auth),
-    };
+    return sandboxBinding === null
+      ? authnBinding
+      : sandboxesPanelBinding(authnBinding, sandboxBinding);
   },
 }));
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
@@ -752,6 +751,10 @@ const host = {
     | (() =>
         | EnvironmentConfigurationItemWriteResponse
         | Promise<EnvironmentConfigurationItemWriteResponse>),
+  /** The cost card's read by period; `null` answers it with an error. */
+  sandboxUsage: null as
+    | null
+    | ((windowDays: number) => Parameters<typeof sandboxUsageAnswer>[1]),
 };
 let harness: TeamPageHarness | null = null;
 
@@ -797,6 +800,10 @@ function hostPage(): TeamPageHarness {
     }),
     "environment.configuration.items.put": () =>
       host.put === null ? { outcome: "saved", revision: 1 } : host.put(),
+    "host.usage.sandboxSummary": (params) => {
+      if (host.sandboxUsage === null) throw new Error("no sandbox usage");
+      return sandboxUsageAnswer(params, host.sandboxUsage(params.windowDays));
+    },
   });
   return harness;
 }
@@ -1002,6 +1009,7 @@ describe("<SandboxesSettingsPanel />", () => {
     mocks.settingsItems = [];
     mocks.listed = true;
     mocks.listFailed = false;
+    host.sandboxUsage = null;
     mocks.authUser = null;
     mocks.realActions = false;
     mocks.configurations = [{ kind: "personal" }];
@@ -3235,6 +3243,111 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(strip().textContent).toContain("$5.00 today");
     });
 
+    /** One sandbox charged 1.00 on the day `daysAgo` days before today. */
+    function usageCharged(
+      daysAgo: number,
+    ): Parameters<typeof sandboxUsageAnswer>[1] {
+      const date = lastNCalendarDays(
+        daysAgo + 1,
+        getViewerTimeZone(),
+        Date.now(),
+      )[0];
+      return {
+        window: { fromAtMs: 0, toAtMs: Date.now() + 1 },
+        coverage: "complete",
+        sandboxes: [
+          {
+            sandboxId: "sbx-a",
+            settledAmountMc: 1_000,
+            awakeMinutes: 35,
+            suspendedMinutes: 0,
+            label: null,
+            lifetimeAwakeMinutes: 35,
+            days: [{ date, settledAmountMc: 1_000 }],
+          },
+        ],
+      };
+    }
+
+    function noUsage(): Parameters<typeof sandboxUsageAnswer>[1] {
+      return { ...usageCharged(0), sandboxes: [] };
+    }
+
+    function signIn(): void {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: { userId: "user-me", username: "me" },
+      });
+    }
+
+    it("leaves today's figure out once the cost card draws a Today bar", async () => {
+      host.sandboxUsage = () => usageCharged(0);
+      signIn();
+      mocks.costs = costsOf([], 20);
+      renderPanel([row("sbx-a", {})]);
+
+      await screen.findByTestId("sandboxes-cost-chart");
+
+      expect(strip().textContent).not.toContain("$0.02 today");
+    });
+
+    it("shows no cost card to a new account whose only row is the unstarted Automations one", async () => {
+      const windows: number[] = [];
+      host.sandboxUsage = (windowDays) => {
+        windows.push(windowDays);
+        return noUsage();
+      };
+      signIn();
+      mocks.automation = { available: true, sandbox: null, pods: [] };
+      renderPanel([]);
+
+      expect(
+        screen.getByTestId("sandboxes-row-automations-unstarted"),
+      ).toBeDefined();
+      await waitFor(() => expect(windows).toEqual([7, 90]));
+      await waitFor(() =>
+        expect(
+          harness?.queryClient
+            .getQueryCache()
+            .findAll({
+              predicate: (query) =>
+                hostQueryKeys.matchesMethodOnAnyHost(
+                  query.queryKey,
+                  "host.usage.sandboxSummary",
+                ),
+            })
+            .map((query) => query.state.status),
+        ).toEqual(["success", "success"]),
+      );
+      expect(screen.queryByTestId("sandboxes-cost-dashboard")).toBeNull();
+    });
+
+    it("shows the cost card for an account whose only charge is older than the default period", async () => {
+      host.sandboxUsage = (windowDays) =>
+        windowDays === 7 ? noUsage() : usageCharged(14);
+      signIn();
+      const user = userEvent.setup();
+      renderPanel([]);
+
+      const card = within(
+        await screen.findByTestId("sandboxes-cost-dashboard"),
+      );
+      expect(card.getByTestId("sandboxes-cost-total").textContent).toBe(
+        "$0.00",
+      );
+      expect(card.getByText("No sandbox usage in this period.")).toBeDefined();
+      expect(card.getByRole("tab", { name: "7 days" })).toBeDefined();
+      expect(card.getByRole("tab", { name: "90 days" })).toBeDefined();
+
+      await user.click(card.getByRole("tab", { name: "30 days" }));
+
+      await waitFor(() =>
+        expect(card.getByTestId("sandboxes-cost-total").textContent).toBe(
+          "$1.00",
+        ),
+      );
+    });
+
     it("falls back to the listed rows' sum when the server sends no per-environment totals", () => {
       mocks.costs = costsOf([], 20);
       renderPanel([row("sbx-a", {})]);
@@ -3703,6 +3816,7 @@ describe("<SandboxesSettingsPanel />", () => {
     await waitFor(() =>
       expect(page.queryClient.getQueryState(queryKey)?.status).toBe("error"),
     );
+    expect(reads.mock.calls[1]).toEqual(["sandbox-query:reconcile"]);
     const held = lines();
     expect(held[0]).toBe("Awake");
     expect(await menuOfRow(cachedAwake.id)).toEqual(HEALTHY_AWAKE_MENU);
@@ -5314,7 +5428,7 @@ describe("<SandboxesSettingsPanel />", () => {
     it("says nothing runs on a released pod's Destroy when the registry also has it released (V8)", async () => {
       const dialog = await releasedPodDestroy("released");
       expect(dialog.textContent).toContain(
-        "Nothing is running on it. The disk is not recoverable; files on it were never synced anywhere. Published conversations stay readable.",
+        "Nothing is running on it. The disk and its files are lost. Published chat history stays readable.",
       );
     });
 

@@ -98,6 +98,10 @@ import {
   describeLogError,
   describeLogErrorSummary,
 } from "@/lib/logger";
+import {
+  getChatLiveMove,
+  settleChatLiveMoveFromStream,
+} from "@/lib/chats/chat-live-move-state";
 import { CHAT_MOVE_FAILED } from "@/lib/chats/fatal-close-copy";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
@@ -109,8 +113,8 @@ import {
   type ChatSessionStoreHandle,
   type ChatStreamClientFactory,
   type ChatStreamClientHandle,
+  type ProductionChatStream,
 } from "@/stores/chats/chat-session-store";
-import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   hydrateSkeletonForResume,
   primeDurableSkeletonsForResume,
@@ -258,7 +262,7 @@ const computerExpectationReaders = new WeakMap<
 type TestChatStreamClientFactory = (
   epicId: string,
   chatId: string,
-  callbacks: ChatStreamCallbacks,
+  callbacks: ProductionChatStream["callbacks"],
   servingHostId: string,
 ) => ChatStreamClientHandle;
 
@@ -431,9 +435,25 @@ function rebindChatStoreWatches(): void {
       ),
       unsubscribe: () => undefined,
     };
-    watch.unsubscribe = handle.store.subscribe(() => {
+    watch.unsubscribe = handle.store.subscribe((state, previous) => {
       const chat = chatOpenFromItsHost(handle);
       if (chat !== null) noteChatOpenOnItsHost(chat);
+      // Only a new outcome on the destination stream can settle this move.
+      // A cached failure may belong to an earlier attempt at the same host.
+      if (
+        (chat !== null &&
+          ownerStreamVerdict(previous, undefined) !== "snapshot") ||
+        (state.fatalClose?.code === CHAT_MOVE_FAILED &&
+          state.fatalClose !== previous.fatalClose)
+      ) {
+        const move = getChatLiveMove(handle.epicId, handle.chatId);
+        if (
+          move?.accepted &&
+          move.targetHostId === handle.servingHostId &&
+          move.targetHostId === registry.hostIdForHandle(handle)
+        )
+          settleChatLiveMoveFromStream(move, state.fatalClose);
+      }
       retryDeferredEpicParks();
       if (refreshChatCapEligibility(handle, watch)) {
         managedDataByteBudget.noteEligibilityChange();
@@ -2343,6 +2363,8 @@ function useChatSessionBinding(
         heldRecordsLine: () => result.client.heldRecordsLine(),
         requestTranscriptRange: (request) =>
           result.client.requestTranscriptRange(request),
+        requestTurn: (frame) => result.client.requestTurn(frame),
+        rejectRecordStream: () => result.client.rejectRecordStream(),
         requestResnapshot: () => result.client.requestResnapshot(),
         interviewSettlementActionsProtocolSupported: () =>
           result.client.interviewSettlementActionsProtocolSupported(),
@@ -2370,18 +2392,20 @@ function useChatSessionBinding(
           result.client.spokenSendProtocolSupported(),
         queuedWorktreeIntentProtocolSupported: () =>
           result.client.queuedWorktreeIntentProtocolSupported(),
+        sendCheckProtocolSupported: () =>
+          result.client.sendCheckProtocolSupported(),
         accessPublicationProtocolSupported: () =>
           result.client.accessPublicationProtocolSupported(),
         focusedIndexProtocolSupported: () =>
           result.client.focusedIndexProtocolSupported(),
-      };
+      } satisfies ProductionChatStream["client"];
     };
     const factory: ChatStreamClientFactory = (
       factoryEpicId,
       factoryChatId,
       storeCallbacks,
     ) => {
-      const callbacks: ChatStreamCallbacks = {
+      const callbacks: ProductionChatStream["callbacks"] = {
         ...storeCallbacks,
         onConnectionStatus: (status, reason, retryCause, continuity) => {
           // Before the store hears of it, which would tell the person. A

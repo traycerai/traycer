@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { CONNECTOR_LIST_COPY } from "@traycer/protocol/environment/connector-list";
 import type { ConnectorUsageBot } from "@traycer/protocol/environment/connector-usage";
 import { linearDisconnectQuestion } from "@traycer/protocol/environment/linear-standing";
 import type { EnvironmentSecret } from "@traycer/protocol/host/environment-schemas";
@@ -41,6 +42,7 @@ function connectorCredential(
 }
 
 interface RemoveServerDialogProps {
+  readonly githubServer?: { readonly stopsBots: boolean };
   readonly server: EnvironmentMcpServer;
   readonly displayName: string;
   /** Whether the press that opened it was a catalogue service's Disconnect. */
@@ -66,6 +68,13 @@ function useQuestion(props: RemoveServerDialogProps): {
   const personal = useConfigurationIsPersonal();
   const name = useConfigurationName();
   const { displayName, bots, effect } = props;
+  if (props.githubServer)
+    return {
+      title: removeTitle(displayName),
+      reach: props.githubServer.stopsBots
+        ? disconnectReach({ personal, name }, "GitHub", "github", null)
+        : null,
+    };
   if (props.linear)
     return linearDisconnectQuestion(personal ? null : name, bots);
   return props.disconnects
@@ -106,6 +115,11 @@ function useSecretLine(server: EnvironmentMcpServer, linear: boolean) {
   };
 }
 
+function actionLabel(props: RemoveServerDialogProps): string {
+  if (props.githubServer) return CONNECTOR_LIST_COPY.remove;
+  return props.disconnects ? "Disconnect" : REMOVE_SERVER_LABEL;
+}
+
 /** Remove's confirm: where the server goes from, and what its secret does. */
 export function RemoveServerDialog(props: RemoveServerDialogProps): ReactNode {
   const { title, reach } = useQuestion(props);
@@ -130,7 +144,7 @@ export function RemoveServerDialog(props: RemoveServerDialogProps): ReactNode {
       title={title}
       description={reach ?? secret.line}
       cascadeSummary={null}
-      actionLabel={props.disconnects ? "Disconnect" : REMOVE_SERVER_LABEL}
+      actionLabel={actionLabel(props)}
       isPending={props.pending}
       blockedReason={waiting ? "" : null}
       returnFocusTo={props.returnFocusTo}

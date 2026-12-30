@@ -790,14 +790,16 @@ describe("a draft the box has to save itself", () => {
       "a draft already sent without ids",
       4,
       {
-        submission: {
-          epicId: EPIC_ID,
-          artifactType: "canvas",
-          artifactId: ARTIFACT_ID,
-          content: CONTENT,
-          quotedText: "",
-          anchor: { kind: "artifact" },
-        },
+        submissions: [
+          {
+            epicId: EPIC_ID,
+            artifactType: "canvas",
+            artifactId: ARTIFACT_ID,
+            content: CONTENT,
+            quotedText: "",
+            anchor: { kind: "artifact" },
+          },
+        ],
       },
     ],
     ["a draft whose id was already written", 4, { insertedId: "written" }],

@@ -261,6 +261,14 @@ export interface CliEntryOptions {
   readonly refuseBeforeAdmission: (() => Promise<CliError | null>) | null;
   /** The command manages the well-known slot itself, so nothing may refresh it first. */
   readonly skipSlotRefresh: boolean;
+  // Only the full CLI has a doctor. Keep platform service code out of
+  // the long-lived host supervisor's entry.
+  readonly readBlockedDoctorStatus:
+    | ((argv: readonly string[]) => Promise<{
+        readonly details: object;
+        readonly message: string;
+      } | null>)
+    | null;
 }
 
 /**
@@ -314,6 +322,13 @@ export async function runCliEntry(options: CliEntryOptions): Promise<void> {
     // nothing - not even the CLI log.
     const admission = await admitCliInvocation();
     if (admission.kind === "refused") {
+      // Preserve the admission error and exit code even if OS probes fail.
+      const report =
+        options.readBlockedDoctorStatus === null
+          ? null
+          : await options
+              .readBlockedDoctorStatus(process.argv)
+              .catch(() => null);
       if (argvRequestsJson(program)) {
         const event = {
           type: "result",
@@ -321,7 +336,7 @@ export async function runCliEntry(options: CliEntryOptions): Promise<void> {
           error: {
             code: CLI_ERROR_CODES.DATA_MIGRATION_BLOCKED,
             message: admission.message,
-            details: null,
+            details: report?.details ?? null,
           },
           timestamp: new Date().toISOString(),
         };
@@ -330,6 +345,7 @@ export async function runCliEntry(options: CliEntryOptions): Promise<void> {
         writeStderr(
           `traycer: ${admission.message} [code=${CLI_ERROR_CODES.DATA_MIGRATION_BLOCKED}]\n`,
         );
+        if (report !== null) writeStderr(report.message + "\n");
       }
       await finishAndExit(1);
       return;

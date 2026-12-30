@@ -1,30 +1,61 @@
-import type {
-  MoveRow,
-  MoveRowSettingKind,
+import {
+  githubConnectorLabel,
+  githubKeyInPlan,
+} from "@/components/settings/move/connector-labels";
+import { classifyCredential } from "@traycer/protocol/environment/credential-rule";
+import {
+  MOVE_UNSET_TEXT,
+  moveNotInDestinationText,
+  type MoveRow,
 } from "@traycer/protocol/environment/move-plan";
+import type { HostEffectiveSettingsSnapshot } from "@traycer/protocol/host/environment/effective-settings-contracts";
+import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
+import { packIdForHarness } from "@traycer/protocol/host/provider-pack-map";
+import { PROVIDER_ID_VALUES } from "@traycer/protocol/host/provider-ids";
 import type { OnePlanMovePlan } from "@traycer-clients/shared/environment/one-plan-move";
 import { harnessLabel } from "@/components/settings/panels/fallback/fallback-harness-label";
+import { DEFAULT_ENABLED_HARNESS_IDS } from "@/hooks/environment/use-provider-environment-items";
 
-/**
- * The review as the move dialog draws it, built only from the rows authn
- * returned, in the prototype's section order. A connector that several
- * providers hold a copy of is one entry, so the counts here can be lower than
- * the plan's rows.
- */
+export const PLAN_CHANGED_NOTICE =
+  "Settings changed while this review was open — review the updated plan before confirming.";
 
-export interface MoveReviewName {
-  readonly name: string;
-  /** Where a host's own connector is switched off, or that it is the host's own. */
-  readonly detail: string | null;
+export type MoveReviewDestination =
+  | { readonly kind: "local" }
+  | { readonly kind: "personal" }
+  | { readonly kind: "team"; readonly label: string };
+
+export function destinationLabel(destination: MoveReviewDestination): string {
+  switch (destination.kind) {
+    case "local":
+      return "Local";
+    case "personal":
+      return "Personal";
+    case "team":
+      return destination.label;
+  }
 }
 
-/** One line of a list card: a count with the names it stands for, or one setting. */
+export function personalMoveIntro(
+  kind: MoveReviewDestination["kind"],
+): readonly string[] {
+  return kind === "personal"
+    ? [
+        "Computers in Personal share your settings. Your chats still run on the same computers.",
+      ]
+    : [];
+}
+
+export function plannedMoveCount(plan: OnePlanMovePlan): number {
+  return plan.rows.filter((row) => row.category === "move").length;
+}
+
 export interface MoveReviewGroup {
   readonly id: string;
   readonly title: string;
-  readonly names: readonly MoveReviewName[];
-  /** A detected version, under a CLI path. */
-  readonly detail: string | null;
+  readonly lines: readonly string[];
+  readonly variables: readonly string[];
+  readonly connectors: readonly string[];
+  readonly models: readonly string[];
 }
 
 export interface MoveReviewReplacedRow {
@@ -43,484 +74,591 @@ export type MoveReviewSection =
       readonly after: string;
     }
   | {
-      readonly kind: "replaced";
-      readonly heading: string;
-      readonly description: string;
+      readonly kind: "choices";
+      readonly computer: string;
       readonly rows: readonly MoveReviewReplacedRow[];
     }
   | {
-      readonly kind: "lost_skills" | "gain" | "same";
+      readonly kind: "replaced";
+      readonly heading: string;
+      readonly rows: readonly MoveReviewReplacedRow[];
+    }
+  | {
+      readonly kind: "lost_skills" | "gain";
       readonly title: string;
-      readonly names: readonly MoveReviewName[];
+      readonly names: readonly string[];
     }
   | {
-      readonly kind: "stay";
-      readonly heading: string;
-      readonly description: string;
-      readonly groups: readonly MoveReviewGroup[];
-    }
-  | {
-      readonly kind: "move" | "keep" | "depart";
+      readonly kind: "stay" | "move" | "keep" | "depart" | "received";
       readonly heading: string;
       readonly groups: readonly MoveReviewGroup[];
-      /** Under "Cleared on departure" while the host is offline. */
       readonly note: string | null;
     };
 
 export interface MoveReview {
   readonly title: string;
   readonly subtitle: string | null;
+  readonly intro: readonly string[];
   readonly sections: readonly MoveReviewSection[];
   readonly footer: string;
   readonly confirmLabel: string;
 }
 
-export const MOVES_HEADING = "Moves · shared with every host in Personal";
-export const REPLACED_SETTING_COLUMN = "Setting";
-export const REPLACED_CURRENT_COLUMN = "Current";
-export const AFTER_THE_MOVE = "After move";
-export const CLEARED_ON_DEPARTURE = "Cleared on departure";
-export const PLAN_CHANGED_NOTICE =
-  "Settings changed while this review was open — review the updated plan before confirming.";
-
-export function keptAsOwnHeading(hostName: string): string {
-  return `Kept as ${hostName}'s own`;
+function isVariable(row: MoveRow): boolean {
+  return row.settingKind === "variable" || row.settingKind === "provider_env";
 }
 
-/** The owner's words, shown only while the host is offline. */
-export function clearedWhenOnline(hostName: string): string {
-  return `Cleared when ${hostName} is next online`;
+// Only authn can distinguish a missing value from a literal "Unset".
+export function choosableRows(plan: OnePlanMovePlan): MoveRow[] {
+  if (
+    plan.direction !== "local_to_personal" &&
+    plan.direction !== "team_to_personal"
+  )
+    return [];
+  const ids = new Set(plan.choosableRowIds);
+  return plan.rows.filter(
+    (row) => row.category === "replaced" && isVariable(row) && ids.has(row.id),
+  );
 }
 
-function countWord(count: number, one: string, many: string): string {
-  return `${String(count)} ${count === 1 ? one : many}`;
+function variableName(row: MoveRow): string {
+  if (row.settingKind === "variable") return row.label;
+  const prefix = `penv:${row.harnessId ?? ""}::`;
+  return row.key.startsWith(prefix) ? row.key.slice(prefix.length) : row.label;
 }
 
-/** A counted line: its names, in the order authn wrote the rows. */
-type CountedKind = {
-  readonly kinds: readonly MoveRowSettingKind[];
-  readonly one: string;
-  readonly many: string;
-};
-/** Settings shown one line each, under their own label. */
-type EachKind = { readonly kinds: readonly MoveRowSettingKind[] };
-type ListEntry = CountedKind | EachKind;
-
-const ACCOUNTS: CountedKind = {
-  kinds: ["provider_account"],
-  one: "provider account",
-  many: "provider accounts",
-};
-const VARIABLES: CountedKind = {
-  kinds: ["variable"],
-  one: "variable",
-  many: "variables",
-};
-const SHELL: EachKind = { kinds: ["shell"] };
-const PROVIDER_ON: EachKind = { kinds: ["provider_enabled"] };
-const CLI: EachKind = { kinds: ["cli"] };
-const PERMISSIONS: EachKind = { kinds: ["provider_auto_judge"] };
-const OPTIONS: EachKind = { kinds: ["provider_options"] };
-const PROVIDER_VARIABLES: CountedKind = {
-  kinds: ["provider_env"],
-  one: "provider variable",
-  many: "provider variables",
-};
-const MODEL_PROVIDERS: CountedKind = {
-  kinds: ["model_provider", "machine_model_provider"],
-  one: "model provider",
-  many: "model providers",
-};
-const CONNECTORS: CountedKind = {
-  kinds: ["connector", "machine_connector"],
-  one: "connector",
-  many: "connectors",
-};
-const SKILLS: CountedKind = {
-  kinds: ["skill"],
-  one: "skill",
-  many: "skills",
-};
-
-/** The prototype's order for what moves into Personal. */
-const MOVES_ORDER: readonly ListEntry[] = [
-  ACCOUNTS,
-  PROVIDER_ON,
-  CLI,
-  PERMISSIONS,
-  OPTIONS,
-  VARIABLES,
-  SHELL,
-  CONNECTORS,
-  PROVIDER_VARIABLES,
-  MODEL_PROVIDERS,
-];
-
-/** The prototype's order for what a host keeps as its own, and what leaves it. */
-const OWN_ORDER: readonly ListEntry[] = [
-  ACCOUNTS,
-  VARIABLES,
-  SHELL,
-  CONNECTORS,
-  SKILLS,
-  CLI,
-  PERMISSIONS,
-  OPTIONS,
-  MODEL_PROVIDERS,
-  PROVIDER_VARIABLES,
-];
-
-/** Kinds the prototype leaves out of "Already the same": they are per-provider details. */
-const NOT_LISTED_AS_SAME: ReadonlySet<MoveRowSettingKind> = new Set([
-  "cli",
-  "provider_env",
-  "provider_auto_judge",
-  "provider_options",
-  "model_provider",
-  "provider_enabled",
-]);
-
-function plainNames(rows: readonly MoveRow[]): readonly MoveReviewName[] {
-  return rows.map((row) => ({ name: row.label, detail: null }));
-}
-
-/** The provider holding this row's copy of a host's own connector. */
-function copyHolder(row: MoveRow): string | null {
-  const copied =
-    (row.category === "stay" || row.category === "keep") &&
-    row.settingKind === "machine_connector";
-  return copied ? row.harnessId : null;
-}
-
-/** Whether each provider holding a copy has one switched on, by its label. */
-type ProviderCopies = Map<string, boolean>;
-
-function offLine(copies: ProviderCopies): string | null {
-  const off = [...copies].filter(([, on]) => !on).map(([label]) => label);
-  if (off.length === 0) return null;
-  return off.length === copies.size ? "Off" : `Off in ${off.join(", ")}`;
-}
-
-/** One entry per name for provider copies, and one per row for the rest. */
-function reviewNames(rows: readonly MoveRow[]): readonly MoveReviewName[] {
-  const entries: { name: string; copies: ProviderCopies | null }[] = [];
-  const copiesByName = new Map<string, ProviderCopies>();
-  const plain = new Set<string>();
-  for (const row of rows) {
-    const harnessId = copyHolder(row);
-    if (harnessId === null) {
-      entries.push({ name: row.label, copies: null });
-      plain.add(row.label);
-      continue;
-    }
-    const off = row.before === "Off";
-    const name = off ? row.label.replace(/ · Off$/u, "") : row.label;
-    let copies = copiesByName.get(name);
-    if (copies === undefined) {
-      copies = new Map();
-      copiesByName.set(name, copies);
-      entries.push({ name, copies });
-    }
-    const label = harnessLabel(harnessId);
-    copies.set(label, copies.get(label) === true || !off);
+function clearedOnHost(
+  row: MoveRow,
+  snapshot: HostEffectiveSettingsSnapshot | null,
+): boolean {
+  if (row.settingKind === "variable") {
+    return (
+      snapshot?.telemetry.maskedVariableNames?.includes(row.label) === true &&
+      !Object.hasOwn(snapshot.declarative.variables, row.label)
+    );
   }
-  return entries.map(({ name, copies }) => {
-    if (copies === null) return { name, detail: null };
-    // A shared one can carry the same name; this is the host's own.
-    const own = plain.has(name) ? "Installed on this host" : null;
-    const parts = [own, offLine(copies)].filter((part) => part !== null);
-    return { name, detail: parts.length === 0 ? null : parts.join(" · ") };
+  if (row.settingKind !== "provider_env" || row.harnessId === null)
+    return false;
+  const values = snapshot?.declarative.providerEnvOverrides;
+  const name = variableName(row);
+  const canonical = values?.[row.harnessId]?.[name];
+  if (canonical !== undefined) return canonical === null;
+  return row.harnessId === "claude" && values?.["claude-code"]?.[name] === null;
+}
+
+function clearedAtDestination(row: MoveRow): boolean {
+  return (
+    row.settingKind === "variable" &&
+    row.after === null &&
+    row.afterDetail === MOVE_UNSET_TEXT
+  );
+}
+
+function comparison(
+  row: MoveRow,
+  snapshot: HostEffectiveSettingsSnapshot | null,
+): MoveReviewReplacedRow {
+  const shown = (value: string | null) => {
+    if (value === null) return "";
+    return isVariable(row) &&
+      classifyCredential({ name: variableName(row), value }).credentialLike
+      ? "•••"
+      : value;
+  };
+  // The directory can still have the team's old name when the plan arrives.
+  const after = row.after?.startsWith(moveNotInDestinationText(""))
+    ? row.after
+    : shown(row.after);
+  const cleared = clearedAtDestination(row);
+  return {
+    id: row.id,
+    label: row.label,
+    before: clearedOnHost(row, snapshot) ? MOVE_UNSET_TEXT : shown(row.before),
+    after: cleared ? MOVE_UNSET_TEXT : after,
+    beforeDetail: row.beforeDetail,
+    afterDetail: cleared ? null : row.afterDetail,
+  };
+}
+
+interface ReviewContext {
+  readonly enabledAfter: ReadonlyMap<string, boolean>;
+  readonly changingVariables: readonly MoveRow[];
+  readonly snapshot: HostEffectiveSettingsSnapshot | null;
+  readonly computer: string;
+}
+
+const providerOrder: readonly string[] =
+  PROVIDER_ID_VALUES.map(harnessIdOfProvider);
+
+function installedCli(id: string, context: ReviewContext): string {
+  return `the ${harnessLabel(id)} installed on ${context.computer}`;
+}
+
+function removedCliLine(
+  value: string,
+  id: string,
+  context: ReviewContext,
+): string {
+  if (value === "PATH") return `No longer uses ${installedCli(id, context)}`;
+  if (value === "Managed" || value === "Managed · Latest")
+    return "No longer uses the managed version";
+  if (value.startsWith("Managed · "))
+    return `No longer uses version ${value.slice("Managed · ".length)}`;
+  return `No longer uses ${value}`;
+}
+
+function cliLine(
+  row: MoveRow,
+  id: string,
+  context: ReviewContext,
+): string | null {
+  const value = row.after ?? row.before;
+  if (row.category === "depart" && value !== null)
+    return removedCliLine(value, id, context);
+  if (value === "Managed") return null;
+  // A PATH-only provider has no managed alternative to call out.
+  if (
+    value === "PATH" &&
+    (row.category === "same" || row.category === "keep") &&
+    packIdForHarness(id) === null
+  )
+    return null;
+  const installed =
+    context.snapshot?.declarative.cliSelections[id]?.selection === "path";
+  if (
+    value === "PATH" ||
+    (installed && (row.category === "stay" || row.category === "keep"))
+  )
+    return `Uses ${installedCli(id, context)}`;
+  return value === null ? row.label : `Uses ${value}`;
+}
+
+function providerStatesAfterMove(
+  snapshot: HostEffectiveSettingsSnapshot | null,
+  rows: readonly MoveRow[],
+): ReadonlyMap<string, boolean> {
+  const states = new Map(
+    snapshot === null
+      ? []
+      : Object.entries(snapshot.declarative.providerEnabled),
+  );
+  for (const row of rows) {
+    if (
+      row.settingKind === "provider_enabled" &&
+      row.harnessId !== null &&
+      row.after !== null
+    )
+      states.set(row.harnessId, row.after === "On");
+  }
+  return states;
+}
+
+// The snapshot names the source of a connection, but not the name of the
+// variable. Only claim continuity when the move preserves that source.
+function keepsEnvironmentConnection(
+  harnessId: string,
+  model: string,
+  context: ReviewContext,
+): boolean {
+  if (context.enabledAfter.get(harnessId) === false) return false;
+  const local = context.snapshot?.declarative.providerEnvOverrides[harnessId];
+  return !context.changingVariables.some((change) => {
+    if (change.harnessId !== null && change.harnessId !== harnessId)
+      return false;
+    const name = variableName(change);
+    if (model === "openai" && name !== "OPENAI_API_KEY") return false;
+    return change.harnessId !== null || local?.[name] === undefined;
   });
+}
+
+function modelLine(
+  row: MoveRow,
+  label: string,
+  context: ReviewContext,
+): string {
+  const model = label.replace(/ · Hidden$/u, "");
+  const name = model === "openai" ? "OpenAI" : model;
+  if ((row.after ?? row.before) === "Hidden") return `${name} · Hidden`;
+  if (row.category === "depart" || row.category === "gain") return name;
+  const source = context.snapshot?.declarative.modelProviders.find(
+    (entry) =>
+      entry.harnessId === row.harnessId && entry.modelProviderId === model,
+  );
+  if (!source || source.hidden) return name;
+  // Configuration alone is not evidence of a connection.
+  return source.sourceKind === "oauth" ||
+    source.sourceKind === "api_key" ||
+    (source.sourceKind === "env" &&
+      keepsEnvironmentConnection(source.harnessId, model, context))
+    ? `Connected to ${name}`
+    : name;
+}
+
+function accountAndStatus(
+  id: string,
+  rows: readonly MoveRow[],
+  context: ReviewContext,
+): string[] {
+  const accounts = rows.filter((row) => row.settingKind === "provider_account");
+  const lines: string[] = [];
+  if (accounts.length > 0) {
+    const names = accounts.flatMap((row) => {
+      const name = row.after ?? row.before ?? row.label;
+      // Move has one joined row per provider. The source still has the
+      // individual profiles, including multiple folders with the same name.
+      if (row.category === "move") {
+        const profiles = context.snapshot?.declarative.providerAccounts?.filter(
+          (account) => account.harnessId === id,
+        );
+        if (profiles?.length) return profiles.map((account) => account.label);
+      }
+      return [name];
+    });
+    const counts = new Map<string, number>();
+    for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    const labels = [...counts]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, count]) => (count === 1 ? name : `${name} (${count})`));
+    // The destination supplies a single, already sorted list for gain and same.
+    const plural =
+      names.length > 1 ||
+      accounts.some(
+        (row) =>
+          (row.category === "gain" || row.category === "same") &&
+          row.after?.includes(", "),
+      );
+    lines.push(`${plural ? "Accounts" : "Account"}: ${labels.join(", ")}`);
+  }
+  const enabled = rows.find((row) => row.settingKind === "provider_enabled");
+  if (enabled)
+    lines.push(
+      (enabled.after ?? enabled.before) === "Off" ? "Turned off" : "Turned on",
+    );
+  else if (
+    !DEFAULT_ENABLED_HARNESS_IDS.has(id) &&
+    rows.some((row) => row.category === "keep") &&
+    context.snapshot?.declarative.providerEnabled[id] === true
+  )
+    lines.push("Turned on");
+  return lines;
+}
+
+function settingLine(
+  row: MoveRow,
+  label: string,
+  id: string,
+  context: ReviewContext,
+): string | null {
+  if (row.settingKind === "cli") return cliLine(row, id, context);
+  const value = row.after ?? row.before;
+  if (row.settingKind === "provider_auto_judge" && value === "Traycer's judge")
+    return null;
+  if (value === null) return label;
+  return row.settingKind === "provider_options"
+    ? `${label} · ${value}`
+    : `Permissions · ${value}`;
+}
+
+function providerSettingLabel(title: string, label: string): string {
+  const prefix = `${title} · `;
+  return label.startsWith(prefix) ? label.slice(prefix.length) : label;
+}
+
+function providerGroup(
+  id: string,
+  rows: readonly MoveRow[],
+  context: ReviewContext,
+): MoveReviewGroup {
+  const title = harnessLabel(id);
+  const lines = accountAndStatus(id, rows, context);
+  const cleared: string[] = [];
+  const variables: string[] = [];
+  const connectors: string[] = [];
+  const disabled: string[] = [];
+  const models: string[] = [];
+  for (const row of rows) {
+    const label = providerSettingLabel(title, row.label);
+    switch (row.settingKind) {
+      case "provider_account":
+      case "provider_enabled":
+        break;
+      case "cli":
+      case "provider_auto_judge":
+      case "provider_options": {
+        const line = settingLine(row, label, id, context);
+        if (line !== null) lines.push(line);
+        break;
+      }
+      case "provider_env": {
+        const name = variableName(row);
+        if (staysCleared(row, context)) cleared.push(`${name} stays cleared`);
+        else variables.push(name);
+        break;
+      }
+      case "connector":
+      case "machine_connector":
+        if ((row.after ?? row.before) === "Off")
+          disabled.push(connectorName(row, label));
+        else connectors.push(connectorName(row, label));
+        break;
+      case "machine_model_provider":
+      case "model_provider":
+        models.push(modelLine(row, label, context));
+        break;
+      default:
+        lines.push(label);
+    }
+  }
+  return {
+    id,
+    title,
+    lines: [...lines, ...cleared],
+    variables,
+    connectors: [...connectors, ...disabled],
+    models,
+  };
+}
+
+function staysCleared(row: MoveRow, context: ReviewContext): boolean {
+  return (
+    (row.category === "stay" && row.after === MOVE_UNSET_TEXT) ||
+    (row.category === "keep" && clearedOnHost(row, context.snapshot))
+  );
+}
+
+function connectorName(row: MoveRow, label: string): string {
+  const state = row.after ?? row.before;
+  const display = row.category === "depart" ? label : row.label;
+  if (!state?.startsWith("Off")) return display;
+  // The planner appends the state to shared move/keep labels and to
+  // disabled machine connectors, but gain and same carry only the name.
+  const suffix = ` · ${state}`;
+  const name = display.endsWith(suffix)
+    ? display.slice(0, -suffix.length)
+    : display;
+  return `${name} (off${state.slice(3)})`;
 }
 
 function groupsOf(
   rows: readonly MoveRow[],
-  order: readonly ListEntry[],
-): readonly MoveReviewGroup[] {
+  context: ReviewContext,
+): MoveReviewGroup[] {
+  const providers = new Map<string, MoveRow[]>();
+  const shared = new Map<string, MoveRow[]>();
+  for (const row of rows) {
+    const groups = row.harnessId === null ? shared : providers;
+    const key = row.harnessId ?? row.settingKind;
+    const group = groups.get(key);
+    if (group) group.push(row);
+    else groups.set(key, [row]);
+  }
   const groups: MoveReviewGroup[] = [];
-  for (const entry of order) {
-    const matched = rows.filter((row) => entry.kinds.includes(row.settingKind));
-    if (matched.length === 0) continue;
-    if ("one" in entry) {
-      const names = reviewNames(matched);
+  for (const id of new Set([...providerOrder, ...providers.keys()])) {
+    const entries = providers.get(id);
+    if (!entries) continue;
+    const group = providerGroup(id, entries, context);
+    // An ordinary managed CLI or default permission is implicit in the provider.
+    if (
+      [group.lines, group.variables, group.connectors, group.models].some(
+        (items) => items.length > 0,
+      )
+    )
+      groups.push(group);
+  }
+  for (const [kind, entries] of shared) {
+    const names = entries.map((row) => row.label);
+    const base = {
+      id: `shared:${kind}`,
+      models: [],
+      variables: [],
+      connectors: [],
+      lines: [],
+    };
+    if (kind === "variable")
       groups.push({
-        id: entry.kinds[0] ?? entry.one,
-        title: countWord(names.length, entry.one, entry.many),
-        names,
-        detail: null,
+        ...base,
+        title: "Variables",
+        variables: entries.map((row) =>
+          clearedOnHost(row, context.snapshot) ||
+          clearedAtDestination(row) ||
+          row.beforeDetail === MOVE_UNSET_TEXT
+            ? `${row.label} · ${MOVE_UNSET_TEXT}`
+            : row.label,
+        ),
       });
-      continue;
-    }
-    for (const row of matched)
+    else if (kind === "connector")
       groups.push({
-        id: row.id,
-        title: row.label,
-        names: [],
-        detail: row.afterDetail ?? row.beforeDetail,
+        ...base,
+        title: "Connectors",
+        connectors: entries.map((row) => connectorName(row, row.label)),
       });
+    else if (kind === "skill")
+      groups.push({ ...base, title: "Skills", lines: names });
+    else if (kind === "shell")
+      groups.push({
+        ...base,
+        title: "Shell",
+        lines: entries.map((row) => row.after ?? row.before ?? row.label),
+      });
+    else
+      for (const row of entries)
+        groups.push({ ...base, id: row.id, title: row.label });
   }
   return groups;
 }
 
-/** What the groups show: each named entry, and each setting on its own line. */
-function shownCount(groups: readonly MoveReviewGroup[]): number {
-  return groups.reduce(
-    (total, group) => total + Math.max(group.names.length, 1),
-    0,
-  );
-}
-
-/** The moves the review lists; a store of another version may name others. */
-function listedMoves(plan: OnePlanMovePlan): readonly MoveRow[] {
-  return rowsIn(plan, "move").filter((row) =>
-    MOVES_ORDER.some((entry) => entry.kinds.includes(row.settingKind)),
-  );
-}
-
-/** How many moves the review promised, as its subtitle counts them. */
-export function plannedMoveCount(plan: OnePlanMovePlan): number {
-  return listedMoves(plan).length;
-}
-
-function rowsIn(
-  plan: OnePlanMovePlan,
-  category: MoveRow["category"],
-): readonly MoveRow[] {
-  return plan.rows.filter((row) => row.category === category);
-}
-
-/** Where the review sends the host, as its title and Confirm name it. */
-export type MoveReviewDestination =
-  | { readonly kind: "local" }
-  | { readonly kind: "personal" }
-  | { readonly kind: "team"; readonly label: string };
-
-export function destinationLabel(destination: MoveReviewDestination): string {
-  switch (destination.kind) {
-    case "local":
-      return "Local";
-    case "personal":
-      return "Personal";
-    case "team":
-      return destination.label;
-  }
-}
-
-interface MoveReviewBase {
-  readonly title: string;
-  readonly footer: string;
-  readonly confirmLabel: string;
-}
-
-function isSkill(row: MoveRow): boolean {
-  return row.settingKind === "skill";
-}
-
-/**
- * What the computer loses. Both sides can have a skill of their own by one
- * name: that name stands once, under what the computer gets ({@link gainNames}).
- */
-function lossesIn(
-  plan: OnePlanMovePlan,
-  category: "replaced" | "depart",
-): readonly MoveRow[] {
-  const got = new Set(
-    rowsIn(plan, "gain")
-      .filter(isSkill)
-      .map((row) => row.label),
-  );
-  return rowsIn(plan, category).filter(
-    (row) => !isSkill(row) || !got.has(row.label),
-  );
-}
-
-function gainNames(
-  plan: OnePlanMovePlan,
-  sourceLabel: string,
-): readonly MoveReviewName[] {
-  const had = new Set(
-    [...rowsIn(plan, "replaced"), ...rowsIn(plan, "depart")]
-      .filter(isSkill)
-      .map((row) => row.label),
-  );
-  return rowsIn(plan, "gain").map((row) => ({
-    name:
-      isSkill(row) && had.has(row.label)
-        ? `${row.label} · instead of ${sourceLabel}'s`
-        : row.label,
-    detail: null,
-  }));
-}
-
-function namesSection(
-  kind: "lost_skills" | "gain" | "same",
-  title: string,
-  names: readonly MoveReviewName[],
-): MoveReviewSection {
-  return { kind, title: `${title} · ${String(names.length)}`, names };
-}
-
-function buildLocalMoveReview(input: {
-  readonly plan: OnePlanMovePlan;
-  readonly hostName: string;
-  readonly gains: readonly MoveReviewName[];
-  readonly base: MoveReviewBase;
-  readonly sections: MoveReviewSection[];
-}): MoveReview {
-  const { plan, hostName, gains, base, sections } = input;
-  if (plan.direction === "team_to_local") {
-    sections.push({
-      kind: "depart",
-      heading: CLEARED_ON_DEPARTURE,
-      groups: groupsOf(lossesIn(plan, "depart"), OWN_ORDER),
-      note: plan.summary.offlineWipePending
-        ? clearedWhenOnline(hostName)
-        : null,
-    });
-    if (gains.length > 0)
-      sections.push(namesSection("gain", "From Personal", gains));
-    return { ...base, subtitle: null, sections };
-  }
-  sections.push({
-    kind: "keep",
-    heading: keptAsOwnHeading(hostName),
-    groups: groupsOf(rowsIn(plan, "keep"), OWN_ORDER),
-    note: null,
-  });
-  return {
-    ...base,
-    subtitle: `${hostName} keeps what it uses now`,
-    sections,
-  };
-}
-
-function cloudReviewSubtitle(input: {
-  readonly destinationKind: "personal" | "team";
-  readonly moveCount: number;
-  readonly stayCount: number;
-  readonly replacedCount: number;
-  readonly sameCount: number;
-}): string | null {
-  const { destinationKind, moveCount, stayCount, replacedCount, sameCount } =
-    input;
-  const movePart =
-    moveCount > 0
-      ? `${countWord(moveCount, "setting", "settings")} ${moveCount === 1 ? "moves" : "move"}`
-      : "";
-  const stayPart =
-    stayCount > 0
-      ? `${countWord(stayCount, "item", "items")} ${stayCount === 1 ? "stays" : "stay"} host-only`
-      : "";
-  const replacedPart =
-    replacedCount > 0
-      ? `${countWord(replacedCount, "setting", "settings")} replaced`
-      : "";
-  const samePart =
-    sameCount > 0
-      ? `${countWord(sameCount, "setting", "settings")} already the same`
-      : "";
-  const parts =
-    destinationKind === "personal"
-      ? [movePart, stayPart, replacedPart]
-      : [replacedPart, stayPart, samePart];
-  const subtitle = parts.filter((part) => part.length > 0).join(" · ");
-  return subtitle.length > 0 ? subtitle : null;
-}
-
-function remoteAccessChanged(plan: OnePlanMovePlan, remote: MoveRow): boolean {
-  return (
-    (remote.before ?? "") !== (remote.after ?? "") ||
-    plan.direction === "team_to_team"
-  );
+function reviewSubtitle(
+  destination: MoveReviewDestination,
+  direction: OnePlanMovePlan["direction"],
+  hostName: string,
+  removed: readonly MoveRow[],
+): string | null {
+  if (destination.kind === "team")
+    return `This computer will use ${destination.label}'s settings.`;
+  if (direction === "personal_to_local" && removed.length === 0)
+    return `${hostName} keeps what it uses now.`;
+  return null;
 }
 
 export function buildMoveReview(input: {
   readonly plan: OnePlanMovePlan;
   readonly hostName: string;
-  /** Whose settings and skills the computer uses now: a team's name, or "Personal", also while it is Local. */
   readonly sourceLabel: string;
   readonly destination: MoveReviewDestination;
+  readonly snapshot?: HostEffectiveSettingsSnapshot | null;
+  readonly keptRowIds?: ReadonlySet<string>;
+  readonly githubLogins?: ReadonlyMap<string, string>;
 }): MoveReview {
-  const { plan, hostName, sourceLabel, destination } = input;
+  const { plan, hostName, sourceLabel, destination, snapshot = null } = input;
   const dn = destinationLabel(destination);
+  const computer = snapshot?.hostOs === "macos" ? "this Mac" : "this computer";
   const sections: MoveReviewSection[] = [];
-  const remote = rowsIn(plan, "remote_access").at(0);
-  if (remote !== undefined && remoteAccessChanged(plan, remote)) {
+  const displayRows = plan.rows.map((row) => {
+    const key = githubKeyInPlan(row);
+    return key === undefined
+      ? row
+      : {
+          ...row,
+          label: row.label.replace(key, () =>
+            githubConnectorLabel(key, input.githubLogins),
+          ),
+        };
+  });
+  const rowsIn = (category: MoveRow["category"]) =>
+    displayRows.filter((row) => row.category === category);
+  for (const remote of rowsIn("remote_access")) {
+    if (remote.before === remote.after && plan.direction !== "team_to_team")
+      continue;
+    const reach = (value: string | null) =>
+      value === "Your devices" ? "Only you" : (value ?? "");
     sections.push({
       kind: "remote_access",
-      before: remote.before ?? "",
-      after: remote.after ?? "",
+      before: reach(remote.before),
+      after: reach(remote.after),
     });
   }
-  const base: MoveReviewBase = {
-    title: `Move ${hostName} to ${dn}`,
-    footer: plan.summary.footerNote,
-    confirmLabel: `Move to ${dn}`,
-  };
-
-  const gains = gainNames(plan, sourceLabel);
-  if (destination.kind === "local") {
-    return buildLocalMoveReview({ plan, hostName, gains, base, sections });
-  }
-
-  const losses = lossesIn(plan, "replaced");
-  const lostSkills = losses.filter(isSkill);
-  const replaced = losses.filter((row) => !isSkill(row));
-  const stays = groupsOf(rowsIn(plan, "stay"), OWN_ORDER);
-  const stayCount = shownCount(stays);
-  const moves = listedMoves(plan);
-  const same = rowsIn(plan, "same").filter(
-    (row) => !NOT_LISTED_AS_SAME.has(row.settingKind),
+  const choices = choosableRows(plan);
+  if (choices.length)
+    sections.push({
+      kind: "choices",
+      computer,
+      rows: choices.map((row) => comparison(row, snapshot)),
+    });
+  const choiceIds = new Set(choices.map((row) => row.id));
+  const changes = rowsIn("replaced").filter(
+    (row) => row.settingKind !== "skill" && !choiceIds.has(row.id),
   );
-  if (replaced.length > 0)
+  if (changes.length)
     sections.push({
       kind: "replaced",
-      heading: `Replaced by ${dn}`,
-      description: `${dn}'s values will replace these on this host.`,
-      rows: replaced.map((row) => ({
-        id: row.id,
-        label: row.label,
-        before: row.before ?? "",
-        beforeDetail: row.beforeDetail,
-        after: row.after ?? "",
-        afterDetail: row.afterDetail,
-      })),
+      heading: `Changes to ${dn}'s settings`,
+      rows: changes.map((row) => comparison(row, snapshot)),
     });
-  if (lostSkills.length > 0)
-    sections.push(
-      namesSection(
-        "lost_skills",
-        `Skills not in ${dn}`,
-        plainNames(lostSkills),
+
+  const skills = (category: MoveRow["category"]) =>
+    rowsIn(category)
+      .filter((row) => row.settingKind === "skill")
+      .map((row) => row.label);
+  const gained = skills("gain");
+  const had = new Set([...skills("replaced"), ...skills("depart")]);
+  const got = new Set(gained);
+  const lost = skills("replaced").filter((name) => !got.has(name));
+  if (lost.length)
+    sections.push({
+      kind: "lost_skills",
+      title: `Skills not in ${dn}`,
+      names: lost,
+    });
+
+  const enabledAfter = providerStatesAfterMove(snapshot, plan.rows);
+  const changingVariables = plan.rows.filter(
+    (row) =>
+      isVariable(row) &&
+      (row.category === "gain" ||
+        row.category === "depart" ||
+        (row.category === "replaced" && !input.keptRowIds?.has(row.id))),
+  );
+  const list = (
+    kind: "stay" | "move" | "keep" | "depart" | "received",
+    heading: string,
+    rows: MoveRow[],
+  ) => {
+    const groups = groupsOf(rows, {
+      snapshot,
+      computer,
+      changingVariables,
+      enabledAfter,
+    });
+    const note =
+      kind === "depart" && plan.summary.offlineWipePending
+        ? `Removed when ${hostName} is next online`
+        : null;
+    if (groups.length || note !== null)
+      sections.push({ kind, heading, groups, note });
+  };
+  const removed = rowsIn("depart");
+  list(
+    "depart",
+    `Removed from ${computer}`,
+    removed.filter((row) => row.settingKind !== "skill" || !got.has(row.label)),
+  );
+  const from = `From ${destination.kind === "local" ? "Personal" : dn}`;
+  if (gained.length)
+    sections.push({
+      kind: "gain",
+      title: from,
+      names: gained.map((name) =>
+        had.has(name) ? `${name} · instead of ${sourceLabel}'s` : name,
       ),
-    );
-  if (gains.length > 0)
-    sections.push(namesSection("gain", `From ${dn}`, gains));
-  if (stays.length > 0)
-    sections.push({
-      kind: "stay",
-      heading: `Stays on this host only · ${countWord(stayCount, "item", "items")}`,
-      description: `These stay local to this host and aren't shared with ${dn}.`,
-      groups: stays,
     });
-  if (moves.length > 0)
-    sections.push({
-      kind: "move",
-      heading: MOVES_HEADING,
-      groups: groupsOf(moves, MOVES_ORDER),
-      note: null,
-    });
-  if (same.length > 0)
-    sections.push(namesSection("same", "Already the same", plainNames(same)));
+  list(
+    "received",
+    from,
+    rowsIn("gain").filter((row) => row.settingKind !== "skill"),
+  );
+  list("move", "Shared with your computers in Personal", rowsIn("move"));
+  list(
+    "stay",
+    `Stays the same on ${computer}`,
+    displayRows.filter(
+      (row) => row.category === "stay" || row.category === "same",
+    ),
+  );
+  list("keep", `Kept on ${computer}`, rowsIn("keep"));
+
+  const intro = personalMoveIntro(destination.kind);
   return {
-    ...base,
-    subtitle: cloudReviewSubtitle({
-      destinationKind: destination.kind,
-      moveCount: moves.length,
-      stayCount,
-      replacedCount: replaced.length,
-      sameCount: same.length,
-    }),
+    title: `Move ${hostName} to ${dn}`,
+    subtitle: reviewSubtitle(destination, plan.direction, hostName, removed),
+    intro:
+      destination.kind === "personal" && plan.rows.length === 0
+        ? [...intro, "There are no settings to move."]
+        : intro,
     sections,
+    footer: plan.summary.footerNote.replace(
+      `You can move ${hostName} `,
+      "You can move it ",
+    ),
+    confirmLabel: `Move to ${dn}`,
   };
 }

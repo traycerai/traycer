@@ -51,11 +51,16 @@ import {
   type SurfaceNotificationIndicators,
   type UnreadLocalFailures,
 } from "@/stores/notifications/notification-indicator-state";
-import { useCommGraphSpeed } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  useCommGraphCursor,
+  useCommGraphSpeed,
+} from "@/stores/epics/comm-graph-timeline-store";
 import type { CommGraphCanvasProps } from "@/components/epic-canvas/comm-graph/comm-graph-canvas";
 import {
   aggregateCommGraphEdges,
+  commGraphLocalEnds,
   commGraphPairRows,
+  emptyCommGraphPair,
   type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
 import { useCommGraphDetail } from "@/components/epic-canvas/comm-graph/use-comm-graph-detail";
@@ -64,10 +69,7 @@ import type {
   CommGraphTileCamera,
   CommGraphTileViewState,
 } from "@/stores/epics/canvas/types";
-import {
-  DEFAULT_COMM_GRAPH_VIEW,
-  isDefaultCommGraphView,
-} from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
+import { isDefaultCommGraphView } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { CommGraphAgentDetailSurface } from "@/components/epic-canvas/comm-graph/comm-graph-agent-detail-surface";
 import {
   CommGraphCanvasControls,
@@ -75,7 +77,11 @@ import {
   type CommGraphLegend,
 } from "@/components/epic-canvas/comm-graph/comm-graph-canvas-controls";
 import { CommGraphBody } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
-import { CommGraphNoticeFrame } from "@/components/epic-canvas/comm-graph/comm-graph-notice";
+import {
+  CommGraphNotice,
+  CommGraphNoticeFrame,
+} from "@/components/epic-canvas/comm-graph/comm-graph-notice";
+import { commGraphNoticeState } from "@/lib/comm-graph/comm-graph-notice-state";
 import { CommGraphQuietLine } from "@/components/epic-canvas/comm-graph/comm-graph-quiet-line";
 import { CommGraphThreadPanel } from "@/components/epic-canvas/comm-graph/comm-graph-thread-panel";
 import { OFFICE_ENVELOPE_TINTS } from "@/components/epic-canvas/comm-graph/office/office-envelope-tints";
@@ -117,6 +123,7 @@ import {
 import { createCommGraphFindAdapter } from "@/components/epic-canvas/comm-graph/comm-graph-find-adapter";
 import { useRegisterTileFindAdapter } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { commGraphPlaybackPace } from "@/lib/comm-graph/comm-graph-transport";
+import type { CommGraphHeldFeed } from "@/lib/comm-graph/held-feed";
 import { agentAppearance } from "@/lib/comm-graph/office/office-appearance";
 import { sameTaskChatHost } from "@/components/task-bots/task-chat-mark";
 import { useTaskBotAppearances } from "@/components/task-bots/use-task-chat-mark";
@@ -138,6 +145,7 @@ import {
 import {
   officeLodForZoom,
   OFFICE_LOD_COUNT,
+  OFFICE_LOD_OFFICE_ZOOM,
 } from "@/lib/comm-graph/office/office-lod";
 import { commGraphNamedAgentIds } from "@/lib/comm-graph/comm-graph-picture";
 import { partitionOfficePopulation } from "@/lib/comm-graph/office/office-population";
@@ -384,7 +392,11 @@ function panToward(args: {
 interface OfficeRuntime {
   readonly getCamera: () => OfficeCamera;
   readonly getViewport: () => ScreenSize;
-  readonly setViewport: (next: ScreenSize) => void;
+  readonly setViewport: (
+    next: ScreenSize,
+    tileWidth: number,
+  ) => (OfficePoint & { readonly storedX: number }) | null;
+  readonly cameraForStore: (camera: OfficeCamera) => CommGraphTileCamera;
   /** Rebuilt every frame from the scene, so hit-testing follows the drawing. */
   readonly getHitRegions: () => ReadonlyArray<OfficeHitRegion>;
   readonly setHitRegions: (next: ReadonlyArray<OfficeHitRegion>) => void;
@@ -435,20 +447,9 @@ interface OfficeRuntime {
   readonly setActivePan: (next: CameraPan | null) => void;
   readonly isAutoPanEnabled: () => boolean;
   readonly enableAutoPan: () => void;
-  readonly isAutoFitEnabled: () => boolean;
-  /**
-   * Pressing Fit is the person ASKING for the fitted framing, so the tile goes
-   * back to keeping it: until the camera is taken again, a floor or a viewport
-   * that changes re-frames exactly as an unframed tile's does. Without this a
-   * Fit after any zoom or pan is a one-off, and the next resize crops the
-   * framing the person just asked for.
-   */
-  readonly enableAutoFit: () => void;
-  /**
-   * A person took the camera: stop following the action until the next Play,
-   * stop re-fitting for good, and abandon any move in flight rather than
-   * fighting it. A find gesture counts - it is the user aiming the camera.
-   */
+  readonly hasManualCamera: () => boolean;
+  readonly takeOpeningFrame: (settledPicture: boolean) => boolean;
+  /** A person took the camera; stop opening or following action until Play. */
   readonly takeManualControl: () => void;
   /**
    * The last input the scene was synced with, so the frame loop can re-sync a
@@ -526,6 +527,7 @@ function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
   // centred against before the hide - this holds the last NONZERO size so a
   // resized restore recentres from it, not from the 0x0 in between.
   let lastMeasuredViewport: ScreenSize = { width: 0, height: 0 };
+  let panelOffsetX = 0;
   let hitRegions: ReadonlyArray<OfficeHitRegion> = [];
   let envelopeRegions: ReadonlyArray<OfficeEnvelopeHitRegion> = [];
   let drawnFrame = false;
@@ -539,7 +541,8 @@ function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
   let playing = false;
   let activePan: CameraPan | null = null;
   let autoPanEnabled = true;
-  let autoFitEnabled = isDefaultCommGraphView(view);
+  let framing: "unframed" | "fallback" | "picture" | "manual" =
+    isDefaultCommGraphView(view) ? "unframed" : "manual";
   let sceneInput: OfficeSceneInput | null = null;
   let scene: OfficeScene | null = null;
   let eligible = false;
@@ -557,27 +560,40 @@ function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
   return {
     getCamera: () => camera,
     getViewport: () => viewport,
-    setViewport: (next) => {
+    cameraForStore: ({ x, y, zoom }) => ({ x: x - panelOffsetX, y, zoom }),
+    setViewport: (next, tileWidth) => {
       viewport = next;
       // A degenerate box (a hidden tile's resize callback reports 0x0) is not
       // a box to centre in, and leaving `lastMeasuredViewport` untouched is
       // what lets the resized restore below recentre from the pre-hide size
       // rather than skipping because `prev` went to zero mid-hide.
-      if (next.width <= 0 || next.height <= 0) return;
+      if (next.width <= 0 || next.height <= 0) return null;
       const prev = lastMeasuredViewport;
       lastMeasuredViewport = next;
-      // A pan already resolved against the old box keeps its focus centred as
-      // the box resizes under it - the detail panel opening beside the floor,
-      // or a pane returning at a new size after a hide, is the resize that
-      // would otherwise strand a just-aimed agent at its pre-resize endpoint.
-      if (
-        activePan !== null &&
-        prev.width > 0 &&
-        prev.height > 0 &&
-        (prev.width !== next.width || prev.height !== next.height)
-      ) {
-        activePan = recenterActivePan(activePan, prev, next);
+      // Move in canvas coordinates. Save in whole-tile coordinates, where
+      // a panel changes neither the camera's centre nor its saved position.
+      const offset = (next.width - tileWidth) / 2;
+      const panelShift = offset - panelOffsetX;
+      panelOffsetX = offset;
+      if (!drawnFrame) {
+        if (framing === "manual") camera.x += panelShift;
+        return null;
       }
+      if (panelShift === 0 && !isNewViewport(next, prev)) return null;
+      const dx = (next.width - prev.width) / 2;
+      const dy = (next.height - prev.height) / 2;
+      camera.x += dx;
+      camera.y += dy;
+      if (activePan !== null) {
+        activePan = {
+          ...activePan,
+          fromX: activePan.fromX + dx,
+          fromY: activePan.fromY + dy,
+          toX: activePan.toX + dx,
+          toY: activePan.toY + dy,
+        };
+      }
+      return { x: dx, y: dy, storedX: dx - panelShift };
     },
     getHitRegions: () => hitRegions,
     setHitRegions: (next) => {
@@ -633,9 +649,12 @@ function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
     enableAutoPan: () => {
       autoPanEnabled = true;
     },
-    isAutoFitEnabled: () => autoFitEnabled,
-    enableAutoFit: () => {
-      autoFitEnabled = true;
+    hasManualCamera: () => framing === "manual",
+    takeOpeningFrame: (settledPicture) => {
+      if (framing !== "unframed" && !(framing === "fallback" && settledPicture))
+        return false;
+      framing = settledPicture ? "picture" : "fallback";
+      return true;
     },
     getSceneInput: () => sceneInput,
     setSceneInput: (next) => {
@@ -689,7 +708,7 @@ function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
     },
     takeManualControl: () => {
       autoPanEnabled = false;
-      autoFitEnabled = false;
+      framing = "manual";
       activePan = null;
       pendingPan = null;
     },
@@ -754,6 +773,12 @@ function fitCamera(floor: OfficeSize, viewport: ScreenSize): OfficeCamera {
     x: (viewport.width - floor.width * zoom) / 2,
     y: (viewport.height - floor.height * zoom) / 2,
   };
+}
+
+/** Keep the framed point inside the floor, centring any axis that already fits. */
+function openingOffset(view: number, floor: number, focus: number): number {
+  const edge = view - floor;
+  return edge >= 0 ? edge / 2 : Math.max(edge, Math.min(0, view / 2 - focus));
 }
 
 function isOnScreen(
@@ -896,33 +921,6 @@ function shiftActivePan(runtime: OfficeRuntime, shift: OfficePoint): void {
     fromY: pan.fromY - shift.y * pan.fromZoom,
     toY: pan.toY - shift.y * pan.toZoom,
   });
-}
-
-/**
- * Keeps an in-flight pan's DESTINATION centred on its focus when the viewport
- * changes size under it.
- *
- * `panToward` freezes `toX/toY` as `viewport/2 - focus*zoom` at the frame the
- * request is picked up. The one resize that bites: a Find or directory pick
- * opens the transient detail panel BESIDE the floor and requests a pan in the
- * same handler, but the panel steals width from the flex row a frame later, so
- * the pan resolves against the wider pre-panel box and the frozen endpoint
- * centres the focus where the floor no longer reaches - the agent lands off to
- * the side, off-screen in a narrow tile. Only the `viewport/2` term depends on
- * the size, so shifting each endpoint by half the delta re-centres the SAME
- * focus without having to remember it. The origin (`fromX/fromY`) is a real
- * past camera position and stays put; only the destination tracks the box.
- */
-function recenterActivePan(
-  pan: CameraPan,
-  prev: ScreenSize,
-  next: ScreenSize,
-): CameraPan {
-  return {
-    ...pan,
-    toX: pan.toX + (next.width - prev.width) / 2,
-    toY: pan.toY + (next.height - prev.height) / 2,
-  };
 }
 
 /**
@@ -2024,7 +2022,7 @@ function OfficeViewButtons(props: {
         "rounded-md border border-border bg-popover p-0.5 shadow-xs",
       )}
     >
-      {props.actions.map(({ Icon, label, onSelect, testId }) => (
+      {props.actions.map(({ Icon, isDisabled, label, onSelect, testId }) => (
         <Button
           key={label}
           type="button"
@@ -2032,6 +2030,7 @@ function OfficeViewButtons(props: {
           variant="outline"
           aria-label={label}
           data-testid={testId}
+          disabled={isDisabled}
           onClick={onSelect}
         >
           <Icon aria-hidden />
@@ -2074,6 +2073,7 @@ function OfficeChrome(props: {
 }
 
 export interface CommGraphOfficeCanvasProps extends CommGraphCanvasProps {
+  readonly held: CommGraphHeldFeed;
   /**
    * WHICH view draws this canvas - a value, not an id: the plan, the measure
    * and the painter all come out of it, and the scene is rebuilt when it
@@ -2113,6 +2113,56 @@ export interface CommGraphOfficeCanvasProps extends CommGraphCanvasProps {
   ) => void;
 }
 
+/** Waits for the asked picture, or opens a provisional roster during an outage. */
+function useOfficeOpening(input: {
+  readonly epicId: string;
+  readonly held: CommGraphHeldFeed;
+  readonly ready: boolean;
+  readonly intersecting: boolean;
+  readonly notice: ReactNode;
+  readonly agentIds: ReadonlySet<string>;
+}) {
+  const { epicId, held, ready, intersecting, notice, agentIds } = input;
+  const asked = useCommGraphCursor(epicId);
+  const noticeState = commGraphNoticeState(held, asked);
+  const pictureReady = noticeState === "ready";
+  const [opening, setOpening] = useState<"waiting" | "fallback" | "picture">(
+    "waiting",
+  );
+  const { eligible: onScreen } = useOfficeEligibility({ intersecting });
+  const openingDisconnected =
+    noticeState === "loading" &&
+    opening !== "picture" &&
+    held.replayDisconnected === true;
+  const canShowRoster = openingDisconnected || noticeState !== "loading";
+  if (onScreen && ready) {
+    if (pictureReady && opening !== "picture") setOpening("picture");
+    else if (canShowRoster && opening === "waiting") setOpening("fallback");
+  }
+  // A retained picture may be incomplete on a new mount. Once this floor
+  // opens, a later seek or retry keeps it visible.
+  const waitingForFirstPicture = opening === "waiting" && !canShowRoster;
+  const eligible = onScreen && !waitingForFirstPicture;
+  return {
+    eligible,
+    waitingForFirstPicture,
+    pictureShown: opening === "picture",
+    notice: openingDisconnected ? (
+      <CommGraphNotice epicId={epicId} held={held} openingDisconnected />
+    ) : (
+      notice
+    ),
+    canvasClassName: cn(
+      "absolute inset-0 h-full w-full touch-none",
+      waitingForFirstPicture && "invisible",
+    ),
+    canvasTabIndex: waitingForFirstPicture ? -1 : 0,
+    quietLine: waitingForFirstPicture ? null : (
+      <CommGraphQuietLine shownAgentIds={agentIds} />
+    ),
+  };
+}
+
 export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const {
     agentIds,
@@ -2147,25 +2197,11 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     viewPicker,
   } = props;
 
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [runtime] = useState(() => createOfficeRuntime(view));
-  // A tile the user has never framed keeps fitting itself, so a floor that
-  // GROWS - agents arriving after the first frame, which is the normal case -
-  // is framed as the room it became rather than as the empty one it started
-  // as. The first pan, zoom or explicit fit ends that for good.
-  //
-  // The VIEWPORT is part of what was fitted, not only the floor: a tile that
-  // shrinks or grows around an unchanged floor needs framing again just as
-  // much as a floor that grew inside an unchanged tile.
-  const fittedRef = useRef<{
-    readonly floor: OfficeSize;
-    readonly viewport: ScreenSize;
-  }>({
-    floor: { width: 0, height: 0 },
-    viewport: { width: 0, height: 0 },
-  });
   // The open hover's subject and the pointer's last position; `null` while no
   // card is open. The frame loop re-resolves it against every frame.
   const hoverAnchorRef = useRef<OfficeHoverAnchor | null>(null);
@@ -2284,7 +2320,15 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   // context can answer, because a tile scrolled out of the epic canvas is
   // mounted, selected and in a visible pane.
   const [intersecting, setIntersecting] = useState(false);
-  const { eligible } = useOfficeEligibility({ intersecting });
+  const opening = useOfficeOpening({
+    epicId,
+    held,
+    ready,
+    intersecting,
+    notice,
+    agentIds,
+  });
+  const { eligible, waitingForFirstPicture } = opening;
 
   const nameById = useMemo(
     () => new Map(epicAgents.map((agent) => [agent.id, agent.name])),
@@ -2527,7 +2571,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       // everybody anew, once, from the settled partition. Carried in the input
       // so that the sync which brings the settled statuses is the same sync that
       // reports the settling.
-      feedSettled: initialHistoryCaughtUp,
+      feedSettled: initialHistoryCaughtUp && opening.pictureShown,
     }),
     [
       activityById,
@@ -2536,6 +2580,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       cursorMs,
       initialHistoryCaughtUp,
       officeAgents,
+      opening.pictureShown,
       partition,
       playing,
       pulse,
@@ -2579,6 +2624,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   }, [eligible, peekScene, runtime]);
 
   useEffect(() => {
+    if (waitingForFirstPicture) return;
     const viewport = runtime.getViewport();
     const stamped: OfficeSceneInput = {
       ...sceneInput,
@@ -2610,7 +2656,15 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     // a no-op once the loop is running, so the common ready-at-mount case, where
     // the loop's own mount-time `start` already caught the scene, pays nothing.
     runtime.requestLoopStart();
-  }, [eligible, ensureScene, peekScene, ready, runtime, sceneInput]);
+  }, [
+    eligible,
+    ensureScene,
+    peekScene,
+    ready,
+    runtime,
+    sceneInput,
+    waitingForFirstPicture,
+  ]);
 
   // Pressing Play is an explicit request to follow the action again. Pause
   // leaves the current choice alone; only the next false -> true transition
@@ -2620,60 +2674,25 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     wasPlayingRef.current = playing;
   }, [playing, runtime]);
 
-  // A PATCH of the three camera fields, as the store should hold them RIGHT
-  // NOW. This canvas is mounted under the resolved view's key and knows nothing
-  // about which view that is, so it must not be the thing that writes one back.
-  //
-  // WHILE AUTO-FIT IS ON, the NEUTRAL camera is the patch, not the fitted one.
-  // The framing the loop paints tracks the floor and the viewport, and an
-  // auto-fit loop refits IN PLACE without ever persisting - it hands the camera
-  // to the store only once a person takes manual control (`persistCameraFromLoop`,
-  // gated on auto-fit being off). Writing the live fitted numbers would freeze
-  // THIS refit as a user framing: a later pane/directory resize or floor growth
-  // moves the loop's camera with no persist, and after an eviction or reload
-  // `createOfficeRuntime` would read the frozen pre-resize numbers, take them
-  // for a user framing, disable auto-fit, and restore a stale frame that can
-  // crop the office. The neutral camera is the "fit yourself" sentinel every
-  // renderer already reads (`isDefaultCommGraphView`), so persisting it re-arms
-  // auto-fit on the next load instead - the reducer collapses it to the `null`
-  // armed camera.
-  const currentViewPatch = useCallback((): CommGraphTileCamera => {
-    if (runtime.isAutoFitEnabled()) {
-      return {
-        x: DEFAULT_COMM_GRAPH_VIEW.x,
-        y: DEFAULT_COMM_GRAPH_VIEW.y,
-        zoom: DEFAULT_COMM_GRAPH_VIEW.zoom,
-      };
-    }
-    const camera = runtime.getCamera();
-    return { x: camera.x, y: camera.y, zoom: camera.zoom };
-  }, [runtime]);
-
-  const persistView = useCallback(() => {
-    // A framing is being stored, so the live camera IS the manual baseline now
-    // - sync it. Only manual gestures and persistOnArrival aims reach here;
-    // playback auto-pans (persistOnArrival false) never do, so this never
-    // captures a playback reframe. Skipped while auto-fit owns the frame: the
-    // baseline is meaningless then (the shift path is gated off too) and
-    // `currentViewPatch` writes the neutral sentinel, not the live numbers.
-    if (!runtime.isAutoFitEnabled()) {
-      const camera = runtime.getCamera();
-      manualCameraRef.current = { x: camera.x, y: camera.y, zoom: camera.zoom };
-    }
+  const persistManualBaseline = useCallback(() => {
     if (persistTimerRef.current !== null) {
       window.clearTimeout(persistTimerRef.current);
     }
-    // Capture the framing NOW - the gesture this call reflects (or the neutral
-    // sentinel under auto-fit) - so a playback pan that seizes the live camera
-    // before the timer fires cannot swap it for a transient reframe.
-    pendingPatchRef.current = currentViewPatch();
+    pendingPatchRef.current = manualCameraRef.current;
     persistTimerRef.current = window.setTimeout(() => {
       persistTimerRef.current = null;
       if (pendingPatchRef.current !== null) {
         onCameraChange(pendingPatchRef.current);
       }
     }, VIEW_PERSIST_DEBOUNCE_MS);
-  }, [currentViewPatch, onCameraChange, runtime]);
+  }, [onCameraChange]);
+
+  const persistView = useCallback(() => {
+    // Playback never persists. Capture the camera from the gesture or the
+    // completed user pan before playback can take it again.
+    manualCameraRef.current = runtime.cameraForStore(runtime.getCamera());
+    persistManualBaseline();
+  }, [persistManualBaseline, runtime]);
 
   // Take whatever a pending persist would have written, clearing the timer so
   // the debounced fire does not also run. `null` when nothing is pending - the
@@ -2692,14 +2711,16 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     // moving the camera toward a destination it persists ON ARRIVAL - but until
     // it arrives no debounce is scheduled, so leaving Office mid-pan would
     // unmount before either fires and reopen at the pre-pan framing. Flush the
-    // DESTINATION the pan was aimed at so the switch keeps it. An auto-pan
-    // (persistOnArrival false) is not a framing to keep, and nothing is while
-    // auto-fit still owns the frame.
-    if (!runtime.isAutoFitEnabled()) {
+    // destination of a user-directed pan so the switch keeps it.
+    if (runtime.hasManualCamera()) {
       const active = runtime.getActivePan();
       if (active !== null && active.persistOnArrival) {
         clearTimer();
-        return { x: active.toX, y: active.toY, zoom: active.toZoom };
+        return runtime.cameraForStore({
+          x: active.toX,
+          y: active.toY,
+          zoom: active.toZoom,
+        });
       }
       // The one frame before a request becomes the active pan: materialise the
       // same destination the loop would, so a switch in that gap keeps it too.
@@ -2713,7 +2734,11 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
             startedAt: 0,
           });
           clearTimer();
-          return { x: pan.toX, y: pan.toY, zoom: pan.toZoom };
+          return runtime.cameraForStore({
+            x: pan.toX,
+            y: pan.toY,
+            zoom: pan.toZoom,
+          });
         }
       }
     }
@@ -2768,60 +2793,53 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     if (scene === null) return;
     const size = scene.worldSize();
     const viewport = runtime.getViewport();
-    if (size.width <= 0 || viewport.width <= 0) return;
-    const fitted = fitCamera(size, viewport);
-    runtime.getCamera().x = fitted.x;
-    runtime.getCamera().y = fitted.y;
-    runtime.getCamera().zoom = fitted.zoom;
-    fittedRef.current = { floor: size, viewport };
-    // AFTER the camera, and after the `takeManualControl` every caller makes
-    // on the way in - that call is what abandons a playback pan in flight, and
-    // re-arming here rather than at the call site is what keeps it from also
-    // throwing away the framing the person just asked for. `fittedRef` above
-    // is the floor and viewport this framing was for, so the re-fit waits for
-    // one of them to actually change.
-    runtime.enableAutoFit();
+    if (
+      size.width <= 0 ||
+      size.height <= 0 ||
+      viewport.width <= 0 ||
+      viewport.height <= 0
+    )
+      return;
+    runtime.takeManualControl();
+    Object.assign(runtime.getCamera(), fitCamera(size, viewport));
     runtime.invalidateFrame();
     persistView();
   }, [peekScene, persistView, runtime]);
 
   const handleZoomIn = useCallback(() => {
+    if (waitingForFirstPicture) return;
     runtime.takeManualControl();
     const viewport = runtime.getViewport();
     zoomAbout(ZOOM_BUTTON_FACTOR, viewport.width / 2, viewport.height / 2);
-  }, [runtime, zoomAbout]);
+  }, [runtime, waitingForFirstPicture, zoomAbout]);
 
   const handleZoomOut = useCallback(() => {
+    if (waitingForFirstPicture) return;
     runtime.takeManualControl();
     const viewport = runtime.getViewport();
     zoomAbout(1 / ZOOM_BUTTON_FACTOR, viewport.width / 2, viewport.height / 2);
-  }, [runtime, zoomAbout]);
-
-  const handleFit = useCallback(() => {
-    runtime.takeManualControl();
-    fitToFloor();
-  }, [fitToFloor, runtime]);
+  }, [runtime, waitingForFirstPicture, zoomAbout]);
 
   const viewActions: ReadonlyArray<OfficeViewAction> = [
     {
       label: "Zoom in",
       Icon: Plus,
-      isDisabled: false,
+      isDisabled: waitingForFirstPicture,
       onSelect: handleZoomIn,
       testId: "comm-graph-office-zoom-in",
     },
     {
       label: "Zoom out",
       Icon: Minus,
-      isDisabled: false,
+      isDisabled: waitingForFirstPicture,
       onSelect: handleZoomOut,
       testId: "comm-graph-office-zoom-out",
     },
     {
       label: "Fit the office floor",
       Icon: Maximize,
-      isDisabled: false,
-      onSelect: handleFit,
+      isDisabled: waitingForFirstPicture,
+      onSelect: fitToFloor,
       testId: "comm-graph-office-fit",
     },
   ];
@@ -2835,7 +2853,31 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     const rect = container.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
     appliedDprRef.current = dpr;
-    runtime.setViewport({ width: rect.width, height: rect.height });
+    const tileWidth =
+      bodyRef.current?.getBoundingClientRect().width || rect.width;
+    const shift = runtime.setViewport(
+      { width: rect.width, height: rect.height },
+      tileWidth,
+    );
+    if (shift !== null) {
+      const drag = dragRef.current;
+      if (drag !== null) {
+        dragRef.current = {
+          ...drag,
+          cameraX: drag.cameraX + shift.x,
+          cameraY: drag.cameraY + shift.y,
+        };
+      }
+      if (runtime.hasManualCamera() && (shift.storedX !== 0 || shift.y !== 0)) {
+        const { x, y, zoom } = manualCameraRef.current;
+        manualCameraRef.current = {
+          x: x + shift.storedX,
+          y: y + shift.y,
+          zoom,
+        };
+        persistManualBaseline();
+      }
+    }
     const width = Math.max(1, Math.round(rect.width * dpr));
     const height = Math.max(1, Math.round(rect.height * dpr));
     if (canvas.width === width && canvas.height === height) return;
@@ -2845,7 +2887,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     // the idle skip assumes is still there. Without this a resize of a still
     // floor leaves the tile blank until something happens to move.
     runtime.invalidateFrame();
-  }, [runtime]);
+  }, [persistManualBaseline, runtime]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -2853,6 +2895,8 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     applyCanvasSize();
     const observer = new ResizeObserver(applyCanvasSize);
     observer.observe(container);
+    const body = bodyRef.current;
+    if (body !== null) observer.observe(body);
     // A DEVICE PIXEL RATIO change is invisible to the observer: dragging the
     // window from a 1x display to a 2x one leaves every CSS dimension exactly
     // as it was, so nothing resizes and the bitmap stays at half the density
@@ -2917,6 +2961,34 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
    * because the bitmap this loop owns is one epic's floor.
    */
   const readScene = useEffectEvent((): OfficeScene | null => peekScene());
+  const readOpeningFocus = useEffectEvent(
+    (scene: OfficeScene): OfficePoint | null => {
+      const fallback: { desk: OfficeRect | null } = { desk: null };
+      const locatePerson = (id: string): OfficeRect | null => {
+        const person = scene.locateCharacter(id);
+        if (person === null) fallback.desk ??= scene.locate(id);
+        return person;
+      };
+      for (let index = events.length - 1; index >= 0; index -= 1) {
+        const event = events[index];
+        if (event.kind !== "a2a_message") continue;
+        const { senderAgentId, receiverAgentId } = commGraphLocalEnds(
+          event,
+          foreignEndOf,
+        );
+        for (const id of [senderAgentId, receiverAgentId]) {
+          if (id === null || !agentIds.has(id)) continue;
+          const box = locatePerson(id);
+          if (box !== null) return rectCenter(box);
+        }
+      }
+      for (const id of agentIds) {
+        const box = locatePerson(id);
+        if (box !== null) return rectCenter(box);
+      }
+      return fallback.desk === null ? null : rectCenter(fallback.desk);
+    },
+  );
   const resizeCanvas = useEffectEvent((): void => {
     applyCanvasSize();
   });
@@ -2954,19 +3026,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   // shift reschedules with its own newer baseline, so a burst coalesces to the
   // last one.
   const persistManualBaselineFromLoop = useEffectEvent((): void => {
-    if (persistTimerRef.current !== null) {
-      window.clearTimeout(persistTimerRef.current);
-    }
-    // Capture the shifted baseline NOW - the framing to keep - so the flush and
-    // the fire persist it, not the live (playback-reframed) camera.
-    const camera = manualCameraRef.current;
-    pendingPatchRef.current = { x: camera.x, y: camera.y, zoom: camera.zoom };
-    persistTimerRef.current = window.setTimeout(() => {
-      persistTimerRef.current = null;
-      if (pendingPatchRef.current !== null) {
-        onCameraChange(pendingPatchRef.current);
-      }
-    }, VIEW_PERSIST_DEBOUNCE_MS);
+    persistManualBaseline();
   });
 
   useEffect(() => {
@@ -3025,30 +3085,39 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       if (isResized) gate.invalidate();
     };
 
-    // Re-fit an unframed tile whenever the floor's size OR the tile's changes -
-    // agents arriving after the first frame is the normal case, and the room
-    // they land in is the one worth framing; a resized tile is the same floor
-    // seen through a different window, and the old framing crops it.
-    const applyAutoFit = (floor: OfficeSize, viewport: ScreenSize): void => {
-      const fitted = fittedRef.current;
-      if (!runtime.isAutoFitEnabled()) return;
-      if (floor.width <= 0 || viewport.width <= 0 || viewport.height <= 0) {
-        return;
-      }
+    const applyOpeningFrame = (
+      scene: OfficeScene,
+      viewport: ScreenSize,
+      settledPicture: boolean,
+    ): void => {
+      const floor = scene.worldSize();
       if (
-        floor.width === fitted.floor.width &&
-        floor.height === fitted.floor.height &&
-        viewport.width === fitted.viewport.width &&
-        viewport.height === fitted.viewport.height
-      ) {
+        floor.width <= 0 ||
+        floor.height <= 0 ||
+        viewport.width <= 0 ||
+        viewport.height <= 0 ||
+        !runtime.takeOpeningFrame(settledPicture)
+      )
+        return;
+      const fitted = fitCamera(floor, viewport);
+      const camera = runtime.getCamera();
+      if (fitted.zoom >= OFFICE_LOD_OFFICE_ZOOM) {
+        Object.assign(camera, fitted);
         return;
       }
-      const next = fitCamera(floor, viewport);
-      const camera = runtime.getCamera();
-      camera.x = next.x;
-      camera.y = next.y;
-      camera.zoom = next.zoom;
-      fittedRef.current = { floor, viewport };
+      const focus = readOpeningFocus(scene);
+      const zoom = OFFICE_LOD_OFFICE_ZOOM;
+      camera.zoom = zoom;
+      camera.x = openingOffset(
+        viewport.width,
+        floor.width * zoom,
+        (focus?.x ?? floor.width / 2) * zoom,
+      );
+      camera.y = openingOffset(
+        viewport.height,
+        floor.height * zoom,
+        (focus?.y ?? floor.height / 2) * zoom,
+      );
     };
 
     // One visibility decision per cursor step, exactly like the node graph's:
@@ -3094,9 +3163,8 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       // A user-driven aim lands where it was told to; persist it so a remount,
       // an eviction or a reload rebuilds the office there rather than at the
       // camera it was aimed away from. A drag persists on the gesture and an
-      // auto-pan reframes itself, so only this arrival is left to write - and
-      // never while auto-fit still owns the frame, matching the shift path.
-      if (pan.persistOnArrival && !runtime.isAutoFitEnabled()) {
+      // auto-pan reframes itself, so only a user-directed arrival writes.
+      if (pan.persistOnArrival && runtime.hasManualCamera()) {
         persistCameraFromLoop();
       }
     };
@@ -3253,7 +3321,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       // The band the frame below will be built at, read here because what
       // counts as animating depends on it: a typing screen is a still frame
       // at overview, where a desk is one dot. `advanceCamera` has not run yet
-      // and may move the zoom, but every way it does - a pan, an auto-fit -
+      // and may move the zoom, but a pan or the opening frame
       // already forces a draw of its own, so a band read one frame early can
       // only mean one extra frame at a band boundary, never a frozen floor.
       const band = officeLodForZoom(runtime.getCamera().zoom);
@@ -3310,24 +3378,9 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           zoom: base.zoom,
         };
         // A manually framed office must survive a reload at its compensated
-        // position. The in-memory move above keeps the floor still on screen
-        // NOW; without persisting it, a Graph round trip, an LRU eviction or a
-        // restart recreates the runtime from the pre-shift `officeCamera` and
-        // the office jumps by exactly the world translation just hidden. Only
-        // the manual case needs the write - an auto-fitting office reframes
-        // itself on the next line and on every reload, so persisting there
-        // would just store a value auto-fit is about to recompute.
-        //
-        // We persist the BASELINE, never the live camera. While a playback
-        // auto-pan owns the camera the live one is a reframe `advanceCamera`
-        // deliberately never saves; the baseline still holds the user's framing
-        // and, offset above, is exactly what a reload should reopen at. When
-        // playback merely declined (focus on screen) the baseline and the live
-        // camera are the same framing, so this is right in both regimes - and
-        // it fixes the case a boolean that only tracked "playback owns it" still
-        // lost: a shift under an owning reframe left the stored baseline in the
-        // old world and jumped on reload.
-        if (!runtime.isAutoFitEnabled()) {
+        // position. Keep the shifted manual baseline (even during a
+        // playback pan), and leave an untouched opening camera neutral.
+        if (runtime.hasManualCamera()) {
           persistManualBaselineFromLoop();
         }
       }
@@ -3336,7 +3389,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       // applied after it would be one frame ahead of the world it framed -
       // which on the very first frame is the whole difference between the
       // floor as fitted and the floor as it happened to be persisted.
-      applyAutoFit(scene.worldSize(), viewport);
+      applyOpeningFrame(scene, viewport, synced?.feedSettled === true);
       advanceCamera(now, viewport);
       // SEMANTIC ZOOM. The band decides what a frame even contains - a block
       // map and pips at overview, pixel art otherwise - so it is chosen here,
@@ -3515,7 +3568,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   const handlePointerDown = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
       const canvas = canvasRef.current;
-      if (canvas === null) return;
+      if (canvas === null || waitingForFirstPicture) return;
       const camera = runtime.getCamera();
       dragRef.current = {
         pointerId: event.pointerId,
@@ -3527,7 +3580,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       };
       canvas.setPointerCapture(event.pointerId);
     },
-    [runtime],
+    [runtime, waitingForFirstPicture],
   );
 
   const handlePointerMove = useCallback(
@@ -3721,7 +3774,11 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       event.preventDefault();
       // Under a detail panel the floor stays as it was, whatever is done on
       // the notice above.
-      if (getComputedStyle(container).visibility === "hidden") return;
+      if (
+        waitingForFirstPicture ||
+        getComputedStyle(container).visibility === "hidden"
+      )
+        return;
       runtime.takeManualControl();
       // Deltas arrive in the event's `deltaMode` units - a line- or page-mode
       // mouse reports a notch as 1-3, not pixels, so applying them raw moved
@@ -3760,7 +3817,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     return () => {
       frame.removeEventListener("wheel", onWheel);
     };
-  }, [panBy, runtime, zoomAbout]);
+  }, [panBy, runtime, waitingForFirstPicture, zoomAbout]);
 
   // A double-click is the one gesture that reads as "closer, here" in every
   // map surface; the floor had no answer to it at all.
@@ -3771,12 +3828,13 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   // element it came from does not matter.
   const handleDoubleClick = useCallback(
     (event: ReactMouseEvent<HTMLElement>) => {
+      if (waitingForFirstPicture) return;
       const screen = toScreenPoint(event.clientX, event.clientY);
       if (screen === null) return;
       runtime.takeManualControl();
       zoomAbout(ZOOM_BUTTON_FACTOR, screen.x, screen.y);
     },
-    [runtime, toScreenPoint, zoomAbout],
+    [runtime, toScreenPoint, waitingForFirstPicture, zoomAbout],
   );
 
   /**
@@ -3788,7 +3846,13 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
    */
   const handleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLCanvasElement>) => {
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (
+        waitingForFirstPicture ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey
+      )
+        return;
       const viewport = runtime.getViewport();
       const center = { x: viewport.width / 2, y: viewport.height / 2 };
       switch (event.key) {
@@ -3821,7 +3885,6 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           break;
         case "f":
         case "F":
-          runtime.takeManualControl();
           fitToFloor();
           break;
         // Back to one sprite pixel per screen pixel, about the CENTRE of the
@@ -3838,12 +3901,15 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
       // so typing anywhere over the floor still reaches whatever owns it.
       event.preventDefault();
     },
-    [fitToFloor, panBy, runtime, zoomAbout],
+    [fitToFloor, panBy, runtime, waitingForFirstPicture, zoomAbout],
   );
 
   const visibleAgents = useMemo(
-    () => agents.filter((agent) => agentIds.has(agent.id)),
-    [agentIds, agents],
+    () =>
+      waitingForFirstPicture
+        ? []
+        : agents.filter((agent) => agentIds.has(agent.id)),
+    [agentIds, agents, waitingForFirstPicture],
   );
 
   // The office draws no lines, but an envelope click opens a PAIR thread, on the
@@ -3856,12 +3922,12 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
     () =>
       selectedEdgeId === null
         ? null
-        : commGraphPairRows(
+        : (commGraphPairRows(
             asOfEvents,
             epicAgentIds,
             selectedEdgeId,
             foreignEndOf,
-          ),
+          ) ?? emptyCommGraphPair(selectedEdgeId)),
     [asOfEvents, epicAgentIds, foreignEndOf, selectedEdgeId],
   );
 
@@ -3940,10 +4006,10 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   useRegisterTileFindAdapter(findAdapter);
 
   return (
-    <CommGraphBody>
+    <CommGraphBody ref={bodyRef}>
       <CommGraphNoticeFrame
         ref={frameRef}
-        notice={notice}
+        notice={opening.notice}
         // The wheel (pan/zoom) listener is on this frame, and the controls and
         // the notice are in it: a wheel over any of them is a wheel over the
         // floor, never a history swipe.
@@ -3957,7 +4023,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
         >
           <canvas
             ref={canvasRef}
-            className="absolute inset-0 h-full w-full touch-none"
+            className={opening.canvasClassName}
             // The camera gestures live on the CANVAS, never on the wrapper. The
             // wrapper is also the parent of every overlay control, and a
             // pointerdown there took pointer capture - which retargets the
@@ -3973,14 +4039,14 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
             // FOCUSABLE, so the camera has a keyboard route at all: arrows pan,
             // `+`/`-` zoom, `F` fits and `0` returns to 1x. Everything a pointer
             // can do to the framing, a keyboard can now do too.
-            tabIndex={0}
+            tabIndex={opening.canvasTabIndex}
             // Nearest-neighbour scaling is what makes this pixel art rather than
             // a blurry upscale; the draw disables smoothing on its side too.
             style={{ imageRendering: "pixelated" }}
             role="img"
             aria-label="Office view of the communication graph"
           />
-          <CommGraphQuietLine shownAgentIds={agentIds} />
+          {opening.quietLine}
           {hoverCard === null || hoveredAgent === null ? null : (
             <OfficeAgentHover
               epicId={epicId}

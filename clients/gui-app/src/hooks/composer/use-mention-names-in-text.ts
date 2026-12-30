@@ -71,8 +71,10 @@ export function useMentionNamesInText(
           if (indexSession === null) return bound;
           const pins = artifacts
             .filter((mention) => mention.epicId === epicId)
-            .map((mention) =>
-              indexSession.acquirePin(mention.artifactId, "row"),
+            .map(
+              (mention) =>
+                indexSession.labels?.hold(mention.artifactId) ??
+                indexSession.acquirePin(mention.artifactId, "row"),
             );
           return [...bound, indexSession.store.subscribe(listener), ...pins];
         });
@@ -151,6 +153,9 @@ function pinnedArtifactTitle(
   indexSession: ArtifactIndexSession,
   artifactId: string,
 ): string | null {
+  const label = indexSession.labels?.title(artifactId);
+  if (label !== undefined && label !== null)
+    return displayTitle(label.title, label.kind);
   const view = readArtifactPin(indexSession, artifactId, "row");
   const answer = view.state === "pending" ? view.previous : view;
   if (answer === null) return null;
@@ -158,7 +163,9 @@ function pinnedArtifactTitle(
     case "live":
       return displayTitle(answer.row.artifact.title, answer.row.artifact.kind);
     case "deleted":
-      return displayTitle(answer.marker.title, answer.marker.kind);
+      return answer.marker === null
+        ? null
+        : displayTitle(answer.marker.title, answer.marker.kind);
     case "unknownId":
       return null;
   }

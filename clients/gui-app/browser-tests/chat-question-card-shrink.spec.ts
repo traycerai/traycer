@@ -210,3 +210,31 @@ for (const timing of ["on answer", "later"] as const) {
     expect(returned.fromEnd).toBeLessThanOrEqual(STRICT_BOTTOM_PX);
   });
 }
+
+test("Quoting the prompt into the answer focuses the field, and typing lands after the quote", async ({
+  page,
+}) => {
+  await openQuestion(page, "choice");
+  await settle(page, STILL_FRAMES);
+  const prompt = page
+    .locator(CARD)
+    .getByText("What should the release note say?");
+  // The text's own box: the element can be wider than its words.
+  const text = await prompt.evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const { left, right, top, height } = range.getBoundingClientRect();
+    return { left, right, y: top + height / 2 };
+  });
+  await page.mouse.move(text.left + 1, text.y);
+  await page.mouse.down();
+  await page.mouse.move(text.right - 1, text.y, { steps: 8 });
+  await page.mouse.up();
+  await page.getByRole("button", { name: "Quote in answer" }).click();
+
+  const field = page.locator(`${CARD} [data-composer-editor]`);
+  await expect(field).toBeFocused();
+  await expect(field.locator("blockquote")).toContainText("release note");
+  await page.keyboard.type("Ship it.");
+  await expect(field.locator("blockquote + p")).toHaveText("Ship it.");
+});

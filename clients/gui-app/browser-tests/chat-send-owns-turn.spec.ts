@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { chooseQueueSize } from "./support/message-queue.ts";
 
 // A2 of the snappy-send plan: what a person sees from Enter, in each state the
 // chat can be in. The fixture (`src/__tests__/browser/chat-send-owns-turn.tsx`)
@@ -14,6 +15,12 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // `pendingTurn` holds are Vitest cases next to the store.
 
 test.use({ viewport: { width: 900, height: 700 }, colorScheme: "light" });
+
+// These cases read the queue's rows, so it is its full row here rather than
+// the default chip, whose list starts closed.
+test.beforeEach(async ({ page }) => {
+  await chooseQueueSize(page, "full");
+});
 
 type ScenarioKind = "idle" | "background-only" | "activating" | "running";
 

@@ -321,6 +321,7 @@ export async function readTaskSandboxes(
         token,
         proxy,
         signal,
+        "cli-task:user-action",
       ),
     isUnauthorized: isUnauthorized401,
   });

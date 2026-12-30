@@ -380,11 +380,6 @@ export function useChatFindController(
         afterSettle();
         return;
       }
-      const generationBefore = latestRef.current.getNavigationGeneration();
-      cancelManualNavigation();
-      // Find's own scroll is not the reader moving.
-      findNavigationBumpsRef.current +=
-        latestRef.current.getNavigationGeneration() - generationBefore;
       setScrolledActiveUserMessageIdIfChanged(
         selectActiveUserMessageId(messagesRef.current, messageId, false),
       );
@@ -439,7 +434,6 @@ export function useChatFindController(
     },
     [
       cancelFindRevealFrame,
-      cancelManualNavigation,
       rowIndexByKeyRef,
       messagesRef,
       revealRowInSlice,
@@ -683,6 +677,13 @@ export function useChatFindController(
 
   const requestFindReveal = useCallback(
     (target: ChatFindRevealTarget): void => {
+      if (openSubagentIdRef.current === null) {
+        const generationBefore = latestRef.current.getNavigationGeneration();
+        cancelManualNavigation();
+        // Find's own scroll is not the reader moving.
+        findNavigationBumpsRef.current +=
+          latestRef.current.getNavigationGeneration() - generationBefore;
+      }
       // Consecutive matches inside the same already-revealed unit are an
       // in-place hop: the row is mounted and positioned, so scrolling the row
       // and re-centering the unit would visibly flicker. Detect it against the
@@ -732,6 +733,7 @@ export function useChatFindController(
     [
       applyFindOpenedTarget,
       cancelFindRevealFrame,
+      cancelManualNavigation,
       scheduleFindRevealStep,
       scrollToMessageForFind,
     ],

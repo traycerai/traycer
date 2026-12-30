@@ -158,6 +158,8 @@ vi.mock("@/stores/home/landing-draft-store", () => {
   );
   return {
     useLandingDraftStore,
+    useLandingSiblingPending: () => false,
+    landingSiblingPending: () => false,
     // No draft in this suite was opened for a host.
     useLandingDraftNamedHostId: () => null,
     // Off desktop no draft holds an account-scoped run selection.

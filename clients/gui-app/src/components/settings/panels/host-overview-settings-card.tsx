@@ -89,6 +89,8 @@ import {
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 import {
   type ConfirmedMove,
+  currentConfirmedMove,
+  reconcileHostPlacement,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
 
@@ -564,20 +566,6 @@ function railFollowKey(pick: EnvironmentPick): string {
   return environmentPickValue(pick);
 }
 
-// CloudPageFrame remounts the Overview on a configuration change. The
-// destination and press survive that boundary. A different host, a newer act
-// or the account transition that ends the press must never inherit it.
-function confirmedOverviewMove(hostId: string): ConfirmedMove | null {
-  const { confirmedMove, pick, acts, moveActs } =
-    useSettingsEnvironmentPickStore.getState();
-  return confirmedMove?.hostId === hostId &&
-    confirmedMove.configuration === pick &&
-    confirmedMove.act === acts &&
-    moveActs.get(hostId) === acts
-    ? confirmedMove
-    : null;
-}
-
 function railFollowOwner(
   railFollowRef: RefObject<RailFollowOwner | null>,
   hostId: string,
@@ -600,46 +588,12 @@ function railFollowOwner(
     hostId,
     isLocalMachine,
     act:
-      waiting || confirmedOverviewMove(hostId) !== null
+      waiting || currentConfirmedMove(picks)?.hostId === hostId
         ? picks.acts
         : picks.startFollow(),
   };
   railFollowRef.current = opened;
   return opened;
-}
-
-// The owner label can change before the binding. At the committed
-// generation the binding must identify the exact destination. A later
-// generation belongs to another move and can follow normally.
-function holdConfirmedMove(
-  owner: RailFollowOwner,
-  pick: EnvironmentPick,
-  status: EnvironmentStatusResponseV14 | null,
-  bindingCurrent: (() => boolean) | undefined,
-): boolean {
-  const confirmed = confirmedOverviewMove(owner.hostId);
-  if (confirmed === null) return false;
-  if (
-    owner.act !== confirmed.act ||
-    status === null ||
-    status.moveDestination !== null
-  )
-    return true;
-  const generation = status.sharingGeneration;
-  if (generation === null || generation < confirmed.commitGeneration)
-    return true;
-  if (
-    pick.kind !== "local" &&
-    (status.principal?.kind !== pick.kind || !bindingCurrent?.())
-  )
-    return true;
-  if (
-    generation === confirmed.commitGeneration &&
-    environmentPickValue(pick) !== environmentPickValue(confirmed.configuration)
-  )
-    return true;
-  useSettingsEnvironmentPickStore.setState({ confirmedMove: null });
-  return false;
 }
 
 function useMatchEnvironmentRail(input: {
@@ -682,7 +636,7 @@ function useMatchEnvironmentRail(input: {
         )
     )
       return;
-    if (holdConfirmedMove(owner, pick, status, bindingCurrent)) return;
+    if (!reconcileHostPlacement(owner, pick, status, bindingCurrent)) return;
     if (pick.kind === "personal" && onOwnLocalPick) return;
     if (held.current === nextKey) return;
     held.current = nextKey;
@@ -786,9 +740,7 @@ function useConfirmedRailBinding(
   status: EnvironmentStatusResponseV14 | null,
   placement: EnvironmentHostRead,
 ): (() => boolean) | undefined {
-  const confirmed = useSettingsEnvironmentPickStore(
-    (state) => state.confirmedMove,
-  );
+  const confirmed = useSettingsEnvironmentPickStore(currentConfirmedMove);
   const { subject, generation } = confirmedRailBindingSubject(
     confirmed,
     hostId,

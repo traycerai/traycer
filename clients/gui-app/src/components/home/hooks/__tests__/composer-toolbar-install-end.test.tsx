@@ -251,7 +251,6 @@ function mountHeldPick(newBot: boolean) {
   const hook = renderHook(
     () =>
       useComposerToolbarStore(null, surface.seed, null, {
-        newBot,
         hostClient: clients[surface.hostId],
         hostId: surface.hostId,
         chatLineCarriesAutoMode: null,
@@ -962,6 +961,40 @@ describe("New bot with a remembered Pi model", () => {
     await queriesNotified();
     expect(earlyStartSettings(bot.toolbar())).toBeNull();
     stalled.resolve();
+    await waitFor(() =>
+      expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model"),
+    );
+  });
+  it("rechecks a warm pick on reveal after reconnecting off screen", async () => {
+    providerList.value = {
+      providers: [providerRow("pi", { status: "installed" })],
+    };
+    const bot = mountHeldPick(true);
+    await waitFor(() => expect(models).toHaveLength(1));
+    act(() => {
+      reads[0].answer([]);
+      models[0](true);
+    });
+    await queriesNotified();
+    expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model");
+    bot.surface.active = false;
+    bot.rerender();
+    act(() =>
+      bot.clients["host-a"].notifyHostAvailabilityRecovered(
+        "host-a",
+        "reconnect",
+      ),
+    );
+    await queriesNotified();
+    expect(models).toHaveLength(1);
+    bot.surface.active = true;
+    bot.rerender();
+    await waitFor(() => expect(models).toHaveLength(2));
+    expect(earlyStartSettings(bot.toolbar())).toBeNull();
+    act(() => {
+      reads.at(-1)?.answer([]);
+      models[1](true);
+    });
     await waitFor(() =>
       expect(earlyStartSettings(bot.toolbar())?.model).toBe("saved-model"),
     );

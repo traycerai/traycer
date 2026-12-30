@@ -6,6 +6,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import { useLocalUpdateCardDrawn } from "@/stores/host/drawn-door-cover-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import {
@@ -33,11 +34,13 @@ vi.mock("@/components/chat-role-change/ask-what-can-change", () => ({
 }));
 
 beforeEach(() => {
+  useLocalUpdateCardDrawn.setState(false);
   useWhatsNewStore.getState().close();
 });
 
 afterEach(() => {
   cleanup();
+  useLocalUpdateCardDrawn.setState(false);
   window.localStorage.clear();
   navigateMock.mockReset();
   vi.restoreAllMocks();
@@ -109,6 +112,69 @@ async function failTask(task: OpenedTask) {
 }
 
 describe("migration wait focus", () => {
+  it.each([
+    ["another task's chat keeps the focus", "other-task-chat-control", true],
+    ["the covered task's chat loses it", "hosted-chat-control", false],
+  ] as const)(
+    "%s while the first-launch wait grows",
+    async (_title, control, stays) => {
+      act(() => useWhatsNewStore.setState({ phase: "launch" }));
+      const task = await openTask({
+        ...defaultTask(),
+        firstFrameIsMigration: true,
+      });
+      await task.saySnapshot({ state: "expected" }, EPOCH, {
+        state: "running",
+        progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+      });
+      const waitWindow = task.windowNode();
+      expect(waitWindow).not.toBeNull();
+      expect(waitWindow?.getAttribute("data-layout")).toBeNull();
+      const target = screen.getByTestId(control);
+      act(() => target.focus());
+      expect(document.activeElement).toBe(target);
+
+      act(() => useWhatsNewStore.getState().close());
+      task.renderAgain({});
+      await waitFor(() =>
+        expect(waitWindow?.getAttribute("data-layout")).toBe("banded"),
+      );
+      expect(document.activeElement === target).toBe(stays);
+    },
+  );
+
+  it("returns to a due lesson after suppression and does not reopen a closed lesson", async () => {
+    const { task } = await waitTask();
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    expect(task.windowNode()).toBeNull();
+
+    await sayDueWithLoss(task, 78);
+    await task.refreshList();
+    expect(task.windowNode()).toBeNull();
+    act(() => useLocalUpdateCardDrawn.setState(false));
+    expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull();
+
+    const outsideControl = screen.getByTestId("outside-app-control");
+    outsideControl.focus();
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    expect(task.windowNode()).toBeNull();
+    expect(document.activeElement).toBe(outsideControl);
+    fireEvent.keyDown(window, { key: "Escape" });
+    fireEvent.click(outsideControl);
+    expect(document.activeElement).toBe(outsideControl);
+    act(() => useLocalUpdateCardDrawn.setState(false));
+    expect(screen.getByRole("heading", { name: "Now" })).not.toBeNull();
+
+    const lessonWindow = task.windowNode();
+    if (lessonWindow === null) throw new Error("lesson window was not open");
+    fireEvent.keyDown(lessonWindow, { key: "Escape" });
+    await waitFor(() => expect(task.windowNode()).toBeNull());
+
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    act(() => useLocalUpdateCardDrawn.setState(false));
+    expect(task.windowNode()).toBeNull();
+  });
+
   it("ignores Escape and an outside press during the wait and after failure", async () => {
     const { task, window } = await waitTask();
     if (window === null) throw new Error("wait window was not open");
@@ -295,41 +361,27 @@ describe("migration wait focus", () => {
     expect(screen.getByRole("heading", { name: LOSS_TITLE })).not.toBeNull();
   });
 
-  it.each([
-    {
-      chat: "the covered task's",
-      control: "hosted-chat-control",
-      moves: true,
-    },
-    {
-      chat: "another task's",
-      control: "other-task-chat-control",
-      moves: false,
-    },
-  ])(
-    "as the small window grows, takes the focus from a chat only if it is $chat: $moves",
-    async ({ control, moves }) => {
-      const task = await openTask({
-        ...defaultTask(),
-        firstFrameIsMigration: true,
-      });
-      const running = {
-        state: "running",
-        progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
-      } as const;
-      await task.saySnapshot(undefined, EPOCH, running);
-      const window = task.windowNode();
-      expect(window?.getAttribute("data-layout")).toBeNull();
-      const chatInput = screen.getByTestId(control);
-      act(() => chatInput.focus());
-      expect(document.activeElement).toBe(chatInput);
+  it("opens the big wait on the first running frame and keeps focus in it", async () => {
+    const task = await openTask({
+      ...defaultTask(),
+      firstFrameIsMigration: true,
+    });
+    const running = {
+      state: "running",
+      progress: { phase: "upload", chunksDone: 1, chunksTotal: 3 },
+    } as const;
+    await task.saySnapshot(undefined, EPOCH, running);
+    const window = task.windowNode();
+    expect(window?.getAttribute("data-layout")).toBe("banded");
+    const chatInput = screen.getByTestId("hosted-chat-control");
+    act(() => chatInput.focus());
+    expect(document.activeElement).toBe(window);
 
-      await task.saySnapshot({ state: "expected" }, NEXT_EPOCH, running);
-      expect(task.windowNode()).toBe(window);
-      expect(window?.getAttribute("data-layout")).toBe("banded");
-      expect(document.activeElement).toBe(moves ? window : chatInput);
-    },
-  );
+    await task.saySnapshot({ state: "expected" }, EPOCH, running);
+    expect(task.windowNode()).toBe(window);
+    expect(window?.getAttribute("data-layout")).toBe("banded");
+    expect(document.activeElement).toBe(window);
+  });
 
   it("shows lost items after Escape closes the lesson", async () => {
     const { task, window } = await waitTask();

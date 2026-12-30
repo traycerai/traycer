@@ -84,8 +84,6 @@ const READERS: Readonly<Record<string, string>> = {
  * that back until the task's own list has them.
  */
 const ACTS: Readonly<Record<string, string>> = {
-  "components/chat/segments/connector-proposal-live.tsx":
-    "the computer sends no text ahead for a chat that has such a card",
   "components/courier/use-courier-chat.ts":
     "a chat counts as seen from its snapshot on",
   "components/epic-canvas/canvas/use-rename-canvas-tab.ts":
@@ -97,6 +95,8 @@ const ACTS: Readonly<Record<string, string>> = {
   "components/epic-canvas/sidebar/epic-sidebar.tsx":
     "drawn where the task alone is read",
   "components/epic-canvas/sidebar/new-conversation-modal.tsx":
+    "drawn where the task alone is read",
+  "components/migration-lesson/use-migration-lesson-window.ts":
     "drawn where the task alone is read",
   "components/task-bots/bot-channels/jira-listening.tsx":
     "drawn in the bot settings, where the task alone is read",

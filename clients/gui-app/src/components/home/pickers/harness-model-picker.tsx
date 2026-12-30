@@ -1,3 +1,4 @@
+import { isOpencodeFamilyHarness } from "@/lib/chat/opencode-line";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import { currentNewBotPack } from "@/stores/composer/composer-toolbar-store";
 import {
@@ -62,6 +63,7 @@ import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import {
   chipModelName,
+  pickMemoryHost,
   type ComposerToolbarStore,
   type ComposerToolbarStoreState,
 } from "@/stores/composer/composer-toolbar-store";
@@ -218,7 +220,6 @@ import {
   runAfterPaneActivationFocusIntent,
   usePaneActivationFocusIntent,
 } from "@/components/epic-canvas/pane-activation";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { withoutHiddenModelProviderRows } from "@/lib/providers/provider-hidden-model-providers";
 import { isClaudeDefaultModel } from "@/lib/model-label";
 import { useAwaitsHostOnStartPage } from "@/components/layout/host-readiness-controller-context";
@@ -514,6 +515,7 @@ function useNewBotLookKeys(input: {
   const { pack, requester, target } = input;
   const { harnessId, profileId } = input.selection;
   const host = useHostDirectoryEntry(pack ? target : null);
+  const bound = useChatOpencodeLine();
   const key =
     pack &&
     requester &&
@@ -526,14 +528,14 @@ function useNewBotLookKeys(input: {
           JSON.stringify([
             harnessId,
             profileId,
-            catalogOpencodeLineParam(harnessId, pack.line),
+            catalogOpencodeLineParam(harnessId, bound ?? pack.line),
           ]),
         )
       : null;
   // Before line discovery we can show the last default's label. Once
   // discovered, only that line can supply it.
   const defaultKey =
-    key && requester && pack?.line
+    key && requester && bound === null && pack?.line
       ? computerModelLookKey(
           requester,
           target,
@@ -551,7 +553,8 @@ function useRailPacks(
   const filtered = useStore(store, (s) => s.catalog.newBotRetry);
   return useMemo(() => {
     if (!data) return { rows: EMPTY_PREPARING_BY_HARNESS_ID, targets: null };
-    if (filtered !== undefined) return newBotRail(data.providers, filtered);
+    if (filtered !== undefined)
+      return newBotRail(data.providers, filtered, line);
     return {
       rows: providerPackPreparingByHarnessId(data.providers, line),
       targets: null,
@@ -569,9 +572,20 @@ function useNewBotChip(store: ComposerToolbarStore, targetHostId: string) {
   return { pack, waiting, line: pack?.line ?? null };
 }
 function chipPackStatus(pack: NewBotPack | null, waiting: boolean) {
-  return waiting && pack?.pending
-    ? (pack.preparing?.kind ?? "downloading")
+  return waiting && pack?.pending && pack.preparing
+    ? pack.preparing.kind
     : null;
+}
+
+// A side prompt can use a different line than its parent chat.
+function canUseChatLook(
+  look: SavedModelLook,
+  bound: OpencodeLine | null,
+  harnessId: HarnessModelSelection["harnessId"],
+) {
+  return (
+    look.waiting && (bound !== null || !isOpencodeFamilyHarness(harnessId))
+  );
 }
 
 /** How the chip draws the pick until its computer's lists have it. */
@@ -604,6 +618,7 @@ function useChipLook(
   );
   const look = useSavedModelLook({
     ...answers,
+    placeholder: answers.waiting || answers.placeholder,
     edited: useStore(store, (s) => s.pendingSettingsEmit),
     selection: pick.selection,
     raw: useStore(store, (s) => s.values.selection),
@@ -644,13 +659,34 @@ function useChipLook(
   const sandboxName = useStore(store, (s) =>
     s.sandboxRunTarget === null ? null : chipModelName(s),
   );
-  if (waiting)
+  const held = useStore(store, (state) => {
+    const label = state.handoffLabel;
+    return label?.hostId === answers.target &&
+      label.harnessId === harnessId &&
+      label.modelSlug === state.values.selection.modelSlug &&
+      (!modelSlug || modelSlug === label.modelSlug)
+      ? label
+      : null;
+  });
+  const bound = useChatOpencodeLine();
+  if (held) {
     return {
-      savedLook: null,
-      heldModelName:
-        previous?.names.find((model) => model.slug === modelSlug)?.label ??
-        modelSlug,
+      savedLook: { name: held.name, model: null, waiting: true, account: null },
+      heldModelName: held.name,
     };
+  }
+  if (waiting) {
+    const own = canUseChatLook(look, bound, harnessId);
+    const name =
+      previous?.names.find((model) => model.slug === modelSlug)?.label ??
+      (own ? look.name : modelSlug);
+    return {
+      savedLook: own
+        ? look
+        : { name, model: null, waiting: true, account: null },
+      heldModelName: name,
+    };
+  }
   return sandboxName === null
     ? { savedLook: look, heldModelName: look.name }
     : { savedLook: null, heldModelName: sandboxName };
@@ -1373,12 +1409,6 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     runTargetReadiness.hostId,
     ambientSignOutAt,
   );
-  // `focusTab` is the caller's, not this function's: a CTA that promises a
-  // specific destination ("Set up CLI" -> the CLI candidates on General) has to
-  // be able to name it. This used to end with an unconditional
-  // `setFocusTab("usage")`, which silently overwrote whatever the call site had
-  // just set - the CTA's own write landed first and lost. Required rather than
-  // defaulted so every site states where it sends the user.
   function openProviderSettings(focusTab: string): void {
     focusProviderSettings(focusTab, false, activePanelProfileId);
   }
@@ -1396,22 +1426,19 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     // sentinel; otherwise a remembered Settings scope could win instead.
     const focusHostId = runTargetReadiness.hostId ?? runTargetHostId;
     closeOnly();
-    const focus = useProvidersFocusStore.getState();
-    focus.setProfileFocus({
-      harnessId: resolvedActiveProviderId,
-      hostId: focusHostId,
-      // Settings takes the wire id for the local sign-in, which the picker
-      // stores as a null profile selection.
-      profileId: profileId ?? "ambient",
-      startSignIn,
-    });
-    focus.setFocusTab(focusTab);
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId: focusHostId,
+      provider: {
+        harnessId: resolvedActiveProviderId,
+        tab: focusTab,
+        ...(focusTab === "usage"
+          ? { profileId: profileId ?? "ambient", startSignIn }
+          : {}),
+      },
     });
   }
   function openHostUpdates(): void {
@@ -1654,7 +1681,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
         );
         store.getState().onExplicitPick?.({ profileId });
         store.getState().recordAccountPick();
-        if (store.getState().catalog.hostId !== null) {
+        if (pickMemoryHost(store.getState()) !== null) {
           useComposerHarnessMemoryStore
             .getState()
             .recordExplicitProfilePick(providerId, profileId);

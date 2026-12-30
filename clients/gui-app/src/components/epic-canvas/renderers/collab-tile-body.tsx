@@ -1,3 +1,5 @@
+import { artifactCopyPublication } from "@/stores/epics/artifact-index/artifact-page-cache";
+import { publishedChildDelta } from "@/stores/epics/artifact-index/index-write-overlay";
 import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
 import { useHostNeedsSignIn } from "@/hooks/host/use-host-credential-status";
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
@@ -128,6 +130,7 @@ import {
   resolveArtifactEditorBackgroundFocusPosition,
   shouldHandleArtifactEditorBackgroundFocus,
 } from "./artifact-editor-background-focus";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { EditorFocusBoundary } from "./editor-focus-boundary";
 import type { EditorFocusHandover } from "./editor-focus-handover";
 import {
@@ -695,8 +698,20 @@ function useArtifactHasChildren(artifactId: string): boolean {
     }
     const answer = view.state === "pending" ? view.previous : view;
     if (answer?.state !== "live") return false;
-    const movedIn = state.indexWrites.childDeltas.get(artifactId) ?? 0;
-    return answer.row.childCount > 0 || movedIn > 0;
+    const { artifact, childCount } = answer.row;
+    const { indexWrites } = state;
+    const movedIn = Math.max(0, indexWrites.childDeltas.get(artifactId) ?? 0);
+    return (
+      childCount +
+        movedIn +
+        publishedChildDelta(
+          artifactId,
+          artifactCopyPublication(artifact),
+          indexWrites,
+          false,
+        ) >
+      0
+    );
   });
 }
 
@@ -950,6 +965,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const [scrollContainer, setScrollContainer] = useState<HTMLDivElement | null>(
     null,
   );
+  const isOnScreen = useTileBodyVisible();
   const editorRootRef = useRef<HTMLDivElement>(null);
   const headingMinimapRefreshRef = useRef<() => void>(() => undefined);
   const epicId = useOpenEpicId();
@@ -1351,6 +1367,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     epicId,
     artifactId: node.id,
     viewTabId,
+    tileInstanceId: node.instanceId,
   });
   const onActivateThread = useCallback(
     (threadId: string) => {
@@ -1375,12 +1392,21 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
       registerCommentEditor({
         epicId,
         artifactId: node.id,
-        tileId,
+        tileInstanceId: node.instanceId,
         editor,
         isActive,
+        isOnScreen,
       }),
     );
-  }, [editor, commentsSupported, epicId, node.id, tileId, isActive]);
+  }, [
+    editor,
+    commentsSupported,
+    epicId,
+    node.id,
+    node.instanceId,
+    isActive,
+    isOnScreen,
+  ]);
 
   useEffect(() => {
     if (editor === null || !commentsSupported) return;

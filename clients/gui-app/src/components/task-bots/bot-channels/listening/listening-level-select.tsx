@@ -59,10 +59,7 @@ export function ListeningLevelSelect(props: {
   // Shut for good, so that it does not open by itself once the lock lifts.
   if (props.locked && open) setOpen(false);
   const level = slot.holder ?? row.level;
-  const canTurnOff =
-    row.thread === null &&
-    row.kind !== "direct" &&
-    props.offered.includes("off");
+  const canTurnOff = row.thread === null && props.offered.includes("off");
   // Discord still names Everything, with the reason it is unavailable.
   const offered: readonly PlaceLevel[] = mentionsOnly
     ? ["everything", "mentions", ...(canTurnOff ? ["off" as const] : [])]

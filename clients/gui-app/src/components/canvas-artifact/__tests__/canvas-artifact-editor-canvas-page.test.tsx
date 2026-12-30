@@ -7,40 +7,9 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { TooltipProvider } from "@/components/ui/tooltip";
 import { setCanvasPageOpener } from "@/lib/canvas-page";
-import { CanvasArtifactEditor } from "../canvas-artifact-editor";
-import {
-  ARTIFACT_ID,
-  storeFromFixture,
-  type FixtureCanvasStore,
-} from "./canvas-fixtures";
-
-function emptyCanvas(): FixtureCanvasStore {
-  return storeFromFixture({
-    pages: [{ id: "page-1", name: "Flow" }],
-    boards: {},
-    notes: {},
-    order: [],
-  });
-}
-
-function editor(store: FixtureCanvasStore) {
-  return (
-    <TooltipProvider>
-      <CanvasArtifactEditor
-        artifactId={ARTIFACT_ID}
-        store={store}
-        user={{ name: "Ada", color: "#112233" }}
-        sourceForBoard={() => null}
-        boardFiles={null}
-        frameEvents={null}
-        liveSlotBudget={0}
-        boardByteLengths={null}
-      />
-    </TooltipProvider>
-  );
-}
+import { editor, emptyCanvas } from "./canvas-editor-test-support";
+import type { FixtureCanvasStore } from "./canvas-fixtures";
 
 /**
  * The real editor with its canvas drawn in a canvas page: what is done to the

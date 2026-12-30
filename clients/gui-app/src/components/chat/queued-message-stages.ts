@@ -1,3 +1,4 @@
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { createContext } from "react";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { QueueItemInFlight } from "@/stores/chats/queue-edit-custody";
@@ -11,6 +12,12 @@ import type { QueueItemInFlight } from "@/stores/chats/queue-edit-custody";
  * that mixed the two could no longer say which of them a label came from.
  */
 export interface QueuedMessageStages {
+  /** Only this stream's acknowledgement can release a Send pressed during Stop. */
+  readonly stop?: {
+    readonly pendingId: string | undefined;
+    readonly epoch: number;
+    readonly accepted: (id: string) => boolean;
+  };
   /** Rows with a mutation the host has not answered, by `queueItemId`. */
   readonly inFlight: ReadonlyMap<string, QueueItemInFlight>;
   /**
@@ -35,10 +42,31 @@ export interface QueuedMessageStages {
   readonly onRetryConnection: (() => void) | null;
   /**
    * This chat's stream status, or `null` where no session backs the surface.
-   * Read for diagnostics only (the log line of a refused submit); the UI keys
+   * Used to discard a pending Stop press on disconnect and log refusals. The UI keys
    * on `streamReconnecting`.
    */
   readonly connectionStatus: StreamConnectionStatus | null;
+}
+
+export function composerStopAction(
+  state: Pick<
+    ChatSessionState,
+    "pendingActions" | "heldStop" | "lastAcceptedStopId" | "connectionEpoch"
+  >,
+): NonNullable<QueuedMessageStages["stop"]> {
+  // A lost connection cannot answer its Stop. The next snapshot sweeps
+  // the old action, but the button and the draft must let go immediately.
+  const pending = Object.values(state.pendingActions).find(
+    (action) =>
+      action.action === "stop" &&
+      action.connectionEpoch === state.connectionEpoch,
+  );
+  const acceptedId = state.lastAcceptedStopId;
+  return {
+    pendingId: pending?.clientActionId ?? state.heldStop?.clientActionId,
+    epoch: state.connectionEpoch,
+    accepted: (id) => acceptedId === id,
+  };
 }
 
 export const NO_QUEUED_MESSAGE_STAGES: QueuedMessageStages = {

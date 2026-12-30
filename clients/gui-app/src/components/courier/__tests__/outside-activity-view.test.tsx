@@ -1,3 +1,23 @@
+import {
+  DAY_ONE,
+  ENG,
+  asListed,
+  drawRun,
+  outsideDelivery,
+  outsideRow,
+  priya,
+  queuedOutside,
+  posted,
+  turn,
+} from "./courier-outside-folds-support";
+import { foldOutsideActivity } from "../courier-outside-folds";
+import { activityTabLine } from "../outside-activity-tab";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import { windowOf } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import {
+  buildRowSkeleton,
+  transcriptPreviewProjection,
+} from "@traycer/protocol/persistence/chat-transcript/build-skeleton";
 import type { ReactElement, ReactNode } from "react";
 import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -46,11 +66,6 @@ vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => () => undefined,
 }));
 
-const openTile = vi.fn();
-vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
-  useEpicTileNavigation: () => ({ openTile }),
-}));
-
 const NODE = makeOutsideActivityTileRef({
   epicId: "activity-epic",
   chatId: "reviewer",
@@ -69,8 +84,7 @@ function group(input: {
   readonly name: string;
   readonly content: string;
   readonly ordinal: number;
-  readonly answered: number;
-  readonly unanswered: number;
+  readonly count: number;
 }): Conversation {
   const model: ChatMessage = {
     ...makeMessage(input.ordinal, "user"),
@@ -98,9 +112,7 @@ function group(input: {
     provider: "slack",
     parts: [part],
     at: input.ordinal,
-    count: input.answered + input.unanswered,
-    answered: input.answered,
-    unanswered: input.unanswered,
+    count: input.count,
     resolved: 0,
     active: 0,
     failed: 0,
@@ -108,11 +120,6 @@ function group(input: {
 }
 
 function line(conversations: ReadonlyArray<Conversation>): ActivityLine {
-  const answered = conversations.reduce((sum, item) => sum + item.answered, 0);
-  const unanswered = conversations.reduce(
-    (sum, item) => sum + item.unanswered,
-    0,
-  );
   const failed = conversations.reduce((sum, item) => sum + item.failed, 0);
   return {
     id: "activity-line",
@@ -121,34 +128,28 @@ function line(conversations: ReadonlyArray<Conversation>): ActivityLine {
     name: "#eng",
     counts: [],
     conversations: [...conversations],
-    answered,
-    unanswered,
     count: conversations.reduce((sum, item) => sum + item.count, 0),
     active: 0,
     failed,
     complete: true,
-    replySearchAfter: null,
+    checkPostsAfter: null,
   };
 }
 
-const ANSWERED = group({
-  id: "answered-row",
+const ALEX = group({
+  id: "alex-row",
   name: "Alex",
   content: "The release is ready.",
   ordinal: 4,
-  answered: 2,
-  unanswered: 0,
+  count: 2,
 });
-const UNANSWERED = group({
-  id: "unanswered-row",
+const PRIYA = group({
+  id: "priya-row",
   name: "Priya",
   content: "Please review this change.",
   ordinal: 9,
-  answered: 0,
-  unanswered: 3,
+  count: 3,
 });
-
-const FILTER: OutsideActivityFilter = "all";
 
 beforeEach(() => {
   installLegendListViewportMetrics();
@@ -175,35 +176,31 @@ function renderView(view: ReactElement) {
 }
 
 describe("OutsideActivityView", () => {
-  it("shows exact large counts in each live filter label", () => {
+  it("formats a large total alongside Not sent without answer filters", () => {
     const large = group({
       id: "large-thread",
       name: "Priya",
       content: "The latest conversation update.",
       ordinal: 20_000,
-      answered: 12_345,
-      unanswered: 7_655,
+      count: 20_000,
     });
     renderView(
       <OutsideActivityView
         node={NODE}
-        line={line([large])}
+        line={line([{ ...large, failed: 1 }])}
         onFilter={vi.fn()}
         onDemand={vi.fn()}
       />,
     );
 
     expect(screen.getByRole("button", { name: "All 20,000" })).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Answered 12,345" }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Not answered 7,655" }),
-    ).toBeTruthy();
+    expect(screen.queryAllByRole("button", { name: /answered/i })).toHaveLength(
+      0,
+    );
   });
 
-  it("shows and selects Not sent only when failed posts exist", async () => {
-    const noFailures = line([ANSWERED, UNANSWERED]);
+  it("offers All and Not sent only while failed posts exist", async () => {
+    const noFailures = line([ALEX, PRIYA]);
     const onFilter = vi.fn<(filter: OutsideActivityFilter) => void>();
     const view = renderView(
       <OutsideActivityView
@@ -213,20 +210,20 @@ describe("OutsideActivityView", () => {
         onDemand={vi.fn()}
       />,
     );
-    expect(screen.queryByRole("button", { name: /Not sent/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^(All|Not sent)\b/ }),
+    ).toBeNull();
 
     const failed = {
-      ...ANSWERED,
+      ...ALEX,
       id: "failed-row",
       name: "Failed thread",
       count: 1,
-      answered: 0,
-      unanswered: 0,
       failed: 1,
     };
     const failedLine = line([
-      { ...ANSWERED, answered: 9, count: 9 },
-      { ...UNANSWERED, unanswered: 33, count: 33 },
+      { ...ALEX, count: 9 },
+      { ...PRIYA, count: 33 },
       failed,
     ]);
     view.rerender(
@@ -238,11 +235,7 @@ describe("OutsideActivityView", () => {
       />,
     );
 
-    expect(screen.getByRole("button", { name: "All 43" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Answered 9" })).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Not answered 33" }),
-    ).toBeTruthy();
+    const all = screen.getByRole("button", { name: "All 43", pressed: true });
     const notSent = screen.getByRole("button", { name: "Not sent 1" });
     expect(notSent.className).toContain("text-destructive");
     fireEvent.click(notSent);
@@ -260,6 +253,9 @@ describe("OutsideActivityView", () => {
     expect(screen.getByRole("button", { name: /Failed thread/ })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Alex/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Priya/ })).toBeNull();
+    fireEvent.click(all);
+    expect(onFilter).toHaveBeenLastCalledWith("all");
+    onFilter.mockClear();
     view.rerender(
       <OutsideActivityView
         node={{ ...NODE, filter: "failed" }}
@@ -269,63 +265,27 @@ describe("OutsideActivityView", () => {
       />,
     );
     expect(onFilter).toHaveBeenLastCalledWith("all");
-    expect(screen.queryByRole("button", { name: /Not sent/ })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: /^(All|Not sent)\b/ }),
+    ).toBeNull();
   });
 
-  it("shows the answering worker only if the task can open that chat", async () => {
-    const epicId = "worker-answer";
-    warmEpic(epicId, [
-      chatProjection("jo", {
-        chatKind: "agent",
-        title: "Jo",
-        hostId: "host-b",
-      }),
-    ]);
-    const handle = __getOpenEpicRegistryForTests().peek(epicId);
-    if (!handle) throw new Error("task did not warm");
-    const part = ANSWERED.parts[0];
-    const arrival: OutsideArrival = {
-      kind: "arrival",
-      provider: "slack",
-      placeId: "C",
-      name: "Alex",
-      conversation: "thread",
-      messageId: "answered-row",
-      category: "message",
-      count: 1,
-      replyable: false,
-      activity: "ended",
-      at: 4,
-      workerAnswer: { chatId: "jo", sendId: "send" },
-    };
-    const view = (incoming: OutsideArrival) => (
-      <EpicSessionContext value={handle}>
-        <TabChoices>
-          <OutsideActivityView
-            node={{ ...NODE, epicId }}
-            line={line([
-              { ...ANSWERED, parts: [{ ...part, arrival: incoming }] },
-            ])}
-            onFilter={vi.fn()}
-            onDemand={vi.fn()}
-          />
-        </TabChoices>
-      </EpicSessionContext>
+  it("lets a restored Not sent list switch to All while failures are still loading", () => {
+    const onFilter = vi.fn<(filter: OutsideActivityFilter) => void>();
+    renderView(
+      <OutsideActivityView
+        node={{ ...NODE, filter: "failed" }}
+        line={{ ...line([ALEX]), complete: false }}
+        onFilter={onFilter}
+        onDemand={vi.fn()}
+      />,
     );
-    const rendered = render(view(arrival));
-    await settleLegendList();
-    fireEvent.click(screen.getByRole("button", { name: /Alex/ }));
-    await settleLegendList();
-    fireEvent.click(screen.getByRole("button", { name: "Jo" }));
-    expect(openTile.mock.calls).toMatchObject([
-      [{ node: { id: "jo", hostId: "host-b" } }, "user"],
-    ]);
-    rendered.rerender(
-      view({ ...arrival, workerAnswer: { chatId: "hidden", sendId: "send" } }),
-    );
-    await settleLegendList();
-    expect(screen.queryByRole("button", { name: "Jo" })).toBeNull();
-    expect(screen.getByText("Answered")).toBeTruthy();
+
+    expect(screen.queryByRole("button", { name: "Not sent" })).toBeNull();
+    const all = screen.getByRole("button", { name: "All", pressed: false });
+    expect(onFilter).not.toHaveBeenCalled();
+    fireEvent.click(all);
+    expect(onFilter).toHaveBeenCalledExactlyOnceWith("all");
   });
 
   it("renames a restored activity title from the live Epic bot record", () => {
@@ -336,7 +296,7 @@ describe("OutsideActivityView", () => {
       userId: "viewer-a",
       title: "Support bot",
     });
-    const todayLine = { ...line([UNANSWERED]), day: Date.now() };
+    const todayLine = { ...line([PRIYA]), day: Date.now() };
     const restoredNode = parseTileRef(
       serializeTileRef({ ...NODE, epicId, day: todayLine.day }),
     );
@@ -366,11 +326,156 @@ describe("OutsideActivityView", () => {
     expect(screen.queryByText("Support bot · #eng · today")).toBeNull();
   });
 
+  describe("a steered delivery waiting again", () => {
+    const id = "slack-delivery-1";
+    const original = {
+      ...outsideRow(priya(id, DAY_ONE)),
+      message: outsideDelivery(id, id, "slack"),
+    };
+    const queued = queuedOutside("fresh-message-id", id, "slack", DAY_ONE + 1);
+    const run = { events: [], activeTurn: null, waitingPersonSends: [queued] };
+    function indexedOnly() {
+      const skeleton = buildRowSkeleton(
+        {
+          messages: [original],
+          events: [],
+          activeTurnId: null,
+          chatId: NODE.chatId,
+        },
+        transcriptPreviewProjection,
+        null,
+      );
+      const { rendered } = drawRun([], run, [], asListed);
+      const rows = transcriptListRows({
+        window: windowOf({
+          rowCount: skeleton.length,
+          skeleton,
+          skeletonComplete: true,
+          invalidated: false,
+          spans: [],
+        }),
+        rendered,
+        projected: rendered,
+        splitLongTurns: true,
+        oldHistory: null,
+      });
+      return foldOutsideActivity({
+        rows,
+        skeleton,
+        turnEvents: new Map(),
+        focused: true,
+        opened: new Set(),
+      });
+    }
+
+    it("counts the held delivery once in the chat with the first arrival only in the index", () => {
+      const projection = indexedOnly();
+      expect([...projection.lines.values()]).toMatchObject([
+        {
+          count: 1,
+          held: 1,
+          active: 0,
+          counts: ["1 message", "1 held"],
+        },
+      ]);
+    });
+
+    it.each([
+      ["Show all", null],
+      ["place", JSON.stringify(["slack", ENG.id])],
+    ] as const)(
+      "shows the held delivery once in the %s tab with the first arrival only in the index",
+      async (_, place) => {
+        const node = { ...NODE, place, memberKey: queued.messageId };
+        const current = activityTabLine(indexedOnly(), node);
+        if (!current) throw new Error("expected the held activity line");
+        renderView(
+          <OutsideActivityView
+            node={node}
+            line={current}
+            onFilter={vi.fn()}
+            onDemand={vi.fn()}
+          />,
+        );
+        await settleLegendList();
+        expect(screen.getAllByRole("button", { name: /Priya/ })).toHaveLength(
+          1,
+        );
+      },
+    );
+    it.each([
+      ["Show all", null],
+      ["place", JSON.stringify(["slack", ENG.id])],
+    ] as const)(
+      "keeps the original %s tab through requeue and answer, but not cancellation",
+      (_, place) => {
+        const initial = drawRun(
+          [original],
+          { events: [], activeTurn: null },
+          [],
+          asListed,
+        );
+        const lineId = initial.targets.get(id)?.line;
+        if (!lineId) throw new Error("missing original delivery");
+        const tab = { ...NODE, lineId, place, memberKey: id };
+        const restored = parseTileRef(serializeTileRef(tab));
+        if (restored?.type !== "outside-activity")
+          throw new Error("activity tile did not restore");
+        const held = indexedOnly();
+        const replied = drawRun(
+          [
+            {
+              ...outsideRow(priya(queued.messageId, DAY_ONE + 1)),
+              message: { ...original.message, ended: true },
+            },
+            turn("replied", DAY_ONE + 2, [
+              posted("reply", DAY_ONE + 2, queued.messageId),
+            ]),
+          ],
+          { events: [], activeTurn: null },
+          [],
+          asListed,
+        );
+        const cancelled = drawRun(
+          [],
+          {
+            ...run,
+            waitingPersonSends: [
+              queuedOutside("other", "unrelated", "slack", DAY_ONE + 1),
+            ],
+          },
+          [],
+          asListed,
+        );
+        expect(held.targets.get(id)).toBe(held.targets.get(queued.messageId));
+        for (const node of [tab, restored]) {
+          expect(activityTabLine(held, node)).toMatchObject({
+            count: 1,
+            held: 1,
+          });
+          expect(activityTabLine(replied, node)).toMatchObject({
+            count: 1,
+          });
+          expect(activityTabLine(cancelled, node)).toBeUndefined();
+        }
+      },
+    );
+
+    it("counts the held delivery once with the original arrival loaded", () => {
+      const drawn = drawRun([original], run, [], asListed);
+      expect([...drawn.lines.values()]).toMatchObject([
+        { count: 1, held: 1, active: 0 },
+      ]);
+      expect(
+        drawn.rendered.filter((row) => row.externalMessage?.deliveryId === id),
+      ).toHaveLength(1);
+    });
+  });
   it("shows counts and conversations only for the place opened from its card", async () => {
     renderView(
       <OutsideActivityView
-        node={{ ...NODE, place: UNANSWERED.place }}
-        line={line([ANSWERED, UNANSWERED])}
+        node={{ ...NODE, place: PRIYA.place }}
+        line={line([ALEX, { ...PRIYA, failed: 1 }])}
         onFilter={vi.fn()}
         onDemand={vi.fn()}
       />,
@@ -464,8 +569,6 @@ describe("OutsideActivityView", () => {
       parts,
       at: 50,
       count: 3,
-      answered: 1,
-      unanswered: 2,
       active: 0,
       resolved: 0,
       failed: 1,
@@ -563,10 +666,10 @@ describe("OutsideActivityView", () => {
     const onFilter = vi.fn<(filter: OutsideActivityFilter) => void>();
     const release = vi.fn();
     const onDemand = vi.fn(() => release);
-    const initialLine = line([ANSWERED, UNANSWERED]);
+    const initialLine = line([ALEX, PRIYA]);
     const view = renderView(
       <OutsideActivityView
-        node={{ ...NODE, filter: FILTER }}
+        node={NODE}
         line={initialLine}
         onFilter={onFilter}
         onDemand={onDemand}
@@ -575,47 +678,26 @@ describe("OutsideActivityView", () => {
 
     await settleLegendList();
     expect(onDemand).toHaveBeenCalledExactlyOnceWith([9, 4]);
-    expect(screen.getByRole("button", { name: "All 5" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Answered 2" })).toBeTruthy();
-    const unansweredFilter = screen.getByRole("button", {
-      name: "Not answered 3",
-    });
-
-    fireEvent.click(unansweredFilter);
-    expect(onFilter).toHaveBeenLastCalledWith("unanswered");
-    view.rerender(
-      <OutsideActivityView
-        node={{ ...NODE, filter: "unanswered" }}
-        line={initialLine}
-        onFilter={onFilter}
-        onDemand={onDemand}
-      />,
-    );
-    await settleLegendList();
-
-    expect(screen.getByRole("button", { name: /Priya/ })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /Alex/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Alex/ })).toBeTruthy();
     const conversation = screen.getByRole("button", { name: /Priya/ });
     fireEvent.click(conversation);
     expect(conversation.getAttribute("aria-expanded")).toBe("true");
     expect((await screen.findByTestId("expanded-message")).textContent).toBe(
       "Please review this change.",
     );
-    expect(onDemand).toHaveBeenCalledWith([9]);
 
     const incoming = group({
-      id: "new-unanswered-row",
+      id: "sam-row",
       name: "Sam",
       content: "Can you check this too?",
       ordinal: 12,
-      answered: 0,
-      unanswered: 1,
+      count: 1,
     });
     view.rerender(
       <OutsideActivityView
-        node={{ ...NODE, filter: "unanswered" }}
+        node={NODE}
         key="standalone"
-        line={line([ANSWERED, UNANSWERED, incoming])}
+        line={line([ALEX, PRIYA, incoming])}
         onFilter={onFilter}
         onDemand={onDemand}
       />,
@@ -627,24 +709,6 @@ describe("OutsideActivityView", () => {
         .getByRole("button", { name: /Priya/ })
         .getAttribute("aria-expanded"),
     ).toBe("true");
-
-    fireEvent.click(screen.getByRole("button", { name: "Answered 2" }));
-    expect(onFilter).toHaveBeenLastCalledWith("answered");
-    view.rerender(
-      <OutsideActivityView
-        node={{ ...NODE, filter: "answered" }}
-        line={line([ANSWERED, UNANSWERED, incoming])}
-        onFilter={onFilter}
-        onDemand={onDemand}
-      />,
-    );
-    await settleLegendList();
-    expect(
-      screen
-        .getByRole("button", { name: /Alex/ })
-        .getAttribute("aria-expanded"),
-    ).toBe("false");
-    expect(screen.queryByRole("button", { name: /Sam/ })).toBeNull();
 
     view.unmount();
     expect(release).toHaveBeenCalled();

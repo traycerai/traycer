@@ -165,13 +165,9 @@ function partsInChat(args: {
   const leads = args.look === "card";
   if (trip !== null)
     return tripParts(teams, trip, args.code, { leads, locked: args.locked });
+  if (!leads && connectedApp?.removedInTeams) return null;
   if (row === null) return unread === null ? null : unreadParts(unread);
   if (args.added !== null && isFine(row)) return null;
-  // A working team still has its link while another waits or needs a retry.
-  const openUrl =
-    leads && connectedApp !== null && addedTeams(connectedApp).length > 0
-      ? connectedApp.openUrl
-      : null;
   const status: TeamsRow =
     row.note !== null && isFine(row)
       ? {
@@ -187,11 +183,18 @@ function partsInChat(args: {
   const parts = standingParts({
     teams,
     row: nextOnly ? { ...status, request: null } : status,
-    openUrl,
+    openUrl: leads ? teamLink(teams) : null,
     disabled: args.locked,
     leads,
   });
   return leads ? parts : asLine(status, parts);
+}
+
+/** A working team still has its link while another waits or needs a retry. */
+function teamLink({ connectedApp }: TeamsRowControl): string | null {
+  return connectedApp !== null && addedTeams(connectedApp).length > 0
+    ? connectedApp.openUrl
+    : null;
 }
 
 /** What a bot that is in Teams has standing asks for nobody. */

@@ -6,7 +6,10 @@ import {
   type DoneChange,
   type RefusedChange,
 } from "@/lib/chat-role-change/role-change-store";
-import { isRoleChangeWindowOpen } from "@/lib/chat-role-change/role-change-windows";
+import {
+  isRefusalSaidInDialog,
+  isRoleChangeWindowOpen,
+} from "@/lib/chat-role-change/role-change-windows";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -78,13 +81,15 @@ function lastPress({ changes }: Pick<Changes, "changes">): number {
   return last;
 }
 
-/** `null` while a window says it, and for a chat that no open task has. */
+/** `null` while a window or a dialog says it, and for a chat that no open task has. */
 function withChat(
   epicId: string,
   chatId: string,
   notice: Pick<RoleChangeNotice, "order" | "isWithoutPress" | "end">,
 ): RoleChangeNotice | null {
   if (isRoleChangeWindowOpen(epicId)) return null;
+  if (notice.end.kind === "refused" && isRefusalSaidInDialog(epicId, chatId))
+    return null;
   const handle = getOpenEpicRegistry().peek(epicId);
   if (handle === null) return null;
   const chat = chatRow(handle.store.getState().chats.byId, chatId);

@@ -51,14 +51,19 @@ import {
 import { computeTabDropIndex } from "@/components/epic-canvas/dnd/tab-strip-drop-preview";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { adoptIntentHtmlVersion } from "@/lib/canvas/tile-open/execute-tile-open";
-import type { ExplicitTilePlacement } from "@/lib/canvas/tile-open/intent";
+import { knownChatPublicId } from "@/lib/chats/held-chat-public-id";
+import type {
+  ExplicitTilePlacement,
+  TileOpenIntent,
+} from "@/lib/canvas/tile-open/intent";
 import {
   MANUAL_TILE_OPEN,
+  openTileReportingPlacement,
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 import { requestSimulatorConnect } from "@/lib/simulator-view/simulator-connect-requests";
 import { findOpenTileInTab } from "@/stores/epics/canvas/canvas-selectors";
-import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
+import { requestPlacedTranscriptJump } from "@/lib/chats/request-placed-transcript-jump";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { setWorkspaceFileRevealTarget } from "@/stores/epics/canvas/workspace-file-reveal-store";
 import { findPaneById } from "@/stores/epics/canvas/tile-tree";
@@ -587,10 +592,11 @@ function placeResolvedCanvasTile(
     readonly preview: NonNullable<EpicCanvasDropPreview>;
     /** The open-tile move's {@link TileOpenIntent.adoptHtmlVersion}. */
     readonly adoptHtmlVersion: boolean;
+    readonly source: EpicCanvasDragSourceData;
   },
   navigateNested: NavigateNestedFocus,
 ): boolean {
-  const { epicId, tile, target, preview, adoptHtmlVersion } = resolved;
+  const { epicId, tile, target, preview, adoptHtmlVersion, source } = resolved;
   // A Bots list's own drop is its own (`TaskBotOrderDropTargetData.drop`).
   if (
     preview.kind === "left-panel-rail" ||
@@ -624,7 +630,7 @@ function placeResolvedCanvasTile(
         existing.instanceId,
       );
       notePersonTileOpening(existing.instanceId);
-      navigateNested(
+      const moved = navigateNested(
         epicId,
         viewTabId,
         () => {
@@ -653,22 +659,37 @@ function placeResolvedCanvasTile(
         },
         "user",
       );
+      if (moved?.tileInstanceId !== undefined)
+        goToDroppedPlace(source, tile, viewTabId, moved.tileInstanceId);
       return true;
     }
-    openTileWithNavigation(
-      {
-        node: tile,
-        target: { tabId: viewTabId },
-        gesture: "explicit",
-        modifiers: null,
-        placement,
-        dedupe: true,
-        source: "direct_ui",
-      },
-      navigateNested,
-      // A drag is the person's hand.
-      { ...MANUAL_TILE_OPEN, provenance: "user" },
-    );
+    const intent: TileOpenIntent = {
+      node: tile,
+      target: { tabId: viewTabId },
+      gesture: "explicit",
+      modifiers: null,
+      placement,
+      dedupe: true,
+      source: "direct_ui",
+    };
+    if (
+      (source.kind === WORKSPACE_FILE_DND_TYPE &&
+        source.reveal !== undefined) ||
+      (source.kind === SIDEBAR_NODE_DND_TYPE && source.jump !== undefined)
+    ) {
+      const { placement: reported } = openTileReportingPlacement(
+        intent,
+        navigateNested,
+        { ...MANUAL_TILE_OPEN, provenance: "user" },
+      );
+      if ("instanceId" in reported)
+        goToDroppedPlace(source, tile, viewTabId, reported.instanceId);
+    } else {
+      openTileWithNavigation(intent, navigateNested, {
+        ...MANUAL_TILE_OPEN,
+        provenance: "user",
+      });
+    }
     return true;
   };
   if (
@@ -740,16 +761,14 @@ export function commitResolvedCanvasDrop(
         tile,
         target: drop.target,
         preview: drop.preview,
+        source: drop.source,
         adoptHtmlVersion:
           drop.source.kind === CHAT_ARTIFACT_DND_TYPE &&
           drop.source.artifact.shownHtmlVersion !== undefined,
       },
       navigateNested,
     );
-    if (placed) {
-      requestConnectForDroppedSimulator(drop.source);
-      goToDroppedPlace(drop.source, tile, drop.source.viewTabId);
-    }
+    if (placed) requestConnectForDroppedSimulator(drop.source);
     return placed;
   }
   return false;
@@ -795,36 +814,37 @@ export function commitHeaderStripDrop(
   notePersonTileOpening(tile.instanceId);
   copyEpicSidebarTabState(source.viewTabId, tabId);
   requestConnectForDroppedSimulator(source);
-  goToDroppedPlace(source, tile, tabId);
+  goToDroppedPlace(source, tile, tabId, tile.instanceId);
   return { epicId: source.epicId, tabId };
 }
 
-/**
- * A dropped link to a line of a file, or name of a chat whose click goes to a
- * message in it, goes there, as its click does. Only in the tile the drop
- * opened: a drop on a pane that has just closed opens none, and a chat's
- * published copy takes no jump, so either would go there whenever it was next
- * opened; and another tab showing the same chat would take the jump first.
- */
+/** Carries the drop's anchor to the occurrence it actually placed. */
 function goToDroppedPlace(
   source: EpicCanvasDragSourceData,
   tile: EpicCanvasTileRef,
   viewTabId: string,
+  instanceId: string,
 ): void {
-  const open = findOpenTileInTab(viewTabId, tile);
-  if (open === null) return;
   if (source.kind === WORKSPACE_FILE_DND_TYPE && source.reveal) {
     const { line, col } = source.reveal;
     setWorkspaceFileRevealTarget(viewTabId, tile.id, line, col);
   }
-  if (
-    source.kind === SIDEBAR_NODE_DND_TYPE &&
-    source.jump &&
-    tile.type === "chat"
-  ) {
-    useChatTranscriptJumpStore
-      .getState()
-      .requestTileJump(tile.hostId, tile.id, open.instanceId, source.jump);
+  if (source.kind === SIDEBAR_NODE_DND_TYPE && source.jump) {
+    requestPlacedTranscriptJump(
+      {
+        instanceId,
+        identity: {
+          chatId: source.nodeId,
+          publicId: knownChatPublicId({
+            taskId: source.epicId,
+            chatId: source.nodeId,
+            ownerHostId: source.hostId,
+            ownerUserId: source.ownerUserId,
+          }),
+        },
+      },
+      source.jump,
+    );
   }
 }
 

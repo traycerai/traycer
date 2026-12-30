@@ -24,10 +24,7 @@ import type {
   ChatSessionStoreHandle,
   LiveAssistantMessage,
 } from "@/stores/chats/chat-session-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { openRequestSession } from "@/stores/chats/__tests__/request-test-support";
 import { useContext, useEffect, type ReactNode } from "react";
 import {
@@ -778,7 +775,7 @@ beforeEach(() => {
   state.versionReplies.clear();
   state.chatSession?.dispose();
   state.chatSession = null;
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   state.canEdit = true;
   state.originClient = {};
   state.hostClient = hostRequester("default-host");
@@ -3301,6 +3298,10 @@ describe("proposals of one chat, one replacing another", () => {
             value={{
               epicId: sandboxSetupEpicId,
               chatId: "creator-chat",
+              transcriptJump: {
+                tileInstanceId: "creator-chat-pane",
+                publicId: null,
+              },
               hostId: "task-host",
               servingHostId: "task-host",
               computerOutOfReach: false,
@@ -3430,8 +3431,8 @@ describe("proposals of one chat, one replacing another", () => {
       expect(buttons.map((button) => button.textContent)).toEqual(offered);
       for (const button of buttons) fireEvent.click(button);
       expect(
-        useChatTranscriptJumpStore.getState().requestsByChatId[
-          chatTranscriptJumpKey("task-host", "creator-chat")
+        useChatTranscriptJumpStore.getState().requestsByTileId[
+          "creator-chat-pane"
         ]?.target,
       ).toEqual(
         offered.length === 0

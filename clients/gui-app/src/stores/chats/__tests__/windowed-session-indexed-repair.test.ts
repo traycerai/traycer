@@ -1549,12 +1549,9 @@ describe("indexed positional turn repair", () => {
         const state = store.getState;
         const requestRequired = () => {
           if (owner === "held read") return state().holdTranscriptOrdinal(0);
-          const request =
-            owner === "Find"
-              ? state().requestFindReadOrdinal
-              : state().requestTranscriptOrdinal;
-          request(0);
-          return () => request(null);
+          if (owner !== "Find") return state().holdJumpTranscriptOrdinal(0);
+          state().requestFindReadOrdinal(0);
+          return () => state().requestFindReadOrdinal(null);
         };
         const release = requestRequired();
         const ordinary = latestRequest(harness);
@@ -3045,6 +3042,12 @@ describe("indexed positional turn repair", () => {
           changed: false,
         },
         {
+          source: "literal%2520percent.png",
+          exact: true,
+          canonicalSource: "literal%20percent.png",
+          changed: true,
+        },
+        {
           source: "my%2520diagram.png",
           canonicalSource: "my diagram.png",
           changed: true,
@@ -3053,7 +3056,7 @@ describe("indexed positional turn repair", () => {
     ),
   )(
     "reconciles an image sibling in a $serve serve ($source, referenced resolution changed=$changed)",
-    ({ serve, source, canonicalSource, changed }) => {
+    ({ serve, source, canonicalSource, changed, exact }) => {
       const harness = createWindowedHarness();
       try {
         const continuation =
@@ -3127,7 +3130,7 @@ describe("indexed positional turn repair", () => {
           canonicalSource === null
             ? null
             : {
-                source: "./" + source,
+                source: exact ? source : "./" + source,
                 canonicalSource,
                 width: 160,
                 height: 90,

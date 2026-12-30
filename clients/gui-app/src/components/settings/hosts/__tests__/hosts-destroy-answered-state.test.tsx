@@ -225,12 +225,11 @@ export function DestroyAnsweredList(): ReactNode {
         presentation={presentation}
         selectedHostId={null}
         query=""
-        differs={false}
+        ownOnly={false}
         listSegment="sandboxes"
         reveal={null}
         onQueryChange={() => undefined}
-        onToggleDiffers={() => undefined}
-        onClearHostFilter={() => undefined}
+        onOwnOnlyChange={() => undefined}
         onSelectListSegment={() => undefined}
         onSelectHost={() => undefined}
         onExpandSuspended={() => undefined}
@@ -267,11 +266,7 @@ function presentationOf(
     envHosts: rows.envHosts,
     stillLocalHosts: [],
     query: "",
-    differs: false,
-    hostFilter: null,
-    hostFilterLabel: null,
-    stickHostId: null,
-    summaryByHostId: null,
+    ownOnly: false,
     listSegment: "sandboxes",
     suspendedExpanded: false,
     offlineShown: 10,
@@ -503,7 +498,7 @@ function beforeState(mode: Mode): HostSandboxState {
 }
 
 function headingCount(title: string): string | null {
-  const heading = screen.queryByText(title);
+  const heading = screen.queryByText(title, { selector: "span:not(.sr-only)" });
   return heading?.nextElementSibling?.textContent ?? null;
 }
 

@@ -2,6 +2,7 @@ import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   outsideRow,
+  post,
   posted,
   priya,
   reply,
@@ -123,7 +124,8 @@ import { TaskShell } from "./task-shell";
  * history (`oldHistory`; none = absent/pending), `unfolded` by default.
  *
  * `?thread=1` makes the tile a thread of that bot, and `?theme=dark` the dark
- * theme. `?uneven=<turns>` makes the chat long, `?held` keeps its host's
+ * theme. `?start=person` gives a thread a real person-authored start message.
+ * `?uneven=<turns>` makes the chat long, `?held` keeps its host's
  * answer back until `__eyeProbe.answer()`, and `?leftAt=<row key>` is the row
  * the person was reading when they last left the chat. `?ahead=<rows>` is a
  * host that sends the rows a page at a time, the newest `<rows>` first:
@@ -205,6 +207,8 @@ const lateRecord = PARAMS.get("lateRecord");
 const peer = lateRecord === "peer" ? "synthetic-peer" : null;
 /** `?thread=1`: the tile is a thread of the bot, a second chat the task lists. */
 const THREAD = PARAMS.get("thread") === "1";
+/** `?start=person`: the thread starts from a real person-authored message. */
+const PERSON_THREAD_START = PARAMS.get("start") === "person";
 const CHAT_ID = THREAD ? "chat-old-chat-eye-thread" : BOT_ID;
 /** `?empty`: the chat's host lists no message yet, as for a new bot. */
 const EMPTY = PARAMS.has("empty");
@@ -716,7 +720,11 @@ if (savedPage) {
       ),
     ),
     outsideTurn("post", NEW_AT + 200, [
-      posted("confirm", NEW_AT + 201, "event"),
+      post("pending", NEW_AT + 201, "event", {
+        status: "checking",
+        cause: null,
+        dismissed: false,
+      }),
       reply("send", NEW_AT + 202, null),
     ]),
     ...Array.from({ length: 100 }, (_, i) =>
@@ -1208,7 +1216,12 @@ function chatRecord(
   chatId: string,
   title: string,
   revision: number,
-  extra: { readonly threadOf?: string; readonly oldHistory?: ChatOldHistory },
+  extra: {
+    readonly threadOf?: string;
+    readonly oldHistory?: ChatOldHistory;
+    readonly anchorMessageId?: string;
+    readonly anchorAt?: number;
+  },
 ) {
   return {
     chatId,
@@ -1248,6 +1261,9 @@ function listChat(state: HistoryParam, revision: number): void {
           ...chatRecord(CHAT_ID, "A thread", revision, {
             threadOf: BOT_ID,
             ...history,
+            ...(PERSON_THREAD_START
+              ? { anchorMessageId: "thread-start-anchor", anchorAt: 1 }
+              : {}),
           }),
           chatKind: "thread" as const,
         },
@@ -1444,6 +1460,22 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       "agent.gui.listHarnesses": () => ({ harnesses: [HARNESS] }),
       "agent.gui.listModels": () => ({ harnessId: "claude", models: [MODEL] }),
       "providers.list": () => ({ providers: [], native: null }),
+      "epic.readThreadStarts": () => ({
+        threads:
+          PERSON_THREAD_START && THREAD
+            ? [
+                {
+                  chatId: CHAT_ID,
+                  ownerUserId: OWNER_ID,
+                  start: "present",
+                  message: {
+                    from: "person",
+                    text: "Can you check the rollout plan?",
+                  },
+                },
+              ]
+            : [],
+      }),
     },
   });
 
@@ -1804,16 +1836,22 @@ window.__eyeProbe = {
     }
   },
   jumpEnd: () =>
-    useChatTranscriptJumpStore
-      .getState()
-      .requestTileJump(HOST_ID, CHAT_ID, TILE_INSTANCE_ID, { kind: "end" }),
+    useChatTranscriptJumpStore.getState().requestJump({
+      tileInstanceId: TILE_INSTANCE_ID,
+      chatId: CHAT_ID,
+      publicId: null,
+      target: { kind: "end" },
+    }),
   jumpTo: (messageId) =>
-    useChatTranscriptJumpStore
-      .getState()
-      .requestTileJump(HOST_ID, CHAT_ID, TILE_INSTANCE_ID, {
+    useChatTranscriptJumpStore.getState().requestJump({
+      tileInstanceId: TILE_INSTANCE_ID,
+      chatId: CHAT_ID,
+      publicId: null,
+      target: {
         kind: "message",
         messageId,
-      }),
+      },
+    }),
   setDefaultDetailed: setDefaultDetailedView,
   chooseView: (detailed) => {
     setCourierDetailedView(CHAT_ID, detailed);

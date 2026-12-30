@@ -53,6 +53,11 @@ import {
   useCommGraphTimelineProjection,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-timeline";
 import { CommGraphTileLayout } from "@/components/epic-canvas/comm-graph/comm-graph-layout";
+import {
+  CommGraphDetailsContext,
+  CommGraphPairSourceContext,
+  CommGraphSelectionScopeContext,
+} from "@/components/epic-canvas/comm-graph/comm-graph-details-context";
 import { CommGraphTransportBar } from "@/components/epic-canvas/comm-graph/comm-graph-transport-bar";
 import {
   CommGraphNotice,
@@ -253,11 +258,8 @@ function officeViewForCanvas(
       officeCameraView: resolvedViewId,
     };
   }
-  // THE PROJECTION. `officeCamera` is where the office's framing lives; the
-  // canvas reads a plain camera and is told nothing about the split. `null`
-  // becomes the neutral camera, which is what that canvas reads as "fit
-  // yourself" - and what `isDefaultCommGraphView` then answers `true` for,
-  // so an unframed office still arms auto-fit exactly as it always has.
+  // The canvas reads a plain camera. A neutral camera asks it to choose
+  // the opening framing after it has measured the floor and viewport.
   return { ...view, ...(view.officeCamera ?? NEUTRAL_CAMERA) };
 }
 
@@ -635,24 +637,30 @@ export function CommGraphTile(props: CommGraphTileProps) {
     <CommGraphTileLayout
       bar={<CommGraphTransportBar epicId={node.epicId} held={held} />}
     >
-      {node.view.mode === "office" ? (
-        <CommGraphOfficeCanvas
-          key={canvasKey}
-          {...canvasProps}
-          onCameraChange={handleOfficeCameraChange}
-          officeView={OFFICE_VIEWS[resolvedViewId]}
-          ready={drawReady}
-          onRegisterFlush={registerOfficeFlush}
-          viewPicker={
-            <OfficeViewPicker
-              choice={choice}
-              onChoose={handleOfficeViewChange}
-            />
-          }
-        />
-      ) : (
-        <CommGraphCanvas {...canvasProps} />
-      )}
+      <CommGraphSelectionScopeContext value={held.selectionScope}>
+        <CommGraphDetailsContext value={held.readDetails}>
+          <CommGraphPairSourceContext value={held.pairSource}>
+            {node.view.mode === "office" ? (
+              <CommGraphOfficeCanvas
+                key={canvasKey}
+                {...canvasProps}
+                onCameraChange={handleOfficeCameraChange}
+                officeView={OFFICE_VIEWS[resolvedViewId]}
+                ready={drawReady}
+                onRegisterFlush={registerOfficeFlush}
+                viewPicker={
+                  <OfficeViewPicker
+                    choice={choice}
+                    onChoose={handleOfficeViewChange}
+                  />
+                }
+              />
+            ) : (
+              <CommGraphCanvas {...canvasProps} />
+            )}
+          </CommGraphPairSourceContext>
+        </CommGraphDetailsContext>
+      </CommGraphSelectionScopeContext>
     </CommGraphTileLayout>
   );
 }

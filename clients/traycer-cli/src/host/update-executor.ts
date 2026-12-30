@@ -561,7 +561,12 @@ export interface RunAttemptExecutorClaimOptions {
 export type RunLocalAttemptExecutorSegmentOptions = Omit<
   RunAttemptExecutorClaimOptions,
   "readRecoveryEvidence"
->;
+> & {
+  /** Additional constraints on both locked observations, before any recovery write. */
+  readonly validateRecoveryEvidence?: (
+    observation: AttemptRecoveryEvidenceObservation,
+  ) => void;
+};
 
 export type ExecutorClaimOutcome =
   | {
@@ -1173,12 +1178,15 @@ export async function runLocalAttemptExecutorSegment<T>(
   return runAttemptExecutorSegment(
     {
       ...options,
-      readRecoveryEvidence: () =>
-        observeAttemptRecoveryEvidence(
+      readRecoveryEvidence: async () => {
+        const observation = await observeAttemptRecoveryEvidence(
           options.contender.environment,
           home,
           "identity-required",
-        ),
+        );
+        options.validateRecoveryEvidence?.(observation);
+        return observation;
+      },
     },
     acknowledge,
     execute,

@@ -483,7 +483,7 @@ describe("sidebar row first-use overlays", () => {
     expect(screen.queryByTestId(`epic-sidebar-add-spec-${ART_B}`)).toBeNull();
   });
 
-  it("submits the delete witness for a pool parent with an optimistically moved child", async () => {
+  it("deletes the pool parent by ID while a child move is pending", async () => {
     const predecessorReply = Promise.withResolvers<{
       readonly hostId: string;
     }>();
@@ -491,7 +491,7 @@ describe("sidebar row first-use overlays", () => {
     let predecessorId = "";
     let deleteId = "";
     const fixture = openPoolWriteAdoptionFixture({
-      epoch: "artifact-tree-confirmation",
+      epoch: "artifact-tree-delete",
       epicId: EPIC_ID,
       userId: USER_ID,
       artifactIds: [ART_A, ART_B, "ticket-c"],
@@ -549,10 +549,7 @@ describe("sidebar row first-use overlays", () => {
       const user = userEvent.setup();
       await user.click(screen.getByTestId(`epic-sidebar-more-${ART_B}`));
       await user.click(screen.getByTestId(`epic-sidebar-delete-${ART_B}`));
-      expect(
-        await screen.findByTestId("confirm-destructive-dialog"),
-      ).toBeTruthy();
-      await user.click(screen.getByTestId("confirm-action"));
+      expect(screen.queryByTestId("confirm-destructive-dialog")).toBeNull();
 
       let submittedDelete = fixture.handle.store
         .getState()
@@ -571,20 +568,12 @@ describe("sidebar row first-use overlays", () => {
         submittedDelete === undefined ||
         submittedDelete.intent.kind !== "delete-artifact"
       ) {
-        throw new Error("the confirmed delete was not submitted locally");
+        throw new Error("the parent delete was not submitted locally");
       }
       deleteId = submittedDelete.commandId;
-      expect(submittedDelete.intent.confirmedWitness).toEqual({
+      expect(submittedDelete.intent).toEqual({
         kind: "delete-artifact",
-        taskId: EPIC_ID,
-        artifact: { id: ART_B, kind: "spec", createdAt: 10 },
-        parentId: null,
-        descendants: [
-          {
-            artifact: { id: "ticket-c", kind: "spec", createdAt: 10 },
-            parentId: ART_B,
-          },
-        ],
+        artifactId: ART_B,
       });
 
       predecessorReply.resolve({ hostId: POOL_HOST_ID });
@@ -602,14 +591,17 @@ describe("sidebar row first-use overlays", () => {
 
   it("applies two New spec menu presses while the first answer is pending", async () => {
     const user = userEvent.setup();
-    const first = Promise.withResolvers<{ artifactId: string }>();
+    const first = Promise.withResolvers<{
+      artifactId: string;
+      committedSeq: null;
+    }>();
     let count = 0;
     const host = createKeyedLostAnswerHost("local", (keyed) => ({
       "epic.createArtifact": keyed("epic.createArtifact", () => {
         count++;
         return count === 1
           ? first.promise
-          : Promise.resolve({ artifactId: "second" });
+          : Promise.resolve({ artifactId: "second", committedSeq: null });
       }),
     }));
     const press = async () => {
@@ -643,10 +635,10 @@ describe("sidebar row first-use overlays", () => {
       await waitFor(() => expect(count).toBe(1));
       one.unmount();
       await press();
-      first.resolve({ artifactId: "first" });
+      first.resolve({ artifactId: "first", committedSeq: null });
       await waitFor(() => expect(count).toBe(2));
     } finally {
-      first.resolve({ artifactId: "first" });
+      first.resolve({ artifactId: "first", committedSeq: null });
       host.dispose();
     }
   });

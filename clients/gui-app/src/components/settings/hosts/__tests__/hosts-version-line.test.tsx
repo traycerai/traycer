@@ -13,9 +13,11 @@ import type {
 import type { EnvironmentHostRecordV13 } from "@traycer/protocol/host/environment/contracts";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { HostAutoUpdateRow } from "@/components/settings/host-scope/host-registry-updates";
 import {
   buildHostsPageRows,
+  hostVersionLine,
   isUpdateAsked,
   type HostListRowItem,
 } from "@/components/settings/hosts/hosts-page-model";
@@ -40,6 +42,7 @@ interface HostState {
   readonly desiredVersion: string | null;
   readonly updatePolicy: "manual" | "auto";
   readonly sandboxState: "awake" | "suspended" | null;
+  readonly latestAvailableVersion?: string | null;
 }
 
 function record(hostId: string, state: HostState): EnvironmentHostRecordV13 {
@@ -60,7 +63,7 @@ function record(hostId: string, state: HostState): EnvironmentHostRecordV13 {
     updatesExternallyManaged: false,
     sandboxState: state.sandboxState,
     overrideCount: 0,
-    latestAvailableVersion: LATEST,
+    latestAvailableVersion: state.latestAvailableVersion ?? LATEST,
   };
 }
 
@@ -214,6 +217,51 @@ describe("a host's version line on the Hosts page", () => {
       line,
     );
     expect(screen.queryByTestId("host-update-pill-host-1")).toBeNull();
+  });
+
+  it("requires updating an installed version below the minimum even when it is latest", () => {
+    renderRow("host-1", {
+      ...ONLINE_BEHIND,
+      appVersion: "1.5.5",
+      updatePolicy: "auto",
+      latestAvailableVersion: "1.5.5",
+    });
+    expect(screen.getByTestId("host-update-line-host-1").textContent).toBe(
+      "Update required",
+    );
+  });
+
+  it("keeps supported, unknown, pending, and externally managed version lines", () => {
+    const input: Parameters<typeof hostVersionLine>[0] = {
+      kind: "computer",
+      isOnline: true,
+      sandboxBucket: null,
+      currentVersion: "1.5.5",
+      desiredVersion: null,
+      latestAvailableVersion: "1.5.5",
+      updatesExternallyManaged: false,
+      autoUpdate: false,
+    };
+    expect(
+      hostVersionLine({
+        ...input,
+        currentVersion: MINIMUM_HOST_VERSION,
+        latestAvailableVersion: MINIMUM_HOST_VERSION,
+      }),
+    ).toBe("Up to date");
+    expect(hostVersionLine({ ...input, currentVersion: null })).toBeNull();
+    expect(
+      hostVersionLine({
+        ...input,
+        desiredVersion: MINIMUM_HOST_VERSION,
+      }),
+    ).toBe(`Updating to ${MINIMUM_HOST_VERSION}`);
+    expect(
+      hostVersionLine({
+        ...input,
+        updatesExternallyManaged: true,
+      }),
+    ).toBeNull();
   });
 
   it("an offline computer with Auto-update off says nothing about updating", () => {

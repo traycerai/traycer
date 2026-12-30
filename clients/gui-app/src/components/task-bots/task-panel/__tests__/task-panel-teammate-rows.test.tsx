@@ -1,3 +1,4 @@
+import { moveRow } from "@/lib/chats/__tests__/moving-row-fixture";
 /**
  * A teammate's bots and threads in the task panel: listed after the person's
  * own, marked as theirs in the side list's words, read-only, and opened the
@@ -23,6 +24,7 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
 import {
@@ -415,6 +417,7 @@ beforeEach(() => {
   opened.cloudRefFor = [];
   opened.openLinks = [];
   useTaskPanelStore.setState({ threadFilterByTabId: {} });
+  useThreadReadStore.setState({ viewerId: ME });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   __resetChatOpenExpectationsForTests();
   warmTask([OWN_BOT]);
@@ -422,6 +425,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useThreadReadStore.setState({ viewerId: null });
   __resetChatOpenExpectationsForTests();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   coolAllEpics();
@@ -587,6 +591,25 @@ describe("a teammate's bot in the Bots list", () => {
       );
     });
 
+    it("shows Moving in place of Team computer on both rows", () => {
+      opened.ownerAnswers = true;
+      renderTab("bots", [
+        TEAM_BOT,
+        cloudRowForOwner("team-thread", "env_team", {
+          chatKind: "thread",
+          threadOf: "team-bot",
+        }),
+      ]);
+      act(() => useTaskPanelStore.getState().setThreadFilter(TAB, "all"));
+      for (const kind of ["bot", "thread"]) {
+        const row = screen.getByTestId(`task-panel-teammate-${kind}-row`);
+        expect(row.textContent).toContain("Team computer");
+        moveRow(EPIC_ID, `team-${kind}`);
+        expect.soft(row.textContent).toContain("Moving");
+        expect.soft(row.textContent).not.toContain("Team computer");
+      }
+    });
+
     it("locks it, and names no other person, while that computer is out of reach", () => {
       renderTab("bots", [TEAM_BOT]);
 
@@ -600,23 +623,31 @@ describe("a teammate's bot in the Bots list", () => {
     });
 
     it("lists the person's own threads the records do not have under My threads too, and a colleague's thread of the person's bot under All threads", () => {
-      const own = { chatKind: "bot", isOwnedByViewer: true } as const;
+      const team = { isOwnedByViewer: true } as const;
       renderTab("bots", [
         TEAM_BOT,
-        cloudRowForOwner("my-bot", "env_team", own),
+        cloudRowForOwner("my-bot", "env_team", {
+          ...team,
+          chatKind: "bot",
+          creatorUserId: ME,
+        }),
         cloudRowForOwner("mine-on-theirs", "env_team", {
           chatKind: "thread",
           threadOf: "team-bot",
-          isOwnedByViewer: true,
+          ...team,
+          creatorUserId: ME,
         }),
         cloudRowForOwner("theirs-on-mine", "env_team", {
+          ...team,
+          creatorUserId: "teammate",
           chatKind: "thread",
           threadOf: "my-bot",
         }),
         cloudRowForOwner("mine-on-mine", "env_team", {
           chatKind: "thread",
           threadOf: "my-bot",
-          isOwnedByViewer: true,
+          ...team,
+          creatorUserId: ME,
           createdAt: 1,
         }),
       ]);

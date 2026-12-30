@@ -89,11 +89,7 @@ describe("closedInputFromAccessVerdict", () => {
     },
     {
       code: "unchecked-no-evidence",
-      expectedOnLane: {
-        closed: true,
-        agent: false,
-        reason: "unchecked-elsewhere",
-      },
+      expectedOnLane: { closed: true, agent: false, reason: "unchecked" },
       expectedOffLane: {
         closed: true,
         agent: false,

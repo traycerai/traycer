@@ -1,7 +1,22 @@
 import {
+  type TranscriptQueueState,
+  heldPromptActions,
+  transcriptQueue,
+  transcriptPendingRows,
+  transcriptSendSource,
+} from "@/components/chat/transcript-queue";
+import {
+  isWaitingServiceMessage,
+  splitWaitingPersonSends,
+} from "@/components/chat/chat-queue-utils";
+import { HeldSendContext } from "@/components/chat/waiting-send-context";
+import { useChatActions } from "@/hooks/chats/use-chat-actions";
+import { queueItemsInFlight } from "@/stores/chats/queue-edit-custody";
+import {
   useCallback,
   useEffect,
   useMemo,
+  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
@@ -20,6 +35,7 @@ import { oldHistoryCut } from "@/lib/chat/old-history-cut";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import {
+  ChatHostContext,
   ChatOwnerContext,
   ChatTranscriptProvider,
 } from "@/components/chat/chat-transcript-context";
@@ -27,6 +43,7 @@ import { ProposalEditContext } from "@/components/chat/segments/trigger-proposal
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   chatMoveActiveHere,
+  chatTileCanAct,
   chatProposalRights,
   liveBotProposalOwner,
   sessionLetsAct,
@@ -56,6 +73,7 @@ import {
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
 import {
+  recordProjection,
   useRenderedMessages,
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
@@ -69,7 +87,11 @@ import type { OutsideActivityTileRef } from "@/stores/epics/canvas/types";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { useActivityGroupStoreFromContext } from "@/stores/chats/activity-group-open-store-context";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
-import { activityTabOrdinals, activityTabWaiting } from "./outside-activity";
+import {
+  type ActivityLine,
+  activityTabOrdinals,
+  activityTabWaiting,
+} from "./outside-activity";
 import { useFoldedOutsideRows } from "./use-folded-outside-rows";
 import { useFocusedLiveMessage } from "./use-focused-live-message";
 import { ChatSessionHandleContext } from "./chat-history-fact";
@@ -79,6 +101,7 @@ import { CourierSkinContext } from "./courier-skin-context";
 import { useDrawnOldHistory } from "./use-courier-chat";
 import {
   activityTabLine,
+  activitySiblings,
   useVisibleActivityLine,
 } from "./outside-activity-tab";
 import { ActivityGone, OutsideActivityView } from "./outside-activity-view";
@@ -129,14 +152,13 @@ function selectTranscript(
   s: ChatSessionState,
 ): Omit<
   RenderedMessagesInput,
-  "epicId" | "ownerId" | "ownerKind" | "viewTabId"
+  "epicId" | "ownerId" | "ownerKind" | "viewTabId" | "pendingUserMessages"
 > {
   return {
     messages: s.messages,
     events: s.events,
     rowContext: s.transcriptRowContext,
     setupCardWindows: s.transcriptDerived?.setupCardWindows ?? EMPTY_WINDOWS,
-    pendingUserMessages: s.pendingUserMessages,
     pendingTurn: s.pendingTurn ?? null,
     withdrawnMessageId: withdrawnMessageDeliveryId(s.messageDelivery),
     liveAssistantMessage: s.liveAssistantMessage,
@@ -168,6 +190,26 @@ function useConfirmedActivityOwner(
       node.ownerUserId !== undefined &&
       liveBotProposalOwner(handle, state) === node.ownerUserId,
   );
+}
+
+// A tab opened before the queue paused can have only one saved key. Keep
+// the matching neighbours from its first held line while that tab is mounted.
+function useActivitySelection(node: OutsideActivityTileRef) {
+  const [saved, setSaved] = useState<OutsideActivityTileRef | null>(null);
+  const selection =
+    saved?.instanceId === node.instanceId && saved.memberKey === node.memberKey
+      ? saved
+      : node;
+  function remember(line: ActivityLine | undefined) {
+    if (!line?.held || !selection.memberKey || selection.siblingKeys) return;
+    const siblingKeys = activitySiblings(
+      line,
+      selection.memberKey,
+      selection.place,
+    );
+    if (siblingKeys) setSaved({ ...selection, siblingKeys });
+  }
+  return { selection, remember };
 }
 
 function ActivitySession(
@@ -203,6 +245,35 @@ function ActivitySession(
   const hostLetsAct = useStore(handle.store, (s) =>
     sessionLetsAct(s, servingHostId),
   );
+  const records = useStore(store, (s) => !!s.transcriptWindow.turns);
+  const queueState = useStore(
+    transcriptSendSource(handle.store, store, records),
+    useShallow((s) => ({
+      queue: s.queue,
+      drainingQueueItems: s.drainingQueueItems,
+      pendingActions: s.pendingActions,
+      acceptedActions: s.acceptedActions,
+    })),
+  );
+  const { queue, pendingActions } = queueState;
+  const connectionStatus = useStore(handle.store, (s) => s.connectionStatus);
+  const { queueCancel } = useChatActions(handle);
+  const canCancel = chatTileCanAct(
+    connectionStatus,
+    hostLetsAct,
+    useAuthStore((s) => s.profile !== null),
+  );
+  const heldSends = useMemo(
+    () =>
+      courier
+        ? heldPromptActions(
+            queue,
+            queueItemsInFlight(pendingActions),
+            canCancel ? (item) => queueCancel(item.queueItemId) : null,
+          )
+        : null,
+    [courier, queue, pendingActions, canCancel, queueCancel],
+  );
   const chat = useChatById(chatId);
   const { canEdit } = chatProposalRights({
     chat,
@@ -228,7 +299,9 @@ function ActivitySession(
     (s) => s.updateOutsideActivityFilterInTab,
   );
   const scope = useCourierChatScopeValue(epicId, chatId, hostId, false);
-  const published = useVisibleActivityLine(store, courier, node);
+  const { selection, remember } = useActivitySelection(node);
+  const published = useVisibleActivityLine(store, courier, selection);
+  remember(published);
   // A partial legacy line still needs this reader to hold its missing neighbours.
   const legacyMember = useStore(store, (state) =>
     isWindowedTranscript(state) &&
@@ -242,40 +315,48 @@ function ActivitySession(
   return (
     <ChatTileSessionContext value={{ epicId, address, hostId }}>
       <ChatOwnerContext value={ownerUserId ?? null}>
-        <ChatTranscriptProvider value={{ chatId, hostId, payerHostId: hostId }}>
-          <TranscriptOnScreenContext value={store}>
-            <ChatAttachmentScopeContext value={attachmentScope}>
-              <ProposalEditContext value={hostLetsAct ? canEdit : false}>
-                <CourierSkinContext value={courier}>
-                  <CourierChatScopeContext value={courier ? scope : null}>
-                    <ActivityGroupOpenStoreProvider
-                      key={node.filter}
-                      store={null}
-                    >
-                      {published &&
-                      (published.complete || legacyMember === undefined) ? (
-                        <OutsideActivityView
-                          node={node}
-                          onDemand={store.getState().holdTranscriptOrdinals}
-                          onFilter={(filter) =>
-                            setFilter(viewTabId, node.instanceId, filter)
-                          }
-                          line={published}
-                        />
-                      ) : (
-                        <RestoredActivity
-                          {...props}
-                          store={store}
-                          legacyMember={legacyMember}
-                        />
-                      )}
-                    </ActivityGroupOpenStoreProvider>
-                  </CourierChatScopeContext>
-                </CourierSkinContext>
-              </ProposalEditContext>
-            </ChatAttachmentScopeContext>
-          </TranscriptOnScreenContext>
-        </ChatTranscriptProvider>
+        <ChatHostContext value={hostId}>
+          <ChatTranscriptProvider
+            value={{ chatId, hostId, payerHostId: hostId }}
+          >
+            <TranscriptOnScreenContext value={store}>
+              <ChatAttachmentScopeContext value={attachmentScope}>
+                <ProposalEditContext value={hostLetsAct ? canEdit : false}>
+                  <CourierSkinContext value={courier}>
+                    <CourierChatScopeContext value={courier ? scope : null}>
+                      <HeldSendContext value={heldSends}>
+                        <ActivityGroupOpenStoreProvider
+                          key={node.filter}
+                          store={null}
+                        >
+                          {published &&
+                          (published.complete || legacyMember === undefined) ? (
+                            <OutsideActivityView
+                              node={node}
+                              onDemand={store.getState().holdTranscriptOrdinals}
+                              onFilter={(filter) =>
+                                setFilter(viewTabId, node.instanceId, filter)
+                              }
+                              line={published}
+                            />
+                          ) : (
+                            <RestoredActivity
+                              {...props}
+                              store={store}
+                              legacyMember={legacyMember}
+                              target={selection}
+                              queueState={queueState}
+                            />
+                          )}
+                        </ActivityGroupOpenStoreProvider>
+                      </HeldSendContext>
+                    </CourierChatScopeContext>
+                  </CourierSkinContext>
+                </ProposalEditContext>
+              </ChatAttachmentScopeContext>
+            </TranscriptOnScreenContext>
+          </ChatTranscriptProvider>
+        </ChatHostContext>
       </ChatOwnerContext>
     </ChatTileSessionContext>
   );
@@ -288,7 +369,11 @@ function RestoredActivity({
   viewTabId,
   store,
   legacyMember,
+  target,
+  queueState,
 }: TileProps & {
+  readonly target: OutsideActivityTileRef;
+  readonly queueState: TranscriptQueueState;
   readonly store: StoreApi<ChatSessionState>;
   readonly legacyMember: string | undefined;
 }): ReactNode {
@@ -310,14 +395,31 @@ function RestoredActivity({
       ),
     [profile, identify],
   );
+  const window = useStore(store, (s) =>
+    isWindowedTranscript(s) ? s.transcriptWindow : null,
+  );
   const input = useStore(store, useShallow(selectTranscript));
+  const pendingUserMessages = useStore(
+    store,
+    useShallow(transcriptPendingRows),
+  );
   const liveAssistantMessage = useFocusedLiveMessage(
     input.liveAssistantMessage,
     courier,
   );
+  const waitingPersonSends = useMemo(() => {
+    if (!courier) return undefined;
+    const projected = transcriptQueue(queueState, input.messages);
+    return splitWaitingPersonSends(projected, true).waiting.filter(
+      isWaitingServiceMessage,
+    );
+  }, [courier, queueState, input.messages]);
   const displayedMessages = useRenderedMessages(
     {
       ...input,
+      pendingUserMessages,
+      ...recordProjection(window, courier),
+      waitingPersonSends,
       liveAssistantMessage,
       epicId,
       ownerId: chatId,
@@ -325,9 +427,6 @@ function RestoredActivity({
       viewTabId,
     },
     display,
-  );
-  const window = useStore(store, (s) =>
-    isWindowedTranscript(s) ? s.transcriptWindow : null,
   );
   const hold = useStore(store, (s) => s.holdTranscriptOrdinals);
   const exchangePeers = useChatExchangePeers(chatId);
@@ -406,14 +505,16 @@ function RestoredActivity({
     view: outsideActivityView(worker, projectBotRows),
     rows,
     turnEvents: outsideEvents,
-    activityReplies: window?.activityReplies,
+    checkingPosts: window?.checkingPosts,
     skeleton,
     carried: window?.carriedSkeleton,
     awaitingIndex:
       window !== null && window.rowCount > 0 && !window.skeletonComplete,
     openStore,
   });
-  const line = activityTabLine({ lines, targets }, node);
+  const { selection, remember } = useActivitySelection(target);
+  const line = activityTabLine({ lines, targets }, selection);
+  remember(line);
   const demand = useMemo(
     () => activityTabOrdinals(line, folded, skeleton, legacyMember),
     [line, folded, skeleton, legacyMember],

@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
 import { useMobileHeaderActive } from "@/components/layout/header/use-mobile-header-active";
 import { useTaskListTopButtonClass } from "@/components/layout/tabs/side-strip/task-list-in-drawer";
@@ -98,10 +98,16 @@ export function NotificationsBell() {
       ? "Notifications"
       : `Notifications (${formatChordForDisplay(chord)})`;
   };
+  // Held shut under the open center rather than given no label, which would
+  // mount the button again and lose the keyboard it has from the press.
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const showsTooltip = tooltipOpen && !open;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <TooltipWrapper
-        label={open ? null : bellTooltip(bellState)}
+        label={bellTooltip(bellState)}
+        open={showsTooltip}
+        onOpenChange={setTooltipOpen}
         side={placement?.side ?? "top"}
         sideOffset={6}
         align={placement?.align}

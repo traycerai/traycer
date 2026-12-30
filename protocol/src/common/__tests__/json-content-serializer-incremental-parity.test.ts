@@ -91,7 +91,8 @@ const ESCAPE_DIGESTS = {
   paragraph: "828f6537914232d516dd0f367c53dbbcba93efb546a6c8576eb294c0693d3535",
   "paragraph with bold text behind it":
     "cb8b408b9c899df19d96155393ef862f004e30915f76c7d73af33ab71a640300",
-  link: "a842ec08c69f5b0bde069ca30925d5416a8c2f84d662d1fd26ca4f736d506c5b",
+  // Link labels also escape each opening parenthesis directly after a closing bracket.
+  link: "3d52b3bb300ebafe6a9377501c7b3da6bfea46d96aa846461afa64a3d1f686ed",
   code: "f8251f2f8ab4d0b819001b29fde54a7dab647edd9d0de7d27809bb260f30a7c8",
   heading: "36a2c05aced22337024ff4eb7506274b10eaccebfcc2040f67e3e940fc086dbf",
   "list item":
@@ -115,6 +116,65 @@ function incremental(blocks: JsonContent[]): string {
 }
 
 describe("incremental artifact serializer parity", () => {
+  it.each([false, true])(
+    "keeps a table picture with inline code (quoted %s)",
+    (quoted) => {
+      const table: JsonContent = {
+        type: "table",
+        content: [
+          {
+            type: "tableRow",
+            content: ["h", "i"].map((text) => ({
+              type: "tableHeader",
+              content: [
+                { type: "paragraph", content: [{ type: "text", text }] },
+              ],
+            })),
+          },
+          {
+            type: "tableRow",
+            content: [
+              {
+                type: "tableCell",
+                content: [
+                  { type: "image", attrs: { src: "x`|y", alt: "[a]\\\\`" } },
+                ],
+              },
+              {
+                type: "tableCell",
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [
+                      { type: "text", text: "LAST", marks: [{ type: "code" }] },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const blocks = quoted
+        ? [{ type: "blockquote", content: [table] }]
+        : [table];
+      const expected = [
+        "| h | i |",
+        "| --- | --- |",
+        "| ![\\[a\\]\\\\\\`](x\\`\\|y) | `LAST` |",
+      ]
+        .map((line) => (quoted ? "> " + line : line))
+        .join("\n");
+      expect(incremental(blocks)).toBe(expected);
+      expect(
+        jsonContentToArtifactMarkdown(
+          { type: "doc", content: blocks },
+          PARITY_OPTIONS,
+        ),
+      ).toBe(expected);
+    },
+  );
+
   it.each(
     RANDOM_WINDOW_DIGESTS.map((expected, index) => [index + 1, expected]),
   )(

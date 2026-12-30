@@ -6,8 +6,9 @@ import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
 /**
  * The phone shell's hidden sidebar: the strip itself, slid over the content by
- * the edge swipe. It stays mounted while it is off screen, because the header's
- * bell and the open Duo's New Task are the strip's own.
+ * the edge swipe, as wide as the phone's menu: it covers the content either way,
+ * so the width the person gave it beside the content does not hold here. It stays mounted while it is off screen, because the
+ * open Duo's New Task is the strip's own.
  */
 export function PhoneSidebarDrawer(): ReactNode {
   useCloseOnSurfaceChange();
@@ -29,7 +30,8 @@ export function PhoneSidebarDrawer(): ReactNode {
     <MobileNavDrawerSurface
       open={open}
       onOpenChange={setOpen}
-      widthClassName="w-max"
+      widthClassName="w-3/4"
+      groundClassName="bg-canvas"
       label="Tasks"
       followsOpenDrag
     >

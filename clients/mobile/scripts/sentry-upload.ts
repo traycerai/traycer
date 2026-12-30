@@ -63,6 +63,7 @@ export function sentryUploadOptionsFromEnv(
     org,
     project,
     authToken,
+    telemetry: false,
     release: { name: mobileSentryRelease(appVersion) },
     sourcemaps: {
       filesToDeleteAfterUpload: [join(webOutDir, "**", "*.map")],

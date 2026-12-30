@@ -185,7 +185,7 @@ vi.mock("@xyflow/react", () => ({
   MiniMap: () => null,
   NodeResizer: () => null,
   // The node chrome scales with the canvas zoom; the test canvas is unzoomed.
-  useStore: (select: (state: { transform: number[] }) => unknown) =>
+  useViewportStore: (select: (state: { transform: number[] }) => unknown) =>
     select({ transform: [0, 0, 1] }),
 }));
 
@@ -250,7 +250,7 @@ function pageBridge() {
     const isHeadline =
       "marker" in locator
         ? locator.marker === H1_MARKER
-        : locator.tid === "headline";
+        : "tid" in locator && locator.tid === "headline";
     return isHeadline ? headline() : null;
   };
   vi.spyOn(bridge, "describeElement").mockImplementation((locator) =>

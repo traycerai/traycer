@@ -7,6 +7,12 @@ import {
   buildChatActivityTimeline,
   type ChatActivityTimelineItem,
 } from "@/components/chat/chat-activity-groups";
+import {
+  segmentKey,
+  segmentSources,
+  sourceRecord,
+  sourceId,
+} from "@/stores/chats/segment-block-ids";
 import { assistantTurnPartIndexes } from "@/components/chat/chat-turn-parts";
 import {
   assistantTurnPartCuts,
@@ -189,7 +195,7 @@ import { SubagentSegment } from "./segments/subagent-segment";
 import { TextSegment } from "./segments/text-segment";
 import { TodoSegment } from "./segments/todo-segment";
 import { ToolSegment } from "./segments/tool-segment";
-import { distinctRenderKeys } from "./segment-render-keys";
+import { timelineRenderKeys } from "./segment-render-keys";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
 const COPIED_RESET_MS = 1600;
@@ -437,16 +443,7 @@ export function AssistantMessageBody({
   // it, so a hidden notice among them leaves each line drawn once. Only the
   // bot view's projection marks lines.
   const leadingLines = leadingLineCount(segments);
-  const timelineKeys = useMemo(
-    () =>
-      distinctRenderKeys(
-        timeline.map((item) => ({
-          id: item.id,
-          kind: item.kind === "segment" ? item.segment.kind : item.kind,
-        })),
-      ),
-    [timeline],
-  );
+  const timelineKeys = useMemo(() => timelineRenderKeys(timeline), [timeline]);
   // The items THIS list item draws, with the keys the WHOLE turn assigned
   // them: `distinctRenderKeys` disambiguates across the turn, so slicing the
   // timeline before keying would let two parts mint the same key.
@@ -540,7 +537,7 @@ export function AssistantMessageBody({
       );
     }
     if (stopped === null || !stopped.turnHadOutput) {
-      return stopped === null ? null : <StoppedBeforeResponding />;
+      return stopped === null ? null : <EmptyTurnStop stopped={stopped} />;
     }
   }
   return (
@@ -560,7 +557,7 @@ export function AssistantMessageBody({
               return <SandboxGroupSegment key={key} segments={item.segments} />;
             }
             if (item.kind === "worker_skills") {
-              return (
+              const skills = (
                 <SkillsLine
                   key={key}
                   lineId={item.id}
@@ -569,17 +566,29 @@ export function AssistantMessageBody({
                   drawsProposal={null}
                 />
               );
+              const [first, ...rest] = item.segments;
+              if (!first.blockAddresses) return skills;
+              return (
+                <ChatBlockNavigationAnchor
+                  key={key}
+                  blockId={item.id}
+                  segment={{ ...first, ...segmentSources(first, rest) }}
+                >
+                  {skills}
+                </ChatBlockNavigationAnchor>
+              );
             }
             if (item.kind === "promoted_subagent") {
               return (
                 <PromotedSubagentItem
                   key={key}
-                  id={item.id}
+                  id={item.renderId}
+                  savedId={item.id}
                   segment={item.segment}
                 />
               );
             }
-            const recovery = recoveryRoleOf(item.id, {
+            const recovery = recoveryRoleOf(segmentKey(item.segment), {
               manualRungAnchorId,
               turnId,
               settled,
@@ -628,7 +637,11 @@ export function AssistantMessageBody({
               if (ownItem !== null) return ownItem;
             }
             return (
-              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
+              <ChatBlockNavigationAnchor
+                key={key}
+                blockId={item.id}
+                segment={item.segment}
+              >
                 <AssistantSegment
                   id={item.id}
                   segment={item.segment}
@@ -746,7 +759,11 @@ function courierOwnItem(
     ),
   ];
   return (
-    <ChatBlockNavigationAnchor key={key} blockId={segment.id}>
+    <ChatBlockNavigationAnchor
+      key={key}
+      blockId={sourceId(segment)}
+      segment={segment}
+    >
       <FailureRun failures={failures} />
     </ChatBlockNavigationAnchor>
   );
@@ -800,12 +817,13 @@ function courierRequestItem(
   ) {
     const renderRequest: RenderProposalRequest = (request) => (
       <CourierRequestBubble
+        segment={segment}
         blockId={blockId}
-        quotedBlockId={segment.id}
+        quotedBlockId={sourceId(segment)}
         text={request.subject}
       >
         <ProposalRequestShell
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           request={request}
           askedAt={segment.startedAt}
         />
@@ -815,7 +833,7 @@ function courierRequestItem(
       return (
         <DeferredTriggerProposal
           key={itemKey}
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           proposal={segment.deferredTriggerProposal}
           renderRequest={renderRequest}
         />
@@ -825,7 +843,7 @@ function courierRequestItem(
       return (
         <TriggerProposalLive
           key={itemKey}
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           proposal={segment.triggerProposal}
           renderRequest={renderRequest}
         />
@@ -836,7 +854,7 @@ function courierRequestItem(
       return (
         <ChannelRequest
           key={itemKey}
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           catalogueId={connector.catalogueId}
           channel={connector.channel}
           dismissed={connector.dismissed}
@@ -848,7 +866,7 @@ function courierRequestItem(
       return (
         <ConnectorProposalLive
           key={itemKey}
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           catalogueId={connector.catalogueId}
           purpose={connector.purpose}
           dismissed={connector.dismissed}
@@ -880,9 +898,10 @@ function courierRequestItem(
   ) {
     return (
       <CourierRequestBubble
+        segment={segment}
         key={itemKey}
         blockId={blockId}
-        quotedBlockId={segment.id}
+        quotedBlockId={sourceId(segment)}
         text={questionReplyText(segment.request.input)}
       >
         <RequestQuestionCard
@@ -895,9 +914,10 @@ function courierRequestItem(
   if (segment.kind === "interview") {
     return (
       <CourierRequestBubble
+        segment={segment}
         key={itemKey}
         blockId={blockId}
-        quotedBlockId={segment.id}
+        quotedBlockId={sourceId(segment)}
         text={questionReplyText({
           title: null,
           fields: segment.questions.map((question) => ({
@@ -914,11 +934,12 @@ function courierRequestItem(
 
 /**
  * A request card (open or settled) in a bot's conversation: the bot bubble's
- * width and actions, which show on its top edge (and dock on touch), and its
+ * width and actions, which show at its right (and dock on touch), and its
  * own box marked so a keyboard jump from a reply quote strip lands focus on
  * it.
  */
 function CourierRequestBubble(props: {
+  readonly segment: MessageSegment;
   readonly blockId: string;
   readonly quotedBlockId: string;
   readonly text: string;
@@ -928,11 +949,11 @@ function CourierRequestBubble(props: {
   const touch = useCourierTouchLine();
   const pointerBubbles = useCourierPointerBubbles();
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   if (scope === null) {
     return (
       <ChatBlockNavigationAnchor
         blockId={props.blockId}
+        segment={props.segment}
         className="rounded-4xl"
       >
         {props.children}
@@ -944,30 +965,33 @@ function CourierRequestBubble(props: {
       data-courier-bubble-group=""
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
-      <div ref={setColumn} className="relative w-full min-w-0">
-        <ChatBlockNavigationAnchor
-          blockId={props.blockId}
+      <ChatBlockNavigationAnchor
+        blockId={props.blockId}
+        segment={props.segment}
+        className={cn(
+          "relative w-full rounded-4xl",
+          // Give up the pointer margin before squeezing a request below
+          // 16rem, but for what the three dots at its right need. The
+          // transcript still owns its gutters and minimap.
+          pointerBubbles
+            ? cn(
+                COURIER_BOT_BUBBLE_WIDTH,
+                "min-w-[min(calc(100%_-_var(--courier-dots-inset,0px)),16rem)]",
+              )
+            : "max-w-full",
+        )}
+      >
+        <div
+          ref={setBubble}
+          data-courier-bubble-box=""
+          tabIndex={courierBubbleTabIndex(touch)}
           className={cn(
-            "w-full rounded-4xl",
-            // Give up the pointer margin before squeezing a request below
-            // 16rem. The transcript still owns its gutters and minimap.
-            pointerBubbles
-              ? cn(COURIER_BOT_BUBBLE_WIDTH, "min-w-[min(100%,16rem)]")
-              : "max-w-full",
+            "w-full min-w-0 rounded-4xl outline-none",
+            COURIER_TAP_RING,
           )}
         >
-          <div
-            ref={setBubble}
-            data-courier-bubble-box=""
-            tabIndex={courierBubbleTabIndex(touch)}
-            className={cn(
-              "w-full min-w-0 rounded-4xl outline-none",
-              COURIER_TAP_RING,
-            )}
-          >
-            {props.children}
-          </div>
-        </ChatBlockNavigationAnchor>
+          {props.children}
+        </div>
         <CourierBubbleLine
           align="start"
           actions={
@@ -978,25 +1002,24 @@ function CourierRequestBubble(props: {
             />
           }
           bubble={bubble}
-          column={column}
         />
-      </div>
+      </ChatBlockNavigationAnchor>
     </div>
   );
 }
 
 /**
  * The anchor around a bot's bubble: the bubble's own fit/max-width cap, so a
- * highlight hugs the bubble; over next steps, the width it shares with them,
- * where that cap then stands.
+ * highlight hugs the bubble and its actions stand at its right; over next
+ * steps, the width it shares with them, where that cap then stands.
  */
 function courierBubbleAnchorClass(
   pointerBubbles: boolean,
   hasNextSteps: boolean,
 ): string {
-  if (hasNextSteps) return "w-full max-w-full rounded-4xl";
+  if (hasNextSteps) return "relative w-full max-w-full rounded-4xl";
   return cn(
-    "w-fit rounded-4xl",
+    "relative w-fit rounded-4xl",
     pointerBubbles ? COURIER_BOT_BUBBLE_WIDTH : "max-w-full",
   );
 }
@@ -1025,9 +1048,7 @@ function CourierBubbleWithNextSteps(props: {
           : "min-w-[min(100%,16rem)] max-w-full",
       )}
     >
-      {/* Holds just the bubble, so the actions on its top edge stand on
-          the bubble and not on its steps. */}
-      <div className="relative">{props.children}</div>
+      {props.children}
       {/* Zero intrinsic width: a long step wraps at the bubble's width
           instead of widening the bubble's column. */}
       <div className="w-0 min-w-full">
@@ -1063,8 +1084,12 @@ function CourierTextItem(props: CourierTextItemProps) {
   return post === undefined || !isBarePost(segment) ? (
     <CourierTextBubble {...props} />
   ) : (
-    <ChatBlockNavigationAnchor blockId={id} className="w-fit max-w-full">
-      <ConnectorPostMark blockId={segment.id} post={post} />
+    <ChatBlockNavigationAnchor
+      blockId={id}
+      segment={segment}
+      className="w-fit max-w-full"
+    >
+      <ConnectorPostMark blockId={sourceId(segment)} post={post} />
     </ChatBlockNavigationAnchor>
   );
 }
@@ -1096,14 +1121,18 @@ function CourierTextBubble({
   const liftedFrom = courierLiftedSendCard(segment);
   const pointerBubbles = useCourierPointerBubbles();
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
-  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const actions =
     scope === null || segment.isStreaming ? null : (
       <CourierBubbleActions
         scope={scope}
         author={scope.botName}
         more={[copyText]}
-        react={<CourierSendReactPicker blockId={segment.id} />}
+        react={
+          <CourierSendReactPicker
+            sourceMessageId={sourceRecord(segment)}
+            blockId={sourceId(segment)}
+          />
+        }
         edit={null}
         anchor={{
           messageId: segment.id,
@@ -1112,7 +1141,7 @@ function CourierTextBubble({
           from: "bot",
         }}
         rowId={liftedFrom === null ? messageId : null}
-        quoted={{ kind: "block", blockId: segment.id }}
+        quoted={{ kind: "block", blockId: sourceId(segment) }}
         details={
           <CourierMessageDetailsButton
             details={{
@@ -1144,59 +1173,58 @@ function CourierTextBubble({
       className="group/courier-bubble flex w-full min-w-0 flex-col items-start"
     >
       <div className="flex w-full min-w-0 flex-col gap-2">
-        {/* Holds the bubble in the column's full width, which the bubble's
-            actions stay inside. */}
-        <div ref={setColumn} className="relative">
-          <CourierBubbleWithNextSteps
-            blockId={segment.id}
-            nextSteps={nextSteps}
-            nextStepActions={nextStepActions}
-            pointerBubbles={pointerBubbles}
+        <CourierBubbleWithNextSteps
+          blockId={segmentKey(segment)}
+          nextSteps={nextSteps}
+          nextStepActions={nextStepActions}
+          pointerBubbles={pointerBubbles}
+        >
+          <ChatBlockNavigationAnchor
+            segment={segment}
+            blockId={id}
+            className={courierBubbleAnchorClass(pointerBubbles, hasNextSteps)}
           >
-            <ChatBlockNavigationAnchor
-              blockId={id}
-              className={courierBubbleAnchorClass(pointerBubbles, hasNextSteps)}
+            <CourierBotBubble
+              focusable={actions !== null}
+              pointerBubbles={false}
+              fills={hasNextSteps}
+              ref={setBubble}
             >
-              <CourierBotBubble
-                focusable={actions !== null}
-                pointerBubbles={false}
-                fills={hasNextSteps}
-                ref={setBubble}
+              <CourierStampedBubble
+                side="bot"
+                time={time}
+                faded={false}
+                waiting={null}
               >
-                <CourierStampedBubble
-                  side="bot"
-                  time={time}
-                  faded={false}
-                  waiting={null}
-                >
-                  {quote === null ? null : <CourierBubbleQuote quote={quote} />}
-                  <TextSegment
-                    findUnitId={chatFindSegmentUnitId(id)}
-                    markdown={segment.markdown}
-                    isStreaming={segment.isStreaming}
-                    nextStepActions={nextStepActions}
-                    imageContext={segment.assistantImageContext}
-                  />
-                  <ConnectorPostFiles
-                    blockId={segment.id}
-                    files={segment.connectorPost?.files ?? NO_FILES}
-                  />
-                </CourierStampedBubble>
-              </CourierBotBubble>
-            </ChatBlockNavigationAnchor>
+                {quote === null ? null : <CourierBubbleQuote quote={quote} />}
+                <TextSegment
+                  findUnitId={chatFindSegmentUnitId(segmentKey(segment))}
+                  markdown={segment.markdown}
+                  isStreaming={segment.isStreaming}
+                  nextStepActions={nextStepActions}
+                  imageContext={segment.assistantImageContext}
+                />
+                <ConnectorPostFiles
+                  blockId={sourceId(segment)}
+                  files={segment.connectorPost?.files ?? NO_FILES}
+                />
+              </CourierStampedBubble>
+            </CourierBotBubble>
             <CourierBubbleLine
               align="start"
               actions={actions}
               bubble={bubble}
-              column={column}
             />
-          </CourierBubbleWithNextSteps>
-        </div>
+          </ChatBlockNavigationAnchor>
+        </CourierBubbleWithNextSteps>
         <CourierTextDelivery
           segment={segment}
           inConversation={inConversation}
         />
-        <CourierSendReactions blockId={segment.id} />
+        <CourierSendReactions
+          sourceMessageId={sourceRecord(segment)}
+          blockId={sourceId(segment)}
+        />
         {scope === null ? null : (
           <CourierThreadChip
             scope={scope}
@@ -1225,7 +1253,10 @@ function CourierTextDelivery({
       )}
       {segment.connectorPost === undefined ||
       (inConversation && segment.connectorPost.status === "posted") ? null : (
-        <ConnectorPostMark blockId={segment.id} post={segment.connectorPost} />
+        <ConnectorPostMark
+          blockId={sourceId(segment)}
+          post={segment.connectorPost}
+        />
       )}
     </>
   );
@@ -1287,7 +1318,7 @@ function AssistantTurnEnding({
           meta={meta}
         />
       ) : null}
-      {stoppedBeforeResponding ? <StoppedBeforeResponding /> : null}
+      {stoppedBeforeResponding ? <EmptyTurnStop stopped={stopped} /> : null}
       {showElapsedFooter ? (
         <AssistantElapsedFooter
           messageId={messageId}
@@ -1345,7 +1376,8 @@ function lastSegmentDrawnOnItsOwn(
 ): MessageSegment | undefined {
   return segments.findLast(
     (segment) =>
-      segment.id !== absorbedNoticeId && !isWorkerSkillSegment(segment),
+      segmentKey(segment) !== absorbedNoticeId &&
+      !isWorkerSkillSegment(segment),
   );
 }
 
@@ -1367,16 +1399,21 @@ function StopBadge() {
   );
 }
 
-function StoppedBeforeResponding() {
+function EmptyTurnStop({
+  stopped,
+}: {
+  readonly stopped: ChatMessageStoppedInfo | null;
+}) {
+  const label = stopped?.earlierReply ? "Stopped" : "Stopped before responding";
   return (
     <div
       role="status"
-      aria-label="Stopped before responding"
+      aria-label={label}
       data-testid="assistant-stopped-before-responding"
       className="flex w-fit items-center gap-1.5 py-1 text-ui-sm text-destructive"
     >
       <StopBadge />
-      <span>Stopped before responding</span>
+      <span>{label}</span>
     </div>
   );
 }
@@ -2182,14 +2219,17 @@ function ApprovalSegmentCard({
  */
 function PromotedSubagentItem(props: {
   readonly id: string;
+  readonly savedId: string;
   readonly segment: Extract<MessageSegment, { kind: "subagent" }>;
 }) {
   const { id, segment } = props;
   return (
-    <ChatBlockNavigationAnchor blockId={segment.id}>
+    <ChatBlockNavigationAnchor blockId={sourceId(segment)} segment={segment}>
       <SubagentSegment
         id={id}
-        cardId={segment.id}
+        savedId={props.savedId}
+        cardId={segmentKey(segment)}
+        sourceMessageId={segment.sourceMessageId}
         toolImageResults={segment.toolImageResults}
         name={segment.name}
         agentType={segment.agentType}
@@ -2261,7 +2301,9 @@ export function AssistantSegment({
   settledNoticeFindUnitId,
   backgroundCard,
 }: AssistantSegmentProps) {
-  const findUnitId = chatFindSegmentUnitId(id);
+  const findUnitId = chatFindSegmentUnitId(
+    segment.kind === "text" ? segmentKey(segment) : id,
+  );
   // Read here rather than taken as a prop: this renderer also draws every
   // subagent card's conversation, at any depth, under the same row.
   const reportTurnId = useChatRowTurnId();
@@ -2317,7 +2359,7 @@ export function AssistantSegment({
       if (past?.kind === "waited")
         return (
           <WaitedEventsCard
-            blockId={segment.id}
+            blockId={segmentKey(segment)}
             waited={past}
             readAt={segment.startedAt}
           />
@@ -2325,7 +2367,7 @@ export function AssistantSegment({
       if (past !== null)
         return (
           <PastEventsCard
-            blockId={segment.id}
+            blockId={segmentKey(segment)}
             past={past}
             actionHandler={nextStepActions}
           />
@@ -2363,7 +2405,7 @@ export function AssistantSegment({
       if (segment.connectorPost !== undefined)
         return (
           <PostedMessage
-            blockId={segment.id}
+            blockId={sourceId(segment)}
             post={segment.connectorPost}
             findUnitId={findUnitId}
           />
@@ -2390,11 +2432,14 @@ export function AssistantSegment({
         <>
           <ToolSegment
             id={segment.id}
+            imageCardId={segment.imageCardId}
+            sourceMessageId={sourceRecord(segment)}
             toolName={segment.toolName}
             inputSummary={segment.inputSummary}
             inputDetail={segment.inputDetail}
             error={segment.error}
             agentMessageSend={segment.agentMessageSend}
+            assistantImageContext={segment.assistantImageContext}
             externalReply={segment.externalReply}
             managedCommand={segment.managedCommand}
             agentMessageReceipt={segment.agentMessageReceipt}
@@ -2420,7 +2465,7 @@ export function AssistantSegment({
             personNextSteps={
               segment.nextSteps === undefined ? null : (
                 <ReplyNextSteps
-                  blockId={segment.id}
+                  blockId={segmentKey(segment)}
                   steps={segment.nextSteps}
                   actionHandler={nextStepActions}
                   // The Detailed view draws the message as plain text, with no
@@ -2494,8 +2539,10 @@ export function AssistantSegment({
     case "subagent":
       return (
         <SubagentSegment
-          id={id}
-          cardId={segment.id}
+          id={segmentKey(segment)}
+          savedId={id}
+          cardId={segmentKey(segment)}
+          sourceMessageId={segment.sourceMessageId}
           toolImageResults={segment.toolImageResults}
           name={segment.name}
           agentType={segment.agentType}
@@ -2596,7 +2643,7 @@ export function AssistantSegment({
     case "interview":
       return (
         <InterviewSegment
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           status={segment.status}
           questions={segment.questions}
           answers={segment.answers}

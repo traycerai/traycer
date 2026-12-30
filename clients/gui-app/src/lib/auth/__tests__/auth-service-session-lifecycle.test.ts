@@ -1566,6 +1566,7 @@ describe("AuthService", () => {
     const SERVER_URL =
       "http://localhost:5005/api/v3/environments/env-1/mcp-servers/srv-1";
 
+    const SEEN_ITEM = { key: "github", revision: 3 };
     const SAVE: EnvironmentConfigurationMcpServerPutRequestV11 = {
       environmentId: "env-1",
       serverId: "srv-1",
@@ -1611,10 +1612,9 @@ describe("AuthService", () => {
           items: [
             {
               kind: "mcp_server",
-              key: "github",
+              ...SEEN_ITEM,
               os: null,
               value: { mcpServerId: "srv-1", toolToggles: {} },
-              revision: 3,
               updatedAt: 1,
               writtenBy: { source: "dashboard", hostId: null, hostName: null },
             },
@@ -1639,7 +1639,12 @@ describe("AuthService", () => {
       const sent = installEnvironmentFetch(() => Promise.resolve());
 
       await expect(
-        putConfigurationMcpServer(service.environmentCloud(), SAVE, 3, null),
+        putConfigurationMcpServer(
+          service.environmentCloud(),
+          SAVE,
+          SEEN_ITEM,
+          null,
+        ),
       ).resolves.toEqual({
         outcome: "refused",
         reason: "item_refused",
@@ -1671,7 +1676,7 @@ describe("AuthService", () => {
       });
 
       await expect(
-        putConfigurationMcpServer(cloud, SAVE, 3, null),
+        putConfigurationMcpServer(cloud, SAVE, SEEN_ITEM, null),
       ).rejects.toThrow("Connect to manage settings.");
 
       expect(service.getCurrentSessionSnapshot().token).toBe("account-b-token");
@@ -1686,7 +1691,7 @@ describe("AuthService", () => {
       );
 
       await expect(
-        putConfigurationMcpServer(cloud, SAVE, 3, null),
+        putConfigurationMcpServer(cloud, SAVE, SEEN_ITEM, null),
       ).rejects.toThrow("Connect to manage settings.");
 
       expect(sent.map((request) => request.url)).toEqual([ITEMS_URL]);

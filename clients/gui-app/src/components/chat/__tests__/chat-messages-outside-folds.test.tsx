@@ -1,4 +1,10 @@
 import {
+  span,
+  windowOf,
+} from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import { indexedIssue } from "./chat-activity-navigation-fixtures";
+import { formatMessageTime } from "@/lib/relative-time";
+import {
   act,
   cleanup,
   fireEvent,
@@ -105,6 +111,77 @@ async function press(element: HTMLElement): Promise<void> {
 }
 
 describe("outside activity in the list", () => {
+  it.each([
+    { name: "same day", minutes: 1 },
+    { name: "previous day", minutes: 14 * 60 },
+    { name: "no service time", minutes: null },
+  ])(
+    "uses Detailed’s timestamp and adds the date only when the arrival day differs ($name)",
+    async ({ minutes }) => {
+      const arrived = new Date(2026, 11, 12, 13).getTime();
+      const occurredAt =
+        minutes === null ? undefined : arrived - minutes * 60_000;
+      const row = outsideMessage(0, QUESTION, arrived);
+      if (!row.externalMessage) throw new Error("Expected an outside message");
+      const message = {
+        ...row,
+        externalMessage: { ...row.externalMessage, occurredAt },
+      };
+      const mounted = mount({ ...scene(null, [message]), courierSkin: false });
+      await settle();
+      const expected = occurredAt ?? arrived;
+      const iso = new Date(expected).toISOString();
+      expect(
+        screen.getByTestId("chat-message-timestamp").getAttribute("datetime"),
+      ).toBe(iso);
+
+      mounted.update({ courierSkin: true });
+      await settle();
+      await press(divider());
+      const preview = screen.getByTestId("outside-activity-cards");
+      const time = within(preview).getByRole("time");
+      expect(time.getAttribute("datetime")).toBe(iso);
+      expect(time.textContent).toBe(formatMessageTime(expected, arrived));
+    },
+  );
+
+  it("waits for the service time when an open preview loads its message", async () => {
+    const arrived = new Date(2026, 11, 12, 13).getTime();
+    const row = outsideMessage(0, QUESTION, arrived);
+    if (!row.externalMessage) throw new Error("Expected an outside message");
+    const occurredAt = arrived - 60_000;
+    const message = {
+      ...row,
+      externalMessage: { ...row.externalMessage, occurredAt },
+    };
+    const skeleton = [{ ...indexedIssue(message), createdAt: arrived }];
+    const transcriptWindow = (loaded: boolean) =>
+      windowOf({
+        rowCount: 1,
+        skeleton,
+        skeletonComplete: true,
+        invalidated: false,
+        spans: loaded ? [span(0, [message.id])] : [],
+      });
+    const view = mount({
+      ...scene(null, []),
+      transcriptWindow: transcriptWindow(false),
+    });
+    await settle();
+    await press(divider());
+    const preview = screen.getByTestId("outside-activity-cards");
+    expect(within(preview).queryByRole("time")).toBeNull();
+
+    view.update({
+      messages: [message],
+      transcriptWindow: transcriptWindow(true),
+    });
+    await settle();
+    expect(within(preview).getByRole("time").getAttribute("datetime")).toBe(
+      new Date(occurredAt).toISOString(),
+    );
+  });
+
   it("shows an activity line and expands its conversation into transcript rows", async () => {
     mount(scene(null, [outsideMessage(0, QUESTION, 100), answer()]));
     await settle();
@@ -267,4 +344,35 @@ it("keeps separate lines on either side of a waiting local send", async () => {
   });
   await settle();
   expect(screen.getAllByTestId("outside-fold")[1]).toBe(after);
+});
+
+it("keeps Linear assignments separate from comments in both views", async () => {
+  const assignment = "Assigned by Priya Shah. Check the release build.";
+  const message = outsideMessage(0, assignment, 100);
+  const external = message.externalMessage;
+  if (!external?.place) throw new Error("Expected a place");
+  const row = {
+    ...message,
+    externalMessage: {
+      ...external,
+      sender: { ...external.sender, provider: "linear" },
+      place: {
+        ...external.place,
+        id: "team:release",
+        name: "Release",
+        kind: "team" as const,
+        thread: "issue/session",
+        threadKey: "REL-42",
+      },
+    },
+  };
+  const mounted = mount(scene(null, [row]));
+  await settle();
+  expect(divider().getAttribute("aria-label")).toBe("REL-42 · 1 event");
+  await press(divider());
+  expect(screen.getByText(assignment)).toBeTruthy();
+  mounted.update({ courierSkin: false });
+  await settle();
+  expect(screen.queryByTestId("outside-fold")).toBeNull();
+  expect(screen.getByText(assignment)).toBeTruthy();
 });

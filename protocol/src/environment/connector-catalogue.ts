@@ -7,6 +7,9 @@ export interface ConnectorCatalogueEntry {
   id: string;
   name: string;
   url: string;
+  /** Where the service was before. A connection made there keeps working and
+   * stays the service's own; a new one is made at `url`. */
+  formerUrls?: readonly string[];
   signIn: ConnectorSignIn;
   category: string;
 }
@@ -36,7 +39,8 @@ export const CONNECTOR_CATALOGUE: readonly ConnectorCatalogueEntry[] = [
   {
     id: "atlassian",
     name: "Atlassian (Jira, Confluence)",
-    url: "https://mcp.atlassian.com/v1/mcp",
+    url: "https://mcp.atlassian.com/v2/mcp",
+    formerUrls: ["https://mcp.atlassian.com/v1/mcp"],
     signIn: "browser",
     category: "Productivity",
   },
@@ -144,13 +148,6 @@ export const CONNECTOR_CATALOGUE: readonly ConnectorCatalogueEntry[] = [
     url: "https://huggingface.co/mcp",
     signIn: "none",
     category: "Development",
-  },
-  {
-    id: "canva",
-    name: "Canva",
-    url: "https://mcp.canva.com/mcp",
-    signIn: "browser",
-    category: "Productivity",
   },
   {
     id: "asana",
@@ -367,15 +364,15 @@ const SERVICE_ONLY_PLACES = {
 >;
 
 /**
- * Services that sign in only the apps on their own list, which Traycer isn't
- * on yet: connecting one always fails.
+ * These services haven't approved Traycer for new connections. In particular,
+ * PagerDuty's app for Traycer isn't open to other accounts yet.
  */
 const CLOSED_TO_TRAYCER: ReadonlySet<string> = new Set([
-  "vercel",
   "figma",
   "intercom",
   "circleci",
   "dropbox",
+  "pagerduty",
 ]);
 
 /** Whether a service may be offered to somebody who hasn't connected it. */
@@ -595,17 +592,27 @@ export function isGithubMcpUrl(value: string | null): boolean {
   return true;
 }
 
+/** Every address at which a connection is the entry's own. */
+export function catalogueEntryUrls(
+  entry: ConnectorCatalogueEntry,
+): readonly string[] {
+  return [entry.url, ...(entry.formerUrls ?? [])];
+}
+
 /** Matches an HTTP(S) MCP URL to its built-in MCP catalogue entry, if any. */
 export function mcpCatalogueEntryForUrl(
   raw: string | null | undefined,
 ): ConnectorCatalogueEntry | null {
   const target = canonicalizeMcpEndpointUrl(raw);
   if (target === null) return null;
-  for (const entry of CONNECTOR_CATALOGUE) {
-    const candidate = canonicalizeMcpEndpointUrl(entry.url);
-    if (candidate?.canonicalUrl === target.canonicalUrl) return entry;
-  }
-  return null;
+  return (
+    CONNECTOR_CATALOGUE.find((entry) =>
+      catalogueEntryUrls(entry).some(
+        (url) =>
+          canonicalizeMcpEndpointUrl(url)?.canonicalUrl === target.canonicalUrl,
+      ),
+    ) ?? null
+  );
 }
 
 /** Matches a case-folded id or display name strictly against MCP-capable catalogue entries. */

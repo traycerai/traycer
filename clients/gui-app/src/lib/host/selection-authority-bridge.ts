@@ -52,7 +52,10 @@ export function mountSelectionAuthorityBridge({
       useSelectionAuthorityStore.getState().servingPeer,
     );
     const next = servingComputerIdOf(snapshot.servingPeer);
-    useSelectionAuthorityStore.getState().applyKernelSnapshot(snapshot);
+    useSelectionAuthorityStore.getState().applyKernelSnapshot({
+      ...snapshot,
+      settledAttachment: kernel.settledAttachment,
+    });
     if (previous !== next) notifyEffectiveHostChanged(previous, next);
     flushAnalytics(snapshot.selectionRevision);
   };

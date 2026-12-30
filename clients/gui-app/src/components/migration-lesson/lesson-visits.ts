@@ -5,6 +5,7 @@ import {
   NOTHING_LIT_OR_OPEN,
   type BeforeNowState,
 } from "@/components/migration-lesson/before-now-state";
+import type { ComputerChats } from "@/components/migration-lesson/use-computer-chats";
 import type { WaitProgress } from "@/components/migration-lesson/wait-progress";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
@@ -13,6 +14,7 @@ import {
   useMaybeOpenEpicHandle,
   useOpenEpicHandle,
 } from "@/providers/use-open-epic-handle";
+import { mintIngestFenceIdentity } from "@/stores/epics/open-epic/ingest-fence-identity";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 /** How long another window waits for a lesson that does not open. */
@@ -28,7 +30,7 @@ export interface LessonVisit {
   readonly migratedAt: number;
   /** The session of the task that shows it, `null` once it was closed. */
   readonly openIn: number | null;
-  /** The box "Don't show for other migrated tasks". */
+  /** The box "Auto-close on done in the future". */
   readonly hideForOthers: boolean;
   readonly view: BeforeNowState;
   /** The press of Continue that is on its way, or how the last one ended. */
@@ -139,18 +141,28 @@ function useWaitIsOver(waits: boolean): boolean {
   return isOver;
 }
 
-/** Opens the window, with what the person already did in it, if anything. */
+/**
+ * Opens the window, with what the person already did in it, if anything. One
+ * that takes the place of the wait goes on with what is lit there.
+ */
 export function openLesson(
-  first: Pick<LessonVisit, "place" | "migratedAt" | "hideForOthers">,
+  first: Pick<LessonVisit, "place" | "migratedAt">,
   session: number,
+  viewOfWait: BeforeNowState | null,
 ): void {
   useVisits.setState((visits) => {
     const visit = visits.get(keyOf(first)) ?? {
       ...first,
+      // With the tick saved as on, the host lets no lesson open.
+      hideForOthers: false,
       view: NOTHING_LIT_OR_OPEN,
       save: null,
     };
-    return new Map(visits).set(keyOf(first), { ...visit, openIn: session });
+    return new Map(visits).set(keyOf(first), {
+      ...visit,
+      view: viewOfWait ?? visit.view,
+      openIn: session,
+    });
   }, true);
 }
 
@@ -204,6 +216,12 @@ export interface MigrationWait {
   readonly session: number;
   /** `null` once the migration failed: the next try starts from the beginning. */
   readonly progress: WaitProgress | null;
+  /** The session it began in. A retry goes on with the wait in a new one. */
+  readonly beganIn: number;
+  /** As `beganIn`, but a retry takes the next number: only the names outlast it. */
+  readonly triedIn: number;
+  readonly computer: ComputerChats;
+  readonly view: BeforeNowState;
 }
 
 /** The waits that are on, by place. */
@@ -215,8 +233,32 @@ export function useMigrationWait(place: string | null): MigrationWait | null {
   );
 }
 
-export function keepWait(place: string, wait: MigrationWait): void {
-  useWaits.setState((waits) => new Map(waits).set(place, wait), true);
+export function keepWait(
+  place: string,
+  wait: Omit<MigrationWait, "view" | "triedIn">,
+): void {
+  useWaits.setState((waits) => {
+    const last = waits.get(place);
+    const held = last?.beganIn === wait.beganIn ? last : null;
+    const isNewTry = held !== null && held.computer.tries < wait.computer.tries;
+    return new Map(waits).set(place, {
+      ...wait,
+      triedIn: isNewTry
+        ? mintIngestFenceIdentity()
+        : (held?.triedIn ?? wait.beganIn),
+      view: held?.view ?? NOTHING_LIT_OR_OPEN,
+    });
+  }, true);
+}
+
+/** Changes what is lit in the wait at `place`. */
+export function changeWait(place: string, view: BeforeNowState): void {
+  useWaits.setState((waits) => {
+    const held = waits.get(place);
+    return held === undefined
+      ? waits
+      : new Map(waits).set(place, { ...held, view });
+  }, true);
 }
 
 export function endWait(place: string, handle: OpenEpicStoreHandle): void {

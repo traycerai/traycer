@@ -18,13 +18,17 @@ function isOptionalId(value: unknown): value is string | undefined {
   return value === undefined || isId(value);
 }
 
-function isFilter(value: unknown): value is OutsideActivityTileRef["filter"] {
-  return (
-    value === "all" ||
-    value === "answered" ||
-    value === "unanswered" ||
-    value === "failed"
-  );
+function activityMembers(memberKey: unknown, siblingKeys: unknown) {
+  if (!isOptionalId(memberKey)) return null;
+  if (memberKey === undefined) return {};
+  if (siblingKeys === undefined) return { memberKey };
+  if (!Array.isArray(siblingKeys) || !siblingKeys.every(isId)) return null;
+  return { memberKey, siblingKeys };
+}
+
+function readFilter(value: unknown): OutsideActivityTileRef["filter"] | null {
+  if (value === "answered" || value === "unanswered") return "all";
+  return value === "all" || value === "failed" ? value : null;
 }
 
 function isDay(value: unknown): value is number {
@@ -64,24 +68,26 @@ export const outsideActivityTileSchema: TileSchema<OutsideActivityTileRef> = {
       ownerUserId,
       lineId,
       memberKey,
+      siblingKeys,
       day,
       place,
       courier,
       name,
-      filter,
     } = value;
+    const filter = readFilter(value.filter);
+    const members = activityMembers(memberKey, siblingKeys);
     if (
       !isId(epicId) ||
       !isId(hostId) ||
       !isId(chatId) ||
       !isId(lineId) ||
-      !isOptionalId(memberKey) ||
+      members === null ||
       !isDay(day) ||
       (place !== null && !isId(place)) ||
       typeof courier !== "boolean" ||
       typeof name !== "string" ||
       !isOptionalId(ownerUserId) ||
-      !isFilter(filter)
+      filter === null
     )
       return null;
     return activityTile(
@@ -91,7 +97,7 @@ export const outsideActivityTileSchema: TileSchema<OutsideActivityTileRef> = {
         chatId,
         ownerUserId,
         lineId,
-        ...(memberKey === undefined ? {} : { memberKey }),
+        ...members,
         day,
         place,
         courier,

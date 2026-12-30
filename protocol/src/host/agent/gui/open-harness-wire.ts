@@ -121,6 +121,7 @@ import {
   toolCallProgressEventSchema,
   toolCallStartedEventSchema,
   turnCompletedEventSchema,
+  turnCompletedEventSchemaPreProviderUsage,
   turnInterruptedEventSchema,
   turnStartedEventSchema,
   turnStoppedEventSchema,
@@ -301,7 +302,7 @@ export const openRuntimeEventSchemaPreHtml = lazySchema(() =>
     openSessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     openSteerSubmittedEventSchema,
@@ -350,7 +351,7 @@ export const openRuntimeEventSchemaPreArtifact = lazySchema(() =>
     openSessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     openSteerSubmittedEventSchema,
@@ -399,7 +400,7 @@ export const openRuntimeEventSchemaPreNotApplied = lazySchema(() =>
     openSessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     openSteerSubmittedEventSchema,
@@ -437,7 +438,10 @@ function openRuntimeEventsOf<
   Q extends
     | typeof interviewRequestedEventSchema
     | typeof interviewRequestedEventSchemaPreOutsideConversations,
->(toolCallCompleted: T, textDelta: D, interviewRequested: Q) {
+  C extends
+    | typeof turnCompletedEventSchema
+    | typeof turnCompletedEventSchemaPreProviderUsage,
+>(toolCallCompleted: T, textDelta: D, interviewRequested: Q, completion: C) {
   return [
     textDelta,
     textCompletedEventSchema,
@@ -471,7 +475,7 @@ function openRuntimeEventsOf<
     openSessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    completion,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     openSteerSubmittedEventSchema,
@@ -505,6 +509,7 @@ function openRuntimeEvents<
     toolCallCompleted,
     textDeltaEventSchemaPreOutsideConversations,
     interviewRequestedEventSchemaPreOutsideConversations,
+    turnCompletedEventSchemaPreProviderUsage,
   );
 }
 
@@ -603,6 +608,19 @@ export const openRuntimeEventSchemaV174 = lazySchema(() =>
       toolCallCompletedEventSchemaV174,
       textDeltaEventSchema,
       interviewRequestedEventSchema,
+      turnCompletedEventSchemaPreProviderUsage,
+    ),
+    requestStampedEventSchema,
+    connectorLineStampedEventSchema,
+  ]),
+);
+export const openRuntimeEventSchemaV176 = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    ...openRuntimeEventsOf(
+      toolCallCompletedEventSchema,
+      textDeltaEventSchema,
+      interviewRequestedEventSchema,
+      turnCompletedEventSchemaPreProviderUsage,
     ),
     requestStampedEventSchema,
     connectorLineStampedEventSchema,
@@ -614,6 +632,7 @@ export const openRuntimeEventSchema = lazySchema(() =>
       toolCallCompletedEventSchema,
       textDeltaEventSchema,
       interviewRequestedEventSchema,
+      turnCompletedEventSchema,
     ),
     requestStampedEventSchema,
     connectorLineStampedEventSchema,
@@ -660,7 +679,7 @@ export const openRuntimeEventSchemaPreDelivery = lazySchema(() =>
     openSessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     openSteerSubmittedEventSchema,
@@ -710,7 +729,7 @@ export const openRuntimeEventSchemaPreMcpApp = lazySchema(() =>
     openSessionResumedEventSchema,
     turnStartedEventSchema,
     userMessageAnchorResolvedEventSchema,
-    turnCompletedEventSchema,
+    turnCompletedEventSchemaPreProviderUsage,
     turnStoppedEventSchema,
     turnInterruptedEventSchema,
     openSteerSubmittedEventSchema,

@@ -1,4 +1,6 @@
+import { shell } from "electron";
 import {
+  WINDOWS_HOST_REOPEN_REQUIRED,
   HOST_MAINTENANCE_TARGET_CHANGED,
   HOST_MAINTENANCE_TARGET_UNVERIFIED,
 } from "@traycer-clients/shared/platform/runner-host";
@@ -1101,6 +1103,21 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
     },
   );
 
+  bridge.handleInvoke(RunnerHostInvoke.traycerHostReopenForUpdate, async () => {
+    if (
+      process.platform !== "win32" ||
+      !("reopenForHostUpdate" in bridge.options)
+    )
+      return;
+    const status = await bridge.options.hostController.getStatus();
+    if (
+      !status.removedByUser &&
+      status.lastEnsureFailure?.code === WINDOWS_HOST_REOPEN_REQUIRED.code
+    ) {
+      bridge.options.reopenForHostUpdate?.();
+    }
+  });
+
   bridge.handleInvoke(
     RunnerHostInvoke.traycerHostConvergeReady,
     async (_event, raw: unknown) => {
@@ -1331,6 +1348,60 @@ export function registerHostManagementIpc(bridge: RunnerIpcBridge): void {
       ),
     );
   });
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.traycerHostStartStatus,
+    async () => bridge.options.hostController.getHostStartStatus?.() ?? null,
+  );
+
+  bridge.handleInvoke(RunnerHostInvoke.traycerHostOpenLoginItems, async () => {
+    const status = await bridge.options.hostController.getHostStartStatus?.();
+    if (status?.reason !== "requires-approval") {
+      throw new Error("The host's login item changed. Check again.");
+    }
+    await shell.openExternal(
+      "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+    );
+  });
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.traycerHostStartStopped,
+    async (_event, raw: unknown): Promise<HostRestartRequestResult> => {
+      if (
+        !isPlainObject(raw) ||
+        typeof raw.enableFallback !== "boolean" ||
+        typeof raw.expectedInstallGeneration !== "string" ||
+        raw.expectedInstallGeneration.trim().length === 0 ||
+        (raw.expectedHostId !== null &&
+          (typeof raw.expectedHostId !== "string" || !raw.expectedHostId))
+      ) {
+        throw new Error("Invalid host start request.");
+      }
+      // An app-wide Start can lack a renderer identity. Bind it to the
+      // current enrollment now, then use the same lane-head guard as Restart.
+      let expectedHostId = raw.expectedHostId;
+      if (expectedHostId === null) {
+        const live = await classifyLocalHostIdentity(bridge.options.host);
+        if (live.kind === "unverifiable")
+          return {
+            kind: "declined",
+            message: HOST_MAINTENANCE_TARGET_UNVERIFIED.message,
+          };
+        expectedHostId = live.kind === "named" ? live.hostId : "";
+      }
+      const run = await respawnWatchedLocalHost(
+        bridge,
+        { expectedHostId },
+        {
+          kind: raw.enableFallback ? "enable-fallback" : "start",
+          expectedInstallGeneration: raw.expectedInstallGeneration,
+        },
+      );
+      return run.kind === "refused"
+        ? { kind: "declined", message: scrubSupportText(run.message) }
+        : restartRequestResultFromOutcome(run.outcome);
+    },
+  );
 
   bridge.handleInvoke(
     RunnerHostInvoke.traycerHostRestartIfIdle,

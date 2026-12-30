@@ -77,7 +77,7 @@ vi.mock("@xyflow/react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@xyflow/react")>();
   const { memo } = await import("react");
   const EdgeReader = memo(function EdgeReader(): null {
-    actual.useStore((state) => state.edges);
+    actual.useEdgesStore((state) => state.edges);
     drawn.push("edges");
     return null;
   });
@@ -486,6 +486,17 @@ describe("a change to one item", () => {
     dragTo(90, 670);
     expect(first.style.transform).toBe("translate(90px,670px)");
     expect(partsDrawn()).toEqual(["note:first"]);
+
+    // A drag from the reader's own other window is shown too: of what is
+    // theirs, only the pointer is left out.
+    act(() =>
+      store.peer.last.drag({
+        page: "page-1",
+        user: { name: "Ada", color: "#112233" },
+        items: [{ kind: "note", id: "first", x: 120, y: 700 }],
+      }),
+    );
+    expect(first.style.transform).toBe("translate(120px,700px)");
   });
 
   it("draws only the note that is picked", () => {
@@ -518,10 +529,14 @@ describe("a move to another page in the middle of a zoom", () => {
   };
   const revealSpot = (mounted: Mounted): void => {
     act(() => {
-      viewOf(mounted).revealCanvasPin("page-2", {
-        box: { x: 5000, y: 3000 },
-        stacked: 0,
-      });
+      viewOf(mounted).revealCanvasPin(
+        "page-2",
+        {
+          box: { x: 5000, y: 3000 },
+          stacked: 0,
+        },
+        null,
+      );
     });
   };
   const revealBoard = (mounted: Mounted): void => {
@@ -579,6 +594,41 @@ describe("a move to another page in the middle of a zoom", () => {
 
     expect(drawnCamera()).toContain(`scale(${ON_SCREEN.zoom})`);
   });
+});
+
+describe("revealing a comment's spot on a canvas without pages", () => {
+  it.each([
+    { page: "", shown: true },
+    { page: "page-1", shown: false },
+  ])(
+    'brings a spot of page "$page" to the middle: $shown',
+    ({ page, shown }) => {
+      const mounted = mountEditor({ boards: [HOME], liveSlotBudget: 1 });
+      act(() =>
+        mounted.store.changeElsewhere((layout) => ({ ...layout, pages: [] })),
+      );
+      const before = drawnCamera();
+
+      act(() => {
+        viewOf(mounted).revealCanvasPin(
+          page,
+          {
+            box: { x: 5000, y: 3000 },
+            stacked: 0,
+          },
+          null,
+        );
+      });
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+
+      // React Flow takes a stage it cannot measure to be 500 by 500.
+      expect(drawnCamera()).toBe(
+        shown ? "translate(-2750px,-1550px) scale(0.6)" : before,
+      );
+    },
+  );
 });
 
 describe("dragging a box selection drawn over the playing board", () => {

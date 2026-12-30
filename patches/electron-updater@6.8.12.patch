@@ -1,0 +1,139 @@
+diff --git a/out/AppUpdater.js b/out/AppUpdater.js
+--- a/out/AppUpdater.js
++++ b/out/AppUpdater.js
+@@ -630,6 +630,15 @@
+         const tempUpdateFile = await (0, DownloadedUpdateHelper_1.createTempUpdateFile)(`temp-${updateFileName}`, cacheDir, log);
+         try {
+             await taskOptions.task(tempUpdateFile, downloadOptions, packageFile, removeFileIfAny);
++            // A transport digest covers incoming bytes. Verify the closed file before publishing it.
++            // Match builder-util-runtime's digest selection in httpExecutor.configurePipes.
++            const { sha512, sha2 } = downloadOptions;
++            const actual = sha512 == null
++                ? await (0, DownloadedUpdateHelper_1.hashFile)(tempUpdateFile, "sha256", "hex")
++                : await (0, DownloadedUpdateHelper_1.hashFile)(tempUpdateFile, "sha512", sha512.length === 128 && !sha512.includes("+") && !sha512.includes("Z") && !sha512.includes("=") ? "hex" : "base64");
++            if (actual !== (sha512 ?? sha2)) {
++                throw new Error("Installer checksum mismatch on disk");
++            }
+             await (0, builder_util_runtime_1.retry)(() => (0, fs_extra_1.rename)(tempUpdateFile, updateFile), {
+                 retries: 60,
+                 interval: 500,
+diff --git a/out/DownloadedUpdateHelper.js b/out/DownloadedUpdateHelper.js
+--- a/out/DownloadedUpdateHelper.js
++++ b/out/DownloadedUpdateHelper.js
+@@ -135,6 +135,7 @@
+     }
+ }
+ exports.DownloadedUpdateHelper = DownloadedUpdateHelper;
++exports.hashFile = hashFile;
+ function hashFile(file, algorithm = "sha512", encoding = "base64", options) {
+     return new Promise((resolve, reject) => {
+         const hash = (0, crypto_1.createHash)(algorithm);
+diff --git a/out/differentialDownloader/DataSplitter.js b/out/differentialDownloader/DataSplitter.js
+--- a/out/differentialDownloader/DataSplitter.js
++++ b/out/differentialDownloader/DataSplitter.js
+@@ -33,15 +33,21 @@
+     ReadState[ReadState["BODY"] = 2] = "BODY";
+ })(ReadState || (ReadState = {}));
+ function copyData(task, out, oldFileFd, reject, resolve) {
++    if (out.destroyed) return;
+     const readStream = (0, fs_1.createReadStream)("", {
+-        fd: oldFileFd,
++        fd: oldFileFd.descriptor,
+         autoClose: false,
+         start: task.start,
+         // end is inclusive
+         end: task.end - 1,
+     });
+     readStream.on("error", reject);
+-    readStream.once("end", resolve);
++    // Copies are serial. During a copy the reader owns closing the descriptor on failure.
++    oldFileFd.reader = readStream;
++    readStream.once("end", () => {
++        oldFileFd.reader = null;
++        if (!out.destroyed) resolve();
++    });
+     readStream.pipe(out, {
+         end: false,
+     });
+diff --git a/out/differentialDownloader/DifferentialDownloader.js b/out/differentialDownloader/DifferentialDownloader.js
+--- a/out/differentialDownloader/DifferentialDownloader.js
++++ b/out/differentialDownloader/DifferentialDownloader.js
+@@ -63,6 +63,13 @@
+         const fdList = [];
+         const closeFiles = () => {
+             return Promise.all(fdList.map(openedFile => {
++                if (openedFile.reader) {
++                    if (openedFile.reader.closed) return;
++                    return new Promise(resolve => {
++                        openedFile.reader.once("close", resolve);
++                        openedFile.reader.destroy();
++                    });
++                }
+                 return (0, fs_extra_1.close)(openedFile.descriptor).catch((e) => {
+                     this.logger.error(`cannot close file "${openedFile.path}": ${e}`);
+                 });
+@@ -94,13 +101,12 @@
+         });
+     }
+     async doDownloadFile(tasks, fdList) {
+-        const oldFileFd = await (0, fs_extra_1.open)(this.options.oldFile, "r");
+-        fdList.push({ descriptor: oldFileFd, path: this.options.oldFile });
+-        const newFileFd = await (0, fs_extra_1.open)(this.options.newFile, "w");
+-        fdList.push({ descriptor: newFileFd, path: this.options.newFile });
+-        const fileOut = (0, fs_1.createWriteStream)(this.options.newFile, { fd: newFileFd });
++        const oldFileFd = { descriptor: await (0, fs_extra_1.open)(this.options.oldFile, "r"), path: this.options.oldFile };
++        fdList.push(oldFileFd);
++        const fileOut = (0, fs_1.createWriteStream)(this.options.newFile);
++        const closed = new Promise(resolve => fileOut.once("close", resolve));
++        const streams = [];
+         await new Promise((resolve, reject) => {
+-            const streams = [];
+             // Create our download info transformer if we have one
+             let downloadInfoTransform = undefined;
+             if (!this.options.isUseMultipleRangeRequest && this.options.onProgress) {
+@@ -127,8 +133,6 @@
+             fileOut.on("finish", () => {
+                 ;
+                 fileOut.close(() => {
+-                    // remove from fd list because closed successfully
+-                    fdList.splice(1, 1);
+                     try {
+                         digestTransform.validate();
+                     }
+@@ -163,6 +167,7 @@
+             const target = { options: this.createRequestOptions() };
+             w = (index) => {
+                 var _a, _b;
++                if (firstStream.destroyed) return;
+                 if (index >= tasks.length) {
+                     if (this.fileMetadataBuffer != null) {
+                         firstStream.write(this.fileMetadataBuffer);
+@@ -185,13 +190,14 @@
+                 if (downloadInfoTransform) {
+                     downloadInfoTransform.beginRangeDownload();
+                 }
+-                (0, multipleRangeDownloader_1.requestRange)(this, target, range, response => {
++                (0, multipleRangeDownloader_1.requestRange)(this, target, range, (response, request) => {
+                     response.on("error", reject);
+                     // requestRange follows redirects (Electron reports them as events), so a 3xx is not expected here
+                     const { statusCode } = response;
+-                    if (typeof statusCode === "number" && statusCode >= 400) {
++                    if (statusCode !== 206) {
+                         // nothing more is read from a rejected response, and the remaining ranges are not requested
+                         response.destroy();
++                        request.abort();
+                         reject((0, builder_util_runtime_1.createHttpError)(response));
+                         return;
+                     }
+@@ -218,6 +224,11 @@
+                 }, reject);
+             };
+             w(0);
++        }).finally(async () => {
++            // Never release the output descriptor while a write can still complete.
++            for (const stream of streams) stream.destroy();
++            if (!fileOut.destroyed) fileOut.destroy();
++            await closed;
+         });
+     }
+     async readRemoteBytes(start, endInclusive) {

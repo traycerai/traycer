@@ -155,6 +155,10 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
   const { activeSubpage, runItem, popSubpage, resetStack } =
     usePaletteController({ ctx, resetQuery, recordUse, close });
 
+  useEffect(() => {
+    if (!open && activeSubpage !== null) resetStack();
+  }, [open, activeSubpage, resetStack]);
+
   // Typing re-filters the list; `handleQueryChange` snaps back to the top so the
   // auto-selected first match stays in view instead of cmdk's scroll landing
   // off-target.
@@ -168,15 +172,14 @@ export function CommandPaletteShell(props: CommandPaletteShellProps) {
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
-      if (!next) resetStack();
-      else
+      if (next)
         Analytics.getInstance().track(
           AnalyticsEvent.CommandPaletteOpened,
           null,
         );
       setOpen(next);
     },
-    [setOpen, resetStack],
+    [setOpen],
   );
 
   return (

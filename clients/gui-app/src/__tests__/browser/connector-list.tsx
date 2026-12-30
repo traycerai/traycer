@@ -515,6 +515,7 @@ const SCENES: Readonly<Record<string, () => void>> = {
     world.connect("slack", "Acme", 1);
     world.endSentryApproval("Acme", 1);
   },
+  pagerDutyLost: () => world.loseAccess("pagerduty", "acme", 0),
   pagerDutyWebhookOff: () => {
     world.connect("slack", "Acme", 2);
     world.connect("pagerduty", "acme", 1);

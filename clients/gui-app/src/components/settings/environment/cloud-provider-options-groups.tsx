@@ -39,7 +39,6 @@ import {
 } from "@/hooks/environment/use-provider-environment-items";
 import { useEnvironmentHostOverridesOfKindQuery } from "@/hooks/environment/use-host-overrides-query";
 import { useWriteSlot } from "@/hooks/use-write-slot";
-import { SaveAndNextButton } from "@/components/settings/hosts/save-and-next";
 import type { SettingsRowDefinition } from "@/lib/settings-search/settings-definitions";
 import { ConfigurationWriteFeedback } from "./configuration-write-feedback";
 import {
@@ -74,7 +73,7 @@ type SwitchOptionKey = Exclude<
   ProviderOptionKey,
   "claudeSessionNameTemplate" | "catalogProbeTimeoutSeconds"
 >;
-type OptionAction = ProviderOptionKey | "next";
+type OptionAction = ProviderOptionKey;
 type OptionWrite = OptionAction | `reset:${ProviderOptionKey}`;
 type ResetOption = (key: ProviderOptionKey) => Promise<boolean>;
 type WriteOptions = (
@@ -181,7 +180,9 @@ export type CloudProviderOptionsMode =
       readonly kind: "environment";
       readonly hosts: readonly EnvironmentOverrideHost[];
       /** Opens one host's options; null when no host can be opened. */
-      readonly onOpenHost: ((hostId: string) => void) | null;
+      readonly onOpenHost:
+        | ((hostId: string, option: ProviderOptionKey) => void)
+        | null;
     }
   | {
       readonly kind: "host";
@@ -396,7 +397,7 @@ function OptionRow(props: {
               settingName={OPTION_NAMES[option]}
               heading={differingHeading(option, view.environment)}
               differing={view.differing.get(option) ?? []}
-              onOpenHost={mode.onOpenHost}
+              onOpenHost={(id) => mode.onOpenHost?.(id, option)}
             />
           ) : null}
           {overridden && view.canEdit ? (
@@ -439,6 +440,7 @@ function SwitchOptionRow(props: {
           <Switch
             checked={view.effective[option] ?? SWITCH_DEFAULTS[option]}
             disabled={view.pending !== null || !view.canEdit}
+            data-provider-option={option}
             aria-label={props.ariaLabel}
             data-testid={`${props.testId}-switch`}
             onCheckedChange={(checked) => {
@@ -540,15 +542,12 @@ function SessionNameTemplateRow(): ReactNode {
   const canSave = templateChanged && canEdit && !emptyHostDraft;
   const saving = pending === "claudeSessionNameTemplate";
 
-  const saveTemplate = async (
-    action: "claudeSessionNameTemplate" | "next",
-  ): Promise<boolean> => {
-    if (!canSave) return false;
-    const ok = await write(action, {
+  const saveTemplate = async (): Promise<void> => {
+    if (!canSave) return;
+    const ok = await write("claudeSessionNameTemplate", {
       claudeSessionNameTemplate: trimmed.length === 0 ? undefined : trimmed,
     });
     if (ok) setTemplateDraft(null);
-    return ok;
   };
 
   return (
@@ -571,6 +570,7 @@ function SessionNameTemplateRow(): ReactNode {
             onChange={(event) => setTemplateDraft(event.target.value)}
             maxLength={SESSION_NAME_TEMPLATE_MAX_LENGTH}
             placeholder={clearingInherited ? effectiveTemplate : "{task}"}
+            data-provider-option="claudeSessionNameTemplate"
             aria-label={OPTION_NAMES.claudeSessionNameTemplate}
             autoComplete="off"
             spellCheck={false}
@@ -580,28 +580,19 @@ function SessionNameTemplateRow(): ReactNode {
             data-testid="cloud-claude-session-name-input"
           />
           {canSave ? (
-            <>
-              <Button
-                className="max-w-full min-w-0 shrink"
-                type="button"
-                size="sm"
-                disabled={pending !== null}
-                aria-busy={saving}
-                onClick={() => {
-                  void saveTemplate("claudeSessionNameTemplate");
-                }}
-              >
-                {saving ? <MutedAgentSpinner /> : null}
-                <span className="truncate">Save for {target}</span>
-              </Button>
-              {mode.kind === "host" ? (
-                <SaveAndNextButton
-                  hasField={() => true}
-                  disabled={pending !== null}
-                  save={() => saveTemplate("next")}
-                />
-              ) : null}
-            </>
+            <Button
+              className="max-w-full min-w-0 shrink"
+              type="button"
+              size="sm"
+              disabled={pending !== null}
+              aria-busy={saving}
+              onClick={() => {
+                void saveTemplate();
+              }}
+            >
+              {saving ? <MutedAgentSpinner /> : null}
+              <span className="truncate">Save for {target}</span>
+            </Button>
           ) : null}
         </>
       }
@@ -645,6 +636,7 @@ function ModelListTimeoutRow(): ReactNode {
           >
             <SelectTrigger
               size="sm"
+              data-provider-option="catalogProbeTimeoutSeconds"
               aria-label={OPTION_NAMES.catalogProbeTimeoutSeconds}
               data-testid="cloud-provider-model-list-timeout-select"
             >

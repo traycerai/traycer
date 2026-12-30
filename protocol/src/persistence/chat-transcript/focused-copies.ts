@@ -7,6 +7,11 @@ import type {
   TriggerProposalStamp,
   DeferredTriggerProposalStamp,
 } from "@traycer/protocol/persistence/epic/connector-proposal";
+import {
+  decodedLocalImageSource,
+  findAssistantImageResolution,
+} from "@traycer/protocol/persistence/chat-transcript/image-resolution";
+import { extractMarkdownImageSources } from "@traycer/protocol/persistence/chat-transcript/markdown-image-sources";
 import { shellStillRuns } from "@traycer/protocol/persistence/chat-transcript/focused-outside";
 import type {
   WebhookRequestDrawing,
@@ -1187,6 +1192,7 @@ function requestSettlementCopy(
     note: settlement.note,
     byName: settlement.byName,
     byUserId: settlement.byUserId,
+    via: settlement.via,
   };
   return copy;
 }
@@ -1373,6 +1379,7 @@ function permissionStampCopy(stamp: ChatRequestStamp): ChatRequestStamp {
       note: settlement.outcome === "denied" ? settlement.note : null,
       byName: settlement.byName,
       byUserId: settlement.byUserId,
+      via: settlement.via,
     };
     settled = settledCopy;
   }
@@ -2350,8 +2357,8 @@ const ENV_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  *   disclose that the sign-in was bypassed by naming it, which only the whole
  *   row can.
  *
- * Its image resolutions are not copied: they serve the recovery replies a
- * row is sent whole for (`focused-turn.ts`).
+ * A reduced reply carries only the image entries its visible Markdown uses.
+ * Recovery replies still travel whole (`focused-turn.ts`).
  */
 export function assistantEnvelopeCopy(
   record: AssistantRecord,
@@ -2380,7 +2387,7 @@ export function assistantEnvelopeCopy(
     reasoningEffort: details?.reasoningEffort ?? null,
     serviceTier: details?.serviceTier ?? null,
     envCredentialVar: env,
-    imageResolutions: [],
+    imageResolutions: replyImages(record, blocks),
     turnProfile: label === null ? undefined : labelledProfile(label),
     announcement: undefined,
     options: undefined,
@@ -2390,6 +2397,72 @@ export function assistantEnvelopeCopy(
     feedbackDraft: undefined,
   };
   return copy;
+}
+
+type ReplyImage = AssistantRecord["imageResolutions"][number];
+
+// Inspect only the reduced blocks on this record. A hidden text block can
+// have resolved the same source, or a different file with the same name.
+function replyImages(
+  record: AssistantRecord,
+  blocks: readonly OpenContentBlock[],
+): ReplyImage[] {
+  if (!record.imageResolutions?.length) return [];
+  const used = new Set<ReplyImage>();
+  for (const block of blocks) {
+    const text = replyMarkdownOf(block);
+    if (!text?.includes("![")) continue;
+    for (const source of extractMarkdownImageSources(text)) {
+      if (
+        block.type === "tool_call" &&
+        decodedLocalImageSource(source) === null
+      )
+        continue;
+      const match = findAssistantImageResolution(
+        record.imageResolutions,
+        source,
+        (entry) => entry,
+      );
+      if (match !== null) used.add(match);
+    }
+  }
+  return record.imageResolutions
+    .filter((entry) => used.has(entry))
+    .map(replyImageCopy);
+}
+
+function replyMarkdownOf(block: OpenContentBlock): string | undefined {
+  if (block.type === "tool_call") {
+    const message = personMessageOf(block);
+    if (message?.reached) return message.text;
+  }
+  if (
+    block.type === "text" &&
+    block.providerNotice === null &&
+    block.browserSession === undefined
+  )
+    return block.text;
+  return undefined;
+}
+
+function replyImageCopy(entry: ReplyImage): ReplyImage {
+  const { source, canonicalSource, width, height } = entry;
+  const identity = { source, canonicalSource, width, height };
+  return (
+    entry.state === "resolved"
+      ? {
+          ...identity,
+          state: entry.state,
+          attachmentHash: entry.attachmentHash,
+          mediaType: entry.mediaType,
+        }
+      : {
+          ...identity,
+          state: entry.state,
+          attachmentHash: null,
+          mediaType: null,
+        }
+  ) satisfies Every<ReplyImage>;
 }
 
 type AssistantSender = AssistantRecord["sender"];

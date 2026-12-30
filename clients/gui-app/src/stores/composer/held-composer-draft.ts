@@ -362,12 +362,12 @@ export function storeHeldComposerDraft(
   const prefix = prefixOf(address);
   const held = prefix === null ? undefined : entries.get(prefix);
   if (prefix === null || held === undefined) return true;
-  const elsewhere = takenOver(prefix, held);
-  forget(prefix);
   const stored =
-    !elsewhere &&
+    !takenOver(prefix, held) &&
     !sameDraftHostContent(held.content, held.from) &&
     storeAsDraft(address, hostId, held);
+  // A join also returns false. Keep the held copy if the write throws.
+  forget(prefix);
   publish();
   return stored;
 }

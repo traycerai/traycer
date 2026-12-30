@@ -9,11 +9,20 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
+import type {
+  HostCommunicationGraphCloudFeedEvent,
+  HostCommunicationGraphPairPageResponseV21,
+} from "@traycer/protocol/host/epic/communication-graph";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { pairEvent } from "./pair-read-fixtures";
+import {
+  pairCursor,
+  pairEvent,
+  pairPosition,
+  type PairPosition,
+} from "./pair-read-fixtures";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -40,13 +49,11 @@ import {
 } from "@/stores/epics/open-epic/chat-record-refs";
 
 const graph = vi.hoisted(() => ({
-  /** Which read serves the tab: the pair's pages, or the task's whole feed. */
+  /** Which read serves the tab: pair or feed pages. */
   read: "pair" as "pair" | "feed",
   events: [] as ReadonlyArray<HostCommunicationGraphCloudFeedEvent>,
   /** The newest messages never come back. */
   pending: false,
-  /** Who to tell that the whole feed grew. */
-  feedListeners: new Set<() => void>(),
   feeds: [] as CommGraphCloudSubscriptionRequest[],
   scrollRequests: [] as Array<unknown>,
   messages: [] as Array<ReadonlyArray<ChatMessage>>,
@@ -56,8 +63,11 @@ const graph = vi.hoisted(() => ({
   /** Resolves when the pair read is first asked for. */
   asked: Promise.resolve(),
   onAsked: (): void => undefined,
-  /** Whether the whole feed was read. */
+  /** Whether the fallback page was requested. */
   fed: false,
+  window: null as HostCommunicationGraphPairPageResponseV21 | null,
+  reads: [] as Array<"newest" | "around">,
+  newestBefore: null as PairPosition | null,
 }));
 
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
@@ -67,22 +77,76 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => {
   // The cloud's side of the read: it answers for the chats it was asked about.
   const client = {
     requestWithOptions: (
-      _method: string,
-      params: {
-        readonly sides: {
-          readonly a: ReadonlyArray<string>;
-          readonly b: ReadonlyArray<string>;
-        };
-      },
+      method: string,
+      params:
+        | {
+            readonly sides: {
+              readonly a: ReadonlyArray<string>;
+              readonly b: ReadonlyArray<string>;
+            };
+            readonly around?: object;
+          }
+        | { readonly eventIds: ReadonlyArray<string> },
     ) => {
-      graph.onAsked();
+      if (
+        method === "host.communicationGraph.readDetails" &&
+        "eventIds" in params
+      ) {
+        return Promise.resolve({
+          settledCount: params.eventIds.length,
+          entries: graph.events
+            .filter((row) => params.eventIds.includes(row.eventId))
+            .map(
+              ({
+                eventId,
+                messageText,
+                originKind,
+                originChatId,
+                originRefId,
+              }) => ({
+                eventId,
+                messageText,
+                originKind,
+                originChatId,
+                originRefId,
+              }),
+            ),
+        });
+      }
+      if (method === "host.communicationGraph.readPage") {
+        graph.fed = true;
+        graph.onAsked();
+        if (graph.pending) return new Promise<never>(() => undefined);
+        return Promise.resolve({
+          taskId: "task",
+          events: graph.events.map(
+            ({
+              messageText: _messageText,
+              originKind: _originKind,
+              originChatId: _originChatId,
+              originRefId: _originRefId,
+              ...row
+            }) => ({ ...row, peerEnd: null }),
+          ),
+          next: null,
+          resumeCursor: pairCursor(graph.events.at(-1)?.ingestVersion ?? 0),
+          chats: [],
+        });
+      }
       if (graph.read === "feed") {
         return Promise.resolve({
           result: "unavailable" as const,
           reason: "server-unsupported" as const,
         });
       }
+      graph.onAsked();
+      if (!("sides" in params)) throw new Error("expected a pair page");
       if (graph.pending) return new Promise<never>(() => undefined);
+      if (params.around !== undefined && graph.window !== null) {
+        graph.reads.push("around");
+        return Promise.resolve(graph.window);
+      }
+      graph.reads.push("newest");
       const { a, b } = params.sides;
       const between = (from: string | null, to: string | null): boolean =>
         from !== null && to !== null && a.includes(from) && b.includes(to);
@@ -93,7 +157,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => {
             between(row.senderAgentId, row.receiverAgentId) ||
             between(row.receiverAgentId, row.senderAgentId),
         ),
-        next: null,
+        next: graph.newestBefore,
         resumeCursor: null,
       });
     },
@@ -103,13 +167,6 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => {
 vi.mock(
   "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot",
   async () => {
-    const { useMemo, useSyncExternalStore } = await import("react");
-    const { normalizeCloudEvent: normalize } =
-      await import("@/lib/comm-graph/comm-graph-cloud-subscription");
-    const subscribe = (listener: () => void): (() => void) => {
-      graph.feedListeners.add(listener);
-      return () => graph.feedListeners.delete(listener);
-    };
     const { personComputer, relaysThrough } =
       await import("@/lib/comm-graph/__tests__/listed-computers");
     const NOTHING_HELD: ReadonlyArray<never> = [];
@@ -120,35 +177,15 @@ vi.mock(
     };
     return {
       UNDELIVERABLE_STATUSES: new Set<string>(),
+      sharedGraphRelays: () => relays.relays,
       useCommGraphRelays: () => relays,
       useHeldCommGraphEvents: () => NOTHING_HELD,
-      useCommGraphComposition: () => {
-        graph.fed = true;
-        const rows = useSyncExternalStore(subscribe, () => graph.events);
-        const events = useMemo(() => rows.map(normalize), [rows]);
-        return {
-          history: graph.pending ? "loading" : "complete",
-          snapshot: { events },
-        };
-      },
     };
   },
 );
 vi.mock("@/lib/host/use-durable-stream-transport", () => ({
   useDurableStreamTransportFactory: () => vi.fn(),
 }));
-vi.mock("@/hooks/environment/use-environment-arms", () => {
-  const arm = {
-    events: [],
-    historySettled: true,
-    historyRead: true,
-    arrivals: [],
-  };
-  return {
-    useEnvironmentArmGraphEvents: () => arm,
-    useEnvironmentArmChats: () => [],
-  };
-});
 vi.mock(
   "@/components/epic-canvas/renderers/use-close-canvas-tile-with-nested-focus",
   () => ({
@@ -258,20 +295,19 @@ function conversationEvent(
 
 /** Applies what the pair read answered, then checks what the list was handed. */
 async function drawnMessages(count: number): Promise<void> {
-  await act(() => graph.asked);
+  await askedPage();
   expect(graph.messages.at(-1)).toHaveLength(count);
 }
 
-/** A message arriving: over the pair's live feed, or into the whole feed. */
+async function askedPage(): Promise<void> {
+  // A refusal has to reach the reducer before it can request the fallback.
+  await act(async () => {});
+  await act(() => graph.asked);
+}
+
+/** A message arriving on the live tail of the opened page. */
 function arrive(row: HostCommunicationGraphCloudFeedEvent): void {
-  act(() => {
-    if (graph.read === "pair") {
-      graph.feeds.at(-1)?.handlers.onEvent(row);
-      return;
-    }
-    graph.events = [...graph.events, row];
-    for (const listener of graph.feedListeners) listener();
-  });
+  act(() => graph.feeds.at(-1)?.handlers.onEvent(row));
 }
 
 function renderTile(options: TileRenderOptions): RenderResult {
@@ -371,7 +407,55 @@ afterEach(() => {
   graph.instanceIds = [];
   graph.visible = [];
   graph.closeCalls = [];
+  if (graph.window !== null) publishEnvironmentArmScope(null, "ready", true);
+  graph.window = null;
+  graph.reads = [];
+  graph.newestBefore = null;
   useAgentConversationFocus.setState({ targets: {} });
+});
+
+it("keeps the ordinary tail while a link shows a stretch of older rows", async () => {
+  graph.read = "pair";
+  publishEnvironmentArmScope(null, "ready", false);
+  graph.events = [conversationEvent(100, "launch", "changelog")];
+  graph.newestBefore = pairPosition(90);
+  const target = {
+    kind: "receipt" as const,
+    senderAgentId: "launch",
+    receiverAgentId: "changelog",
+    messageId: "receipt-32",
+    requestId: 700,
+  };
+  useAgentConversationFocus.setState({ targets: { [TILE.id]: target } });
+  graph.window = {
+    result: "page",
+    events: [
+      pairEvent({
+        id: 32,
+        from: "launch",
+        to: "changelog",
+        messageText: "The linked row",
+        originRefId: target.messageId,
+      }),
+    ],
+    next: pairPosition(20),
+    newer: pairPosition(50),
+    anchor: pairPosition(32),
+    resumeCursor: pairCursor(100),
+  };
+  mount(baseOptions(TILE));
+  await askedPage();
+  expect(graph.reads.toSorted()).toEqual(["around", "newest"]);
+  expect(graph.scrollRequests.at(-1)).toMatchObject({
+    kind: "message",
+    requestId: target.requestId,
+  });
+  expect(graph.messages.at(-1)).toHaveLength(1);
+  expect(graph.feeds).toHaveLength(1);
+
+  arrive(conversationEvent(45, "launch", "changelog"));
+  expect(graph.messages.at(-1)).toHaveLength(2);
+  expect(graph.feeds).toHaveLength(1);
 });
 
 describe.each(["pair", "feed"] as const)(
@@ -464,7 +548,7 @@ describe.each(["pair", "feed"] as const)(
         </>,
       );
 
-      await act(() => graph.asked);
+      await askedPage();
 
       expect(new Set(graph.instanceIds)).toEqual(
         new Set([TILE.instanceId, second.instanceId]),
@@ -652,7 +736,7 @@ describe.each(["pair", "feed"] as const)(
         chats: [BASE_CHATS[0]],
         snapshotLoaded: false,
       });
-      await act(() => graph.asked);
+      await askedPage();
       expect(graph.fed).toBe(read === "feed");
       expect(screen.getByText("Loading this task's messages…")).toBeTruthy();
       expect(

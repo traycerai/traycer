@@ -1,0 +1,247 @@
+{
+  "response": {
+    "planId": "99999999-9999-4999-8999-000000000001",
+    "planHash": "1d731f27673afe0b1923dd061578c7162e2b4f8360d9ebd2e1119afb14573b4a",
+    "direction": "local_to_personal",
+    "targetEnvironmentId": "env-personal",
+    "targetTeamId": null,
+    "firstMoveToPersonal": false,
+    "rows": [
+      {
+        "id": "move:var:MOVING_VAR",
+        "category": "move",
+        "settingKind": "variable",
+        "key": "var:MOVING_VAR",
+        "keys": ["var:MOVING_VAR"],
+        "harnessId": null,
+        "os": "any",
+        "label": "MOVING_VAR",
+        "before": "moved-value",
+        "after": "moved-value",
+        "beforeDetail": null,
+        "afterDetail": null
+      },
+      {
+        "id": "replaced:var:OVERRIDDEN_VAR",
+        "category": "replaced",
+        "settingKind": "variable",
+        "key": "var:OVERRIDDEN_VAR",
+        "keys": ["var:OVERRIDDEN_VAR"],
+        "harnessId": null,
+        "os": "macos",
+        "label": "OVERRIDDEN_VAR",
+        "before": "old-local-value",
+        "after": "personal-authoritative",
+        "beforeDetail": null,
+        "afterDetail": null
+      },
+      {
+        "id": "gain:var:PERSONAL_GAIN",
+        "category": "gain",
+        "settingKind": "variable",
+        "key": "var:PERSONAL_GAIN",
+        "keys": ["var:PERSONAL_GAIN"],
+        "harnessId": null,
+        "os": "macos",
+        "label": "PERSONAL_GAIN",
+        "before": null,
+        "after": "from-personal",
+        "beforeDetail": null,
+        "afterDetail": null
+      },
+      {
+        "id": "same:var:SHARED_KEEP",
+        "category": "same",
+        "settingKind": "variable",
+        "key": "var:SHARED_KEEP",
+        "keys": ["var:SHARED_KEEP"],
+        "harnessId": null,
+        "os": "macos",
+        "label": "SHARED_KEEP",
+        "before": "same-value",
+        "after": "same-value",
+        "beforeDetail": null,
+        "afterDetail": null
+      },
+      {
+        "id": "move:shell",
+        "category": "move",
+        "settingKind": "shell",
+        "key": "shell",
+        "keys": ["shell"],
+        "harnessId": null,
+        "os": "macos",
+        "label": "Shell · /bin/zsh -l",
+        "before": "/bin/zsh -l",
+        "after": "/bin/zsh -l",
+        "beforeDetail": null,
+        "afterDetail": null
+      },
+      {
+        "id": "replaced:cli:claude",
+        "category": "replaced",
+        "settingKind": "cli",
+        "key": "cli:claude",
+        "keys": ["cli:claude"],
+        "harnessId": "claude",
+        "os": null,
+        "label": "Claude Code CLI",
+        "before": "Managed · 1.5.0",
+        "after": "Managed",
+        "beforeDetail": null,
+        "afterDetail": null
+      },
+      {
+        "id": "replaced:perm:claude",
+        "category": "replaced",
+        "settingKind": "provider_auto_judge",
+        "key": "perm:claude",
+        "keys": ["perm:claude"],
+        "harnessId": "claude",
+        "os": null,
+        "label": "Claude Code · Permissions",
+        "before": "Claude Code's classifier",
+        "after": "Traycer's judge",
+        "beforeDetail": null,
+        "afterDetail": null
+      },
+      {
+        "id": "replaced:poptions:claude",
+        "category": "replaced",
+        "settingKind": "provider_options",
+        "key": "poptions:claude",
+        "keys": ["poptions:claude"],
+        "harnessId": "claude",
+        "os": null,
+        "label": "Claude Code · CLI options",
+        "before": "Memory On",
+        "after": "Default",
+        "beforeDetail": null,
+        "afterDetail": null
+      },
+      {
+        "id": "replaced:cli:codex",
+        "category": "replaced",
+        "settingKind": "cli",
+        "key": "cli:codex",
+        "keys": ["cli:codex"],
+        "harnessId": "codex",
+        "os": null,
+        "label": "Codex CLI",
+        "before": "Managed · 0.9.1",
+        "after": "Managed · 1.2.0",
+        "beforeDetail": null,
+        "afterDetail": null
+      },
+      {
+        "id": "stay:xconn:claude::host-only-mcp",
+        "category": "stay",
+        "settingKind": "machine_connector",
+        "key": "xconn:claude::host-only-mcp",
+        "keys": ["xconn:claude::host-only-mcp"],
+        "harnessId": "claude",
+        "os": null,
+        "label": "host-only-mcp",
+        "before": "On",
+        "after": "On",
+        "beforeDetail": null,
+        "afterDetail": null
+      },
+      {
+        "id": "move:conn:docs",
+        "category": "move",
+        "settingKind": "connector",
+        "key": "conn:docs",
+        "keys": [
+          "conn:claude::docs",
+          "conn:codex::docs",
+          "conn:antigravity::docs"
+        ],
+        "harnessId": null,
+        "os": null,
+        "label": "docs",
+        "before": "On",
+        "after": "On",
+        "beforeDetail": null,
+        "afterDetail": null
+      }
+    ],
+    "summary": {
+      "replacedCount": 5,
+      "gainCount": 1,
+      "stayCount": 1,
+      "moveCount": 3,
+      "keepCount": 0,
+      "departCount": 0,
+      "sameCount": 1,
+      "hasRemoteAccessChange": false,
+      "offlineWipePending": false,
+      "requiresExecutableWrite": true,
+      "footerNote": "You can move Studio Mac back to local later."
+    },
+    "destRevision": "7",
+    "overrideRevision": "1",
+    "sharingGeneration": 2,
+    "sourceSnapshotHash": "0fd73826d46d9d8ecf2dc730c643a781421b43b746e7fb4abd45ea96fff5688f"
+  },
+  "operations": [
+    {
+      "op": "put_environment_item",
+      "environmentId": "env-personal",
+      "kind": "variable",
+      "key": "MOVING_VAR",
+      "os": "any",
+      "value": {
+        "value": "moved-value"
+      },
+      "requiresExecutableWrite": false
+    },
+    {
+      "op": "put_environment_item",
+      "environmentId": "env-personal",
+      "kind": "shell",
+      "key": "shell",
+      "os": "macos",
+      "value": {
+        "path": "/bin/zsh",
+        "args": ["-l"]
+      },
+      "requiresExecutableWrite": true
+    },
+    {
+      "op": "put_host_override",
+      "environmentId": "env-personal",
+      "hostId": "8f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a60",
+      "kind": "host_mcp_server",
+      "key": "claude:host-only-mcp",
+      "value": {
+        "transport": "stdio",
+        "command": "local-cmd",
+        "args": ["--root", "local workspace"],
+        "enabled": true
+      },
+      "requiresExecutableWrite": true
+    },
+    {
+      "op": "put_environment_item",
+      "environmentId": "env-personal",
+      "kind": "mcp_server",
+      "key": "docs",
+      "os": "any",
+      "value": {
+        "transport": "http",
+        "url": "https://docs.example",
+        "toolToggles": {}
+      },
+      "requiresExecutableWrite": true
+    },
+    {
+      "op": "bind_host_to_environment",
+      "hostId": "8f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a60",
+      "targetKind": "personal",
+      "targetEnvironmentId": "env-personal",
+      "targetTeamId": null,
+      "credentialHandoff": "existing_personal"
+    }
+  ]
+}

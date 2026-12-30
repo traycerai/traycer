@@ -6,7 +6,7 @@ import {
   type ReactNode,
 } from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { toast } from "sonner";
+import { useTaskPinWithUndo } from "@/components/layout/tabs/use-task-pin-with-undo";
 import {
   useActiveHeaderTab,
   useHeaderStripDropIndex,
@@ -52,11 +52,7 @@ import {
   type TabSplitCommandAvailability,
   type TabSplitCommandId,
 } from "@/stores/tabs/tab-split-commands";
-import {
-  epicPinDispatchAdmitted,
-  useEpicSetPinned,
-  usePendingSetPinnedEpicIds,
-} from "@/hooks/epic/use-epic-set-pinned-mutation";
+import { usePendingSetPinnedEpicIds } from "@/hooks/epic/use-epic-set-pinned-mutation";
 import {
   useEpicTaskPinnedStates,
   useRetryUnansweredTaskPinReading,
@@ -291,7 +287,7 @@ export function useTabStripCommands(closeTabFlow: CloseTabFlow): void {
 function useTaskPinDispatch(
   taskPinnedStates: ReadonlyMap<string, TaskPinnedState>,
 ): TaskPinDispatch {
-  const { mutate: setEpicPinned } = useEpicSetPinned();
+  const setEpicPinned = useTaskPinWithUndo();
   const hostClient = useHostClient();
   // Read when a pin is dispatched, not closed over: the batch is rebuilt
   // whenever the strip's task list changes, and a dispatch that changed with
@@ -329,40 +325,7 @@ function useTaskPinDispatch(
       // tab with no live session) so an unrelated serving computer cannot act
       // on its behalf.
       const hostId = isLocalHome ? reading.hostId : poolHostId;
-      const variables = { epicId, pinned, isLocalHome, hostId };
-      // Fail closed on the CAPABILITY, not just in the menu. The Undo action
-      // below is a second entry into this dispatch that no menu gate can
-      // reach: the toast outlives the click, so a verdict withdrawn - or a
-      // host rolled back to `@1.0` - in between would let Undo spend a cloud
-      // capability the session no longer holds. `epicPinDispatchAdmitted` is
-      // the mutation's own gate, so this edge and `onMutate` cannot answer
-      // differently; it re-reads both the verdict and the negotiation rather
-      // than closing over either.
-      if (!epicPinDispatchAdmitted(variables, hostClient.getActiveHostId())) {
-        return;
-      }
-      setEpicPinned(variables, {
-        onSuccess: () => {
-          toast.success(pinConfirmationMessage(displayName, pinned), {
-            action: {
-              label: "Undo",
-              onClick: () => {
-                // `hostId` rides the closure exactly as `isLocalHome` does,
-                // and that is what lets the pin host be per-dispatch at all:
-                // this toast outlives the row's menu, so a host resolved from a
-                // mounted row would be gone by now.
-                const undo = { epicId, pinned: !pinned, isLocalHome, hostId };
-                if (
-                  !epicPinDispatchAdmitted(undo, hostClient.getActiveHostId())
-                ) {
-                  return;
-                }
-                setEpicPinned(undo);
-              },
-            },
-          });
-        },
-      });
+      setEpicPinned({ epicId, pinned, isLocalHome, hostId }, displayName);
     },
     [hostClient, setEpicPinned],
   );
@@ -423,8 +386,4 @@ function resolveDispatchPinReading(
   if (poolConfigured) return addressedReading;
   if (cachedReading?.pinnedKnown === true) return cachedReading;
   return addressedReading ?? cachedReading;
-}
-
-function pinConfirmationMessage(displayName: string, pinned: boolean): string {
-  return pinned ? `Pinned “${displayName}”` : `Unpinned “${displayName}”`;
 }

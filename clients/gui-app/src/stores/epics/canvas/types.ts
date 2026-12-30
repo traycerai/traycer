@@ -863,11 +863,7 @@ export interface ChatDraftTileRef {
   readonly name: string;
 }
 
-export type OutsideActivityFilter =
-  | "all"
-  | "answered"
-  | "unanswered"
-  | "failed";
+export type OutsideActivityFilter = "all" | "failed";
 
 /** A single stretch of activity, bound to the chat and view it came from. */
 export interface OutsideActivityTileRef {
@@ -883,6 +879,8 @@ export interface OutsideActivityTileRef {
   readonly lineId: string;
   /** A member of the selected line survives a change of its preceding boundary. */
   readonly memberKey?: string;
+  /** Other arrivals from this place if the selected held message is cancelled. */
+  readonly siblingKeys?: readonly string[];
   readonly day: number;
   readonly place: string | null;
   readonly filter: OutsideActivityFilter;

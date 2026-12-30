@@ -807,8 +807,9 @@ generated exploration configs do not enter CI until their bounds and
 expectations have been measured and added explicitly.
 
 Team PRs into main skip the workflow under the repository's normal gate.
-A merge to main runs the selected jobs when model or mapped source paths
-changed, comparing against this workflow's last green push. The workflow
+A merge to main runs the selected jobs when `clients/gui-app/formal/`
+(excluding Markdown) or `formal-regressions.yml` changed, comparing against
+this workflow's last green push. The workflow
 pins TLC v1.7.4 by checksum, uploads traces, and aggregates the jobs into
 `formal regressions`; `trunk-red` reports a failed merge run.
 

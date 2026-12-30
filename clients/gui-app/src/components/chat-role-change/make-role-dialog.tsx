@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { toast } from "sonner";
 import type { ChatRolePlace } from "@traycer/protocol/host/epic/chat-role-change";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { useComputerName } from "@/components/chat-role-change/use-computer-name";
@@ -14,10 +13,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import type { OverlayActivation } from "@/components/ui/overlay-focus-return";
 import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { changeChatRole } from "@/lib/chat-role-change/change-chat-role";
 import { refusalWords } from "@/lib/chat-role-change/refusal-words";
+import { holdRefusalOf } from "@/lib/chat-role-change/role-change-windows";
 import {
   roleChangeKey,
   useChatChange,
@@ -79,13 +80,18 @@ function Asking(
   // A refusal of an earlier press, made elsewhere, is not this dialog's.
   const [pressed, setPressed] = useState(false);
   const isUp = useRef(false);
+  const isDrawn = !lacksChange && place !== null;
+  useEffect(
+    () => (pressed && isDrawn ? holdRefusalOf(epicId, chatId) : undefined),
+    [pressed, isDrawn, epicId, chatId],
+  );
   useEffect(() => {
     isUp.current = true;
     return () => {
       isUp.current = false;
     };
   }, []);
-  if (lacksChange || place === null) return null;
+  if (!isDrawn) return null;
   const isPending = change?.kind === "on-its-way";
   // It is asked once this is open; the menu knows only that it can be asked.
   const cannot =
@@ -98,13 +104,53 @@ function Asking(
     const chats = [{ id: chatId, kind: from }];
     await changeChatRole({ epicId, hostId, chats, place }, wayTo(hostId));
     const end = useRoleChangeStore.getState().changes.get(key);
-    if (end?.kind !== "refused") {
-      if (isUp.current) close();
-    } else if (!isUp.current) {
-      toast.error(refusalWords(end.refusal, { computer }));
-    }
+    if (end?.kind !== "refused" && isUp.current) close();
   };
 
+  return (
+    <MakeRoleQuestion
+      chatId={chatId}
+      title={title}
+      from={from}
+      place={place}
+      isPending={isPending}
+      // Pressed on a computer that is off, it says so.
+      cannotMake={cannot || (supported === null && !isOff)}
+      returnFocusTo={null}
+      close={close}
+      onMake={() => {
+        void make();
+      }}
+    >
+      <AskWhatCanChange epicId={epicId} hostIds={[hostId]} />
+      {cannot ? (
+        <p role="alert">
+          {hostLabelAtSentenceStart(computer)} can’t make this change.
+        </p>
+      ) : null}
+      {refused === null ? null : (
+        <p role="alert">{refusalWords(refused.refusal, { computer, chat })}</p>
+      )}
+    </MakeRoleQuestion>
+  );
+}
+
+/** What is asked before a change, and its two buttons. It sends nothing. */
+export function MakeRoleQuestion(props: {
+  readonly chatId: string;
+  readonly title: string;
+  readonly from: Making["from"];
+  readonly place: ChatRolePlace;
+  readonly isPending: boolean;
+  readonly cannotMake: boolean;
+  /** The control that opened it, `null` for what had the focus. */
+  readonly returnFocusTo: OverlayActivation | null;
+  readonly close: () => void;
+  readonly onMake: () => void;
+  /** What stands between the sentences and the buttons. */
+  readonly children?: ReactNode;
+}): ReactNode {
+  const { place, isPending, close } = props;
   return (
     <Dialog
       open
@@ -112,38 +158,27 @@ function Asking(
         if (!open) close();
       }}
     >
-      <DialogContent>
-        <AskWhatCanChange epicId={epicId} hostIds={[hostId]} />
+      <DialogContent returnFocusTo={props.returnFocusTo}>
         <DialogHeader>
           <DialogTitle className="wrap-anywhere">
-            Make “{title}” a {to}?
+            Make “{props.title}” a {place.kind}?
           </DialogTitle>
           <DialogDescription className="wrap-anywhere">
-            {from === "thread" ? (
+            {props.from === "thread" ? (
               "This thread will become an independent bot. Its nested threads will stay with it. You can’t turn it back into a thread."
             ) : (
-              <WorkerSentences chatId={chatId} place={place} />
+              <WorkerSentences chatId={props.chatId} place={place} />
             )}
           </DialogDescription>
         </DialogHeader>
-        {cannot ? (
-          <p role="alert">
-            {hostLabelAtSentenceStart(computer)} can’t make this change.
-          </p>
-        ) : null}
-        {refused === null ? null : (
-          <p role="alert">{refusalWords(refused.refusal, { computer })}</p>
-        )}
+        {props.children}
         <DialogFooter>
           <Button variant="ghost" onClick={close}>
             {isPending ? "Close" : "Cancel"}
           </Button>
           <Button
-            // Pressed on a computer that is off, it says so.
-            disabled={isPending || cannot || (supported === null && !isOff)}
-            onClick={() => {
-              void make();
-            }}
+            disabled={isPending || props.cannotMake}
+            onClick={props.onMake}
           >
             {isPending ? (
               <AgentSpinningDots
@@ -152,7 +187,7 @@ function Asking(
                 variant={undefined}
               />
             ) : null}
-            Make {to}
+            Make {place.kind}
           </Button>
         </DialogFooter>
       </DialogContent>

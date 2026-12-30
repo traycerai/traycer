@@ -120,7 +120,12 @@ function openTaskWith(
   });
   const lane = new FakeEpicIndexLane({ autoConnect: true, mode: "sync" });
   lane.upsert(entries);
-  const session = openArtifactIndexSession(epicId, lane, port.artifactIndex);
+  const session = openArtifactIndexSession(
+    epicId,
+    lane,
+    port.artifactIndex,
+    null,
+  );
   const task = { port, lane, session };
   openTasks.push(task);
   return task;

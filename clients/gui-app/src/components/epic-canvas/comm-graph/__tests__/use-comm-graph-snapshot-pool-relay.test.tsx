@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
 import { useCommGraphHeldFeed } from "@/components/epic-canvas/comm-graph/use-comm-graph-held-feed";
-import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
+import { setPagedGraphOpenerForTests } from "@/lib/comm-graph/__tests__/cloud-page-ports";
 import { __resetCommGraphCloudRegistryForTests } from "@/lib/comm-graph/comm-graph-cloud-registry";
 import { __resetCommGraphRegistryForTests } from "@/lib/comm-graph/comm-graph-registry";
 import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
@@ -58,7 +58,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useAuthStore.getState().setSignedOut();
-  __setCommGraphCloudSubscriptionOpenerForTests(null);
+  setPagedGraphOpenerForTests(null);
   __resetCommGraphCloudRegistryForTests();
   __resetCommGraphRegistryForTests();
   __setCommGraphDataCommitWindowMsForTests(null);
@@ -67,7 +67,7 @@ afterEach(() => {
 describe("the graph's feed of a task Traycer cloud serves", () => {
   it("dials the pool first and receives the viewer's events through it", async () => {
     const requests: CommGraphCloudSubscriptionRequest[] = [];
-    __setCommGraphCloudSubscriptionOpenerForTests((request) => {
+    setPagedGraphOpenerForTests((request) => {
       requests.push(request);
       return { close: vi.fn() };
     });

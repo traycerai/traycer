@@ -6,7 +6,6 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { outsideArrival } from "@traycer/protocol/persistence/chat-transcript/outside-activity";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
@@ -14,19 +13,8 @@ import {
   span,
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
-import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { evictActivityGroupOpenStores } from "@/stores/chats/activity-group-open-store-core";
-import {
-  asListed,
-  DAY_ONE,
-  drawRun,
-  outsideRow,
-  post,
-  priya,
-  turn,
-} from "@/components/courier/__tests__/courier-outside-folds-support";
-import { event } from "@/components/courier/__tests__/courier-webhook-folds-support";
 import {
   advanceLegendListFrames,
   advanceLegendListTime,
@@ -38,6 +26,9 @@ import {
 import {
   activityArrival,
   activityNote,
+  activityPost,
+  indexedIssue,
+  ROWS_BEFORE_ACTIVITY,
 } from "./chat-activity-navigation-fixtures";
 import {
   BOT,
@@ -47,9 +38,7 @@ import {
   cleanUpOldHistoryEnvironment,
   installOldHistoryEnvironment,
   mount,
-  newReplyPillShown,
   railEntries,
-  bubbleRow,
   rowOf,
   scene,
   sceneIdentity,
@@ -67,25 +56,9 @@ afterEach(() => {
   evictActivityGroupOpenStores([sceneIdentity(null).tileInstanceId]);
 });
 
-function indexedIssue(row: ChatMessage): RowSkeletonEntry {
-  if (!row.externalMessage) throw new Error("Missing issue");
-  const outside = outsideArrival(row.externalMessage, row.id, "unknown");
-  if (!outside) throw new Error("Missing arrival");
-  return {
-    ...skeletonEntry(row.id),
-    role: "user",
-    preview: row.content,
-    outside,
-  };
-}
-
 describe("revealing activity inside the chat", () => {
   const arrivals = Array.from({ length: 6 }, (_, index) =>
     activityArrival(index),
-  );
-
-  const beforeActivity = Array.from({ length: 22 }, (_, index) =>
-    userRow(index, "Before", index),
   );
 
   it.each(
@@ -104,7 +77,7 @@ describe("revealing activity inside the chat", () => {
         activityArrival(i + 700),
       );
       const question = userRow(650, "What changed?", 750);
-      const all = [...beforeActivity, ...earlier, question, ...events];
+      const all = [...ROWS_BEFORE_ACTIVITY, ...earlier, question, ...events];
       const skeleton = all.map((row): RowSkeletonEntry => ({
         ...(row.externalMessage ? indexedIssue(row) : skeletonEntry(row.id)),
         role: "user",
@@ -133,11 +106,11 @@ describe("revealing activity inside the chat", () => {
       });
       await settle();
       setLegendListScrollContainerScrollHeightOverride(
-        (beforeActivity.length + 3) * ITEM_HEIGHT_PX,
+        (ROWS_BEFORE_ACTIVITY.length + 3) * ITEM_HEIGHT_PX,
       );
       view.update({
         messages: [
-          ...beforeActivity,
+          ...ROWS_BEFORE_ACTIVITY,
           ...(tail.includes(question) ? [] : [question]),
           ...tail,
         ],
@@ -147,12 +120,14 @@ describe("revealing activity inside the chat", () => {
             spans: [
               span(
                 0,
-                beforeActivity.map((row) => row.id),
+                ROWS_BEFORE_ACTIVITY.map((row) => row.id),
               ),
               ...(tail.includes(question)
                 ? []
                 : [
-                    span(beforeActivity.length + earlier.length, [question.id]),
+                    span(ROWS_BEFORE_ACTIVITY.length + earlier.length, [
+                      question.id,
+                    ]),
                   ]),
               tailSpan,
             ],
@@ -179,172 +154,6 @@ describe("revealing activity inside the chat", () => {
       ).toContain(String(count));
     },
   );
-
-  it.each(["checking", "failed", "posted"] as const)(
-    "announces a channel answer only after delivery (%s)",
-    async (status) => {
-      const view = mount(scene(null, beforeActivity));
-      await settle();
-      await scrollAwayFromEnd();
-      await settle();
-      const arrival = outsideRow(priya("ask", DAY_ONE));
-      function completed(delivery: "posted" | "checking" | "failed") {
-        const answer = post("answer", DAY_ONE + 1, "ask", {
-          status: delivery,
-          cause: delivery === "failed" ? "no_answer" : null,
-          dismissed: false,
-        });
-        return drawRun(
-          [arrival, turn("a", DAY_ONE + 1, [answer])],
-          {
-            events: [
-              event("turn.started", "a", "ask", DAY_ONE + 1),
-              event("turn.completed", "a", null, DAY_ONE + 2),
-            ],
-            activeTurn: null,
-          },
-          [],
-          asListed,
-        ).rendered;
-      }
-      const rendered = completed(status);
-      view.update({ messages: [...beforeActivity, rendered[0]] });
-      await settle();
-      const activity = "New activity, jump to latest";
-      expect(screen.getByRole("button", { name: activity })).toBeTruthy();
-      view.update({ messages: [...beforeActivity, ...rendered] });
-      await settle();
-      const name = status === "posted" ? "New reply, jump to latest" : activity;
-      expect(screen.getByRole("button", { name })).toBeTruthy();
-      if (status === "checking") {
-        view.update({ messages: [...beforeActivity, ...completed("posted")] });
-        await settle();
-        expect(newReplyPillShown()).toBe(true);
-      }
-    },
-  );
-
-  it("marks arrivals as activity until a reply arrives, then keeps the reply visible", async () => {
-    const view = mount(scene(null, beforeActivity));
-    await settle();
-    await scrollAwayFromEnd();
-    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
-
-    const one = [...beforeActivity, activityArrival(30)];
-    view.update({ messages: one });
-    await settle();
-    expect(newReplyPillShown()).toBe(false);
-    fireEvent.click(
-      screen.getByRole("button", { name: "New activity, jump to latest" }),
-    );
-    await settle();
-    await scrollAwayFromEnd();
-    expect(newReplyPillShown()).toBe(false);
-
-    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
-    const ten = Array.from({ length: 10 }, (_, index) =>
-      activityArrival(31 + index),
-    );
-    view.update({ messages: [...one, ...ten] });
-    await settle();
-    expect(newReplyPillShown()).toBe(false);
-    expect(
-      screen.getByRole("button", { name: "New activity, jump to latest" }),
-    ).toBeTruthy();
-    expect(screen.getByTestId("scroll-to-end-pill-new-reply-dot")).toBeTruthy();
-    expect(screen.queryByTestId("outside-activity-cards")).toBeNull();
-    const later = [...one, ...ten, userRow(50, "Later", 160)];
-    view.update({ messages: later });
-    await settle();
-    expect(newReplyPillShown()).toBe(false);
-    expect(
-      screen.getByRole("button", { name: "New activity, jump to latest" }),
-    ).toBeTruthy();
-    const answered = [...later, bubbleRow(51, "A reply for you", 170, false)];
-    view.update({ messages: answered });
-    await settle();
-    expect(newReplyPillShown()).toBe(true);
-    view.update({ messages: [...answered, activityArrival(80)] });
-    await settle();
-    expect(newReplyPillShown()).toBe(true);
-  });
-
-  it("keeps the dot when a closed last line grows by ten indexed events and the bot is working", async () => {
-    const issues = Array.from({ length: 17 }, (_, index) =>
-      activityArrival(index + 30),
-    );
-    const working = bubbleRow(60, "Checking", 180, true);
-    const window = (count: number, ready: boolean, running: boolean) => {
-      const skeleton: RowSkeletonEntry[] = beforeActivity.map((row) => ({
-        ...skeletonEntry(row.id),
-        role: "user",
-        createdAt: row.createdAt,
-        outside: { kind: "end" },
-      }));
-      skeleton.push(...issues.slice(0, count).map(indexedIssue));
-      const spans = [
-        span(
-          0,
-          beforeActivity.map((row) => row.id),
-        ),
-      ];
-      if (running) {
-        spans.push(span(skeleton.length, [working.id]));
-        skeleton.push({
-          ...skeletonEntry(working.id),
-          role: "assistant",
-          createdAt: working.createdAt,
-        });
-      }
-      return windowOf({
-        rowCount: skeleton.length,
-        skeleton,
-        skeletonComplete: ready,
-        invalidated: !ready,
-        spans,
-      });
-    };
-    const view = mount({
-      ...scene(null, beforeActivity),
-      transcriptWindow: window(7, true, false),
-    });
-    await settle();
-    await scrollAwayFromEnd();
-    expect(newReplyPillShown()).toBe(false);
-    view.update({ transcriptWindow: window(0, false, false) });
-    await settle();
-    view.update({ transcriptWindow: window(17, true, false) });
-    await settle();
-    expect(newReplyPillShown()).toBe(false);
-    expect(
-      screen.getByRole("button", { name: "New activity, jump to latest" }),
-    ).toBeTruthy();
-    view.update({
-      messages: [...beforeActivity, working],
-      transcriptWindow: window(17, true, true),
-    });
-    await settle();
-    expect(newReplyPillShown()).toBe(false);
-    expect(
-      screen.getByRole("button", { name: "New activity, jump to latest" }),
-    ).toBeTruthy();
-  });
-
-  it("does not signal an older event loaded above or an event already seen at the end", async () => {
-    const start = Array.from({ length: 14 }, (_, index) =>
-      userRow(index + 1, "Before", index + 101),
-    );
-    const view = mount(scene(null, start));
-    await settle();
-    const atEnd = [...start, activityArrival(20)];
-    view.update({ messages: atEnd });
-    await settle();
-    await scrollAwayFromEnd();
-    expect(newReplyPillShown()).toBe(false);
-    view.update({ messages: [activityArrival(0), ...atEnd] });
-    await settle();
-    expect(screen.getByRole("button", { name: "Jump to latest" })).toBeTruthy();
-  });
 
   it("holds a reader inside the same row when the line above opens, grows and gains older history", async () => {
     const reading = userRow(12, "Reading here", 200);
@@ -454,13 +263,17 @@ describe("revealing activity inside the chat", () => {
     expect(rowOf("message-0")).not.toBeNull();
   });
 
-  it("keeps original minimap entries and reveals the selected arrival", async () => {
-    mount(scene(null, [...arrivals, userRow(6, "My question", 200)]));
+  it("lists what people wrote, not events, and reveals a folded message", async () => {
+    mount(
+      scene(null, [
+        arrivals[0],
+        activityPost(1),
+        ...arrivals.slice(2),
+        userRow(6, "My question", 200),
+      ]),
+    );
     await settle();
-    expect(railEntries()).toEqual([
-      ...arrivals.map((row) => row.content),
-      "My question",
-    ]);
+    expect(railEntries()).toEqual(["Incident 1", "My question"]);
     const rail = within(screen.getByTestId("chat-turn-minimap-card"));
     fireEvent.click(rail.getByText("Incident 1"));
     await settle();
@@ -516,7 +329,8 @@ describe("revealing activity inside the chat", () => {
     "holds a cold %s target until its own row mounts, then releases it",
     async (source) => {
       const tail = userRow(6, "My question", CUT_AT);
-      const skeleton = arrivals.map(indexedIssue);
+      const target = activityPost(0);
+      const skeleton = [target, ...arrivals.slice(1)].map(indexedIssue);
       skeleton.push({
         ...skeletonEntry(tail.id),
         createdAt: CUT_AT,
@@ -530,7 +344,7 @@ describe("revealing activity inside the chat", () => {
           skeletonComplete: true,
           invalidated: false,
           spans: loaded
-            ? [span(0, [arrivals[0].id]), span(6, [tail.id])]
+            ? [span(0, [target.id]), span(6, [tail.id])]
             : [span(6, [tail.id])],
         });
       const release = vi.fn();
@@ -570,7 +384,7 @@ describe("revealing activity inside the chat", () => {
       expect(release).not.toHaveBeenCalled();
       expect(rowOf("message-0")).toBeNull();
       view.update({
-        messages: [arrivals[0], tail],
+        messages: [target, tail],
         transcriptWindow: window(true),
       });
       await settle();

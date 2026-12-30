@@ -83,6 +83,25 @@ export type {
   SystemOverlayKind,
 } from "@/stores/tabs/system-overlay-types";
 
+function resolveSettingsTarget(
+  opts: OpenSettingsModalOpts,
+): OpenSettingsModalOpts {
+  if (opts.section === null) return opts;
+  if (
+    opts.section === "host" &&
+    (opts.tab === "providers" || opts.tab === "variables")
+  ) {
+    return {
+      ...opts,
+      section: opts.tab === "providers" ? "providers" : "shell",
+      tab: null,
+    };
+  }
+  const retired = RETIRED_SECTION_HOST_TABS[opts.section];
+  if (retired === undefined) return opts;
+  return { ...opts, section: "host", tab: opts.tab ?? retired };
+}
+
 export interface SystemTabModalApi {
   readonly active: SystemModalActive | null;
   readonly openSettings: (opts: OpenSettingsModalOpts) => void;
@@ -117,29 +136,12 @@ export function useSystemTabModalActions(): SystemTabModalActions {
   const openSettings = useCallback(
     (rawOpts: OpenSettingsModalOpts) => {
       noteSystemModalRequest();
-      const retiredHostTab =
-        rawOpts.section === null
-          ? undefined
-          : RETIRED_SECTION_HOST_TABS[rawOpts.section];
-      const opts: OpenSettingsModalOpts =
-        retiredHostTab === undefined
-          ? rawOpts
-          : {
-              ...rawOpts,
-              section: "host",
-              tab: rawOpts.tab ?? retiredHostTab,
-            };
+      const opts = resolveSettingsTarget(rawOpts);
       // The tab and draft ride a one-shot store rather than either navigation
       // below, because only the phone's is a route: armed first, so the page
       // reads the same intent whichever surface mounts it. A call with
       // neither clears what an earlier one left unconsumed.
       armSettingsOpenIntent(opts);
-      // A link names the environment's settings unless it asks for a host's.
-      if (
-        (opts.section === "providers" || opts.section === "shell") &&
-        opts.tab !== "host-overrides"
-      )
-        useSettingsScopeStore.getState().open(opts.section);
       // The modal opens only on a window wider than a phone once the app is up
       // past the host-readiness gate (`systemModalsShowAsModals`). Otherwise
       // Settings is its routed page: the phone's drill-down, or the page a

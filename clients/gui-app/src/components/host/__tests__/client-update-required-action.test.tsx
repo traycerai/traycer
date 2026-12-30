@@ -12,6 +12,7 @@ import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { traycerInfo } from "@traycer-clients/shared/platform/traycer-info";
 import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
+import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
   ClientUpdateAction,
@@ -54,6 +55,7 @@ vi.mock("@/lib/runner-error-toast", () => ({
  */
 
 afterEach(() => {
+  useDesktopDialogStore.getState().close();
   cleanup();
   setMobileApp(false);
   setMobileAppPlatform(null);
@@ -369,6 +371,47 @@ describe("<ClientUpdateRequiredAction /> manual fallback", () => {
     expect(
       screen.queryByTestId("client-update-required-download-page"),
     ).toBeNull();
+  });
+});
+
+describe("update actions after a Linux install that needs a manual step", () => {
+  const FAILED_INSTALL: DesktopAppUpdateSnapshot = {
+    ...IDLE_SNAPSHOT,
+    status: "error",
+    latestVersion: "2.0.1",
+    latestCompatibilityEpoch: 2,
+    installGuidance: {
+      summary: "One manual step finishes it.",
+      steps: ["Run the command below."],
+      command: "sudo dpkg -i traycer.deb",
+      releaseUrl: "https://example.invalid/releases",
+    },
+    errorMessage: "Traycer couldn't finish installing the update.",
+    lastCheckedAt: "2026-06-15T00:00:00.000Z",
+    lastCheckIntent: "manual",
+  };
+
+  it.each([
+    {
+      source: "a host that needs a newer app",
+      ui: <ClientUpdateRequiredAction requirement={requirement({})} />,
+    },
+    { source: "Traycer cloud", ui: <ClientUpdateAction /> },
+  ])("says why and opens the steps for $source", async ({ ui }) => {
+    renderAction(ui, new FakeAppUpdatesBridge(FAILED_INSTALL));
+
+    const finish = await screen.findByRole("button", { name: "Finish update" });
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Traycer couldn't finish installing the update.",
+    );
+    expect(
+      screen.queryByTestId("client-update-required-download-page"),
+    ).toBeNull();
+
+    fireEvent.click(finish);
+    expect(useDesktopDialogStore.getState().activeDialog).toBe(
+      "install-guidance",
+    );
   });
 });
 

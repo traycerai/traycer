@@ -28,6 +28,7 @@ export type { OutsideArrival, OutsidePost, OutsideRow } from "./row-skeleton";
 type Arrival = Pick<
   ExternalUserMessage,
   | "workerAnswer"
+  | "deliveryId"
   | "sender"
   | "replyable"
   | "place"
@@ -45,12 +46,15 @@ function issuePlace(provider: string): boolean {
   return provider === "jira" || provider === "linear";
 }
 
-function categoryOf({
+export function outsideCategory({
   sender,
   webhook,
   event,
   note,
-}: Arrival): OutsideArrival["category"] {
+}: Pick<
+  Arrival,
+  "sender" | "webhook" | "event" | "note"
+>): OutsideArrival["category"] {
   if (webhook !== undefined) return "request";
   if (note !== undefined) return "event";
   if (event !== undefined) {
@@ -69,6 +73,13 @@ function categoryOf({
     sender.provider === "gitlab"
     ? "comment"
     : "message";
+}
+
+/** Whether a person wrote it, rather than the service reporting an event. */
+export function isWrittenByPerson(
+  category: OutsideArrival["category"],
+): boolean {
+  return category === "message" || category === "comment";
 }
 
 function incidentService(facts: readonly string[]): string {
@@ -91,6 +102,20 @@ function endsLine({ webhook, note }: Arrival): boolean {
   );
 }
 
+/** A retried place message has a new row id but still receives replies by delivery. */
+export function retryDeliveryId(
+  message: Arrival,
+  messageId: string,
+): string | undefined {
+  return message.place &&
+    !message.note &&
+    !message.event &&
+    !message.webhook &&
+    message.deliveryId !== messageId
+    ? message.deliveryId
+    : undefined;
+}
+
 /** Null means a service or account notice that must stay in the transcript. */
 export function outsideArrival(
   message: Arrival,
@@ -105,7 +130,8 @@ export function outsideArrival(
     sender: { provider },
   } = message;
   if (endsLine(message)) return null;
-  const category = categoryOf(message);
+  const deliveryId = retryDeliveryId(message, messageId);
+  const category = outsideCategory(message);
   const incident = category === "incident";
   const service =
     incident && event !== undefined ? incidentService(event.facts) : "";
@@ -143,6 +169,7 @@ export function outsideArrival(
     kind: "arrival",
     ...(message.workerAnswer && { workerAnswer: message.workerAnswer }),
     messageId,
+    ...(deliveryId && { deliveryId }),
     provider,
     placeId: webhook?.bindingId ?? issue ?? place?.id ?? (service || provider),
     name: shortName(
@@ -160,7 +187,11 @@ export function outsideArrival(
           (incident ? incidentId : messageId)),
     category,
     count: followUp ? 0 : (event?.batch?.count ?? 1),
-    replyable: message.replyable,
+    // A post to the place can answer a direct message, mention or assignment
+    // even when the service has no direct reply route.
+    replyable:
+      message.replyable ||
+      (place?.asked === true && isWrittenByPerson(category)),
     // Trigger deliveries also have IDs, but only held place messages get an end mark.
     activity:
       activity === "active" && (!place || event || webhook || note)

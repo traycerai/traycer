@@ -19,6 +19,7 @@ import {
   RESTYLED_IN_CHATS,
   restyledDuring,
 } from "./support/restyled-elements.ts";
+import { chooseQueueSize } from "./support/message-queue.ts";
 
 /**
  * Two open tasks, each with its bot's chat, and the shortcut that switches
@@ -327,6 +328,7 @@ test.beforeAll(async ({ browser }) => {
   page = await context.newPage();
   tileCrashes = recordTileCrashes(page);
   keys = await context.newCDPSession(page);
+  await chooseQueueSize(page, "full");
   await page.goto(`${fixture("new-draft-shortcut")}?ack=held&started=1`);
   first = await openTask(1, "First");
   await page.keyboard.press("ControlOrMeta+N");
@@ -654,7 +656,8 @@ test("a task left in the middle of its transcript comes back there in its first 
 
 test("a task whose message box gained a queued message while hidden comes back at its end, in place from its first painted frame", async () => {
   await show(second);
-  // In the Detailed view a queued message is a row in the dock, which grows.
+  // In the Detailed view a queued message grows the dock, whose queue is its
+  // full row here.
   await second.record.getByTestId("courier-detailed-view-toggle").click();
   await nextFrames(page, 10);
   const { x, y } = await centreOf(second.scroller);
@@ -916,9 +919,10 @@ test.describe("return to the task restored at startup", () => {
     // The timestamp can cover the paragraph's center.
     await question.hover({ position: { x: 8, y: 10 } });
     await first.record
-      .getByRole("button", { name: "Edit", exact: true })
+      .getByRole("button", { name: "Message actions" })
       .first()
       .click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
     const edit = first.record.locator("[data-courier-user-message-editor]");
     await expect(edit.locator('[contenteditable="true"]')).toBeFocused();
     await show(second);
@@ -929,5 +933,40 @@ test.describe("return to the task restored at startup", () => {
     await page.keyboard.type("z");
     await expect(first.box).toHaveText("z");
     await edit.getByRole("button", { name: "Cancel" }).click();
+  });
+
+  test("switching tasks closes an open message actions menu in both chats", async () => {
+    const question = first.record
+      .locator("[data-courier-bubble-group]")
+      .filter({ hasText: "First question" });
+    await question
+      .locator("[data-courier-bubble-box]")
+      .hover({ position: { x: 8, y: 10 } });
+    const dots = question.getByRole("button", { name: "Message actions" });
+    await dots.click();
+    await expect(page.getByRole("menu")).toBeVisible();
+
+    await show(second);
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(
+      second.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+    ).toHaveCount(0);
+    await expect(
+      first.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+    ).toHaveCount(0);
+    expect(
+      await page.evaluate(
+        () => document.activeElement?.closest('[aria-hidden="true"]') === null,
+      ),
+    ).toBe(true);
+
+    await show(first);
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(
+      first.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+    ).toHaveCount(0);
+    await expect(
+      second.record.locator('[data-courier-action-dots][aria-expanded="true"]'),
+    ).toHaveCount(0);
   });
 });

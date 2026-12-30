@@ -11,10 +11,10 @@ import {
   indexStreamClientFactory,
   rootEntries,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-  type IndexLevelHold,
+import { createArtifactIndexSession } from "../artifact-index-stream-session";
+import type {
+  ArtifactIndexSession,
+  IndexLevelHold,
 } from "../artifact-index-session";
 import {
   canonicalIndexLevelKey,

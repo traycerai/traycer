@@ -1,12 +1,27 @@
 diff --git a/dist/editor/editor.js b/dist/editor/editor.js
 --- a/dist/editor/editor.js
 +++ b/dist/editor/editor.js
-@@ -1,3 +1,4 @@
+@@ -1,8 +1,9 @@
 +import { snapCharacterToGraphemeBoundary } from "./selection.js";
  import { dequeueRender, queueRender } from "../managers/UniversalRenderingManager.js";
  import { isGutterUtilityPath } from "../utils/isGutterUtilityPath.js";
  import { getFiletypeFromFileName } from "../utils/getFiletypeFromFileName.js";
-@@ -105,6 +106,7 @@
+ import { isSafari } from "../utils/platform.js";
+-import { isMoveCursorShortcut, isPrimaryModifier } from "./platform.js";
++import { isMacLike, isMoveCursorShortcut, isPrimaryModifier } from "./platform.js";
+ import { resolveEditorCommandFromKeyboardEvent, resolveFindAgainShortcut } from "./command.js";
+ import editor_default from "./editor2.js";
+ import { EditStack } from "./editStack.js";
+@@ -95,6 +96,8 @@
+ 	#canMountSelectionAction = true;
+ 	#shouldIgnoreSelectionChange = false;
+ 	#suppressNativeSelectionSync = false;
++	// Where the editor itself last put the browser's selection, until a person moves it.
++	#placedSelection;
+ 	#contentHasFocus = false;
+ 	#replacementFocusRequest;
+ 	#isComposing = false;
+@@ -105,6 +108,7 @@
  	#deletedSelectionText = "";
  	#reservedSelections;
  	#initSelections;
@@ -14,7 +29,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	#selections;
  	#matches;
  	#scrollingToLine;
-@@ -114,8 +116,25 @@
+@@ -114,8 +118,25 @@
  	#retainSearchPanelFocus = false;
  	#fontRemeasureScheduled = false;
  	#themeSelectionRefreshFrame;
@@ -41,7 +56,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (this.#renderRange !== void 0 && this.#renderRange.totalLines !== Infinity) {
  			const { startingLine, totalLines } = this.#renderRange;
  			const endLine = Math.min(startingLine + totalLines, this.#textDocument?.lineCount ?? 0);
-@@ -217,6 +236,46 @@
+@@ -217,6 +238,50 @@
  	}
  	getText() {
  		return this.#textDocument?.getText() ?? "";
@@ -79,6 +94,10 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
 +			try {
 +				paint(rollback, before);
 +			} catch {
++				// A half-applied cache must never be synced back into the restored file.
++				const renderer = this.#fileInstance.fileRenderer;
++				renderer.lineCache = void 0;
++				renderer.clearRenderCache();
 +				this.#fileInstance.rerender();
 +			}
 +			return "failed";
@@ -88,10 +107,47 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	}
  	getState() {
  		const fileInstance = this.#fileInstance;
-@@ -740,11 +799,35 @@
+@@ -669,6 +734,7 @@
+ 		this.#lastAccessedCharX = void 0;
+ 	}
+ 	#resetState() {
++		this.#placedSelection = void 0;
+ 		this.#setEditorActiveLineSafe(null);
+ 		this.#gutterWidthCache = void 0;
+ 		this.#contentWidthCache = void 0;
+@@ -740,56 +806,79 @@
  			this.#contentHasFocus = false;
  			this.#shouldIgnoreSelectionChange = false;
  		};
++		const syncNativeSelection = () => {
++			const shadowRoot = this.#fileContainer?.shadowRoot;
++			if (this.#shouldIgnoreSelectionChange || this.#suppressNativeSelectionSync || shadowRoot == null || !this.#contentHasFocus) return;
++			if (this.#selections !== void 0 && this.#selections.length > 1 && !this.#isContentMouseDown) return;
++			const selectionRaw = document.getSelection();
++			if (selectionRaw == null) return;
++			const composedRange = typeof selectionRaw.getComposedRanges === "function" ? selectionRaw.getComposedRanges({ shadowRoots: [shadowRoot] })?.[0] : getShadowRootRange(shadowRoot);
++			if (composedRange === void 0 || !this.#rangeBelongsToEditor(composedRange)) return;
++			let selection = convertSelection(composedRange, 0);
++			if (selection === void 0) return;
++			// The browser may report the editor's own placement after newer keys changed #selections.
++			const placed = this.#placedSelection;
++			if (!this.#isContentMouseDown && placed !== void 0 && comparePosition(placed.start, selection.start) === 0 && comparePosition(placed.end, selection.end) === 0) return;
++			this.#placedSelection = void 0;
++			if (this.#isContentMouseDown && this.#shiftKeyPressed && this.#selections !== void 0 && this.#selections.length > 0) {
++				const primarySelection = this.#selections.at(-1);
++				this.#updateSelections([extendSelection(primarySelection, selection)]);
++				return;
++			}
++			if (this.#isContentMouseDown) if (this.#selectionStart !== void 0) selection = createSelectionFrom(this.#selectionStart, selection);
++			else this.#selectionStart = selection;
++			else if (this.#selectionStart !== void 0) selection.direction = createSelectionFrom(this.#selectionStart, selection).direction;
++			else if (this.#selections !== void 0 && this.#selections.length === 1) {
++				const previous = this.#selections[0];
++				if (comparePosition(previous.start, selection.start) === 0 && comparePosition(previous.end, selection.end) === 0) selection.direction = previous.direction;
++			}
++			if (this.#reservedSelections !== void 0) this.#updateSelections([...this.#reservedSelections.filter((reservedSelection) => !selectionIntersects(reservedSelection, selection)), selection]);
++			else this.#updateSelections([selection]);
++		};
 +		// A native drag cancels the pointer at dragstart. Repainting before
 +		// dragend would detach its source and swallow the drop.
 +		let draggingText = false;
@@ -101,6 +157,8 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
 +			if ((released || event.type === "pointercancel") && event.pointerType !== "mouse") return;
 +			draggingText = false;
 +			if (!released && !this.#isContentMouseDown && !this.#isGutterMouseDown) return;
++			// The browser reports nothing when its caret was already where the click landed.
++			if (released && event.button === 0 && !(isMacLike() && event.ctrlKey) && this.#isContentMouseDown && !this.#shiftKeyPressed && this.#selectionStart === void 0) syncNativeSelection();
 +			this.#selectEventDisposes?.forEach((dispose) => dispose());
 +			this.#selectEventDisposes = void 0;
 +			if (this.#isContentMouseDown || this.#isGutterMouseDown) this.#tokenizer?.resumeBackgroundTokenize();
@@ -124,9 +182,37 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  				if (!replacementFocusTargetIsContent(event)) queueMicrotask(cancelReplacementFocus);
  			}, {
  				capture: true,
-@@ -775,21 +858,13 @@
- 				if (this.#reservedSelections !== void 0) this.#updateSelections([...this.#reservedSelections.filter((reservedSelection) => !selectionIntersects(reservedSelection, selection)), selection]);
- 				else this.#updateSelections([selection]);
+ 				passive: true
+ 			}),
+-			addEventListener(document, "selectionchange", () => {
+-				const shadowRoot = this.#fileContainer?.shadowRoot;
+-				if (this.#shouldIgnoreSelectionChange || this.#suppressNativeSelectionSync || shadowRoot == null || !this.#contentHasFocus) return;
+-				if (this.#selections !== void 0 && this.#selections.length > 1 && !this.#isContentMouseDown) return;
+-				const selectionRaw = document.getSelection();
+-				if (selectionRaw == null) return;
+-				const composedRange = typeof selectionRaw.getComposedRanges === "function" ? selectionRaw.getComposedRanges({ shadowRoots: [shadowRoot] })?.[0] : getShadowRootRange(shadowRoot);
+-				if (composedRange === void 0 || !this.#rangeBelongsToEditor(composedRange)) return;
+-				let selection = convertSelection(composedRange, 0);
+-				if (selection === void 0) return;
+-				if (this.#isContentMouseDown && this.#shiftKeyPressed && this.#selections !== void 0 && this.#selections.length > 0) {
+-					const primarySelection = this.#selections.at(-1);
+-					this.#updateSelections([extendSelection(primarySelection, selection)]);
+-					return;
+-				}
+-				if (this.#isContentMouseDown) if (this.#selectionStart !== void 0) selection = createSelectionFrom(this.#selectionStart, selection);
+-				else this.#selectionStart = selection;
+-				else if (this.#selectionStart !== void 0) selection.direction = createSelectionFrom(this.#selectionStart, selection).direction;
+-				else if (this.#selections !== void 0 && this.#selections.length === 1) {
+-					const previous = this.#selections[0];
+-					if (comparePosition(previous.start, selection.start) === 0 && comparePosition(previous.end, selection.end) === 0) selection.direction = previous.direction;
+-				}
+-				if (this.#reservedSelections !== void 0) this.#updateSelections([...this.#reservedSelections.filter((reservedSelection) => !selectionIntersects(reservedSelection, selection)), selection]);
+-				else this.#updateSelections([selection]);
++			addEventListener(document, "selectionchange", syncNativeSelection, { passive: true }),
++			addEventListener(document, "pointerup", finishSelection, { passive: true }),
++			addEventListener(document, "pointercancel", finishSelection, { passive: true }),
++			addEventListener(document, "dragstart", () => {
++				draggingText = this.#isContentMouseDown;
  			}, { passive: true }),
 -			addEventListener(document, "pointerup", (e) => {
 -				if (e.pointerType !== "mouse") return;
@@ -142,17 +228,29 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
 -				this.#selectionStart = void 0;
 -				this.#reservedSelections = void 0;
 -				if (this.#options.enabledSelectionAction === true && this.#selections !== void 0 && this.#selections.length > 0 && !isCollapsedSelection(this.#selections.at(-1))) this.#updateSelections(this.#selections);
-+			addEventListener(document, "pointerup", finishSelection, { passive: true }),
-+			addEventListener(document, "pointercancel", finishSelection, { passive: true }),
-+			addEventListener(document, "dragstart", () => {
-+				draggingText = this.#isContentMouseDown;
- 			}, { passive: true }),
+-			}, { passive: true }),
 +			addEventListener(document, "dragend", finishSelection, { passive: true }),
 +			addEventListener(window, "blur", finishSelection, { passive: true }),
  			addEventListener(document, "keydown", (e) => {
  				if (e.key === "Shift") this.#selectionStart = this.#selections?.at(-1);
  			}, { passive: true }),
-@@ -958,6 +1033,7 @@
+@@ -832,6 +921,7 @@
+ 			addEventListener(contentEl, "pointerdown", (e) => {
+ 				this.#canMountSelectionAction = true;
+ 				this.#suppressNativeSelectionSync = false;
++				this.#placedSelection = void 0;
+ 				if (e.pointerType !== "mouse") return;
+ 				if (this.#isDeletedLineTarget(e)) {
+ 					this.#setDeletedTextSelectionActive(true);
+@@ -860,6 +950,7 @@
+ 							end: pos,
+ 							direction: 0
+ 						});
++						this.#placedSelection = void 0;
+ 					}
+ 					this.#shiftKeyPressed = true;
+ 				}
+@@ -958,6 +1049,7 @@
  				if (!targetIsContentElement(e)) return;
  				e.preventDefault();
  			}),
@@ -160,7 +258,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  			addEventListener(contentEl, "compositionstart", (e) => {
  				if (!targetIsContentElement(e)) return;
  				this.#isComposing = true;
-@@ -968,6 +1044,7 @@
+@@ -968,6 +1060,7 @@
  				this.#shouldIgnoreSelectionChange = false;
  				const wasComposing = this.#isComposing;
  				this.#isComposing = false;
@@ -168,7 +266,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  				if (e.data !== "" || !wasComposing) this.#handleInput("insertText", e.data);
  			}, { passive: true })
  		];
-@@ -1527,7 +1604,8 @@
+@@ -1527,7 +1620,8 @@
  		}
  		if (this.#selections !== void 0 || this.#matches !== void 0 || this.#markerRenderer !== void 0) {
  			this.#updateSelections(this.#selections ?? []);
@@ -178,7 +276,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		}
  		this.#markerRenderer?.removePopover();
  		this.#computeContentOffset(this.#contentElement);
-@@ -1642,6 +1720,7 @@
+@@ -1642,6 +1736,7 @@
  			renderLineAnnotations(newLineAnnotations, contentEl, gutterEl);
  		}
  		if (this.#options.__debug === true) console.log(`[diffs/editor] re-render in: ${round(performance.now() - t2)}ms,`, `tokenize in: ${round(t2 - t)}ms (${dirtyLines.size} dirty lines)`);
@@ -186,7 +284,15 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	}
  	#handleInput(inputType, data) {
  		switch (inputType) {
-@@ -2562,7 +2641,7 @@
+@@ -1816,6 +1911,7 @@
+ 		];
+ 		try {
+ 			winSelection.setBaseAndExtent(anchorNode, clampDomOffset(anchorNode, anchorOffset), focusNode, clampDomOffset(focusNode, focusOffset));
++			this.#placedSelection = { start, end };
+ 		} catch (err) {
+ 			console.error("[diffs/editor] failed to update window selection:", err);
+ 		}
+@@ -2562,7 +2658,7 @@
  	}
  	#applyChange(change, newSelections, newLineAnnotations, options) {
  		const fileRef = this.getFile();
@@ -195,7 +301,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (fileRef !== void 0 && onChange !== void 0) {
  			const lineAnnotations = newLineAnnotations ?? this.#lineAnnotations;
  			onChange(fileRef, lineAnnotations, {
-@@ -2597,8 +2676,27 @@
+@@ -2597,8 +2693,27 @@
  				} else shouldUpdateBuffer = true;
  			}
  		}
@@ -225,7 +331,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (newSelections !== void 0) {
  			this.#updateSelections(newSelections);
  			if (options?.skipFocus !== true) {
-@@ -2691,8 +2789,7 @@
+@@ -2691,8 +2806,7 @@
  		if (cachedY !== void 0) return cachedY;
  		const lineElement = this.#getLineElement(line);
  		if (lineElement === void 0) return -1;
@@ -415,7 +521,18 @@ diff --git a/dist/components/FileDiff.js b/dist/components/FileDiff.js
  		this.expandHunk(hunkIndex, direction, expansionLineCountOverride);
  	};
  	expandHunk = (hunkIndex, direction, expansionLineCountOverride) => {
-@@ -592,10 +598,18 @@ var FileDiff = class {
+@@ -564,7 +570,9 @@
+ 		} catch (error) {
+ 			if (disableErrorHandling) throw error;
+ 			console.error(error);
+-			if (error instanceof Error) this.applyErrorToDOM(error, fileContainer);
++			// Removing a live editor on a failed repaint takes away its keyboard input and undo history.
++			const editing = this.editor != null && this.fileDiffCache?.isPartial === false && this.pre?.querySelector('[contenteditable="true"]') != null;
++			if (error instanceof Error && !editing) this.applyErrorToDOM(error, fileContainer);
+ 		}
+ 		if (!preventEmit) this.emitPostRender();
+ 		return true;
+@@ -592,10 +600,18 @@ var FileDiff = class {
  		const fileDiff = this.fileDiffCache;
  		const lineAnnotations = this.lineAnnotations;
  		const renderRange = this.computeEditorRenderRange(this.renderRange);
@@ -566,6 +683,19 @@ diff --git a/dist/renderers/DiffHunksRenderer.js b/dist/renderers/DiffHunksRende
  	}));
  	if (type !== "additions") context.incrementRowCount(1);
  	context.hunkData.push({
+diff --git a/dist/utils/renderDiffWithHighlighter.js b/dist/utils/renderDiffWithHighlighter.js
+--- a/dist/utils/renderDiffWithHighlighter.js
++++ b/dist/utils/renderDiffWithHighlighter.js
+@@ -250,7 +250,8 @@
+ 			return getLineNodes(highlighter.codeToHast(cleanLastNewline(deletionFile.contents), hastConfig));
+ 		})(),
+ 		additionLines: (() => {
+-			if (additionFile.contents === "") return [];
++			// An emptied editor still has one editable line. Only a missing addition has no rows.
++			if (additionInfo.length === 0) return [];
+ 			hastConfig.lang = additionLang;
+ 			hastConfig.decorations = additionDecorations;
+ 			state.lineInfo = additionInfo;
 diff --git a/dist/utils/createSeparator.js b/dist/utils/createSeparator.js
 --- a/dist/utils/createSeparator.js
 +++ b/dist/utils/createSeparator.js

@@ -3,77 +3,128 @@ import {
   useCommGraphComposition,
   type CommGraphComposition,
 } from "@/components/epic-canvas/comm-graph/use-comm-graph-snapshot";
-import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import {
-  COMM_GRAPH_FIRST_POSITION,
-  type CommGraphHeldEnd,
-  type CommGraphHeldFeed,
-  type CommGraphHeldState,
+import type {
+  CommGraphHeldEnd,
+  CommGraphHeldFeed,
+  StretchChat,
 } from "@/lib/comm-graph/held-feed";
-import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
-import { useCommGraphCursor } from "@/stores/epics/comm-graph-timeline-store";
+import {
+  stretchChat,
+  stretchEnd,
+  stretchIndexAt,
+  type HeldStretch,
+} from "@/lib/comm-graph/held-stretch";
+import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 
-/** The task's messages, held whole, at the position asked for. */
+const NO_EVENTS: ReadonlyArray<CommGraphEvent> = [];
+
+export interface CommGraphTileFeed
+  extends
+    CommGraphHeldFeed,
+    Pick<CommGraphComposition, "pairSource" | "readDetails"> {
+  readonly selectionScope: object | null;
+}
+
+/** Publishes one complete picture for the graph and office. */
 export function useCommGraphHeldFeed(
   epicId: string,
   hostIds: ReadonlyArray<string>,
   tabHostId: string | null,
-): CommGraphHeldFeed {
-  const { history, isComplete, isMissingArms, isWhole, snapshot } =
-    useCommGraphComposition(epicId, hostIds, tabHostId);
-  const asked = useCommGraphCursor(epicId);
-  const opened = snapshot.initialHistoryCaughtUp || isWhole;
-  const first = snapshot.events.at(0);
-  const position = useMemo(
-    () =>
-      asked === COMM_GRAPH_FIRST_POSITION && first !== undefined
-        ? commGraphCursorForEvent(first)
-        : asked,
-    [asked, first],
+): CommGraphTileFeed {
+  const { graph, retry, readDetails, pairSource } = useCommGraphComposition(
+    epicId,
+    hostIds,
+    tabHostId,
   );
+  const {
+    picture,
+    state,
+    isMissingArms,
+    hasReadFailure,
+    replayDisconnected,
+    arrival,
+    hosts,
+    pendingEdges,
+    selectionScope,
+  } = graph;
+  const attachments = useMemo(() => {
+    const stretches = new Map<string | null, HeldStretch>();
+    if (picture?.person) stretches.set(null, picture.person);
+    for (const { environmentId, stretch } of picture?.arms ?? []) {
+      stretches.set(environmentId, stretch);
+    }
+    return {
+      endOf(
+        event: CommGraphEvent,
+        end: "sender" | "receiver",
+      ): CommGraphHeldEnd {
+        const feed = event.environmentId ?? null;
+        const stretch = stretches.get(feed);
+        const row =
+          stretch === undefined || event.eventId === undefined
+            ? undefined
+            : stretch.rows[
+                stretchIndexAt(stretch, {
+                  capturedAt: event.timestamp,
+                  eventId: event.eventId,
+                })
+              ];
+        return stretch === undefined ||
+          row === undefined ||
+          row.eventId !== event.eventId
+          ? {
+              isInOtherTask: event.peerEpicId === null ? false : null,
+              chat: null,
+            }
+          : stretchEnd(stretch, row, end);
+      },
+      chatOf(taskId: string, chatId: string) {
+        let unknown: StretchChat | null = null;
+        for (const stretch of stretches.values()) {
+          const chat = stretchChat(stretch, taskId, chatId);
+          if (chat?.result === "card") return chat;
+          if (unknown === null) unknown = chat;
+        }
+        return unknown;
+      },
+    };
+  }, [picture]);
+
+  const range = picture?.range;
   return useMemo(
     () => ({
-      position,
-      events: snapshot.events,
-      older: "end",
-      newer: "end",
-      wholeSnapshot: { isComplete, isWhole },
-      state: heldState({ history, isMissingArms, isWhole }),
-      opened,
-      lastArrival: snapshot.lastArrival,
-      hosts: snapshot.hosts,
+      position: picture?.position ?? null,
+      events: range?.rows ?? NO_EVENTS,
+      older: pendingEdges?.older ?? range?.older.kind ?? "end",
+      newer: pendingEdges?.newer ?? range?.newer.kind ?? "end",
+      state,
+      isMissingArms,
+      hasReadFailure,
+      replayDisconnected,
+      opened: picture !== null,
+      lastArrival: arrival?.event ?? null,
+      hosts,
       retry,
-      endOf,
-      chatOf,
+      readDetails,
+      pairSource,
+      selectionScope,
+      ...attachments,
     }),
-    [history, isComplete, isMissingArms, isWhole, opened, position, snapshot],
+    [
+      attachments,
+      hosts,
+      isMissingArms,
+      hasReadFailure,
+      replayDisconnected,
+      arrival,
+      picture,
+      pendingEdges,
+      selectionScope,
+      pairSource,
+      range,
+      readDetails,
+      retry,
+      state,
+    ],
   );
-}
-
-/** Once read to its end the history is held, whatever a new connection reads. */
-function heldState({
-  history,
-  isMissingArms,
-  isWhole,
-}: Pick<
-  CommGraphComposition,
-  "history" | "isMissingArms" | "isWhole"
->): CommGraphHeldState {
-  if (isWhole) return isMissingArms ? "unavailable" : "ready";
-  return history === "unavailable" ? "unavailable" : "loading";
-}
-
-/** The feed asks again by itself. */
-function retry(): void {}
-
-/** The feed does not say which end is in another task, and brings no cards. */
-function endOf(event: CommGraphEvent): CommGraphHeldEnd {
-  return {
-    isInOtherTask: event.peerEpicId === null ? false : null,
-    chat: null,
-  };
-}
-
-function chatOf(): null {
-  return null;
 }

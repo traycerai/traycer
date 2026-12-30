@@ -1,65 +1,40 @@
 ---
 title: "Pull Requests"
-description: "See the pull requests your Task's agents opened, check their CI and reviews, and send review feedback back to an agent."
+description: "See the pull requests your Task's agents opened, check their CI and reviews, and send feedback back to a bot."
 keywords: ['pull requests', 'pr', 'github', 'gh', 'checks', 'review required', 'fix in messages', 'quote']
 ---
 
-The **Pull Requests** panel lists the GitHub pull requests for the branches your Task's agents worked on, with their checks and review state. From a pull request you can send a failing check or a review comment straight to the agent that wrote the branch.
+The **Pull Requests** panel lists the GitHub pull requests for the branches your Task's agents worked on, with their checks and reviews.
 
 <Note>
-  The panel reads pull requests through the GitHub CLI on the host. Install `gh` on that machine and run `gh auth login`. Without it, the panel shows "GitHub CLI unavailable" and keeps showing the rows it already has, which may be out of date.
+  The panel needs the GitHub CLI on the host. Install `gh` there and run `gh auth login`. Without it, the panel shows "GitHub CLI unavailable" and what it lists may be out of date.
 </Note>
 
-## When The Panel Appears
+The panel appears once Traycer finds a pull request for the Task. To show it earlier, right-click the sidebar rail and check **Pull Requests**.
 
-The panel appears in the rail once Traycer finds a pull request for one of the Task's agents. To keep it in the rail before then, right-click the rail and check **Pull Requests**; the menu notes "No PRs yet". See [Show and hide panels](/panels#show-and-hide-panels).
+## Find a pull request
 
-## The Panel
+The panel shows **Open** pull requests. Use the filter in its header to see **Merged**, **Closed** or **All**, or search the list. Stacked pull requests are shown together.
 
-- **Refresh.** **Refresh pull requests** checks GitHub again.
-- **Repositories.** Pull requests are grouped by repository. Click a repository's header to collapse it.
-- **Stacks.** Stacked pull requests appear together, with the top layer first and the base branch below. A count such as “2 of 5” shows how many layers are visible; layers outside this Task are marked separately.
-- **Filter.** The panel header shows which pull requests are listed: **Open** (the default), **Merged**, **Closed** or **All**. Click it to choose another. If the filter hides every row, click **Show all**. The choice is remembered across Tasks in the app.
-- **Nothing yet.** If none of the Task's agents has a pull request, the panel says so.
+Each row shows its number, checks, review decision, branches, and the agents it came from. Click the number to open it on GitHub, or an agent to open its conversation.
 
-If the host is too old for the panel, it shows "Update required to view pull requests". Update the host from [Overview](/settings/host).
+**Not live** marks a pull request Traycer can't refresh, such as one on GitHub Enterprise. Its row shows the last data Traycer found.
 
-The list follows the host of the Task’s current pane. Use **Open** to keep merged and closed pull requests out of the way, or **All** to see them again. Filtering changes only this panel; it never closes a pull request on GitHub.
+## Review a pull request
 
-## Pull Request Rows
-
-Each row has four lines:
-
-1. **Badges.**
-   - The pull request number, tinted by its state (**Open**, **Merged** or **Closed**). Click it to open the pull request on GitHub.
-   - A checks summary: "3 passed", "1 failing", "2 running", or a count of checks. Hover it for the breakdown.
-   - The review decision: **Approved**, **Changes requested** or **Review required**.
-   - The comment count and when the pull request last changed.
-2. **Title.**
-3. **Branches**, as `base ← head`.
-4. **Agents.** The agents the pull request came from. Click one to open it, or hover the row to see them all.
-
-**Not live** marks a pull request on a GitHub server that Traycer doesn't refresh, such as GitHub Enterprise. Its row shows the last data Traycer found.
-
-## Pull Request Details
-
-Click a row to open the pull request in a tile. Its header shows the state (**Open**, **Draft**, **Merged** or **Closed**), **Open on GitHub**, **Refresh pull request**, and when it was last updated.
+Click a row to open it.
 
 | Tab | What it shows |
 |---|---|
-| **Overview** | What needs you before the pull request can merge, such as failing checks, requested changes or a required review. It reads "Nothing blocking" when nothing does. Below it is the description. |
-| **Feedback** | Reviews, comments and inline review threads. |
-| **Checks** | Every check and its result. Click a check's name to open its details. |
-| **Files** | The changed files. You can open a diff when this machine has a worktree for the pull request. |
-| **Commits** | The pull request's commits. |
+| **Overview** | What blocks the merge, such as failing checks or requested changes, and the description. |
+| **Feedback** | Reviews, comments and inline threads. |
+| **Checks** | Every check and its result. |
+| **Files** | The changed files. Diffs open when the computer the pull request is shown from has a worktree for it. |
+| **Commits** | The commits. |
 
-A side card sums up **Health**, **Reviewers**, **Change** and the **Agents** the pull request came from.
+## Send feedback to a bot
 
-## Send Feedback To A Bot
+- **Send to**, on each item under **Overview**, puts the whole item in a bot's composer and opens it. The button names the bot or thread it sends to. Use its arrow to pick another.
+- **Quote**, on the description, comments, threads and files, adds that item to the same composer without leaving the pull request. Use it to collect several.
 
-Each item under **Overview** has a **Send to** button that names the bot or thread it sends to, usually the one the pull request came from.
-
-- **Send to.** Puts the full item, such as a failing check's output or a reviewer's comments, into that bot's or thread's composer and opens it, ready for you to send. Use the arrow to send to another bot or thread; the pull request then keeps sending there.
-- **Quote.** The description, each comment and review thread, and each changed file have a quote button. It adds that item to the same composer without leaving the pull request, so you can collect several before you go.
-
-Nothing is sent until you send it from the composer.
+Nothing is sent until you send the message yourself.

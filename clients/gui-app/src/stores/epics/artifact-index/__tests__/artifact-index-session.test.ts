@@ -22,10 +22,10 @@ import {
   markerOf,
   rootEntries,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-  type IndexLocateOutcome,
+import { createArtifactIndexSession } from "../artifact-index-stream-session";
+import type {
+  ArtifactIndexSession,
+  IndexLocateOutcome,
 } from "../artifact-index-session";
 import {
   canonicalIndexLevelKey,

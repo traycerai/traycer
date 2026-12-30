@@ -58,10 +58,17 @@ import {
 // Startup tests stub Electron and the platform services. The host-token cases
 // run the real startup wiring and stores against temporary files, stopping
 // after main builds its host-token source.
-const startupPaths = vi.hoisted(() => ({ userData: "" }));
+const startupPaths = vi.hoisted(() => ({
+  userData: "",
+  quit: new Set<() => void>(),
+}));
 
 vi.mock("electron", () => ({
+  BrowserWindow: { getFocusedWindow: () => null },
   app: {
+    once: (event: string, listener: () => void) => {
+      if (event === "will-quit") startupPaths.quit.add(listener);
+    },
     getName: () => "Traycer",
     getPath: () => startupPaths.userData,
     getVersion: () => "0.0.0-test",
@@ -631,6 +638,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  for (const close of startupPaths.quit) close();
+  startupPaths.quit.clear();
   await rm(startupPaths.userData, { recursive: true, force: true });
 });
 

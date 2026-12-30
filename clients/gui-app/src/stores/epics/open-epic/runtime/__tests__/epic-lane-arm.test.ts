@@ -53,6 +53,7 @@ import { epicStateSubscribeServerFrameSchemaV11 } from "@traycer/protocol/host/e
 import type {
   EpicStateDeltaFrame,
   EpicStateSnapshotFrame,
+  EpicStateResume,
   EpicStateStreamCallbacks,
 } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import type {
@@ -130,6 +131,7 @@ interface CountingStatusFactory {
   ): void;
   /** Resolve the subscribe as closed, carrying an arbitrary close reason. */
   deliverClosed(reason: StreamCloseReason | null): void;
+  deliverHeldReconnect(): void;
 }
 
 function createCountingStatusFactory(): CountingStatusFactory {
@@ -171,6 +173,10 @@ function createCountingStatusFactory(): CountingStatusFactory {
       if (live === null) throw new Error("no status client was constructed");
       live.onConnectionStatus("closed", reason, null, null);
     },
+    deliverHeldReconnect(): void {
+      if (live === null) throw new Error("no status client was constructed");
+      live.onConnectionStatus("reconnecting", null, null, "held");
+    },
   };
 }
 
@@ -184,15 +190,20 @@ interface CountingStateFactory {
   deliverSnapshot(frame: EpicStateSnapshotFrame): void;
   /** Deliver a delta on the live subscription. */
   deliverDelta(frame: EpicStateDeltaFrame): void;
+  deliverInterruption(connection: "closed" | "reconnecting"): void;
+  redeclare(): void;
+  resumeOffer(): EpicStateResume | null;
 }
 
 function createCountingStateFactory(): CountingStateFactory {
   let opens = 0;
   let closes = 0;
   let live: EpicStateStreamCallbacks | null = null;
-  const factory: EpicStateStreamClientFactory = (_epicId, callbacks) => {
+  let readResume = (): EpicStateResume | null => null;
+  const factory: EpicStateStreamClientFactory = (_epicId, callbacks, offer) => {
     opens += 1;
     live = callbacks;
+    readResume = offer;
     return {
       close: () => {
         closes += 1;
@@ -216,6 +227,15 @@ function createCountingStateFactory(): CountingStateFactory {
       if (live === null) throw new Error("no state client was constructed");
       live.onDelta(frame);
     },
+    deliverInterruption(connection): void {
+      if (live === null) throw new Error("no state client was constructed");
+      live.onConnectionStatus(connection, null, null, null);
+    },
+    redeclare(): void {
+      if (live === null) throw new Error("no state client was constructed");
+      live.onRedeclare?.();
+    },
+    resumeOffer: () => readResume(),
   };
 }
 
@@ -307,6 +327,7 @@ interface ArmRig {
   readonly artifacts: UnusedArtifactFactory;
   readonly probeSuccesses: () => number;
   readonly requiredLaneUnsupportedCount: () => number;
+  readonly membershipAnswers: readonly boolean[];
   /** Every `(reason, transition)` the arm has funnelled upward, in order. */
   readonly replacements: Array<{
     readonly reason: ReplicaReplacementReason;
@@ -330,6 +351,7 @@ function buildArmRig(): ArmRig {
     readonly transition: ReplicaTransitionToken;
   }> = [];
   let requiredLaneUnsupported = 0;
+  const membershipAnswers: boolean[] = [];
   const arm = createEpicLaneArm({
     epicId: "epic-lane-arm-test",
     environment: createRendererRuntimeEnvironment(),
@@ -359,6 +381,8 @@ function buildArmRig(): ArmRig {
     onRequiredLaneUnsupported: () => {
       requiredLaneUnsupported += 1;
     },
+    onArtifactMembershipReadSettled: (applied) =>
+      membershipAnswers.push(applied),
   });
   return {
     arm,
@@ -367,6 +391,7 @@ function buildArmRig(): ArmRig {
     artifacts,
     probeSuccesses: () => probeSuccesses,
     requiredLaneUnsupportedCount: () => requiredLaneUnsupported,
+    membershipAnswers,
     replacements,
   };
 }
@@ -681,3 +706,84 @@ describe("refused records frames during a status-stream drop (#7554)", () => {
     expect(rig.state.openCount()).toBe(1);
   });
 });
+
+it.each<{
+  title: string;
+  interrupt: (rig: ArmRig) => void;
+  next: (rig: ArmRig) => void;
+}>([
+  {
+    title: "records close",
+    interrupt: ({ state }) => state.deliverInterruption("closed"),
+    next: ({ arm }) => arm.reopenRecordsTransport(),
+  },
+  {
+    title: "records reconnect",
+    interrupt: ({ state }) => state.deliverInterruption("reconnecting"),
+    next: ({ state }) => state.redeclare(),
+  },
+  {
+    title: "wire redeclaration",
+    interrupt: ({ state }) => state.redeclare(),
+    next: () => {},
+  },
+  {
+    title: "status close",
+    interrupt: ({ status }) => status.deliverClosed(null),
+    next: ({ arm }) => arm.reopenRecordsTransport(),
+  },
+  {
+    title: "held status reconnect",
+    interrupt: ({ status }) => status.deliverHeldReconnect(),
+    next: ({ arm }) => arm.reopenRecordsTransport(),
+  },
+  {
+    title: "records replacement",
+    interrupt: ({ arm }) => arm.reopenRecordsTransport(),
+    next: () => {},
+  },
+  {
+    title: "explicit transport close",
+    interrupt: ({ arm }) => arm.closeTransport(),
+    next: ({ arm }) => arm.openTransport(),
+  },
+  {
+    title: "transport detach",
+    interrupt: ({ arm }) => arm.detach("transport-only"),
+    next: ({ arm }) => arm.attach(),
+  },
+  {
+    title: "lane supersession",
+    interrupt: ({ arm }) => arm.detach("superseded"),
+    next: ({ arm }) => arm.attach(),
+  },
+  {
+    title: "authority reset",
+    interrupt: ({ arm }) =>
+      arm.reset({ origin: "authority", reason: "authority-epoch-changed" }),
+    next: ({ arm }) => arm.reopenRecordsTransport(),
+  },
+])(
+  "settles a membership read and requires a snapshot after $title",
+  ({ interrupt, next }) => {
+    const rig = buildArmRig();
+    rig.arm.attach();
+    rig.status.deliverOpen();
+    rig.status.deliverV14Snapshot("epoch-1", "state1");
+    rig.state.deliverOpen(1);
+    rig.state.deliverSnapshot({
+      ...stateSnapshotFrame("epoch-1"),
+      position: 4,
+    });
+    expect(rig.state.resumeOffer()).toMatchObject({ position: 4 });
+    expect(rig.arm.refreshArtifactMembership()).toBe(true);
+    expect(rig.state.resumeOffer()).toBeNull();
+    expect(rig.membershipAnswers).toEqual([]);
+
+    interrupt(rig);
+    expect(rig.membershipAnswers).toEqual([false]);
+    next(rig);
+    expect(rig.state.resumeOffer()).toBeNull();
+    expect(rig.membershipAnswers).toEqual([false]);
+  },
+);

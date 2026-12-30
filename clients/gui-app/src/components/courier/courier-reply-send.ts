@@ -8,7 +8,7 @@ import {
   type CourierReplyKey,
 } from "@/stores/courier/courier-reply-store";
 
-type ComposerSubmit = (
+export type ComposerSubmit = (
   input: ChatComposerSubmitInput,
 ) => boolean | Promise<boolean>;
 
@@ -61,7 +61,7 @@ function submitWithCourierReply(
 }
 
 /** `taken` as it was, after running `onTaken` once a send was taken. */
-function whenTaken(
+export function whenTaken(
   taken: boolean | Promise<boolean>,
   onTaken: () => void,
 ): boolean | Promise<boolean> {

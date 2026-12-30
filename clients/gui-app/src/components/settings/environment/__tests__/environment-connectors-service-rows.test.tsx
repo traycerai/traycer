@@ -10,6 +10,8 @@ import {
 import {
   connectedOAuthAuthnServer,
   holdNext,
+  mountServiceRows,
+  pagerDutyServiceRow,
   press,
   sentryServiceRow,
   settled,
@@ -184,6 +186,21 @@ function slackConnectorService(connected: boolean) {
 }
 
 describe("Unified catalogue service rows", () => {
+  it("keeps PagerDuty listed for incidents alone, with no tools server", async () => {
+    const harness = mountServiceRows("editor", () => [
+      pagerDutyServiceRow({
+        status: "connected",
+        statusReason: null,
+        tools: null,
+      }),
+    ]);
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+
+    const row = await listItemFor("PagerDuty");
+    expect(standingOf(row)).toContain("acme");
+    expect(offeredBy(row)).not.toContain("Connect");
+  });
+
   it("targets Slack in a Connect visit and lets the person cancel without a write", async () => {
     negotiateMethods(ALL_METHODS);
     const harness = mountSignedInTeamPage(
@@ -907,10 +924,14 @@ describe("GitHub servers beside the generic sign-in", () => {
       const { wire } = await mountConnectorReturns(harness, {});
 
       render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
-      const line = (await screen.findByText("Old GitHub")).closest("li");
-      if (line === null) throw new Error("Old GitHub has no line.");
+      const line = (await screen.findByText("GitHub")).closest("li");
+      if (line === null) throw new Error("GitHub has no line.");
 
-      await waitForOffer(() => expect(offeredBy(line)).toEqual(["Disconnect"]));
+      await waitForOffer(() =>
+        expect(offeredBy(line)).toContain("Remove MCP server"),
+      );
+      expect(offeredBy(line)).toContain("Choose an account");
+      expect(within(line).queryByText("Old GitHub")).toBeNull();
       expect(screen.queryByLabelText("Secret value")).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
       expectNothingStarted(harness, wire);

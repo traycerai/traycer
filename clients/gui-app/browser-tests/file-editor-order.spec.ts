@@ -101,6 +101,63 @@ test("edits keep their range when the grammar never loads", async ({
   await checkFile(page, "abc\npasted\n" + second);
 });
 
+test("a late report of the editor's own caret keeps a newer selection", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    let held = 0;
+    const hold = (event: Event): void => {
+      held += 1;
+      event.stopImmediatePropagation();
+    };
+    window.addEventListener("selectionchange", hold, true);
+    window.addEventListener("deliver-held", () => {
+      window.removeEventListener("selectionchange", hold, true);
+      document.documentElement.dataset.heldReports = String(held);
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+  });
+  await start(page, "plain");
+  await page.keyboard.press("Shift+End");
+  // The editor ignores reports for two frames after it places the caret.
+  await nextFrames(page, 4);
+  await page.evaluate(() => window.dispatchEvent(new Event("deliver-held")));
+  await expect(page.locator("html")).not.toHaveAttribute(
+    "data-held-reports",
+    "0",
+  );
+  await page.keyboard.type("abc");
+  await checkFile(page, "abc\n" + second);
+});
+
+test("a click on the caret's own place drops the selection before the next key", async ({
+  page,
+}) => {
+  await start(page, "plain");
+  await nextFrames(page, 4);
+  await page.keyboard.press("Shift+End");
+  await nextFrames(page, 4);
+  await lines(page)
+    .first()
+    .click({ position: { x: 1, y: 8 } });
+  await page.keyboard.type("abc");
+  await checkFile(page, "abc" + original);
+});
+
+test("a right click on the caret's own place keeps the selection", async ({
+  page,
+}) => {
+  await start(page, "plain");
+  await nextFrames(page, 4);
+  await page.keyboard.press("Shift+End");
+  await nextFrames(page, 4);
+  await lines(page)
+    .first()
+    .click({ button: "right", position: { x: 1, y: 8 } });
+  await page.keyboard.type("abc");
+  await checkFile(page, "abc\n" + second);
+});
+
 for (const text of ["日本", "é"]) {
   test(
     "composing " + text + " advances the next insertion without highlighting",
@@ -227,30 +284,37 @@ for (const { revert, undo, failures } of [
   { revert: true, undo: false, failures: 1 },
   { revert: true, undo: true, failures: 1 },
   { revert: true, undo: false, failures: 2 },
+  { revert: false, undo: false, failures: "cache" as const },
 ]) {
   test(`failed reread (${failures} paint failures) keeps the original ${undo ? "undo" : "caret"} and revision when disk ${revert ? "reverts" : "stays changed"}`, async ({
     page,
   }) => {
-    await start(page, "plain");
+    await start(page, failures === "cache" ? "interrupt-cache" : "plain");
     const state = page.locator("#test-state");
     const saved = "a" + original;
     await page.keyboard.type("a");
     await checkFile(page, saved);
     const revision = await state.getAttribute("data-revision");
     if (!revision) throw new Error("Missing saved revision");
-    // Fail after the first row has already changed.
-    await lines(page)
-      .last()
-      .evaluate((row, remaining) => {
-        Object.defineProperty(row, "replaceChildren", {
-          configurable: true,
-          value() {
-            if (--remaining === 0)
-              Reflect.deleteProperty(row, "replaceChildren");
-            throw new Error("interrupted file refresh");
-          },
-        });
-      }, failures);
+    if (failures === "cache") {
+      await expect(
+        lines(page).first().locator("span[style]").first(),
+      ).toBeAttached();
+    } else {
+      // Fail after the first row has already changed.
+      await lines(page)
+        .last()
+        .evaluate((row, remaining) => {
+          Object.defineProperty(row, "replaceChildren", {
+            configurable: true,
+            value() {
+              if (--remaining === 0)
+                Reflect.deleteProperty(row, "replaceChildren");
+              throw new Error("interrupted file refresh");
+            },
+          });
+        }, failures);
+    }
     const failure = page.waitForEvent("console", (message) =>
       message.text().includes("interrupted file refresh"),
     );

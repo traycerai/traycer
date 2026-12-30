@@ -4,9 +4,9 @@ import type {
 } from "@traycer/protocol/host/terminal/unary-schemas";
 import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/plain-schemas";
 import {
-  PROVIDER_DISPLAY_NAMES,
-  type ProviderId,
-} from "@traycer/protocol/host/provider-schemas";
+  providerLoginTabFields,
+  type ProviderLoginTarget,
+} from "@/lib/terminals/provider-login-target";
 import { terminalSessionTitle } from "@/lib/terminals/terminal-title";
 import { selectPlainTerminalViewModel } from "@/lib/terminals/plain-terminal-authority";
 import {
@@ -38,7 +38,9 @@ export interface LandingTerminalReconciliationInput {
    * bare shell with none of the provider's spawn env, which looks like the
    * sign-in terminal and cannot sign anyone in.
    */
-  readonly providerLoginProviderFor: (sessionId: string) => ProviderId | null;
+  readonly providerLoginProviderFor: (
+    sessionId: string,
+  ) => ProviderLoginTarget | null;
 }
 
 /**
@@ -53,14 +55,11 @@ function classifyLandingTab(
   input: Pick<LandingTerminalReconciliationInput, "providerLoginProviderFor">,
 ): LandingTerminalTabRef {
   if (isProviderLoginLandingTab(tab)) return tab;
-  const originProviderId = input.providerLoginProviderFor(tab.sessionId);
-  if (originProviderId === null) return tab;
+  const target = input.providerLoginProviderFor(tab.sessionId);
+  if (target === null) return tab;
   return {
     ...tab,
-    name: `${PROVIDER_DISPLAY_NAMES[originProviderId]} sign-in`,
-    titleSource: "manual",
-    origin: "provider-login",
-    originProviderId,
+    ...providerLoginTabFields(target),
   };
 }
 
@@ -101,7 +100,9 @@ export interface HostAuthoritativeLandingTerminalReconciliationInput {
    * unacknowledged, unprojected, and therefore both `importLegacy` bait and a
    * `terminal.plain.create` bare shell. Only the registry can tell it apart.
    */
-  readonly providerLoginProviderFor: (sessionId: string) => ProviderId | null;
+  readonly providerLoginProviderFor: (
+    sessionId: string,
+  ) => ProviderLoginTarget | null;
 }
 
 export function resolveLandingTerminalTitleCwd(input: {
@@ -258,7 +259,7 @@ function providerLoginLandingTab(input: {
   readonly instanceId: string;
   readonly hostId: string;
   readonly session: Pick<CanonicalTerminalSessionInfo, "sessionId" | "cwd">;
-  readonly providerId: ProviderId;
+  readonly target: ProviderLoginTarget;
 }): LandingTerminalTabRef {
   return {
     kind: "terminal",
@@ -266,10 +267,7 @@ function providerLoginLandingTab(input: {
     sessionId: input.session.sessionId,
     hostId: input.hostId,
     cwd: input.session.cwd,
-    name: `${PROVIDER_DISPLAY_NAMES[input.providerId]} sign-in`,
-    titleSource: "manual",
-    origin: "provider-login",
-    originProviderId: input.providerId,
+    ...providerLoginTabFields(input.target),
   };
 }
 
@@ -304,20 +302,26 @@ function listedProviderLoginSessions(
   );
 }
 
+function loginKey(target: ProviderLoginTarget): string {
+  return typeof target === "string"
+    ? target
+    : "kiro:" + (target.kiroProfileId ?? "");
+}
+
 function summarizeProviderLoginListing(
   sessions: LandingTerminalReconciliationInput["sessions"],
-  providerLoginProviderFor: (sessionId: string) => ProviderId | null,
-): ReadonlyMap<ProviderId, ProviderLoginListing> {
-  const summary = new Map<ProviderId, { runningSessionIds: Set<string> }>();
+  providerLoginProviderFor: (sessionId: string) => ProviderLoginTarget | null,
+): ReadonlyMap<string, ProviderLoginListing> {
+  const summary = new Map<string, { runningSessionIds: Set<string> }>();
   for (const session of sessions) {
     if (session.status !== "running") continue;
     const providerId = providerLoginProviderFor(session.sessionId);
     if (providerId === null) continue;
-    const entry = summary.get(providerId) ?? {
+    const entry = summary.get(loginKey(providerId)) ?? {
       runningSessionIds: new Set<string>(),
     };
     entry.runningSessionIds.add(session.sessionId);
-    summary.set(providerId, entry);
+    summary.set(loginKey(providerId), entry);
   }
   return summary;
 }
@@ -398,7 +402,10 @@ export function adoptListedProviderLoginSessions(
     const providerId = input.providerLoginProviderFor(session.sessionId);
     if (providerId === null) return [];
     if (
-      !providerLoginSessionIsCurrent(listing.get(providerId), session.sessionId)
+      !providerLoginSessionIsCurrent(
+        listing.get(loginKey(providerId)),
+        session.sessionId,
+      )
     ) {
       return [];
     }
@@ -407,7 +414,7 @@ export function adoptListedProviderLoginSessions(
         instanceId: input.mintInstanceId(),
         hostId: input.activeHostId,
         session,
-        providerId,
+        target: providerId,
       }),
     ];
   });
@@ -437,7 +444,9 @@ export function retiredProviderLoginPredecessors(input: {
   readonly tabs: ReadonlyArray<LandingTerminalTabRef>;
   readonly activeHostId: string;
   readonly sessions: LandingTerminalReconciliationInput["sessions"];
-  readonly providerLoginProviderFor: (sessionId: string) => ProviderId | null;
+  readonly providerLoginProviderFor: (
+    sessionId: string,
+  ) => ProviderLoginTarget | null;
 }): ReadonlyArray<string> {
   const listing = summarizeProviderLoginListing(
     listedProviderLoginSessions(input.sessions),
@@ -452,10 +461,13 @@ export function retiredProviderLoginPredecessors(input: {
         return false;
       }
       const providerId =
-        tab.originProviderId ?? input.providerLoginProviderFor(tab.sessionId);
+        tab.originProfileId !== undefined
+          ? { kiroProfileId: tab.originProfileId }
+          : (tab.originProviderId ??
+            input.providerLoginProviderFor(tab.sessionId));
       if (providerId === null) return false;
       return !providerLoginSessionIsCurrent(
-        listing.get(providerId),
+        listing.get(loginKey(providerId)),
         tab.sessionId,
       );
     })
@@ -558,7 +570,8 @@ function landingTerminalTabsEqual(
     left.pendingCreate === right.pendingCreate &&
     left.sourceStoreVersion === right.sourceStoreVersion &&
     left.origin === right.origin &&
-    left.originProviderId === right.originProviderId
+    left.originProviderId === right.originProviderId &&
+    left.originProfileId === right.originProfileId
   );
 }
 

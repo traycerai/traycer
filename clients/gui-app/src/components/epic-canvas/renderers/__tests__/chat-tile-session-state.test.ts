@@ -72,6 +72,7 @@ import {
   editablePersistentMessageId,
   resolvedTurnStatus,
   selectContextUsage,
+  selectProviderUsage,
   shouldGenerateChatTitleForSubmittedMessage,
   showRestoreResultToast,
   type InlineEditState,
@@ -2108,6 +2109,19 @@ function assistantMessageWithUsage(
     imageResolutions: [],
   };
 }
+
+it("ignores empty provider readings without reviving earlier credits or dropping zero", () => {
+  const transcriptDerived = {
+    ...derivedWith(USAGE_A),
+    latestProviderUsage: { sessionCredits: 0 },
+  };
+  expect(
+    selectProviderUsage({ liveProviderUsage: {}, transcriptDerived }),
+  ).toBeUndefined();
+  expect(
+    selectProviderUsage({ liveProviderUsage: undefined, transcriptDerived }),
+  ).toEqual({ sessionCredits: 0 });
+});
 
 describe("selectContextUsage", () => {
   it("prefers the live turn's usage over both persisted sources", () => {

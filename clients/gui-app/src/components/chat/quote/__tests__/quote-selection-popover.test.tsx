@@ -20,8 +20,8 @@ import { firstLineRect, firstVisibleLineRect } from "../quote-anchor-rect";
 import type { QuoteSelectionSnapshot } from "../use-quote-selection";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
-function quoteIntoTaskDraft(snapshot: QuoteSelectionSnapshot): void {
-  quoteSnapshotIntoDraft(epic1Chat("task-1"), snapshot);
+function quoteIntoTaskDraft(snapshot: QuoteSelectionSnapshot): boolean {
+  return quoteSnapshotIntoDraft(epic1Chat("task-1"), snapshot);
 }
 
 // No transcript viewport: the popover falls back to first-line anchoring and
