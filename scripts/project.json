@@ -11,18 +11,16 @@
         "cwd": "{workspaceRoot}"
       },
       "inputs": [
-        "{projectRoot}/**/*.mjs",
-        "{projectRoot}/**/*.js",
-        "{projectRoot}/**/*.cjs",
-        "{projectRoot}/**/*.sh",
-        "{projectRoot}/**/*.json",
-        "{projectRoot}/vitest.config.*",
+        "default",
         "{workspaceRoot}/.github/workflows/*.yml",
         "{workspaceRoot}/.github/workflows/*.yaml",
         "{workspaceRoot}/.github/actions/**/*",
         "{workspaceRoot}/.github/pre-commit-requirements.txt",
         "{workspaceRoot}/.pre-commit-config.yaml",
         "{workspaceRoot}/nx.json",
+        "{workspaceRoot}/tools-mirror.lock.json",
+        "{workspaceRoot}/tools-mirror.census.json",
+        "{workspaceRoot}/clients/desktop/src/electron-main/cli/dev-wrapper-paths.json",
         "{workspaceRoot}/**/package.json",
         "{workspaceRoot}/**/project.json",
         "{workspaceRoot}/clients/gui-app/scripts/lint-files.mjs",
@@ -30,7 +28,6 @@
         "{workspaceRoot}/protocol/scripts/search-fold-*",
         "{workspaceRoot}/protocol/src/common/search-fold-*",
         "sharedGlobals",
-        "{projectRoot}/**/*.ts",
         "{workspaceRoot}/**/*vitest*config*.ts"
       ]
     }

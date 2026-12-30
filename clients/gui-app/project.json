@@ -9,6 +9,16 @@
     "default": ["{projectRoot}/**/*"]
   },
   "targets": {
+    "test": {
+      "inputs": [
+        "...",
+        "{workspaceRoot}/bun.lock",
+        "{workspaceRoot}/eslint/*.mjs",
+        "{workspaceRoot}/clients/mobile/platform-floor.json",
+        "{workspaceRoot}/clients/mobile/vite.config.ts",
+        "{workspaceRoot}/clients/mobile/capacitor.config.ts"
+      ]
+    },
     "compile": {
       "inputs": ["{projectRoot}/**/*", "^production", "sharedGlobals"]
     },

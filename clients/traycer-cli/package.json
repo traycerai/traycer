@@ -54,5 +54,15 @@
   },
   "engines": {
     "node": ">=22.13.0"
+  },
+  "nx": {
+    "targets": {
+      "test": {
+        "inputs": [
+          "...",
+          "{workspaceRoot}/scripts/native-packaging/fixtures/versions-example.json"
+        ]
+      }
+    }
   }
 }

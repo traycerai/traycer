@@ -31,6 +31,15 @@
     "yaml": "catalog:"
   },
   "nx": {
+    "targets": {
+      "test": {
+        "inputs": [
+          "...",
+          "{workspaceRoot}/eslint/*.mjs",
+          "{workspaceRoot}/.github/ISSUE_TEMPLATE/*.yml"
+        ]
+      }
+    },
     "implicitDependencies": [
       "@traycer/protocol"
     ]
