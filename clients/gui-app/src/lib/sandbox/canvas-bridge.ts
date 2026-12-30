@@ -42,9 +42,12 @@ export interface CanvasPageError {
   readonly message: string;
   readonly stack: string | null;
 }
-export type CanvasElementLocator =
+/** What names an element in its page's file. */
+export type CanvasFileLocator =
   | { readonly marker: number }
-  | { readonly tid: string }
+  | { readonly tid: string };
+export type CanvasElementLocator =
+  | CanvasFileLocator
   | { readonly selector: string };
 /** What the app asks an element's page for it by, once it was picked. */
 export interface CanvasPick {
@@ -52,9 +55,9 @@ export interface CanvasPick {
   readonly node: string;
   /**
    * What names it in its page's file, for the page loaded anew. `null` where
-   * that can be another element by now.
+   * that can be another element by now, as a selector always can.
    */
-  readonly inFile: CanvasElementLocator | null;
+  readonly inFile: CanvasFileLocator | null;
   readonly tagName: string;
 }
 export type CanvasMode = "edit" | "play";

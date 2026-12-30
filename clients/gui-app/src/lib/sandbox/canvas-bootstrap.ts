@@ -255,9 +255,9 @@ export function canvasBootstrap(
    * anew it goes by what names it in the file.
    */
   const locatePicked = (params: Record<string, unknown>): Element | null => {
-    const { node } = params;
+    const { node, marker, tid } = params;
     if (typeof node !== "string" || !node.startsWith(documentName))
-      return locate(params);
+      return locate({ marker, tid });
     // One taken out of the page is not drawn, wherever it is now.
     return namedNodes.get(node)?.deref() ?? null;
   };

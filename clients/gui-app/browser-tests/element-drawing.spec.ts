@@ -46,6 +46,10 @@ interface Served {
 interface OpenPage {
   readonly frame: FrameLocator;
   readonly draw: (tid: string, tagName: string) => Promise<string | null>;
+  /** Hands the page a request to draw as it is, past what the app would send. */
+  readonly drawBy: (
+    target: Readonly<Record<string, unknown>>,
+  ) => Promise<string | null>;
   /** What the page says of the element at a point. */
   readonly pick: (
     x: number,
@@ -134,21 +138,22 @@ async function frameAt(
     ({ url, size }) => (window as FixtureWindow).__drawing?.show(url, size),
     { url, size },
   );
+  const drawBy: OpenPage["drawBy"] = (target) =>
+    page.evaluate(
+      async ({ target, behind }) => {
+        const drawing = (window as FixtureWindow).__drawing;
+        if (drawing === undefined) throw new Error("the fixture is not there");
+        return drawing.draw(target, behind);
+      },
+      {
+        target,
+        behind: { backdrop: BACKDROP, colorScheme: "dark" as const },
+      },
+    );
   return {
     frame: page.frameLocator('iframe[title="drawn"]'),
-    draw: (tid, tagName) =>
-      page.evaluate(
-        async ({ target, behind }) => {
-          const drawing = (window as FixtureWindow).__drawing;
-          if (drawing === undefined)
-            throw new Error("the fixture is not there");
-          return drawing.draw(target, behind);
-        },
-        {
-          target: { tid, tagName },
-          behind: { backdrop: BACKDROP, colorScheme: "dark" as const },
-        },
-      ),
+    draw: (tid, tagName) => drawBy({ tid, tagName }),
+    drawBy,
     commentPlace: (selector) =>
       page.evaluate(async (selector) => {
         const drawing = (window as FixtureWindow).__drawing;
@@ -2643,22 +2648,30 @@ test("a line under rows that a picture makes taller gets no picture, and one und
 test("an element that a script made is drawn by the page it was picked in, and by none loaded after it", async ({
   page,
 }) => {
-  // With no id for a drawing and no place in the file, only a selector still
-  // names it in a page loaded anew, and a drawing must not go by that.
-  const html = `<script>const card=document.createElement("div");card.id="made";card.style="margin:40px;width:200px;height:120px;background:#07c";document.body.append(card)</script>`;
-  const first = await openBare(page, html, {});
+  // With no id for a drawing and no place in the file, only a selector can name
+  // it in a page loaded anew, and there that can be another element.
+  const made = (look: string): string =>
+    `<script>const card=document.createElement("div");card.id="made";card.style="width:200px;height:120px;${look}";document.body.append(card)</script>`;
+  const first = await openBare(page, made("margin:40px;background:#07c"), {});
   const picked = await first.pick(100, 100);
   expect(picked).toMatchObject({ tid: null, marker: null, selector: "#made" });
   expect(await first.send(picked)).not.toBeNull();
 
-  const again = await openBare(page, html, {});
+  const again = await openBare(
+    page,
+    made("margin:200px 0 0 300px;background:#0a7"),
+    {},
+  );
   expect(await again.commentPlace("#made")).toEqual({
-    x: 40,
-    y: 40,
+    x: 300,
+    y: 200,
     width: 200,
     height: 120,
   });
   expect(await again.send(picked)).toBeNull();
+  // The page does not go by a selector that it is handed either.
+  const { node, selector, tagName } = picked;
+  expect(await again.drawBy({ node, selector, tagName })).toBeNull();
 });
 
 test("a comment's place follows its selector, and the drawing of a pick stays with the element picked", async ({
