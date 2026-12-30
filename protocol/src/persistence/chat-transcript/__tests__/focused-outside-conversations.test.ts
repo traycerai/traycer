@@ -224,8 +224,9 @@ describe("the bots view and conversations outside Traycer", () => {
     ],
     ["delivery without a place", { place: undefined }, "unknown", false],
     ["reaction", { note: EXTERNAL_MESSAGE.note }, "unknown", false],
-    ["place comment", {}, "active", true],
-    ["finished place comment", { ended: true }, "ended", true],
+    ["place comment", {}, "active", false],
+    ["finished place comment", { ended: true }, "ended", false],
+    ["direct reply route", { replyable: true }, "active", true],
   ] as const)(
     "projects the tracked activity of a %s",
     (_, fields, activity, replyable) => {
