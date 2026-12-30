@@ -676,17 +676,19 @@ function withOpeningExchange(
     previous,
   }: { readonly opensRun: boolean; readonly previous: DrawnLine },
 ): ChatMessage {
+  const send =
+    "kind" in previous ? previous : courierExchangeOf(previous)?.send;
   if (row.role === "user") {
     // A segments array of its own, which the list compares.
     return markCourierExchange(
       { ...row, segments: [...row.segments] },
-      exchange,
+      send?.blockAddresses ? { ...exchange, send } : exchange,
     );
   }
   const [first, ...rest] = row.segments;
   const at = courierSegmentTime(first);
   const sources = rest.slice(0, taken - 1);
-  if ("kind" in previous) sources.push(previous);
+  if (send) sources.push(send);
   const line = markCourierExchange(
     { ...first, ...segmentSources(first, sources) },
     exchange,
