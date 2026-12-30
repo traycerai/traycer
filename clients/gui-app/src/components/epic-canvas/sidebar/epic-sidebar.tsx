@@ -1895,19 +1895,7 @@ function FileTreePanelBodyLive(props: LeftPanelBodyProps) {
   );
 }
 
-/**
- * The three states below the picker, in the order their conditions must be
- * asked - which is not the order they were written in.
- *
- * A FAILED bindings read is checked first, because it also leaves
- * `selectedWorkspacePath` null and would otherwise fall through to "No
- * folder linked." That sentence is a claim about the agent ("you have not
- * linked one"), and here the truth is a fact about the connection ("we could
- * not ask") - the same wrong-remedy conflation the git-diff panel's empty
- * state had. It is also the only branch that offers a way out: host-scoped
- * queries disable every automatic recovery route, so nothing re-reads on its
- * own.
- */
+/** A missing selection confirms an empty workspace only after a successful bindings read. */
 function fileTreePanelBody(input: {
   readonly epicId: string;
   readonly tabId: string;
@@ -1933,6 +1921,7 @@ function fileTreePanelBody(input: {
     );
   }
   if (selection.selectedWorkspacePath === null) {
+    if (!selection.rootsResolved) return FILE_TREE_PANEL_SKELETON;
     return (
       <SidebarPanelEmptyState
         icon={FolderOpen}

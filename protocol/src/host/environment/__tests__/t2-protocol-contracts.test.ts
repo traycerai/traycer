@@ -264,8 +264,8 @@ describe("provider-pack-map", () => {
   });
 });
 
-describe("host.effectiveSettings.read@1.0", () => {
-  it("is registered at 1.0 with unsupported degrade and stays off RELEASED_FLOOR_METHOD_NAMES", () => {
+describe("host.effectiveSettings.read", () => {
+  it("is registered at 1.1 with unsupported degrade and stays off RELEASED_FLOOR_METHOD_NAMES", () => {
     const method = "host.effectiveSettings.read";
     expect(() =>
       validateVersionedRpcRegistry({
@@ -277,7 +277,7 @@ describe("host.effectiveSettings.read@1.0", () => {
 
     const entry = hostRpcRegistry[method];
     expect(entry.degrade).toEqual({ kind: "unsupported" });
-    expect(entry[1].latestMinor).toBe(0);
+    expect(entry[1].latestMinor).toBe(1);
     expect(entry[1].versions[0].contract).toBe(hostEffectiveSettingsReadV10);
     expect(entry[1].versions[0].upgradeFromPreviousVersion).toBeNull();
   });
@@ -328,6 +328,29 @@ describe("host.effectiveSettings.read@1.0", () => {
       },
     });
     expect(parsedSnapshot.snapshotHash).toBe(baseHash);
+
+    const entry = hostRpcRegistry["host.effectiveSettings.read"];
+    const current = {
+      ...parsedSnapshot,
+      telemetry: {
+        ...parsedSnapshot.telemetry,
+        nativeMcpServers: { claude: { docs: false } },
+        unmanagedHarnessIds: ["claude"],
+      },
+    };
+    expect(entry[1].versions[1].contract.responseSchema.parse(current)).toEqual(
+      current,
+    );
+    const legacy = hostEffectiveSettingsReadV10.responseSchema.parse(current);
+    expect(legacy).toEqual(parsedSnapshot);
+    expect(
+      upgradeResponseToVersion(
+        entry,
+        { major: 1, minor: 0 },
+        { major: 1, minor: 1 },
+        legacy,
+      ),
+    ).toEqual(parsedSnapshot);
 
     const mutDeclarativeHash = computeEffectiveSettingsSnapshotHash({
       ...baseDeclarative,

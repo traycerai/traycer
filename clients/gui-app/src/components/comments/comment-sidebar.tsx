@@ -117,7 +117,6 @@ export function CommentSidebar(props: CommentSidebarProps) {
   const [seenOpened, setSeenOpened] = useState<typeof opened>(undefined);
   const activeThreadId = useActiveThreadId(epicId);
   const setActiveThread = useCommentThreadsStore((s) => s.setActiveThread);
-  const setDraft = useCommentThreadsStore((s) => s.setDraft);
   // Covers promotion and preserved-orphan states - see
   // `commentsHaveNoUsableCommentRoom`. Local rooms have their own durable
   // thread provider.
@@ -208,14 +207,6 @@ export function CommentSidebar(props: CommentSidebarProps) {
     [epicId, setActiveThread],
   );
 
-  const handleStartDraft = useCallback(() => {
-    // Surface a hint when nothing is selected - selection capture lives in
-    // the toolbar / shortcut path, not here. We just clear any stale draft
-    // so the floating popover state is in a known shape if the user goes
-    // back and selects text.
-    setDraft(epicId, null);
-  }, [epicId, setDraft]);
-
   return (
     <div
       data-slot="comment-sidebar"
@@ -268,7 +259,6 @@ export function CommentSidebar(props: CommentSidebarProps) {
           canModerate={canModerate}
           onExpandedChange={handleExpandedChange}
           onActivateThread={onActivateThread}
-          onPromptDraft={handleStartDraft}
         />
       </div>
     </div>
@@ -297,7 +287,6 @@ interface SidebarBodyProps {
   readonly canModerate: boolean;
   readonly onExpandedChange: (threadId: string, next: boolean) => void;
   readonly onActivateThread: (threadId: string) => void;
-  readonly onPromptDraft: () => void;
 }
 
 interface SidebarLocationGroup {
@@ -386,11 +375,7 @@ function SidebarBody(props: SidebarBodyProps) {
       </div>
     );
   }
-  return (
-    list ?? (
-      <EmptyState filter={props.filter} onPromptDraft={props.onPromptDraft} />
-    )
-  );
+  return list ?? <EmptyState filter={props.filter} />;
 }
 
 function ThreadList(
@@ -524,10 +509,9 @@ function ThreadList(
 
 interface EmptyStateProps {
   readonly filter: CommentThreadStatusFilter;
-  readonly onPromptDraft: () => void;
 }
 
-function EmptyState({ filter, onPromptDraft }: EmptyStateProps) {
+function EmptyState({ filter }: EmptyStateProps) {
   const message = emptyMessageFor(filter);
   return (
     <div
@@ -538,9 +522,6 @@ function EmptyState({ filter, onPromptDraft }: EmptyStateProps) {
     >
       <MessageSquarePlus className="size-6 text-muted-foreground" />
       <p className="text-ui-sm text-muted-foreground">{message}</p>
-      <Button variant="ghost" size="sm" onClick={onPromptDraft}>
-        Got it
-      </Button>
     </div>
   );
 }

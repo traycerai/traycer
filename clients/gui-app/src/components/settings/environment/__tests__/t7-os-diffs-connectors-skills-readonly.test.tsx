@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { describe, expect, it } from "vitest";
 import {
@@ -6,10 +7,12 @@ import {
   type ConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { UsedByHostsLabel } from "@/components/settings/environment/environment-host-controls";
+import { ConnectorHostsMenu } from "@/components/settings/environment/hosts-differ-menu";
 import {
   EnvironmentHostsCompleteContext,
   type EnvironmentOverrideHost,
   type OsRow,
+  type ResolvedOverrideLandingTarget,
 } from "@/components/settings/environment/environment-host-controls-model";
 import { poolSource } from "./team-configuration-test-support";
 
@@ -103,4 +106,26 @@ describe("UsedByHostsLabel", () => {
     );
     expect(screen.getByText("Used by 2 of 3 hosts")).toBeTruthy();
   });
+});
+
+it("counts and lists only hosts with a provider landing target in the connector menu", async () => {
+  const hosts = new Map([
+    ["valid", host("valid", "linux")],
+    ["unresolved", host("unresolved", "linux")],
+  ]);
+  const targets = new Map<string, ResolvedOverrideLandingTarget>([
+    ["valid", { providerId: "codex", focusKey: "docs" }],
+    ["unresolved", { providerId: null, focusKey: null }],
+  ]);
+  render(
+    <ConfigurationSourceContext.Provider value={poolSource("editor")}>
+      <ConnectorHostsMenu hosts={hosts} targets={targets} name="docs" />
+    </ConfigurationSourceContext.Provider>,
+  );
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "docs: 1 host has its own" }),
+  );
+  expect(await screen.findByRole("menuitem", { name: /valid/ })).toBeTruthy();
+  expect(screen.queryByText("unresolved")).toBeNull();
 });

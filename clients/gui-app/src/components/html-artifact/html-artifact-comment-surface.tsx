@@ -375,6 +375,7 @@ function HtmlArtifactCommentFrame(
       tool: commenting ? "comment" : "select",
       play: true,
       playedBoard: page,
+      page: null,
       commenting,
       setCommenting,
       outlinesSelection: false,

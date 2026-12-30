@@ -376,7 +376,12 @@ export function createTurnSession(
       const old = window.turns?.published.get(id);
       if (old && !onScreen.has(id)) includePlacement(id, old);
     }
-    for (const [id, target] of targets) includePlacement(id, target);
+    // Preserve manifest order without creating a generator for each
+    // branch of the immutable slot tree on every viewport report.
+    for (const id of targets.keys()) {
+      const target = targets.get(id);
+      if (target) includePlacement(id, target);
+    }
     return {
       visible: replacements.size
         ? new Set([...replacements, ...onScreen])
@@ -391,6 +396,10 @@ export function createTurnSession(
     required: readonly number[],
   ): number | null {
     if (!state || reconnect) return null;
+    // The reducer freezes every owner still missing a body or a check.
+    // Even a fully loaded screen can owe a release or have a read in
+    // flight when a range reached us first. Let the planner handle those.
+    if (!state.publication.frozen.size && reads.idle) return null;
     const end = visible?.toOrdinal ?? transcriptTailEnd(window);
     const screen = visible ?? {
       fromOrdinal: Math.max(0, end - 1),

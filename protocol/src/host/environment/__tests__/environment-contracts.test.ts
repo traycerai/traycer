@@ -1609,6 +1609,7 @@ describe("the environments redesign's new @1.0 methods", () => {
           : wire.method === "environment.move.plan"
             ? 2
             : wire.method === "environment.configuration.mcpServers.put" ||
+                wire.method === "host.effectiveSettings.read" ||
                 wire.method === "environment.configuration.guide.get" ||
                 wire.method === "environment.configuration.skills.list" ||
                 wire.method === "environment.plans.list" ||

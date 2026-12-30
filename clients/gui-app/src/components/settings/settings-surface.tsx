@@ -19,7 +19,7 @@ import { rememberSettingsTabSection } from "@/lib/settings-navigation";
 import { systemTabHeldAsTab } from "@/lib/tab-navigation";
 import { endRetiredLayoutVisit } from "@/stores/settings/appearance-page-store";
 import { settingsOwnsPath } from "@/stores/tabs/kinds/settings";
-import { useSkillReviewEndsWithSkills } from "@/stores/tabs/settings-open-intent-store";
+import { useSettingsSectionDeparture } from "@/stores/tabs/settings-open-intent-store";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 import "./settings-touch-targets.css";
@@ -48,7 +48,7 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
   }, [left]);
   // Here and not on the panel: the phone's list of sections unmounts the
   // panel, so only the surface sees Skills left for it.
-  useSkillReviewEndsWithSkills(section);
+  useSettingsSectionDeparture(section);
   // Phone rules, unchanged in intent from when they lived on the route shell:
   // the rail is a pointer-width affordance, so below md the surface stacks and
   // drills down instead - the index lists the sections, a section shows its

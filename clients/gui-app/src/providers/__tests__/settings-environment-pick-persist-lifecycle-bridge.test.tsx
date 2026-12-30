@@ -386,7 +386,11 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
       pick: PERSONAL_PICK,
       host: { environment: "personal", ...DESKTOP },
     };
-    saveBeforeReload(ALICE_ID, aliceRecord);
+    const first = { hostId: "first-host", name: "First" };
+    saveBeforeReload(ALICE_ID, {
+      pick: PERSONAL_PICK,
+      host: { environment: "personal", ...first },
+    });
     saveBeforeReload(BOB_ID, bobRecord);
     render(
       <EpicSessionLifecycleBridge>
@@ -395,7 +399,10 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
     );
 
     signIn(ALICE_ID);
-    expect(shownInPersonal()).toEqual(LAPTOP);
+    expect(shownInPersonal()).toEqual(first);
+    act(() =>
+      useSettingsHostScopeStore.getState().selectHost(PERSONAL_PICK, LAPTOP),
+    );
     signIn(BOB_ID);
     expect(shownInPersonal()).toEqual(DESKTOP);
     expect(savedFor(BOB_ID, "tab-1")).toMatchObject({ state: bobRecord });

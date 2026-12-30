@@ -76,7 +76,11 @@ import {
   environmentMoveStopV12,
   environmentMoveStopV13,
 } from "@traycer/protocol/host/environment/move-contracts";
-import { hostEffectiveSettingsReadV10 } from "@traycer/protocol/host/environment/effective-settings-contracts";
+import {
+  hostEffectiveSettingsReadUpgradeV10ToV11,
+  hostEffectiveSettingsReadV10,
+  hostEffectiveSettingsReadV11,
+} from "@traycer/protocol/host/environment/effective-settings-contracts";
 import {
   environmentConfigurationSpriteSheetsAddV10,
   environmentConfigurationSpriteSheetsListV10,
@@ -758,11 +762,15 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
   "host.effectiveSettings.read": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostEffectiveSettingsReadV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: hostEffectiveSettingsReadV11,
+          upgradeFromPreviousVersion: hostEffectiveSettingsReadUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},

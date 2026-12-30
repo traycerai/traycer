@@ -72,7 +72,6 @@ import {
 } from "@/components/providers/provider-signin-availability";
 import { useProviderTerminalLogin } from "@/hooks/providers/use-provider-terminal-login";
 import { providerTerminalGuidance } from "@/lib/providers/provider-setup-guidance";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import {
   ProviderLoginRefusalAction,
   ProviderLoginRefusalMessage,
@@ -206,24 +205,17 @@ function ProfileUnavailableBanner({
       : `"${profileLabel ?? providerLabel}" is signed out.`;
   const { openSettings } = useSystemTabModalActions();
   const openProviderSettings = (): void => {
-    if (profileId !== null) {
-      useProvidersFocusStore.getState().setProfileFocus({
-        harnessId: providerIdToGuiHarnessId(providerId),
-        hostId,
-        profileId,
-        startSignIn: reason === "profile_unauthenticated",
-      });
-    } else {
-      useProvidersFocusStore
-        .getState()
-        .setFocusHarnessId(providerIdToGuiHarnessId(providerId));
-    }
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId,
+      provider: {
+        harnessId: providerIdToGuiHarnessId(providerId),
+        profileId,
+        startSignIn: profileId !== null && reason === "profile_unauthenticated",
+      },
     });
   };
   return (

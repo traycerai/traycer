@@ -62,9 +62,9 @@ export interface CanvasFrameEvents {
   readonly onLeaveCommentMode?: () => boolean;
   /** Whether a board element picked in this view is still to be let go. */
   readonly holdsElement?: () => boolean;
-  /** A comment-mode click outside the boards: its screen spot for the
-   * composer, the canvas-space point on the page the pin is stored at, and
-   * the drawn item under it, or null on blank canvas. */
+  /** A comment-mode click outside the boards: the canvas-space point on the
+   * page the pin is stored at, and the drawn item under it, or null on blank
+   * canvas. */
   readonly onPaneComment?: (point: {
     readonly canvas: { readonly x: number; readonly y: number };
     readonly page: string;

@@ -2439,6 +2439,7 @@ export function AssistantSegment({
             inputDetail={segment.inputDetail}
             error={segment.error}
             agentMessageSend={segment.agentMessageSend}
+            assistantImageContext={segment.assistantImageContext}
             externalReply={segment.externalReply}
             managedCommand={segment.managedCommand}
             agentMessageReceipt={segment.agentMessageReceipt}

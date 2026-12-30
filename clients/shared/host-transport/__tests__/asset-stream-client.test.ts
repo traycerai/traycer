@@ -389,6 +389,7 @@ describe("AssetStreamClient", () => {
       contentIdentity: "blob-abc123",
     });
     expect(Array.from(bytes)).toEqual([1, 2, 3, 4, 5]);
+    expect(Reflect.get(asset, "chunks")).toEqual([]);
 
     // The one-shot fetch closes ITS OWN session as soon as it settles - it
     // must not leave an idle subscription (and host resolver) alive for as

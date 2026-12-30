@@ -33,6 +33,7 @@ import type { ArtifactManifest } from "@/lib/sandbox/artifact-serving/artifact-m
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { ElementStamper } from "@/lib/comments/element-stamp";
 import type { AnchoredDraftTidInsertion } from "@/components/comments/anchored-draft-popover";
+import type { CommentedSurface } from "@/components/comments/commented-surface";
 import {
   clearCommentEditorRegistryForTests,
   requestAttachedCommentReveal,
@@ -57,6 +58,7 @@ import {
   canvasElement,
   disposeBridges,
   realBridge,
+  textSelection,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
 import type { CanvasFrameEvents } from "@/components/canvas-artifact/canvas-frame";
 import { CanvasFrameEventsContext } from "@/components/canvas-artifact/canvas-surface-context";
@@ -75,6 +77,7 @@ const frames = vi.hoisted(() => ({
     | ((insertion: AnchoredDraftTidInsertion) => Promise<void>)
     | null,
   stamper: null as ElementStamper | null,
+  surface: null as CommentedSurface | null,
 }));
 vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: SandboxFrameProps) => {
@@ -101,14 +104,17 @@ vi.mock("@/hooks/comments/use-frame-comment-threads", () => ({
   useFrameCommentThreads: () => commentThreads.current,
 }));
 vi.mock("@/components/comments/anchored-draft-popover", () => ({
-  // The real box reports a first comment's stamped id through this prop; the
-  // test calls it the way the box does.
+  // The real box reports a first comment's stamped id through this prop, and
+  // brings its element into view through the surface; the test calls them the
+  // way the box does.
   AnchoredDraftPopover: (props: {
+    readonly surface: CommentedSurface;
     readonly onTidInserted?: (
       insertion: AnchoredDraftTidInsertion,
     ) => Promise<void>;
     readonly stamper?: ElementStamper;
   }) => {
+    frames.surface = props.surface;
     frames.onTidInserted = props.onTidInserted ?? null;
     frames.stamper = props.stamper ?? null;
     return null;
@@ -267,6 +273,7 @@ beforeEach(() => {
   frames.bridge = null;
   frames.onTidInserted = null;
   frames.stamper = null;
+  frames.surface = null;
   commentsFlag.enabled = true;
   commentThreads.current = [];
 });
@@ -799,6 +806,81 @@ describe("<HtmlArtifactCommentSurface /> pages", () => {
     prove("report.html");
     expect(revealElement).toHaveBeenLastCalledWith({ tid: "p" });
   });
+
+  // The press on the line turns to the comment's page and waits for it, which
+  // the reader need not.
+  it.each([
+    {
+      since: "going back",
+      run: () => {
+        fireEvent.click(screen.getByRole("button", { name: "Back" }));
+      },
+    },
+    {
+      since: "a link to another page",
+      run: () => {
+        act(() => frames.latest?.pageNavigation?.onNavigate("other.html"));
+      },
+    },
+    { since: "another thread opened", run: () => openPlace("thread-entry") },
+  ])(
+    "leaves the comment's page where it is on a later visit, the line pressed and then $since before it was up",
+    ({ run: readerDoes }) => {
+      const panels = useLeftPanelStore.getState();
+      onTestFinished(() => {
+        useLeftPanelStore.setState(panels);
+        useAnchoredDraftStore.setState({ byEpicId: {} });
+      });
+      const { revealElement } = provenBridge();
+      commentThreads.current = [elementThread("thread-entry", "index.html")];
+      render(
+        tree({
+          ...SOURCE,
+          manifest: {
+            files: {
+              "index.html": file("a".repeat(64), "text/html"),
+              "report.html": file("b".repeat(64), "text/html"),
+              "other.html": file("c".repeat(64), "text/html"),
+            },
+          },
+        }),
+      );
+      markReady();
+      act(() =>
+        useAnchoredDraftStore.getState().setDraft("epic-1", {
+          draftId: "draft-1",
+          tileId: "html-tile",
+          artifactId: "html-1",
+          artifactType: "html",
+          anchor: {
+            kind: "element",
+            artboard: "report.html",
+            elementId: "far",
+            label: "Paragraph",
+          },
+          quotedText: "",
+          rect: canvasElement({}).box,
+          selection: {
+            ...textSelection(null, { tid: "far" }),
+            artifactId: "html-1",
+            boardPath: "report.html",
+            servedSha256: "b".repeat(64),
+          },
+          retargeted: false,
+        }),
+      );
+      const draft = useAnchoredDraftStore.getState().byEpicId["epic-1"];
+      act(() => {
+        if (draft !== undefined) frames.surface?.bringIntoView(draft);
+      });
+      expect(frames.latest?.pageNavigation?.path).toBe("report.html");
+
+      readerDoes();
+      prove("report.html");
+
+      expect(revealElement).not.toHaveBeenCalledWith({ tid: "far" });
+    },
+  );
 
   it("brings an opened thread's element into view again each time it is opened", () => {
     const panels = useLeftPanelStore.getState();

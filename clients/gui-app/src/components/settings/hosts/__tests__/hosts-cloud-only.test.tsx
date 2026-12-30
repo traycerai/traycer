@@ -167,11 +167,7 @@ describe("Cloud-only shell and a team viewer", () => {
       envHosts: built.envHosts,
       stillLocalHosts: [],
       query: "",
-      differs: false,
-      hostFilter: null,
-      hostFilterLabel: null,
-      stickHostId: null,
-      summaryByHostId: new Map(),
+      ownOnly: false,
       listSegment: "sandboxes",
       suspendedExpanded: true,
       offlineShown: 20,
@@ -184,12 +180,11 @@ describe("Cloud-only shell and a team viewer", () => {
         presentation={presentation}
         selectedHostId={null}
         query=""
-        differs={false}
+        ownOnly={false}
         listSegment="sandboxes"
         reveal={null}
         onQueryChange={() => undefined}
-        onToggleDiffers={() => undefined}
-        onClearHostFilter={() => undefined}
+        onOwnOnlyChange={() => undefined}
         onSelectListSegment={() => undefined}
         onSelectHost={() => undefined}
         onExpandSuspended={() => undefined}

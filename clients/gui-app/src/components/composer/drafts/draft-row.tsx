@@ -158,11 +158,14 @@ export function DraftRowTrailing(props: {
     // paints, and hit-tests, above the in-flow layer it shares the cell with,
     // so the faded timestamp sat over the revealed `Delete` and its click
     // opened the row instead, and the faded keys sat over the timestamp.
+    //
+    // `row-hover=hidden` is the list under its own keys (`rowHover` on
+    // `Command`): a resting mouse must not show keys that act on another row.
     <span className="grid shrink-0 items-center justify-items-end">
-      <span className="col-start-1 row-start-1 tabular-nums transition-opacity group-hover/draft-row:pointer-events-none group-hover/draft-row:opacity-0 group-data-[selected=true]/draft-row:pointer-events-none group-data-[selected=true]/draft-row:opacity-0">
+      <span className="col-start-1 row-start-1 tabular-nums transition-opacity group-not-data-[row-hover=hidden]/command:group-hover/draft-row:pointer-events-none group-not-data-[row-hover=hidden]/command:group-hover/draft-row:opacity-0 group-data-[selected=true]/draft-row:pointer-events-none group-data-[selected=true]/draft-row:opacity-0">
         {relative}
       </span>
-      <span className="group/draft-keys pointer-events-none col-start-1 row-start-1 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover/draft-row:pointer-events-auto group-hover/draft-row:opacity-100 group-data-[selected=true]/draft-row:pointer-events-auto group-data-[selected=true]/draft-row:opacity-100">
+      <span className="group/draft-keys pointer-events-none col-start-1 row-start-1 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-not-data-[row-hover=hidden]/command:group-hover/draft-row:pointer-events-auto group-not-data-[row-hover=hidden]/command:group-hover/draft-row:opacity-100 group-data-[selected=true]/draft-row:pointer-events-auto group-data-[selected=true]/draft-row:opacity-100">
         <DraftRowKeyButton
           label="Open draft"
           word="Open"

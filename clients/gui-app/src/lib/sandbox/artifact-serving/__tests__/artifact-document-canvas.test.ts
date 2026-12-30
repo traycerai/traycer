@@ -667,6 +667,28 @@ describe("the canvas bootstrap in a running page", () => {
     expect(scrolled).toHaveLength(1);
   });
 
+  it("brings into view what is in an element with no box of its own, asked to keep it there", () => {
+    const page = runCanvasPage(
+      `<div data-tid="hero" style="display: contents"><p>hello</p></div>`,
+    );
+    loaded(page);
+    const held = page.window.document.querySelector("p");
+    if (held === null) throw new Error("the page has no paragraph");
+    // jsdom lays nothing out: only this has a box, and nothing is over it.
+    Object.defineProperty(held, "getClientRects", {
+      value: () => [new DOMRect()],
+    });
+    page.window.document.elementFromPoint = () => null;
+    const scrolled = new Set<Element>();
+    page.window.Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.add(this);
+    };
+
+    page.deliver(request(8, "keep-element-in-view", { tid: "hero" }));
+
+    expect([...scrolled]).toEqual([held]);
+  });
+
   describe("a comment's id on a live element", () => {
     const TWO = `<p>one</p><p data-tid="kept">two</p>`;
     const stamp = (id: number) =>
