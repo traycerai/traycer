@@ -554,25 +554,24 @@ async function measuredRowsByType(
       name.startsWith("__reactFiber$"),
     );
     if (key === undefined) throw new Error("the row has no fiber");
-    // The list's own context value carries its `values` map and its `state`,
+    // The committed list context carries its `values` map and its `state`,
     // whose `averageSizes` hold, per item type, how many rows were measured.
+    interface LiveContext {
+      values?: unknown;
+      state?: {
+        averageSizes?: Record<string, { num?: unknown } | null | undefined>;
+      };
+    }
     interface FiberLike {
       return: FiberLike | null;
-      memoizedProps?: {
-        value?: {
-          values?: unknown;
-          state?: {
-            averageSizes?: Record<string, { num?: unknown } | null | undefined>;
-          };
-        };
-      };
+      memoizedProps?: { value?: { live?: LiveContext } };
     }
     const isFiber = (value: unknown): value is FiberLike =>
       typeof value === "object" && value !== null && "return" in value;
     const raw: unknown = Reflect.get(row, key);
     let fiber: FiberLike | null = isFiber(raw) ? raw : null;
     while (fiber !== null) {
-      const context = fiber.memoizedProps?.value;
+      const context = fiber.memoizedProps?.value?.live;
       const averageSizes = context?.state?.averageSizes;
       if (context?.values instanceof Map && averageSizes !== undefined) {
         const counts: Record<string, number> = {};

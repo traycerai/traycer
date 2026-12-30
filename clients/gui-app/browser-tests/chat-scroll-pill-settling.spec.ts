@@ -57,7 +57,7 @@ async function installHook(page: Page): Promise<void> {
     if (fiberKey === undefined) throw new Error("no fiber on the scroll node");
     interface FiberLike {
       return: FiberLike | null;
-      memoizedProps?: { value?: { state?: ListState } };
+      memoizedProps?: { value?: { live?: { state?: ListState } } };
     }
     const isFiber = (value: unknown): value is FiberLike =>
       typeof value === "object" && value !== null && "return" in value;
@@ -65,7 +65,7 @@ async function installHook(page: Page): Promise<void> {
     let fiber: FiberLike | null = isFiber(raw) ? raw : null;
     let state: ListState | undefined;
     while (fiber !== null && state === undefined) {
-      const value = fiber.memoizedProps?.value;
+      const value = fiber.memoizedProps?.value?.live;
       if (value?.state?.scheduledWork !== undefined) state = value.state;
       fiber = fiber.return;
     }
