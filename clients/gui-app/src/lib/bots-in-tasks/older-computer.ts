@@ -1,9 +1,16 @@
 import { useMemo, useSyncExternalStore } from "react";
+import { isStrictlyNewerHostVersion } from "@traycer/protocol/host/version-order";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   readHostDirectoryEntry,
   subscribeAnyHostRowChanged,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { getClientAppVersion } from "@/lib/app-version";
+import {
+  cloudChatListQueryKey,
+  cloudChatViewerIdSnapshot,
+  type CachedCloudChatList,
+} from "@/lib/chats/cloud-chat-list-cache";
 import {
   hostLabelAtSentenceStart,
   hostNameFromLabel,
@@ -13,6 +20,8 @@ import {
   hostNeedsUpdateToStart,
   hostRunsOlderTraycer,
 } from "@/lib/host/older-host";
+import { hostAppVersionFromDirectoryEntry } from "@/lib/host/version-skew-copy";
+import { queryClient } from "@/lib/query-client";
 import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -82,10 +91,52 @@ export function olderComputerCreateRefusal(
 }
 
 function createNoticeNaming(hostId: string): string {
+  return olderComputerCreateNotice(computerNameAtSentenceStart(hostId));
+}
+
+function computerNameAtSentenceStart(hostId: string): string {
   const label = readHostDirectoryEntry(hostId)?.label ?? null;
-  return olderComputerCreateNotice(
-    hostLabelAtSentenceStart(hostNameFromLabel(label, hostId)),
-  );
+  return hostLabelAtSentenceStart(hostNameFromLabel(label, hostId));
+}
+
+/**
+ * Why the task's list lacks the team's chat `chatId` or its bot for good, or
+ * `null` when it may only be late: the computer that serves the task calls a
+ * team's chat its starter's alone, as a Traycer from before a team's bot was
+ * every member's does. A current one can say so too, until it has read the
+ * person's teams, so its version has to be behind this app's as well.
+ */
+export function olderComputerHidesTeamChat(
+  taskId: string,
+  chatId: string,
+): string | null {
+  const hostId = getEpicSessionHostId(taskId);
+  if (hostId === null || !behindThisApp(hostId)) return null;
+  const rows =
+    queryClient.getQueryData<CachedCloudChatList>(
+      cloudChatListQueryKey({
+        hostId,
+        viewerUserId: cloudChatViewerIdSnapshot(),
+        taskId,
+      }),
+    )?.chats ?? [];
+  const teamRow = (id: string) =>
+    rows.find(
+      ({ identity }) =>
+        identity.chatId === id && identity.ownerUserId.startsWith("env_"),
+    );
+  const chat = teamRow(chatId);
+  const bot = chat?.threadOf === undefined ? chat : teamRow(chat.threadOf);
+  if (chat?.isOwnedByViewer !== false && bot?.isOwnedByViewer !== false)
+    return null;
+  return `${computerNameAtSentenceStart(hostId)} runs an older Traycer. Update it in Settings → Hosts to start a thread on this bot.`;
+}
+
+/** By release order, so a build of this app's own release line can be behind. */
+function behindThisApp(hostId: string): boolean {
+  const host = hostAppVersionFromDirectoryEntry(readHostDirectoryEntry(hostId));
+  const app = getClientAppVersion();
+  return host !== null && app !== null && isStrictlyNewerHostVersion(app, host);
 }
 
 /**
