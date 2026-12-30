@@ -187,7 +187,7 @@ export function canvasBootstrap(
       }
       const isCutOff = entries.at(-1)?.intersectionRatio === 0;
       const isNews = isCutOff !== sight.isCutOff;
-      sight = { ...sight, isCutOff, basis: "seen" };
+      sight = { ...sight, element, isCutOff, basis: "seen" };
       if (isNews) notify("traycer/canvas/sight", {});
     },
     // The second threshold tells an element that only touches the edge from one

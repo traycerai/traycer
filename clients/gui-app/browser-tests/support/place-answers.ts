@@ -101,7 +101,11 @@ export interface PageReport {
    * after.
    */
   readonly kind: "sight" | "layout" | "mark";
-  /** When it arrived, by the window's `performance.now()`. */
+  /**
+   * When it arrived, by the window's `performance.now()`. Messages delivered
+   * together can bear the same time, so an answer that came before a report is
+   * one no later than it.
+   */
   readonly at: number;
 }
 

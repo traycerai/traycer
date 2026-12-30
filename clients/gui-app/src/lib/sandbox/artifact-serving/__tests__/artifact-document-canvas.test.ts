@@ -801,6 +801,37 @@ describe("the canvas bootstrap in a running page", () => {
       expect(answer(page, watched)).toBe(true);
     });
 
+    // The id a comment writes goes on the element the browser last saw, also one a
+    // script has put in the same drawing since the page was last asked.
+    it("knows a shape written anew in its drawing by the id it is then given", () => {
+      const page = runCanvasPage(`<svg style="overflow: hidden"><rect/></svg>`);
+      loaded(page);
+      page.window.Element.prototype.getBoundingClientRect = () =>
+        new DOMRect(0, 0, 100, 20);
+      const drawing = page.window.document.querySelector("svg");
+      const shape = page.window.document.querySelector("rect");
+      if (drawing === null || shape === null)
+        throw new Error("the page has no drawing");
+      const marker = Number(shape.getAttribute(STAMP));
+      answer(page, { marker, watchesSight: true });
+      writeAnew(shape);
+      page.see(drawing, 0);
+
+      page.deliver(
+        request(2, "stamp-tid", { marker, tagName: "rect", tid: "comment" }),
+      );
+      const byId = { tid: "comment", watchesSight: true };
+      const first = answer(page, byId);
+      // The browser's next picture, for a watch begun anew.
+      page.see(drawing, 0);
+
+      expect([first, answer(page, byId), sights(page)]).toEqual([
+        true,
+        true,
+        1,
+      ]);
+    });
+
     // A script can write an element anew, under its id, again and again.
     it("keeps its answer for an element written anew under its id, and says nothing of the new one", () => {
       const { page, first } = twoParagraphs();

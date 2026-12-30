@@ -30,6 +30,7 @@ import {
 } from "./support/held-page-answers.ts";
 import { holdPolls, installPollHold } from "./support/held-polls.ts";
 import {
+  type PageReport,
   type PlaceAnswer,
   recordPageReports,
   recordPlaceAnswers,
@@ -1591,8 +1592,21 @@ async function writeInView(
     }, everyPicture);
 }
 
-// The page sees the new row once the line has asked after it, so until then the
-// line goes on saying what it said of the old one.
+/**
+ * The mark a page has posted, waited for: the post can still be on its way when
+ * the script that made it has answered.
+ */
+async function markOf(
+  reports: () => Promise<readonly PageReport[]>,
+): Promise<PageReport> {
+  const find = async (): Promise<PageReport | undefined> =>
+    (await reports()).find(({ kind }) => kind === "mark");
+  await expect.poll(find).toBeDefined();
+  const mark = await find();
+  if (mark === undefined) throw new Error("the page posted no mark");
+  return mark;
+}
+
 // A second question can reach the page before its browser has drawn the new row,
 // as while the window's edge is dragged.
 test("goes on saying out of view of a row written anew, asked about twice before the page has drawn it", async ({
@@ -1628,6 +1642,8 @@ test("goes on saying out of view of a row written anew, asked about twice before
   expect([...new Set(await notices())]).toEqual(["Out of view"]);
 });
 
+// The page sees the new row once the line has asked after it, so until then the
+// line goes on saying what it said of the old one.
 test("drops the notice of a row written anew where it is seen, once its page has been asked and has seen it", async ({
   page,
 }) => {
@@ -1638,6 +1654,7 @@ test("drops the notice of a row written anew where it is seen, once its page has
   const reports = await recordPageReports(page);
   const kinds = async () => (await reports()).map(({ kind }) => kind);
   await writeInView(page, { everyPicture: false });
+  const mark = await markOf(reports);
   await painted(page);
   await painted(page);
   expect(await kinds()).toEqual(["mark"]);
@@ -1647,10 +1664,10 @@ test("drops the notice of a row written anew where it is seen, once its page has
 
   await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
   expect(await kinds()).toEqual(["mark", "sight"]);
-  const [mark, sight] = await reports();
+  const [, sight] = await reports();
   expect(
     (await answersToLine(answers))
-      .filter(({ at }) => at > mark.at && at < sight.at)
+      .filter(({ at }) => at > mark.at && at <= sight.at)
       .map(({ cutOff }) => cutOff),
   ).toEqual([true]);
 });
@@ -1666,10 +1683,9 @@ test("stops saying out of view of a row in view that its list draws anew at ever
 
   await writeInView(page, { everyPicture: true });
 
-  const since = async (): Promise<readonly PlaceAnswer[]> => {
-    const [mark] = await reports();
-    return (await answersToLine(answers)).filter(({ at }) => at > mark.at);
-  };
+  const mark = await markOf(reports);
+  const since = async (): Promise<readonly PlaceAnswer[]> =>
+    (await answersToLine(answers)).filter(({ at }) => at > mark.at);
   await expect
     .poll(async () => (await since()).length)
     .toBeGreaterThanOrEqual(4);
@@ -1735,11 +1751,11 @@ test("says nothing of the row its list gives the id to, from what the page saw o
 
   // The row that had the id goes out of view as the other takes it.
   await handIdOver(page, 40);
+  const mark = await markOf(reports);
   await painted(page);
   await painted(page);
 
   expect((await reports()).map(({ kind }) => kind)).toEqual(["mark"]);
-  const [mark] = await reports();
   await holdPolls(page, false);
   const since = async (): Promise<readonly PlaceAnswer[]> =>
     (await answersToLine(answers)).filter(({ at }) => at > mark.at);
@@ -1773,7 +1789,7 @@ test("drops the notice as a row in view takes the id of one that was cut off, to
   const [mark, sight] = said;
   expect(
     (await answersToLine(answers)).filter(
-      ({ at }) => at > mark.at && at < sight.at,
+      ({ at }) => at > mark.at && at <= sight.at,
     ),
   ).toEqual([]);
   await holdPolls(page, false);
