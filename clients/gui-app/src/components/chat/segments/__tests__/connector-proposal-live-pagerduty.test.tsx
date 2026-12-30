@@ -37,7 +37,7 @@ import { WIRE_LAUNCH_NONCE } from "@/components/settings/environment/__tests__/c
 installLiveHarness();
 installPagerDutyStage();
 
-const PAGE = "auth.traycer.invalid/team/Acme%20Team/connectors";
+const PAGE = "auth.traycer.invalid/dashboard/team/Acme%20Team/connectors";
 const ASK = `Can you connect PagerDuty to ${TEAM_LABEL}? ${BOT_NAME} needs it`;
 const ASK_AGAIN = `Can you connect PagerDuty again for ${TEAM_LABEL}? ${BOT_NAME} needs permission to add notes`;
 const NOTES_TITLE = "Connect PagerDuty again to add notes";

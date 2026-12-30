@@ -974,7 +974,7 @@ describe("<MenuCommandListener />", () => {
 
   it("closes a clean active Epic tab from the native menu command", () => {
     const tabId = openEpicFixture(EPIC_A);
-    routerState.pathname = `/epics/e-a/${tabId}`;
+    routerState.pathname = `/task/e-a/${tabId}`;
     const menu = createMenu();
 
     render(
@@ -1000,7 +1000,7 @@ describe("<MenuCommandListener />", () => {
   it("asks the layout editor's close chord before closing an Epic tab, and defers to it while a session is open", () => {
     closeLayoutEditorForCloseTabChordMock.mockReturnValue(true);
     const tabId = openEpicFixture(EPIC_A);
-    routerState.pathname = `/epics/e-a/${tabId}`;
+    routerState.pathname = `/task/e-a/${tabId}`;
     const menu = createMenu();
 
     render(
@@ -1023,7 +1023,7 @@ describe("<MenuCommandListener />", () => {
 
   it("closes a dirty Epic tab silently on the close command", () => {
     const tabId = openEpicFixture(EPIC_A);
-    routerState.pathname = `/epics/e-a/${tabId}`;
+    routerState.pathname = `/task/e-a/${tabId}`;
     __getOpenEpicRegistryForTests().acquire(EPIC_A.id, () =>
       buildDirtyHandle(EPIC_A.id),
     );
@@ -1446,7 +1446,7 @@ describe("<MenuCommandListener />", () => {
     expect(useLandingDraftStore.getState().drafts[0].closed).toBe(true);
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([tabId]);
     const navigation = latestNavigation();
-    expect(navigation.to).toBe("/epics/$epicId/$tabId");
+    expect(navigation.to).toBe("/task/$epicId/$tabId");
     expect(navigation.params).toEqual({ epicId: "e-a", tabId });
     // Closing the draft now routes through
     // `tabCommandCoordinator.closeRefAfterConfirmed`, which synchronously

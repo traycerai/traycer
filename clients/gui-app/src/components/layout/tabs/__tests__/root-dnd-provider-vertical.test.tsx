@@ -169,7 +169,7 @@ function withRouter(harness: () => ReactNode) {
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="epic-tab-body" />,
   });
   return createRouter({

@@ -3,7 +3,7 @@ import {
   type HistoryLocation,
   type RouterHistory,
 } from "@tanstack/react-router";
-import { parseEpicTabHref } from "@/lib/history-navigation";
+import { parseEpicTabHref } from "@/lib/routes";
 import {
   parseNestedFocusTargetFromHref,
   type NestedFocusTarget,

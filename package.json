@@ -294,7 +294,8 @@
     "@dnd-kit/core@6.3.1": "patches/@dnd-kit%2Fcore@6.3.1.patch",
     "mermaid@11.17.2": "patches/mermaid@11.17.2.patch",
     "zod@4.6.7": "patches/zod@4.6.7.patch",
-    "@xyflow/system@1.0.2": "patches/@xyflow%2Fsystem@1.0.2.patch"
+    "@xyflow/system@1.0.2": "patches/@xyflow%2Fsystem@1.0.2.patch",
+    "sonner@2.0.8": "patches/sonner@2.0.8.patch"
   },
   "trustedDependencies": [
     "electron"

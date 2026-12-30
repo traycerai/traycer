@@ -891,8 +891,8 @@ function buildRouter() {
   const routes = [
     "/",
     "/draft/$draftId",
-    "/epics/$epicId",
-    "/epics/$epicId/$tabId",
+    "/task/$epicId",
+    "/task/$epicId/$tabId",
   ].map((path) =>
     createRoute({
       getParentRoute: () => rootRoute,

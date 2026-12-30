@@ -8,6 +8,7 @@ import {
   dispatchAction,
   findActionMatchForChord,
   type DigitActionMatch,
+  hasDynamicActionHandler,
   isExternallyHandled,
   isRepeatSensitiveAction,
   matchDigitAction,
@@ -20,6 +21,7 @@ import type { ActionId } from "@/lib/keybindings/actions";
 import type { ChordString } from "@/lib/keybindings/chord";
 import { ACTION_META, type TerminalPolicy } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
+import { isWebApp } from "@/lib/mobile-app";
 import { installDeleteToLineEnd } from "@/lib/keybindings/delete-to-line-end";
 import {
   routerAdapterFor,
@@ -575,6 +577,12 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
   );
 }
 
+const ZOOM_ACTIONS: ReadonlySet<ActionId> = new Set([
+  "app.zoom.in",
+  "app.zoom.out",
+  "app.zoom.reset",
+]);
+
 /**
  * Resolve the chord to an action the provider should RESERVE (preventDefault +
  * dispatch). Uses `resolveMatchingChord` for the Control-specific precedence
@@ -606,6 +614,14 @@ function resolveReservedAction(event: KeyboardEvent): ReservedAction | null {
     return null;
   }
   if (isExternallyHandled(match.actionId)) return null;
+  // Only a desktop bridge zooms the app. In a tab the browser zooms the page.
+  if (
+    isWebApp() &&
+    ZOOM_ACTIONS.has(match.actionId) &&
+    !hasDynamicActionHandler(match.actionId)
+  ) {
+    return null;
+  }
   return match;
 }
 

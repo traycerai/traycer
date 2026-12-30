@@ -216,9 +216,8 @@ function renderUpdateFallback(
   // cannot act on: mobile builds ship through the stores, not GitHub. There
   // is no store URL this repository can vouch for across lanes (internal
   // testing installs update through the TestFlight app / Play opt-in track),
-  // so the remedy names the shell's own store. A `null` platform is the
-  // mobile stream's dev browser tab, which belongs to neither store and gets
-  // the neutral sentence.
+  // so the remedy names the shell's own store. A `null` platform gets the
+  // neutral sentence.
   if (isMobileApp()) {
     return (
       <p

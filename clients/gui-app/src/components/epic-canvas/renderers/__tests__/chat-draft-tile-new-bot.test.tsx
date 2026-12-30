@@ -119,6 +119,7 @@ type WorkspaceControlsProps = ComponentProps<
 const controlsSeam = vi.hoisted(
   (): { latest: WorkspaceControlsProps | null } => ({ latest: null }),
 );
+import * as lastPick from "@/stores/composer/account-last-pick-store";
 
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
@@ -1744,6 +1745,7 @@ describe("ChatDraftTile New bot draft", () => {
   );
 
   it("sends to the last computer chosen when Send is pressed before the switches are saved", async () => {
+    const record = vi.spyOn(lastPick, "recordAccountLastPick");
     const { draft, messenger, queryClient } = await mountDraftTileRig({
       thread: null,
       remoteHosts: [remoteHost(HOST_B), remoteHost(HOST_C)],
@@ -1785,6 +1787,9 @@ describe("ChatDraftTile New bot draft", () => {
       settings: { model: "model-c" },
       workspaceMode: "folderless",
     });
+    expect(record.mock.calls.map(([settings]) => settings.model)).toContain(
+      "model-c",
+    );
   });
 
   it.each([

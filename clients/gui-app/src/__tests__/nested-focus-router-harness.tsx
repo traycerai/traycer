@@ -12,7 +12,7 @@ import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-travers
 import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
 
 /**
- * Mounts `ui` as the `/epics/$epicId/$tabId` route of a REAL TanStack router
+ * Mounts `ui` as the `/task/$epicId/$tabId` route of a REAL TanStack router
  * backed by a persistent (branded) memory history - the desktop gate
  * `useEpicNestedFocusNavigation` checks via `getHistoryController` - so a
  * genuine opener interaction inside `ui` actually writes `focusPaneId` /
@@ -36,13 +36,13 @@ export function renderNestedFocusFixture(
   ui: ReactElement,
 ) {
   const history = createPersistentMemoryHistory(
-    `/epics/${epicId}/${tabId}`,
+    `/task/${epicId}/${tabId}`,
     `nested-focus-fixture:${epicId}:${tabId}`,
   );
   const rootRoute = createRootRoute({ component: Outlet });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     validateSearch: (search: Record<string, unknown>) =>
       normalizeEpicFocusSearch(search),
     component: () => ui,

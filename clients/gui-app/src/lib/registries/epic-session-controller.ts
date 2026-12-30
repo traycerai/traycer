@@ -208,6 +208,7 @@ import {
   readEpicSessionTransportCloseTrigger,
   subscribeEpicOwnershipReleased,
   type EpicSessionPresentationState,
+  type EpicSessionRefusal,
   type EpicSessionTransportCloseTrigger,
   type EpicSessionUnserved,
 } from "@/lib/registries/epic-session-registry";
@@ -840,7 +841,8 @@ function presentationEquals(
       (left.successorPending === right.successorPending &&
         left.retryAtCapacity === right.retryAtCapacity &&
         left.clientUpdate === right.clientUpdate &&
-        left.unserved === right.unserved))
+        left.unserved === right.unserved &&
+        left.unservedComputers === right.unservedComputers))
   );
 }
 
@@ -903,6 +905,19 @@ export interface EpicSessionController {
   ): () => void;
   retry(epicId: string): void;
   openOnOriginalHost(epicId: string): void;
+  /**
+   * Opens the task on `hostId`, ahead of the window's own server, until its
+   * last tab here closes.
+   */
+  openOnHost(epicId: string, hostId: string): void;
+  /**
+   * Shows why a task that never loaded here was refused, in place of closing
+   * its tab. The refused session is dropped, and nothing opens another until
+   * a Retry, `openOnHost`, a new pane, or a move of the window's server.
+   */
+  presentRefusal(epicId: string, refusal: EpicSessionRefusal): void;
+  /** How the epic's session stands, or `null` with no open tab for it. */
+  readPresentation(epicId: string): EpicSessionPresentationState | null;
   /**
    * Pause a team refusal for the viewer's cloud verdict. A fresh admission
    * on the same handle cancels that pause. A second refusal goes to cloud.
@@ -4823,18 +4838,49 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   function openOnOriginalHost(epicId: string): void {
+    const originalHostId = entries.get(epicId)?.originalHostId ?? null;
+    if (originalHostId !== null) openOnHost(epicId, originalHostId);
+  }
+
+  function openOnHost(epicId: string, hostId: string): void {
     const entry = entries.get(epicId);
     if (entry === undefined) return;
-    const originalHostId = entry.originalHostId;
-    if (originalHostId === null) return;
     entry.backoff.cancel();
     // An explicit request replaces the seed and stops being one.
     entry.seededCreateHost = false;
-    entry.requestedHostId = originalHostId;
+    entry.requestedHostId = hostId;
     // An explicit takeover ends the automatic return and its pending wake.
     clearAutomaticReturn(entry);
     entry.suspended = false;
     bumpRetry(entry);
+  }
+
+  function presentRefusal(epicId: string, refusal: EpicSessionRefusal): void {
+    const entry = entries.get(epicId);
+    if (entry === undefined) return;
+    // The cloud's "computer" card keeps its candidate: that one's transport
+    // says when the cloud can open the task.
+    if (entry.session !== null && !showsUnserved(entry.presentation)) {
+      cancelRun(entry);
+      entry.backoff.cancel();
+      forgetSession(entry);
+      // The host that refused is not one to open the task on again.
+      entry.originalHostId = null;
+      entry.requestedHostId = null;
+      entry.seededCreateHost = false;
+      suspend(entry);
+      registry.releaseForRetryRebuild(epicId, "keep", null);
+    }
+    publishPresentation(entry, {
+      kind: "failed",
+      targetHostId: entry.presentation.targetHostId,
+      originalHostId: entry.originalHostId,
+      unserved: refusal.unserved,
+      unservedComputers: refusal.computers,
+    });
+    // The target is read off the presentation too, so the inputs that wake
+    // the entry are the ones that stand behind this one.
+    if (entry.suspended) entry.suspendedInputKey = readInputKey(entry);
   }
 
   // ── Parking ───────────────────────────────────────────────────────────────
@@ -4883,7 +4929,8 @@ function createEpicSessionController(): EpicSessionController {
       // A sandbox can end while the pane is still attached, before parking.
       if (!entry.suspended && !entry.seededCreateHost) continue;
       if (surfaceCount(entry.epicId) === 0) continue;
-      if (isEpicParked(entry.epicId)) continue;
+      if (isEpicParked(entry.epicId) || showsUnserved(entry.presentation))
+        continue;
       entry.suspended = false;
       requestReconcile(entry.epicId);
     }
@@ -4993,6 +5040,9 @@ function createEpicSessionController(): EpicSessionController {
     },
     retry,
     openOnOriginalHost,
+    openOnHost,
+    presentRefusal,
+    readPresentation: (epicId) => entries.get(epicId)?.presentation ?? null,
     redirectTeamRefusal,
     followMovedTask,
     movedTaskIsBack,

@@ -26,6 +26,7 @@ import {
   within,
 } from "@testing-library/react";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { setWebApp } from "@/lib/mobile-app";
 import type {
   SlackAppRefusal,
   SlackAppState,
@@ -864,6 +865,23 @@ describe("a Connect that needs Slack's own page", () => {
 
     expect(await screen.findByText("Waiting for approval")).not.toBeNull();
     expect(opsOf(server, "chat-services.update")).toEqual([]);
+  });
+
+  it("keeps Slack actions with the website code after returning to the tab", async () => {
+    setWebApp(true);
+    onTestFinished(() => setWebApp(false));
+    const server = waitingServer([slackService({})]);
+    const view = await addUntilTheTrip(server);
+    slackPage.attempt = attemptView({ kind: "waiting", copied: false }, null);
+    view.rerender(EDITABLE, server);
+    const input = screen.getByRole("textbox", { name: "Return code" });
+    fireEvent.focus(window);
+
+    await screen.findByText("Waiting for approval");
+    expect(screen.getByRole("textbox", { name: "Return code" })).toBe(input);
+    expect(buttonNamed("Having trouble?").disabled).toBe(false);
+    expect(buttonNamed("Finish in Slack").disabled).toBe(false);
+    expect(buttonNamed("Cancel").disabled).toBe(false);
   });
 
   it("keeps an open Having trouble? menu open as the person comes back", async () => {

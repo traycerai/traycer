@@ -100,3 +100,25 @@ html[data-mobile-menu-open] [data-sonner-toast][data-mounted="false"] {
 [data-slot="tooltip-content"][data-over-toast] {
   z-index: 1000000000;
 }
+
+/* The website on a phone with its keyboard up (`sonner.tsx`): a card that waits
+   for the person (`data-persistent`, the sonner patch) is out of sight until the
+   keyboard goes. What leaves by itself still shows, so one stacked behind a
+   hidden card is drawn as a front one. */
+[data-keyboard-up="true"] [data-sonner-toast][data-persistent] {
+  visibility: hidden;
+}
+
+[data-keyboard-up="true"]
+  [data-persistent]
+  ~ [data-sonner-toast][data-expanded="false"][data-front="false"] {
+  --y: translateY(0);
+  height: var(--initial-height);
+}
+
+[data-keyboard-up="true"]
+  [data-persistent]
+  ~ [data-sonner-toast][data-expanded="false"][data-front="false"]
+  > * {
+  opacity: 1;
+}

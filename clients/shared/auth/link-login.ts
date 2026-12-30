@@ -1,3 +1,4 @@
+import { authnFetch } from "./authn-fetch";
 import {
   claimLinkLoginCodeResponseSchema,
   linkLoginStatusResponseSchema,
@@ -296,7 +297,7 @@ async function postJson(
   const abort = composeRequestAbort(signal, LINK_LOGIN_FETCH_TIMEOUT_MS);
   try {
     return await untilAborted(
-      fetch(authnApiUrl(authnBaseUrl, path), {
+      authnFetch(authnApiUrl(authnBaseUrl, path), {
         method: "POST",
         headers: {
           ...(bearerToken === null

@@ -1,6 +1,7 @@
 import type { SupportLinkDescriptor } from "../../ipc-contracts/window-types";
 
-export const TRAYCER_WEBSITE_URL = "https://traycer.ai";
+// The query keeps the site from sending someone who uses the web app back to it.
+export const TRAYCER_WEBSITE_URL = "https://traycer.ai/?from=app";
 export const TRAYCER_DOCUMENTATION_URL = "https://docs.traycer.ai";
 export const TRAYCER_RELEASE_NOTES_URL = "https://docs.traycer.ai/changelog";
 export const TRAYCER_DISCORD_URL = "https://traycer.ai/discord";

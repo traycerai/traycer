@@ -236,13 +236,13 @@ async function renderRoute(
   const rootRoute = createRootRoute({ component: Outlet });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: EpicRoute,
   });
   const router = createRouter({
     routeTree: rootRoute.addChildren([epicRoute]),
     history: createMemoryHistory({
-      initialEntries: [`/epics/${EPIC_ID}/${TAB_ID}`],
+      initialEntries: [`/task/${EPIC_ID}/${TAB_ID}`],
     }),
     context: {},
   });

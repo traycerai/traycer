@@ -280,6 +280,7 @@ export function createFakeRunnerHost(
     environmentTransport: fetchEnvironmentTransport,
     relayBaseUrl: "wss://relay.example.invalid/attach",
     poolBaseUrl: "",
+    webAppBaseUrl: null,
     hasLocalHost: true,
     canCopyImages: true,
     readsClipboardQuietly: false,
@@ -408,6 +409,7 @@ export function createFakeRunnerHost(
     },
     notifications: {
       systemSettings: null,
+      browserPermission: null,
       show: () => Promise.resolve("presented" as const),
       onForegroundDisplay: () => ({ dispose: () => undefined }),
       onClick: () => ({ dispose: () => undefined }),

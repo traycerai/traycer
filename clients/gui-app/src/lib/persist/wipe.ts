@@ -65,6 +65,8 @@ import {
   transcriptImageDbName,
   transcriptImageMetaDbName,
 } from "@/lib/attachments/transcript-image-bytes-store";
+import { isWebApp } from "@/lib/mobile-app";
+import { clearChatDrafts } from "@/stores/task-bots/chat-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { SKELETON_RESUME_DB_NAME } from "@/stores/chats/skeleton-resume-durable-cache";
 import { clearAllSkeletonsForResume } from "@/stores/chats/skeleton-resume-cache";
@@ -194,6 +196,9 @@ async function deleteRendererDatabases(): Promise<void> {
     });
     return;
   }
+  // Emptied, not deleted: other tabs hold it open. It is typed text, so a
+  // failure ends the wipe.
+  if (isWebApp()) await clearChatDrafts();
   const enumerated = await enumeratedRendererDatabaseNames(factory);
   const names = new Set(enumerated);
   names.add(STASH_DB_NAME);

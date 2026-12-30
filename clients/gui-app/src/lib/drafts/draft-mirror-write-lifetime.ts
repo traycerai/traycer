@@ -68,6 +68,17 @@ export function draftMirrorAttemptSignal(attempt: AbortSignal): AbortSignal {
   return signal;
 }
 
+/** A draft write that also ends once `current` is false, checked at dispatch. */
+export function draftMirrorSignalWhile(current: () => boolean): AbortSignal {
+  const parent = draftMirrorWriteSignal();
+  const signal = guardHostDispatch(
+    AbortSignal.any([parent]),
+    () => draftMirrorWriteIsCurrent(parent) && current(),
+  );
+  parentSignals.set(signal, parent);
+  return signal;
+}
+
 export function mirroredDraftWriteSignal(
   signal: AbortSignal,
   draftId: string,

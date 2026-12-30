@@ -278,6 +278,9 @@ function claudeCodeProvider(
   };
 }
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 vi.mock("@/components/home/composer/composer-body", async () => {
   const React = await import("react");
   const { ComposerSendButton } =
@@ -406,6 +409,7 @@ vi.mock("@/stores/composer/composer-run-settings-store", () => {
   return {
     useComposerRunSettingsStore,
     selectGlobalLastRunSettings: () => null,
+    selectLastRunSettingsBeforeAccountPick: () => null,
     selectHostRunSettings: () => null,
   };
 });

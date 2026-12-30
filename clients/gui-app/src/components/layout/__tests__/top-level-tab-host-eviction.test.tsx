@@ -21,6 +21,7 @@ import {
   it,
   vi,
 } from "vitest";
+import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 import {
   act,
   cleanup,
@@ -538,6 +539,11 @@ const TIMINGS = [
   { name: "before the frame and task", elapsed: false },
   { name: "after the frame and task", elapsed: true },
 ] as const;
+
+// The app's idle warm-up has loaded the task page and its chat layer.
+beforeAll(async () => {
+  await preloadEpicSurface();
+});
 
 describe("opening a sixth tab evicts the least recently used one", () => {
   beforeAll(async () => {

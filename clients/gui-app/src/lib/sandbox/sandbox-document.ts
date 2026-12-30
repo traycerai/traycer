@@ -84,6 +84,9 @@ function bootstrapMain(config: BootstrapConfig): void {
   const notify = (method: string, params: Record<string, unknown>): void => {
     send({ jsonrpc: "2.0", method, params });
   };
+  const servedArtifact = config.artifactPage !== null || config.canvas;
+  if (servedArtifact)
+    notify("traycer/notifications/document-started", { nonce: config.nonce });
   let loaded = false;
   let lastWidth = -1;
   let lastHeight = -1;
@@ -888,7 +891,7 @@ function bootstrapMain(config: BootstrapConfig): void {
       // reader's moves between the folder's pages.
       notify(
         "traycer/notifications/document-ready",
-        config.artifactPage === null && !config.canvas
+        !servedArtifact
           ? { nonce: config.nonce, height: lastHeight }
           : {
               nonce: config.nonce,

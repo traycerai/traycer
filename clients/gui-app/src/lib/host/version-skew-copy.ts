@@ -43,6 +43,13 @@ export const REMOTE_HOST_UPDATE_DESCRIPTION =
 
 export const HOST_UPDATE_PENDING_LABEL = "Update pending";
 
+export const HOST_REPAIR_NOTICE = {
+  manual: "Update Traycer on that computer to use it here.",
+  offline:
+    "Update requested. It can update when that computer is back online and its work is finished.",
+  "check-in": "Update requested. Running work will finish before it updates.",
+};
+
 /** Only a computer's version gap can be resolved through a host update. */
 export function allowsHostUpdateGuidance(peerHostId: string | null): boolean {
   return peerHostId !== POOL_HOST_ID;

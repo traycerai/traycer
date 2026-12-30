@@ -110,7 +110,7 @@ describe("the card of a service whose events ended", () => {
     expect(buttonNames()).toEqual(["Copy message"]);
     expect(
       screen.getByText(
-        `Can you reconnect PagerDuty for ${TEAM_LABEL}? ${BOT_NAME} has seen no incidents since ${TIME}: auth.traycer.invalid/team/Acme%20Team/connectors`,
+        `Can you reconnect PagerDuty for ${TEAM_LABEL}? ${BOT_NAME} has seen no incidents since ${TIME}: auth.traycer.invalid/dashboard/team/Acme%20Team/connectors`,
       ),
     ).toBeTruthy();
     await cardReads("PagerDuty access ended", `No incidents since ${TIME}`);
@@ -305,7 +305,7 @@ describe("the card of a service whose webhook sends nothing", () => {
     expect(buttonNames()).toEqual(["Copy message"]);
     expect(
       screen.getByText(
-        `Can you switch on PagerDuty’s webhook for ${TEAM_LABEL}? ${BOT_NAME} gets no incidents: auth.traycer.invalid/team/Acme%20Team/connectors`,
+        `Can you switch on PagerDuty’s webhook for ${TEAM_LABEL}? ${BOT_NAME} gets no incidents: auth.traycer.invalid/dashboard/team/Acme%20Team/connectors`,
       ),
     ).toBeTruthy();
   });

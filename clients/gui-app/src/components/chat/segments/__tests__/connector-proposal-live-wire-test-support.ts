@@ -41,6 +41,7 @@ import {
   WIRE_PHASE_ID,
 } from "@/components/settings/environment/__tests__/connector-return-runtime-test-support";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
+import { LinkNeedsClickError } from "@traycer-clients/shared/platform/link-needs-click-error";
 import type {
   ConnectorAttemptRecord,
   ConnectorAttemptScope,
@@ -182,6 +183,8 @@ class MemoryReturnStore implements ConnectorReturnStore {
   }
 }
 
+const WIRE_RELAUNCH_PHASE_ID = "33333333-3333-4333-8333-333333333333";
+
 interface RecordingRunner {
   readonly runner: IRunnerHost;
   /** The URLs the mounted runtime handed to the system browser, in order. */
@@ -190,11 +193,14 @@ interface RecordingRunner {
   readonly ready: Promise<void>;
   readonly deliver: (delivery: ConnectorReturnDelivery) => void;
   readonly saved: () => ConnectorAttemptRecord[];
+  /** The browser refuses to open the next link without a fresh click. */
+  readonly blockNextLaunch: () => void;
 }
 
 function recordingRunner(): RecordingRunner {
   const store = new MemoryReturnStore();
   const launchUrls: string[] = [];
+  let blocked = false;
   const handlers = new Set<(delivery: ConnectorReturnDelivery) => void>();
   const first = Promise.withResolvers<void>();
   const base = new MockRunnerHost({
@@ -221,6 +227,10 @@ function recordingRunner(): RecordingRunner {
       }
       if (property === "openExternalLink") {
         return (url: string): Promise<void> => {
+          if (blocked) {
+            blocked = false;
+            return Promise.reject(new LinkNeedsClickError());
+          }
           launchUrls.push(url);
           return Promise.resolve();
         };
@@ -237,6 +247,9 @@ function recordingRunner(): RecordingRunner {
       for (const handler of handlers) handler(delivery);
     },
     saved: () => store.saved(),
+    blockNextLaunch: () => {
+      blocked = true;
+    },
   };
 }
 
@@ -385,6 +398,24 @@ function returnsRoute(
     return startedAnswer(wire, subject, attemptIdOf(body));
   if (operation === "status") {
     return attemptEnvelope(wire, subject, wire.status());
+  }
+  if (operation === "relaunch") {
+    return jsonResponse(200, {
+      attemptId: subject,
+      phaseId: WIRE_RELAUNCH_PHASE_ID,
+      expiresAtMs: Date.now() + 600_000,
+      result: {
+        kind: "authorize",
+        url: authorizeUrl("slack"),
+        launchNonce: WIRE_LAUNCH_NONCE,
+      },
+    });
+  }
+  if (operation === "preview") {
+    return attemptEnvelope(wire, subject, {
+      kind: "preview",
+      workspaceLabel: "Northstar",
+    });
   }
   if (operation === "redeem") {
     return attemptEnvelope(wire, subject, wire.redeem());

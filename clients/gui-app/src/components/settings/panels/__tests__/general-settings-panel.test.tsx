@@ -744,7 +744,7 @@ describe("GeneralSettingsPanel", () => {
 
     // Representative rows live inside each section's card, not the heading.
     const voice = screen.getByText("Voice input");
-    const preventSleep = screen.getByText("Prevent sleep while running");
+    const branchPrefix = screen.getByText("Worktree branch prefix");
     const snapshots = screen.getByText("Local app state");
 
     const chatHeading = headings[0];
@@ -766,16 +766,16 @@ describe("GeneralSettingsPanel", () => {
 
     // Rows from different groups do NOT share a card.
     expect(voice.closest("div.rounded-lg")).not.toBe(
-      preventSleep.closest("div.rounded-lg"),
+      branchPrefix.closest("div.rounded-lg"),
     );
-    expect(preventSleep.closest("div.rounded-lg")).not.toBe(
+    expect(branchPrefix.closest("div.rounded-lg")).not.toBe(
       snapshots.closest("div.rounded-lg"),
     );
 
     // Each heading's section owns its representative row.
     expect(chatHeading.closest("section")).toBe(voice.closest("section"));
     expect(agentsHeading.closest("section")).toBe(
-      preventSleep.closest("section"),
+      branchPrefix.closest("section"),
     );
     expect(dangerHeading.closest("section")).toBe(snapshots.closest("section"));
     // Distinct sections per group.
@@ -793,7 +793,7 @@ describe("GeneralSettingsPanel", () => {
 
     const voice = screen.getByText("Voice input");
     const quote = screen.getByText("Quote reply on text selection");
-    const preventSleep = screen.getByText("Prevent sleep while running");
+    const branchPrefix = screen.getByText("Worktree branch prefix");
     const snapshots = screen.getByText("Local app state");
 
     // Messages & composer rows sit between that header and Agents.
@@ -802,11 +802,8 @@ describe("GeneralSettingsPanel", () => {
     expect(documentPosition(quote, agents)).toBe("before");
 
     // Agents rows sit between that header and Danger Zone.
-    expect(documentPosition(agents, preventSleep)).toBe("before");
-    expect(documentPosition(preventSleep, danger)).toBe("before");
-    // Prevent sleep is not still in Messages & composer.
-    expect(documentPosition(chat, preventSleep)).toBe("before");
-    expect(documentPosition(preventSleep, agents)).not.toBe("before");
+    expect(documentPosition(agents, branchPrefix)).toBe("before");
+    expect(documentPosition(branchPrefix, danger)).toBe("before");
 
     // Danger Zone content after its header.
     expect(documentPosition(danger, snapshots)).toBe("before");
@@ -848,7 +845,9 @@ describe("GeneralSettingsPanel", () => {
       onChange: () => ({ dispose: () => undefined }),
       quit: null,
     };
-    const runnerHost = createFakeRunnerHost({ hostLifecycle });
+    const runnerHost = Object.assign(createFakeRunnerHost({ hostLifecycle }), {
+      power: { setSleepBlocked: () => Promise.resolve() },
+    });
     (globalThis as { runnerHost?: unknown }).runnerHost = {
       platform: { featureSettings },
     };
@@ -909,6 +908,7 @@ describe("GeneralSettingsPanel", () => {
         runnerHost: null,
         featureSettings: null,
         mobileApp: false,
+        webApp: false,
         phoneLayout: false,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
@@ -935,6 +935,7 @@ describe("GeneralSettingsPanel", () => {
         runnerHost: null,
         featureSettings,
         mobileApp: false,
+        webApp: false,
         phoneLayout: false,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
@@ -953,6 +954,7 @@ describe("GeneralSettingsPanel", () => {
         runnerHost: null,
         featureSettings: null,
         mobileApp: true,
+        webApp: false,
         phoneLayout: true,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
@@ -980,6 +982,7 @@ describe("GeneralSettingsPanel", () => {
         runnerHost,
         featureSettings: null,
         mobileApp: true,
+        webApp: false,
         phoneLayout: true,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,

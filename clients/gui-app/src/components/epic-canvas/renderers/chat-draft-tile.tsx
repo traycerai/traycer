@@ -85,6 +85,7 @@ import {
   useComposerFileRoute,
   type ComposerFileRoute,
   composerAttachmentsHoldSend,
+  isAttachmentIngestPending,
 } from "@/hooks/composer/use-composer-paste";
 import { useComposerPendingImageIngest } from "@/hooks/composer/use-composer-pending-image-ingest";
 import {
@@ -106,6 +107,9 @@ import {
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
 import { openLocalStoreRepair } from "@/stores/local-store/local-store-repair-store";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { v4 as uuidv4 } from "uuid";
+import { appLogger, describeLogError } from "@/lib/logger";
+import { ComposerCompositionContext } from "@/components/chat/composer/composer-composition";
 import { NO_LOCAL_SLASH_COMMANDS } from "@/hooks/composer/use-slash-commands";
 import { useDraftsPutFileBlob } from "@/hooks/drafts/use-drafts-put-file-blob-mutation";
 import { useEpicSendChatDraft } from "@/hooks/epic/use-epic-chat-mutations";
@@ -163,11 +167,14 @@ import {
 } from "@/lib/bots-in-tasks/older-computer";
 import {
   finishClosedDraft,
+  finishSentDraft,
   handOverLaterText,
   textToHandOver,
 } from "@/lib/bots-in-tasks/finish-closed-draft";
 import {
+  EMPTY_BOX,
   forgetSentText,
+  handedOver,
   laterEdit,
   laterText,
   laterTextReader,
@@ -177,10 +184,10 @@ import {
   restoredText,
   restoreSentText,
   sentBoxText,
+  sentRevision,
   takeSentText,
   withUnsentLaterText,
   writeLaterText,
-  EMPTY_BOX,
 } from "@/lib/bots-in-tasks/sent-draft-box";
 import { retireSentDraftAfterTurn } from "@/lib/bots-in-tasks/retire-sent-draft";
 import { placesThreads } from "@/lib/bots-in-tasks/start-thread";
@@ -195,7 +202,10 @@ import {
   fallbackSeedSource,
   type ComposerSeedSource,
 } from "@/lib/composer/composer-seed-source";
-import { containsPendingFileAttachment } from "@/lib/composer/file-attachments";
+import {
+  containsFileAttachments,
+  containsPendingFileAttachment,
+} from "@/lib/composer/file-attachments";
 import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
 import { capturedTaskPin } from "@/lib/composer/new-bot-pick";
 import { toastRepointedStagingReset } from "@/lib/composer/repointed-staging-toast";
@@ -214,6 +224,7 @@ import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   applyAccountWrite,
   captureAccountWriteLifetime,
+  type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { hostQueryKeys } from "@/lib/query-keys";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -239,6 +250,8 @@ import {
   selectComposerDraft,
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
+import { useSandboxDefaultAgent } from "@/hooks/sandboxes/use-sandbox-default-agent";
+import { recordAccountLastPick } from "@/stores/composer/account-last-pick-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   launchSettingsPending,
@@ -267,6 +280,12 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import {
+  endHandOverTurn,
+  takeHandOverTurn,
+} from "@/lib/bots-in-tasks/hand-over-turn";
+import { isWebApp } from "@/lib/mobile-app";
+import {
+  adoptReleasedChatDraft,
   awaitsHandOver,
   changeChatDraft,
   choosesPlace,
@@ -289,6 +308,7 @@ import {
 import { useSeededWorkspaceSnapshotStore } from "@/stores/worktree/seeded-workspace-snapshot-store";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import {
+  readStagedWorktreeIntent,
   anyHostHasStagedWorktreeIntent,
   useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
@@ -333,12 +353,18 @@ export function ChatDraftTile(props: TileProps) {
   const draft = useChatDrafts((s) => s.get(id));
   const showsSent = useInitialChatHandoffStore((s) => s.sentDrafts.has(id));
   const [problem, setProblem] = useState<"missing" | "unreadable" | null>(null);
+  const [opened, setOpened] = useState(false);
   const load = useCallback(() => {
     if (!userId) return;
     void readChatDraft(userId, id)
-      .then((value) => setProblem(value ? null : "missing"))
+      .then((value) => {
+        setProblem(value ? null : "missing");
+        setOpened(value !== undefined);
+      })
       .catch(() => setProblem("unreadable"));
   }, [id, userId]);
+  // Another browser tab can clear the drafts this one shows.
+  const cleared = isWebApp() && opened && draft === undefined;
   useEffect(load, [load]);
   if (
     !draft ||
@@ -348,7 +374,7 @@ export function ChatDraftTile(props: TileProps) {
   ) {
     return (
       <div className="p-4">
-        <UnopenedDraft problem={problem} retry={load} />
+        <UnopenedDraft problem={cleared ? "missing" : problem} retry={load} />
       </div>
     );
   }
@@ -653,11 +679,13 @@ function UnsentEdit({ draft }: { draft: ChatDraft }) {
       ? { epicId: draft.epicId, chatId: draft.destination }
       : null,
   );
-  const eligibleRevision = destinationEmpty ? draft.revision : -1;
+  // On the website the edit goes after what the box holds.
+  const eligible = isWebApp() || destinationEmpty;
+  const eligibleRevision = eligible ? draft.revision : -1;
   useEffect(() => {
-    if (!destinationEmpty) return;
+    if (!eligible) return;
     move();
-  }, [destinationEmpty, eligibleRevision, move]);
+  }, [eligible, eligibleRevision, move]);
   return (
     <div className="p-4">
       {draft.issue?.message}{" "}
@@ -701,11 +729,23 @@ interface AdoptChatInput {
 /**
  * Turns the draft's tabs into its chat and gives the chat's box what was typed
  * after Send. All of it happens in the step that removes the draft, so nothing
- * can be typed or attached in between.
+ * can be typed or attached in between. A browser tab that did not send only
+ * turns into the chat, whose box follows the one of the tab that did.
  */
 async function adoptChat(input: AdoptChatInput): Promise<void> {
   const { draft, chatId } = input;
   if (!hasDraftTile(draft)) return;
+  if (
+    isWebApp() &&
+    sentBoxText(draft.id) === null &&
+    // Its upload needs the draft's tab.
+    !containsFileAttachments(draft.later ?? EMPTY_BOX)
+  ) {
+    openChatInDraftTabs(input);
+    await finishSentDraft(draft);
+    return;
+  }
+  const step = { adopted: false };
   const remaining = await changeChatDraft(draft, (current) => {
     if (
       !input.stillMounted() ||
@@ -720,7 +760,11 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
       (later === null || handOverLaterText(draft, chatId, later))
     ) {
       openChatInDraftTabs(input);
-      return null;
+      if (!isWebApp()) return null;
+      step.adopted = true;
+      // Another browser tab's box leads to the chat by it, and the text stays
+      // until the chat's box is saved.
+      return { ...current, later: handedOver(draft.id)?.text ?? null };
     }
     // The text stays the draft's unsent edit, for the person to send.
     forgetSentText(draft.id);
@@ -733,7 +777,11 @@ async function adoptChat(input: AdoptChatInput): Promise<void> {
           selection: null,
         });
   });
-  if (remaining !== undefined) return;
+  if (remaining !== undefined) {
+    if (step.adopted) await finishSentDraft(remaining);
+    else if (remaining.issue !== null) endHandOverTurn(draft.id);
+    return;
+  }
   // Another window removed the draft first, so the step above never ran here.
   if (
     hasDraftTile(draft) &&
@@ -854,6 +902,7 @@ interface PendingDraftHost {
 function useDraftHostSelection(
   draft: ChatDraft,
   rule: NewBotTabHost | null,
+  change: ChangeBox,
   saveFailed: () => void,
 ): {
   readonly place: ThreadPlace;
@@ -899,7 +948,7 @@ function useDraftHostSelection(
     [canChoosePlace, directoryList.data],
   );
   const hostRefusals = useDraftHostRefusals(directoryHostIds, botHostId);
-  const { epicId, id: draftId, userId } = draft;
+  const { epicId, id: draftId } = draft;
   // A sandbox can finish starting after this tab was drawn last, so a move
   // reads what it leaves when it is made.
   const leavesRef = useRef({ draft, activeHostId, hosts: rule?.hosts ?? [] });
@@ -932,10 +981,8 @@ function useDraftHostSelection(
           : previousWrite.catch(() => undefined)
       )
         .then(async () => {
-          const updated = await setChatDraftHost(
-            { userId, id: draftId },
-            nextHostId,
-            chosenBy,
+          const updated = await change((to) =>
+            setChatDraftHost(to, nextHostId, chosenBy),
           );
           if (placeSeqRef.current !== seq) return;
           if (updated !== undefined && updated.hostId !== nextHostId) {
@@ -957,7 +1004,7 @@ function useDraftHostSelection(
         });
       hostWriteRef.current = nextWrite;
     },
-    [draftId, epicId, saveFailed, userId],
+    [change, draftId, epicId, saveFailed],
   );
   const followsRule = rule !== null;
   const followsTask = placed.chosenBy === "rule";
@@ -1042,6 +1089,7 @@ function persistedDraftWorkspace(input: {
 
 function useDraftWorkspacePersistence(input: {
   readonly draft: ChatDraft;
+  readonly change: ChangeBox;
   readonly activeHostId: string;
   readonly hostSwitchCount: number;
   readonly readHostSwitchSeq: () => number;
@@ -1051,6 +1099,7 @@ function useDraftWorkspacePersistence(input: {
 }) {
   const {
     draft,
+    change,
     activeHostId,
     hostSwitchCount,
     readHostSwitchSeq,
@@ -1058,7 +1107,7 @@ function useDraftWorkspacePersistence(input: {
     enabled,
     saveFailed,
   } = input;
-  const { id: draftId, userId, submission } = draft;
+  const { submission } = draft;
   const [pendingWorkspace, setPendingWorkspace] =
     useState<PendingDraftWorkspace | null>(null);
   const workspaceEditSeqRef = useRef(0);
@@ -1100,10 +1149,8 @@ function useDraftWorkspacePersistence(input: {
         .then(async () => {
           await priorHostWrite;
           if (readHostSwitchSeq() !== editHostSeq) return;
-          await setChatDraftWorkspace(
-            { userId, id: draftId },
-            editHostId,
-            nextWorkspace,
+          await change((to) =>
+            setChatDraftWorkspace(to, editHostId, nextWorkspace),
           );
           if (workspaceEditSeqRef.current !== seq) return;
           failedWorkspaceRef.current = null;
@@ -1124,14 +1171,13 @@ function useDraftWorkspacePersistence(input: {
     },
     [
       activeHostId,
-      draftId,
+      change,
       enabled,
       flushHostSwitch,
       hostSwitchCount,
       readHostSwitchSeq,
       saveFailed,
       submission,
-      userId,
     ],
   );
   const flushWorkspaceEdit = useCallback(
@@ -1465,6 +1511,7 @@ function useOlderTraycerHint(
 
 function useDraftWorkspace(input: {
   readonly draft: ChatDraft;
+  readonly change: ChangeBox;
   readonly place: ThreadPlace;
   readonly activeHostId: string;
   readonly hostClient: HostClient<HostRpcRegistry> | null;
@@ -1480,6 +1527,7 @@ function useDraftWorkspace(input: {
   const viewTabId = useEpicViewTabId();
   const {
     draft,
+    change,
     place,
     activeHostId,
     hostClient,
@@ -1509,6 +1557,7 @@ function useDraftWorkspace(input: {
     retryWorkspaceEdit,
   } = useDraftWorkspacePersistence({
     draft,
+    change,
     activeHostId,
     hostSwitchCount,
     readHostSwitchSeq,
@@ -1602,6 +1651,12 @@ async function foldLaterText(draft: ChatDraft): Promise<void> {
   );
 }
 
+/**
+ * Saves a change of this box, whatever it is of, in the draft that holds the box
+ * by then.
+ */
+type ChangeBox = <T>(write: (to: ChatDraft) => Promise<T>) => Promise<T>;
+
 /** Cursor movement alone never rewrites a document and its attachments. The
  * editor stays live while persistence coalesces a burst of keystrokes. */
 function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
@@ -1610,15 +1665,62 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
   );
   const latest = useRef(content);
   const read = useCallback(() => latest.current, []);
+  /** The saved text that what the box holds was made on. */
+  const seen = useRef(content);
   const show = useCallback((next: JsonContent) => {
     latest.current = next;
+    seen.current = next;
     setContent(next);
   }, []);
+  /** The draft this box is saved in: another one once it split off. */
+  const target = useRef(initial);
+  /** Set anew after each save of a box that split off, for its tab to follow. */
+  const [split, setSplit] = useState<{ readonly draft: ChatDraft } | null>(
+    null,
+  );
+  const savedIn = useCallback(() => target.current, []);
   const dirty = useRef<JsonContent | null>(null);
   const saving = useRef<Promise<void> | null>(null);
+  /** Whether nothing typed here waits to be saved. */
+  const allSaved = useCallback(
+    () => dirty.current === null && saving.current === null,
+    [],
+  );
+  const changing = useRef(0);
+  const change = useCallback<ChangeBox>(
+    async (write) => {
+      changing.current += 1;
+      try {
+        // A save of the text can be starting a draft of its own.
+        while (isWebApp() && saving.current !== null)
+          await saving.current.catch(() => undefined);
+        return await write(target.current);
+      } finally {
+        changing.current -= 1;
+        if (target.current.id !== initial.id)
+          setSplit({ draft: target.current });
+      }
+    },
+    [initial.id],
+  );
+  /** Whether nothing of this box waits to be saved. */
+  const settled = useCallback(
+    () => allSaved() && changing.current === 0,
+    [allSaved],
+  );
   const caret = useRef(initial.selection);
   const timer = useRef<number | null>(null);
   const laterTimer = useRef<number | null>(null);
+  const saveOnLeave = useRef<() => void>(() => undefined);
+  const leave = useCallback(() => {
+    saveOnLeave.current();
+  }, []);
+  // Only while something waits: a page that always listens is not brought back
+  // quickly by the browser's Back button.
+  const stopWaiting = useCallback(() => {
+    if (dirty.current === null && laterTimer.current === null)
+      window.removeEventListener("beforeunload", leave);
+  }, [leave]);
   const flush = useCallback(() => {
     if (timer.current !== null) window.clearTimeout(timer.current);
     timer.current = null;
@@ -1637,11 +1739,14 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
         const selection = caret.current;
         dirty.current = null;
         try {
-          await editChatDraft(initial, {
+          const saved = await editChatDraft(target.current, {
             content: document,
             selection,
             later: null,
+            seen: seen.current,
           });
+          seen.current = document;
+          if (saved !== undefined) target.current = saved;
         } catch (error) {
           restoreUnsaved(document);
           throw error;
@@ -1651,11 +1756,13 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
     let write: Promise<void> | null = null;
     const tracked = drain().finally(() => {
       if (saving.current === write) saving.current = null;
+      stopWaiting();
+      if (target.current.id !== initial.id) setSplit({ draft: target.current });
     });
     write = tracked;
     saving.current = tracked;
     return tracked;
-  }, [initial]);
+  }, [initial, stopWaiting]);
   const readPendingEdit = useCallback((): PendingLocalDraftEdit | null => {
     const document = dirty.current;
     if (document === null) return null;
@@ -1666,6 +1773,7 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
       markSaved: () => {
         if (dirty.current !== document) return;
         dirty.current = null;
+        seen.current = document;
         if (timer.current !== null) window.clearTimeout(timer.current);
         timer.current = null;
       },
@@ -1675,38 +1783,55 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
     if (laterTimer.current === null) return;
     window.clearTimeout(laterTimer.current);
     laterTimer.current = null;
-    void saveChatDraftLater(initial, () => laterTextToSave(initial.id)).catch(
-      saveFailed,
-    );
-  }, [initial, saveFailed]);
+    void change((to) =>
+      saveChatDraftLater(to, () => laterTextToSave(initial.id)),
+    ).catch(saveFailed);
+    stopWaiting();
+  }, [change, initial.id, saveFailed, stopWaiting]);
   const save = useCallback(() => {
     void flush().catch(saveFailed);
     saveLater();
   }, [flush, saveFailed, saveLater]);
   useEffect(() => {
+    saveOnLeave.current = save;
     window.addEventListener("pagehide", save);
     return () => {
       window.removeEventListener("pagehide", save);
+      window.removeEventListener("beforeunload", leave);
       save();
     };
-  }, [save]);
+  }, [leave, save]);
+  /**
+   * On the website a reload is an everyday thing, and a page that goes away has
+   * no time left for a save. So one starts while the person types on, and
+   * another when the page is asked to leave, which it does a moment later.
+   */
+  const saveSoon = useCallback(
+    (waiting: RefObject<number | null>, run: () => void) => {
+      if (isWebApp()) {
+        window.addEventListener("beforeunload", leave);
+        if (waiting.current !== null) return;
+      }
+      if (waiting.current !== null) window.clearTimeout(waiting.current);
+      waiting.current = window.setTimeout(run, 150);
+    },
+    [leave],
+  );
   const edit = useCallback(
     (next: JsonContent, selection: ChatDraft["selection"]) => {
-      show(next);
+      latest.current = next;
+      setContent(next);
       // The saved draft keeps the message until its send has an answer.
       if (sentBoxText(initial.id) !== null) {
         writeLaterText(initial.id, next);
-        if (laterTimer.current !== null)
-          window.clearTimeout(laterTimer.current);
-        laterTimer.current = window.setTimeout(saveLater, 150);
+        saveSoon(laterTimer, saveLater);
         return;
       }
       dirty.current = next;
       caret.current = selection;
-      if (timer.current !== null) window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(save, 150);
+      saveSoon(timer, save);
     },
-    [initial.id, save, saveLater, show],
+    [initial.id, save, saveLater, saveSoon],
   );
   useEffect(() => {
     // A send this window no longer has left text apart from its message.
@@ -1729,11 +1854,110 @@ function useLocalDocument(initial: ChatDraft, saveFailed: () => void) {
     show,
     flush,
     readPendingEdit,
+    split,
+    savedIn,
+    change,
+    allSaved,
+    settled,
     onDocumentChange: edit,
     onSelectionChange: (selection: ChatDraft["selection"]) => {
       if (sentBoxText(initial.id) === null) caret.current = selection;
     },
   };
+}
+
+interface LocalDocument {
+  readonly allSaved: () => boolean;
+  readonly settled: () => boolean;
+  readonly read: () => JsonContent;
+  readonly show: (content: JsonContent) => void;
+  readonly split: { readonly draft: ChatDraft } | null;
+}
+
+/**
+ * On the website another browser tab can show the same box. What it saves is
+ * shown here while this box is idle: nothing typed waits to be saved, and
+ * nothing is being composed, read or sent, which a new text would drop. A box
+ * that split off from it moves this tab to its own draft, idle too.
+ */
+function useSharedBox(input: {
+  readonly draft: ChatDraft;
+  readonly local: LocalDocument;
+  readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
+  readonly idle: boolean;
+}): void {
+  const { draft, editorRef, idle } = input;
+  const { allSaved, read, settled, show, split } = input.local;
+  const { id, content: saved, later } = draft;
+  useEffect(() => {
+    if (!isWebApp() || !idle || split !== null || !allSaved()) return;
+    const next = openedText({ content: saved, later });
+    if (!jsonValuesEqual(next, read()))
+      editorRef.current?.syncContent(next, null);
+    show(next);
+  }, [allSaved, editorRef, idle, later, read, saved, show, split]);
+  useEffect(() => {
+    if (split !== null && idle && settled()) moveDraftTabs(id, split.draft);
+  }, [id, idle, settled, split]);
+}
+
+/**
+ * The draft as this box shows it: what is saved in the one it split off to,
+ * under the id its tab still has.
+ */
+function useShownDraft(
+  draft: ChatDraft,
+  split: LocalDocument["split"],
+): ChatDraft {
+  const own = useChatDrafts((drafts) =>
+    split === null ? undefined : drafts.get(split.draft.id),
+  );
+  return useMemo(
+    () => (own === undefined ? draft : { ...own, id: draft.id }),
+    [draft, own],
+  );
+}
+
+/** Whether a word is being composed, asked for only where a box is shared. */
+function useSharedBoxComposition(): {
+  readonly composing: boolean;
+  readonly report: ((composing: boolean) => void) | null;
+} {
+  const [composing, setComposing] = useState(false);
+  return { composing, report: isWebApp() ? setComposing : null };
+}
+
+/** Shows `next` in this window's tabs of the draft `id` it split off from. */
+function moveDraftTabs(id: string, split: ChatDraft): void {
+  const next = useChatDrafts.getState().get(split.id) ?? split;
+  const staged = readStagedWorktreeIntent(
+    draftStagingKey(next.hostId, next.epicId, id),
+  );
+  if (staged !== null)
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(draftStagingKey(next.hostId, next.epicId, next.id), staged);
+  const canvasStore = useEpicCanvasStore.getState();
+  for (const [tabId, canvas] of Object.entries(canvasStore.canvasByTabId)) {
+    if (!canvas || canvasStore.tabsById[tabId]?.epicId !== next.epicId)
+      continue;
+    for (const pane of collectPanes(canvas.root)) {
+      for (const instanceId of pane.tabInstanceIds) {
+        const tile = canvas.tilesByInstanceId[instanceId];
+        if (tile?.type !== "chat-draft" || tile.id !== id) continue;
+        canvasStore.replacePublishedChatTileInTab(tabId, pane.id, instanceId, {
+          ...tile,
+          id: next.id,
+          instanceId: uuidv4(),
+        });
+      }
+    }
+  }
+  void adoptReleasedChatDraft(next).catch((error: unknown) => {
+    appLogger.warn("[chat-draft] a split draft was not marked as open", {
+      error: describeLogError(error),
+    });
+  });
 }
 
 function explicitOverrides(
@@ -1893,7 +2117,8 @@ function useThreadSeed(
 }
 
 function useDraftToolbar(input: {
-  readonly initial: ChatDraft;
+  readonly change: ChangeBox;
+  readonly savedIn: () => ChatDraft;
   readonly draft: ChatDraft;
   readonly place: ThreadPlace;
   readonly activeHostId: string;
@@ -1901,9 +2126,9 @@ function useDraftToolbar(input: {
   readonly active: boolean;
   readonly saveFailed: () => void;
 }) {
-  const { initial, draft, place, activeHostId, hostClient, active } = input;
-  const { saveFailed } = input;
-  const { epicId, thread } = initial;
+  const { draft, place, activeHostId, hostClient, active } = input;
+  const { change, savedIn, saveFailed } = input;
+  const { epicId, thread } = draft;
   const isTopLevelBot = thread === null;
   const defaultsAccount = isTopLevelBot || place.away;
   const { bot, preview, settingsPending } = useSourceSettings({
@@ -1940,16 +2165,22 @@ function useDraftToolbar(input: {
   }, [carriedBotSeed]);
   const effectiveCarriedBotSeed =
     explicitBotPick !== null ? explicitBotPick.seedAtPick : carriedBotSeed;
+  const botSeed = explicitBotSettings ?? effectiveCarriedBotSeed;
   const seedSource = draftSeedSource({
     isTopLevelBot,
     away: place.away,
     threadSeed,
-    botSeed: explicitBotSettings ?? effectiveCarriedBotSeed,
+    botSeed,
     hostClient,
+  });
+  const startPick = useSandboxDefaultAgent({
+    settingsSeed: botSeed,
+    hostId: activeHostId,
+    stagedSurfaceKey: null,
   });
   const handleBotSettingsChange = useCallback(
     (settings: ChatRunSettings): void => {
-      const latest = useChatDrafts.getState().get(initial.id);
+      const latest = useChatDrafts.getState().get(savedIn().id);
       if (
         latest !== undefined &&
         (latest.submission !== null || latest.destination !== null)
@@ -1957,9 +2188,9 @@ function useDraftToolbar(input: {
         return;
       }
       setPendingBotSettings(settings);
-      void recordDraftPick(initial, {}, settings).catch(saveFailed);
+      void change((to) => recordDraftPick(to, {}, settings)).catch(saveFailed);
     },
-    [initial, saveFailed],
+    [change, saveFailed, savedIn],
   );
   const toolbarStore = useComposerToolbarStore(
     null,
@@ -1975,6 +2206,8 @@ function useDraftToolbar(input: {
       ),
       stagedSurfaceKey: null,
       sendsToRestingSandbox: false,
+      startPick:
+        isTopLevelBot && !carriedSettingsPending ? startPick : undefined,
       defaultsSignedOutAccount: defaultsAccount,
     },
   );
@@ -2000,15 +2233,17 @@ function useDraftToolbar(input: {
         pickSettings(pick);
         // The person's own pick, never the agent shown in its place.
         const toolbar = toolbarStore.getState();
-        void recordDraftPick(
-          initial,
-          pick,
-          withoutDefaultAccount(buildChatRunSettings(toolbar), toolbar),
-        ).catch(saveFailed);
+        const settings = withoutDefaultAccount(
+          buildChatRunSettings(toolbar),
+          toolbar,
+        );
+        void change((to) => recordDraftPick(to, pick, settings)).catch(
+          saveFailed,
+        );
       },
     });
     return () => toolbarStore.setState({ onExplicitPick: undefined });
-  }, [initial, isTopLevelBot, pickSettings, saveFailed, toolbarStore]);
+  }, [change, isTopLevelBot, pickSettings, saveFailed, toolbarStore]);
   return {
     toolbarStore,
     bot,
@@ -2169,6 +2404,19 @@ function prepareWorkspaceSend(input: {
   };
 }
 
+function firstMessageArrived(draftId: string): boolean {
+  return (useChatDrafts.getState().get(draftId)?.destination ?? null) !== null;
+}
+
+function rememberArrivedPick(
+  draftId: string,
+  lifetime: AccountWriteLifetime,
+): void {
+  const pick = useChatDrafts.getState().get(draftId)?.submission?.pick ?? null;
+  if (pick !== null && firstMessageArrived(draftId))
+    applyAccountWrite(lifetime, () => recordAccountLastPick(pick));
+}
+
 /** Whether the draft was already sent with its folders still to be set up. */
 function leavesFoldersToLater(draft: ChatDraft): boolean {
   return draft.submission?.request.deferWorktreeProvisioning === true;
@@ -2217,9 +2465,7 @@ function finishWorkspaceSend(input: {
   readonly stagingKey: WorktreeStagingKey;
   readonly deferWorktreeProvisioning: boolean;
 }): void {
-  const confirmed =
-    (useChatDrafts.getState().get(input.draftId)?.destination ?? null) !== null;
-  if (confirmed) {
+  if (firstMessageArrived(input.draftId)) {
     input.releaseTaskPin?.();
     useWorktreeIntentStagingStore.getState().clearForAllHosts(input.stagingKey);
     useSeededWorkspaceSnapshotStore.getState().clear(input.stagingKey);
@@ -2243,7 +2489,7 @@ function NewBotDraftEditor(props: {
 function draftFileRoute(
   sent: boolean,
   route: ComposerFileRoute,
-  initial: ChatDraft,
+  change: ChangeBox,
 ): ComposerFileRoute {
   if (sent) return route;
   return {
@@ -2252,15 +2498,17 @@ function draftFileRoute(
     put: route.put,
     settleDraft: () => undefined,
     saveLocal: async (file) => {
-      await changeChatDraft(initial, (current) => ({
-        ...current,
-        files: [
-          ...current.files.filter(
-            (f) => f.hash !== file.hash || f.fileName !== file.fileName,
-          ),
-          file,
-        ],
-      }));
+      await change((to) =>
+        changeChatDraft(to, (current) => ({
+          ...current,
+          files: [
+            ...current.files.filter(
+              (f) => f.hash !== file.hash || f.fileName !== file.fileName,
+            ),
+            file,
+          ],
+        })),
+      );
     },
   };
 }
@@ -2308,6 +2556,8 @@ function DraftEditor(props: {
     () => setProblem("Couldn't save this draft on this device."),
     [],
   );
+  const local = useLocalDocument(initial, saveFailed);
+  const shown = useShownDraft(draft, local.split);
   const {
     place,
     activeHostId,
@@ -2320,8 +2570,7 @@ function DraftEditor(props: {
     flushHostSwitch,
     moveHost,
     pickHost,
-  } = useDraftHostSelection(draft, rule, saveFailed);
-  const local = useLocalDocument(initial, saveFailed);
+  } = useDraftHostSelection(shown, rule, local.change, saveFailed);
   const sentTo = useSentTo(draft, activeHostId);
   const sent = sentTo !== null;
   const captureOpeningPress = useOpeningPress(sentTo, active);
@@ -2358,7 +2607,8 @@ function DraftEditor(props: {
     flushWorkspaceEdit,
     retryWorkspaceEdit,
   } = useDraftWorkspace({
-    draft,
+    draft: shown,
+    change: local.change,
     place,
     activeHostId,
     hostClient,
@@ -2382,8 +2632,9 @@ function DraftEditor(props: {
     carriedSettingsPending,
     defaultAccountReady,
   } = useDraftToolbar({
-    initial,
-    draft,
+    change: local.change,
+    savedIn: local.savedIn,
+    draft: shown,
     place,
     activeHostId,
     hostClient,
@@ -2434,7 +2685,7 @@ function DraftEditor(props: {
     mentionRoots,
     pathsReachTarget: useTypedPathsReach(activeHostId),
     memoryOnlyImages: !sent,
-    fileRoute: draftFileRoute(sent, followUpRoute, initial),
+    fileRoute: draftFileRoute(sent, followUpRoute, local.change),
   });
   const images = useComposerPendingImageIngest({
     editorRef,
@@ -2460,6 +2711,19 @@ function DraftEditor(props: {
     [expanded, setExpanded],
   );
   useSentBox(draft.id, sent, editorRef, local);
+  const composition = useSharedBoxComposition();
+  useSharedBox({
+    draft,
+    local,
+    editorRef,
+    idle: [
+      editorReady,
+      !composition.composing,
+      !sent,
+      !pending,
+      !isAttachmentIngestPending(paste),
+    ].every(Boolean),
+  });
   // What Send would start the chat with is known, and may start it.
   const launchReady = [
     !agentGate.accountPending,
@@ -2554,9 +2818,11 @@ function DraftEditor(props: {
       draft.submission !== null ||
       settingsPending ||
       stillReadyAfterCapture(pressed, toolbarStore.getState());
-    const targetChanged = (current: ChatDraft) =>
-      !current.submission && (current.hostId !== activeHostId || !stillReady());
     const started = draft.submission === null ? prestart.take() : null;
+    const pressedDocument = {
+      content: local.read(),
+      browserAnnotations: draft.browserAnnotations,
+    };
     const saving = local.flush();
     // Heard again below, unless another window holds the draft.
     saving.catch(() => undefined);
@@ -2566,15 +2832,9 @@ function DraftEditor(props: {
       hostClient?.getActiveHostId() === targetHostId &&
       sendsAsQueueOwner(hostClient, userId);
     let preparing: ChatDraft | null = null;
-    const submitDraft = async () => {
-      await saving;
-      await flushHostSwitch();
-      await flushWorkspaceEdit();
-      const current =
-        started === null
-          ? await readChatDraft(userId, draft.id)
-          : await setChatDraftChatId(draft, started.chatId);
-      noteSavedText(current);
+    const readyToSend = (
+      current: ChatDraft | undefined,
+    ): current is ChatDraft => {
       if (
         !current ||
         [writePressEnded(press), current.attempt !== draft.attempt].some(
@@ -2582,18 +2842,39 @@ function DraftEditor(props: {
         )
       ) {
         setProblem("Couldn't confirm the send. Try again.");
+        return false;
+      }
+      const changed = changedSincePress(current, pressedDocument, activeHostId);
+      if (changed !== null || (!current.submission && !stillReady())) {
+        setProblem(
+          changed ?? "Check the model and task folders before sending.",
+        );
+        return false;
+      }
+      return true;
+    };
+
+    const submitDraft = async () => {
+      await saving;
+      if (local.savedIn().id !== draft.id) {
+        toast.error(DRAFT_CHANGED);
         return;
       }
+      await flushHostSwitch();
+      await flushWorkspaceEdit();
+      const current =
+        started === null
+          ? await readChatDraft(userId, draft.id)
+          : await setChatDraftChatId(draft, started.chatId);
+      noteSavedText(current);
+      if (!readyToSend(current)) return;
       const submitHostId = current.hostId;
       const toolbarState = toolbarStore.getState();
       const settings = buildChatRunSettings(toolbarState);
       let sendWorkspaceMode: WorktreeBindingWorkspaceMode | null = null;
       let sendWorktreeIntent: WorktreeIntent | null = null;
       let deferWorktreeProvisioning = false;
-      if (targetChanged(current)) {
-        setProblem("Check the model and task folders before sending.");
-        return;
-      }
+      const lifetime = captureAccountWriteLifetime();
       const preparesWorkspace = [!current.submission, ownsWorkspace].every(
         Boolean,
       );
@@ -2723,6 +3004,7 @@ function DraftEditor(props: {
           });
         }
       });
+      rememberArrivedPick(draft.id, lifetime);
       if (!dispatch.started)
         setProblem("Couldn't confirm the send. Try again.");
     };
@@ -2739,6 +3021,7 @@ function DraftEditor(props: {
         setProblem("This draft is already being sent.");
         return;
       }
+      await takeHandOverTurn(draft.id);
       await submitDraft().catch(sendFailed);
       if (preparing !== null)
         await restoreUnsentDraft(preparing).catch(saveFailed);
@@ -2746,8 +3029,13 @@ function DraftEditor(props: {
       .catch(sendFailed)
       .finally(() => {
         started?.close();
-        if (held && preparing === null) settleSentDraft(draft, saveFailed);
-        else returnSentText(draft.id);
+        if (held && preparing === null)
+          settleSentDraft(draft, local.savedIn(), saveFailed);
+        else {
+          returnSentText(draft.id);
+          // Held through a computer's attach that failed: the box is free again.
+          if (held) endHandOverTurn(draft.id);
+        }
         release();
       });
   };
@@ -2832,104 +3120,107 @@ function DraftEditor(props: {
       }
     >
       {prestart.connection}
-      <ComposerBody
-        draftId={draft.id}
-        pickerStore={pickerStore}
-        editorRef={editorRef}
-        toolbarStore={toolbarStore}
-        chatEditorIsActive={active}
-        editorClassName={CHAT_EDITOR_CLASS}
-        initialContent={start.content}
-        initialSelection={start.selection}
-        canSubmit={canSendFromBox(sent, held, local.content, canSendOpening)}
-        isSubmitting={false}
-        settingsPending={settingsPending}
-        editorReadOnly={false}
-        attachmentPending={held}
-        workspaceDisabledHint={
-          [hostHold.hint, workspaceDisabledHint].find(
-            (hint) => hint !== null,
-          ) ?? agentGate.hint
-        }
-        placeholder={thread === null ? BOT_PLACEHOLDER : THREAD_PLACEHOLDER}
-        turnStarting={sent}
-        // A retry sends the first press's message again, as it was set then.
-        settingsLocked={sent || draft.submission !== null}
-        header={null}
-        topBanner={
-          sent ? null : (
-            <>
-              <NewBotTabHostNotice
-                draft={draft}
-                rule={rule}
-                hostId={activeHostId}
-                follows={chosenBy === "rule" && rule?.taskPin === null}
-                unavailable={poolUnavailable}
-                onPick={pickHost}
-                onSandboxReady={(hostId) => {
-                  if (hasDraftTile(draft)) moveHost(hostId, "person");
-                }}
-              />
-              <NewBotNotice
-                client={hostClient}
-                hostId={activeHostId}
-                harnessId={selection.harnessId}
-                pack={agentGate.pack}
-              />
-              <NeedsUpdateNotice draft={draft} hostId={activeHostId} />
-              <BotSettingsNotice
-                shown={settingsPending ? bot.isError : false}
-                draft={draft}
-                retry={() => void bot.refetch()}
-              />
-              <BotFoldersNotice retry={retryBotFolders} />
-              {banner}
-            </>
-          )
-        }
-        toolbarLayout={isMobile ? "collapsed" : "full"}
-        expansion={expansion}
-        draftsControl={null}
-        attachmentsStrip={
-          <DraftAttachments
-            draft={draft}
-            // The message drawn above the box has its captures.
-            captures={sent ? NO_CAPTURES : draft.browserAnnotations}
-            content={local.content}
-            remove={(id) => editorRef.current?.removeImageAttachmentById(id)}
-            saveFailed={saveFailed}
-          />
-        }
-        workspaceControls={draftControlsRow({
-          controls,
-          newBot: rule !== null,
-          harnessId: selection.harnessId,
-        })}
-        dictationControl={dictationControl}
-        dictationPreparing={dictationPreparing}
-        paste={paste}
-        hasPastedImageBytes={null}
-        ingestPastedComposerImages={images.ingestPastedComposerImages}
-        onEditorReady={onEditorReady}
-        hostId={activeHostId}
-        terminalLoginSurface={null}
-        onSubmit={() => {
-          if (!sent) {
-            if (canSendOpening) submit();
-            return;
+      <ComposerCompositionContext value={composition.report}>
+        <ComposerBody
+          draftId={draft.id}
+          pickerStore={pickerStore}
+          editorRef={editorRef}
+          toolbarStore={toolbarStore}
+          chatEditorIsActive={active}
+          editorClassName={CHAT_EDITOR_CLASS}
+          initialContent={start.content}
+          initialSelection={start.selection}
+          canSubmit={canSendFromBox(sent, held, local.content, canSendOpening)}
+          isSubmitting={false}
+          settingsPending={settingsPending}
+          editorReadOnly={false}
+          attachmentPending={held}
+          workspaceDisabledHint={
+            [hostHold.hint, workspaceDisabledHint].find(
+              (hint) => hint !== null,
+            ) ?? agentGate.hint
           }
-          setSendingFollowUps((count) => count + 1);
-          void sendFromBox().finally(() =>
-            setSendingFollowUps((count) => count - 1),
-          );
-        }}
-        onDocumentChange={local.onDocumentChange}
-        onAuthoredDocumentChange={() => {
-          forgetAskedSend(draft.id);
-          prestart.noteEdit();
-        }}
-        onSelectionChange={local.onSelectionChange}
-      />
+          placeholder={thread === null ? BOT_PLACEHOLDER : THREAD_PLACEHOLDER}
+          turnStarting={sent}
+          // A retry sends the first press's message again, as it was set then.
+          settingsLocked={sent || draft.submission !== null}
+          header={null}
+          topBanner={
+            sent ? null : (
+              <>
+                <NewBotTabHostNotice
+                  draft={draft}
+                  rule={rule}
+                  hostId={activeHostId}
+                  follows={chosenBy === "rule" && rule?.taskPin === null}
+                  unavailable={poolUnavailable}
+                  onPick={pickHost}
+                  onSandboxReady={(hostId) => {
+                    if (hasDraftTile(draft)) moveHost(hostId, "person");
+                  }}
+                />
+                <NewBotNotice
+                  client={hostClient}
+                  hostId={activeHostId}
+                  harnessId={selection.harnessId}
+                  pack={agentGate.pack}
+                />
+                <NeedsUpdateNotice draft={draft} hostId={activeHostId} />
+                <BotSettingsNotice
+                  shown={settingsPending ? bot.isError : false}
+                  draft={draft}
+                  retry={() => void bot.refetch()}
+                />
+                <BotFoldersNotice retry={retryBotFolders} />
+                {banner}
+              </>
+            )
+          }
+          toolbarLayout={isMobile ? "collapsed" : "full"}
+          expansion={expansion}
+          draftsControl={null}
+          attachmentsStrip={
+            <DraftAttachments
+              draft={shown}
+              change={local.change}
+              // The message drawn above the box has its captures.
+              captures={sent ? NO_CAPTURES : shown.browserAnnotations}
+              content={local.content}
+              remove={(id) => editorRef.current?.removeImageAttachmentById(id)}
+              saveFailed={saveFailed}
+            />
+          }
+          workspaceControls={draftControlsRow({
+            controls,
+            newBot: rule !== null,
+            harnessId: selection.harnessId,
+          })}
+          dictationControl={dictationControl}
+          dictationPreparing={dictationPreparing}
+          paste={paste}
+          hasPastedImageBytes={null}
+          ingestPastedComposerImages={images.ingestPastedComposerImages}
+          onEditorReady={onEditorReady}
+          hostId={activeHostId}
+          terminalLoginSurface={null}
+          onSubmit={() => {
+            if (!sent) {
+              if (canSendOpening) submit();
+              return;
+            }
+            setSendingFollowUps((count) => count + 1);
+            void sendFromBox().finally(() =>
+              setSendingFollowUps((count) => count - 1),
+            );
+          }}
+          onDocumentChange={local.onDocumentChange}
+          onAuthoredDocumentChange={() => {
+            forgetAskedSend(draft.id);
+            prestart.noteEdit();
+          }}
+          onSelectionChange={local.onSelectionChange}
+        />
+      </ComposerCompositionContext>
     </ChatDraftFrame>
   );
   return (
@@ -3005,6 +3296,31 @@ const THREAD_PLACEHOLDER = {
   narrow: NARROW_THREAD_PLACEHOLDER,
 };
 
+const DRAFT_CHANGED = "This draft changed. Check it, then send.";
+
+/**
+ * Why a first send would start something else than the box showed at the press,
+ * or `null`. A retry sends the first press's message, whatever was edited since.
+ */
+function changedSincePress(
+  saved: ChatDraft,
+  pressed: Pick<ChatDraft, "content" | "browserAnnotations">,
+  hostId: string,
+): string | null {
+  if (saved.submission !== null) return null;
+  if (
+    isWebApp() &&
+    !(
+      jsonValuesEqual(saved.content, pressed.content) &&
+      jsonValuesEqual(saved.browserAnnotations, pressed.browserAnnotations)
+    )
+  )
+    return DRAFT_CHANGED;
+  return saved.hostId === hostId
+    ? null
+    : "Check the model and task folders before sending.";
+}
+
 // Attachment can end before sendChatDraft folds pending edits. Another
 // window can still edit under the Send lock, so merge in the write transaction.
 async function restoreUnsentDraft(pressed: ChatDraft): Promise<void> {
@@ -3037,7 +3353,8 @@ function returnSentText(draftId: string): JsonContent | null {
  * to take over, and any other goes back in the box.
  */
 function settleSentDraft(
-  { id, userId }: Pick<ChatDraft, "id" | "userId">,
+  { id }: Pick<ChatDraft, "id">,
+  savedIn: Pick<ChatDraft, "id" | "userId">,
   saveFailed: () => void,
 ): void {
   const draft = useChatDrafts.getState().get(id);
@@ -3045,30 +3362,40 @@ function settleSentDraft(
   if (draft === undefined ? sentBoxText(id) === null : awaitsHandOver(draft)) {
     markSentDraftDelivered(id);
     retireSentDraftAfterTurn(id);
-    if (draft === undefined || hasDraftTile(draft)) return;
-    void finishClosedDraft(draft).catch(saveFailed);
+    if (draft === undefined) endHandOverTurn(id);
+    else if (!hasDraftTile(draft))
+      void finishClosedDraft(draft).catch(saveFailed);
     return;
   }
+  endHandOverTurn(id);
   if (draft === undefined || draft.destination !== null) {
     forgetSentText(id);
     closeSentDraft(id);
     return;
   }
+  const madeOn = sentRevision(id);
+  const later = laterText(id);
   const content = returnSentText(id);
   if (content === null) return;
-  void changeChatDraft({ id, userId }, (current) =>
-    current.destination !== null ||
-    (jsonValuesEqual(current.content, content) &&
-      (current.later ?? null) === null)
-      ? current
-      : {
-          ...current,
-          content,
-          selection: null,
-          later: null,
-          revision: current.revision + 1,
-        },
-  ).catch(saveFailed);
+  void changeChatDraft(savedIn, (current) => {
+    if (
+      current.destination !== null ||
+      (jsonValuesEqual(current.content, content) &&
+        (current.later ?? null) === null)
+    )
+      return current;
+    // Another tab saved it since it was read here, or can have, when it never
+    // was: its text stays.
+    const moved = isWebApp() && madeOn !== current.revision;
+    if (moved && later === null) return current;
+    return {
+      ...current,
+      content: moved ? openedText({ ...current, later }) : content,
+      selection: null,
+      later: null,
+      revision: current.revision + 1,
+    };
+  }).catch(saveFailed);
 }
 
 /**
@@ -3090,8 +3417,9 @@ function useSentBox(
     if (drawnSent.current === sent) return;
     drawnSent.current = sent;
     const content = sent ? sentBoxText(draftId) : restoredText(draftId);
-    if (content === null || jsonValuesEqual(content, read())) return;
-    editorRef.current?.syncContent(content, null);
+    if (content === null) return;
+    if (!jsonValuesEqual(content, read()))
+      editorRef.current?.syncContent(content, null);
     show(content);
   }, [draftId, editorRef, read, sent, show]);
 }
@@ -3193,10 +3521,12 @@ function DraftAttachments({
   draft,
   captures,
   content,
+  change,
   remove,
   saveFailed,
 }: {
   draft: ChatDraft;
+  change: ChangeBox;
   captures: ChatDraft["browserAnnotations"];
   content: JsonContent;
   remove: (id: string) => void;
@@ -3218,14 +3548,16 @@ function DraftAttachments({
     [draft.userId, draft.id, draft.crops],
   );
   const removeCapture = (id: string) => {
-    void changeChatDraft(draft, (current) => ({
-      ...current,
-      revision: current.revision + 1,
-      browserAnnotations: current.browserAnnotations.filter(
-        (item) => item.annotationId !== id,
-      ),
-      crops: current.crops.filter((item) => item.id !== id),
-    })).catch(saveFailed);
+    void change((to) =>
+      changeChatDraft(to, (current) => ({
+        ...current,
+        revision: current.revision + 1,
+        browserAnnotations: current.browserAnnotations.filter(
+          (item) => item.annotationId !== id,
+        ),
+        crops: current.crops.filter((item) => item.id !== id),
+      })),
+    ).catch(saveFailed);
   };
   const cards = captures.map((record) => (
     <BrowserAnnotationCard

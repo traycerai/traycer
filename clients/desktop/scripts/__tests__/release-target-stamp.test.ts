@@ -203,6 +203,21 @@ describe("readClientTargetStamp", () => {
     ).toThrow("poolUrl");
   });
 
+  it.each([
+    ["an empty string", ""],
+    ["not https", "http://app.example"],
+  ])("refuses cloud.webAppBaseUrl when it is %s", (_label, webAppBaseUrl) => {
+    const stamp = desktopStamp();
+    (stamp.cloud as Stamp).webAppBaseUrl = webAppBaseUrl;
+    expect(() =>
+      stampModule.readClientTargetStamp(
+        writeStamp(stamp),
+        "staging",
+        "desktop",
+      ),
+    ).toThrow("webAppBaseUrl");
+  });
+
   it("carries an optional cloud.iapAudience through when it is a non-empty string", () => {
     const stamp = desktopStamp();
     (stamp.cloud as Stamp).iapAudience = "audience-fixture.example";

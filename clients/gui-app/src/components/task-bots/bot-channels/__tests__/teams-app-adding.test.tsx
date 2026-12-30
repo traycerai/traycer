@@ -25,7 +25,11 @@ import {
   waitForTeams,
 } from "@/components/task-bots/bot-channels/__tests__/teams-app-support";
 import { removeFromConnectors } from "@/components/task-bots/bot-channels/__tests__/remove-from-connectors";
-import { setupConnectorUser } from "@/__tests__/connector-user";
+import {
+  CONNECTOR_APPS,
+  setConnectorApp,
+  setupConnectorUser,
+} from "@/__tests__/connector-user";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
@@ -416,27 +420,34 @@ describe("a bot waiting for an admin, seen by someone who can't write", () => {
 });
 
 describe("adding a bot while Teams isn't connected", () => {
-  it("starts a browser trip for the full approval, and Cancel ends it", async () => {
-    const server = teamsServer(NOT_CONNECTED, {});
-    const user = setupConnectorUser();
-    open(server);
+  it.each(CONNECTOR_APPS)(
+    "starts full approval and ends it with Cancel in %s",
+    async (app) => {
+      setConnectorApp(app);
+      const server = teamsServer(NOT_CONNECTED, {});
+      const user = setupConnectorUser();
+      open(server);
 
-    await pressTeams(user);
-    await screen.findByRole("button", { name: "Having trouble?" });
+      await pressTeams(user);
+      await screen.findByRole("button", { name: "Having trouble?" });
+      expect(
+        screen.queryAllByRole("textbox", { name: "Return code" }),
+      ).toHaveLength(app === "website" ? 1 : 0);
 
-    const prepare = cloud.sent.find((request) =>
-      new URL(request.url).pathname.endsWith("/prepare"),
-    );
-    expect(prepare?.body).toMatchObject({
-      selection: { teamsApproval: "full", botAddress: BOT_ADDRESS },
-    });
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
+      const prepare = cloud.sent.find((request) =>
+        new URL(request.url).pathname.endsWith("/prepare"),
+      );
+      expect(prepare?.body).toMatchObject({
+        selection: { teamsApproval: "full", botAddress: BOT_ADDRESS },
+      });
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
 
-    await connectTeams();
-    expect(
-      screen.queryByRole("button", { name: "Having trouble?" }),
-    ).toBeNull();
-  });
+      await connectTeams();
+      expect(
+        screen.queryByRole("button", { name: "Having trouble?" }),
+      ).toBeNull();
+    },
+  );
 
   it("holds an open trip's ways on and its Cancel while the editor saves", async () => {
     cloud.status = { kind: "waiting" };

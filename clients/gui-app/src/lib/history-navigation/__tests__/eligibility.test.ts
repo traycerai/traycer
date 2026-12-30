@@ -38,6 +38,11 @@ describe("isHistoryEntryEligible", () => {
     expect(isHistoryEntryEligible("/settings/general", canvas)).toBe(true);
   });
 
+  it("reads the /task shape the same way", () => {
+    const canvas = state({ t1: tab("t1", "e1") }, []);
+    expect(isHistoryEntryEligible("/task/e1/t1", canvas)).toBe(false);
+  });
+
   it("treats an unknown tabId as eligible when its fallback tab is open", () => {
     const canvas = state({ t1: tab("t1", "e1") }, ["t1"]);
     expect(isHistoryEntryEligible("/epics/e1/unknown-tab", canvas)).toBe(true);

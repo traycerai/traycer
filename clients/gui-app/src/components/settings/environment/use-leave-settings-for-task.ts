@@ -17,7 +17,7 @@ export function useLeaveSettingsForTask(): (
           await navigate(options);
           const match = router.state.matches.at(-1);
           if (
-            match?.routeId !== "/epics/$epicId/$tabId" ||
+            match?.routeId !== "/task/$epicId/$tabId" ||
             match.params.epicId !== taskId ||
             match.status !== "success"
           )

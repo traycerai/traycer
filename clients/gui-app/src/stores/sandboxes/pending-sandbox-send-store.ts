@@ -32,6 +32,8 @@ import {
   registerContentRootSource,
   registerExtraImageRootSource,
 } from "@/lib/composer/landing-image-budget";
+import { finishCloudDraftCopiesOf } from "@/lib/drafts/cloud-draft-copies";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   basePersistOptions,
   installCrossWindowRehydrate,
@@ -57,6 +59,7 @@ import {
   type PendingDispatchRetryRequest,
 } from "@/lib/sandboxes/pending-stage-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { recordAccountLastPick } from "@/stores/composer/account-last-pick-store";
 import {
   ownsPendingSandboxSend,
   ownsPendingSandboxSendExclusively,
@@ -821,6 +824,11 @@ export function pendingSandboxSendWithdrawalState(
   return stored.epicConfirmed === true ? "confirmed" : "unconfirmed";
 }
 
+/** Whether the saved record of `id` says that its message arrived. */
+export function pendingSandboxSendArrived(id: string): boolean {
+  return (storedSend(id)?.delivery ?? null) !== null;
+}
+
 function withDispatch(
   sends: Readonly<Record<string, PendingSandboxSend>>,
   id: string,
@@ -834,6 +842,24 @@ function withDispatch(
   if (dispatch === null || !pendingSandboxDispatchCurrent(id, dispatch))
     return sends;
   return { ...sends, [id]: { ...send, dispatch: update(dispatch) } };
+}
+
+/** The message arrived: the cloud copy of its draft may go. */
+function noteArrived(send: PendingSandboxSend): void {
+  const { id, userId } = send;
+  if (isWebApp() && userId !== null) finishCloudDraftCopiesOf(userId, id);
+  recordDeliveredPick(send);
+}
+
+/** A new agent got its first message: its model is what the person last used. */
+export function recordDeliveredPick(send: PendingSandboxSend): void {
+  const { request, userId, settings } = send;
+  if (
+    request.kind === "chat" &&
+    userId !== null &&
+    useAuthStore.getState().profile?.userId === userId
+  )
+    recordAccountLastPick(settings);
 }
 
 /** A projection changes status/blocker, never the immutable replay request. */
@@ -1283,15 +1309,19 @@ export const usePendingSandboxSendStore =
             if (
               stored !== null &&
               JSON.stringify(stored.delivery) === JSON.stringify(delivery)
-            )
+            ) {
+              noteArrived(send);
               return true;
+            }
           } catch {
             const stored = storedSend(id);
             if (
               stored !== null &&
               JSON.stringify(stored.delivery) === JSON.stringify(delivery)
-            )
+            ) {
+              noteArrived(send);
               return true;
+            }
           }
           const failed = transitionPendingSend(
             { ...pendingSendState(send, "none"), phase: "accepted" },

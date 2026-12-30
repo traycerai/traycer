@@ -1,7 +1,7 @@
 /**
  * The iOS shell hands gui-app a way to end the keyboard's composition that
- * unmarks the text natively; the Android shell and the browser entry hand it
- * none, so gui-app's ask stays a no-op there.
+ * unmarks the text natively; the Android shell hands it none, so
+ * gui-app's ask stays a no-op there.
  *
  * gui-app's setter is recorded at the package boundary (the package index
  * would load the whole app); its ask is gui-app's own test.

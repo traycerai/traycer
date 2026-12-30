@@ -4,6 +4,8 @@ import {
   phoneDraftLifetimeKey,
   availablePhoneDraftLifetime,
   phoneDraftChange,
+  phoneComposerWriteIntent,
+  withPhoneComposerWrite,
   phoneDraftRowKey,
   visibleComposerRow,
   listedReceiptId,
@@ -14,6 +16,8 @@ import {
   recordMapStorageKey,
   recordMapStoragePrefix,
 } from "@/lib/persist/keys";
+import { thisPage } from "@/lib/persist/draft-author";
+import { isWebApp } from "@/lib/mobile-app";
 import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import type { StateStorage } from "zustand/middleware";
 import {
@@ -533,12 +537,21 @@ export interface PhoneDraftStorage extends StateStorage {
     receipts: Record<string, object>,
   ) => false | { completion: Promise<boolean> };
   readonly keepUnsaved: () => boolean;
+  /**
+   * `read` only looks at what another browser tab saved. That tab finishes its
+   * own save, and asking for the turn to help would make its next one wait for
+   * this tab. What a crash left waits for the next save or the next page.
+   */
+  readonly onlyLooking: <T>(read: () => T) => T;
   readonly projectionOwner: () => string | null;
   readonly hydrated: (
     state: object,
     recovery: ComposerRecovery | null,
     pending: ReadonlySet<string>,
   ) => void;
+  /** The rows whose version of the computer's is not saved yet ({@link holdBack}). */
+  readonly heldBack: () => ReadonlySet<string>;
+  readonly saveHeldBack: (save: () => void) => void;
   readonly blocked: (id: string) => boolean;
   readonly replacementIfRetired: (id: string) => string | null;
   readonly settle: (
@@ -546,6 +559,115 @@ export interface PhoneDraftStorage extends StateStorage {
     settlement: PhoneDeleteSettlement,
     done: () => void,
   ) => void;
+}
+
+/**
+ * Whether saving `entry` would write a text for the sake of a caret, a title
+ * or an older version of the computer's, with nothing typed in this browser tab
+ * since the row was `saved`. What it holds of the row can be old by then. The
+ * person's own acts save: a send, a clear, a new draft. So do the computer's
+ * delete, its later version of a row that holds nothing unsent, its word that
+ * it has an unsent text, which this tab then sent itself, and the revision it
+ * gave an earlier text of this page while the person typed on.
+ */
+function savesNoEditOfThisTab(
+  { field, key, bytes }: SavedEntry,
+  saved: string | null,
+): boolean {
+  const row = savedDraftRow(bytes, field, key);
+  if (row === null) return false;
+  const before = savedDraftRow(saved, field, key);
+  if (editsHere(row) > editsHere(before)) return false;
+  const sameDraft = before !== null && before.draftId === row.draftId;
+  if (phoneComposerWriteIntent() !== "host")
+    return sameDraft && !namesOwnRow(row, before);
+  if (isLaterFromComputer(row, before) || countsOwnText(row, before))
+    return false;
+  if (before === null) return true;
+  if (!sameDraft) return row.draftId !== null;
+  return !(
+    before.generation !== before.syncedGeneration &&
+    row.generation === row.syncedGeneration &&
+    JSON.stringify(before.content) === JSON.stringify(row.content)
+  );
+}
+
+/**
+ * Whether `row` gives a name to the text this browser tab typed and saved. The
+ * box learns its chat's name only once that text made the row.
+ */
+function namesOwnRow(
+  row: PreferenceFieldRecord,
+  before: PreferenceFieldRecord,
+): boolean {
+  return (
+    before.editedBy === thisPage() &&
+    JSON.stringify(row.content) === JSON.stringify(before.content) &&
+    ["chatTitle", "epicTitle"].some(
+      (title) => before[title] === null && row[title] !== null,
+    )
+  );
+}
+
+/**
+ * Whether `row` only counts on from a later revision of the computer's. Another
+ * tab reads there what an unsent text was typed on top of.
+ */
+function countsOwnText(
+  row: PreferenceFieldRecord,
+  before: PreferenceFieldRecord | null,
+): boolean {
+  return (
+    before !== null &&
+    before.draftId === row.draftId &&
+    before.editedBy === thisPage() &&
+    row.editedBy === thisPage() &&
+    JSON.stringify(before.edits) === JSON.stringify(row.edits) &&
+    hostRevisionOf(row) > hostRevisionOf(before)
+  );
+}
+
+/** Whether `row` is the computer's, and later than all that `before` holds. */
+function isLaterFromComputer(
+  row: PreferenceFieldRecord,
+  before: PreferenceFieldRecord | null,
+): boolean {
+  if (hostRevisionOf(row) === 0 || row.generation !== row.syncedGeneration)
+    return false;
+  // A box never used here, or emptied by a send, holds nothing to compare.
+  if (before === null || before.draftId === null) return true;
+  return (
+    before.generation === before.syncedGeneration &&
+    JSON.stringify(before.edits) === JSON.stringify(row.edits) &&
+    // Another draft is the one the computer made of this one. It has revisions
+    // of its own, as the cloud's count has.
+    (before.draftId !== row.draftId ||
+      before.numberedBy !== row.numberedBy ||
+      hostRevisionOf(row) > hostRevisionOf(before))
+  );
+}
+
+function hostRevisionOf(row: PreferenceFieldRecord): number {
+  return typeof row.hostRevision === "number" ? row.hostRevision : 0;
+}
+
+function editsHere(row: PreferenceFieldRecord | null): number {
+  const edits = row?.edits;
+  const count = isFieldRecord(edits) ? edits[thisPage()] : 0;
+  return typeof count === "number" ? count : 0;
+}
+
+/** A row of the boxes on the website, and null for any other record. */
+function savedDraftRow(
+  bytes: string | null,
+  field: string,
+  key: string,
+): PreferenceFieldRecord | null {
+  if (!isWebApp() || field !== "drafts") return null;
+  const map = parsePhoneRecord(bytes)?.state;
+  const rows = isFieldRecord(map) ? map[field] : null;
+  const row = isFieldRecord(rows) ? rows[key] : null;
+  return isFieldRecord(row) ? row : null;
 }
 
 interface SavedEntry {
@@ -570,7 +692,11 @@ export function phoneDraftStorage(
   const detached = new Set<string>();
   let active: DraftOwnerLifetime | null = null;
   let journal: PhoneDraftJournal | null = null;
+  // By row, what the storage held when the computer's version came.
+  const heldBack = new Map<string, { key: string; before: string | null }>();
+  let savingHeldBack = false;
   let heldAtRead = false;
+  let looking = false;
   let projectionCount = 0;
   let projectionEpoch = ownerTransitionEpoch;
 
@@ -582,6 +708,7 @@ export function phoneDraftStorage(
     projected = new Map();
     aliases.clear();
     detached.clear();
+    heldBack.clear();
     journal = new PhoneDraftJournal({
       local,
       name: recordKey,
@@ -699,6 +826,44 @@ export function phoneDraftStorage(
     return maps;
   }
 
+  /**
+   * The computer's version of a row that this page did not type is saved only
+   * once the box is quiet. It can be what another page types there now, which
+   * the browser does not show this page yet, and that page's saves would have
+   * to wait for this one.
+   */
+  function holdBack(id: string, { field, key, bytes }: SavedEntry): boolean {
+    if (savingHeldBack) return false;
+    if (phoneComposerWriteIntent() !== "host" && !heldBack.has(id))
+      return false;
+    const saved = observed.get(id) ?? null;
+    const row = savedDraftRow(bytes, field, key);
+    const before = savedDraftRow(saved, field, key);
+    if (
+      row === null ||
+      editsHere(row) > editsHere(before) ||
+      before?.editedBy === thisPage() ||
+      !isLaterFromComputer(row, before)
+    )
+      return false;
+    heldBack.set(id, { key, before: saved });
+    return true;
+  }
+
+  /** The next edit is made on top of what this tab saved or read last. */
+  function keepRowsNotTypedHere(current: Map<string, SavedEntry>): void {
+    for (const [id, entry] of current) {
+      if (
+        !holdBack(id, entry) &&
+        !savesNoEditOfThisTab(entry, observed.get(id) ?? null)
+      )
+        continue;
+      const prior = projected.get(id);
+      if (prior === undefined) current.delete(id);
+      else current.set(id, prior);
+    }
+  }
+
   function changedEntries(current: Map<string, SavedEntry>) {
     const changes = [];
     for (const [id, entry] of current) {
@@ -738,6 +903,7 @@ export function phoneDraftStorage(
     const { owner } = lifetime;
     const storage = bind(lifetime);
     const current = entries(owner, incoming);
+    keepRowsNotTypedHere(current);
     const changes = changedEntries(current);
     if (!changes.length) return;
     storage.stage(changes);
@@ -746,6 +912,7 @@ export function phoneDraftStorage(
       if (change.value === null) observed.delete(key);
       else observed.set(key, change.value);
       detached.delete(key);
+      heldBack.delete(key);
     }
     projected = current;
     storage.flush();
@@ -786,6 +953,14 @@ export function phoneDraftStorage(
       projectionEpoch = epoch;
       return epoch === ownerTransitionEpoch ? owner : null;
     },
+    onlyLooking: (read) => {
+      looking = true;
+      try {
+        return read();
+      } finally {
+        looking = false;
+      }
+    },
     // An ungranted read must not replace an in-memory edit with older bytes.
     keepUnsaved: () =>
       heldAtRead && active === readDraftOwnerLifetimeSnapshot(),
@@ -800,7 +975,7 @@ export function phoneDraftStorage(
       const queued = storage.unsaved;
       heldAtRead = queued && !claimingPhoneDrafts;
       if (
-        storage.recover(rows, claimingPhoneDrafts) ||
+        storage.recover(rows, claimingPhoneDrafts, looking) ||
         (queued && claimingPhoneDrafts)
       )
         rows = readRows(owner);
@@ -811,6 +986,27 @@ export function phoneDraftStorage(
       );
       return JSON.stringify({ version: CURRENT_PERSIST_VERSION, state });
     },
+    heldBack: () => {
+      const lifetime = readDraftOwnerLifetimeSnapshot();
+      const keys = new Set<string>();
+      if (lifetime === null || lifetime !== active) return keys;
+      for (const [id, { key, before }] of heldBack) {
+        const parsed = parseStampedDraftKey(key);
+        if ((lastRead.get(id) ?? null) === before && parsed !== null)
+          keys.add(parsed.key);
+        else heldBack.delete(id);
+      }
+      return keys;
+    },
+    saveHeldBack: (save) => {
+      savingHeldBack = true;
+      try {
+        withPhoneComposerWrite("host", save);
+      } finally {
+        savingHeldBack = false;
+        heldBack.clear();
+      }
+    },
     hydrated: (state, recovery, pending) => {
       const lifetime = readDraftOwnerLifetimeSnapshot();
       if (lifetime === null) return;
@@ -818,7 +1014,14 @@ export function phoneDraftStorage(
       bind(lifetime).projectionInstalled(pending);
       projectionCount++;
       observed = lastRead;
+      const prior = projected;
       projected = entries(owner, parsePhoneRecord(JSON.stringify({ state })));
+      // The storage does not have what the box shows of these.
+      for (const id of heldBack.keys()) {
+        const row = prior.get(id);
+        if (row === undefined) projected.delete(id);
+        else projected.set(id, row);
+      }
       // Hash settlement edits the still-visible document, even when the
       // durable row advanced under it while the image was being prepared.
       for (const key of pending) {

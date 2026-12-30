@@ -39,12 +39,12 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { dispatchEpicLaneUnary } from "@/stores/epics/open-epic/runtime/epic-lane-unary-dispatch";
 import { reportRuntimeWorkerFatal } from "@/stores/epics/open-epic/runtime/worker/worker-error-reports";
-import { maskReportText } from "../src/report-text-mask";
+import { maskReportText } from "@traycer-clients/shared/crash-reports/report-text-mask";
 import {
   approveVisibleScreen,
-  sentryInitOptions,
   type SentryBakedConfig,
-} from "../src/sentry";
+} from "@traycer-clients/shared/crash-reports/page-crash-reports";
+import { sentryInitOptions } from "../src/sentry";
 import {
   arrayOf,
   capturedEvent,

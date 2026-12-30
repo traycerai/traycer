@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { IDBObjectStore as FakeObjectStore } from "fake-indexeddb";
 import * as idbKeyval from "idb-keyval";
 import { createStore, get as idbGet, set } from "idb-keyval";
 import type { UseStore } from "idb-keyval";
@@ -18,6 +27,11 @@ import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
 import type { TabRef } from "@/stores/tabs/types";
 import {
   batchHeaderTabRecovery,
+  captureGuardedRecoveryDraftPrune,
+  deleteTabRecoveryHistories,
+  moveTabRecoveryHistory,
+  pruneGuardedRecoveryDraft,
+  tabRecoveryWindowId,
   configureTabRecoveryHistory,
   MAX_RECOVERY_ACTIONS,
   pruneRecoveryDraft,
@@ -31,6 +45,13 @@ import {
   type ClosedHeaderTab,
   type TabRecoveryEntry,
 } from "../history";
+import { setWebApp } from "@/lib/mobile-app";
+
+const browserTab = vi.hoisted(() => ({ id: "browser-tab-one" }));
+vi.mock("@/lib/browser-tab-identity", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/browser-tab-identity")>()),
+  browserTabId: () => browserTab.id,
+}));
 
 vi.mock("idb-keyval", async (importOriginal) => {
   const actual = await importOriginal<typeof import("idb-keyval")>();
@@ -773,5 +794,95 @@ describe("tab recovery history", () => {
         });
       }
     }
+  });
+});
+
+describe("tab recovery history on the website", () => {
+  async function openBrowserTab(tabId: string): Promise<void> {
+    // A page load: what is in memory goes, the saved journals stay.
+    await flushTabRecoveryHistory();
+    await resetTabRecoveryHistory();
+    browserTab.id = tabId;
+    await configureTabRecoveryHistory(ACCOUNT_ONE);
+  }
+
+  const closedDrafts = (): string[] =>
+    useTabRecoveryHistory
+      .getState()
+      .entries.flatMap((entry) =>
+        entry.items.flatMap((item) =>
+          item.kind === "draft" ? [item.draftId] : [],
+        ),
+      );
+
+  beforeEach(async () => {
+    setWebApp(true);
+    await openBrowserTab("browser-tab-one");
+  });
+
+  afterEach(() => {
+    setWebApp(false);
+  });
+
+  it("does not offer a tab closed in one browser tab in another", async () => {
+    recordClosedHeaderTab(draft("closed-in-one"));
+    await flushTabRecoveryHistory();
+
+    await openBrowserTab("browser-tab-two");
+    expect(closedDrafts()).toEqual([]);
+
+    await openBrowserTab("browser-tab-one");
+    expect(closedDrafts()).toEqual(["closed-in-one"]);
+  });
+
+  it("drops a sent draft when the window is a browser tab", () => {
+    recordClosedHeaderTab(draft("sent"));
+
+    const capture = captureGuardedRecoveryDraftPrune(
+      ACCOUNT_ONE,
+      tabRecoveryWindowId(),
+      "sent",
+    );
+    if (capture === null) throw new Error("expected a capture");
+
+    expect(pruneGuardedRecoveryDraft(capture)).toBe(true);
+    expect(closedDrafts()).toEqual([]);
+  });
+
+  it("does not say a window's history is deleted when the deletion is undone", async () => {
+    recordClosedHeaderTab(draft("closed"));
+    await flushTabRecoveryHistory();
+    const remove = vi
+      .spyOn(FakeObjectStore.prototype, "delete")
+      .mockImplementationOnce(function (this: IDBObjectStore, key) {
+        const request = this.delete(key);
+        request.addEventListener("success", () => this.transaction.abort());
+        return request;
+      });
+    onTestFinished(() => remove.mockRestore());
+
+    const outcome = await deleteTabRecoveryHistories(ACCOUNT_ONE, null).then(
+      () => "deleted",
+      () => "failed",
+    );
+
+    expect(outcome).toBe("failed");
+    await openBrowserTab("browser-tab-one");
+    expect(closedDrafts()).toEqual(["closed"]);
+  });
+
+  it("follows a changed tab id and leaves the old journal to the duplicate", async () => {
+    recordClosedHeaderTab(draft("before"));
+    await flushTabRecoveryHistory();
+
+    browserTab.id = "browser-tab-two";
+    moveTabRecoveryHistory();
+    recordClosedHeaderTab(draft("after"));
+    await flushTabRecoveryHistory();
+
+    await openBrowserTab("browser-tab-one");
+    expect(closedDrafts()).toEqual(["before"]);
+    await openBrowserTab("browser-tab-two");
+    expect(closedDrafts()).toEqual(["before", "after"]);
   });
 });

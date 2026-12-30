@@ -251,7 +251,7 @@ function buildRouterWithCapture(target: TargetCapture, onNavigate: () => void) {
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "epics/$epicId/$tabId",
+    path: "task/$epicId/$tabId",
     validateSearch: (search: Record<string, unknown>) => ({
       focusedAt:
         typeof search.focusedAt === "number" ? search.focusedAt : undefined,

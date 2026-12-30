@@ -17,7 +17,16 @@ import {
   createRoute,
   createRouter,
 } from "@tanstack/react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { preloadSettingsModalContent } from "@/stores/tabs/overlays/settings";
 import type { UserSessionListItem } from "@traycer/protocol/auth/devices-sessions";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { SignOutConfirmDialog } from "@/components/auth/sign-out-confirm-dialog";
@@ -253,6 +262,11 @@ function renderSystemTabModalHost(): void {
     </QueryClientProvider>,
   );
 }
+
+// The app's idle warm-up has loaded the window's body.
+beforeAll(async () => {
+  await preloadSettingsModalContent();
+});
 
 // ThemeEditorHost loads the panel's module when a draft opens, and renders
 // nothing until then. Loading it cold can outlast findBy's default wait, so

@@ -145,6 +145,9 @@ const testState = vi.hoisted(() => ({
   } | null,
 }));
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
@@ -290,6 +293,7 @@ vi.mock("@/stores/composer/composer-run-settings-store", () => {
   return {
     useComposerRunSettingsStore,
     selectGlobalLastRunSettings,
+    selectLastRunSettingsBeforeAccountPick: selectGlobalLastRunSettings,
     selectHostRunSettings: () => null,
   };
 });

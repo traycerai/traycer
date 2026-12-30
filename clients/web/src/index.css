@@ -1,0 +1,21 @@
+/*
+ * The website's Tailwind entrypoint. The shared GUI is consumed as source, so
+ * Tailwind must scan it or its utility classes are absent from the bundle.
+ */
+@import "../../gui-app/src/index.css";
+
+@source "../../gui-app/src";
+
+html,
+body,
+#root {
+  min-height: 100%;
+  min-height: 100dvh;
+}
+
+/* Pulling down at the top would reload the app on Android. Sideways stays the
+   browser's own: that is how a person swipes back. */
+html,
+body {
+  overscroll-behavior-y: none;
+}

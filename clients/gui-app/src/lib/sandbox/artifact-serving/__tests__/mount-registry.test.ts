@@ -89,21 +89,40 @@ function decodedText(reply: SandboxArtifactReply | undefined): string {
 describe("mountArtifact", () => {
   it("throws when the runner host has no artifact bridge", () => {
     expect(() =>
-      mountArtifact(hostWith(null), serverFor("a.txt", "AAAAA")),
+      mountArtifact(hostWith(null), serverFor("a.txt", "AAAAA"), "a1"),
     ).toThrow();
   });
 
-  it("registers the mount through the bridge right away", () => {
+  it("registers the mount and its artifact through the bridge right away", () => {
     const bridge = createFakeBridge();
-    const mount = mountArtifact(hostWith(bridge), serverFor("a.txt", "AAAAA"));
-    expect(bridge.registered).toEqual([mount.mountId]);
+    const register = vi.spyOn(bridge, "register");
+    const mount = mountArtifact(
+      hostWith(bridge),
+      serverFor("a.txt", "AAAAA"),
+      "a1",
+    );
+    expect(register).toHaveBeenCalledExactlyOnceWith(mount.mountId, "a1");
+  });
+
+  it("is reading while a read of its own runs, and not after", async () => {
+    const bridge = createFakeBridge();
+    const host = hostWith(bridge);
+    const mount = mountArtifact(host, serverFor("a.txt", "AAAAA"), "a1");
+    const other = mountArtifact(host, serverFor("a.txt", "AAAAA"), "a1");
+    await mount.ready;
+
+    bridge.emit(requestFor(mount.mountId, "a.txt", "req-a"));
+    expect(mount.reading()).toBe(true);
+    expect(other.reading()).toBe(false);
+    await vi.waitFor(() => expect(bridge.responses).toHaveLength(1));
+    expect(mount.reading()).toBe(false);
   });
 
   it("dispatches each request to the server registered under its own mount", async () => {
     const bridge = createFakeBridge();
     const host = hostWith(bridge);
-    const mountA = mountArtifact(host, serverFor("a.txt", "AAAAA"));
-    const mountB = mountArtifact(host, serverFor("b.txt", "BBBBB"));
+    const mountA = mountArtifact(host, serverFor("a.txt", "AAAAA"), "a1");
+    const mountB = mountArtifact(host, serverFor("b.txt", "BBBBB"), "a1");
     await mountA.ready;
     await mountB.ready;
     expect(mountA.mountId).not.toBe(mountB.mountId);
@@ -127,8 +146,8 @@ describe("mountArtifact", () => {
     // would still answer with plausible-looking bytes instead of failing.
     const bridge = createFakeBridge();
     const host = hostWith(bridge);
-    const first = mountArtifact(host, serverFor("a.txt", "AAAAA"));
-    const second = mountArtifact(host, serverFor("a.txt", "ZZZZZ"));
+    const first = mountArtifact(host, serverFor("a.txt", "AAAAA"), "a1");
+    const second = mountArtifact(host, serverFor("a.txt", "ZZZZZ"), "a1");
     await first.ready;
     await second.ready;
 
@@ -149,8 +168,8 @@ describe("mountArtifact", () => {
     // makes "unavailable" rather than "no listener" the right expectation.
     const bridge = createFakeBridge();
     const host = hostWith(bridge);
-    const mount = mountArtifact(host, serverFor("a.txt", "AAAAA"));
-    const keepAlive = mountArtifact(host, serverFor("keep.txt", "KEEPK"));
+    const mount = mountArtifact(host, serverFor("a.txt", "AAAAA"), "a1");
+    const keepAlive = mountArtifact(host, serverFor("keep.txt", "KEEPK"), "a1");
     await mount.ready;
     await keepAlive.ready;
     mount.dispose();
@@ -170,7 +189,7 @@ describe("mountArtifact", () => {
   it("unregisters through the bridge once dispose runs after registration", async () => {
     const bridge = createFakeBridge();
     const host = hostWith(bridge);
-    const mount = mountArtifact(host, serverFor("a.txt", "AAAAA"));
+    const mount = mountArtifact(host, serverFor("a.txt", "AAAAA"), "a1");
     await mount.ready;
     mount.dispose();
     await vi.waitFor(() =>
@@ -184,6 +203,7 @@ describe("mountArtifact", () => {
     const unregistered: string[] = [];
     const bridge: SandboxArtifactBridge = {
       policySource: "traycer-sandbox:",
+      workerServing: null,
       artifactOrigin: ({ artifactId }) =>
         `traycer-sandbox://artifact-${artifactId}`,
       register: (mountId) =>
@@ -201,7 +221,11 @@ describe("mountArtifact", () => {
       onCancel: () => ({ dispose: () => undefined }),
       respond: () => Promise.resolve(),
     };
-    const mount = mountArtifact(hostWith(bridge), serverFor("a.txt", "AAAAA"));
+    const mount = mountArtifact(
+      hostWith(bridge),
+      serverFor("a.txt", "AAAAA"),
+      "a1",
+    );
     mount.dispose();
     expect(unregistered).toEqual([]);
     resolveRegister();
@@ -234,7 +258,7 @@ describe("mountArtifact", () => {
     });
     const serveSpy = vi.spyOn(server, "serve");
     const bridge = createFakeBridge();
-    const mount = mountArtifact(hostWith(bridge), server);
+    const mount = mountArtifact(hostWith(bridge), server, "a1");
     await mount.ready;
 
     bridge.emit(requestFor(mount.mountId, "a.txt", "req-1"));
@@ -288,7 +312,7 @@ describe("mountArtifact", () => {
       },
     });
     const bridge = createFakeBridge();
-    const mount = mountArtifact(hostWith(bridge), server);
+    const mount = mountArtifact(hostWith(bridge), server, "a1");
     await mount.ready;
 
     bridge.emit(requestFor(mount.mountId, "a.txt", "req-1"));
@@ -326,8 +350,8 @@ describe("mountArtifact", () => {
     const secondServer = slowServer("a.txt");
     const firstServeSpy = vi.spyOn(firstServer, "serve");
     const secondServeSpy = vi.spyOn(secondServer, "serve");
-    const first = mountArtifact(host, firstServer);
-    const second = mountArtifact(host, secondServer);
+    const first = mountArtifact(host, firstServer, "a1");
+    const second = mountArtifact(host, secondServer, "a1");
     await first.ready;
     await second.ready;
 
@@ -368,8 +392,8 @@ describe("one dispatcher per underlying bridge, across runner-host wrapper ident
     const hostB = hostWith(bridge);
     expect(hostA).not.toBe(hostB);
 
-    const mountA = mountArtifact(hostA, serverFor("a.txt", "AAAAA"));
-    const mountB = mountArtifact(hostB, serverFor("b.txt", "BBBBB"));
+    const mountA = mountArtifact(hostA, serverFor("a.txt", "AAAAA"), "a1");
+    const mountB = mountArtifact(hostB, serverFor("b.txt", "BBBBB"), "a1");
     await mountA.ready;
     await mountB.ready;
     expect(bridge.onRequestCalls).toBe(1);
@@ -404,7 +428,7 @@ describe("one dispatcher per underlying bridge, across runner-host wrapper ident
   it("drops the listener once the last mount disposes, and subscribes fresh for the next mount", async () => {
     const bridge = createFakeBridge();
     const host = hostWith(bridge);
-    const first = mountArtifact(host, serverFor("a.txt", "AAAAA"));
+    const first = mountArtifact(host, serverFor("a.txt", "AAAAA"), "a1");
     await first.ready;
     expect(bridge.onRequestCalls).toBe(1);
     expect(bridge.activeListeners).toBe(1);
@@ -415,7 +439,11 @@ describe("one dispatcher per underlying bridge, across runner-host wrapper ident
     // A replacement runner-host wrapper around the same bridge, mounting
     // only after the dispatcher had gone fully idle.
     const replacementHost = hostWith(bridge);
-    const second = mountArtifact(replacementHost, serverFor("b.txt", "BBBBB"));
+    const second = mountArtifact(
+      replacementHost,
+      serverFor("b.txt", "BBBBB"),
+      "a1",
+    );
     await second.ready;
     expect(bridge.onRequestCalls).toBe(2);
     expect(bridge.activeListeners).toBe(1);
@@ -435,8 +463,12 @@ describe("one dispatcher per underlying bridge, across runner-host wrapper ident
   it("keeps the one subscription alive across a partial disposal, dropping it only once every mount is gone", async () => {
     const bridge = createFakeBridge();
     const host = hostWith(bridge);
-    const first = mountArtifact(host, serverFor("a.txt", "AAAAA"));
-    const second = mountArtifact(hostWith(bridge), serverFor("b.txt", "BBBBB"));
+    const first = mountArtifact(host, serverFor("a.txt", "AAAAA"), "a1");
+    const second = mountArtifact(
+      hostWith(bridge),
+      serverFor("b.txt", "BBBBB"),
+      "a1",
+    );
     await first.ready;
     await second.ready;
     expect(bridge.onRequestCalls).toBe(1);
@@ -475,7 +507,7 @@ describe("request cancellation (onCancel)", () => {
     });
     const serveSpy = vi.spyOn(server, "serve");
     const bridge = createFakeBridge();
-    const mount = mountArtifact(hostWith(bridge), server);
+    const mount = mountArtifact(hostWith(bridge), server, "a1");
     await mount.ready;
 
     bridge.emit(requestFor(mount.mountId, "a.txt", "req-cancel-me"));
@@ -510,7 +542,7 @@ describe("request cancellation (onCancel)", () => {
     const server = serverFor("a.txt", "AAAAA");
     const serveSpy = vi.spyOn(server, "serve");
     const bridge = createFakeBridge();
-    const mount = mountArtifact(hostWith(bridge), server);
+    const mount = mountArtifact(hostWith(bridge), server, "a1");
     await mount.ready;
 
     bridge.emit(requestFor(mount.mountId, "a.txt", "req-done"));
@@ -536,7 +568,11 @@ describe("request cancellation (onCancel)", () => {
 
   it("ignores a cancel for a requestId that was never issued", async () => {
     const bridge = createFakeBridge();
-    const mount = mountArtifact(hostWith(bridge), serverFor("a.txt", "AAAAA"));
+    const mount = mountArtifact(
+      hostWith(bridge),
+      serverFor("a.txt", "AAAAA"),
+      "a1",
+    );
     await mount.ready;
 
     expect(() =>
@@ -554,8 +590,16 @@ describe("request cancellation (onCancel)", () => {
 
   it("subscribes and unsubscribes onCancel in lockstep with onRequest, across the dispatcher's lifetime", async () => {
     const bridge = createFakeBridge();
-    const first = mountArtifact(hostWith(bridge), serverFor("a.txt", "AAAAA"));
-    const second = mountArtifact(hostWith(bridge), serverFor("b.txt", "BBBBB"));
+    const first = mountArtifact(
+      hostWith(bridge),
+      serverFor("a.txt", "AAAAA"),
+      "a1",
+    );
+    const second = mountArtifact(
+      hostWith(bridge),
+      serverFor("b.txt", "BBBBB"),
+      "a1",
+    );
     await first.ready;
     await second.ready;
     expect(bridge.onRequestCalls).toBe(1);
@@ -573,7 +617,11 @@ describe("request cancellation (onCancel)", () => {
 
     // A replacement runner-host wrapper, same bridge, mounting only after
     // the dispatcher had gone fully idle: both subscriptions come back.
-    const third = mountArtifact(hostWith(bridge), serverFor("c.txt", "CCCCC"));
+    const third = mountArtifact(
+      hostWith(bridge),
+      serverFor("c.txt", "CCCCC"),
+      "a1",
+    );
     await third.ready;
     expect(bridge.onRequestCalls).toBe(2);
     expect(bridge.onCancelCalls).toBe(2);

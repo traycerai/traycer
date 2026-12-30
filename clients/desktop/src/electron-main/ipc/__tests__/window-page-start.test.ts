@@ -200,7 +200,7 @@ afterEach(() => {
 describe("the route a window's page opens at", () => {
   it("is its own window's, at the first load and after a reload", async () => {
     for (const [windowId, initialRoute] of [
-      ["window-a", "/epics/epic-a/tab-a"],
+      ["window-a", "/task/epic-a/tab-a"],
       ["window-b", null],
       ["window-c", "epics/no-leading-slash"],
     ] as const)
@@ -213,10 +213,10 @@ describe("the route a window's page opens at", () => {
     }
 
     expect(opened).toEqual([
-      ["window-a", "/epics/epic-a/tab-a"],
+      ["window-a", "/task/epic-a/tab-a"],
       ["window-b", null],
       ["window-c", "/"],
-      ["window-a", "/epics/epic-a/tab-a"],
+      ["window-a", "/task/epic-a/tab-a"],
     ]);
   });
 
@@ -233,13 +233,13 @@ describe("the route a window's page opens at", () => {
     await perWindowState.update("window-a", { activeTabId: null });
     expect(initialRouteForRestoredWindow(perWindowState, "window-a")).toBe("/");
 
-    expect((await startPage(1)).initialRoute).toBe("/epics/epic-a/tab-a");
+    expect((await startPage(1)).initialRoute).toBe("/task/epic-a/tab-a");
   });
 
   it("is not told to a page that belongs to no window of the app", async () => {
     registry.createWithId({
       windowId: "window-a",
-      initialRoute: "/epics/epic-a/tab-a",
+      initialRoute: "/task/epic-a/tab-a",
       beforeLoad: null,
     });
 

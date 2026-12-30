@@ -67,7 +67,7 @@ export function useCanvasBoardMounts(
     setMounts(admitBoards(selection, mounts));
   }
   const onBoardStatus = useCallback((path: string, status: SandboxStatus) => {
-    if (status !== "ready" && status !== "crashed") return;
+    if (status === "loading" || status === "disposed") return;
     setMounts((current) => {
       if (current.boards.get(path) !== true) return current;
       const boards = new Map(current.boards);

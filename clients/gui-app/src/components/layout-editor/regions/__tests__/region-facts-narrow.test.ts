@@ -49,6 +49,7 @@ function contextFor(shell: Shell): LayoutFormContext {
     ),
     arrangement: DEFAULT_ARRANGEMENT,
     shell: {
+      webApp: false,
       runnerHost: null,
       featureSettings: null,
       soundtrackOffered: false,

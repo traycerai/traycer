@@ -286,6 +286,15 @@ export function useDetailedViewForLink(chatId: string, focused: boolean) {
   return { open, cancel };
 }
 
+/** Every chat's choice: the website's clean-up for a person who is gone. */
+export function forgetCourierDetailedViews(): void {
+  unsavedPicks.clear();
+  useCourierDetailedViewStore.setState({
+    detailedChatIds: {},
+    conversationChatIds: {},
+  });
+}
+
 /**
  * This device's default view: what every bot chat and thread the person has
  * not switched shows. Set in Settings, on the New task screen, and in a bot

@@ -1,8 +1,9 @@
 /**
- * Sentry DSN to bake into the web bundle, or `""` for crash reporting OFF.
+ * Sentry DSN to bake into the phone's or the website's bundle, or `""` for
+ * crash reporting OFF.
  *
- * One env var for every environment: absent by default (every local build
- * reports nothing), exported by the release lanes. Read at BUILD time and
+ * One env var per shell for every environment: absent by default (every local
+ * build reports nothing), exported by the release lanes. Read at BUILD time and
  * baked as a literal - the same posture as the backend URLs in
  * `vite.config.ts`, and as the desktop's deploy script stamping
  * `sentryRendererDsn` - so an installed app cannot be repointed by a runtime
@@ -17,8 +18,11 @@
  * (`{PROTOCOL}://{PUBLIC_KEY}@{HOST}/{PROJECT_ID}`): https, a public key in
  * the userinfo, and a numeric project id as the final path segment.
  */
-export function sentryDsnFromEnv(env: NodeJS.ProcessEnv): string {
-  const raw = env.TRAYCER_MOBILE_SENTRY_DSN;
+export function sentryDsnFromEnv(
+  env: NodeJS.ProcessEnv,
+  name: "TRAYCER_MOBILE_SENTRY_DSN" | "TRAYCER_WEB_SENTRY_DSN",
+): string {
+  const raw = env[name];
   if (raw === undefined || raw.trim().length === 0) {
     return "";
   }
@@ -27,27 +31,21 @@ export function sentryDsnFromEnv(env: NodeJS.ProcessEnv): string {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error("TRAYCER_MOBILE_SENTRY_DSN is not a URL");
+    throw new Error(`${name} is not a URL`);
   }
   if (parsed.protocol !== "https:" || parsed.username.length === 0) {
-    throw new Error(
-      "TRAYCER_MOBILE_SENTRY_DSN must be an https Sentry DSN (with public key)",
-    );
+    throw new Error(`${name} must be an https Sentry DSN (with public key)`);
   }
   // A legacy DSN carries a SECRET key after the colon. The value baked here
   // ships inside every installed app, so a secret in it is a leak by
   // construction - refuse it rather than embed it. Modern DSNs have no
   // password component at all.
   if (parsed.password.length > 0) {
-    throw new Error(
-      "TRAYCER_MOBILE_SENTRY_DSN must not carry a secret key (public key only)",
-    );
+    throw new Error(`${name} must not carry a secret key (public key only)`);
   }
   const projectId = parsed.pathname.split("/").pop() ?? "";
   if (!/^\d+$/.test(projectId)) {
-    throw new Error(
-      "TRAYCER_MOBILE_SENTRY_DSN must end in a numeric Sentry project id",
-    );
+    throw new Error(`${name} must end in a numeric Sentry project id`);
   }
   return trimmed;
 }

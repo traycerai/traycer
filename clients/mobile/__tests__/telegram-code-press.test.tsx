@@ -59,6 +59,7 @@ vi.mock("@capacitor/app-launcher", () => ({
 
 const runnerOptions: MobileRunnerHostOptions = {
   signInUrl: "http://localhost:32352/sign-in",
+  webAppBaseUrl: null,
   authnBaseUrl: "http://localhost:32350",
   hostLabel: "test-slot",
   relayBaseUrl: "ws://localhost:8787/attach",

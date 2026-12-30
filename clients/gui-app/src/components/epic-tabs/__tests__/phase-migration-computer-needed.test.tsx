@@ -81,14 +81,14 @@ describe("Phase migration screen on Traycer cloud with no computer", () => {
     disposers.push(dispose);
     const rootRoute = createRootRoute();
     const route = createRoute({
-      path: "/epics/$epicId/$tabId",
+      path: "/task/$epicId/$tabId",
       getParentRoute: () => rootRoute,
       component: MigrationScreen,
     });
     const router = createRouter({
       routeTree: rootRoute.addChildren([route]),
       history: createMemoryHistory({
-        initialEntries: ["/epics/phase-1/phase-tab?migrationSource=phase"],
+        initialEntries: ["/task/phase-1/phase-tab?migrationSource=phase"],
       }),
     });
     render(

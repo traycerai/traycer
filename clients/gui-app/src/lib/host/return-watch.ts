@@ -28,6 +28,7 @@ import {
   hostTransportKeyFor,
   remoteAwareOwnerIdentity,
 } from "@/lib/host/transport-key";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -177,7 +178,17 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     // The selection already names the account's whole fleet while the rows may
     // still be those of the last launch, which cannot say who is gone since.
     if (options.directory.awaitsFirstListing()) return wanted;
-    for (const hostId of watched) {
+    // Give the preferred computer the first dial on web. A fallback that
+    // connects first can trigger a second handoff while the user is typing.
+    const preferred = snapshot.effectiveHostId;
+    const ordered =
+      isWebApp() &&
+      watched.size > 1 &&
+      preferred !== null &&
+      watched.has(preferred)
+        ? new Set([preferred, ...watched])
+        : watched;
+    for (const hostId of ordered) {
       const row = options.directory.findById(hostId);
       if (
         row === null ||

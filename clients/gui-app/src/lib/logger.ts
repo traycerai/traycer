@@ -104,9 +104,9 @@ export function sanitizeLogValue(value: unknown, depth: number): AppLogValue {
  * An error in full, for the log on this computer. The message can be a host's
  * own words, and support needs them; crash reports record console lines too,
  * and cut the text there: the desktop in
- * `clients/shared/platform/console-breadcrumb.ts`, the phone in
- * `clients/mobile/src/report-egress.ts`. A host's error is logged with its
- * code, method and request id, which is also how the phone knows it as one.
+ * `clients/shared/platform/console-breadcrumb.ts`, the phone and the website in
+ * `clients/shared/crash-reports/report-egress.ts`. A host's error is logged
+ * with its code, method and request id, which is also how they know it as one.
  */
 export function describeLogError(error: unknown): AppLogFields {
   const runnerHostFailure = readRunnerHostFailure(error);

@@ -8,10 +8,9 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import {
-  PDFJS_ASSET_DIR,
-  pdfjsDistRoot,
-} from "../../../../../vite/pdfjs-assets";
+import { setWebApp } from "@/lib/mobile-app";
+import { pdfjsDistRoot, pdfjsVersion } from "../../../../../vite/pdfjs-assets";
+import { PDFJS_ASSET_DIR, webPdfjsAssetDir } from "../pdf-asset-dir";
 import { pdfDataFileUrls } from "../pdf-asset-urls";
 
 describe("pdf.js data file urls", () => {
@@ -23,6 +22,24 @@ describe("pdf.js data file urls", () => {
     expect(urls.standardFontDataUrl).toBe(`${base}standard_fonts/`);
     expect(urls.wasmUrl).toBe(`${base}wasm/`);
     expect(urls.iccUrl).toBe(`${base}iccs/`);
+  });
+
+  it("starts at the root on the website, and at the page's address elsewhere", () => {
+    const page = window.location.pathname;
+    window.history.pushState(null, "", "/task/a/b");
+    try {
+      const { origin } = window.location;
+      expect(pdfDataFileUrls().cMapUrl).toBe(
+        `${origin}/task/a/${PDFJS_ASSET_DIR}/cmaps/`,
+      );
+      setWebApp(true);
+      expect(pdfDataFileUrls().cMapUrl).toBe(
+        `${origin}/${webPdfjsAssetDir(pdfjsVersion)}/cmaps/`,
+      );
+    } finally {
+      setWebApp(false);
+      window.history.pushState(null, "", page);
+    }
   });
 
   it("names directories that exist in the installed pdfjs-dist", () => {

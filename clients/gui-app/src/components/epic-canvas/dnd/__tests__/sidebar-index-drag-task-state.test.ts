@@ -84,6 +84,7 @@ vi.mock("@/lib/registries/epic-session-controller", () => ({
 }));
 vi.mock("@/lib/registries/epic-session-registry", () => ({
   getOpenEpicRegistry: () => ({
+    nextByteEvictionGraceDeadlineMs: () => null,
     peek: () => served.handle,
     subscribe: (listener: () => void) => {
       served.listeners.add(listener);

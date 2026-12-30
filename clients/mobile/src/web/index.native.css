@@ -1,13 +1,10 @@
 /*
- * The INSTALLED APP's stylesheet: the shared entry, plus the CSS half of the
- * one decision that is true only of a native install - the app is a
- * phone-layout product on every device it ships to, tablets included.
+ * The app's stylesheet: `index.css`, plus the CSS half of one decision - the
+ * app is a phone-layout product on every device it ships to, tablets included.
  *
- * `main.tsx` loads this when `Capacitor.isNativePlatform()` is true, the same
- * check that sets `setPhoneLayoutOnly(true)` so `useIsMobileViewport()` says
- * phone at every width; a browser tab loads `index.css` alone and keeps the
- * real breakpoints. The two have to move together: JS mounting the phone
- * shell at every width while `md:` and `lg:` utilities still turn on would
+ * `main.tsx` holds the other half, `setPhoneLayoutOnly(true)`, so
+ * `useIsMobileViewport()` says phone at every width. The two have to move
+ * together: JS mounting the phone shell at every width while `md:` and `lg:` utilities still turn on would
  * paint desktop controls over it on an iPad.
  */
 @import "./index.css";

@@ -13,6 +13,7 @@ import type { PersonalHostState } from "@/components/settings/personal/personal-
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { PROVIDER_KEY_CUSTODY_SENTENCE } from "@/lib/providers/provider-key-custody";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import { setWebApp } from "@/lib/mobile-app";
 
 const mocks = vi.hoisted(() => ({
   openLink: vi.fn(),
@@ -100,6 +101,37 @@ function UnscopedProviderApiKeySection(props: {
     />
   );
 }
+
+describe("ProviderApiKeySection secret field", () => {
+  it.each([
+    { web: true, marks: ["", "true", ""] },
+    { web: false, marks: [null, null, null] },
+  ])(
+    "asks password managers to stay out on the website only (web: $web)",
+    ({ web, marks }) => {
+      setWebApp(web);
+      try {
+        render(
+          <UnscopedProviderApiKeySection
+            state={apiKeyState("cursor")}
+            draft=""
+            onDraftChange={() => undefined}
+          />,
+        );
+        const field = screen.getByLabelText("API key");
+
+        expect(field.getAttribute("type")).toBe("password");
+        expect(
+          ["data-1p-ignore", "data-lpignore", "data-bwignore"].map((name) =>
+            field.getAttribute(name),
+          ),
+        ).toEqual(marks);
+      } finally {
+        setWebApp(false);
+      }
+    },
+  );
+});
 
 describe("ProviderApiKeySection dashboard link", () => {
   it("renders the key field without a 'get a key' button when the dashboard URL is null (kiro)", () => {

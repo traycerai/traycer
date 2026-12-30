@@ -58,7 +58,7 @@ export function HistoryRowLink(props: {
   return (
     <Link
       aria-describedby={props.describedBy}
-      to="/epics/$epicId/$tabId"
+      to="/task/$epicId/$tabId"
       params={{ epicId: item.epicId, tabId: linkTabId }}
       search={{
         focusedAt: undefined,

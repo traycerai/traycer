@@ -118,6 +118,7 @@ export interface ServedFile {
 
 /** Native handlers reach the page through requests; a spec reaches this by `serve`. */
 export class FixtureArtifactBridge implements SandboxArtifactBridge {
+  readonly workerServing = null;
   readonly policySource = null;
   private readonly handlers = new Set<
     (request: SandboxArtifactRequest) => void

@@ -31,6 +31,7 @@ import {
   spinningButtons,
   spinners,
 } from "./environment-connectors-github-test-support";
+import { LinkNeedsClickError } from "@traycer-clients/shared/platform/link-needs-click-error";
 import { choose, offeredBy, standingOf } from "./connector-list-test-support";
 import {
   act,
@@ -439,6 +440,26 @@ describe("GitHub Connect over the return wire", () => {
     });
     expect(wire.prepares()).toHaveLength(1);
     expect(wire.starts()).toHaveLength(1);
+  });
+
+  it("says the browser needs a click when the browser blocks the tab, and keeps Copy link", async () => {
+    const world = newWorld([githubAccount(1, {})]);
+    const { harness } = await mountGithubReturns(world, "editor", {
+      launch: () => Promise.reject(new LinkNeedsClickError()),
+    });
+    renderPage(harness);
+    const github = await githubItem();
+
+    pressConnect(github);
+
+    expect(
+      await within(github).findByText(
+        "Your browser needs a click to open this. Copy the link instead.",
+      ),
+    ).toBeTruthy();
+    expect(
+      within(github).getByRole("button", { name: "Copy link" }),
+    ).toBeTruthy();
   });
 
   it("clears an initial admission conflict after the fresh list shows the first GitHub account", async () => {

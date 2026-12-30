@@ -59,7 +59,7 @@ import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { LandingDraftSurface } from "@/components/home/landing-draft-surface";
-import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
+import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends-driver";
 import {
   sandboxHostListItemFixture,
   sandboxSummaryFixture,

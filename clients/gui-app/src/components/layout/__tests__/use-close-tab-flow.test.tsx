@@ -117,7 +117,7 @@ function epicHeaderTab(epicId: string, tabId: string, name: string): HeaderTab {
     epicId,
     hostId: null,
     name,
-    route: `/epics/${epicId}/${tabId}`,
+    route: `/task/${epicId}/${tabId}`,
     icon: null,
     canClose: true,
     canDuplicate: true,
@@ -145,7 +145,7 @@ function seedThreeTabs() {
     stripOrder: refs,
     systemTabs: { history: null, settings: null },
   });
-  routerState.pathname = `/epics/epic-a/${a}`;
+  routerState.pathname = `/task/epic-a/${a}`;
   return { a, b, c, refA, refB, refC };
 }
 
@@ -217,7 +217,7 @@ describe("useCloseTabFlow", () => {
   it("closing the active tab focuses the picked neighbor via navigateToTabIntent", () => {
     const a = useEpicCanvasStore.getState().openEpicTab("epic-a", "Alpha");
     const b = useEpicCanvasStore.getState().openEpicTab("epic-b", "Beta");
-    routerState.pathname = `/epics/epic-b/${b}`;
+    routerState.pathname = `/task/epic-b/${b}`;
     const spy = vi.spyOn(TabNav, "navigateToTabIntent").mockReturnValue();
 
     const { result } = renderHook(() => useCloseTabFlow());
@@ -330,7 +330,7 @@ describe("useCloseTabFlow", () => {
     const epicId = useEpicCanvasStore
       .getState()
       .openEpicTab("epic-only", "Only task");
-    routerState.pathname = `/epics/epic-only/${epicId}`;
+    routerState.pathname = `/task/epic-only/${epicId}`;
     windowsBridgeState.bridge = {
       windowId: "window-b",
       requestClose: requestCloseWindowSpy,
@@ -361,7 +361,7 @@ describe("useCloseTabFlow", () => {
     // back the route. `selectHostFocusedRef` reads null there, so gating the
     // close on it made Cmd+W silently do nothing right after the split command.
     const a = useEpicCanvasStore.getState().openEpicTab("epic-a", "Alpha");
-    routerState.pathname = `/epics/epic-a/${a}`;
+    routerState.pathname = `/task/epic-a/${a}`;
 
     expect(executeTabSplitCommand("add", { kind: "epic", id: a })).toBe(true);
     const split = useTabsStore.getState().items[0];
@@ -385,7 +385,7 @@ describe("useCloseTabFlow", () => {
   it("does not call navigateToTabIntent when closing a non-active tab", () => {
     const a = useEpicCanvasStore.getState().openEpicTab("epic-a", "Alpha");
     const b = useEpicCanvasStore.getState().openEpicTab("epic-b", "Beta");
-    routerState.pathname = `/epics/epic-a/${a}`;
+    routerState.pathname = `/task/epic-a/${a}`;
     const spy = vi.spyOn(TabNav, "navigateToTabIntent").mockReturnValue();
 
     const { result } = renderHook(() => useCloseTabFlow());
@@ -396,7 +396,7 @@ describe("useCloseTabFlow", () => {
         epicId: "epic-b",
         hostId: null,
         name: "Beta",
-        route: `/epics/epic-b/${b}`,
+        route: `/task/epic-b/${b}`,
         icon: null,
         canClose: true,
         canDuplicate: true,
@@ -445,7 +445,7 @@ describe("useCloseTabFlow", () => {
         epicId: "epic-a",
         hostId: null,
         name: "Alpha",
-        route: `/epics/epic-a/${a}`,
+        route: `/task/epic-a/${a}`,
         icon: null,
         canClose: true,
         canDuplicate: true,

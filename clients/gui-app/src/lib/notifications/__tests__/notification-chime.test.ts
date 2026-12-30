@@ -11,7 +11,7 @@ import {
   prepareNotificationChimeAudio,
 } from "@/lib/notifications/notification-chime";
 import { restoreDefaultAudioSession } from "@/lib/audio-session";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 
 // The HTML media element is the hardware boundary: play() is where autoplay
 // policy and the audio device answer. "allow" resolves, "block" rejects like an
@@ -387,6 +387,34 @@ describe("onNextAudioGesture", () => {
     onNextAudioGesture(calledOff)();
     window.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     expect(calledOff).not.toHaveBeenCalled();
+  });
+
+  it("on the website waits for an event the browser counts, such as the lift of a finger", () => {
+    setWebApp(true);
+    let isActive = false;
+    Object.defineProperty(navigator, "userActivation", {
+      configurable: true,
+      value: {
+        get isActive() {
+          return isActive;
+        },
+      },
+    });
+    try {
+      const run = vi.fn<() => void>();
+      onNextAudioGesture(run);
+
+      window.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      expect(run).not.toHaveBeenCalled();
+      isActive = true;
+      window.dispatchEvent(new Event("pointerup", { bubbles: true }));
+      expect(run).toHaveBeenCalledTimes(1);
+      window.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(navigator, "userActivation");
+      setWebApp(false);
+    }
   });
 });
 

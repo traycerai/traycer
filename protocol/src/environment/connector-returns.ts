@@ -689,6 +689,8 @@ function receiveAnswerSchema(reader: boolean) {
     }),
     object({
       kind: z.literal("choose-projects"),
+      /** `null` where no app started the attempt: the page offers none. */
+      scheme: scheme.nullable().optional(),
       attemptId: connectorReturnAttemptIdSchema,
       /** Null when GitLab's list could not be read. Nothing goes on without it.
        * The reader takes one that is left out the same way. */
@@ -712,6 +714,8 @@ function receiveAnswerSchema(reader: boolean) {
     }),
     object({
       kind: z.literal("choose-organization"),
+      /** `null` where no app started the attempt: the page offers none. */
+      scheme: scheme.nullable().optional(),
       state: organizationState,
       organizations: z
         .array(

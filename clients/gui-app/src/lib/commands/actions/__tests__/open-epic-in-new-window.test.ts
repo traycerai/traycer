@@ -107,7 +107,7 @@ describe("openEpicInNewWindow", () => {
     });
 
     expect(calls.focusedWindows).toEqual([]);
-    expect(calls.newRoutes).toEqual(["/epics/epic-new/epic-new"]);
+    expect(calls.newRoutes).toEqual(["/task/epic-new/epic-new"]);
   });
 
   it("ignores the current window's own ownership entry and opens a new window", async () => {
@@ -130,7 +130,7 @@ describe("openEpicInNewWindow", () => {
 
     expect(calls.focusedWindows).toEqual([]);
     expect(calls.newRoutes).toEqual([
-      "/epics/phase-self/phase-self?migrationSource=phase",
+      "/task/phase-self/phase-self?migrationSource=phase",
     ]);
   });
 
@@ -144,7 +144,7 @@ describe("openEpicInNewWindow", () => {
     });
 
     expect(calls.newRoutes).toEqual([
-      "/epics/phase-1/phase-1?migrationSource=phase",
+      "/task/phase-1/phase-1?migrationSource=phase",
     ]);
   });
 });

@@ -52,7 +52,7 @@ function epicHeaderTab(tabId: string, epicId: string, name: string): HeaderTab {
     epicId,
     hostId: null,
     name,
-    route: `/epics/${epicId}/${tabId}`,
+    route: `/task/${epicId}/${tabId}`,
     icon: null,
     canClose: true,
     canDuplicate: true,
@@ -76,7 +76,7 @@ describe("useNeighborTabPicker", () => {
     const a = useEpicCanvasStore.getState().openEpicTab("epic-a", "Alpha");
     const b = useEpicCanvasStore.getState().openEpicTab("epic-b", "Beta");
     useEpicCanvasStore.getState().openEpicTab("epic-c", "Gamma");
-    routerState.pathname = `/epics/epic-b/${b}`;
+    routerState.pathname = `/task/epic-b/${b}`;
 
     const { result } = renderHook(() => useNeighborTabPicker());
     const captured = result.current.capture(epicHeaderTab(b, "epic-b", "Beta"));
@@ -113,7 +113,7 @@ describe("useNeighborTabPicker", () => {
   it("captures wasActive=false and neighbor=null when closing a non-active tab", () => {
     const a = useEpicCanvasStore.getState().openEpicTab("epic-a", "Alpha");
     const b = useEpicCanvasStore.getState().openEpicTab("epic-b", "Beta");
-    routerState.pathname = `/epics/epic-a/${a}`;
+    routerState.pathname = `/task/epic-a/${a}`;
 
     const { result } = renderHook(() => useNeighborTabPicker());
     const captured = result.current.capture(epicHeaderTab(b, "epic-b", "Beta"));
@@ -125,7 +125,7 @@ describe("useNeighborTabPicker", () => {
     const a = useEpicCanvasStore.getState().openEpicTab("epic-a", "Alpha");
     const b = useEpicCanvasStore.getState().openEpicTab("epic-b", "Beta");
     const spy = vi.spyOn(TabNav, "navigateToTabIntent").mockReturnValue();
-    routerState.pathname = `/epics/epic-b/${b}`;
+    routerState.pathname = `/task/epic-b/${b}`;
 
     const { result } = renderHook(() => useNeighborTabPicker());
     const captured = result.current.capture(epicHeaderTab(b, "epic-b", "Beta"));
@@ -140,7 +140,7 @@ describe("useNeighborTabPicker", () => {
     const a = useEpicCanvasStore.getState().openEpicTab("epic-a", "Alpha");
     const b = useEpicCanvasStore.getState().openEpicTab("epic-b", "Beta");
     const spy = vi.spyOn(TabNav, "navigateToTabIntent").mockReturnValue();
-    routerState.pathname = `/epics/epic-a/${a}`;
+    routerState.pathname = `/task/epic-a/${a}`;
 
     const { result } = renderHook(() => useNeighborTabPicker());
     const captured = result.current.capture(epicHeaderTab(b, "epic-b", "Beta"));

@@ -25,7 +25,7 @@ import {
   openTileWithNavigation,
 } from "@/lib/canvas/tile-open/open-tile";
 import { LinkTargetContext } from "@/lib/links/link-target-context";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import {
   useOpenLink,
   useOpenLinkIn,
@@ -335,6 +335,7 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   setMobileApp(false);
+  setWebApp(false);
 });
 
 describe("useOpenLink in the installed mobile app", () => {
@@ -390,6 +391,35 @@ describe("useOpenLink in the installed mobile app", () => {
       expect(harness.bridged).toEqual([]);
     },
   );
+});
+
+describe("useOpenLink on the website", () => {
+  beforeEach(() => {
+    setWebApp(true);
+  });
+
+  it("opens a plain click in a new browser tab whatever the stored setting says, and Alt-click in the app", async () => {
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(DOCS_URL, "markdown", null);
+    expect(harness.bridged).toEqual([DOCS_URL]);
+    expect(openTab).not.toHaveBeenCalled();
+
+    void openLink(DOCS_URL, "markdown", click({ altKey: true }));
+    await waitFor(() => expect(harness.intents).toHaveLength(1));
+    expect(openTab).toHaveBeenCalledWith(null, DOCS_URL);
+    expect(harness.bridged).toEqual([DOCS_URL]);
+  });
+
+  it("opens a localhost page of the chat's computer in the app", async () => {
+    const { current: openLink } = renderOpenLink();
+
+    void openLink(LOOPBACK_URL, "markdown", null);
+
+    await waitFor(() => expect(harness.intents).toHaveLength(1));
+    expect(openTab).toHaveBeenCalledWith(null, LOOPBACK_URL);
+    expect(harness.bridged).toEqual([]);
+  });
 });
 
 describe("useOpenLink", () => {

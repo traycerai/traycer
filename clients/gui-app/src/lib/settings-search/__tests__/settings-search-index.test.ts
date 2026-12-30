@@ -71,6 +71,7 @@ const NO_BRIDGES: SettingsAvailabilityContext = {
   runnerHost: null,
   featureSettings: null,
   mobileApp: false,
+  webApp: false,
   phoneLayout: false,
   soundtrackOffered: false,
   soundtrackRecordingOffered: false,

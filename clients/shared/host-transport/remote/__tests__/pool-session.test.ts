@@ -789,6 +789,27 @@ describe("a pool session on the one remote session wire", () => {
     }
   });
 
+  it("redials at once when a ready session drops: the first redial's spread is for relay dials only", async () => {
+    vi.useFakeTimers();
+    // A spread drawn here would be half a second, which the clock never reaches.
+    const jitterPin = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    onTestFinished(() => jitterPin.mockRestore());
+    const peer = new WirePeer("pool");
+    const pool = buildPoolSession(
+      peer,
+      new RecordingPoolEvidence(new PoolSessionPresence(() => Date.now())),
+      userBearer(),
+    );
+    onTestFinished(() => pool.close());
+    pool.start();
+    await advanceUntil(() => pool.isReady(), 5_000);
+
+    peer.dropLive();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(peer.connectionCount).toBe(2);
+  });
+
   it("does not resend a method the peer refused with E_HOST_UNSUPPORTED on the same connection, and sends it again after a redial", async () => {
     vi.useFakeTimers();
     const peer = new WirePeer("pool");

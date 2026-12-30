@@ -1,4 +1,5 @@
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
+import { CopyTaskLinkMenuItem } from "@/components/epics/copy-task-link-menu-item";
 import { CommGraphOpenAction } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
 import { BotsDepthOpenAction } from "@/components/task-bots/bots-depth/bots-depth-open-action";
 import { TaskChatsMenuItem } from "@/components/chat-role-change/task-chats-window";
@@ -805,6 +806,7 @@ function TaskPanelMoreMenuBody(props: {
           {shown ? (
             <>
               <DropdownMenuSeparator />
+              <CopyTaskLinkMenuItem epicId={epicId} menu="dropdown" />
               <NotificationWatch
                 surface="dropdown"
                 epicId={epicId}

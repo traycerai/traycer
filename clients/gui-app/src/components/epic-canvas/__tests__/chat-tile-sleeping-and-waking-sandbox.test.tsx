@@ -153,7 +153,7 @@ import {
   resetNegotiatedStreamVersions,
 } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
+import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends-driver";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {

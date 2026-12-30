@@ -50,7 +50,7 @@ export function NewBotNotice({
         pack={pack.pack}
       />
     );
-  return notice.onDismiss ? (
+  return notice.onDismiss !== undefined ? (
     <ComposerHostNotice
       {...notice}
       notice={notice.notice ?? null}

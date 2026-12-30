@@ -125,6 +125,9 @@ vi.mock("@/hooks/composer/use-composer-dictation", () => ({
     dictationPreparing: false,
   }),
 }));
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
   useReactiveLocalHostId: () => null,
 }));

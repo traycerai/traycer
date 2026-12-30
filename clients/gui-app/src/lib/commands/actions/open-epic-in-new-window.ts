@@ -1,5 +1,6 @@
 import { currentOwnershipAdmission } from "@/lib/windows/desktop-epic-ownership";
 import type { DesktopWindowsBridge } from "@/lib/windows/types";
+import { epicPathname } from "@/lib/routes";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
   accountWriteLifetimeCurrent,
@@ -65,6 +66,6 @@ export async function openEpicInNewWindow(
 }
 
 function buildEpicRoute(input: OpenEpicInNewWindowInput): string {
-  const base = `/epics/${encodeURIComponent(input.epicId)}/${encodeURIComponent(input.tabId)}`;
+  const base = epicPathname(input);
   return input.isPhase ? `${base}?migrationSource=phase` : base;
 }

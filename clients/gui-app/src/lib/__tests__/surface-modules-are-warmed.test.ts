@@ -25,7 +25,7 @@ function lazyImportSpecifiers(): ReadonlyArray<{
       // import("..."))` - a bare dynamic import elsewhere in these modules is
       // not a surface mount and needs no warming.
       const matches = source.matchAll(
-        /(?:lazy|deferredComponent)\(\s*\(\)\s*=>\s*import\(\s*"([^"]+)"/g,
+        /(?:lazy|deferredComponent)\(\s*\(\)\s*=>\s*(?:Promise\.all\(\[\s*)?import\(\s*"([^"]+)"/g,
       );
       return [...matches].map((match) => ({ file, specifier: match[1] }));
     });
@@ -51,7 +51,7 @@ describe("lazy surface modules are warmed at startup", () => {
   it("warms every lazily-mounted tab-kind surface module", () => {
     // The desktop list, which holds every surface; the phone warms a subset.
     const warmed = new Set(
-      routeChunkWarmers(false).map((warmer) => warmer.module),
+      routeChunkWarmers("desktop").map((warmer) => warmer.module),
     );
     const missing = lazyImportSpecifiers().filter(
       (entry) => !warmed.has(entry.specifier),

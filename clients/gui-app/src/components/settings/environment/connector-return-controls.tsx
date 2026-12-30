@@ -67,7 +67,7 @@ export function ConnectorReturnControls({
       className="flex min-w-0 max-w-full flex-col gap-3 text-ui-sm"
       data-find-skip=""
     >
-      {attempt.entering ? (
+      {attempt.asked ? (
         status
       ) : (
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">

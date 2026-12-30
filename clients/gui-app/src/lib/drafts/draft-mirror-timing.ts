@@ -5,6 +5,11 @@
  */
 export const DRAFT_UPSERT_DEBOUNCE_MS = 500;
 export const DRAFT_UPSERT_MAX_WAIT_MS = 2_000;
+/**
+ * How long a closed tab's text has to stand still before another tab sends it:
+ * a browser can go on showing that tab's last letters long after it closed.
+ */
+export const GONE_AUTHOR_WAIT_MS = 5_000;
 /** First retry after a failed upsert; doubles each attempt up to the cap. */
 export const DRAFT_UPSERT_RETRY_BACKOFF_MS = 1_000;
 export const DRAFT_UPSERT_MAX_RETRY_BACKOFF_MS = 15_000;

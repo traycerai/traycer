@@ -739,6 +739,7 @@ function ProviderMcpTabBody(props: {
         start,
         startedAt: Date.now(),
         opened: false,
+        authorizationUrl: null,
         instruction: null,
       });
     },

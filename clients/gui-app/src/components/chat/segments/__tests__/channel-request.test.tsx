@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CONNECTOR_APPS, setConnectorApp } from "@/__tests__/connector-user";
 import { connectorPlacesResponseReaderSchema } from "@traycer/protocol/environment/connector-places";
 import type { TeamsAppState } from "@traycer/protocol/environment/connector-teams-app";
 import type { SlackAppState } from "@traycer/protocol/environment/connector-slack-app";
@@ -99,6 +100,31 @@ import {
   seatRequests,
 } from "@/stores/chats/__tests__/request-test-support";
 import type { ToolSegment } from "@/stores/composer/chat-store";
+
+const WAITING_SLACK: ReturnView = {
+  github: false,
+  key: "slack",
+  name: "Slack",
+  catalogueId: "slack",
+  bots: [],
+  phase: 1,
+  state: { kind: "waiting", copied: false },
+  busy: false,
+  doing: null,
+  failure: null,
+  browserFailed: false,
+  second: false,
+  cancelling: false,
+  exhausted: false,
+  copyLimit: false,
+  line: null,
+  workspace: null,
+  approvedPlace: null,
+  askers: [],
+  discordInstall: null,
+  discord: null,
+  teamsApproval: null,
+};
 
 const openLink = vi.hoisted(() => vi.fn());
 const toastError = vi.hoisted(() => vi.fn());
@@ -726,62 +752,57 @@ describe("a request to add the bot to Slack", () => {
     ).toHaveLength(2);
   });
 
-  it("cancels both an open browser trip and the server's waiting app before dismissing on ✕", async () => {
-    const openAttempt: ReturnView = {
-      github: false,
-      key: "slack",
-      name: "Slack",
-      catalogueId: "slack",
-      bots: [],
-      phase: 1,
-      state: { kind: "waiting", copied: false },
-      busy: false,
-      doing: null,
-      failure: null,
-      browserFailed: false,
-      second: false,
-      cancelling: false,
-      exhausted: false,
-      copyLimit: false,
-      line: null,
-      workspace: null,
-      approvedPlace: null,
-      askers: [],
-      discordInstall: null,
-      discord: null,
-      teamsApproval: null,
-    };
-    const server = new SlackChatServer({
-      state: "waiting",
-      installKey: INSTALL_KEY,
-    });
-    server.service = {
-      ...server.service,
-      waiting: { for: "workspace", turnedDown: false },
-    };
-    slackPage.attempt = openAttempt;
-    slackPage.onCancel = () => {
-      slackPage.attempt = { ...openAttempt, state: { kind: "cancel-retry" } };
-      return false;
-    };
-    mount(server, proposal("slack", ASKED, false), CONVERSATION);
-    await screen.findByText("Waiting for approval");
+  it.each(CONNECTOR_APPS)(
+    "cancels both Slack waits before dismissing the request on ✕ in %s",
+    async (app) => {
+      setConnectorApp(app);
+      const server = new SlackChatServer({
+        state: "waiting",
+        installKey: INSTALL_KEY,
+      });
+      server.service = {
+        ...server.service,
+        waiting: { for: "workspace", turnedDown: false },
+      };
+      slackPage.attempt = WAITING_SLACK;
+      slackPage.onCancel = () => {
+        slackPage.attempt = {
+          ...WAITING_SLACK,
+          state: { kind: "cancel-retry" },
+        };
+        return false;
+      };
+      mount(server, proposal("slack", ASKED, false), CONVERSATION);
+      await screen.findByText("Waiting for approval");
+      expect(
+        screen.queryAllByRole("textbox", { name: "Return code" }),
+      ).toHaveLength(app === "website" ? 1 : 0);
+      expect(button("Having trouble?").disabled).toBe(false);
+      if (app === "website") {
+        const user = userEvent.setup();
+        button("Cancel").focus();
+        await user.tab();
+        expect(document.activeElement).toBe(
+          screen.getByRole("textbox", { name: "Return code" }),
+        );
+      }
 
-    fireEvent.click(button("Cancel"));
-    await act(() => Promise.resolve());
+      fireEvent.click(button("Cancel"));
+      await act(() => Promise.resolve());
 
-    expect(dismissals).toEqual([]);
-    expect(writes(server)).toEqual([]);
+      expect(dismissals).toEqual([]);
+      expect(writes(server)).toEqual([]);
 
-    slackPage.onCancel = () => {
-      slackPage.attempt = null;
-      return true;
-    };
-    fireEvent.click(button("Cancel"));
+      slackPage.onCancel = () => {
+        slackPage.attempt = null;
+        return true;
+      };
+      fireEvent.click(button("Cancel"));
 
-    await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
-    expect(writes(server)).toEqual(["slack-app.disconnect"]);
-  });
+      await waitFor(() => expect(dismissals).toEqual([DISMISSAL]));
+      expect(writes(server)).toEqual(["slack-app.disconnect"]);
+    },
+  );
 
   it("keeps a Slack request open when Cancel cannot read the wait", async () => {
     const server = new SlackChatServer({ state: "sign_in" });
@@ -1435,6 +1456,30 @@ describe("a request to add the bot to a Discord server", () => {
     expect(openLink.mock.calls).toEqual([
       ["https://discord.com/channels/1001", "service", expect.anything()],
     ]);
+  });
+
+  it("keeps the Discord request controls with the website code", async () => {
+    setConnectorApp("website");
+    discordPage.attempt = {
+      ...WAITING_SLACK,
+      key: "discord",
+      name: "Discord",
+      catalogueId: "discord",
+      discord: {
+        bot: { taskId: EPIC_ID, botOwnerKey: VIEWER, botChatId: BOT_ID },
+        waitingId: "33333333-3333-4333-8333-333333333333",
+        botName: "Reviewer",
+        serverId: ACME.id,
+      },
+    };
+    mount(discordServer("off"), asksFor(ACME), CONVERSATION);
+    await screen.findByRole("button", { name: "Having trouble?" });
+    const user = userEvent.setup();
+    button("Cancel").focus();
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole("textbox", { name: "Return code" }),
+    );
   });
 
   it("opens Discord's page for a server that Traycer isn't in", async () => {

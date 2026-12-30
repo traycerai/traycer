@@ -64,16 +64,22 @@ describe("pre-commit build lane", () => {
     );
   });
 
-  it("a gui-app source change builds desktop and nothing else", async () => {
+  it("a gui-app source change builds desktop and the website, nothing else", async () => {
     const tasks = await scheduledBuilds([
       "clients/gui-app/src/components/auth/user-menu.tsx",
     ]);
-    expect(tasks).toEqual(["@traycer-clients/desktop:build"]);
+    expect(tasks).toEqual([
+      "@traycer-clients/desktop:build",
+      "@traycer-clients/web:build",
+    ]);
   }, 60_000);
 
-  it("an html-source change builds desktop and nothing else", async () => {
+  it("an html-source change builds desktop and the website, nothing else", async () => {
     const tasks = await scheduledBuilds(["packages/html-source/src/index.ts"]);
-    expect(tasks).toEqual(["@traycer-clients/desktop:build"]);
+    expect(tasks).toEqual([
+      "@traycer-clients/desktop:build",
+      "@traycer-clients/web:build",
+    ]);
   }, 60_000);
 
   it("a desktop source change still builds desktop", async () => {

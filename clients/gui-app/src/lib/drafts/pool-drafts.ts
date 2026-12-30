@@ -1,5 +1,7 @@
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { VersionedHostRequester } from "@traycer-clients/shared/host-client/host-client";
 import {
+  HostRequestAbortedError,
   HostRpcError,
   isTransientHostRpcFailure,
 } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -12,6 +14,11 @@ import {
 } from "./draft-capability";
 import type { DraftInventoryRow } from "./draft-inventory";
 import { blobHashesFromContent } from "./draft-write-codec";
+import {
+  cloudTextIsLocked,
+  coveredDraftState,
+  type CoveredDraftState,
+} from "./covered-drafts";
 
 type PoolClient = Pick<
   VersionedHostRequester<HostRpcRegistry>,
@@ -48,14 +55,31 @@ async function readPoolDraft(
     : null;
 }
 
-export type PoolDraftSaveResult = "saved" | "update-required" | "gone";
+/** Asked once more as the request leaves: it can have waited behind others. */
+const sentOnlyWhile = (allowed: () => boolean) => ({
+  dispatchSignal: guardHostDispatch(new AbortController().signal, allowed),
+});
+
+/** `covered`: not sent, as its computer can have later text under this id. */
+export type PoolDraftSaveResult =
+  | "saved"
+  | "update-required"
+  | "gone"
+  | "covered";
 
 export async function savePoolDraft(
   client: PoolClient,
   draft: PoolDraft,
   content: JsonContent,
-): Promise<DraftDocument | "update-required" | "gone"> {
+  /** The draft's state when its editor opened. */
+  openedOn: CoveredDraftState | null,
+): Promise<DraftDocument | Exclude<PoolDraftSaveResult, "saved">> {
   const { draftId, kind, target, revision, workspace, portable } = draft;
+  // This text can be older than its computer's, and would replace it.
+  const mayReplace = () =>
+    !cloudTextIsLocked(draftId, draft.ownerHostId) &&
+    coveredDraftState(draftId, draft.ownerHostId) === openedOn;
+  if (!mayReplace()) return "covered";
   try {
     const result = await client.requestAsVersion(
       "drafts.upsert",
@@ -76,10 +100,17 @@ export async function savePoolDraft(
           },
         },
       },
-      RELEASED_DRAFT_UPSERT_OPTIONS,
+      { ...RELEASED_DRAFT_UPSERT_OPTIONS, ...sentOnlyWhile(mayReplace) },
     );
     return result.draft;
   } catch (error) {
+    // Refused as it left: nothing was sent, and no later try would be.
+    if (
+      error instanceof HostRequestAbortedError &&
+      !error.mayHaveDispatched &&
+      !mayReplace()
+    )
+      return "covered";
     if (error instanceof HostRpcError && !isTransientHostRpcFailure(error)) {
       if (error.code === "update-required") return "update-required";
       // The transport drops HTTP status. A generic RPC error alone does
@@ -97,11 +128,17 @@ export async function savePoolDraft(
 export async function deletePoolDraft(
   client: PoolClient,
   draftId: string,
+  ownerHostId: string | null,
 ): Promise<boolean> {
+  const mayDelete = () => !cloudTextIsLocked(draftId, ownerHostId);
+  if (!mayDelete()) return false;
   const { deleted } = await client.requestAsVersion(
     "drafts.delete",
     { draftId },
-    RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+    {
+      ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+      ...sentOnlyWhile(mayDelete),
+    },
   );
   return deleted;
 }

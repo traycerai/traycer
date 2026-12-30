@@ -5,7 +5,7 @@ import type { TileFindOwnerBlocker } from "@/stores/tile-find/types";
  *
  * This is deliberately NOT "is the pathname an epic canvas path". For a
  * signed-in user every ordinary route body renders `null` - `/`
- * (`RootLandingPage`), `/draft/$draftId`, `/epics` and `/epics/$epicId/$tabId`
+ * (`RootLandingPage`), `/draft/$draftId`, `/epics` and `/task/$epicId/$tabId`
  * (once the tab record exists) - because the visible surface is mounted by
  * `TopLevelTabHost` from the tabs store, not by the router. The router only
  * lags along: it is navigated when a tab is ACTIVATED, so a restored window

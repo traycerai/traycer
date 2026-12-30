@@ -58,6 +58,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
 }));
 vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
+  generateBrowserTabId: () => "page-test",
   subscribeBrowserTabId: () => () => {},
 }));
 vi.mock("@/hooks/host/use-remote-sessions-poll-readiness", () => ({

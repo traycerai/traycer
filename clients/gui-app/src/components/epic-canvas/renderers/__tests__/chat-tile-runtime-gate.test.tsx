@@ -262,6 +262,7 @@ beforeEach(() => {
     remotePending: false,
     remoteRequired: false,
     remoteRequested: false,
+    repairNotice: null,
     localStatus: null,
     failure: null,
   });

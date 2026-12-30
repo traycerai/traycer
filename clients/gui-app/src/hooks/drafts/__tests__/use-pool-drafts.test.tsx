@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { withPool } from "@/hooks/account-settings/__tests__/account-settings-surface";
 import {
   act,
   cleanup,
@@ -10,11 +11,7 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  POOL_HOST_ID,
-  poolHostDirectoryEntry,
-} from "@traycer-clients/shared/host-client/host-directory";
-import * as hostRouting from "@traycer-clients/shared/host-client/host-rpc-routing";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { ComposerDraftsControl } from "@/components/composer/drafts/composer-drafts-control";
@@ -159,14 +156,6 @@ function seedNewChatMirror(
       },
     },
   });
-}
-
-function withPool(present: boolean): void {
-  vi.spyOn(hostRouting, "readProcessHostRpcTierPlan").mockReturnValue(
-    hostRouting.createHostRpcTierPlan(
-      present ? poolHostDirectoryEntry("wss://pool.example.invalid/rpc") : null,
-    ),
-  );
 }
 
 function headRecord(hostLocal: {
@@ -384,6 +373,7 @@ describe("pool drafts hooks", () => {
           result.current.save.mutateAsync({
             draft: row.poolDraft,
             content: typed(text),
+            openedOn: null,
             press: result.current.save.capture(),
           }),
         ).resolves.toBe("saved");
@@ -850,6 +840,7 @@ describe("pool drafts hooks", () => {
         result.current.mutateAsync({
           draft: row.poolDraft,
           content: typed("late"),
+          openedOn: null,
           press,
         }),
       ).rejects.toBeDefined();

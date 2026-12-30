@@ -27,6 +27,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useAuthClaimCreditOffer } from "@/hooks/auth/use-claim-credit-offer-mutation";
 import { useAuthListCreditOffers } from "@/hooks/auth/use-credit-offers-query";
+import { addCreditsUrl } from "@/lib/auth/platform-base-url";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
 import { useRefreshCreditsOnTraycerTurn } from "@/hooks/auth/use-refresh-credits-on-traycer-turn";
 import {
@@ -111,7 +112,7 @@ function formatAmount(credits: number, installedApp: boolean): string {
 export function CreditsSettingsPanel(): ReactNode {
   const query = useAuthUser();
   useRefreshCreditsOnTraycerTurn();
-  const billingUrl = usePlatformBillingUrl();
+  const billingUrl = addCreditsUrl(usePlatformBillingUrl());
   const openLink = useOpenLink();
   const installedApp = isMobileApp();
 

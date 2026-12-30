@@ -39,6 +39,7 @@ import {
   pendingSandboxSendRecordText,
   pendingSendSurfaceKey,
   readPendingSandboxSend,
+  recordDeliveredPick,
   usePendingSandboxSendStore,
   type PendingSandboxSend,
   type PendingSandboxSendDispatch,
@@ -685,6 +686,7 @@ async function recordMarkedCreateReceipt(
       return;
     }
     latch.mayHaveLeft = false;
+    recordDeliveredPick(send);
     // Before the reload, which takes the delivered send's driver away.
     markSandboxDelivery(send.id, "receipt");
     finishSandboxDelivery(send.id, "delivered");

@@ -13,7 +13,8 @@ import { useTabsStore } from "@/stores/tabs/store";
  * Reads the three stores synchronously, so callers must decide when it is safe
  * to trust the answer. In Electron the stores are authoritative only AFTER
  * `WindowsBridgeProvider` has applied the per-window desktop snapshot; before
- * that they hold stale localStorage residue. Route guards run on preload and
+ * that they hold stale localStorage residue. On the website the same is true
+ * until `whenBrowserCanvasHydrated()` resolves. Route guards run on preload and
  * cannot await hydration, so the `/draft/new` creation path re-checks this once
  * `useWindowsBridgeHydrated()` reports the snapshot has landed.
  */

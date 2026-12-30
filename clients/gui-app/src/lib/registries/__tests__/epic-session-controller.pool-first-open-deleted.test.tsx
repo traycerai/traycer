@@ -76,6 +76,7 @@ vi.mock("sonner", () => ({ toast: { info: toastInfo } }));
 
 const router = vi.hoisted(() => ({
   navigate: vi.fn<(options: unknown) => Promise<void>>(),
+  pathname: "/epics",
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -85,7 +86,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
     readonly select: (state: {
       readonly location: { readonly pathname: string };
     }) => unknown;
-  }) => options.select({ location: { pathname: "/epics" } }),
+  }) => options.select({ location: { pathname: router.pathname } }),
 }));
 
 /** The row a stale All Tasks list still shows for the deleted task. */
@@ -349,6 +350,7 @@ describe("a first open of a task another desktop deleted", () => {
   let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
 
   beforeEach(() => {
+    router.pathname = "/epics";
     window.localStorage.clear();
     useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useTabsStore.setState(useTabsStore.getInitialState(), true);
@@ -472,28 +474,25 @@ describe("a first open of a task another desktop deleted", () => {
     );
   });
 
-  it("still closes with the access toast when a first open is plainly denied", async () => {
-    const { tabId, presented, session } = await clickStaleRow();
+  it.each(["after", "before"] as const)(
+    "keeps the tab and says why when the task on screen is denied %s the snapshot on a first open",
+    async (order) => {
+      router.pathname = `/task/${EPIC_ID}/${EPIC_ID}`;
+      const { tabId, session } = await clickStaleRow();
 
-    deliverSnapshot(session, { state: "none" });
-    closeDenied(session, "status");
-    closeDenied(session, "state");
+      if (order === "after") deliverSnapshot(session, { state: "none" });
+      closeDenied(session, "status");
+      closeDenied(session, "state");
 
-    expect(await settledOutcome(tabId, presented)).toEqual(
-      oneToast(ACCESS_LOST),
-    );
-  });
-
-  it("closes with the access toast when a first open is denied before any snapshot", async () => {
-    const { tabId, presented, session } = await clickStaleRow();
-
-    closeDenied(session, "state");
-    closeDenied(session, "status");
-
-    expect(await settledOutcome(tabId, presented)).toEqual(
-      oneToast(ACCESS_LOST),
-    );
-  });
+      await waitFor(() =>
+        expect(
+          getEpicSessionController().readPresentation(EPIC_ID),
+        ).toMatchObject({ kind: "failed", unserved: "not-found" }),
+      );
+      expect(useEpicCanvasStore.getState().openTabOrder).toEqual([tabId]);
+      expect(toastInfo).not.toHaveBeenCalled();
+    },
+  );
 
   it("closes with one deletion toast when a window that already held the task is told it was deleted", async () => {
     const { clickRow, spy } = mountWindow();

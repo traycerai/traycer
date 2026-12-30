@@ -477,6 +477,9 @@ function ChannelActions(props: {
         >
           <X aria-hidden />
         </Button>
+        {row.below === undefined || row.below === null ? null : (
+          <div className="min-w-0 basis-full">{row.below}</div>
+        )}
       </>
     );
   return (

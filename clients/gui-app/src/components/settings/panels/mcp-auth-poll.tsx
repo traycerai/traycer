@@ -112,7 +112,12 @@ export function McpAuthPoll({
             reason: "Couldn't open the sign-in link.",
           }),
         );
-        replace(id, entry, { ...entry, start: handoff, opened: true });
+        replace(id, entry, {
+          ...entry,
+          start: handoff,
+          opened: true,
+          authorizationUrl: result.authorizationUrl,
+        });
       } else if (entry.start !== null || instruction !== entry.instruction) {
         replace(id, entry, { ...entry, start: null, instruction });
       } else {

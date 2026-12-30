@@ -17,6 +17,10 @@ export interface FakeWebLocks {
   readonly holdGrants: () => () => void;
   /** Every request is refused (its promise rejects) until the returned function is called. */
   readonly refuseRequests: () => () => void;
+  /** Calls `listener` with each name as it is granted, before its holder runs. */
+  readonly onGrant: (listener: (name: string) => void) => void;
+  /** From now on `answer` stands in for every request of a name with `prefix`. */
+  readonly answerWith: (prefix: string, answer: () => Promise<never>) => void;
   /** `navigator.locks` is gone, as in a browser without Web Locks. */
   readonly remove: () => void;
   readonly restore: () => void;
@@ -50,6 +54,8 @@ export function installFakeWebLocks(): FakeWebLocks {
   let queryGate: Promise<void> | null = null;
   let grantGate: Promise<void> | null = null;
   let refusing = false;
+  let granting: ((name: string) => void) | null = null;
+  let standIn: { prefix: string; answer: () => Promise<never> } | null = null;
   let generation = 0;
   let queries = 0;
 
@@ -89,7 +95,10 @@ export function installFakeWebLocks(): FakeWebLocks {
         };
         granted.add(entry);
         Promise.resolve()
-          .then(() => callback({ name }))
+          .then(() => {
+            granting?.(name);
+            return callback({ name });
+          })
           .then(
             (value) => {
               if (ended) return;
@@ -132,6 +141,8 @@ export function installFakeWebLocks(): FakeWebLocks {
     ): Promise<unknown> => {
       if (clientGeneration !== generation)
         return Promise.reject(new Error("the test window ended"));
+      if (standIn !== null && name.startsWith(standIn.prefix))
+        return standIn.answer();
       if (refusing) return Promise.reject(new Error("the lock was refused"));
       const callback = typeof second === "function" ? second : third;
       if (typeof callback !== "function") {
@@ -199,6 +210,12 @@ export function installFakeWebLocks(): FakeWebLocks {
       return () => {
         refusing = false;
       };
+    },
+    onGrant: (listener) => {
+      granting = listener;
+    },
+    answerWith: (prefix, answer) => {
+      standIn = { prefix, answer };
     },
     remove: () => {
       Object.defineProperty(navigator, "locks", {

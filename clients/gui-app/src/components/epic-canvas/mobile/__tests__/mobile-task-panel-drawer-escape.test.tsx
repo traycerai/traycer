@@ -141,6 +141,22 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
   useNavigate: () => () => Promise.resolve(),
 }));
 
+/** The web app's address the shell gives, for the "Copy link" case. */
+const copyLink = vi.hoisted(() => ({ webAppBaseUrl: null as string | null }));
+vi.mock("@/providers/use-runner-host", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/providers/use-runner-host")>();
+  return {
+    ...original,
+    useRunnerHostOrNull: () => {
+      const real = original.useRunnerHostOrNull();
+      return copyLink.webAppBaseUrl === null
+        ? real
+        : { webAppBaseUrl: copyLink.webAppBaseUrl };
+    },
+  };
+});
+
 const EPIC_ID = "drawer-escape-task";
 const HOST_ID = mockLocalHostEntry.hostId;
 const BOT_ID = "drawer-escape-bot";
@@ -308,6 +324,32 @@ describe("the phone's task drawer menu for the chat behind it", () => {
     const item = await screen.findByRole("menuitem", { name: "Detailed view" });
     expect(item.querySelector("svg.lucide-eye-closed")).not.toBeNull();
     expect(item.querySelector("svg.lucide-eye")).toBeNull();
+  });
+
+  it("copies the task's web address", async () => {
+    copyLink.webAppBaseUrl = "https://app.test";
+    try {
+      const user = userEvent.setup();
+      // Installed after `setup`, which puts its own clipboard in place.
+      const writeText = vi
+        .spyOn(navigator.clipboard, "writeText")
+        .mockResolvedValue(undefined);
+      renderOpenDrawer({
+        chatId: BOT_ID,
+        hostId: HOST_ID,
+        instanceId: "drawer-escape-tile",
+      });
+      await user.click(await screen.findByTestId("task-panel-more"));
+      await user.click(
+        await screen.findByRole("menuitem", { name: "Copy link" }),
+      );
+
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(
+        `https://app.test/task/${EPIC_ID}`,
+      );
+    } finally {
+      copyLink.webAppBaseUrl = null;
+    }
   });
 
   it("switches the chat to Detailed view and closes the drawer", async () => {

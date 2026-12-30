@@ -32,6 +32,7 @@ export function createFakeBridge(): FakeBridge {
   let onCancelCalls = 0;
   return {
     policySource: "traycer-sandbox:",
+    workerServing: null,
     artifactOrigin: ({ artifactId }) =>
       `traycer-sandbox://artifact-${artifactId}`,
     registered,

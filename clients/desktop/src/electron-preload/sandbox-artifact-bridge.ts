@@ -13,6 +13,7 @@ import { subscribe } from "./subscribe";
 export function buildSandboxArtifactBridge(): SandboxArtifactBridge {
   return {
     policySource: "traycer-sandbox:",
+    workerServing: null,
     // One site per artifact, so all of a canvas's boards share one renderer
     // process; the page URL names the mount in its path. An id holding "--"
     // would read back as `<artifact>--<mount>`, so it keeps a site per mount.

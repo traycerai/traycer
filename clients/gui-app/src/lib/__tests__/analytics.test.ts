@@ -1579,8 +1579,9 @@ describe("analytics", () => {
 
 describe("app surface and platform globals", () => {
   afterEach(async () => {
-    const { setMobileApp } = await import("@/lib/mobile-app");
+    const { setMobileApp, setWebApp } = await import("@/lib/mobile-app");
     setMobileApp(false);
+    setWebApp(false);
   });
 
   it("reports desktop off the mobile app and mobile on it", async () => {
@@ -1611,6 +1612,34 @@ describe("app surface and platform globals", () => {
       // The stub is an OWN property shadowing the prototype accessor, so
       // deleting it restores the real user agent.
       Reflect.deleteProperty(navigator, "userAgent");
+    }
+  });
+
+  it("reports web on the website, with the OS of the browser", async () => {
+    const { analyticsAppSurface, analyticsPlatform } =
+      await import("@/lib/analytics");
+    const { setWebApp } = await import("@/lib/mobile-app");
+    setWebApp(true);
+    expect(analyticsAppSurface()).toBe("web");
+    try {
+      for (const [userAgent, navigatorPlatform, expected] of [
+        ["Mozilla/5.0 (iPhone; CPU iPhone OS 26_0)", "iPhone", "ios"],
+        ["Mozilla/5.0 (Linux; Android 15; Pixel 9)", "Linux armv8l", "android"],
+        ["Mozilla/5.0 (Macintosh; Intel Mac OS X)", "MacIntel", "macos"],
+      ]) {
+        Object.defineProperty(navigator, "userAgent", {
+          configurable: true,
+          value: userAgent,
+        });
+        Object.defineProperty(navigator, "platform", {
+          configurable: true,
+          value: navigatorPlatform,
+        });
+        expect(analyticsPlatform()).toBe(expected);
+      }
+    } finally {
+      Reflect.deleteProperty(navigator, "userAgent");
+      Reflect.deleteProperty(navigator, "platform");
     }
   });
 });
@@ -1651,6 +1680,13 @@ describe("app-surface pass-through in the outbound sanitizer", () => {
       app_surface: "mobile",
       platform: "ios",
     });
+  });
+
+  it("passes the web surface through", async () => {
+    const { sanitizePostHogCaptureResult } = await import("@/lib/analytics");
+    expect(
+      sanitizePostHogCaptureResult(capture({ app_surface: "web" }))?.properties,
+    ).toMatchObject({ app_surface: "web" });
   });
 
   it("drops an event whose surface global is missing or out of vocabulary", async () => {
@@ -1922,5 +1958,85 @@ describe("host lifecycle analytics schema", () => {
       await import("@/lib/analytics");
 
     expect(analyticsEventContractIsComplete()).toBe(true);
+  });
+});
+
+describe("the library's settings per shell", () => {
+  const KEY = "phc_test_project_key";
+
+  async function startAnalytics(web: boolean) {
+    vi.resetModules();
+    vi.stubEnv("MODE", "development");
+    vi.stubEnv("VITE_POSTHOG_KEY", KEY);
+    const { setWebApp } = await import("@/lib/mobile-app");
+    setWebApp(web);
+    const posthog = (await import("posthog-js")).default;
+    const analytics = await import("@/lib/analytics");
+    return { posthog, ...analytics };
+  }
+
+  afterEach(async () => {
+    const { setWebApp } = await import("@/lib/mobile-app");
+    setWebApp(false);
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    vi.resetModules();
+  });
+
+  it("keeps the desktop config off the website and adds two settings on it", async () => {
+    for (const web of [false, true]) {
+      const { posthog, Analytics, POSTHOG_CONFIG } = await startAnalytics(web);
+      const initSpy = vi
+        .spyOn(posthog, "init")
+        .mockImplementation(() => posthog);
+      vi.spyOn(posthog, "register").mockImplementation(() => undefined);
+      Analytics.getInstance();
+      expect(initSpy).toHaveBeenLastCalledWith(
+        KEY,
+        web
+          ? {
+              ...POSTHOG_CONFIG,
+              persistence: "localStorage",
+              persistence_name: "traycer-web-app",
+            }
+          : POSTHOG_CONFIG,
+      );
+      vi.restoreAllMocks();
+    }
+  });
+
+  // The real library. The account pages' "no" deletes `ph_<project key>_*`,
+  // and they share the website's address.
+  it("writes no cookie and no name with the project key in it on the website", async () => {
+    // Nothing leaves: queued sends die with the fake timers, direct ones here.
+    vi.useFakeTimers();
+    vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(
+      () => undefined,
+    );
+    vi.spyOn(window, "fetch").mockResolvedValue(new Response("{}"));
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    const cookiesBefore = document.cookie;
+
+    const { posthog, Analytics, AnalyticsEvent } = await startAnalytics(true);
+    // An instance another test already started would ignore this start.
+    expect(posthog.__loaded).toBe(false);
+    const captured: string[] = [];
+    const analytics = Analytics.getInstance();
+    posthog.on("eventCaptured", (event: CaptureResult) => {
+      captured.push(event.event);
+    });
+    analytics.track(AnalyticsEvent.TaskCreated, { mode: "chat" });
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(captured).toEqual(["task_created"]);
+    expect(document.cookie).toBe(cookiesBefore);
+    const names = [
+      ...Object.keys(window.localStorage),
+      ...Object.keys(window.sessionStorage),
+    ];
+    expect(names).toContain("ph_traycer-web-app");
+    expect(names.filter((name) => name.startsWith(`ph_${KEY}_`))).toEqual([]);
   });
 });

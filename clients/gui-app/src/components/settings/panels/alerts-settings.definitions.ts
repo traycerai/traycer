@@ -2,6 +2,7 @@ import { NOTIFICATION_SEVERITY_LABELS } from "@/lib/notifications/notification-s
 import {
   alwaysAvailable,
   isAlertsSystemGroupAvailable,
+  isBrowserAlertsRowAvailable,
   isPushPermissionRowAvailable,
   isSystemNotificationsRowAvailable,
 } from "@/lib/settings/settings-availability";
@@ -82,7 +83,8 @@ export const ALERTS = defineSettingsSection("alerts", {
     keywords: ["notify", "chime"],
   },
   // Where the OS keeps its own part: banner settings on the desktop, the push
-  // permission in the phone app. A shell with neither draws no card.
+  // permission in the phone app, the browser's permission on the website. A
+  // shell with none of them draws no card.
   system: {
     kind: "group",
     search: { anchor: "alerts-system" },
@@ -100,6 +102,16 @@ export const ALERTS = defineSettingsSection("alerts", {
     description: "Banners and badges are set in your operating system.",
     availableWhen: isSystemNotificationsRowAvailable,
     keywords: ["os", "native", "banner", "badge", "macos", "windows", "system"],
+  },
+  browserAlerts: {
+    kind: "row",
+    group: "system",
+    search: { anchor: "alerts-browser" },
+    label: "Browser alerts",
+    // The sentence reports the browser's permission, so it is the row's status.
+    description: null,
+    availableWhen: isBrowserAlertsRowAvailable,
+    keywords: ["browser", "banner", "permission", "allow", "blocked", "system"],
   },
   // No "on this device" qualifier: in this GUI "device" is the UI word for a
   // HOST, and "phone" is wrong on a tablet. The row only exists in the mobile

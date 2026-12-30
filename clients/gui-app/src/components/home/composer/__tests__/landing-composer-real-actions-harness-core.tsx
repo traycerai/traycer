@@ -333,6 +333,10 @@ function editorHandle(): ComposerPromptEditorHandle {
   };
 }
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
+
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => vi.fn(),
@@ -1079,7 +1083,7 @@ export function mountComposerWithDraftShell(
 export function mountComposerWithDraftSurface(
   draftId: string,
   companion: ReactNode | null,
-  binding: HostRuntimeBinding<HostRpcRegistry>,
+  binding: HostRuntimeBinding<HostRpcRegistry> | null,
 ): RenderResult {
   return renderComposer(draftId, companion, binding, "draft-surface");
 }

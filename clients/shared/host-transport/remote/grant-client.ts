@@ -1,3 +1,4 @@
+import { authnFetch } from "../../auth/authn-fetch";
 import { z } from "zod";
 import { attachGrantResponseSchema } from "@traycer/protocol/host/attach-grant";
 import { hostSessionGrantResponseSchema } from "@traycer/protocol/host/session-grant";
@@ -313,7 +314,7 @@ async function mintAttachGrantWithSignal(
   let response: Response;
   try {
     response = await untilAborted(
-      fetch(attachGrantUrl(authnBaseUrl, hostId), {
+      authnFetch(attachGrantUrl(authnBaseUrl, hostId), {
         method: "POST",
         headers: {
           Authorization: `Bearer ${bearerToken}`,
@@ -686,7 +687,7 @@ async function postHostRoute(
     let response: Response;
     try {
       response = await untilAborted(
-        fetch(url, {
+        authnFetch(url, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${signInToken}`,

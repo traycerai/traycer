@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useNavigate } from "@tanstack/react-router";
+import { useNavigate, useRouter } from "@tanstack/react-router";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { OnboardingDetectedAgents } from "@/components/onboarding/onboarding-detected-agents";
@@ -47,7 +47,11 @@ import {
   useStreamHostId,
   useStreamRuntimeBinding,
 } from "@/lib/host/stream-runtime-context";
-import { isMobileApp } from "@/lib/mobile-app";
+import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog";
+import { useNoOwnComputer } from "@/hooks/host/use-no-own-computer";
+import { readActiveEpicIdFromPath } from "@/lib/routes";
+import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
@@ -135,9 +139,13 @@ function useSetupEnd(rides: boolean): EndSetup {
 
 function useOpenDraft(): () => void {
   const navigate = useNavigate();
+  const router = useRouter();
   return useCallback(() => {
+    // A task opened by link is already under the setup.
+    if (readActiveEpicIdFromPath(router.state.location.pathname) !== null)
+      return;
     void navigate({ to: "/draft/new", replace: true });
-  }, [navigate]);
+  }, [navigate, router]);
 }
 
 function PhoneFirstRun(props: {
@@ -187,27 +195,35 @@ function ComputerFirstRun(props: {
   };
   // Of the window's own computer. The import screen asks the picked one again
   // before it offers anything.
-  const canImport = useSessionImportAvailable();
+  const noOwnComputer = useNoOwnComputer();
+  const canImport = useSessionImportAvailable() && !noOwnComputer;
+  useEffect(() => {
+    if (!isWebApp()) return;
+    return () => useAddHostDialogStore.getState().closeDialog();
+  }, []);
   const scopedBinding = useScopedHostBinding(scope);
   const ambientBinding = useHostBinding();
   const scopedStreamBinding = useScopedStreamBinding(scope);
   const ambientStreamBinding = use(StreamRuntimeContext);
   return (
-    <HostRuntimeContext.Provider value={scopedBinding ?? ambientBinding}>
-      <StreamRuntimeContext.Provider
-        value={scopedStreamBinding ?? ambientStreamBinding}
-      >
-        <SetupInTheBuilding
-          rides={props.rides}
-          end={props.end}
-          canImport={canImport}
-          scope={{ ...scope, hosts }}
-          hasExplicitPick={scopedHostId !== null}
-          recentIds={recentIds}
-          onSelectHost={selectHost}
-        />
-      </StreamRuntimeContext.Provider>
-    </HostRuntimeContext.Provider>
+    <>
+      {isWebApp() ? <AddHostDialog /> : null}
+      <HostRuntimeContext.Provider value={scopedBinding ?? ambientBinding}>
+        <StreamRuntimeContext.Provider
+          value={scopedStreamBinding ?? ambientStreamBinding}
+        >
+          <SetupInTheBuilding
+            rides={props.rides}
+            end={props.end}
+            canImport={canImport}
+            scope={{ ...scope, hosts }}
+            hasExplicitPick={scopedHostId !== null}
+            recentIds={recentIds}
+            onSelectHost={selectHost}
+          />
+        </StreamRuntimeContext.Provider>
+      </HostRuntimeContext.Provider>
+    </>
   );
 }
 
@@ -247,7 +263,7 @@ function SetupInTheBuilding(props: {
   // Left out when there is nothing to bring along, but never taken from under
   // somebody who is on it.
   const hasWork =
-    sawWork || sessions > 0 || (canImport && scan.state.phase === "scanning");
+    sawWork || (canImport && (sessions > 0 || scan.state.phase === "scanning"));
 
   const makeWayForTask = (): void => {
     end("completed", "work");
@@ -348,13 +364,14 @@ function AgentsPanel(props: {
   readonly usable: boolean;
 }): ReactNode {
   const { picker } = props;
+  const noOwnComputer = useNoOwnComputer();
   return (
     <div className="onboarding-provider-panel flex h-full min-h-0 w-full flex-col">
       <OnboardingHostPickerBar
         picker={picker}
         className="onboarding-device-picker"
       />
-      {props.usable ? (
+      {props.usable || noOwnComputer ? (
         <OnboardingDetectedAgents key={picker.scope.hostId} />
       ) : (
         <OnboardingHostUnavailableNotice picker={picker} refusal={null} />

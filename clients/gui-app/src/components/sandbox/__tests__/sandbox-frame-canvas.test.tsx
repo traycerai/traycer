@@ -75,6 +75,7 @@ function artifactSource(
 function runnerHost(): IRunnerHost {
   const bridge: SandboxArtifactBridge = {
     policySource: POLICY_SOURCE,
+    workerServing: null,
     artifactOrigin: ({ artifactId }: SandboxArtifactOriginParts) =>
       `traycer-sandbox://artifact-${artifactId}`,
     register: () => Promise.resolve(),

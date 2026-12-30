@@ -1128,6 +1128,7 @@ describe("Settings - Layout", () => {
           runnerHost: null,
           featureSettings: null,
           mobileApp: false,
+          webApp: false,
           phoneLayout: false,
           soundtrackOffered: false,
           soundtrackRecordingOffered: false,

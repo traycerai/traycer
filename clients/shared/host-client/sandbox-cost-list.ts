@@ -7,7 +7,7 @@ import {
 
 export const SANDBOX_COST_REFRESH_MS = 60_000;
 
-interface SandboxCostPrincipal {
+export interface SandboxCostPrincipal {
   readonly userId: string;
   readonly bearerToken: string;
   readonly isCurrent: () => boolean | Promise<boolean>;

@@ -301,6 +301,10 @@ import {
   WORKSPACE_FOLDERS_KEY,
 } from "@/stores/workspace/workspace-folders-store";
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
+
 const REMEMBERING_HOST = "host-remembering";
 const ALSO_REMEMBERING_HOST = "host-also-remembering";
 const BLANK_HOST = "host-blank";

@@ -284,14 +284,16 @@ vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => ({
 }));
 
 import {
-  AGENT_CHAT_NOTICE,
   ChatLowerInteractionSurfaces,
   type ChatLowerInteractionSurfacesProps,
   type ChatLowerAccessState,
   type ChatLowerInterviewState,
 } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
 import { ChatReadOnlyReasonContext } from "@/components/epic-canvas/renderers/chat-read-only-reason-context";
-import { chatPowersNotice } from "@/lib/bots-in-tasks/chat-powers";
+import {
+  AGENT_CHAT_NOTICE,
+  chatPowersNotice,
+} from "@/lib/bots-in-tasks/chat-powers";
 import { WORKSPACE_COMPOSER_READY } from "@/lib/composer/workspace-composer-availability";
 import { NO_PROVIDER_FALLBACK } from "@/components/chat/fallback/fallback-state";
 import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-context-core";

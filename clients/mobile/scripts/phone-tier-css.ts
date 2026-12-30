@@ -11,8 +11,8 @@ export const PHONE_LAYOUT_ONLY_CLASS = "traycer-phone-layout-only";
  * Repeats each hand-written phone tier under the installed app's class, so it
  * applies on every device there: at any width, and with a stylus, which Android
  * ranks as a fine pointer. `index.native.css` reaches Tailwind's variants and
- * cannot reach a query in a plain stylesheet. The browser tab has no such class
- * and keeps deciding by its window and pointer.
+ * cannot reach a query in a plain stylesheet. The website has no such class
+ * and decides by its window and pointer.
  */
 export function withPhoneTiersAtEveryWidth(css: string): string {
   let result = "";

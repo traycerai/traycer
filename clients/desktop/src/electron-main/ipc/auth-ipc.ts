@@ -75,7 +75,7 @@ import {
   verifyStepUpChallengeViaHttp,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
-import { registeredHostList } from "../host/registered-host-list";
+import { registeredHostList } from "@traycer-clients/shared/host-client/registered-host-list";
 import { verifyDesktopHostKey } from "../host/host-key-pins";
 import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
@@ -1499,6 +1499,7 @@ export function registerAuthIpc(
             offered: result.response.hosts,
             changedStaticKeys: admitted.changedStaticKeys,
             userId: session.profile?.userId,
+            staging: config.environment === "staging",
           }),
         };
       } finally {

@@ -24,6 +24,7 @@ const identity = vi.hoisted(() => ({ listeners: new Set<() => void>() }));
 /** Named so the case that lifts this mock can put it back. */
 const mockedIdentityModule = vi.hoisted(() => () => ({
   browserTabId: () => tabIdRef.value,
+  generateBrowserTabId: () => "page-test",
   subscribeBrowserTabId: (listener: () => void) => {
     identity.listeners.add(listener);
     return () => {

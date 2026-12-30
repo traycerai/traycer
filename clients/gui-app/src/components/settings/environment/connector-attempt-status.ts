@@ -1,7 +1,12 @@
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import { githubFailedAttemptTone } from "@traycer/protocol/environment/github-account-view";
+import { isWebApp } from "@/lib/mobile-app";
 import type { ConnectorTone } from "./connector-list-row";
-import { canCancelReturn, type ReturnView } from "./connector-return-broker";
+import {
+  BROWSER_NEEDS_CLICK,
+  canCancelReturn,
+  type ReturnView,
+} from "./connector-return-broker";
 
 export type AttemptPhase =
   | "failed"
@@ -72,23 +77,30 @@ export function attemptStatus(
     case "codes-spent":
       return { tone: "failed", line: COPY.tooManyCodes };
     case "browser-failed":
-      return { tone: "failed", line: COPY.browserFailed };
+      return {
+        tone: "failed",
+        line:
+          view.line === BROWSER_NEEDS_CLICK ? view.line : COPY.browserFailed,
+      };
     case "cancelling":
     case "choosing":
       return { tone: "busy", line: pending };
-    case "waiting": {
-      const instruction = "Finish connecting in your browser";
-      const line =
-        view.second && view.catalogueId !== "linear"
-          ? `${instruction} · ${COPY.oneMoreApproval(view.approvedPlace ?? view.workspace)}`
-          : instruction;
-      const copied = view.state.kind === "waiting" && view.state.copied;
-      return {
-        tone: "waiting",
-        line: copied ? `${line} · ${COPY.linkCopied}` : line,
-      };
-    }
+    case "waiting":
+      return { tone: "waiting", line: waitingLine(view, pending) };
   }
+}
+
+function waitingLine(view: ReturnView, pending: string): string {
+  // On the website the caller can ask for a code from the other tab.
+  const instruction = isWebApp()
+    ? pending
+    : "Finish connecting in your browser";
+  const line =
+    view.second && view.catalogueId !== "linear"
+      ? `${instruction} · ${COPY.oneMoreApproval(view.approvedPlace ?? view.workspace)}`
+      : instruction;
+  const copied = view.state.kind === "waiting" && view.state.copied;
+  return copied ? `${line} · ${COPY.linkCopied}` : line;
 }
 
 export function failedAttemptTone(

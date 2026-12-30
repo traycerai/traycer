@@ -20,9 +20,8 @@ export function authUserQueryOptions(
     meta: signInReadMeta(userId, null),
     queryFn: () => auth.fetchAuthenticatedUser(),
     enabled,
-    // Refetch on focus so a credit spend made elsewhere shows up on return; no
-    // polling - the panel's refresh button covers in-session changes.
-    refetchOnWindowFocus: true,
+    // A top-up in another tab can finish while the cached balance is fresh.
+    refetchOnWindowFocus: "always",
   });
 }
 

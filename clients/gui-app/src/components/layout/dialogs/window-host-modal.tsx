@@ -20,6 +20,7 @@ import {
 } from "@/components/host/client-update-required-action";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { getClientAppVersion } from "@/lib/app-version";
+import { isWebApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { usePressStartActivation } from "@/lib/host/press-start-activation";
@@ -602,17 +603,13 @@ function modalCopy(
     return { ...doorCoverCopy(variant), report: null };
   }
   if (variant.kind === "update-client") {
-    const { requirement } = variant;
     return {
       title: "Update Traycer to continue",
-      // Two bodies, split on whether the host could identify what this app is
-      // running. Naming the observed version is what makes the instruction
-      // checkable ("am I on 1.1.10?"); when the host could not read it, saying
-      // so is more honest than a sentence with a blank in it.
-      description:
-        requirement.observedClientAppVersion === null
-          ? "This Traycer installation is too old to identify a compatible generation. Install the latest Traycer app."
-          : `This host needs a newer Traycer generation. You are running ${requirement.observedClientAppVersion}; install the latest version.`,
+      description: isWebApp()
+        ? "This computer needs a newer version of Traycer. Reload the page to get it."
+        : installUpdateDescription(
+            variant.requirement.observedClientAppVersion,
+          ),
       report: {
         title: "Traycer app update required",
         message:
@@ -679,4 +676,16 @@ function modalCopy(
       code: "HOST_NONE_USABLE",
     },
   };
+}
+
+/**
+ * Two bodies, split on whether the host could identify what this app is
+ * running. Naming the observed version is what makes the instruction checkable
+ * ("am I on 1.1.10?"); when the host could not read it, saying so is more
+ * honest than a sentence with a blank in it.
+ */
+function installUpdateDescription(observedVersion: string | null): string {
+  return observedVersion === null
+    ? "This Traycer installation is too old to identify a compatible generation. Install the latest Traycer app."
+    : `This host needs a newer Traycer generation. You are running ${observedVersion}; install the latest version.`;
 }

@@ -358,6 +358,11 @@ jobs:
         run: |
           touch "$RUNNER_TEMP/build-start"
           scripts/pre_commit_workspace_checks.sh
+      # The release refuses a website build over this; here it is seen on the
+      # merge. It reads the output the step above built, when it built one.
+      - name: Check that nothing private or half-built is in the website's files
+        if: matrix.lane == 'build' && hashFiles('clients/web/dist/index.html') != ''
+        run: node scripts/check-web-build.mjs clients/web/dist
       # The build prunes the compiled modules it did not use, so the cache holds
       # one build's worth. A run that built no renderer used none and keeps all.
       - name: Keep only the compiled modules this build used

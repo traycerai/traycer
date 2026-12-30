@@ -83,8 +83,7 @@ import {
   advanceTopLevelSurfaceRecency,
   retainedTopLevelSurfaceKeys,
 } from "@/stores/tabs/top-level-surface-retention";
-import { StableTileSurfaceHost } from "@/components/epic-canvas/surface-host/stable-tile-surface-host";
-import { renderHostedChatSurfaceBody } from "@/components/epic-canvas/surface-host/hosted-chat-surface-body";
+import { hostedChatSurfaces } from "@/stores/tabs/kinds/surface-code";
 import { useRemeasureMovedSurfaces } from "@/components/epic-canvas/surface-host/use-remeasure-moved-surfaces";
 import {
   activateHostedTopLevelSurface,
@@ -418,7 +417,7 @@ function HostedTileSurfaceHostMount(props: {
         onPointerDownCapture={claimPointerDown}
         onPointerCancelCapture={activation.onPointerCancelCapture}
       >
-        <StableTileSurfaceHost renderRecordBody={renderHostedChatSurfaceBody} />
+        <hostedChatSurfaces.WhenLoaded />
       </div>
     </PaneActivationFocusIntentContext.Provider>
   );

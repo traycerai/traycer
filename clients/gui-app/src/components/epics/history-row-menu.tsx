@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Paintbrush, Pencil, Pin, SquareCheck, Trash2 } from "lucide-react";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
+import { CopyTaskLinkMenuItem } from "@/components/epics/copy-task-link-menu-item";
 import {
   HistoryOpenInBackgroundMenuItem,
   HistoryOpenInNewWindowMenuItem,
@@ -68,6 +69,12 @@ export function HistoryRowMenuItems(props: {
           <SquareCheck />
           Select
         </Item>
+      )}
+      {isPhase ? null : (
+        <CopyTaskLinkMenuItem
+          epicId={item.epicId}
+          menu={dropdown ? "dropdown" : "context"}
+        />
       )}
       {isPhase ? null : (
         <Item

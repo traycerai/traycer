@@ -5,8 +5,10 @@ import {
   type Sha256Hex,
 } from "@traycer-clients/shared/cloud-chat/bytes";
 import {
+  decodeComposerDraftHeadDocument,
   decodeDraftHeadDocument,
   DRAFT_HEAD_DOCUMENT_CORRUPTION_MESSAGES,
+  type ComposerDraftHeadDocumentResult,
   type DraftHeadDocumentCorruptionReason,
 } from "@traycer/protocol/persistence/draft/document";
 import type { DraftHeadReaderRecord } from "@traycer/protocol/persistence/draft/schemas";
@@ -22,8 +24,8 @@ export interface ReadCloudDraftOptions {
   readonly sha256Hex: Sha256Hex;
 }
 
-export type CloudDraftReadOutcome =
-  | { readonly kind: "ok"; readonly record: DraftHeadReaderRecord }
+type OutcomeOf<Record> =
+  | { readonly kind: "ok"; readonly record: Record }
   | { readonly kind: "unpublished" }
   | {
       readonly kind: "needs-newer-app";
@@ -42,9 +44,39 @@ export type CloudDraftReadOutcome =
       readonly diagnostic: string;
     };
 
-export async function readCloudDraft(
+export type CloudDraftReadOutcome = OutcomeOf<DraftHeadReaderRecord>;
+
+type DecodedHead<Record> =
+  | { readonly status: "ok"; readonly record: Record }
+  | {
+      readonly status: "corrupt";
+      readonly reason: DraftHeadDocumentCorruptionReason;
+      readonly message: string;
+      readonly diagnostic: string;
+    };
+
+export function readCloudDraft(
   options: ReadCloudDraftOptions,
 ): Promise<CloudDraftReadOutcome> {
+  return readHead(options, decodeDraftHeadDocument);
+}
+
+/** As {@link readCloudDraft}, for a draft that lives only in its cloud row. */
+export function readWholeCloudDraft(
+  options: ReadCloudDraftOptions,
+): Promise<OutcomeOf<WholeDraftRecord>> {
+  return readHead(options, decodeComposerDraftHeadDocument);
+}
+
+type WholeDraftRecord = Extract<
+  ComposerDraftHeadDocumentResult,
+  { readonly status: "ok" }
+>["record"];
+
+async function readHead<Record>(
+  options: ReadCloudDraftOptions,
+  decode: (document: string) => DecodedHead<Record>,
+): Promise<OutcomeOf<Record>> {
   const resolved = await options.port.resolveHead(options.identity);
   const { outcome } = resolved;
   if (outcome.status === "unpublished" || outcome.status === "missing") {
@@ -66,7 +98,7 @@ export async function readCloudDraft(
       diagnostic: `Head document hashes to ${documentDigest} but the row promises ${outcome.headSha256}`,
     };
   }
-  const decoded = decodeDraftHeadDocument(outcome.head);
+  const decoded = decode(outcome.head);
   if (decoded.status === "corrupt") {
     if (decoded.reason === "schema-rejected") {
       return {

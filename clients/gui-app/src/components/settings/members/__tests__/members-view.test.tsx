@@ -432,7 +432,7 @@ describe("MembersView", () => {
     await user.click(screen.getByTestId("members-plan-required-link"));
     expect(openLinkMock).toHaveBeenCalledTimes(1);
     expect(openLinkMock.mock.calls[0]?.[0]).toBe(
-      `${DASHBOARD_ORIGIN}/team/acme/billing`,
+      `${DASHBOARD_ORIGIN}/dashboard/team/acme/billing`,
     );
   });
 

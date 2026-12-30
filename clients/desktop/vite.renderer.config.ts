@@ -11,6 +11,7 @@ import {
   type UserConfig,
 } from "vite";
 import { asciiOnlyOutput } from "../gui-app/vite/ascii-only-output";
+import { PDFJS_ASSET_DIR } from "../gui-app/src/components/epic-canvas/pdf-preview/pdf-asset-dir";
 import { launchCover } from "../gui-app/vite/launch-cover";
 import { pdfjsAssets } from "../gui-app/vite/pdfjs-assets";
 import { sandboxAssets } from "../gui-app/vite/sandbox-assets";
@@ -220,7 +221,7 @@ export default defineConfig((): UserConfig => {
       }),
       react(),
       tailwindcss(),
-      pdfjsAssets(),
+      pdfjsAssets(PDFJS_ASSET_DIR),
       sandboxAssets(),
       unicodeLicense(),
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine

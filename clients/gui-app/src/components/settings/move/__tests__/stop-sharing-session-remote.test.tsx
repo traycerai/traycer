@@ -9,7 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as sonner from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 
@@ -869,6 +869,10 @@ describe("StopSharingSession over the real remote session", () => {
       major: 1,
       minor: 1,
     });
+    // The first relay redial waits up to a second, the whole `waitFor` limit:
+    // pin the spread to 0.
+    const firstRedialSpread = vi.spyOn(Math, "random").mockReturnValue(0);
+    onTestFinished(() => firstRedialSpread.mockRestore());
     harness.relay.dropCurrentConnection();
     await vi.waitFor(() => expect(harness.relay.openBearers).toHaveLength(2));
     await vi.waitFor(() => expect(harness.session.isReady()).toBe(true));

@@ -38,7 +38,10 @@ import {
   utf8Bytes,
   type Sha256Hex,
 } from "@traycer-clients/shared/cloud-chat/bytes";
-import { SignedInUser, type StoredSignInSource } from "./signed-in-user";
+import {
+  SignedInUser,
+  type StoredSignInSource,
+} from "@traycer-clients/shared/auth/signed-in-user";
 
 const POLL_INTERVAL_MS = 30_000;
 const RETRY_DELAYS_MS: readonly number[] = [2_000, 5_000, 15_000];

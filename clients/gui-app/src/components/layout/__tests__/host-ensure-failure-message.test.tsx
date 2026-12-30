@@ -268,7 +268,7 @@ function mountRealChainWithNarrator(
               <DefaultHostReadyGate>
                 <main>app</main>
               </DefaultHostReadyGate>
-              <WindowHostModalHost bypassed={false} />
+              <WindowHostModalHost bypassed={false} taskOrStartPage={false} />
             </HostReadinessControllerProvider>
           </HostCompatibilityProvider>
         </HostRuntimeProvider>

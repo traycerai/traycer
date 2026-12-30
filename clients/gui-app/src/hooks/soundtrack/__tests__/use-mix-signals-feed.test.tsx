@@ -149,7 +149,7 @@ function buildRouter(initialPath: string) {
     validateSearch: (raw) => systemTabOverlaySearchSchema.parse(raw),
     component: Probe,
   });
-  const paths = ["/", "/epics/$epicId/$tabId"];
+  const paths = ["/", "/task/$epicId/$tabId"];
   return createRouter({
     routeTree: root.addChildren(
       paths.map((path) =>
@@ -247,7 +247,7 @@ describe("useMixSignalsFeed", () => {
   });
 
   it("reads the settings overlay off the location's search", async () => {
-    await mountAt("/epics/epic-1/tab-1?settingsOverlay=true");
+    await mountAt("/task/epic-1/tab-1?settingsOverlay=true");
     expect(lastPublished().view).toBe("settings");
   });
 
@@ -255,7 +255,7 @@ describe("useMixSignalsFeed", () => {
     const router = await mountAt("/");
     expect(lastPublished().view).toBe("home");
     await act(async () => {
-      router.history.push("/epics/epic-1/tab-1");
+      router.history.push("/task/epic-1/tab-1");
       await router.load();
     });
     expect(lastPublished().view).toBe("task");

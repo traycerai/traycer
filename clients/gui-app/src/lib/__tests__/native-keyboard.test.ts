@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setWebApp } from "@/lib/mobile-app";
 import {
   getNativeKeyboardState,
   readNativeKeyboardInsetPx,
@@ -91,6 +92,16 @@ describe("readNativeKeyboardInsetPx", () => {
     document.documentElement.style.setProperty("--keyboard-inset", "336px");
 
     expect(readNativeKeyboardInsetPx()).toBe(336);
+  });
+
+  it("reads 0 on the website, whose layout writes the variable too", () => {
+    document.documentElement.style.setProperty("--keyboard-inset", "336px");
+    setWebApp(true);
+    try {
+      expect(readNativeKeyboardInsetPx()).toBe(0);
+    } finally {
+      setWebApp(false);
+    }
   });
 
   it("reads 0 where nothing publishes it and while the keyboard is closed", () => {

@@ -25,7 +25,7 @@ describe("initialRouteForWindowSnapshot", () => {
         ],
         activeTabId: "tab-b",
       }),
-    ).toBe("/epics/epic-b/tab-b");
+    ).toBe("/task/epic-b/tab-b");
   });
 
   it("restores the active landing draft when active epic and draft markers are both valid", () => {
@@ -69,7 +69,7 @@ describe("initialRouteForWindowSnapshot", () => {
         ],
         activeLandingDraftId: "missing-draft",
       }),
-    ).toBe("/epics/epic-a/tab-a");
+    ).toBe("/task/epic-a/tab-a");
   });
 
   it("restores the active landing draft when no active epic tab exists", () => {
@@ -150,7 +150,7 @@ describe("initialRouteForWindowSnapshot", () => {
           ],
           activeLandingDraftId: "draft-a",
         }),
-      ).toBe("/epics/epic-a/tab-a");
+      ).toBe("/task/epic-a/tab-a");
     },
   );
 
@@ -182,7 +182,7 @@ describe("initialRouteForWindowSnapshot", () => {
         epicTabs: [{ id: "tab / one", epicId: "epic / one", name: "Alpha" }],
         activeTabId: "tab / one",
       }),
-    ).toBe("/epics/epic%20%2F%20one/tab%20%2F%20one");
+    ).toBe("/task/epic%20%2F%20one/tab%20%2F%20one");
     expect(
       initialRouteForWindowSnapshot({
         ...EMPTY_SNAPSHOT,
@@ -231,7 +231,7 @@ describe("initialRouteForRestoredWindow", () => {
     });
 
     expect(initialRouteForRestoredWindow(windows, "window-a")).toBe(
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
     );
   });
 });

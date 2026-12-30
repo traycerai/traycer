@@ -103,7 +103,7 @@ import {
 } from "@/components/layout/shell/phone-shell";
 
 function routerForEpic(epicId: string): KeybindingRouter {
-  const pathname = `/epics/${epicId}/${epicId}`;
+  const pathname = `/task/${epicId}/${epicId}`;
   return {
     getPathname: () => pathname,
     navigateHome: () => undefined,
@@ -144,7 +144,7 @@ describe("phone-shell", () => {
       .getState()
       .seedEpic(epicId, { tabId: epicId, name: "Task One" }, []);
     seedActiveEpicTabInTabsStore(epicId);
-    routerState.pathname = `/epics/${epicId}/${epicId}`;
+    routerState.pathname = `/task/${epicId}/${epicId}`;
     mockUnsynced.epicIds.add(epicId);
 
     render(<PhoneTabCommands />);

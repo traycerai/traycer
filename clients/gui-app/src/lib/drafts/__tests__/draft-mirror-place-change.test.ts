@@ -25,6 +25,11 @@ import {
 } from "@/lib/composer/landing-image-store";
 import { pendingIngestImageHashRoots } from "@/lib/composer/pending-ingest-image-roots";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
+import { setWebApp } from "@/lib/mobile-app";
+import {
+  installFakeWebLocks,
+  type FakeWebLocks,
+} from "@/lib/persist/test-support/fake-web-locks";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import {
   acquireDraftMirrorSession,
@@ -4572,6 +4577,39 @@ describe("a question's cleared answers on a personal computer", () => {
     expect(computer.checkedDeletes).toEqual([]);
     expect(computer.deletes).toContain(draftId);
     expect(QUESTION.held()).toBeNull();
+  });
+});
+
+describe("a cloud save conflict on a text whose page is gone", () => {
+  let locks: FakeWebLocks;
+
+  beforeEach(() => {
+    locks = installFakeWebLocks();
+  });
+
+  afterEach(() => {
+    setWebApp(false);
+    locks.releaseAll();
+    locks.restore();
+  });
+
+  it("keeps another device's text that arrives between the question and the save", async () => {
+    cloud.put(COMPOSER.document("draft-old", 1, "first"));
+    await openInCloud();
+    // Saved by a page that names no author.
+    COMPOSER.type(COMPUTER, "typed here");
+    setWebApp(true);
+    cloud.handlers.save = (request) => {
+      cloud.handlers.save = (again) => cloud.serve.save(again);
+      cloud.put(COMPOSER.document("draft-old", 2, "from the phone"));
+      return cloud.serve.save(request);
+    };
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    const text = JSON.stringify(cloud.document("draft-old")?.portable);
+    expect(text).toContain("from the phone");
+    expect(text).toContain("typed here");
+    expect(COMPOSER.held()).toMatchObject({ unsaved: false });
   });
 });
 

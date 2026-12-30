@@ -3,7 +3,7 @@ import { KeyboardResize } from "@capacitor/keyboard";
 import { checkoutCommit } from "./scripts/checkout-commit";
 import { resolveMobileEnvironment } from "./scripts/mobile-environment";
 import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
-import { mobileSentryReleaseFromEnv } from "./scripts/sentry-upload";
+import { sentryReleaseFromEnv } from "./scripts/sentry-upload";
 import platformFloor from "./platform-floor.json";
 
 /**
@@ -67,9 +67,9 @@ function nativeCrashReporting(env: NodeJS.ProcessEnv): {
   environment: string;
   commit: string;
 } {
-  const dsn = sentryDsnFromEnv(env);
+  const dsn = sentryDsnFromEnv(env, "TRAYCER_MOBILE_SENTRY_DSN");
   const environment = resolveMobileEnvironment(env.TRAYCER_MOBILE_ENV);
-  const release = mobileSentryReleaseFromEnv(env);
+  const release = sentryReleaseFromEnv("traycer-mobile", env);
   if (dsn.length > 0 && release.length === 0) {
     throw new Error(
       "VITE_APP_VERSION is required with TRAYCER_MOBILE_SENTRY_DSN: it names the native Sentry release",

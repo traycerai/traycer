@@ -1,4 +1,5 @@
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
+import { setWebApp } from "@/lib/mobile-app";
 import {
   afterEach,
   beforeEach,
@@ -2746,6 +2747,44 @@ describe("DraftMirrorSession", () => {
       session.close();
     },
   );
+
+  it("sends nothing on the website when the draft became clean during preparation", async () => {
+    setWebApp(true);
+    onTestFinished(() => setWebApp(false));
+    const write = landingWrite("sent-by-another-tab", 0);
+    const dirty = new Set([write.draftId]);
+    let upsertCount = 0;
+    const session = new DraftMirrorSession({
+      hostId: HOST_ID,
+      rpc: createRpc({
+        list: () => Promise.resolve(listResponse([], 1, [])),
+        upsert: () => {
+          upsertCount += 1;
+          return Promise.resolve({
+            draft: landingDocument({ draftId: write.draftId, revision: 1 }),
+          });
+        },
+        delete: () => Promise.resolve({ deleted: true }),
+      }),
+      streamClient: createStreamHarness().client,
+      sink: createSink({
+        dirty,
+        writes: [{ write, generation: 1 }],
+        pendingDeletes: new Set(),
+        prepareWrite: (_hostId, prepared) => {
+          dirty.delete(write.draftId);
+          return Promise.resolve(prepared);
+        },
+      }),
+      timing: { debounceMs: 0, maxWaitMs: 0 },
+      now: () => 0,
+    });
+
+    await session.flush([write.draftId]);
+
+    expect(upsertCount).toBe(0);
+    session.close();
+  });
 
   it("upserts a landing draft created after bootstrap by adopting on the sync path", async () => {
     const { status, contextMetadata } = useAuthStore.getState();

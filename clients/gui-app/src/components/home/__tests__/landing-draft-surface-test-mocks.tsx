@@ -15,7 +15,7 @@ import {
   registerComposerFocus,
 } from "@/lib/composer/composer-focus-registry";
 import { registerTerminalFocus } from "@/lib/terminals/terminal-focus-registry";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isPhoneAppOrTouchWebsite } from "@/lib/phone-app-or-touch-website";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 
 /**
@@ -133,8 +133,8 @@ vi.mock("@/components/home/composer/landing-composer", () => ({
       if (
         activityEnabled &&
         // Mirrors the real editor's own gate: becoming active is not a user
-        // gesture, so the installed mobile app never takes focus from it.
-        !isMobileApp() &&
+        // gesture, so a phone never takes focus from it.
+        !isPhoneAppOrTouchWebsite() &&
         !paneActivationFocusIntent.shouldYieldAutoFocus() &&
         (focusScope === null ||
           document.activeElement === null ||

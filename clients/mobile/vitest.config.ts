@@ -16,6 +16,7 @@ const bakedConfig = {
   signInUrl: "http://127.0.0.1:1/sign-in",
   relayBaseUrl: "ws://127.0.0.1:1",
   poolBaseUrl: "",
+  webAppBaseUrl: null,
   hostLabel: "Traycer Mobile (vitest)",
   returnScheme: "traycer-dev",
   sentryDsn: "",

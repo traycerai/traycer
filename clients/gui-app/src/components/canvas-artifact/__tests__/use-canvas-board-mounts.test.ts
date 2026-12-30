@@ -42,6 +42,18 @@ describe("useCanvasBoardMounts", () => {
     },
   );
 
+  it("lets every board in when none can open", () => {
+    const desired = new Set([A, B, C, D, "boards/e.html"]);
+    const { result } = renderHook(() => useCanvasBoardMounts(desired, true));
+
+    for (const path of desired)
+      act(() => {
+        result.current.onBoardStatus(path, "unsupported");
+      });
+
+    expect(result.current.liveBoards).toEqual(desired);
+  });
+
   it.each(["loading", "disposed"] as const)(
     "ignores a %s status and keeps the slot occupied",
     (status) => {

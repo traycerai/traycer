@@ -457,6 +457,74 @@ describe("set-deploy-target scripts", () => {
   });
 });
 
+/** Renames the fixture stamp to the identity a production build checks for. */
+function asProductionStamp(input: Record<string, unknown>): void {
+  delete input.serviceLabelId;
+  delete input.hostInstallRoot;
+  Object.assign(input, {
+    target: "production",
+    environment: "production",
+    sentryEnvironment: "production",
+    cliFeedTag: "cli-manifest",
+    hostDiscoveryTag: "released-host-versions",
+    cliInstallRoot: "~/.traycer/cli",
+    windowsTaskName: "\\Traycer\\Host",
+    appId: "ai.traycer.desktop",
+    productName: "Traycer",
+    protocolScheme: "traycer",
+    releaseChannel: "stable",
+    credentialEnvironmentVariable: null,
+    credentialSources: [],
+    authorizedOrigins: [],
+    mac: {
+      bundleName: "Traycer",
+      helperBundleId: "ai.traycer.desktop.host",
+      launchAgentLabel: "ai.traycer.host.agent",
+    },
+    windows: {
+      appUserModelId: "ai.traycer.desktop",
+      executableName: "Traycer",
+      installerDisplayName: "Traycer",
+    },
+  });
+}
+
+describe("set-deploy-target web app address", () => {
+  it.each(["staging", "production"])(
+    "stamps the target's address for %s, and nothing when it has none",
+    (target) => {
+      const args = (fixture: Fixture) => [
+        `--target=${target}`,
+        `--target-input=${fixture.targetInputPath}`,
+      ];
+      const writeInput = (fixture: Fixture, webAppBaseUrl: string | null) => {
+        const input = stamp() as {
+          cloud: Record<string, unknown>;
+        };
+        if (target === "production") asProductionStamp(input);
+        if (webAppBaseUrl !== null) input.cloud.webAppBaseUrl = webAppBaseUrl;
+        writeFileSync(fixture.targetInputPath, JSON.stringify(input), "utf8");
+      };
+      const without = createFixture("desktop");
+      writeInput(without, null);
+      expect(run(without, args(without))).toMatchObject({
+        status: 0,
+        stderr: "",
+      });
+      expect(readFileSync(without.configPath, "utf8")).toContain(
+        'webAppBaseUrl: ""',
+      );
+
+      const fixture = createFixture("desktop");
+      writeInput(fixture, "https://app.example");
+      expect(run(fixture, args(fixture)).status).toBe(0);
+      expect(readFileSync(fixture.configPath, "utf8")).toContain(
+        'webAppBaseUrl: "https://app.example"',
+      );
+    },
+  );
+});
+
 describe("set-deploy-target IAP service-account key", () => {
   const stagingArgs = (fixture: Fixture) => [
     "--target=staging",

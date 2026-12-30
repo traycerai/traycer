@@ -1,6 +1,6 @@
 import { canonicalChord, type ChordString } from "@/lib/keybindings/chord";
 import { isMac } from "@/lib/keybindings/platform";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { soundtrackOffered } from "@/lib/soundtrack/manifest";
 
 /**
@@ -145,13 +145,51 @@ export interface ActionMeta {
 }
 
 /**
- * The platform-effective default chord for an action (`null` when unbound), in
- * canonical form for a `chord` action (a `digit` action's is a modifier mask).
+ * The website's own defaults, for the actions whose desktop chord belongs to
+ * the browser: one it never hands to a page (new tab, close tab), or one people
+ * press every day to use their browser (address bar, bookmark, history, back).
+ * Control+Option on a Mac and Alt+Shift elsewhere, like the model picker's.
+ */
+export const WEB_DEFAULT_CHORDS: Readonly<
+  Partial<Record<ActionId, ActionDefaultChord>>
+> = {
+  "epic.new": { mac: "ctrl+alt+n", other: "alt+shift+n" },
+  "tab.new": { mac: "ctrl+alt+t", other: "alt+shift+t" },
+  "tab.close": { mac: "ctrl+alt+w", other: "alt+shift+w" },
+  "epic.close": { mac: "ctrl+alt+q", other: "alt+shift+q" },
+  "tab.reopen": { mac: "ctrl+alt+r", other: "alt+shift+r" },
+  "epic.next": { mac: "ctrl+alt+]", other: "alt+shift+]" },
+  "epic.prev": { mac: "ctrl+alt+[", other: "alt+shift+[" },
+  "tab.next": { mac: "ctrl+alt+.", other: "alt+shift+." },
+  "tab.prev": { mac: "ctrl+alt+,", other: "alt+shift+," },
+  "group.focus.up": { mac: "ctrl+alt+arrowup", other: "mod+alt+arrowup" },
+  "group.focus.down": { mac: "ctrl+alt+arrowdown", other: "mod+alt+arrowdown" },
+  "group.focus.left": { mac: "ctrl+alt+arrowleft", other: "mod+alt+arrowleft" },
+  "group.focus.right": {
+    mac: "ctrl+alt+arrowright",
+    other: "mod+alt+arrowright",
+  },
+  "group.focus-editor": { mac: "ctrl+alt+l", other: "alt+shift+l" },
+  "group.split.horizontal": { mac: "ctrl+alt+d", other: "alt+shift+d" },
+  "group.split.vertical": { mac: "ctrl+alt+e", other: "alt+shift+e" },
+  "app.terminal.toggle": { mac: "ctrl+alt+j", other: "alt+shift+j" },
+  "app.terminal.new": { mac: "ctrl+alt+k", other: "alt+shift+k" },
+  "app.terminal.maximize": { mac: "ctrl+alt+u", other: "alt+shift+u" },
+  "app.browser.new": { mac: "ctrl+alt+o", other: "alt+shift+o" },
+  "app.notifications.open": { mac: "ctrl+alt+b", other: "alt+shift+b" },
+  "app.history.open": { mac: "ctrl+alt+y", other: "alt+shift+y" },
+};
+
+/**
+ * The default chord for an action in this shell and on this platform (`null`
+ * when unbound), in canonical form for a `chord` action (a `digit` action's is
+ * a modifier mask).
  */
 export function resolveActionDefaultChord(
   meta: ActionMeta,
 ): ChordString | null {
-  return resolveChord(meta, meta.defaultChord);
+  const web = isWebApp() ? WEB_DEFAULT_CHORDS[meta.id] : undefined;
+  return resolveChord(meta, web ?? meta.defaultChord);
 }
 
 /** The platform-effective secondary chord for an action, if one exists. */

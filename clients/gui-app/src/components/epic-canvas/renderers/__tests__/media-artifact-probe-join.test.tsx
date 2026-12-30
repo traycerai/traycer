@@ -77,6 +77,7 @@ const BYTE: EpicReadArtifactObjectResponse = {
 function shellBridge(registered: string[]): SandboxArtifactBridge {
   return {
     policySource: "traycer-sandbox:",
+    workerServing: null,
     artifactOrigin: ({ artifactId }) =>
       `traycer-sandbox://artifact-${artifactId}`,
     register: (mountId) => {

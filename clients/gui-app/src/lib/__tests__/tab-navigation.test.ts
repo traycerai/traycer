@@ -184,7 +184,7 @@ describe("tab navigation single-path contract", () => {
       stripOrder: [{ kind: "epic", id: tabId }],
       systemTabs: { history: null, settings: null },
     });
-    const recorded = buildRecordingRouter("/epics/other/other-tab");
+    const recorded = buildRecordingRouter("/task/other/other-tab");
 
     const handled = dispatchEpicDigit(recorded.router, 1);
 
@@ -203,7 +203,7 @@ describe("tab navigation single-path contract", () => {
       stripOrder: [{ kind: "draft", id: draftId }],
       systemTabs: { history: null, settings: null },
     });
-    const recorded = buildRecordingRouter("/epics/foo/foo-tab");
+    const recorded = buildRecordingRouter("/task/foo/foo-tab");
 
     dispatchEpicDigit(recorded.router, 1);
 
@@ -252,7 +252,7 @@ describe("tab navigation single-path contract", () => {
       stripOrder: [epicRef],
       systemTabs: { history: null, settings: null },
     });
-    const recorded = buildRecordingRouter(`/epics/epic-4/${tabId}`);
+    const recorded = buildRecordingRouter(`/task/epic-4/${tabId}`);
 
     const handled = dispatchEpicDigit(recorded.router, 1);
 
@@ -288,7 +288,7 @@ describe("tab navigation single-path contract", () => {
       stripOrder: [refA, refB],
       systemTabs: { history: null, settings: null },
     });
-    const recorded = buildRecordingRouter(`/epics/epic-a/${a}`);
+    const recorded = buildRecordingRouter(`/task/epic-a/${a}`);
 
     expect(dispatchAction("epic.next", recorded.router)).toBe(true);
     expect(recorded.intents).toHaveLength(1);
@@ -321,7 +321,7 @@ describe("tab navigation single-path contract", () => {
       stripOrder: [epicRef],
       systemTabs: { history: null, settings: null },
     });
-    const recorded = buildRecordingRouter(`/epics/epic-5/${tabId}`);
+    const recorded = buildRecordingRouter(`/task/epic-5/${tabId}`);
     const closeSpy = vi.spyOn(useEpicCanvasStore.getState(), "closeTab");
 
     expect(dispatchAction("epic.close", recorded.router)).toBe(false);

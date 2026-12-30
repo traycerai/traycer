@@ -1,7 +1,7 @@
 import { useMemo } from "react";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { getFeatureSettingsBridge } from "@/lib/desktop-feature-settings";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { soundtrackOffered } from "@/lib/soundtrack/manifest";
 import { desktopRecordingChannel } from "@/lib/soundtrack/recording-bridge";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
@@ -13,8 +13,8 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
  * same way for a panel and for the search box so the two can never disagree.
  *
  * `OrNull` because the search rail and several panels also render in
- * host-less shells, where "no bridges" is the true answer. The two window-level
- * facts - `isMobileApp()` and the feature-settings bridge - are read on every
+ * host-less shells, where "no bridges" is the true answer. The window-level
+ * facts - `isMobileApp()`, `isWebApp()` and the feature-settings bridge - are read on every
  * render rather than held in a module constant, and the result is memoized on
  * their values so a consumer can key its own memo on the context.
  * `phoneLayout`, `soundtrackOn` and `tracyOn` are subscribed rather than read,
@@ -24,6 +24,7 @@ export function useSettingsAvailabilityContext(): SettingsAvailabilityContext {
   const runnerHost = useRunnerHostOrNull();
   const featureSettings = getFeatureSettingsBridge();
   const mobileApp = isMobileApp();
+  const webApp = isWebApp();
   const phoneLayout = useIsMobileViewport();
   const offered = soundtrackOffered();
   const recordingOffered = desktopRecordingChannel() !== null;
@@ -34,6 +35,7 @@ export function useSettingsAvailabilityContext(): SettingsAvailabilityContext {
       runnerHost,
       featureSettings,
       mobileApp,
+      webApp,
       phoneLayout,
       soundtrackOffered: offered,
       soundtrackRecordingOffered: recordingOffered,
@@ -44,6 +46,7 @@ export function useSettingsAvailabilityContext(): SettingsAvailabilityContext {
       runnerHost,
       featureSettings,
       mobileApp,
+      webApp,
       phoneLayout,
       offered,
       recordingOffered,

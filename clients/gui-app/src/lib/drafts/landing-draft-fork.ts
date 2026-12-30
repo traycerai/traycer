@@ -61,6 +61,6 @@ function forkInPlace(sourceId: string, preserveSource: boolean): string | null {
   )
     return null;
   if (preserveSource) store.dropLocalMirror(sourceId);
-  else store.applyHostDelete(sourceId);
+  else store.endForkedDraft(sourceId);
   return nextId;
 }

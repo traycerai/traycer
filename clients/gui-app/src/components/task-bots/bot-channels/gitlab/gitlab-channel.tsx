@@ -304,7 +304,7 @@ function FailedAttemptRow(props: {
 
 function attemptBelow(
   codeView: ReturnView | null,
-  onCloseCode: () => void,
+  onCloseCode: (() => void) | null,
   notice: string | null,
 ): ReactNode {
   if (codeView !== null)
@@ -347,7 +347,7 @@ function AttemptRow(props: {
       tone={status.tone === "failed" ? "attention" : ATTEMPT_TONES[status.tone]}
       text={status.line}
       actions={
-        code.view === null ? (
+        !code.asked ? (
           <AttemptWaysOn
             look="row"
             view={view}

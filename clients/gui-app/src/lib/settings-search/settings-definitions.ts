@@ -136,7 +136,8 @@ export interface SettingsRowInput<Group extends string, Target extends string> {
   /**
    * The static description — both what the row shows (unless a call site
    * passes a `status`) and the searchable copy. `null` when the row has no
-   * fixed sentence: its live one goes in `status`.
+   * fixed sentence: its live one goes in `status`. Read when it is shown or
+   * searched, like the label, so words that differ per shell are a getter.
    */
   readonly description: string | null;
   /** The row's own gate; its group's is composed in. */
@@ -338,8 +339,12 @@ export function defineSettingsSection<
       region: null,
       kind: definition.kind === "row" ? "setting" : "group",
       availableWhen: definition.availableWhen,
-      label: definition.label,
-      description: definition.description,
+      get label() {
+        return definition.label;
+      },
+      get description() {
+        return definition.description;
+      },
       group: breadcrumbFor(definition, byKey),
       keywords: foldKeywords(
         definition.keywords,
@@ -407,8 +412,12 @@ function defineMember(
     group: member.group,
     search,
     anchor,
-    label: member.label,
-    description: member.description,
+    get label() {
+      return member.label;
+    },
+    get description() {
+      return member.description;
+    },
     keywords: member.keywords,
     availableWhen: withinPage(
       pageAvailability,

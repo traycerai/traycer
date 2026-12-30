@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { CanvasProofRoute } from "./settings-dev-canvas-proof-route-components";
+import { CanvasProofPanel } from "@/components/settings/panels/developer-proof-panels";
 export const Route = createFileRoute("/settings/dev-canvas-proof")({
-  component: CanvasProofRoute,
+  component: CanvasProofPanel,
 });

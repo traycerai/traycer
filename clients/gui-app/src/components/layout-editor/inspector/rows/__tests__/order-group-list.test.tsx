@@ -81,6 +81,7 @@ function formContext(
     values: values(),
     arrangement: arrangementValue,
     shell: {
+      webApp: false,
       runnerHost: null,
       featureSettings: null,
       soundtrackOffered: false,

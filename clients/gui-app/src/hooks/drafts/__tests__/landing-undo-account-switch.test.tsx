@@ -222,7 +222,7 @@ it("expires a skipped Undo once and releases its account listener", async () => 
     preferenceStorage.applyDesktopClear(result);
   });
 
-  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
 
   await screen.findByText("Undo skipped. You typed something new here.");
   expect(edits().filter((edit) => edit.kind === "finish-undo")).toEqual([

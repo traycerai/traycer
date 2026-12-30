@@ -132,6 +132,11 @@ export function pruneChatGreetings(
   }));
 }
 
+/** Every chat's: the website's clean-up for a person who is gone. */
+export function forgetAllChatGreetings(): void {
+  useChatGreetingStore.setState({ byChatId: {} });
+}
+
 export function readChatGreeting(chatId: string): ChatGreeting | null {
   return greetingIn(useChatGreetingStore.getState().byChatId, chatId);
 }

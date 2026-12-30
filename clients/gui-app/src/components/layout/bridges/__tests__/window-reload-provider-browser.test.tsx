@@ -1,9 +1,19 @@
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
+import {
+  leavePageOnPurpose,
+  reloadRendererWindow,
+} from "@/lib/windows/browser-unload-protection";
+import { ComposerPromptEditor } from "@/components/chat/composer/composer-prompt-editor";
+import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
+import {
+  editableIn,
+  editorOf,
+} from "@/components/chat/composer/__tests__/composer-editor-dom-support";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { createFakeRunnerHost } from "../../../../../__tests__/create-fake-runner-host";
 import {
@@ -186,5 +196,125 @@ describe("WindowReloadProvider browser unload protection", () => {
       window.dispatchEvent(unload);
     });
     expect(unload.defaultPrevented).toBe(true);
+  });
+});
+
+function MessageBox(): ReactNode {
+  const [pickerStore] = useState(() => createComposerPickerStore());
+  return (
+    <ComposerPromptEditor
+      ref={null}
+      initialContent={{ type: "doc", content: [{ type: "paragraph" }] }}
+      initialSelection={null}
+      pickerStore={pickerStore}
+      placeholder="Ask anything"
+      editorClassName={undefined}
+      isActive={false}
+      disabled={false}
+      slashProviderId="claude"
+      hasPastedImageBytes={null}
+      ingestPastedComposerImages={null}
+      stabilizeImageAttachmentCaret={false}
+      onDocumentChange={() => undefined}
+      onSelectionChange={() => undefined}
+      onSubmit={() => undefined}
+      onPaste={() => undefined}
+      onDragOver={() => undefined}
+      onDrop={() => undefined}
+      onKeyDown={undefined}
+      onFocus={() => undefined}
+      onBlur={() => undefined}
+      onEditorReady={null}
+    />
+  );
+}
+
+/** Whether the browser would ask "leave this page?" right now. */
+function asks(): boolean {
+  const event = beforeUnloadEvent();
+  act(() => {
+    window.dispatchEvent(event);
+  });
+  return event.defaultPrevented;
+}
+
+describe("asking before leaving on the website", () => {
+  beforeEach(() => {
+    setWebApp(true);
+  });
+
+  afterEach(() => {
+    setWebApp(false);
+  });
+
+  function renderPage(): { readonly container: HTMLElement } {
+    return render(
+      <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
+        <WindowReloadProvider>
+          <div data-terminal-host>
+            <textarea aria-label="terminal" />
+          </div>
+          <MessageBox />
+        </WindowReloadProvider>
+      </RunnerHostProvider>,
+    );
+  }
+
+  it("asks while a terminal has the focus", () => {
+    renderPage();
+    const terminal = screen.getByRole("textbox", { name: "terminal" });
+
+    expect(asks()).toBe(false);
+    act(() => {
+      terminal.focus();
+    });
+    expect(asks()).toBe(true);
+    act(() => {
+      terminal.blur();
+    });
+    expect(asks()).toBe(false);
+  });
+
+  it.each([
+    { what: "text", content: "half a thought" },
+    {
+      what: "an attachment alone",
+      content: { type: "imageAttachment", attrs: { id: "image-1" } },
+    },
+  ])(
+    "asks for $what in a message box, and stops listening once it is empty",
+    ({ content }) => {
+      const removeListener = vi.spyOn(window, "removeEventListener");
+      const { container } = renderPage();
+      const editor = editorOf(editableIn(container));
+
+      // The grey hint of an empty box is not content.
+      expect(asks()).toBe(false);
+      act(() => {
+        editor.commands.insertContent(content);
+      });
+      expect(asks()).toBe(true);
+      act(() => {
+        editor.commands.clearContent(true);
+      });
+      expect(asks()).toBe(false);
+      expect(hasBeforeUnloadListener(removeListener.mock.calls)).toBe(true);
+    },
+  );
+
+  it("does not ask when the app itself leaves", () => {
+    renderPage();
+    const terminal = screen.getByRole("textbox", { name: "terminal" });
+    act(() => {
+      terminal.focus();
+    });
+    const replace = vi.fn();
+    vi.stubGlobal("location", { replace });
+
+    leavePageOnPurpose("/login");
+
+    expect(replace).toHaveBeenCalledWith("/login");
+    expect(asks()).toBe(false);
+    vi.unstubAllGlobals();
   });
 });

@@ -45,7 +45,7 @@ afterEach(() => {
 async function openRoute() {
   const root = createRootRoute();
   const route = createRoute({
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     getParentRoute: () => root,
     component: () => (
       <div data-testid="route">
@@ -55,7 +55,7 @@ async function openRoute() {
   });
   const router = createRouter({
     routeTree: root.addChildren([route]),
-    history: createMemoryHistory({ initialEntries: ["/epics/epic-1/tab-1"] }),
+    history: createMemoryHistory({ initialEntries: ["/task/epic-1/tab-1"] }),
   });
   await router.load();
   render(<RouterProvider router={router} />);

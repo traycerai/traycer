@@ -364,9 +364,7 @@ describe("New bot on Linear's row", () => {
       });
     } else {
       await vi.waitFor(() =>
-        expect(router.state.location.pathname).toBe(
-          `/epics/task-open/${tabId}`,
-        ),
+        expect(router.state.location.pathname).toBe(`/task/task-open/${tabId}`),
       );
     }
     expect(useNewConversationModalOpenStore.getState().request).toEqual(

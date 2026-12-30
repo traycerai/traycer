@@ -12,6 +12,11 @@ import { appLogger } from "@/lib/logger";
 import type { PendingLandingConfirmExistingRequest } from "@traycer-clients/shared/pending-landing-return-operations";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
+import {
+  moveCloudDraftCopies,
+  type CloudDraftCopy,
+} from "@/lib/drafts/cloud-draft-copies";
+import { isWebApp } from "@/lib/mobile-app";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { newChatBoundHostId } from "@/lib/drafts/draft-mirror-coordinator";
 import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
@@ -369,6 +374,8 @@ export interface PendingSandboxSendInput {
   readonly content: JsonContent;
   /** As {@link PendingSandboxSend.restoreContent}. */
   readonly restoreContent?: JsonContent;
+  /** The draft the message was written in. The send takes over its cloud copy. */
+  readonly draft?: Pick<CloudDraftCopy, "draftId" | "taskId">;
   readonly landingSource?: PendingLandingSourceRef;
   readonly taskHostId?: PendingSandboxSend["taskHostId"];
   readonly sourceMirrorHostId?: PendingSandboxSend["sourceMirrorHostId"];
@@ -1408,6 +1415,13 @@ export function handPendingSandboxSend(
   const captured = captureHandUnwind(context, published);
   if (handPublicationLost(context, published, captured))
     return abandonHand(context, false);
+  // Before the caller clears the draft, which would end its copy: the send has
+  // the only text until the message arrives.
+  if (input.draft !== undefined && context.userId !== null && isWebApp())
+    moveCloudDraftCopies(context.userId, input.draft.draftId, {
+      draftId: context.id,
+      taskId: input.draft.taskId,
+    });
   return context.id;
 }
 
@@ -1673,6 +1687,27 @@ export function endPendingSandboxSend(id: string): void {
   if (send !== undefined && Object.hasOwn(send, "landingSource")) return;
   if (!canWithdrawPendingSandboxSend(id)) return;
   removePendingSandboxSend(id);
+}
+
+/** Ends a send whose message `to` holds again, which gets its cloud copy back. */
+function endReturnedSend(
+  { id, userId }: PendingSandboxSend,
+  to: Pick<CloudDraftCopy, "draftId" | "taskId"> | null,
+): void {
+  if (to !== null && userId !== null && isWebApp())
+    moveCloudDraftCopies(userId, id, to);
+  endPendingSandboxSend(id);
+}
+
+/** The draft that holds a message given back, `null` when none does. */
+function draftOfReturn(
+  returned: ReturnedPendingSandboxSend,
+): Pick<CloudDraftCopy, "draftId" | "taskId"> | null {
+  if (returned.kind === "landing-draft")
+    return { draftId: returned.draftId, taskId: null };
+  return returned.kind === "task" && typeof returned.draftId === "string"
+    ? { draftId: returned.draftId, taskId: returned.epicId }
+    : null;
 }
 
 /** A terminal opened with its stable identity completes even without Web Locks. */
@@ -2702,7 +2737,7 @@ function returnPendingChat(
       .catch(() => undefined);
     return returned;
   }
-  endPendingSandboxSend(send.id);
+  endReturnedSend(send, draftOfReturn(returned));
   return returned;
 }
 
@@ -3699,7 +3734,7 @@ async function resumePhoneTaskReturn(
     if (location !== "visible" && location !== "conflict")
       return { kind: "none" };
     const record = deferredReturnRecorder(send);
-    endPendingSandboxSend(id);
+    endReturnedSend(send, { draftId, taskId: epicId });
     if (readPendingSandboxSend(id) !== null) return { kind: "none" };
     // A conflict is safe to retire but does not own the visible editor.
     const visible =
@@ -3795,7 +3830,7 @@ async function preserveOccupiedTask(
   const returned = restoreSavedPendingMessage(send, destination);
   if (returned === null) return { kind: "none" };
   const record = deferredReturnRecorder(send);
-  endPendingSandboxSend(send.id);
+  endReturnedSend(send, draftOfReturn(returned));
   record?.(returned);
   return returned;
 }
@@ -3958,7 +3993,7 @@ function finishCapturedReturn(
   )
     return { kind: "none" };
   const record = deferredReturnRecorder(send);
-  endPendingSandboxSend(send.id);
+  endReturnedSend(send, draftOfReturn(returned));
   if (readPendingSandboxSend(send.id) !== null) return { kind: "none" };
   if (record) record(returned);
   else if (returned.kind === "landing-draft")

@@ -57,6 +57,9 @@ import { NewConversationTransientContext } from "../new-conversation-transient-c
 import { Toaster } from "@/components/ui/sonner";
 import { sha256Hex } from "@/lib/composer/landing-image-store";
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 // Sandbox staging has its own suites (`composer/__tests__`): here the picker
 // stages nothing and the send is never intercepted.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {

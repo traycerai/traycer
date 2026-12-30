@@ -2538,11 +2538,6 @@ describe("pushRegistrationTarget", () => {
       environment: "production",
     });
   });
-
-  it("has no target off-device, so the web entry builds no controller", () => {
-    expect(pushRegistrationTarget("web", true)).toBeNull();
-    expect(pushRegistrationTarget("", false)).toBeNull();
-  });
 });
 
 describe("activationPayloadFromPushData", () => {

@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -17,6 +18,7 @@ import { EndRunningCall } from "@/components/layout/voice/end-running-call";
 import { HostBootCard } from "@/components/centered-card";
 import { HostBootSurface } from "@/components/host/host-boot-surface";
 import { HostEnsureFailureMessage } from "@/components/host/host-ensure-failure-message";
+import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog";
 import { LocalBootstrapAttempts } from "@/components/host/local-bootstrap-attempts";
 import {
   BootstrapLogDisclosure,
@@ -55,12 +57,13 @@ import { GATE_BYPASS_PATH_PREFIX } from "@/lib/host/gate-bypass-path";
 import { publishThisComputerStarting } from "@/lib/host/this-computer-starting";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { useRemoteSessionsPollReadiness } from "@/hooks/host/use-remote-sessions-poll-readiness";
-import { useHostBinding } from "@/lib/host";
+import { useHostBinding, type HostDirectoryService } from "@/lib/host";
 import { resolveAppWideHostClient } from "@/lib/host/binding-host-client";
 import { recoverPoolSession } from "@/lib/host/pool-session-opener";
 import { useDerivedEffectiveHostId } from "@/hooks/host/use-effective-host-id";
 import { useHostDiscoveryConcluded } from "@/hooks/host/use-host-discovery-concluded";
 import { useHostLeases } from "@/hooks/host/use-host-lease";
+import { listsNoOwnComputer } from "@/hooks/host/use-no-own-computer";
 import { useSelectionAuthorityAttached } from "@/hooks/host/use-selection-authority-attached";
 import {
   findLease,
@@ -87,6 +90,8 @@ import {
   hostLifecycleSetRefusalCopy,
 } from "@/lib/host/host-lifecycle-copy";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { isWebApp } from "@/lib/mobile-app";
+import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { cn } from "@/lib/utils";
 import { BELOW_APP_HEADER_TOP_CLASS } from "@/components/layout/header/app-header-height";
 import {
@@ -98,6 +103,7 @@ import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useComposerSurfaceHostKey } from "@/hooks/host/use-composer-surface-host-pin";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
@@ -270,7 +276,10 @@ export function HostReadinessControllerProvider(props: {
           authorityAttached={authorityAttached}
           hasLocalHost={runnerHost.hasLocalHost}
           hasMobileNoHost={
-            binding !== null && binding.directory.getCardinality() === "zero"
+            binding !== null &&
+            (isWebApp()
+              ? listsNoOwnComputer(binding.directory)
+              : binding.directory.getCardinality() === "zero")
           }
           poolBuild={poolBuild}
           awaitingDiscovery={awaitingDiscovery}
@@ -901,7 +910,7 @@ export function DefaultHostReadyGate(props: {
   };
   const sandboxBootstrap = useHostlessSandboxBootstrap(readiness);
   const inWhatsNew = useWhatsNewStore((state) => state.drawn);
-  if (sandboxBootstrap || !gateBlocksApp(predicateInput)) {
+  if (sandboxBootstrap === "open" || !gateBlocksApp(predicateInput)) {
     const cover = inWhatsNew ? null : gateCoverReadiness(predicateInput);
     // Settings, or a sandbox the person can start, keeps the app open with no
     // computer to hold a call.
@@ -934,7 +943,7 @@ export function DefaultHostReadyGate(props: {
     >
       <EndRunningCall reason="unreachable" />
       <AppHeader variant="host-loading" />
-      {cardReadiness === null ? (
+      {cardReadiness === null || sandboxBootstrap === "checking" ? (
         <LaunchMark testId="host-gate-launch-mark" />
       ) : (
         <SurfaceReadinessFallback readiness={cardReadiness} />
@@ -949,15 +958,43 @@ export function DefaultHostReadyGate(props: {
  * staged, or the catalogue offers a shape to stage. The composer's picker and
  * its staged send create it, and the handoff pins the composer to it. Every
  * other readiness is the gate's as before.
+ *
+ * On the website a personal sandbox already listed opens the app too, in any
+ * state on its way: the app never moves itself to a sandbox, so the readiness
+ * stays `mobile-no-host` from its create to its first answer. `checking` holds
+ * the no-host card back while the catalogue may still open the app.
  */
-function useHostlessSandboxBootstrap(readiness: SurfaceReadiness): boolean {
+function useHostlessSandboxBootstrap(
+  readiness: SurfaceReadiness,
+): "open" | "checking" | "closed" {
   const noHost = readiness.kind === "mobile-no-host";
+  const binding = useHostBinding();
   const staged = useStagedSandbox(useComposerSurfaceHostKey()) !== null;
-  const catalogue = useSandboxCatalogue(noHost).data ?? null;
-  if (!noHost) return false;
-  return (
-    staged || (catalogue !== null && defaultStageShape(catalogue) !== null)
-  );
+  const catalogueQuery = useSandboxCatalogue(noHost);
+  const catalogue = catalogueQuery.data ?? null;
+  if (!noHost) return "closed";
+  if (staged || (catalogue !== null && defaultStageShape(catalogue) !== null))
+    return "open";
+  if (!isWebApp()) return "closed";
+  if (binding !== null && listsPersonalSandbox(binding.directory))
+    return "open";
+  return catalogueQuery.isLoading ? "checking" : "closed";
+}
+
+function listsPersonalSandbox(
+  directory: Pick<HostDirectoryService, "snapshot">,
+): boolean {
+  return directory
+    .snapshot()
+    .some(
+      (entry) =>
+        isRemoteHostDirectoryEntry(entry) &&
+        entry.sandbox !== null &&
+        entry.owner?.kind === "user" &&
+        entry.sandbox.state !== "destroying" &&
+        entry.sandbox.state !== "destroyed" &&
+        entry.sandbox.state !== "failed",
+    );
 }
 
 /** The launch mark in the gate's frame, for a wait that holds the app back. */
@@ -1084,6 +1121,31 @@ function FallbackCard(props: {
   );
 }
 
+/** Add a computer, in place: the app this card stands for is not mounted. */
+function ConnectFirstComputer(): ReactNode {
+  const binding = useHostBinding();
+  const openDialog = useAddHostDialogStore((state) => state.openDialog);
+  const closeDialog = useAddHostDialogStore((state) => state.closeDialog);
+  // The computer that connects takes the card away. Left open, the dialog
+  // would come up over Settings later.
+  useEffect(() => closeDialog, [closeDialog]);
+  return (
+    <>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => {
+          openDialog(binding?.directory.knownHostIds() ?? []);
+        }}
+      >
+        Connect a computer
+      </Button>
+      <AddHostDialog />
+    </>
+  );
+}
+
 interface ReadinessFallbackAction {
   readonly label: string;
   readonly testId: string;
@@ -1139,6 +1201,15 @@ function fallbackContent(
 ): ReadinessFallback {
   switch (readiness.kind) {
     case "mobile-no-host":
+      if (isWebApp()) {
+        return {
+          title: null,
+          message: "No computer connected.",
+          body: null,
+          footer: <ConnectFirstComputer />,
+          actions: [],
+        };
+      }
       return {
         title: null,
         message:

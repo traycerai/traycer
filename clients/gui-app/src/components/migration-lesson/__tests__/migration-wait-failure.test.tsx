@@ -36,7 +36,7 @@ vi.mock("@tanstack/react-router", () => ({
   useRouter: () => ({
     state: {
       location: {
-        pathname: `/epics/${useEpicCanvasStore.getState().tabsById["lesson-tab"]?.epicId}/lesson-tab`,
+        pathname: `/task/${useEpicCanvasStore.getState().tabsById["lesson-tab"]?.epicId}/lesson-tab`,
       },
     },
   }),

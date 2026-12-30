@@ -25,14 +25,14 @@ export type WakeSignalReason = "wake-online" | "wake-resume" | "wake-network";
  * Subscribes `onWake` to the three OS-level wake triggers - `window 'online'`
  * (`onWakeReconnect`), `IRunnerHost.onSystemResumed` (the shell's own wake
  * signal: Electron `powerMonitor` on desktop, the app returning to the
- * foreground on mobile), and `IRunnerHost.onNetworkPathChanged` (the shell's
+ * foreground on mobile, a hidden tab shown again on the website), and `IRunnerHost.onNetworkPathChanged` (the shell's
  * native reachability edge; a no-op subscription on desktop and web) - and
  * returns a disposer. The shared primitive under every renderer-side wake
  * consumer (stream re-dial, closed chat-session retry), so a new consumer
  * cannot wire only one trigger and miss the same-network lid-open or app
  * switch (`online` never fires for either), the Wi-Fi -> cellular handoff
  * (`online` never fires there either - the network moved without going
- * offline), or the web shell (no shell wake signal at all).
+ * offline).
  *
  * `resume` carries the shell's measured background dwell on `wake-resume` and
  * is `null` for the other two triggers - it is the evidence

@@ -19,21 +19,16 @@ lifecycle, authn, cloud UI, or the dev-slot allocator.
 
 **One layout, every device — in the installed app.** The installed app is a
 phone-layout product on iPad as much as iPhone — by product decision, not by
-measurement. This same entry is also served to a plain browser tab (the
-launcher's `gui-app` stream), and that tab is **not** phone-only: it decides
-by width like any other window, so `make dev-gui-app` still shows the desktop
-layout in a wide browser. Two pieces hold the native side, and both have to
-move together or the app half-changes shell:
+measurement. This entry runs only in the native apps; the browser's is
+`clients/web`. Two pieces hold the layout, and both have to move together or
+the app half-changes shell:
 
-- `src/web/main.tsx` calls `setPhoneLayoutOnly(Capacitor.isNativePlatform())`,
-  and `useIsMobileViewport()` reads that before it consults a media query. It
-  is set from the same check as `isMobileApp()` but is deliberately a separate
-  flag: `isMobileApp()` stays product-only (store copy, the single-composer
+- `src/web/main.tsx` calls `setPhoneLayoutOnly(true)`, and
+  `useIsMobileViewport()` reads that before it consults a media query. It is
+  set beside `setMobileApp(true)` but is deliberately a separate flag: `isMobileApp()` stays product-only (store copy, the single-composer
   draft model) and decides no layout anywhere.
-- `main.tsx` loads one of two stylesheets off that same check, before the
-  first render. `src/web/index.css` is the shared entry with the real
-  breakpoints, and is what the browser tab gets. `src/web/index.native.css`
-  imports it and pushes every Tailwind breakpoint out of reach, so `md:` and
+- `main.tsx` loads `src/web/index.native.css` before the first render. It
+  imports `src/web/index.css` and pushes every Tailwind breakpoint out of reach, so `md:` and
   `lg:` utilities cannot paint desktop controls over the phone shell at tablet
   widths. The comment there explains why it is a sentinel value and not
   `--breakpoint-*: initial`. Raw `@media` rules outside Tailwind are reached
@@ -70,9 +65,10 @@ device. Android sets no `android:screenOrientation`.
 
 ## Platform floor
 
-`platform-floor.json` is the one place the oldest WebViews the app runs on
-are set: iOS 17.4 (a WKWebView is the Safari of its iOS) and Android System
-WebView 119. Raise it there and nowhere else.
+`platform-floor.json` is the one place the oldest browsers gui-app runs in
+are set: iOS 17.4 (a WKWebView is the Safari of its iOS), Android System
+WebView 119, and Firefox 128, which only the website (`clients/web`) runs in.
+Raise it there and nowhere else.
 
 - `vite.config.ts` lowers the bundle's syntax to it, and
   `capacitor.config.ts` gives Android's `minWebViewVersion` from it. Below
@@ -125,7 +121,11 @@ WebView 119. Raise it there and nowhere else.
 
 ## Key files
 
-- `src/mobile-runner-host.ts` — `IRunnerHost`, device flow, secure token store.
+- `src/mobile-runner-host.ts` — `IRunnerHost`: lifecycle, network and the
+  secure token store. The computer list, every server call and the device-flow
+  loop are shared, with no Capacitor import:
+  `clients/shared/host-client/in-page-runner-host.ts` and
+  `clients/shared/auth/in-page-device-flow.ts`.
 - `src/push-registration.ts` — push permission/registration/tap-relay,
   platform-agnostic; platform only picks `pushRegistrationTarget`. Also backs
   the `IRunnerHost.pushPermission` capability the Settings row reads.
@@ -141,7 +141,7 @@ WebView 119. Raise it there and nowhere else.
   `SENTRY_ORG` / `SENTRY_PROJECT` / `SENTRY_AUTH_TOKEN` are all exported, and
   the upload plugin deletes them before `cap sync` copies `dist/web` into the
   app. The release is `traycer-mobile@<VITE_APP_VERSION>` on both platforms,
-  from one helper, `mobileSentryReleaseFromEnv` (`scripts/sentry-upload.ts`;
+  from one helper, `sentryReleaseFromEnv` (`scripts/sentry-upload.ts`;
   an upload without the version fails the build): baked as `sentryRelease`
   and set explicitly at `init`, upload or not, and handed to the native SDKs
   by `capacitor.config.ts` at `cap sync`, so the two layers cannot disagree.
@@ -155,10 +155,11 @@ WebView 119. Raise it there and nowhere else.
   the shell sends natively (each `redirect: "manual"` fetch, the environment
   transport), so `nativeRequest` records those itself in the same shape, on
   the native platform only. Every trail URL is then cut to its origin
-  (`projectBreadcrumb`, `src/report-egress.ts`): a path names the person, team, environment,
-  organisation or session it acts on, and no list of route words can tell a
-  word from a value in a parameter's place. The router keeps an in-memory
-  history, so the trail has no navigation entries. A tap or a keystroke is
+  (`projectBreadcrumb`, `clients/shared/crash-reports/report-egress.ts`): a
+  path names the person, team, environment, organisation or session it acts
+  on, and no list of route words can tell a word from a value in a parameter's
+  place. The router keeps an in-memory history, so the trail has no navigation
+  entries. A tap or a keystroke is
   named by its element's tag and `data-testid` and its ancestors'
   (`tapTargetOf`), never by the SDK's own description, which adds each
   element's `aria-label` and `title`, where a task's name can be.
@@ -168,18 +169,18 @@ WebView 119. Raise it there and nowhere else.
   always an error's own wording as written - code names, file names,
   numbers, versions and opaque internal ids - with the trail, the build and
   phone details, and the tags the app's own code sets. The phone's only way
-  out is its transport (`src/report-egress.ts`), wherever this entry runs
-  with a DSN - the installed app, and the dev browser tab when a developer
-  exports one: every envelope is rebuilt there from named fields, so a field
-  nobody listed (the user, request headers, an extra object) never leaves.
+  out is its transport (`clients/shared/crash-reports/report-egress.ts`, shared
+  with the website): every envelope is rebuilt there from named fields, so a
+  field nobody listed (the user, request headers, an extra object) never leaves.
   Release and environment come from the baked config, the build and phone
   details from what the shell approved, names (breadcrumb categories,
   mechanism types, drop reasons, `push.failure`) only from fixed enums, and
   frames only from files of the exact `/assets/<name>-<hash>.js` shape the
-  build emits on the app's own origin. Free text (`src/report-text-mask.ts`)
-  keeps its wording, with the shared credential redaction applied and emails
-  in any script masked, under a length cap; a console line gui-app's logger
-  wrote keeps only its record's labels (source, level, message, an error's
+  build emits on the app's own origin. Free text
+  (`clients/shared/crash-reports/report-text-mask.ts`) keeps its wording, with
+  the shared credential redaction applied and emails in any script masked, under
+  a length cap; a console line gui-app's logger wrote keeps only its record's
+  labels (source, level, message, an error's
   name and message). `beforeSend` and `beforeBreadcrumb` run the same
   projections first, then the shared scrub. `beforeSend` alone also reports a
   page rejection whose reason is not an Error by its type, as the worker
@@ -187,8 +188,8 @@ WebView 119. Raise it there and nowhere else.
   `webWorkerIntegration` after `init`, which is what makes gui-app report the
   epic runtime worker's failures (`worker-error-reports.ts`: it opts each
   worker in, then reports its debug ids, reduced rejections and bridge
-  `fatal` from a closed set of fields); the desktop and the dev browser tab
-  add none, so their workers never even register. Uploading builds stamp
+  `fatal` from a closed set of fields); the desktop
+  adds none, so its workers never even register. Uploading builds stamp
   worker chunks with debug ids too (`worker.plugins`,
   `scripts/sentry-upload.ts`), so the page build's upload sends their maps
   and its cleanup deletes them.
@@ -196,10 +197,10 @@ WebView 119. Raise it there and nowhere else.
   `IRunnerHost.reportVisibleScreen` whenever it changes
   (`VisibleScreenPublisher`; inside a task, the tile in use: of two side by
   side, the one last touched), and
-  `approveVisibleScreen` (`src/sentry.ts`) sets the `screen` tag, one fixed
-  word, and for a canvas the `screen_details` context, `boards` and
-  `live_boards` only. Leaving a screen replaces both: the counts are cleared
-  before the tag changes and set after it, so no report pairs a screen with
+  `approveVisibleScreen` (`clients/shared/crash-reports/page-crash-reports.ts`)
+  sets the `screen` tag, one fixed word, and for a canvas the `screen_details`
+  context with `boards`, `live_boards` and `canvas_page`. The details are
+  cleared before the tag changes and set after it, so no report pairs a screen with
   another's counts. In the installed app
   the page's scopes forward every tag, context (not `device`, `os`, `app`,
   which native owns) and trail entry to the native SDKs through the
@@ -214,7 +215,7 @@ WebView 119. Raise it there and nowhere else.
   header comment in `src/sentry.ts` has the version-carrier reason. App runs
   are counted once, as `@sentry/capacitor` counts them: on Android by the
   native SDK, so the page there keeps no sessions (`pageCountsAppRuns`); on
-  iOS and in the dev browser tab by the page's sessions, one per page load.
+  iOS by the page's sessions, one per page load.
 - Native crash reporting - Sentry's own native SDKs, added directly beside
   the page's: iOS `Sentry` (static, on the App target; pinned exactly) in
   `ios/App/App/CrashReporting.swift`, started from `AppDelegate` before the

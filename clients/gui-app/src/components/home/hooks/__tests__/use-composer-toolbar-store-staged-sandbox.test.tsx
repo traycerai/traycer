@@ -160,7 +160,35 @@ vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
     profileId,
 }));
 
+// The reads the sandbox default agent makes: which providers Personal holds an
+// account for, and whether that answer is in.
+const accounts = vi.hoisted(() => ({
+  reading: false,
+  providers: [] as ReadonlyArray<string>,
+}));
+vi.mock("@/hooks/environment/use-addressed-environment", () => ({
+  usePersonalEnvironment: () => ({
+    resolved: true,
+    environmentId: "env-personal",
+  }),
+}));
+vi.mock("@/hooks/environment/use-provider-environment-items", () => ({
+  useEnvironmentItemsByIdQuery: () => ({
+    data: [],
+    isFetching: accounts.reading,
+  }),
+}));
+vi.mock("@/components/settings/hosts/tabs/host-provider-standing", () => ({
+  useHostProviderExistingAuth: () => ({
+    fetchingFor: () => false,
+    hasExistingAuth: (providerId: string) =>
+      accounts.providers.includes(providerId),
+  }),
+}));
+
 import { act, cleanup, waitFor } from "@testing-library/react";
+import { useSandboxDefaultAgent } from "@/hooks/sandboxes/use-sandbox-default-agent";
+import { setWebApp } from "@/lib/mobile-app";
 import { renderHookWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -181,6 +209,7 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
+import { useAccountLastPickStore } from "@/stores/composer/account-last-pick-store";
 
 import { DesktopStateTestMain } from "@/lib/persist/__tests__/desktop-state-test-bridge";
 import {
@@ -769,5 +798,184 @@ describe("a kept pick's draft write while the presented harness has no model", (
     );
     expect(store.getState().values.selection.harnessId).toBe("traycer");
     expect(kept).not.toHaveBeenCalled();
+  });
+});
+
+describe("the agent an untouched box starts on for a sandbox, on the website", () => {
+  // Wired as the message boxes wire the two hooks.
+  function renderWebToolbar(settingsSeed: ChatRunSettings | null) {
+    return renderHookWithQueryClient(() => {
+      const startPick = useSandboxDefaultAgent({
+        settingsSeed,
+        hostId: null,
+        stagedSurfaceKey: SURFACE,
+      });
+      return useComposerToolbarStore(
+        "landing",
+        fallbackSeedSource(settingsSeed, HOST_CLIENT),
+        null,
+        {
+          hostClient: HOST_CLIENT,
+          hostId: HOST_ID,
+          chatLineCarriesAutoMode: null,
+          ultracodeCarried: false,
+          stagedSurfaceKey: SURFACE,
+          sendsToRestingSandbox: false,
+          startPick,
+        },
+      );
+    });
+  }
+
+  function stage(target: StagedSandboxTarget) {
+    act(() => {
+      useStagedSandboxStore.getState().stage(SURFACE, target);
+    });
+  }
+
+  beforeEach(() => {
+    setWebApp(true);
+    accounts.reading = false;
+    accounts.providers = [];
+    host.harnesses = host.available(true, true);
+    host.cloudTraycer = [{ slug: "traycer-cloud" }];
+  });
+
+  afterEach(() => {
+    setWebApp(false);
+  });
+
+  it("is Traycer's own, with the cloud list's model, with no account", async () => {
+    const { result } = renderWebToolbar(null);
+    stage(newTarget("linux", 2));
+
+    await waitFor(() =>
+      expect(chip(result.current.getState())).toMatchObject({
+        harnessId: "traycer",
+        model: "traycer-cloud",
+      }),
+    );
+  });
+
+  it("is the one Personal has an account for", async () => {
+    accounts.providers = ["claude-code"];
+    const { result } = renderWebToolbar(null);
+    stage(newTarget("linux", 2));
+
+    await waitFor(() =>
+      expect(chip(result.current.getState())).toMatchObject({
+        harnessId: "claude",
+        model: "sonnet-5.5",
+      }),
+    );
+  });
+
+  it.each([
+    ["nothing is staged", null],
+    [
+      "a team's sandbox is staged",
+      {
+        ...newTarget("linux", 2),
+        configuration: { kind: "team" as const, teamId: "t", teamName: "T" },
+      },
+    ],
+  ])("stays the usual default while %s", async (_name, target) => {
+    const { result } = renderWebToolbar(null);
+    if (target !== null) stage(target);
+
+    await waitFor(() =>
+      expect(chip(result.current.getState()).harnessId).toBe("codex"),
+    );
+  });
+
+  it("is never applied over a saved pick", async () => {
+    const { result } = renderWebToolbar(PICK);
+    stage(newTarget("linux", 2));
+
+    await waitFor(() =>
+      expect(chip(result.current.getState())).toMatchObject({
+        harnessId: "codex",
+        model: "gpt-6-astra",
+      }),
+    );
+  });
+
+  it.each([
+    ["another agent", "claude", "sonnet-5.5"],
+    ["the same agent with another model", "codex", "gpt-6-astra"],
+  ] as const)(
+    "keeps a pick of %s made while the accounts are being read",
+    (_name, harnessId, modelSlug) => {
+      accounts.reading = true;
+      const { result, rerender } = renderWebToolbar(null);
+      stage(newTarget("linux", 2));
+      act(() => {
+        result.current
+          .getState()
+          .setSelection({ harnessId, modelSlug, profileId: null });
+      });
+
+      accounts.reading = false;
+      rerender();
+
+      expect(result.current.getState().selection).toMatchObject({
+        harnessId,
+        modelSlug,
+      });
+    },
+  );
+});
+
+describe("an untouched box with the account's last pick", () => {
+  afterEach(() => {
+    useAccountLastPickStore.setState({ pick: null });
+  });
+
+  it.each([
+    ["takes the pick while nothing is staged", false, "claude"],
+    ["stays on the app's default with a team's sandbox staged", true, "codex"],
+  ] as const)("%s", async (_name, teamStaged, shown) => {
+    host.harnesses = host.available(true, true);
+    useAccountLastPickStore.setState({
+      pick: {
+        harnessId: "claude",
+        model: "sonnet-5.5",
+        reasoningEffort: null,
+        serviceTier: null,
+      },
+    });
+    if (teamStaged) {
+      useStagedSandboxStore.getState().stage(SURFACE, {
+        ...newTarget("linux", 2),
+        configuration: { kind: "team", teamId: "t", teamName: "T" },
+      });
+    }
+
+    // Wired as `landing-composer.tsx` wires the two hooks.
+    const { result } = renderHookWithQueryClient(() => {
+      const startPick = useSandboxDefaultAgent({
+        settingsSeed: null,
+        hostId: null,
+        stagedSurfaceKey: SURFACE,
+      });
+      return useComposerToolbarStore(
+        "landing",
+        fallbackSeedSource(null, HOST_CLIENT),
+        null,
+        {
+          hostClient: HOST_CLIENT,
+          hostId: HOST_ID,
+          chatLineCarriesAutoMode: null,
+          ultracodeCarried: false,
+          stagedSurfaceKey: SURFACE,
+          sendsToRestingSandbox: false,
+          startPick,
+        },
+      );
+    });
+
+    await waitFor(() =>
+      expect(chip(result.current.getState()).harnessId).toBe(shown),
+    );
   });
 });

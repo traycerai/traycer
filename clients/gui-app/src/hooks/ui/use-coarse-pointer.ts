@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { isMac } from "@/lib/keybindings/platform";
 import { isPhoneLayoutOnly } from "@/lib/mobile-app";
 
 /**
@@ -42,6 +43,15 @@ function readCoarsePointerServerSnapshot(): boolean {
  */
 export function isCoarsePointer(): boolean {
   return readCoarsePointerSnapshot();
+}
+
+/**
+ * Whether this browser runs on a phone or a tablet. An iPad with a trackpad
+ * reports a fine pointer and calls itself a Mac, but has touch points, and no
+ * real Mac has any.
+ */
+export function isPhoneOrTabletBrowser(): boolean {
+  return isCoarsePointer() || (isMac() && navigator.maxTouchPoints > 1);
 }
 
 export function useCoarsePointer(): boolean {

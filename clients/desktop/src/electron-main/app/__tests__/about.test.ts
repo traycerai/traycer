@@ -23,7 +23,7 @@ describe("configureNativeAboutPanel", () => {
       version: "1.2.3",
       copyright: `Copyright ${new Date().getFullYear()} Traycer AI`,
       credits: "Traycer AI",
-      website: "https://traycer.ai",
+      website: "https://traycer.ai/?from=app",
       iconPath: "/tmp/traycer-icon.png",
     });
   });

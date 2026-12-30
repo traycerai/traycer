@@ -1,5 +1,6 @@
 import { AlertsNotificationKindsSection } from "@/components/settings/panels/alerts-notification-kinds-section";
 import { ALERTS } from "@/components/settings/panels/alerts-settings.definitions";
+import { BrowserAlertsSection } from "@/components/settings/panels/browser-alerts-section";
 import { PushPermissionSection } from "@/components/settings/panels/push-permission-section";
 import { SystemNotificationSettingsSection } from "@/components/settings/panels/system-notification-settings-section";
 import { SettingsGroup } from "@/components/settings/settings-group";
@@ -8,15 +9,22 @@ import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-av
 import {
   isAlertsSystemGroupAvailable,
   isPushPermissionRowAvailable,
+  type SettingsAvailabilityContext,
 } from "@/lib/settings/settings-availability";
 import { cn } from "@/lib/utils";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 
+function interruptsWhere(availability: SettingsAvailabilityContext): string {
+  if (availability.webApp) return "in this browser";
+  return availability.mobileApp ? "on this device" : "on this computer";
+}
+
 export function AlertsSettingsPanel() {
   const availability = useSettingsAvailabilityContext();
   const compact = useSettingsDensity() === "compact";
-  // The OS row exists on the desktop and the push row in the phone app; each
-  // gates itself, and a shell with neither draws no System card.
+  // The OS row exists on the desktop, the push row in the phone app and the
+  // browser row on the website; each gates itself, and a shell with none draws
+  // no System card.
   const system = isAlertsSystemGroupAvailable(availability) ? (
     <SettingsGroup
       group={ALERTS.definitions.system}
@@ -26,6 +34,7 @@ export function AlertsSettingsPanel() {
       fill={false}
     >
       <SystemNotificationSettingsSection />
+      <BrowserAlertsSection />
       <PushPermissionSection />
     </SettingsGroup>
   ) : null;
@@ -35,11 +44,7 @@ export function AlertsSettingsPanel() {
   return (
     <SettingsPanelShell
       title={ALERTS.page.label}
-      description={
-        availability.mobileApp
-          ? "What interrupts you on this device. Every notification still appears in the bell."
-          : "What interrupts you on this computer. Every notification still appears in the bell."
-      }
+      description={`What interrupts you ${interruptsWhere(availability)}. Every notification still appears in the bell.`}
       bodyClassName="overflow-visible rounded-none border-none bg-transparent"
     >
       <div className={cn("flex flex-col", compact ? "gap-3.5" : "gap-5")}>

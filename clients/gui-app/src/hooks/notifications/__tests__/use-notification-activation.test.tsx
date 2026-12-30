@@ -212,7 +212,7 @@ describe("useNotificationActivation", () => {
     expect(explicitNavigateCalls).toHaveBeenCalledTimes(1);
     expect(navigateSpy).not.toHaveBeenCalled();
     expect(explicitNavigateCalls.mock.calls[0][0]).toMatchObject({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: "epic-owned" },
       search: {
         focusedAt: 789,
@@ -245,7 +245,7 @@ describe("useNotificationActivation", () => {
     expect(onResult).toHaveBeenCalledTimes(1);
     expect(onResult).toHaveBeenCalledWith("success");
     const navigateArg = navigateSpy.mock.calls[0][0];
-    expect(navigateArg.to).toBe("/epics/$epicId/$tabId");
+    expect(navigateArg.to).toBe("/task/$epicId/$tabId");
     expect(navigateArg.params.epicId).toBe("epic-browser");
     expect(navigateArg.search).toEqual({
       focusedAt: 456,
@@ -276,7 +276,7 @@ describe("useNotificationActivation", () => {
     // Same tick: route + onResult, no waitFor / no RPC gate.
     expect(navigateSpy).toHaveBeenCalledTimes(1);
     const navigateArg = navigateSpy.mock.calls[0][0];
-    expect(navigateArg.to).toBe("/epics/$epicId/$tabId");
+    expect(navigateArg.to).toBe("/task/$epicId/$tabId");
     expect(navigateArg.params.epicId).toBe("epic-shared");
     expect(navigateArg.search.focusedAt).toBe(123);
     expect(onResult).toHaveBeenCalledTimes(1);
@@ -378,7 +378,7 @@ describe("useNotificationActivation", () => {
 
     const [navigation] = navigateSpy.mock.calls[0];
     expect(navigation).toMatchObject({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: "epic-terminal", tabId },
       replace: false,
       search: {
@@ -575,7 +575,7 @@ describe("useNotificationActivation", () => {
     expect(navigateSpy).toHaveBeenCalled();
     const [navigation] = navigateSpy.mock.calls[0];
     expect(navigation).toMatchObject({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: "epic-retained", tabId },
       search: {
         focusedAt: 903,
@@ -630,7 +630,7 @@ describe("useNotificationActivation", () => {
     // `toMatchObject`, not `toEqual`: activation routes through
     // `activateTabIntent`, which also carries `replace` and a `state` thunk.
     expect(navigateSpy.mock.calls[0][0]).toMatchObject({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: "epic-chat", tabId: notifiedChatTabId },
       search: {
         focusedAt: 903,

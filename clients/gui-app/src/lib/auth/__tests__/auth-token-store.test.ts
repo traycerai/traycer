@@ -5,7 +5,7 @@
  * from `get()` + `delete()` here), and it joins the renderer's mutation
  * chain so it is ordered against this window's own `signIn`/`delete`.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   ITokenStore,
   StoredAuthTokens,
@@ -13,6 +13,7 @@ import type {
   StoredCredentialsIdentity,
 } from "@traycer-clients/shared/platform/runner-host";
 import { AuthTokenStore } from "../auth-token-store";
+import { setWebApp } from "@/lib/mobile-app";
 import { AUTH_ERROR_DISK_FULL } from "@traycer-clients/shared/auth/sign-in-storage";
 
 const IDENTITY: StoredCredentialsIdentity = {
@@ -161,6 +162,29 @@ describe("AuthTokenStore.deleteIfToken", () => {
       "deleteIfToken:a-token",
     ]);
   });
+
+  it.each([
+    { where: "outside the website", web: false },
+    { where: "on the website", web: true },
+  ])(
+    "lets the sign-out request outlive the page only on the website ($where)",
+    async ({ web }) => {
+      setWebApp(web);
+      const fetchMock = vi.fn<typeof fetch>(() =>
+        Promise.resolve(new Response("{}", { status: 200 })),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      onTestFinished(() => {
+        setWebApp(false);
+        vi.unstubAllGlobals();
+      });
+      const store = new AuthTokenStore(makeBackingStore(pair("a-token")).store);
+
+      await store.delete("https://authn.example", undefined);
+
+      expect(fetchMock.mock.calls[0]?.[1]?.keepalive).toBe(web);
+    },
+  );
 
   it("joins the mutation chain: ordered after this window's in-flight signIn", async () => {
     const backing = makeBackingStore(null);

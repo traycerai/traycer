@@ -800,7 +800,8 @@ describe("<DevicesSessionsPanel />", () => {
   });
 
   describe("with no saved address", () => {
-    const WEB_SESSIONS = "https://platform.traycer.invalid/_/sessions";
+    const WEB_SESSIONS =
+      "https://platform.traycer.invalid/dashboard/_/sessions";
 
     beforeEach(() => {
       dialogState.useRealDialog = true;

@@ -14,6 +14,8 @@ import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import { isMac } from "@/lib/keybindings/platform";
+import { registerDynamicActionHandler } from "@/lib/keybindings/dispatch";
+import { setWebApp } from "@/lib/mobile-app";
 
 const WINDOW_ID = "history-nav-input-window";
 
@@ -170,4 +172,37 @@ describe("KeybindingProvider in-app back/forward", () => {
     expect(back.defaultPrevented).toBe(false);
     expect(goSpy).not.toHaveBeenCalled();
   });
+});
+
+describe("KeybindingProvider zoom keys", () => {
+  afterEach(() => {
+    setWebApp(false);
+  });
+
+  it.each([
+    { web: true, bridge: false, taken: false },
+    { web: true, bridge: true, taken: true },
+    { web: false, bridge: false, taken: true },
+  ])(
+    "takes mod+= : $taken (website: $web, zoom bridge: $bridge)",
+    ({ web, bridge, taken }) => {
+      setWebApp(web);
+      const unregister = bridge
+        ? registerDynamicActionHandler("app.zoom.in", () => undefined)
+        : () => undefined;
+      renderProviderWith(brandedHistory());
+      const event = new KeyboardEvent("keydown", {
+        code: "Equal",
+        key: "=",
+        ...(isMac() ? { metaKey: true } : { ctrlKey: true }),
+        bubbles: true,
+        cancelable: true,
+      });
+
+      window.dispatchEvent(event);
+      unregister();
+
+      expect(event.defaultPrevented).toBe(taken);
+    },
+  );
 });

@@ -19,6 +19,8 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { isWebApp } from "@/lib/mobile-app";
+import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { keepThreadStartMessage } from "@/stores/courier/thread-start-message-store";
 import {
@@ -26,7 +28,10 @@ import {
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { retainUnsentOpening } from "@/stores/composer/composer-draft-store";
+import {
+  addUnsentText,
+  readComposerDraftSnapshot,
+} from "@/stores/composer/composer-draft-store";
 import { readChatPowers } from "./use-chat-powers";
 import {
   fileAttachmentIdentities,
@@ -248,6 +253,10 @@ function freeze(
     revision: draft.revision,
     typed: draft.content,
     files: attachedFiles(draft, content),
+    pick:
+      thread === null && input.workspaceMode !== null && !input.showsAnotherPick
+        ? input.settings
+        : null,
     request: {
       epicId,
       hostId,
@@ -660,6 +669,8 @@ interface RecoverCommitContext {
   readonly address: ChatDraftAddress;
   readonly readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
   edit: PendingLocalDraftEdit | null;
+  /** On the website, whether the chat's box is saved with the edit. */
+  saving: Promise<boolean> | null;
 }
 
 function commitRecoveredDraft(
@@ -677,17 +688,48 @@ function commitRecoveredDraft(
   if (
     current.revision !== snapshotRevision ||
     !canRecoverChatDraft(current, address) ||
-    !retainUnsentOpening(address, current.content, current.browserAnnotations)
+    !addUnsentText(address, current.content, current.browserAnnotations)
   )
     return current;
-  return address.epicId === current.epicId
+  if (isWebApp()) {
+    // The draft has the only saved copy until then.
+    const { draftId } = readComposerDraftSnapshot(address);
+    context.saving =
+      (draftId === null ? null : pendingPhoneDraftWrite(draftId)) ??
+      Promise.resolve(true);
+    return current;
+  }
+  return movedDraft(current, address);
+}
+
+function movedDraft(draft: ChatDraft, address: ChatDraftAddress): ChatDraft {
+  return address.epicId === draft.epicId
     ? {
-        ...current,
+        ...draft,
         destination: address.chatId,
         transfer: null,
         issue: null,
       }
-    : { ...current, transfer: null };
+    : { ...draft, transfer: null };
+}
+
+/**
+ * Lets go of an edit once the chat's box is saved with it. One made since stays
+ * owed to the chat.
+ */
+async function settleMovedDraft(
+  draft: ChatDraft,
+  { address, saving, snapshotRevision }: RecoverCommitContext,
+): Promise<void> {
+  if (saving === null || !(await saving)) return;
+  await changeChatDraft(draft, (current) => {
+    const target = pendingTransferAddress(current);
+    return current.revision === snapshotRevision &&
+      target?.epicId === address.epicId &&
+      target.chatId === address.chatId
+      ? movedDraft(current, address)
+      : current;
+  });
 }
 
 /** Only the draft transfer may be repeated after a receipt, never the send.
@@ -720,11 +762,13 @@ export async function recoverChatDraft(
       address,
       readPendingEdit: options ? options.readPendingEdit : null,
       edit: null,
+      saving: null,
     };
     const saved = await changeChatDraft(draft, (current) =>
       commitRecoveredDraft(current, context),
     );
     if (saved !== undefined) context.edit?.markSaved(saved);
+    await settleMovedDraft(draft, context);
   } catch {
     // The durable unsent state offers another transfer, including after restart.
     return;

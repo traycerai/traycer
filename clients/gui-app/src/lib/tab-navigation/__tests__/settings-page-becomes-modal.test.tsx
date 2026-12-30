@@ -124,7 +124,7 @@ function buildRouter(
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="epic-route" />,
   });
   const historyRoute = createRoute({
@@ -425,7 +425,7 @@ describe("useSystemPageBecomesModal", () => {
 
     await act(async () => {
       await router.navigate({
-        to: "/epics/$epicId/$tabId",
+        to: "/task/$epicId/$tabId",
         params: {
           epicId: "epic-a",
           tabId: epicPath.split("/").at(-1) ?? "",

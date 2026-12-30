@@ -3,6 +3,7 @@ import path from "node:path";
 import { mergeConfig, type Plugin } from "vite";
 
 import base from "./vitest.config.ts";
+import { artifactPages } from "./vite/artifact-pages.ts";
 import { sandboxAssets } from "./vite/sandbox-assets.ts";
 
 /**
@@ -23,6 +24,8 @@ import { sandboxAssets } from "./vite/sandbox-assets.ts";
  *   with it.
  * - `sandboxAssets()` serves the sandbox loader at `/sandbox/`, as the
  *   mobile app does, so a fixture can run a real sandboxed page or app.
+ * - `artifactPages()` serves the pages site's files on this server's
+ *   `artifact-<name>.localhost` hosts.
  * - `cacheDir` is per server port, so two servers running at once (two
  *   worktrees, or `BROWSER_TESTS_PORT`) never rewrite one optimised-deps
  *   cache under each other.
@@ -149,6 +152,8 @@ const fixturePages = readdirSync(path.join(GUI_APP_ROOT, FIXTURE_DIR))
 export default mergeConfig(base, {
   plugins: [
     sandboxAssets(),
+    // The address `playwright.config.ts` opens the fixture pages at.
+    artifactPages({ appOrigin: `http://127.0.0.1:${port}` }),
     fixturePreviewHeaders(),
     legendListIntegrityProbe(),
     chatJumpSettlementProbe(),

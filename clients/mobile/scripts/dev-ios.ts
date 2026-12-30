@@ -1,6 +1,6 @@
 /**
- * iOS Simulator launcher. Slot resolution, `run.json` reading, and the
- * Capacitor live-reload handoff live in `dev-run.ts`, shared with the Android
+ * iOS Simulator launcher. Slot resolution, `run.json` reading, the phone's
+ * Vite server and the Capacitor live-reload handoff live in `dev-run.ts`, shared with the Android
  * loop; what is left here is Simulator targeting.
  *
  * The Simulator shares the Mac's loopback interface, so the baked
@@ -9,11 +9,13 @@
 import { spawnSync } from "node:child_process";
 import {
   ensureWebAssets,
+  keepServing,
+  phoneViteEnv,
   readDevRun,
   readFlag,
   requireSlot,
   runCapacitorLiveReload,
-  waitForGuiApp,
+  startPhoneVite,
 } from "./dev-run";
 
 interface DevIosOptions {
@@ -71,19 +73,11 @@ function parseOptions(args: readonly string[]): DevIosOptions {
 
 const options = parseOptions(process.argv.slice(2));
 const { urls } = readDevRun(options.slot);
-await waitForGuiApp(urls.guiAppBaseUrl);
-ensureWebAssets(options.slot, urls);
+const env = phoneViteEnv(options.slot, urls);
+await startPhoneVite(env, urls.mobileAppBaseUrl);
+ensureWebAssets(env);
 console.log(
-  `[gui-app] slot=${options.slot} simulator=${options.target} url=${urls.guiAppBaseUrl.origin}`,
+  `[mobile] slot=${options.slot} simulator=${options.target} url=${urls.mobileAppBaseUrl.origin}`,
 );
-const exitCode = await runCapacitorLiveReload(
-  "ios",
-  options.target,
-  urls.guiAppBaseUrl,
-);
-if (exitCode !== 0) {
-  process.exit(exitCode);
-}
-console.log(
-  "[gui-app] Capacitor is connected to the shared live-reload server",
-);
+await runCapacitorLiveReload("ios", options.target, env, urls.mobileAppBaseUrl);
+await keepServing();

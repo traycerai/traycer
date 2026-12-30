@@ -142,6 +142,7 @@ function notificationsHost(options: {
     }),
     featureSettings: null,
     mobileApp: false,
+    webApp: false,
     phoneLayout: false,
     soundtrackOffered: false,
     soundtrackRecordingOffered: false,
@@ -154,6 +155,7 @@ const NO_BRIDGES: SettingsAvailabilityContext = {
   runnerHost: null,
   featureSettings: null,
   mobileApp: false,
+  webApp: false,
   phoneLayout: false,
   soundtrackOffered: false,
   soundtrackRecordingOffered: false,
@@ -195,6 +197,15 @@ export const SETTINGS_SEARCH_FIXTURES = [
         context: {
           ...NO_BRIDGES,
           runnerHost: createFakeRunnerHost({ hostLifecycle: HOST_LIFECYCLE }),
+        },
+      },
+      {
+        name: "only the desktop power bridge",
+        context: {
+          ...NO_BRIDGES,
+          runnerHost: Object.assign(createFakeRunnerHost({}), {
+            power: { setSleepBlocked: () => Promise.resolve() },
+          }),
         },
       },
       {
@@ -241,6 +252,7 @@ export const SETTINGS_SEARCH_FIXTURES = [
           ...NO_BRIDGES,
           runnerHost: createFakeRunnerHost({}),
           mobileApp: true,
+          webApp: false,
           phoneLayout: true,
         },
       },
@@ -281,6 +293,23 @@ export const SETTINGS_SEARCH_FIXTURES = [
         context: notificationsHost({ system: true, push: false }),
       },
       {
+        name: "the website",
+        context: {
+          ...NO_BRIDGES,
+          webApp: true,
+          runnerHost: createFakeRunnerHost({
+            notifications: {
+              ...BASE_HOST.notifications,
+              browserPermission: {
+                get: () => Promise.resolve("prompt"),
+                request: () => Promise.resolve("granted"),
+                onChange: () => ({ dispose: () => undefined }),
+              },
+            },
+          }),
+        },
+      },
+      {
         name: "only the push-permission bridge",
         context: notificationsHost({ system: false, push: true }),
       },
@@ -318,6 +347,7 @@ export const SETTINGS_SEARCH_FIXTURES = [
         context: {
           ...NO_BRIDGES,
           mobileApp: true,
+          webApp: false,
           phoneLayout: true,
           soundtrackOffered: true,
         },

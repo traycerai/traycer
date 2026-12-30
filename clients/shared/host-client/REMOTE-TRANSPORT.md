@@ -377,8 +377,10 @@ argument of a status change:
   and no `SUBSCRIBE` is sent. This continues the same cycle and owes no new
   snapshot. The edge reports dial success and announces a session under ids of
   their own, because the authority de-duplicates by both.
-- When `RESUME_HOLD_MS` (60 s) passes, or on a rebuild, it goes `reconnecting`
-  with `null`, the plain contract: expect a reset and a re-subscribe.
+- After a host detach, `RESUME_HOLD_MS` (60 s) normally ends the hold.
+  A relink or resume exchange can keep an open stream held longer. Consumers
+  may queue writes until the stream reports plain `reconnecting` with `null`,
+  which means to expect a reset and a re-subscribe, or closes.
 - A stream whose subscribe was never answered receives the `"held"` status but
   cannot continue an open cycle; it still drops client frames until it opens.
   Its first frame instead opens it with `null`, before that frame is delivered,
@@ -449,7 +451,8 @@ sequenceDiagram
 - **4007 `relay-relink`** is the code for a leg the client gives up while keeping
   the session, because 1000 would end it for good. The socket's own failure codes
   4000 to 4006 are unchanged and park too.
-- The dial is today's immediate recovery rung. A dial that fails or never acks
+- The first recovery dial spreads grant requests over `RECONNECT_FIRST_SPREAD_MS`
+  without signaling backoff. A dial that fails or never acks
   walks the ordinary ladder and claims again with the same key: the relay may have
   moved the `sid` to a leg whose ack was lost, and only the key takes it back.
 - Only a failure of the leg claims again: a socket close or error, a failed send,

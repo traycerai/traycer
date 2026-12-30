@@ -1,10 +1,15 @@
 import {
+  hasUnsentComposer,
+  subscribeUnsentComposers,
+} from "@/lib/composer/unsent-composers";
+import { isWebApp } from "@/lib/mobile-app";
+import {
   readWindowUnsyncedEdits,
   subscribeToWindowUnsyncedEdits,
 } from "@/lib/windows/window-unsynced-edits";
 
 interface UnloadGuard {
-  approvedReload: symbol | null;
+  approvedLeave: symbol | null;
 }
 
 let activeGuard: UnloadGuard | null = null;
@@ -22,9 +27,9 @@ export function reloadRendererWindow(): void {
   }
 
   const approval = Symbol();
-  guard.approvedReload = approval;
+  guard.approvedLeave = approval;
   const clear = () => {
-    if (guard.approvedReload === approval) guard.approvedReload = null;
+    if (guard.approvedLeave === approval) guard.approvedLeave = null;
   };
   try {
     const { committed, finished } = navigation.reload();
@@ -37,37 +42,80 @@ export function reloadRendererWindow(): void {
   }
 }
 
+/**
+ * Goes to another address because the app wants to, such as the sign-in page,
+ * so the browser does not ask "leave this page?".
+ */
+export function leavePageOnPurpose(address: string): void {
+  const guard = activeGuard;
+  if (guard !== null) guard.approvedLeave = Symbol();
+  try {
+    window.location.replace(address);
+  } catch (error) {
+    if (guard !== null) guard.approvedLeave = null;
+    throw error;
+  }
+}
+
+/**
+ * In a browser tab Ctrl+W deletes a word in a shell and closes the whole app,
+ * and a page cannot stop it. A terminal without focus is no reason to ask: its
+ * program keeps running on the computer.
+ */
+function terminalHasFocus(): boolean {
+  const focused = document.activeElement;
+  return focused !== null && focused.closest("[data-terminal-host]") !== null;
+}
+
+/**
+ * Asks before the page goes away while something would be lost. The listener is
+ * there only while it is needed, because a page that always has one is not
+ * brought back quickly by the browser's Back button.
+ */
 export function protectUnsyncedBrowserUnload(): () => void {
-  const guard: UnloadGuard = { approvedReload: null };
+  const web = isWebApp();
+  const guard: UnloadGuard = { approvedLeave: null };
   let listening = false;
+  const shouldAsk = (): boolean =>
+    readWindowUnsyncedEdits().length > 0 ||
+    (web && (terminalHasFocus() || hasUnsentComposer()));
   const onBeforeUnload = (event: BeforeUnloadEvent): void => {
-    if (guard.approvedReload !== null) {
-      guard.approvedReload = null;
+    if (guard.approvedLeave !== null) {
+      guard.approvedLeave = null;
       return;
     }
-    if (readWindowUnsyncedEdits().length === 0) return;
+    if (!shouldAsk()) return;
     event.preventDefault();
   };
   const stopListening = () => {
     window.removeEventListener("beforeunload", onBeforeUnload);
-    guard.approvedReload = null;
+    guard.approvedLeave = null;
     if (activeGuard === guard) activeGuard = null;
   };
   const syncListener = () => {
-    const dirty = readWindowUnsyncedEdits().length > 0;
-    if (dirty === listening) return;
-    listening = dirty;
-    if (dirty) {
+    const ask = shouldAsk();
+    if (ask === listening) return;
+    listening = ask;
+    if (ask) {
       activeGuard = guard;
       window.addEventListener("beforeunload", onBeforeUnload);
     } else {
       stopListening();
     }
   };
-  const unsubscribe = subscribeToWindowUnsyncedEdits(syncListener);
+  const unsubscribes = [subscribeToWindowUnsyncedEdits(syncListener)];
+  if (web) {
+    unsubscribes.push(subscribeUnsentComposers(syncListener));
+    document.addEventListener("focusin", syncListener);
+    document.addEventListener("focusout", syncListener);
+    unsubscribes.push(() => {
+      document.removeEventListener("focusin", syncListener);
+      document.removeEventListener("focusout", syncListener);
+    });
+  }
   syncListener();
   return () => {
-    unsubscribe();
+    for (const unsubscribe of unsubscribes) unsubscribe();
     if (listening) stopListening();
   };
 }

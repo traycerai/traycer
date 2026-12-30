@@ -61,7 +61,7 @@ describe("<AddCreditsLink /> for a team's Admin", () => {
 
     expect(mocks.openLink).toHaveBeenCalledTimes(1);
     expect(mocks.openLink.mock.calls[0]?.[0]).toMatch(
-      /\/team\/pool-e2e-fixture\/billing$/u,
+      /\/dashboard\/team\/pool-e2e-fixture\/billing\?from=app$/u,
     );
     expect(mocks.openLink.mock.calls[0]?.[1]).toBe("account");
   });

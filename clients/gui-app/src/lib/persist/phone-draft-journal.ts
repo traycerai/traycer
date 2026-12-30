@@ -106,6 +106,10 @@ export function withPhoneComposerWrite(
   }
 }
 
+export function phoneComposerWriteIntent(): ComposerWrite | undefined {
+  return composerWrite;
+}
+
 export function installPhoneDraftReturn(
   draftId: string,
   install: () => void,
@@ -1554,7 +1558,11 @@ export class PhoneDraftJournal {
         this.conflicts.add(tuple[1]);
     }
   }
-  recover(rows: Map<string, string>, granted: boolean): boolean {
+  recover(
+    rows: Map<string, string>,
+    granted: boolean,
+    looking: boolean,
+  ): boolean {
     if (!this.current()) throw new Error("Draft storage was cleared");
     this.collectConflicts(rows);
     if (granted) {
@@ -1565,6 +1573,7 @@ export class PhoneDraftJournal {
       );
     }
 
+    if (looking) return false;
     const active = this.parseBatch(rows.get(this.activeKey) ?? null);
     if (active !== null || this.conflicts.size > 0)
       this.commits.enqueue(

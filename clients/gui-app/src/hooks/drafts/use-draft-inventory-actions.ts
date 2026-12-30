@@ -178,8 +178,16 @@ export function useDraftInventoryActions(
         if (!undoOffered) toast("Deleted");
       };
       if (isPoolDraftRow(row)) {
+        if (
+          row.kind === "landing" &&
+          useLandingDraftStore.getState().leaveCoveredDraft(row.id)
+        ) {
+          recordDelete(false);
+          return;
+        }
         void removeFromPool({
           draftId: row.id,
+          ownerHostId: row.ownerHostId,
           landing: row.kind === "landing",
           press,
           clearMirror: capturePoolDraftMirrorDeletion(row),
@@ -191,14 +199,15 @@ export function useDraftInventoryActions(
         );
         return;
       }
+      const ownerClient =
+        row.kind === "landing" || row.ownerHostId === null
+          ? null
+          : resolveNamedHostClient(binding, row.ownerHostId);
       const result = deleteDraftRow(row, {
         surfaceHostId: hostId,
         surfaceClient,
         press,
-        ownerClient:
-          row.kind === "landing"
-            ? surfaceClient
-            : resolveNamedHostClient(binding, row.ownerHostId),
+        ownerClient,
       });
       if (result instanceof Promise) {
         void result.then((outcome) => {

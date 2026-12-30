@@ -997,8 +997,7 @@ const ownershipModule =
   await import("@/lib/sandboxes/pending-sandbox-send-ownership");
 const sendFixtures =
   await import("@/lib/sandboxes/__tests__/pending-send-fixtures");
-const chatSurfaces =
-  await import("@/components/epic-canvas/renderers/chat-tile-lower-surfaces");
+const chatPowers = await import("@/lib/bots-in-tasks/chat-powers");
 const sonner = await import("sonner");
 const supplyFixtures =
   await import("@/lib/composer/__tests__/supply-files-fixtures");
@@ -1027,7 +1026,7 @@ export const { deliveryLines, expectDeliveredLine, readListAnsweringAfter } =
   fixture;
 const { installImmediateExclusiveLocks, queueBehindForeignHolder } = fixture;
 export const { pendingDispatchInFlight } = dispatchModule;
-export const { AGENT_CHAT_NOTICE } = chatSurfaces;
+export const { AGENT_CHAT_NOTICE } = chatPowers;
 export const { toast } = sonner;
 
 const receiptsSeen = new Map<string, StoppedSandboxSendReceipt>();

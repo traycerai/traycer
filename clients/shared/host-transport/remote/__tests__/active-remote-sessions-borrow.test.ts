@@ -1,14 +1,10 @@
-import {
-  NOISE_SUITE_V1,
-  NOISE_SUITE_V2,
-  type NoiseSuite,
-} from "@traycer/protocol/crypto/noise";
+import { NOISE_SUITE_V2 } from "@traycer/protocol/crypto/noise";
 import { pqKeyWire, staticKeyHex } from "../../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
 import type { VersionedStreamRpcRegistry } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { REMOTE_SESSION_LINGER_MS } from "../config";
-import type { IRemoteSession } from "../remote-session";
+import { fakeSession } from "../../../test-fixtures/fake-remote-session";
 import {
   acquireRemoteSession,
   captureReadyRemoteSession,
@@ -34,69 +30,6 @@ const BORROW_TEST_POLICY: RemoteSessionAcquirePolicy = {
 // as `active-remote-sessions.test.ts` - this is pure timer/map logic with no
 // I/O, so fake timers are the right (and only) tool; they would be the WRONG
 // one if this ever touched real filesystem or network I/O, which it does not.
-
-interface FakeSession extends IRemoteSession<
-  VersionedRpcRegistry,
-  VersionedStreamRpcRegistry
-> {
-  readonly closeCalls: number;
-  ready: boolean;
-  /** The suite the channel negotiated; V1 matches the keyless identities these tests use. */
-  suite: NoiseSuite | null;
-  closedUnderneath: boolean;
-}
-
-function fakeSession(): FakeSession {
-  let closeCalls = 0;
-  const session: FakeSession = {
-    get closeCalls() {
-      return closeCalls;
-    },
-    ready: false,
-    suite: NOISE_SUITE_V1,
-    closedUnderneath: false,
-    start: vi.fn(),
-    isClosed: () => closeCalls > 0 || session.closedUnderneath,
-    isReady: () => session.ready,
-    // Structural member: this fake models readiness, never silence.
-    isSilentFor: () => false,
-    sendUnary: vi.fn(async () => ({}) as never),
-    forceReconnect: vi.fn(),
-    redialIfWaiting: vi.fn(),
-    subscribe: vi.fn(() => {
-      throw new Error("not exercised by these tests");
-    }),
-    subscribeAtVersion: vi.fn(() => {
-      throw new Error("not exercised by these tests");
-    }),
-    subscribeWithParamsProvider: vi.fn(() => {
-      throw new Error("not exercised by these tests");
-    }),
-    subscribeWithParamsProviderAtVersion: vi.fn(() => {
-      throw new Error("not exercised by these tests");
-    }),
-    notifyBearerRotated: vi.fn(),
-    notifyCloudVerdictChanged: vi.fn(),
-    wake: vi.fn(),
-    onClosed: () => () => undefined,
-    subscribeAvailabilityRecovered: () => () => undefined,
-    subscribeReadinessLost: () => () => undefined,
-    isHostAttached: () => session.ready,
-    subscribeHostAttached: () => () => undefined,
-    // Borrow/linger is pure timer-and-map logic; it never negotiates a method,
-    // so these answer the inert defaults rather than modelling support changes
-    // (`active-remote-sessions.test.ts` is where that behaviour is pinned).
-    getMethodSupport: () => "supported",
-    getMethodSchemaVersion: () => ({ major: 1, minor: 0 }),
-    subscribeMethodSupport: () => () => undefined,
-    noiseSuite: () => session.suite,
-    terminalFatal: () => null,
-    close: () => {
-      closeCalls += 1;
-    },
-  };
-  return session;
-}
 
 let nextHostId = 0;
 function freshIdentity(): RemoteSessionIdentity {

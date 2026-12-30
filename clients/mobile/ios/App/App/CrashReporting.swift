@@ -244,14 +244,14 @@ enum CrashReporting {
     /// The page's screen context: counts that explain memory use.
     private static let screenContextName = "screen_details"
     /// The one screen kind the page gives counts (`approveVisibleScreen` in
-    /// `src/sentry.ts`).
+    /// `clients/shared/crash-reports/page-crash-reports.ts`).
     private static let countedScreen = "canvas"
     /// The contexts the page forwards, kept by shape: numbers, flags and short
     /// fixed strings (`isFixedText`). `device`, `os` and `app` are the SDK's own.
     private static let forwardedContexts: Set<String> = ["browser", screenContextName]
     /// The trail categories the page records, `PAGE_BREADCRUMB_CATEGORIES` in
-    /// `src/report-egress.ts`; change both together. The SDK records none of
-    /// them, so an entry in one came through `CrashContextPlugin`, already
+    /// `clients/shared/crash-reports/report-egress.ts`; change both together.
+    /// The SDK records none of them, so an entry in one came through `CrashContextPlugin`, already
     /// cut by the page's own `beforeBreadcrumb`, and is kept whole.
     private static let pageBreadcrumbCategories: Set<String> = [
         "console", "fetch", "xhr", "navigation", "ui.click", "ui.input", "sentry.event",

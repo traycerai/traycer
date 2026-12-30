@@ -46,8 +46,8 @@ import {
   setWindowWidth,
 } from "@/__tests__/window-width";
 
-const PRIOR_ROUTE = "/epics/prior-epic/tab-1";
-const TARGET_ROUTE = "/epics/target-epic/tab-2";
+const PRIOR_ROUTE = "/task/prior-epic/tab-1";
+const TARGET_ROUTE = "/task/target-epic/tab-2";
 
 let windowCounter = 0;
 
@@ -110,7 +110,7 @@ async function mountRouteSearch() {
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => null,
   });
   const router = createRouter({

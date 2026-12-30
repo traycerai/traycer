@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  seatsManagementPath,
-  teamBillingPath,
+  seatsManagementUrl,
+  teamBillingUrl,
   teamConnectorsUrl,
 } from "@/components/settings/members/dashboard-urls";
-import { billingPathFor } from "@/lib/auth/platform-base-url";
 import {
   sandboxAddCreditsUrl,
   sandboxTeamUsageUrl,
@@ -17,7 +16,7 @@ const ORIGIN = "https://platform.example.dev";
 describe("the dashboard's team routes", () => {
   it("opens the team's usage under its environment", () => {
     expect(sandboxTeamUsageUrl(SIGN_IN, "acme")).toBe(
-      `${ORIGIN}/team/acme/environment/usage`,
+      `${ORIGIN}/dashboard/team/acme/environment/usage`,
     );
   });
 
@@ -27,18 +26,16 @@ describe("the dashboard's team routes", () => {
         kind: "team",
         teamId: "team-1",
         teamName: "acme",
-        environmentId: null,
       }),
-    ).toBe(`${ORIGIN}/team/acme/billing`);
-    expect(seatsManagementPath("acme")).toBe("/team/acme/seat-management");
-    expect(teamBillingPath("acme")).toBe("/team/acme/billing");
-    expect(teamConnectorsUrl(SIGN_IN, "acme")).toBe(
-      `${ORIGIN}/team/acme/connectors`,
+    ).toBe(`${ORIGIN}/dashboard/team/acme/billing?from=app`);
+    expect(seatsManagementUrl(SIGN_IN, "acme")).toBe(
+      `${ORIGIN}/dashboard/team/acme/seat-management`,
     );
-    expect(
-      billingPathFor({ type: "TEAM", teamId: "team-1" }, [
-        { teamId: "team-1", slug: "acme" },
-      ]),
-    ).toBe("/team/acme/billing");
+    expect(teamBillingUrl(SIGN_IN, "acme")).toBe(
+      `${ORIGIN}/dashboard/team/acme/billing`,
+    );
+    expect(teamConnectorsUrl(SIGN_IN, "acme")).toBe(
+      `${ORIGIN}/dashboard/team/acme/connectors`,
+    );
   });
 });

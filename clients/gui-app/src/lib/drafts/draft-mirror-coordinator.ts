@@ -149,6 +149,7 @@ import {
   landingDocumentWorkspace,
   landingDraftHasUnsyncedEdit,
   landingDraftIsDirty,
+  landingDraftRememberOwn,
   landingDraftRememberSynced,
   landingDraftsUseDesktopProjection,
   landingDraftOpenHere,
@@ -176,7 +177,9 @@ import {
   composerDraftRememberSynced,
   composerDraftsRememberSynced,
   composerDraftRowIsForeign,
+  catchUpWithStoredComposerDraft,
   composerDraftWriteIsRetired,
+  composerAuthorElsewhere,
   dispatchComposerDelete,
   dropComposerAbsentFromList,
   findComposerDraftAddressByDraftId,
@@ -185,6 +188,7 @@ import {
   submittedDraftReceiptsForHost,
   admittedComposerDraftId,
   readComposerDraftSnapshot,
+  composerEditGoesOnFrom,
   reconcileComposerDraft,
   renumberComposerDraft,
   useComposerDraftStore,
@@ -1115,6 +1119,8 @@ const sink: DraftMirrorSink = {
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
   },
+  catchUpWithStored: catchUpWithStoredComposerDraft,
+  authorElsewhere: composerAuthorElsewhere,
   collectDirtyWrites(hostId) {
     return Promise.resolve(collectAllDirtyWrites(hostId));
   },
@@ -1124,6 +1130,10 @@ const sink: DraftMirrorSink = {
         [{ ...sync, confirmedOwn: true }],
         new Map(),
       );
+  },
+  composerEditGoesOnFrom,
+  rememberOwnLanding(draftId, ownerHostId) {
+    landingDraftRememberOwn(draftId, ownerHostId);
   },
   rememberSynced(draftId, hostRevision, collectedGeneration, ownerHostId) {
     rememberDraftSynced({

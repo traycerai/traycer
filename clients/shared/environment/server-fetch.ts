@@ -1,3 +1,5 @@
+import { authnFetch } from "../auth/authn-fetch";
+
 export type ServerFetch = (
   url: string,
   init: {
@@ -9,5 +11,6 @@ export type ServerFetch = (
   },
 ) => Promise<Response>;
 
-// Resolve fetch at call time so the phone's manual-redirect bridge handles it.
-export const fetchServer: ServerFetch = (url, init) => fetch(url, init);
+// Some of these calls go to the sign-in server. `authnFetch` resolves fetch at
+// call time, so the phone's manual-redirect bridge handles it.
+export const fetchServer: ServerFetch = (url, init) => authnFetch(url, init);

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en" translate="no">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- No zoom cap: Android obeys one, and people who need big text could not
+         zoom. iPhones zoom in on a small text box by themselves, which the 16px
+         floor in gui-app's index.css prevents.
+         interactive-widget=resizes-content makes Android Chrome shrink the
+         layout viewport when the soft keyboard opens, so the h-dvh app shell
+         resizes natively. iOS ignores it and keeps overlaying;
+         `startBrowserKeyboardInset` makes the room there. -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="color-scheme" content="dark light" />
+    <!-- The page changes its own text all the time, and a translator that swaps
+         the text under it can crash it. -->
+    <meta name="google" content="notranslate" />
+    <title>Traycer</title>
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  </head>
+  <body>
+    <!-- What a person sees until the app draws, which on a slow network is many
+         seconds. React removes all of it with its first render. The mark is the
+         app's own (`BrandMark`), at the size and place of the app's first
+         screen (`HostBootSurface`), so the change does not jump. No script: the
+         page rules forbid one here, so the later lines come by CSS delay. -->
+    <div id="root">
+      <div id="loading" role="status">
+        <style>
+          #loading {
+            position: fixed;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 0.5rem;
+            padding: env(safe-area-inset-top) 1.5rem 0;
+            background: oklch(0.985 0 0);
+            color: oklch(0.145 0 0);
+            font:
+              500 0.875rem / 1.125rem system-ui,
+              sans-serif;
+            text-align: center;
+          }
+          #loading svg {
+            display: block;
+            width: clamp(2.25rem, 8vw, 3.25rem);
+            height: auto;
+          }
+          #loading p {
+            margin: 0;
+          }
+          /* Out of the flow, so the mark stays in the middle. */
+          #loading-wait {
+            position: absolute;
+            top: calc(50% + 4.5rem);
+            left: 1.5rem;
+            right: 1.5rem;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 1rem;
+            font-weight: 400;
+          }
+          #loading-line {
+            width: 6rem;
+            height: 2px;
+            overflow: hidden;
+            border-radius: 1px;
+            background: color-mix(in srgb, currentColor 15%, transparent);
+          }
+          #loading-line::after {
+            content: "";
+            display: block;
+            width: 40%;
+            height: 100%;
+            background: currentColor;
+            opacity: 0.5;
+          }
+          #loading-slow,
+          #loading-reload {
+            visibility: hidden;
+            animation: loading-show 0s 8s forwards;
+          }
+          #loading-reload {
+            animation-delay: 40s;
+          }
+          #loading-wait :is(a, button) {
+            padding: 0.5rem 1rem;
+            border: 1px solid;
+            border-radius: 0.5rem;
+            background: none;
+            color: inherit;
+            font: inherit;
+            text-decoration: none;
+            cursor: pointer;
+          }
+          @keyframes loading-show {
+            to {
+              visibility: visible;
+            }
+          }
+          @keyframes loading-move {
+            from {
+              transform: translateX(-100%);
+            }
+            to {
+              transform: translateX(250%);
+            }
+          }
+          @media (prefers-reduced-motion: no-preference) {
+            #loading-line::after {
+              animation: loading-move 1.6s ease-in-out infinite;
+            }
+          }
+          @media (prefers-color-scheme: dark) {
+            #loading {
+              background: oklch(0.205 0 0);
+              color: oklch(0.985 0 0);
+            }
+          }
+        </style>
+        <svg viewBox="0 0 211 218" fill="currentColor" aria-hidden="true">
+          <path
+            d="m42.181 178.442 2.409 2.427.233.24c7.46 7.952 7.39 20.732-.233 28.564-7.623 7.832-20.062 7.904-27.802.24l-.233-.24-2.409-2.45-6.523-6.727c-7.693-7.904-7.693-20.853 0-28.804 7.692-7.904 20.342-7.904 28.035 0l6.523 6.75Z"
+          />
+          <path
+            d="M174.384 67.021l2.338-2.379 27.1-27.843c7.693-7.928 7.693-20.877 0-28.804-7.74-7.928-20.343-7.928-28.035 0l-29.415 30.221-14.029 14.39c-7.693 7.928-7.693 20.877 0 28.805l14.029 14.39 2.502 2.546 27.1 27.844c7.692 7.928 20.295 7.928 28.035 0 7.693-7.904 7.693-20.877 0-28.78l-27.1-27.844-2.525-2.546Z"
+          />
+          <path
+            d="M8.744 8.187v-.024c7.694-7.928 20.32-7.928 28.036 0l166.855 171.456c7.716 7.904 7.716 20.877 0 28.781a19.496 19.496 0 0 1-28.035 0L8.745 36.943c-7.693-7.904-7.693-20.852 0-28.756Z"
+          />
+          <path
+            d="M8.511 90.252c7.693-7.904 20.296-7.904 28.035 0l18.986 19.531 68.206 70.077c7.716 7.903 7.716 20.876 0 28.804a19.537 19.537 0 0 1-28.035 0l-27.077-27.843-60.115-61.765c-7.716-7.904-7.716-20.9 0-28.804Z"
+          />
+        </svg>
+        <p>traycer</p>
+        <div id="loading-wait">
+          <div id="loading-line"></div>
+          <p id="loading-slow">
+            Still loading. The first visit takes the longest.
+          </p>
+          <a id="loading-reload" href="">Reload</a>
+        </div>
+      </div>
+    </div>
+    <!-- From the root, so a page opened on a deep address finds it too. -->
+    <script type="module" src="/main.tsx"></script>
+  </body>
+</html>

@@ -44,10 +44,12 @@ import type { EpicFocusSearch } from "./epic-route-search";
 
 // This file is part of the app's own, and the shell brings the task page's
 // code with it: only a route that has to draw a shell loads it.
-const DeferredEpicShell = deferredComponent(() =>
-  import("@/components/epic-canvas/epic-shell").then(
-    (module) => module.EpicShell,
-  ),
+const DeferredEpicShell = deferredComponent(
+  () =>
+    import("@/components/epic-canvas/epic-shell").then(
+      (module) => module.EpicShell,
+    ),
+  null,
 );
 
 /**
@@ -74,8 +76,8 @@ const DeferredEpicShell = deferredComponent(() =>
 export const RECENCY_HOME_ANSWER_WAIT_MS = 2_000;
 
 export function EpicRoute() {
-  const { epicId, tabId } = useParams({ from: "/epics/$epicId/$tabId" });
-  const search = useSearch({ from: "/epics/$epicId/$tabId" });
+  const { epicId, tabId } = useParams({ from: "/task/$epicId/$tabId" });
+  const search = useSearch({ from: "/task/$epicId/$tabId" });
 
   if (search.migrationSource === "phase") {
     return (

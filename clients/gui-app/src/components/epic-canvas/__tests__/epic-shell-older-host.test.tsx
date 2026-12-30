@@ -811,7 +811,7 @@ function renderTabOnTheWindowsComputer(): void {
               <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
             </EpicSurfaceActiveContext>
           </TestEpicSessionTab>
-          <WindowHostModalHost bypassed={false} />
+          <WindowHostModalHost bypassed={false} taskOrStartPage={false} />
         </HostReadinessControllerContext.Provider>
       </TooltipProvider>
     </QueryClientProvider>,

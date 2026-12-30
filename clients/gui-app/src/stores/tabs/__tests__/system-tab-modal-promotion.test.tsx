@@ -188,7 +188,7 @@ function buildRouter(initialPath: string) {
   });
   const task = createRoute({
     getParentRoute: () => root,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="task-page" />,
   });
   const general = createRoute({

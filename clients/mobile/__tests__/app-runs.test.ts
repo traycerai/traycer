@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { captureException, flush, init } from "@sentry/browser";
-import type { TransportFactory } from "../src/report-egress";
+import type { TransportFactory } from "@traycer-clients/shared/crash-reports/report-egress";
 import { sentryInitOptions } from "../src/sentry";
 import {
   arrayOf,

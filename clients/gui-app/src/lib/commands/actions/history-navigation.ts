@@ -4,8 +4,8 @@ import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-insta
 import {
   findEligibleOffset,
   isHistoryEntryEligible,
-  parseEpicTabHref,
 } from "@/lib/history-navigation";
+import { parseEpicTabHref } from "@/lib/routes";
 import {
   parseNestedFocusTargetFromHref,
   resolveNestedFocusTarget,

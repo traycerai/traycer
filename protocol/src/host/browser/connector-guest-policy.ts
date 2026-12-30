@@ -7,7 +7,12 @@ const authnOrigins = [
   "https://authn.traycer.ai",
   "https://authn.dev.traycer.ai",
 ];
-const dashboardOrigins = ["https://traycer.ai", "https://dev.traycer.ai"];
+const dashboardOrigins = [
+  "https://traycer.ai",
+  "https://dev.traycer.ai",
+  "https://app.traycer.ai",
+  "https://app.dev.traycer.ai",
+];
 
 type GuestDeployment =
   | { readonly authnBaseUrl: string; readonly cloudUiBaseUrl?: string }

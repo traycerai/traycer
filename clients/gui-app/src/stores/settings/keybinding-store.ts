@@ -15,6 +15,7 @@ import {
 } from "@/lib/keybindings/actions";
 import type { ChordString } from "@/lib/keybindings/chord";
 import { isMac } from "@/lib/keybindings/platform";
+import { isWebApp } from "@/lib/mobile-app";
 import { advertisedChord } from "@/lib/keybindings/shortcut-hints";
 
 /**
@@ -43,6 +44,23 @@ const LEGACY_NAV_FORWARD_CHORD: ChordString = isMac()
 const NAV_BACK_CHORD: ChordString = "mod+shift+,";
 const NAV_FORWARD_CHORD: ChordString = "mod+shift+.";
 
+/**
+ * The website sets its flag after this file has loaded, then rehydrates to
+ * take its own defaults. A browser that blocks storage must reach them too, so
+ * there a refused read counts as nothing saved.
+ */
+const keybindingStorage = {
+  ...preferenceStorage,
+  getItem: (key: string): string | null => {
+    try {
+      return preferenceStorage.getItem(key);
+    } catch (error) {
+      if (isWebApp()) return null;
+      throw error;
+    }
+  },
+};
+
 const KEYBINDING_STORE_KEY = persistKey(STORE_KEYS.keybinding);
 
 export const useKeybindingStore = create<KeybindingState>()(
@@ -68,7 +86,7 @@ export const useKeybindingStore = create<KeybindingState>()(
     }),
     {
       ...basePersistOptions(KEYBINDING_STORE_KEY),
-      storage: createJSONStorage(() => preferenceStorage),
+      storage: createJSONStorage(() => keybindingStorage),
       merge: mergePersistedKeybindings,
     },
   ),

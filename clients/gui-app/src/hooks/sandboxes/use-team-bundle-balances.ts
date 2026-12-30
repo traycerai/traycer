@@ -42,6 +42,8 @@ function useTeamBalanceOptions() {
           auth === null
             ? null
             : readTeamBundleRemaining(auth.environmentCloud(), slug),
+        // A top-up in another tab can finish while the cached balance is fresh.
+        refetchOnWindowFocus: "always",
         enabled: signedIn && userId !== null && auth !== null,
       }),
     [auth, signedIn, userId],

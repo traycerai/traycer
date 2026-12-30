@@ -1,3 +1,5 @@
+import { isWebApp } from "@/lib/mobile-app";
+
 /**
  * The NATIVE shell's word on the soft keyboard, fed by the Capacitor entry
  * point from the Keyboard plugin's will/did show/hide events - the same
@@ -111,8 +113,11 @@ export function runWhenNativeKeyboardSettled(fn: () => void): () => void {
  * shell that overlays the keyboard (the installed iOS app), where it is the
  * plugin's reported height while open and 0 while closed. Android's OS resizes
  * the web view instead, so nothing is covered and the variable is never
- * written; nor is it in a browser or on desktop. An unset or unparsable value
- * reads 0.
+ * written; nor is it on desktop. An unset or unparsable value reads 0.
+ *
+ * Always 0 on the website, which writes the variable for its layout too: its
+ * readers here also measure the visual viewport, which a browser has already
+ * shortened by the keyboard, and would take it off twice.
  *
  * The inline style is read rather than the computed one because the bridge is
  * its only writer, and it keeps this a plain attribute read with no style
@@ -122,7 +127,7 @@ export function runWhenNativeKeyboardSettled(fn: () => void): () => void {
  * keyboard is still sliding away - the same as the layout does.
  */
 export function readNativeKeyboardInsetPx(): number {
-  if (typeof document === "undefined") return 0;
+  if (typeof document === "undefined" || isWebApp()) return 0;
   const parsed = Number.parseFloat(
     document.documentElement.style.getPropertyValue("--keyboard-inset"),
   );

@@ -242,6 +242,7 @@ import {
   loggableIpcError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   recordAuthServerTime,
   recordRotatedBearer,
@@ -2171,6 +2172,9 @@ export class AuthService
         return;
       }
       if (stored === null || stored.token.length === 0) {
+        // No sign-in can use it, and the one that wrote it can have ended while
+        // no page of the app was open.
+        void clearProvisionalSessionSnapshot(this.runnerHost.secureStorage);
         useAuthStore.getState().noteNoStoredCredentials();
         return;
       }
@@ -4218,6 +4222,9 @@ export class AuthService
     if (this.currentProfile === null && clearUnclassified) {
       this.clearUiSession();
     }
+    // The website leaves for its sign-in page only once the store is known to
+    // be empty.
+    if (isWebApp()) useAuthStore.getState().noteNoStoredCredentials();
   }
 
   private clearPendingSignIn(token: string): void {
@@ -7942,7 +7949,6 @@ export class AuthService
     profileOverride: AuthProfile | undefined,
     cleanContinuation: CleanCredentialContinuation | null,
   ): void {
-    this.rememberLocalPreferenceAccount(user.user.id, user.user.email);
     this.applySessionProjection(bearerToken, user, profileOverride, {
       entitlement: "commit",
       cleanContinuation,
@@ -7999,6 +8005,9 @@ export class AuthService
     if (this.disposed) {
       return;
     }
+    // The provisional session too: an emptied store ends only the session of an
+    // account remembered here.
+    this.rememberLocalPreferenceAccount(user.user.id, user.user.email);
     // Read BEFORE anything commits: `false` means this call is a PROMOTION
     // into a verified session (from `unverified`, `signing-in` or
     // `signed-out`), rather than a re-validation of one that already held a

@@ -105,6 +105,12 @@ describe("isHistoryEntryDead — conservative liveness", () => {
     expect(isHistoryEntryDead("/epics/e1/tGONE")).toBe(true);
   });
 
+  it("reads the /task shape the same way", () => {
+    useEpicCanvasStore.setState({ tabsById: { t1: tab("t1", "e1") } });
+    expect(isHistoryEntryDead("/task/e1/t1")).toBe(false);
+    expect(isHistoryEntryDead("/task/e1/tGONE")).toBe(true);
+  });
+
   it("keeps a gone-tab href when the epic still has a sibling tab", () => {
     // The exact tab is gone, but resolveTabIdForEpic("e1") resolves sibling t1
     // (present in openTabOrder), so the route's beforeLoad would redirect a back

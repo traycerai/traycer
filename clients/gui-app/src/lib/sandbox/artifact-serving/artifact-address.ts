@@ -28,60 +28,131 @@ export function isArtifactPath(path: string): boolean {
   );
 }
 
+interface ArtifactPagesSite {
+  readonly scheme: string;
+  /** What follows the `*` of the pattern: `.<domain>`, with any port. */
+  readonly hostSuffix: string;
+}
+
+let pagesSite: ArtifactPagesSite | null = null;
+
 /**
- * The desktop serves one site per artifact, `artifact-<artifactId>`, and
- * names the mount in the path as `/m/<mountId>`: a browser gives each site a
- * renderer process, so every frame of an artifact (all of a canvas's boards)
- * shares one. The mobile shells name the mount in the host instead.
+ * Called once by the web app's entry, before the first render, with the
+ * address pattern of the separate site its worker serves artifacts from
+ * (`https://*.<domain>`), or `null` for a build that has none. The desktop and
+ * the mobile shells never call it, so to them no web address is an artifact's.
  */
-function mountInPath(
-  scheme: string,
-  authority: string,
-  rawPath: string,
-): { readonly mountId: string; readonly rawPath: string } | null {
-  const match = MOUNT_PATH_PREFIX.exec(rawPath);
+export function setArtifactPages(pattern: string | null): void {
+  if (pattern === null) {
+    pagesSite = null;
+    return;
+  }
+  const match = /^(https?):\/\/\*(\.[a-z0-9.-]+(?::\d+)?)$/.exec(pattern);
+  if (match === null) throw new Error("Invalid artifact pages pattern");
+  pagesSite = { scheme: match[1], hostSuffix: match[2] };
+}
+
+export function artifactPagesSite(): ArtifactPagesSite | null {
+  return pagesSite;
+}
+
+/**
+ * On the pages site an artifact has one address per app tab,
+ * `artifact-<artifactId>-<16 hex>`: the hex, made by the tab, keeps two tabs
+ * from sharing one. A name between two dots holds at most 63 characters.
+ */
+const PAGES_NAME = /^(?=.{0,63}$)artifact-([a-z0-9_-]+)-[0-9a-f]{16}$/;
+
+function pagesArtifactId(scheme: string, host: string): string | null {
   if (
-    scheme !== "traycer-sandbox" ||
-    !ARTIFACT_ID.test(authority) ||
-    match === null
+    pagesSite === null ||
+    scheme !== pagesSite.scheme ||
+    !host.endsWith(pagesSite.hostSuffix)
   )
     return null;
-  return {
-    mountId: match[1],
-    rawPath: typeof match[2] === "string" ? match[2] : "/",
-  };
+  const name = host.slice(0, -pagesSite.hostSuffix.length);
+  return PAGES_NAME.exec(name)?.[1] ?? null;
+}
+
+/** Whether `origin` is this artifact's own address on the pages site. */
+export function isOnArtifactPagesSite(
+  origin: string,
+  artifactId: string,
+): boolean {
+  const match = /^([a-z]+):\/\/([^/?#]+)$/.exec(origin);
+  return match !== null && pagesArtifactId(match[1], match[2]) === artifactId;
+}
+
+interface NamedMount {
+  readonly artifactId: string;
+  readonly mountId: string;
+  /** The URL path past anything that names the mount. */
+  readonly rawPath: string;
+}
+
+/** The mobile shells name the mount in the host: `<artifactId>--<mountId>`. */
+function mountInHost(authority: string, rawPath: string): NamedMount | null {
+  const delimiter = authority.lastIndexOf("--");
+  const artifactId = authority.slice(0, delimiter);
+  const mountId = authority.slice(delimiter + 2);
+  return delimiter >= 1 &&
+    ARTIFACT_ID.test(artifactId) &&
+    MOUNT_ID.test(mountId)
+    ? { artifactId, mountId, rawPath }
+    : null;
+}
+
+/**
+ * The desktop and the pages site serve one site per artifact, and name the
+ * mount in the path as `/m/<mountId>`: a browser gives each site a renderer
+ * process, so every frame of an artifact (all of a canvas's boards) shares
+ * one.
+ */
+function mountInPath(artifactId: string, rawPath: string): NamedMount | null {
+  const match = MOUNT_PATH_PREFIX.exec(rawPath);
+  return !ARTIFACT_ID.test(artifactId) || match === null
+    ? null
+    : {
+        artifactId,
+        mountId: match[1],
+        rawPath: typeof match[2] === "string" ? match[2] : "/",
+      };
+}
+
+function namedMount(
+  scheme: string,
+  host: string,
+  rawPath: string,
+): NamedMount | null {
+  const authority = host.slice("artifact-".length);
+  if (scheme === "https" && authority.endsWith(ANDROID_HOST_SUFFIX))
+    return mountInHost(
+      authority.slice(0, -ANDROID_HOST_SUFFIX.length),
+      rawPath,
+    );
+  const onPagesSite = pagesArtifactId(scheme, host);
+  if (onPagesSite !== null) return mountInPath(onPagesSite, rawPath);
+  if (scheme === "traycer-artifact") return mountInHost(authority, rawPath);
+  if (scheme === "traycer-sandbox")
+    return mountInHost(authority, rawPath) ?? mountInPath(authority, rawPath);
+  return null;
 }
 
 export function parseArtifactAddress(url: string): ArtifactAddress | null {
   // URL() removes literal and encoded dot segments before callers can reject
   // them. Inspect the original path and authority instead.
   const match =
-    /^([A-Za-z][A-Za-z0-9+.-]*):\/\/artifact-([^/?#]+)(\/[^?#]*)?(?:[?#].*)?$/.exec(
+    /^([A-Za-z][A-Za-z0-9+.-]*):\/\/(artifact-[^/?#]+)(\/[^?#]*)?(?:[?#].*)?$/.exec(
       url,
     );
   if (match === null) return null;
-  const scheme = match[1];
-  let authority = match[2];
-  if (scheme === "https") {
-    if (!authority.endsWith(ANDROID_HOST_SUFFIX)) return null;
-    authority = authority.slice(0, -ANDROID_HOST_SUFFIX.length);
-  } else if (scheme !== "traycer-sandbox" && scheme !== "traycer-artifact") {
-    return null;
-  }
-  let rawPath = typeof match[3] === "string" ? match[3] : "/";
-  const delimiter = authority.lastIndexOf("--");
-  let artifactId = authority.slice(0, delimiter);
-  let mountId = authority.slice(delimiter + 2);
-  if (
-    delimiter < 1 ||
-    !ARTIFACT_ID.test(artifactId) ||
-    !MOUNT_ID.test(mountId)
-  ) {
-    const inPath = mountInPath(scheme, authority, rawPath);
-    if (inPath === null) return null;
-    artifactId = authority;
-    ({ mountId, rawPath } = inPath);
-  }
+  const mount = namedMount(
+    match[1],
+    match[2],
+    typeof match[3] === "string" ? match[3] : "/",
+  );
+  if (mount === null) return null;
+  const { artifactId, mountId, rawPath } = mount;
   let path: string;
   try {
     path = decodeURIComponent(rawPath.slice(1));

@@ -10,6 +10,7 @@ import {
 } from "@traycer/protocol/comments/canvas-comment-places";
 
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
+import { isWebApp } from "@/lib/mobile-app";
 import { artifactMountsShareSite } from "@/lib/sandbox/artifact-serving/artifact-address";
 
 export {
@@ -36,14 +37,21 @@ const LIVE_BOARD_BYTES_PER_SLOT = 40 * 1024;
  * A phone or tablet ends that process when it grows too large, and the app
  * reloads: an iPhone 13 did so on a pinch over 24 live mockups. A phone shows
  * two or three boards at a time, so 8 covers the screen and a ring around it;
- * a tablet shows more and keeps 12.
+ * a tablet shows more and keeps 12. In the web app that holds even where the
+ * boards share one site: the device is still a phone.
  */
 export function liveBoardSlotBudget(
   bridge: Pick<SandboxArtifactBridge, "artifactOrigin"> | null,
   artifactId: string,
   device: CanvasDevice,
 ): number {
-  if (bridge !== null && artifactMountsShareSite(bridge, artifactId)) return 48;
+  const handheldBrowser = isWebApp() && device !== "computer";
+  if (
+    bridge !== null &&
+    !handheldBrowser &&
+    artifactMountsShareSite(bridge, artifactId)
+  )
+    return 48;
   if (device === "phone") return 8;
   return device === "tablet" ? 12 : 24;
 }

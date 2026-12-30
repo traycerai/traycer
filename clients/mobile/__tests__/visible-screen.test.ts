@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { captureException, flush } from "@sentry/browser";
 import { MobileRunnerHost } from "../src/mobile-runner-host";
-import { approveVisibleScreen } from "../src/sentry";
 import {
   eventsFrom,
   fieldOf,
@@ -23,42 +22,7 @@ async function nextEvent(sent: unknown[]): Promise<unknown> {
   return event;
 }
 
-describe("approveVisibleScreen", () => {
-  it.each([true, false])(
-    "puts the canvas, its counts and whether it is in the canvas page (%s) on a page event, then drops them for chat",
-    async (inCanvasPage) => {
-      const sent = startClient("staging");
-      approveVisibleScreen({
-        kind: "canvas",
-        counts: { boards: 200, liveBoards: 8, inCanvasPage },
-      });
-      const canvas = await nextEvent(sent);
-      expect(fieldOf(fieldOf(canvas, "tags"), "screen")).toBe("canvas");
-      expect(fieldOf(fieldOf(canvas, "contexts"), "screen_details")).toEqual({
-        boards: 200,
-        live_boards: 8,
-        canvas_page: inCanvasPage,
-      });
-
-      approveVisibleScreen({ kind: "chat" });
-      const chat = await nextEvent(sent);
-      expect(fieldOf(fieldOf(chat, "tags"), "screen")).toBe("chat");
-      expect(fieldOf(chat, "contexts")).not.toHaveProperty("screen_details");
-    },
-  );
-
-  it("drops the counts when a canvas has none yet", async () => {
-    const sent = startClient("staging");
-    approveVisibleScreen({
-      kind: "canvas",
-      counts: { boards: 200, liveBoards: 8, inCanvasPage: true },
-    });
-    approveVisibleScreen({ kind: "canvas", counts: null });
-    const event = await nextEvent(sent);
-    expect(fieldOf(fieldOf(event, "tags"), "screen")).toBe("canvas");
-    expect(fieldOf(event, "contexts")).not.toHaveProperty("screen_details");
-  });
-
+describe("MobileRunnerHost.reportVisibleScreen", () => {
   it("reports the screen through the phone runner host", async () => {
     const sent = startClient("staging");
     // The method only calls approveVisibleScreen. Constructing the host

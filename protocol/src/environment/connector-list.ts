@@ -115,6 +115,8 @@ export const CONNECTOR_LIST_COPY = {
     withPlace(`${name} ended the access`, place),
   opening: (name: string) => `Opening ${name}`,
   waiting: (name: string) => `Waiting for ${name}`,
+  typeReturnCode: (name: string) =>
+    `Sign in at ${name} in the new tab, then type the code it shows here`,
   checking: (name: string) => `Checking ${name}`,
   connecting: (name: string) => `Connecting ${name}`,
   oneMoreApproval: (place: string | null) =>

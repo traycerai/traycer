@@ -15,7 +15,7 @@ import {
   type AppBadgeForegroundSource,
   type AppBadgePluginSlice,
 } from "../src/app-badge";
-import type { StoredSignInSource } from "../src/signed-in-user";
+import type { StoredSignInSource } from "@traycer-clients/shared/auth/signed-in-user";
 
 vi.mock("@capacitor/core", () => ({
   registerPlugin: () => ({

@@ -75,6 +75,11 @@ import {
  *
  * JavaScript that a library ships prebuilt - pdf.js's worker - reaches the
  * bundle as an ASSET, not a chunk, and is rewritten the same way.
+ *
+ * File names are fixed before this runs, and a website release refuses new
+ * bytes under a name it has already published. So a change to what this writes
+ * must change the names too: chunks through an `augmentChunkHash` hook here,
+ * and pdf.js's worker by its folder (`pdf-asset-dir.ts`).
  */
 export function asciiOnlyOutput(): Plugin {
   return {

@@ -161,6 +161,9 @@ export function createPageFinder(
   });
 
   const paint = (): void => {
+    // The website also runs where there are no highlights (Firefox before
+    // 140): the search still counts and scrolls there.
+    if (typeof Highlight === "undefined") return;
     const others = new Highlight();
     const current = new Highlight();
     hits.forEach((hit, index) => {
@@ -247,6 +250,7 @@ export function createPageFinder(
     window.clearTimeout(recountTimer);
     recountTimer = 0;
     hits = [];
+    if (typeof Highlight === "undefined") return;
     CSS.highlights.delete("traycer-find-match");
     CSS.highlights.delete("traycer-find-current");
   };

@@ -182,7 +182,7 @@ describe("TraycerSubscriptionSection", () => {
     // The platform origin's root is the marketing homepage, so the link names
     // the personal Billing page for the personal context.
     expect(mocks.openLink).toHaveBeenCalledWith(
-      "https://traycer.ai/billing",
+      "https://traycer.ai/dashboard/billing",
       "account",
       expect.objectContaining({ type: "click" }),
     );
@@ -199,7 +199,7 @@ describe("TraycerSubscriptionSection", () => {
     );
 
     expect(mocks.openLink).toHaveBeenCalledWith(
-      "https://traycer.ai/team/acme/billing",
+      "https://traycer.ai/dashboard/team/acme/billing",
       "account",
       expect.objectContaining({ type: "click" }),
     );
@@ -218,7 +218,7 @@ describe("TraycerSubscriptionSection", () => {
     );
 
     expect(mocks.openLink).toHaveBeenCalledWith(
-      "https://traycer.ai/billing",
+      "https://traycer.ai/dashboard/billing",
       "account",
       expect.objectContaining({ type: "click" }),
     );

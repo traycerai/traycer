@@ -1869,7 +1869,7 @@ export class TabCommandCoordinator {
           const store = useLandingDraftStore.getState();
           if (command.preserveSource)
             store.dropLocalMirror(command.previousDraftId);
-          else store.applyHostDelete(command.previousDraftId);
+          else store.endForkedDraft(command.previousDraftId);
         });
       },
     });

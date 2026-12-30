@@ -80,6 +80,8 @@ const iapKeyPath = path.resolve(
 );
 const iapAudience =
   targetInput === null ? "" : (targetInput.cloud.iapAudience ?? "");
+const webAppBaseUrl =
+  targetInput === null ? "" : (targetInput.cloud.webAppBaseUrl ?? "");
 
 // Written from `TRAYCER_IAP_SA_KEY` (the service-account JSON) and never
 // committed, as the host build writes its own. A staging target that names an
@@ -209,6 +211,12 @@ runConfigTargetCli({
       dev: "",
       staging: poolBaseUrl,
       production: poolBaseUrl,
+    },
+    // Empty until the target's web app is open; see `config.ts`.
+    webAppBaseUrl: {
+      dev: "",
+      staging: webAppBaseUrl,
+      production: webAppBaseUrl,
     },
     releaseRepo: {
       dev: "traycerai/traycer",

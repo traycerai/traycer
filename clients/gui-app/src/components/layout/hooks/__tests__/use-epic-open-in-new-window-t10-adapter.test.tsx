@@ -105,8 +105,8 @@ const CAPABILITIES = {
 
 const MOVING: TabRef = { kind: "epic", id: "moving-tab" };
 const PARTNER: TabRef = { kind: "epic", id: "partner-tab" };
-const MOVING_ROUTE = "/epics/epic-moving/moving-tab";
-const PARTNER_ROUTE = "/epics/epic-partner/partner-tab";
+const MOVING_ROUTE = "/task/epic-moving/moving-tab";
+const PARTNER_ROUTE = "/task/epic-partner/partner-tab";
 
 function registerDirtySession(epicId: string) {
   const handle = openStoreForTest({

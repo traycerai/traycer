@@ -33,7 +33,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const PAGE = "authn.example.test/team/Acme%20Team/connectors";
+const PAGE = "authn.example.test/dashboard/team/Acme%20Team/connectors";
 const INSTALL_PAGE = "acme.pagerduty.com/apps/traycer";
 
 interface Refusal {

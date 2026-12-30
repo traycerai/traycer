@@ -307,7 +307,7 @@ describe("Tracy's Beta switch", () => {
       turnOff();
 
       await waitFor(() =>
-        expect(router.state.location.pathname).toMatch(/^\/epics\/task-one\//),
+        expect(router.state.location.pathname).toMatch(/^\/task\/task-one\//),
       );
       expect(openEpicIds()).toEqual(["task-one", "task-two"]);
     },

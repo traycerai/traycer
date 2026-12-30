@@ -26,6 +26,7 @@ import { tabItemId } from "@/stores/tabs/layout";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
+import { setWebApp } from "@/lib/mobile-app";
 import { __resetTabNavigationControllerForTesting } from "@/lib/tab-navigation";
 import { KeybindingProvider } from "@/providers/keybinding-provider";
 import type { SettingsSectionId } from "@/lib/settings-sections";
@@ -102,11 +103,11 @@ function buildRouter(initialPath: string): MockRouter {
     },
     navigateToEpic: (epicId) => {
       calls.push({ kind: "epic", epicId, sectionId: null });
-      pathname = `/epics/${epicId}/${epicId}`;
+      pathname = `/task/${epicId}/${epicId}`;
     },
     navigateToEpicTab: (tab) => {
       calls.push({ kind: "epic", epicId: tab.epicId, sectionId: null });
-      pathname = `/epics/${tab.epicId}/${tab.tabId}`;
+      pathname = `/task/${tab.epicId}/${tab.tabId}`;
     },
     navigateToEpicList: () => {
       calls.push({ kind: "epic", epicId: null, sectionId: null });
@@ -119,16 +120,16 @@ function buildRouter(initialPath: string): MockRouter {
     navigateToTabIntent: (intent) => {
       if (intent.kind === "epic") {
         calls.push({ kind: "epic", epicId: intent.epicId, sectionId: null });
-        pathname = `/epics/${intent.epicId}/${intent.tabId}`;
+        pathname = `/task/${intent.epicId}/${intent.tabId}`;
       } else if (intent.kind === "open-epic") {
         calls.push({ kind: "epic", epicId: intent.epicId, sectionId: null });
-        pathname = `/epics/${intent.epicId}`;
+        pathname = `/task/${intent.epicId}`;
       } else if (intent.kind === "open-phase-migration") {
         calls.push({ kind: "epic", epicId: intent.phaseId, sectionId: null });
-        pathname = `/epics/${intent.phaseId}`;
+        pathname = `/task/${intent.phaseId}`;
       } else if (intent.kind === "complete-epic-migration") {
         calls.push({ kind: "epic", epicId: intent.epicId, sectionId: null });
-        pathname = `/epics/${intent.epicId}/${intent.tabId}`;
+        pathname = `/task/${intent.epicId}/${intent.tabId}`;
       } else if (intent.kind === "new-draft") {
         calls.push({ kind: "home", epicId: null, sectionId: null });
         pathname = "/";
@@ -167,7 +168,7 @@ function buildRouter(initialPath: string): MockRouter {
 }
 
 function synchronizeLayoutForRoute(pathname: string): void {
-  const match = /^\/epics\/[^/]+\/([^/]+)$/.exec(pathname);
+  const match = /^\/task\/[^/]+\/([^/]+)$/.exec(pathname);
   const tabId = match?.[1];
   if (tabId === undefined) return;
   const openTabIds = useEpicCanvasStore.getState().openTabOrder;
@@ -205,7 +206,7 @@ describe("dispatchAction", () => {
   });
 
   it("epic.new starts a new task, as the task list's New task does", () => {
-    const { router, calls } = buildRouter("/epics/e1");
+    const { router, calls } = buildRouter("/task/e1");
     const fired = dispatchAction("epic.new", router);
     expect(fired).toBe(true);
     expect(vi.mocked(startNewTask)).toHaveBeenCalledWith({
@@ -273,13 +274,13 @@ describe("dispatchAction", () => {
   });
 
   it("app.sidebar.toggle no-ops when no bridge is registered", () => {
-    const { router } = buildRouter("/epics/e1");
+    const { router } = buildRouter("/task/e1");
     const fired = dispatchAction("app.sidebar.toggle", router);
     expect(fired).toBe(false);
   });
 
   it("dispatches through the dynamic registry when a handler is registered", () => {
-    const { router } = buildRouter("/epics/e1");
+    const { router } = buildRouter("/task/e1");
     const spy = vi.fn();
     const unregister = registerDynamicActionHandler("app.sidebar.toggle", spy);
     try {
@@ -293,7 +294,7 @@ describe("dispatchAction", () => {
 
   it("cycles Epic-level header tabs with the Epic next/previous actions", () => {
     const firstTabId = useEpicCanvasStore.getState().openTabOrder[0];
-    const { router, calls } = buildRouter(`/epics/e1/${firstTabId}`);
+    const { router, calls } = buildRouter(`/task/e1/${firstTabId}`);
 
     expect(dispatchAction("epic.next", router)).toBe(true);
     expect(calls[0].kind).toBe("epic");
@@ -312,7 +313,7 @@ describe("dispatchAction", () => {
     useEpicCanvasStore.getState().openTileInTab(tabId, specRef("spec-b"));
     const beforeHeaderTabId = useEpicCanvasStore.getState().activeTabId;
 
-    const { router, calls } = buildRouter(`/epics/epic-pane-tabs/${tabId}`);
+    const { router, calls } = buildRouter(`/task/epic-pane-tabs/${tabId}`);
     expect(dispatchAction("tab.prev", router)).toBe(true);
 
     expect(calls.length).toBe(0);
@@ -343,7 +344,7 @@ describe("dispatchAction", () => {
     appendFocusPane(sourcePaneId, [0, 0, 500, 600]);
     const targetEditor = appendFocusPane(targetPaneId, [500, 0, 500, 600]);
 
-    const { router } = buildRouter(`/epics/epic-pane-focus/${tabId}`);
+    const { router } = buildRouter(`/task/epic-pane-focus/${tabId}`);
 
     expect(dispatchAction("group.focus.right", router)).toBe(true);
     expect(
@@ -383,7 +384,7 @@ describe("dispatchAction", () => {
     selectedLayer.append(primaryComposer);
     const selectedEditor = appendComposerEditor(primaryComposer);
 
-    const { router } = buildRouter(`/epics/epic-pane-focus/${tabId}`);
+    const { router } = buildRouter(`/task/epic-pane-focus/${tabId}`);
 
     expect(dispatchAction("group.focus.right", router)).toBe(true);
     expect(document.activeElement).toBe(selectedEditor);
@@ -420,7 +421,7 @@ describe("dispatchAction", () => {
     targetEditor.setAttribute("aria-label", "Destination chat composer");
 
     const { router: baseRouter } = buildRouter(
-      `/epics/epic-pane-focus/${tabId}`,
+      `/task/epic-pane-focus/${tabId}`,
     );
     const navigateNestedFocusToPrimaryEditor: NavigateNestedFocus = vi.fn(
       (
@@ -472,7 +473,7 @@ describe("dispatchAction", () => {
     setActiveSystemOverlay("settings");
     const before = canvasTabIds(tabId);
 
-    const { router } = buildRouter(`/epics/epic-route-guard/${tabId}`);
+    const { router } = buildRouter(`/task/epic-route-guard/${tabId}`);
     const fired = dispatchAction("tab.close", router);
 
     expect(fired).toBe(false);
@@ -488,7 +489,7 @@ describe("dispatchAction", () => {
     useLandingDraftStore.getState().createDraft(null);
     const before = canvasTabIds(tabId);
 
-    const { router } = buildRouter(`/epics/epic-route-guard/${tabId}`);
+    const { router } = buildRouter(`/task/epic-route-guard/${tabId}`);
     const fired = dispatchAction("tab.close", router);
 
     expect(fired).toBe(false);
@@ -509,7 +510,7 @@ describe("dispatchAction", () => {
     useLandingDraftStore.getState().clearActiveDraft();
     useTabsStore.getState().focusRef({ kind: "epic", id: tabId });
 
-    const { router } = buildRouter(`/epics/epic-route-active/${tabId}`);
+    const { router } = buildRouter(`/task/epic-route-active/${tabId}`);
     const fired = dispatchAction("tab.close", router);
 
     expect(fired).toBe(true);
@@ -523,7 +524,7 @@ describe("dispatchAction", () => {
     useEpicCanvasStore.getState().openTileInTab(tabId, specRef("spec-a"));
     useEpicCanvasStore.getState().openTileInTab(tabId, specRef("spec-b"));
 
-    const { router } = buildRouter(`/epics/epic-route-active/${tabId}`);
+    const { router } = buildRouter(`/task/epic-route-active/${tabId}`);
     const fired = dispatchAction("tab.close", router);
 
     expect(fired).toBe(true);
@@ -547,7 +548,7 @@ describe("dispatchAction", () => {
         },
       };
     });
-    const { router } = buildRouter(`/epics/e1/${tabId}`);
+    const { router } = buildRouter(`/task/e1/${tabId}`);
     const unregister = registerBaseLeaderScope(router);
 
     try {
@@ -645,7 +646,7 @@ describe("leader digit dispatch (global scope)", () => {
   });
 
   it("alt digit 2 switches to the 2nd open epic", () => {
-    const { router, calls } = buildRouter("/epics/e1");
+    const { router, calls } = buildRouter("/task/e1");
     expect(fireDigit(router, 2, "alt")).toBe(true);
     expect(calls[0].kind).toBe("epic");
     expect(calls[0].epicId).toBe("e2");
@@ -657,7 +658,7 @@ describe("leader digit dispatch (global scope)", () => {
     useEpicCanvasStore.getState().openTileInTab(tabId, specRef("spec-a"));
     useEpicCanvasStore.getState().openTileInTab(tabId, specRef("spec-b"));
 
-    const { router } = buildRouter(`/epics/e1/${tabId}`);
+    const { router } = buildRouter(`/task/e1/${tabId}`);
     expect(fireDigit(router, 2, "mod")).toBe(true);
 
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
@@ -672,13 +673,13 @@ describe("leader digit dispatch (global scope)", () => {
   });
 
   it("digit 0 is not a single-key Epic-level tab shortcut", () => {
-    const { router, calls } = buildRouter("/epics/e1");
+    const { router, calls } = buildRouter("/task/e1");
     expect(fireDigit(router, 0, "alt")).toBe(false);
     expect(calls.length).toBe(0);
   });
 
   it("alt digit 5 returns false when only 3 header tabs are open", () => {
-    const { router, calls } = buildRouter("/epics/e1");
+    const { router, calls } = buildRouter("/task/e1");
     expect(fireDigit(router, 5, "alt")).toBe(false);
     expect(calls.length).toBe(0);
   });
@@ -842,7 +843,7 @@ describe("<KeybindingProvider /> inside a Diffs editor boundary", () => {
 
   it("still resolves a modified chord (alt+digit) as a reserved action while focus is inside the editor", () => {
     const secondTabId = useEpicCanvasStore.getState().openTabOrder[1];
-    const editor = renderDiffsBoundaryProvider("/epics/e1");
+    const editor = renderDiffsBoundaryProvider("/task/e1");
 
     act(() => {
       fireKeyDownOn(editor, { code: "Digit2", key: "2", altKey: true });
@@ -853,7 +854,7 @@ describe("<KeybindingProvider /> inside a Diffs editor boundary", () => {
 
   it("lets bare typing inside the editor bypass the app's keybinding handling", () => {
     const firstTabId = useEpicCanvasStore.getState().activeTabId;
-    const editor = renderDiffsBoundaryProvider("/epics/e1");
+    const editor = renderDiffsBoundaryProvider("/task/e1");
 
     let event: KeyboardEvent | undefined;
     act(() => {
@@ -872,7 +873,7 @@ describe("<KeybindingProvider /> inside a Diffs editor boundary", () => {
         "app.history.open": "mod+shift+z",
       },
     });
-    const editor = renderDiffsBoundaryProvider("/epics/e1");
+    const editor = renderDiffsBoundaryProvider("/task/e1");
     const primaryModifier = isMac() ? { metaKey: true } : { ctrlKey: true };
 
     const undo = fireKeyDownOn(editor, {
@@ -898,7 +899,7 @@ describe("<KeybindingProvider /> inside a Diffs editor boundary", () => {
     // with focus inside the boundary) ever got to extend it.
     __resetTabNavigationControllerForTesting();
     const tabIds = seedManyEpicTabs(12);
-    const editor = renderDiffsBoundaryProvider("/epics/m1");
+    const editor = renderDiffsBoundaryProvider("/task/m1");
 
     act(() => {
       fireKeyDownOn(editor, { code: "Digit1", key: "1", altKey: true });
@@ -947,7 +948,7 @@ describe("<KeybindingProvider /> and AltGr (Ctrl+Alt presented as AltGraph)", ()
     });
     render(
       createElement(KeybindingProvider, {
-        router: buildProviderRouterSource("/epics/e1"),
+        router: buildProviderRouterSource("/task/e1"),
         children: null,
       }),
     );
@@ -988,7 +989,7 @@ describe("<KeybindingProvider /> and AltGr (Ctrl+Alt presented as AltGraph)", ()
     });
     render(
       createElement(KeybindingProvider, {
-        router: buildProviderRouterSource("/epics/e1"),
+        router: buildProviderRouterSource("/task/e1"),
         children: null,
       }),
     );
@@ -1028,7 +1029,7 @@ describe("<KeybindingProvider /> and AltGr (Ctrl+Alt presented as AltGraph)", ()
     const secondTabId = useEpicCanvasStore.getState().openTabOrder[1];
     render(
       createElement(KeybindingProvider, {
-        router: buildProviderRouterSource("/epics/e1"),
+        router: buildProviderRouterSource("/task/e1"),
         children: null,
       }),
     );
@@ -1051,5 +1052,76 @@ describe("<KeybindingProvider /> and AltGr (Ctrl+Alt presented as AltGraph)", ()
       fireWindowKeyDown({ code: "Digit2", ctrlKey: true, altKey: true });
     });
     expect(useEpicCanvasStore.getState().activeTabId).toBe(secondTabId);
+  });
+});
+
+describe("<KeybindingProvider /> and mod+0 with a task tab open", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    useKeybindingStore.setState({ bindings: getDefaultBindings() });
+    __resetTabNavigationControllerForTesting();
+    seedEpicTabs();
+  });
+
+  afterEach(() => {
+    cleanup();
+    setWebApp(false);
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+
+  function renderOnTaskTab(): string {
+    const tabId = useEpicCanvasStore.getState().activeTabId;
+    if (tabId === null) throw new Error("expected an active tab");
+    useEpicCanvasStore.getState().openTileInTab(tabId, specRef("spec-a"));
+    useEpicCanvasStore.getState().openTileInTab(tabId, specRef("spec-b"));
+    const path = `/task/e1/${tabId}`;
+    synchronizeLayoutForRoute(path);
+    const router = buildProviderRouterSource(path);
+    render(createElement(KeybindingProvider, { router, children: null }));
+    return tabId;
+  }
+
+  function pressMod(digit: number): KeyboardEvent {
+    let event: KeyboardEvent | undefined;
+    act(() => {
+      event = fireKeyDownOn(document.body, {
+        code: `Digit${digit}`,
+        key: String(digit),
+        ...(isMac() ? { metaKey: true } : { ctrlKey: true }),
+      });
+    });
+    if (event === undefined) throw new Error("no key was pressed");
+    return event;
+  }
+
+  it("leaves it to the browser on the website", () => {
+    setWebApp(true);
+    renderOnTaskTab();
+
+    expect(pressMod(0).defaultPrevented).toBe(false);
+  });
+
+  it("resets the zoom where there is a zoom bridge, as on desktop", () => {
+    const reset = vi.fn();
+    const unregister = registerDynamicActionHandler("app.zoom.reset", reset);
+    renderOnTaskTab();
+
+    const event = pressMod(0);
+    unregister();
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(reset).toHaveBeenCalledOnce();
+  });
+
+  it("still switches tabs with mod+1", () => {
+    const tabId = renderOnTaskTab();
+
+    pressMod(1);
+
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    const pane = collectPanes(canvas?.root ?? null).find(
+      (candidate) => candidate.id === canvas?.activePaneId,
+    );
+    expect(pane?.activeTabId).toBe("spec-a-instance");
   });
 });

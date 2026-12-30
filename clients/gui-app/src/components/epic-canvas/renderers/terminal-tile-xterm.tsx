@@ -9,8 +9,12 @@ import {
   type DragEvent,
   type RefObject,
 } from "react";
+import { toast } from "sonner";
 import { Terminal, type ITerminalOptions } from "@xterm/xterm";
-import { ClipboardAddon } from "@xterm/addon-clipboard";
+import {
+  ClipboardAddon,
+  type IClipboardProvider,
+} from "@xterm/addon-clipboard";
 import { FitAddon } from "@xterm/addon-fit";
 import {
   SearchAddon,
@@ -39,7 +43,8 @@ import {
   resolveFileTransferPaths,
   uniquePaths,
 } from "@/lib/files/file-transfer-paths";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
+import { isPhoneAppOrTouchWebsite } from "@/lib/phone-app-or-touch-website";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { cn } from "@/lib/utils";
 import { appLogger } from "@/lib/logger";
@@ -572,6 +577,20 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
     termRef.current?.paste(input);
     termRef.current?.focus();
   }, []);
+  // A browser gives a page the file's bytes and never its path, so on the
+  // website there is nothing to type.
+  const pasteTransferredPaths = useCallback(
+    (paths: readonly string[]): void => {
+      if (paths.length === 0 && isWebApp()) {
+        toast.error(
+          "Files can't be dropped into a terminal here. Attach them in the chat.",
+        );
+        return;
+      }
+      pastePaths(paths);
+    },
+    [pastePaths],
+  );
 
   // Touch over the grid. xterm's own click-to-focus and drag-selection ride
   // the compatibility mouse events iOS synthesizes after a tap, which never
@@ -668,17 +687,17 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
         runnerHost.fileDrops,
       );
       if (resolvedPaths === null) return;
-      void resolvedPaths
-        .then((paths) => {
-          pastePaths(paths);
-        })
-        .catch(() => undefined);
+      void resolvedPaths.then(pasteTransferredPaths).catch(() => undefined);
     },
-    [pastePaths, runnerHost.fileDrops, setIsDraggingFiles],
+    [pasteTransferredPaths, runnerHost.fileDrops, setIsDraggingFiles],
   );
 
   const handlePaste = useCallback(
     (event: ClipboardEvent<HTMLDivElement>): void => {
+      // Text that came along with the file is still a paste for the shell.
+      if (isWebApp() && event.clipboardData.getData("text/plain") !== "") {
+        return;
+      }
       const resolvedPaths = resolveFileTransferPaths(
         event.clipboardData,
         runnerHost.fileDrops,
@@ -686,13 +705,9 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
       if (resolvedPaths === null) return;
       event.preventDefault();
       event.stopPropagation();
-      void resolvedPaths
-        .then((paths) => {
-          pastePaths(paths);
-        })
-        .catch(() => undefined);
+      void resolvedPaths.then(pasteTransferredPaths).catch(() => undefined);
     },
-    [pastePaths, runnerHost.fileDrops],
+    [pasteTransferredPaths, runnerHost.fileDrops],
   );
 
   // `absolute inset-0` sidesteps the percentage-height chain (`h-full` →
@@ -767,6 +782,21 @@ function prependResetEscape(chunk: string | Uint8Array): string | Uint8Array {
   return combined;
 }
 
+// Answer OSC 52 reads with empty text so programs can proceed without
+// receiving the user's clipboard. Only the system clipboard accepts writes.
+const writeOnlyClipboard: IClipboardProvider = {
+  readText: () => "",
+  writeText: async (selection, text) => {
+    const target: string = selection;
+    if (target !== "c") return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // A missing clipboard or refused background write must not interrupt xterm.
+    }
+  },
+};
+
 /**
  * Build the long-lived xterm engine for a session: `Terminal` + addons opened
  * into a detached container element that the registry keeps alive across host
@@ -838,7 +868,7 @@ function createXtermEntry(
   };
   const searchAddon = new SearchAddon();
   term.loadAddon(searchAddon);
-  term.loadAddon(new ClipboardAddon());
+  term.loadAddon(new ClipboardAddon(undefined, writeOnlyClipboard));
 
   term.open(containerEl);
   markTerminalLoad(sessionId, "xterm-open");
@@ -1646,11 +1676,11 @@ function useActiveTerminalFocus(
   const focusVisibleTerminal = useCallback(() => {
     if (!shouldFocusOnActivePane) return;
     // A phone keyboard must be summoned by a tap, not by pane activation: on
-    // the installed mobile app the terminal takes focus only from the tile's
-    // tap-to-focus path, which keeps the pane readable until the user asks to
+    // the installed mobile app and in a phone's browser the terminal takes
+    // focus only from the tile's tap-to-focus path, which keeps the pane readable until the user asks to
     // type. The key bar still reaches the engine while it is unfocused - it
     // injects through `term.input`, not the hidden textarea.
-    if (isMobileApp()) return;
+    if (isPhoneAppOrTouchWebsite()) return;
     if (paneActivationFocusIntent.shouldYieldAutoFocus()) return;
     focusTerminalInstance(instanceId);
   }, [instanceId, paneActivationFocusIntent, shouldFocusOnActivePane]);

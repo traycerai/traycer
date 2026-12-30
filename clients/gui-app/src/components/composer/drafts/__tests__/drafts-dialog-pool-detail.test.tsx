@@ -10,6 +10,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -30,6 +31,12 @@ import {
   landingDocument,
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import type { DraftInventoryRow } from "@/lib/drafts/draft-inventory";
+import {
+  noteDraftCovered,
+  type CoveredDraftState,
+} from "@/lib/drafts/covered-drafts";
+import { savePoolDraft } from "@/lib/drafts/pool-drafts";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { DRAFT_UPSERT_DEBOUNCE_MS } from "@/lib/drafts/draft-mirror-timing";
 import type {
   PoolDraft,
@@ -87,6 +94,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 interface SaveInput {
   readonly draft: PoolDraft;
   readonly content: JsonContent;
+  readonly openedOn: CoveredDraftState | null;
   readonly press: PoolDraftSavePress;
 }
 const save = seams.save as Mock<
@@ -205,6 +213,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
+  window.localStorage.clear();
   useAuthStore.setState({ contextMetadata: startingAuth });
   vi.restoreAllMocks();
   vi.useRealTimers();
@@ -453,6 +463,140 @@ describe("Drafts dialog: a New task draft served by Traycer cloud", () => {
     expect(deleteButton().getAttribute("aria-disabled")).toBe("true");
     await user.click(deleteButton());
     expect(seams.remove).not.toHaveBeenCalled();
+  });
+
+  /** Another tab shows the cloud's text over this browser's own draft. */
+  function coverInAnotherTab(): void {
+    noteDraftCovered({
+      ...landingDocument("pool-landing", 0, "offline new task"),
+      ownerHostId: OWNER,
+    });
+  }
+
+  it("is read-only while the cloud's text covers a draft of this browser", async () => {
+    seams.rows = [landingPoolRow()];
+    coverInAnotherTab();
+    await openRowDetail();
+
+    expect(editor().getAttribute("contenteditable")).toBe("false");
+    expect(screen.getByRole("button", { name: "Copy draft" })).toBeTruthy();
+  });
+
+  /** Saves as the hook does, through the pool client's `request`. */
+  function savesThrough(request: Mock): void {
+    save.mockImplementation(async ({ content, openedOn }) => {
+      const saved = await savePoolDraft(
+        { requestAsVersion: request } as never,
+        {
+          ...landingDocument("pool-landing", 1, "offline new task"),
+          ownerHostId: OWNER,
+        },
+        content,
+        openedOn,
+      );
+      return typeof saved === "string" ? saved : "saved";
+    });
+  }
+
+  it.each([
+    { left: "stays open", leaves: false },
+    { left: "is left at once", leaves: true },
+  ])(
+    "keeps typing as a draft of its own when another tab covers the draft before it is saved, and the editor $left",
+    async ({ leaves }) => {
+      const request = vi.fn();
+      const poolDraftOf = landingDocument(
+        "pool-landing",
+        1,
+        "offline new task",
+      );
+      save.mockImplementation(async ({ content, openedOn }) => {
+        const saved = await savePoolDraft(
+          { requestAsVersion: request } as never,
+          { ...poolDraftOf, ownerHostId: OWNER },
+          content,
+          openedOn,
+        );
+        return typeof saved === "string" ? saved : "saved";
+      });
+      seams.rows = [landingPoolRow()];
+      await openRowDetail();
+      await typeMore(" and more");
+      coverInAnotherTab();
+
+      if (leaves)
+        await user.click(
+          screen.getByRole("button", { name: "Back to drafts" }),
+        );
+      await pastDebounce();
+
+      expect(request).not.toHaveBeenCalled();
+      expect(useLandingDraftStore.getState().drafts).toMatchObject([
+        {
+          content: typed("offline new task and more"),
+          supersedes: null,
+          closed: true,
+        },
+      ]);
+      if (!leaves)
+        expect(editor().getAttribute("contenteditable")).toBe("false");
+    },
+  );
+
+  it("keeps typing as a draft of its own at once when the save is refused as it leaves, and the editor is left", async () => {
+    // The transport asks once more before it sends.
+    const leaving = Promise.withResolvers<void>();
+    savesThrough(
+      vi.fn(async () => {
+        await leaving.promise;
+        throw new HostRequestAbortedError({
+          message: "Host write lifetime ended",
+          requestId: "",
+          method: "drafts.upsert",
+          mayHaveDispatched: false,
+        });
+      }),
+    );
+    seams.rows = [landingPoolRow()];
+    await openRowDetail();
+    await typeMore(" and more");
+    await pastDebounce();
+    coverInAnotherTab();
+    await user.click(screen.getByRole("button", { name: "Back to drafts" }));
+
+    // No time passes: a retry would come only after a second.
+    await act(async () => {
+      leaving.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { content: typed("offline new task and more"), supersedes: null },
+    ]);
+  });
+
+  it("tries again to keep typing as a draft of its own when that could not be saved", async () => {
+    savesThrough(vi.fn());
+    seams.rows = [landingPoolRow()];
+    await openRowDetail();
+    await typeMore(" and more");
+    coverInAnotherTab();
+    const { installLandingDraft } = useLandingDraftStore.getState();
+    const install = vi.fn(installLandingDraft).mockImplementationOnce(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+    useLandingDraftStore.setState({ installLandingDraft: install });
+
+    await pastDebounce();
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1_000);
+    });
+    useLandingDraftStore.setState({ installLandingDraft });
+
+    expect(useLandingDraftStore.getState().drafts).toMatchObject([
+      { content: typed("offline new task and more"), supersedes: null },
+    ]);
   });
 
   it("opens in place with its New task chip, and typing saves its pool draft", async () => {

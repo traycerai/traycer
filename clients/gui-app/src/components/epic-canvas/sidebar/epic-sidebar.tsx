@@ -33,6 +33,7 @@ import { IndexedBulkExportActions } from "./indexed-bulk-export-actions";
 import { ArtifactAttentionCount } from "@/components/task-bots/task-panel/task-attention-scope";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { applyAccountWrite } from "@/lib/persist/preference-storage";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import {
   BotsRailAdd,
@@ -917,6 +918,12 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
 
 export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
   const { epicId, tabId } = props;
+  const presentation = use(EpicSessionPresentationContext);
+  // The task's page already says why it will not open: nothing is on its way.
+  const refused =
+    presentation?.kind === "failed" &&
+    (presentation.unserved === "no-access" ||
+      presentation.unserved === "not-found");
   const activePanelId = useActiveLeftPanelId(tabId);
   const rail = useLayoutRail();
   const commentsPanelRevealed = useCommentsPanelRevealed(tabId);
@@ -973,7 +980,13 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
       data-left-panel-id={displayed.active.id}
       data-session-ready="false"
     >
-      <LeftPanelBody epicId={epicId} tabId={tabId} panels={displayed.panels} />
+      {refused ? null : (
+        <LeftPanelBody
+          epicId={epicId}
+          tabId={tabId}
+          panels={displayed.panels}
+        />
+      )}
     </Sidebar>
   );
 }

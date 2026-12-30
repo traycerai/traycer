@@ -1109,7 +1109,7 @@ export const stagedSend = async (
         import("@/lib/sandboxes/pending-sandbox-send"),
       );
       const driverModule = await load(
-        import("@/components/sandboxes/pending-sandbox-sends"),
+        import("@/components/sandboxes/pending-sandbox-sends-driver"),
       );
       const runtimeModule = await load(import("@/lib/host/runtime"));
       const owned = pendingStore.readPendingSandboxSend(keptId);
@@ -1550,7 +1550,7 @@ export const stagedSend = async (
       readonly calls: () => number;
     }> => {
       const drivers = await load(
-        import("@/components/sandboxes/pending-sandbox-sends"),
+        import("@/components/sandboxes/pending-sandbox-sends-driver"),
       );
       const runtime = await load(import("@/lib/host/runtime"));
       const created = Promise.withResolvers<void>();
