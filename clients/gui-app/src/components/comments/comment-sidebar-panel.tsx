@@ -1,7 +1,4 @@
-import {
-  CanvasCommentDraftContext,
-  canvasCommentDraftStore,
-} from "./canvas-comment-drafts";
+import { ThreadDraftContext, threadDraftStore } from "./thread-drafts";
 import { useArtifactCommentTarget } from "@/hooks/epic/use-artifact-comment-target";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import {
@@ -72,16 +69,19 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
   if (artifact === null || !artifact.commentable) return null;
   const artifactKind = artifact.kind;
 
-  const drafts =
-    artifactKind === "canvas" && hostClient !== null
-      ? canvasCommentDraftStore(
-          hostClient,
-          JSON.stringify([viewTabId, epicId, activeArtifactId]),
-        )
-      : null;
+  // A thread's card goes when something else opens its place, and the panel
+  // with it when that is on another artifact.
+  const drafts = threadDraftStore({
+    userId: currentUserId,
+    viewTabId,
+    epicId,
+    artifactId: activeArtifactId,
+  });
   return (
-    <CanvasCommentDraftContext value={drafts}>
+    <ThreadDraftContext value={drafts}>
       <CommentSidebar
+        // An editor can undo back to what another person wrote in it.
+        key={currentUserId}
         epicId={epicId}
         hostClient={hostClient}
         artifactType={artifactKind}
@@ -115,6 +115,6 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
           );
         }}
       />
-    </CanvasCommentDraftContext>
+    </ThreadDraftContext>
   );
 }

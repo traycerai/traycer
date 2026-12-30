@@ -356,6 +356,32 @@ export class HostTransportFailureError extends HostRpcError {
   }
 }
 
+/**
+ * A request that had to go out under its key was not sent, because the host on
+ * this connection takes none. {@link markRequestNotSent} applies to it.
+ */
+export class IdempotencyKeyUnsupportedError extends HostTransportFailureError {
+  constructor(details: {
+    readonly requestId: string;
+    readonly method: string;
+  }) {
+    const message = `Remote session cannot honour the idempotency key '${details.method}' requires`;
+    super({
+      code: "RPC_ERROR",
+      message,
+      requestId: details.requestId,
+      method: details.method,
+      fatalDetails: {
+        code: "RPC_ERROR",
+        reason: message,
+        incompatibleMethods: null,
+        upgradeGuidance: null,
+      },
+    });
+    this.name = "IdempotencyKeyUnsupportedError";
+  }
+}
+
 export class RetryableTransportError extends HostTransportFailureError {
   /**
    * This retryability was earned by a NEGOTIATED KEY rather than by proof that

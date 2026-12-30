@@ -191,7 +191,7 @@ function isConnected(delivery: Delivery): boolean {
 }
 
 /** The threads the task's own stream pushes, or `null` while the poll answers. */
-function livePushedThreads(
+export function livePushedThreads(
   epicId: string,
   artifactId: string,
 ): readonly CommentThreadWire[] | null {

@@ -57,6 +57,8 @@ import type {
   StreamConnectionStatus,
   StreamFrameEnvelope,
 } from "../i-stream-session";
+import { processReleasedHosts } from "../released-sign-on";
+import type { StreamEarlyExit as EarlyExit } from "../stream-early-exit";
 import { WsStreamClient } from "../ws-stream-client";
 import { resetStreamMethodSupportMemo } from "../stream-method-support-registry";
 import {
@@ -332,6 +334,7 @@ function makeRotatableClient(
  * to repoint `endpoint()` mid-connection.
  */
 function makeClientWithEvidence(options: {
+  readonly onEarlyExit?: (fields: EarlyExit) => void;
   readonly factory: IStreamWebSocketFactory;
   readonly authToken: string | null;
   readonly evidence: TransportEvidenceReporter;
@@ -347,6 +350,7 @@ function makeClientWithEvidence(options: {
     clientIdentity: TEST_CLIENT_IDENTITY,
     registry: hostStreamRpcRegistry,
     hostId,
+    ...(options.onEarlyExit ? { onEarlyExit: options.onEarlyExit } : {}),
     endpoint: options.endpoint,
     bearer: () => ctx?.credentials ?? null,
     userId: AUTHENTICATED_USER_FIXTURE_ID,
@@ -7985,5 +7989,289 @@ describe("WsStreamClient stream-method-support-registry seed", () => {
 
     expect(client.getMethodSupport(SEED_METHOD)).toBe("unknown");
     session.close();
+  });
+});
+
+describe("legacy early-exit diagnostics", () => {
+  function diagnosticClient() {
+    const { factory, sockets } = makeFactory();
+    const dialed = Promise.withResolvers<void>();
+    const reports: EarlyExit[] = [];
+    const firstReport = Promise.withResolvers<EarlyExit>();
+    const secondReport = Promise.withResolvers<EarlyExit>();
+    let endpoint: HostDirectoryEntry = mockLocalHostEntry;
+    const client = makeClientWithEvidence({
+      factory: {
+        create(url, priority) {
+          const socket = factory.create(url, priority);
+          dialed.resolve();
+          return socket;
+        },
+      },
+      authToken: "diagnostic-test-token",
+      evidence: NO_TRANSPORT_EVIDENCE,
+      endpoint: () => endpoint,
+      onEarlyExit: (fields) => {
+        reports.push(fields);
+        if (reports.length === 1) firstReport.resolve(fields);
+        if (reports.length === 2) secondReport.resolve(fields);
+      },
+    });
+    return {
+      sockets,
+      reports,
+      dialed: dialed.promise,
+      firstReport: firstReport.promise,
+      secondReport: secondReport.promise,
+      client,
+      moveEndpoint: (next: HostDirectoryEntry) => {
+        endpoint = next;
+      },
+    };
+  }
+
+  function replacementSignal(): void {
+    processReleasedHosts.observeInstance(
+      mockLocalHostEntry.hostId,
+      "diagnostic-old",
+    );
+    processReleasedHosts.observeInstance(
+      mockLocalHostEntry.hostId,
+      "diagnostic-new",
+    );
+  }
+
+  function expected(fields: Partial<EarlyExit>): EarlyExit {
+    return {
+      attempt: 1,
+      lane: "legacy",
+      method: "epic.subscribe",
+      endpointSame: true,
+      instanceChangedAtOpen: false,
+      instanceChangedAtAck: false,
+      ack: "none",
+      closeClass: "earlier-host-instance",
+      rung: 1,
+      delayMs: 10,
+      ...fields,
+    };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("does not summarize a PID change before dial after the session delivers data and closes", async () => {
+    const { sockets, reports, client, dialed } = diagnosticClient();
+    replacementSignal();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    const received: StreamFrameEnvelope[] = [];
+    const delivered = Promise.withResolvers<void>();
+    session.onServerFrame((envelope) => {
+      received.push(envelope);
+      delivered.resolve();
+    });
+    await dialed;
+    completeHandshake(sockets[0].socket);
+    sockets[0].socket.fireText({
+      kind: "permissionChanged",
+      epicId: "diagnostic",
+      permissionRole: "editor",
+      hasBinaryPayload: false,
+    });
+    session.close();
+    await delivered.promise;
+    expect(received).toHaveLength(1);
+    expect(received[0].kind).toBe("permissionChanged");
+    expect(reports).toEqual([]);
+    client.close("test complete");
+  });
+
+  it("marks an instance change between OPEN and ACK as ACK discarded", async () => {
+    const { sockets, reports, client, dialed, firstReport } =
+      diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    await dialed;
+    const first = sockets[0].socket;
+    first.fireOpen();
+    const openFrame = JSON.parse(first.textSent[0]) as {
+      manifest: Record<string, { major: number; minor: number }>;
+    };
+    replacementSignal();
+    first.fireText({ kind: "openAck", manifest: openFrame.manifest });
+    await firstReport;
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({
+        instanceChangedAtOpen: false,
+        instanceChangedAtAck: true,
+        ack: "discarded",
+      }),
+    );
+    session.close();
+    client.close("test complete");
+  });
+
+  it("accepts ACK before a PID change, then reports the next stale frame and delivers no stale data", async () => {
+    const { sockets, reports, client, dialed, firstReport } =
+      diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    const received: StreamFrameEnvelope[] = [];
+    session.onServerFrame((envelope) => received.push(envelope));
+    await dialed;
+    const first = sockets[0].socket;
+    completeHandshake(first);
+    replacementSignal();
+    first.fireText({
+      kind: "permissionChanged",
+      epicId: "diagnostic",
+      permissionRole: "editor",
+      hasBinaryPayload: false,
+    });
+    await firstReport;
+    expect(first.closed).not.toBeNull();
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({
+        instanceChangedAtOpen: false,
+        instanceChangedAtAck: false,
+        ack: "accepted",
+      }),
+    );
+    expect(received).toHaveLength(0);
+    session.close();
+    client.close("test complete");
+  });
+
+  it("classifies a raw close and reports the scheduled delay exactly once", async () => {
+    const { sockets, reports, client, dialed, firstReport, secondReport } =
+      diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    await dialed;
+    sockets[0].socket.fireClose(1006, "closed", false);
+    await firstReport;
+    await vi.advanceTimersByTimeAsync(10);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({ endpointSame: true, closeClass: "peer-close" }),
+    );
+    session.close();
+    await secondReport;
+    expect(reports[1]).toEqual(
+      expected({
+        attempt: 2,
+        endpointSame: true,
+        closeClass: "caller",
+        rung: 0,
+        delayMs: 0,
+      }),
+    );
+    client.close("test complete");
+  });
+
+  it("reports the live outer wait after a status listener forces a nested reconnect", async () => {
+    const { sockets, client, dialed, firstReport } = diagnosticClient();
+    const session = client.subscribe("epic.subscribe", { epicId: "nested" });
+    await dialed;
+    let forced = false;
+    session.onStatusChange((status) => {
+      if (status === "reconnecting" && !forced) {
+        forced = true;
+        client.reconnectAll("wake-resume", {
+          probeFirst: false,
+          wakeProbe: null,
+        });
+      }
+    });
+    sockets[0].socket.fireClose(1006, "lost", false);
+    const log = await firstReport;
+    await vi.advanceTimersByTimeAsync(19);
+    expect(log).toEqual(
+      expected({ closeClass: "peer-close", rung: 2, delayMs: 20 }),
+    );
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sockets).toHaveLength(2);
+    client.close("test complete");
+  });
+
+  it("compares the dial address with the live endpoint when a later socket closes before ACK", async () => {
+    const {
+      sockets,
+      reports,
+      client,
+      moveEndpoint,
+      dialed,
+      firstReport,
+      secondReport,
+    } = diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic-move",
+    });
+    await dialed;
+    sockets[0].socket.fireClose(1006, "first close", false);
+    await firstReport;
+    await vi.advanceTimersByTimeAsync(10);
+    const second = sockets[1].socket;
+    second.fireOpen();
+    moveEndpoint({
+      ...mockLocalHostEntry,
+      websocketUrl: "ws://127.0.0.1:59998/rpc",
+    });
+    second.fireClose(1006, "before ACK", false);
+    await secondReport;
+    expect(reports.at(-1)?.attempt).toBe(2);
+    expect(reports.at(-1)?.endpointSame).toBe(false);
+    session.close();
+    client.close("test complete");
+  });
+
+  it("reports stale OPEN with changed-at-open and no ACK, once despite late events", async () => {
+    const { sockets, reports, client, dialed, firstReport } =
+      diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    await dialed;
+    replacementSignal();
+    sockets[0].socket.fireOpen();
+    await firstReport;
+    sockets[0].socket.fireText({ kind: "openAck", manifest: {} });
+    sockets[0].socket.fireClose(1006, "late", false);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({ instanceChangedAtOpen: true, ack: "none" }),
+    );
+    session.close();
+    client.close("test complete");
+  });
+
+  it("classifies caller disposal without exposing caller text and emits once", async () => {
+    const { sockets, reports, client, dialed, firstReport } =
+      diagnosticClient();
+    const session = client.subscribe("epic.subscribe", {
+      epicId: "diagnostic",
+    });
+    await dialed;
+    session.close();
+    await firstReport;
+    sockets[0].socket.fireClose(1000, "late caller close", true);
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toEqual(
+      expected({ closeClass: "caller", rung: 0, delayMs: 0 }),
+    );
+    expect(JSON.stringify(reports[0])).not.toContain("diagnostic-test-token");
+    client.close("test complete");
   });
 });

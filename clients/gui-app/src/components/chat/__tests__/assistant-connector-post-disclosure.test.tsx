@@ -106,4 +106,16 @@ describe("a connector post in Detailed view", () => {
       ).toContain("I have posted the release notes.");
     },
   );
+
+  it.each([
+    ["## **Getting rid of aphids**\nSpray them.", "Getting rid of aphids"],
+    ["**Deploy\npaused** today", "Deploy"],
+    ["![](a.png) ![](b.png)", "![](a.png) ![](b.png)"],
+  ])("previews %j as %s", (text, shown) => {
+    renderPost({ ...POST, text });
+
+    expect(
+      screen.getByRole("button", { name: /Sent to #eng/ }).textContent,
+    ).toBe(`Sent to #eng${shown}`);
+  });
 });
