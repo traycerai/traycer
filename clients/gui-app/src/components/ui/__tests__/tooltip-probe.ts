@@ -1,5 +1,11 @@
 import { fireEvent, screen } from "@testing-library/react";
 
+/** Radix ignores focus after a pointer interaction until the next keyboard event. */
+export function focusTooltipWithKeyboard(trigger: Element): void {
+  fireEvent.keyDown(trigger.ownerDocument, { key: "Tab" });
+  fireEvent.focus(trigger);
+}
+
 /**
  * Read the hover hint attached to `trigger`.
  *
@@ -13,16 +19,7 @@ import { fireEvent, screen } from "@testing-library/react";
  * here" reads the same way it did against `getAttribute("title")`.
  */
 export function tooltipTextFor(trigger: Element): string | null {
-  // `fireEvent.focus` is enough: Testing Library dispatches the bubbling
-  // `focusin` alongside it (and `focusout` alongside `blur`), which is what
-  // React actually delegates `onFocus` from. Firing `focusIn` explicitly as
-  // well just delivers React's handler twice.
-  //
-  // TRAP: Radix's `TooltipTrigger.onFocus` early-returns while its
-  // `isPointerDownRef` is set - which stays set until a document `pointerup`.
-  // Probing straight after a bare `fireEvent.pointerDown` therefore reports
-  // "no tooltip" no matter what is wired up.
-  fireEvent.focus(trigger);
+  focusTooltipWithKeyboard(trigger);
   const tip = screen.queryByRole("tooltip");
   const text = tip === null ? null : tip.textContent;
   // Leave the DOM as we found it: an open tooltip is a live `role="tooltip"`

@@ -40,6 +40,7 @@ import {
   connectorNamed,
   isTile,
   offeredBy,
+  standingOf,
   waitForOffer,
 } from "./connector-list-test-support";
 import {
@@ -350,6 +351,7 @@ describe("Removing a connected service", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
     await offersDisconnect("Square");
     // Held by reference: the open confirm hides the row from role queries.
+    const row = connectorNamed("Square");
     const more = moreOf("Square");
     await press("Square", "Disconnect for Acme");
     const confirm = within(await screen.findByRole("dialog")).getByRole(
@@ -360,10 +362,14 @@ describe("Removing a connected service", () => {
     fireEvent.click(confirm);
     await waitFor(() => expect(authnWritesSince(harness, 0)).toHaveLength(1));
 
-    await waitFor(() =>
-      expect(menuProgress(more)).toEqual({ held: true, spinner: true }),
-    );
-    answer.resolve();
+    try {
+      await waitFor(() =>
+        expect(menuProgress(more)).toEqual({ held: true, spinner: true }),
+      );
+      expect(standingOf(row)).toBe("Disconnecting");
+    } finally {
+      answer.resolve();
+    }
     await settled(harness);
   });
 

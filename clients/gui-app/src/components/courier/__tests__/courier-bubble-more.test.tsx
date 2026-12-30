@@ -75,7 +75,7 @@ const SCOPE: CourierChatScope = {
 };
 
 function copyEntry(copied: boolean): CourierBubbleMoreEntry {
-  return { kind: "copy-text", copied, onCopy: vi.fn() };
+  return { kind: "copy-text", copying: false, copied, onCopy: vi.fn() };
 }
 
 /** Two entries of one kind: the menu has two items though only Copy exists. */

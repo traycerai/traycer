@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import {
   createContext,
   use,
@@ -291,10 +292,12 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         // the registered-hosts observers refetch off this invalidation
         // through their own credential-fenced path instead of running a
         // second 60s interval against the same endpoint.
-        onRegistryPollTick: () => {
-          void queryClient.invalidateQueries({
-            queryKey: authQueryKeys.registeredHostsAll(),
-          });
+        onRegistryPollTick: (reason) => {
+          void withListTrigger(queryClient, `account-refresh:${reason}`, () =>
+            queryClient.invalidateQueries({
+              queryKey: authQueryKeys.registeredHostsAll(),
+            }),
+          );
         },
       });
 
@@ -398,9 +401,11 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
                 refreshHostListOnSandboxFrozen(fatal, {
                   refreshDirectory: () => directory.refresh(),
                   invalidateRegisteredHosts: () =>
-                    queryClient.invalidateQueries(
-                      { queryKey: authQueryKeys.registeredHostsAll() },
-                      { cancelRefetch: false },
+                    withListTrigger(queryClient, "reconcile", () =>
+                      queryClient.invalidateQueries(
+                        { queryKey: authQueryKeys.registeredHostsAll() },
+                        { cancelRefetch: false },
+                      ),
                     ),
                 });
               },

@@ -606,7 +606,7 @@ describe("runLinkPhoneFlow", () => {
     }
   });
 
-  it("does not ask readline to repaint when stderr is not a terminal", async () => {
+  it("expires an unanswered prompt without repainting when stderr is not a terminal", async () => {
     const restoreStderr = setTty(process.stderr, false);
     try {
       statusMock.mockResolvedValue({
@@ -633,8 +633,18 @@ describe("runLinkPhoneFlow", () => {
       // The window is still stated, once, in the prompt itself.
       expect(answer.lastPrompt).toContain("Approve within 1:28");
       expect(answer.redraws).toEqual([]);
-      answer.release?.();
-      await settled;
+      await vi.advanceTimersByTimeAsync(90_000);
+      const outcome = await Promise.race([settled, Promise.resolve(null)]);
+      if (outcome === null)
+        throw new Error("Approval still pending after expiry");
+      expectCliError(
+        outcome[0],
+        CLI_ERROR_CODES.AUTH_REJECTED,
+        1,
+        "Run `traycer link-phone` again",
+      );
+      expect(respondMock).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       restoreStderr();
     }

@@ -979,8 +979,7 @@ describe("resolvePersistedArrangement", () => {
    * stored order says nothing about a member it never had: the person whose
    * record this is has been looking at Todo above the rest, and nothing
    * about opening a newer build should move it. Message queue is never one
-   * of these entries at all (G1-G2) - it is not a dock region, so no stored
-   * order ever names it and `mergeOrder` never has to reason about it.
+   * of these entries: its place is fixed, so no stored order names it.
    *
    * And it is NEIGHBOUR placement rather than an append, which is the rule
    * `mergeOrder` states for every order field this app stores: a member the

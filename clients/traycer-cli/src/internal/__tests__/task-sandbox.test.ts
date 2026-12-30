@@ -708,6 +708,7 @@ describe("readyTaskSandbox", () => {
       await expect(ready()).resolves.toEqual(CONNECTABLE);
       expect(verbMock).toHaveBeenCalledTimes(1);
       expect(listMock).toHaveBeenCalledTimes(1);
+      expect(listMock.mock.calls[0]?.[4]).toBe("cli-task:user-action");
       expect(waitMock).toHaveBeenCalledBefore(listMock);
     });
 

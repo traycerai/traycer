@@ -15,20 +15,20 @@
       #test-state {
         display: none;
       }
-      #tile {
+      :is(#tile, #peer) {
         display: flex;
         width: 620px;
         height: 360px;
         overflow: hidden;
       }
-      #tile > [data-diffs-host] {
+      :is(#tile, #peer) > [data-diffs-host] {
         display: flex;
         flex: 1;
         min-height: 0;
         flex-direction: column;
         overflow: hidden;
       }
-      #tile > [data-diffs-host] > div {
+      :is(#tile, #peer) > [data-diffs-host] > div {
         flex: 1;
         min-height: 0;
         overflow: auto;

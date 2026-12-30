@@ -26,8 +26,10 @@ const MAX_ENTRIES = 1024;
 export function createArtifactByteCache(read: ArtifactReadSpan): {
   readonly readSpan: ArtifactReadSpan;
   readonly clear: () => void;
+  readonly retain: (hashes: ReadonlySet<string>) => void;
 } {
-  const cached = new Map<string, Bytes>();
+  const cached = new Map<string, { hash: string; value: Bytes }>();
+  let retained: ReadonlySet<string> | null = null;
   const pending = new Map<string, PendingRead>();
   const fence = artifactReadSpanFence(read);
   let bytes = 0;
@@ -39,7 +41,7 @@ export function createArtifactByteCache(read: ArtifactReadSpan): {
     if (hit !== undefined && (fence === null || fence(hash))) {
       cached.delete(key);
       cached.set(key, hit);
-      return hit;
+      return hit.value;
     }
     let request = pending.get(key);
     if (request === undefined) {
@@ -48,17 +50,18 @@ export function createArtifactByteCache(read: ArtifactReadSpan): {
         (value) => {
           if (
             !controller.signal.aborted &&
+            (retained === null || retained.has(hash)) &&
             "bytes" in value &&
             value.totalBytes <= MAX_FILE_BYTES &&
             value.bytes.byteLength <= MAX_BYTES
           ) {
-            cached.set(key, value);
+            cached.set(key, { hash, value });
             bytes += value.bytes.byteLength;
             while (bytes > MAX_BYTES || cached.size > MAX_ENTRIES) {
               const oldest = cached.entries().next().value;
               if (oldest === undefined) break;
               cached.delete(oldest[0]);
-              bytes -= oldest[1].bytes.byteLength;
+              bytes -= oldest[1].value.bytes.byteLength;
             }
           }
           return value;
@@ -98,7 +101,17 @@ export function createArtifactByteCache(read: ArtifactReadSpan): {
   return {
     readSpan:
       fence === null ? readSpan : fenceArtifactReadSpan(readSpan, fence),
+    retain(hashes) {
+      // A previous mount can still have reads in flight when the listing changes.
+      retained = hashes;
+      for (const [key, entry] of cached) {
+        if (hashes.has(entry.hash)) continue;
+        bytes -= entry.value.bytes.byteLength;
+        cached.delete(key);
+      }
+    },
     clear() {
+      retained = null;
       cached.clear();
       bytes = 0;
       for (const request of pending.values()) request.controller.abort();

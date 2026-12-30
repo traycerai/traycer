@@ -148,6 +148,25 @@ afterEach(() => {
 });
 
 describe("runDeviceAuthFlow", () => {
+  it("rejects JSON sign-in without progress before requesting a device code", async () => {
+    const ctx = makeCtx();
+    startAuthMock.mockRejectedValue(
+      new Error("Unexpected authorization request"),
+    );
+    await expect(
+      runDeviceAuthFlow({
+        ...ctx,
+        runtime: { ...ctx.runtime, json: true, noProgress: true },
+      }),
+    ).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message:
+        "Omit --no-progress so JSON sign-in can show the approval link and code.",
+    });
+    expect(startAuthMock).not.toHaveBeenCalled();
+    expect(pollMock).not.toHaveBeenCalled();
+  });
+
   it("validates the minted pair access-only, signs in via the locked store, and returns the user", async () => {
     const promise = runDeviceAuthFlow(makeCtx());
     // Advance past the pre-poll interval sleep so the single mocked `authorized`

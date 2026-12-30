@@ -1590,13 +1590,9 @@ off, the mode, who gets it, a deleted skill's restore and the settings. All othe
 writes are always the second: what the list shows of them can be somebody else's
 doing at the same time.
 
-Each provider keeps its MCP tab. On Personal or a team it switches the
-configuration's servers for that provider (an MCP server's `offFor`) and lists,
-under "On <host> only · not shared", what the provider holds on the viewing
-host by itself, at global scope and in each project and worktree this client
-opened there (`on-host-only-entries.tsx`), each with where it lives and "Add to
-<name>". A refused Add shows the host's own words beside the button, here and
-on a Local row; only a failed send toasts. A provider has no Skills tab, though
+The Connectors page lists the environment's servers. A computer's Connectors
+tab lists those servers and the computer's overrides. Neither lists servers
+held only in a provider's own settings. A provider has no Skills tab, though
 a computer advertises one for released apps: the environment's skills and those
 in a computer's folders are on the Skills page. The page's words live in
 `mcp-skills-copy.ts`.
@@ -1634,14 +1630,12 @@ Verify and versions. The leak-response order is open there, beside the versions:
 "If this secret leaked", the four steps, and the offline fallback. There is no
 "Secret leaked?" disclosure. Their actions are unchanged.
 
-**Personal ▸ Empty states and words.** Each page opens empty to what it
-holds and one action: Variables and shells "Variables are plain values every
-computer and sandbox running Personal gets."; MCP servers "MCP servers give agents tools." with
-Add a server, and under it, while a provider holds servers on this computer
-that Personal does not, "1 server on this computer only, not in Personal ·
-See it on <Provider> ▸ MCP" (`OnHostOnlyServersLine`) (Secrets: see Personal ▸
-Secrets below). A desktop server added here stays on this host until Add to
-Personal, so its empty state does not claim "on every host". Four words carry these pages: Personal, secret,
+**Personal ▸ Empty states and words.** An empty Variables and shells page
+reads "Variables are plain values every computer and sandbox running Personal
+gets." An empty Connectors page shows the catalogue and Add custom. See
+Personal ▸ Secrets below for the Secrets page. A desktop server added here
+stays on this host until Add to Personal, so its empty state does not claim
+"on every host". Four words carry these pages: Personal, secret,
 variable and host. "Environment", "binding" and "placeholder" appear in no
 desktop string a person reads; a value a shell provides is a "shell
 variable". The one exception is the auto-mode policy file's own
@@ -3170,7 +3164,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     `text`. A Chip style a person picked is kept whatever Default draws: the
     delta is what they picked, not what differs (L-133).
   - **Two option sets, and they are not interchangeable.** `Row / Chip` for
-    anything that carries a verb with no other home - the four dock rows own
+    anything that carries a verb with no other home - the dock rows own
     Stop all / Review all / Undo all, and the Access pill reports the
     permission the next send runs under. `Chip` is their floor: a row folds to
     a pill in the row that sits above the composer, on its LEFT edge, as the
@@ -3219,22 +3213,26 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     The pill stays on screen while its panel is showing (`aria-pressed`)
     because it is the only way back, and a pill rings once when the thing it
     stands for arrives, never when it drains (L-150(6)).
-  - **The Message queue is never a pill, and is not a region** (G1-G2).
-    Queued messages are the user's own pending sends, so hiding them behind a
-    pill hides a primary action. While the queue holds anything it is the
-    joined frame's last member, directly on the composer, with its rows, their
-    actions and Pause, under the pill row and every other row. It has no
-    Size, no Shown and no dock position; stale stored values for it are
-    dropped on rehydrate. It empties to nothing, leaving no gap.
-    Its fold is remembered per host and chat in `chat-dock-open-store.ts`
+  - **The Message queue is a region with a size and nothing else**
+    (`messageQueue`: `Full row / Chip`, no Hidden, no dock position). Default
+    and Compact draw the chip, Detailed the full row. The chip is always the
+    first one: the queue's icon and how many messages wait. Queued messages
+    are the user's own pending sends, so a closed list still says what the
+    person must act on: the count takes the attention tone while the queue is
+    paused or a send could not be confirmed, and the chip rings for each
+    message a person queues. Its open panel is the list, with Resume in the
+    chip row. The full row is the joined frame's last member, directly on the
+    composer, under the pill row and every other row. Either way it empties to
+    nothing, leaving no gap.
+    The full row's fold is remembered per host and chat in `chat-dock-open-store.ts`
     (#2441), because the panel unmounts whenever the queue drains and a fold
     kept in the panel came back open with the next queued message; chat ids
     are host-minted, so the host is part of the key. A received agent row is
     one line (its sender chip and the message as plain text, ellipsized; a
     held reason waits for the unfold) until its text is clicked, and the
     header splits the count: `2 messages · 12 from agents`.
-  - **Received A2A queue rows stay in the message queue**, which is never a
-    chip: the Workers chip counts workers only.
+  - **Received A2A queue rows stay in the message queue**: the Workers chip
+    counts workers only.
   - **`model.style`** (`text` / `bars` / `bars-text`) shows the thinking effort
     as its name, as a signal-bars glyph (`pickers/reasoning-bars-glyph.tsx`),
     or both. The picker derives the position (`reasoningStep` in

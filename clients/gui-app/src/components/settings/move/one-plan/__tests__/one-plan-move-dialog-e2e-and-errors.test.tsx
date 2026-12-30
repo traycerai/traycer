@@ -1496,6 +1496,138 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     ]);
   });
 
+  it.each([
+    { team: false, keep: true, old: false },
+    { team: false, keep: false, old: false },
+    { team: true, keep: true, old: false },
+    { team: true, keep: false, old: true },
+  ])(
+    "reviews OpenCode replacement team=$team keep=$keep old=$old",
+    async ({ team, keep, old }) => {
+      const snapshot = makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: team ? "personal" : "local",
+        environmentId: team ? TEST_PERSONAL_ENV_ID : null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {
+          modelProviders: [
+            {
+              harnessId: "opencode",
+              modelProviderId: "openai",
+              sourceKind: "api_key",
+              origin: "local_native",
+              hidden: false,
+            },
+          ],
+        },
+      });
+      if (!old) snapshot.telemetry.openCodeKeyWitness = "a".repeat(64);
+      const dest = makeCloudSnapshot({
+        ...(team
+          ? {
+              kind: "team" as const,
+              environmentId: TEST_TEAM_A_ENV_ID,
+              label: "Alpha",
+              teamId: TEST_TEAM_A_ID,
+            }
+          : {}),
+        modelProviderKeys: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "openai",
+            sourceKind: "api_key",
+          },
+        ],
+      });
+      const harness = mountE2eDialog({
+        initialSnapshot: snapshot,
+        destSnapshot: dest,
+        storedSourceTeamSnapshot: null,
+        environments: team
+          ? [
+              personalDescriptor(1),
+              makeEnvironmentDescriptor({
+                environmentId: TEST_TEAM_A_ENV_ID,
+                ownerId: TEST_TEAM_A_ID,
+                label: "Alpha",
+              }),
+            ]
+          : [personalDescriptor(0)],
+        registeredOwner: undefined,
+        manifest: fullHostManifest(),
+        acceptanceResponder: () => null,
+        executeResponder: (_attempt, request) => ({
+          outcome: "completed",
+          newEnvironmentId: request.targetEnvironmentId,
+          newSharingGeneration: 3,
+          profileResults: [],
+        }),
+        extraHostHandlers: {},
+      });
+
+      if (team) {
+        useSettingsEnvironmentPickStore
+          .getState()
+          .setPick({ kind: "personal" });
+        openFor({
+          hostId: TEST_HOST_ID,
+          from: "personal",
+          to: { kind: "team", teamId: TEST_TEAM_A_ID },
+        });
+      } else
+        openFor({
+          hostId: TEST_HOST_ID,
+          from: "local",
+          to: { kind: "personal" },
+        });
+      if (old) {
+        expect(
+          await screen.findByText(
+            /Alpha's key will replace this computer's key/,
+          ),
+        ).toBeTruthy();
+        expect(
+          screen.queryByRole("radiogroup", { name: "OpenAI key in OpenCode" }),
+        ).toBeNull();
+        fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+        await waitFor(() => expect(harness.executeRequests).toHaveLength(1));
+        expect(harness.acceptanceRequests[0]?.keyChoices).toBeUndefined();
+        return;
+      }
+
+      const group = within(
+        await screen.findByRole("radiogroup", {
+          name: "OpenAI key in OpenCode",
+        }),
+      );
+      expect(
+        group.getByRole("radio", {
+          name: team ? /Use Alpha's key/u : /Use Personal's key/u,
+        }),
+      ).toHaveProperty("checked", true);
+      const computerChoice = group.getByRole("radio", {
+        name: /Keep this Mac's/u,
+      });
+      expect(computerChoice).toHaveProperty("checked", false);
+
+      if (keep) fireEvent.click(computerChoice);
+      fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+      await waitFor(() =>
+        expect(useOnePlanMoveStore.getState().request).toBeNull(),
+      );
+      expect(harness.acceptanceRequests[0]?.keyChoices).toEqual([
+        {
+          key:
+            (keep ? "keep:" : "keep:shared:") +
+            "replaced:model-key:opencode::openai",
+          choice: "stays",
+        },
+      ]);
+    },
+  );
+
   it("separates lost Personal connectors and keys from connectors in the provider’s own setup", async () => {
     const snapshot = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,

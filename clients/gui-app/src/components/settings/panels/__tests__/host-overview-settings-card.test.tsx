@@ -201,7 +201,6 @@ let authnFixture: FakeEnvironmentCloud;
 let giveOwnerRead: (hostId: string) => Promise<HostOwnershipResult>;
 let directoryAnswer: EnvironmentDirectoryResult;
 let directoryQueue: EnvironmentDirectoryResult[];
-let directoryReadCount: number;
 let roleAnswers: Map<string, string | null>;
 
 const ACCEPTED_AT = Date.UTC(2026, 9, 20, 12);
@@ -406,7 +405,6 @@ beforeEach(() => {
   saveMock.saveBlobToDisk.mockResolvedValue(null);
   directoryAnswer = { kind: "ok", list: { environments: [] } };
   directoryQueue = [];
-  directoryReadCount = 0;
   roleAnswers = new Map();
   authnFixture = fakeEnvironmentCloud((request) => {
     const path = new URL(request.url).pathname;
@@ -445,10 +443,8 @@ beforeEach(() => {
       }),
       readHostOwnership: (hostId: string) => giveOwnerRead(hostId),
       environmentCloud: () => authnFixture.cloud,
-      listEnvironments: () => {
-        directoryReadCount += 1;
-        return Promise.resolve(directoryQueue.shift() ?? directoryAnswer);
-      },
+      listEnvironments: () =>
+        Promise.resolve(directoryQueue.shift() ?? directoryAnswer),
     },
     directory: {
       ...overviewHostDirectoryFixture(),

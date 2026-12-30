@@ -1,3 +1,4 @@
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useEffect, useSyncExternalStore } from "react";
 import {
   currentConfirmedMove,
@@ -353,7 +354,7 @@ export function useTeamComputerClaim(
       void queryClient.invalidateQueries({
         queryKey: authQueryKeys.teamComputers(auth, userId, environmentId),
       });
-      void queryClient.invalidateQueries({
+      void invalidateListAfterMutation(queryClient, {
         queryKey: authQueryKeys.registeredHostsAll(),
       });
       void queryClient.invalidateQueries({

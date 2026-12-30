@@ -220,6 +220,7 @@ function renderBackgroundDock(input: {
             activeAgents={[]}
             folded={new Set()}
             dockOrder={DEFAULT_DOCK_ORDER}
+            queueRegion={{ hotspotRef: null, editing: false, folded: false }}
             hotspots={ONE_BACKGROUND_ITEM_DOCK_HOTSPOTS}
             todo={null}
             codexGoal={null}
