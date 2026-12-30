@@ -1,3 +1,4 @@
+import type { DirectoryGet } from "@traycer-clients/shared/host-client/directory-get-timing";
 import { invokeRunnerHost } from "./runner-host-invoke";
 import { ipcRenderer } from "electron";
 import {
@@ -168,6 +169,7 @@ export interface HostBridgeSurface {
   onLocalHostChange(
     handler: Listener<DesktopPublishedHostSnapshot | null>,
   ): Disposable;
+  onDirectoryGet(handler: Listener<DirectoryGet>): Disposable;
   onRegisteredHostsChange(handler: Listener<RegisteredHostsPush>): Disposable;
   onLocalHostUnresponsive(
     handler: Listener<LocalHostUnresponsive | null>,
@@ -187,6 +189,9 @@ export function buildHostBridge(): HostBridgeSurface {
     onLocalHostChange: (handler) => subscribeLocalHost(handler),
 
     onLocalHostUnresponsive: (handler) => subscribeUnresponsive(handler),
+
+    onDirectoryGet: (handler) =>
+      subscribe<DirectoryGet>(RunnerHostEvent.directoryGetTiming, handler),
 
     // Main's one registry read, pushed to every window (P4.1/F22). Routed
     // through the generic per-event subscription rather than the cached shape

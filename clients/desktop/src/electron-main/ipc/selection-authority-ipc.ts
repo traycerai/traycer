@@ -295,7 +295,8 @@ function registerFleetRefresh(
 ): void {
   bridge.handleInvoke(
     SelectionAuthorityChannels.invoke.refreshFleet,
-    (): Promise<FleetRefreshOutcome> => fleet.refresh(),
+    (event): Promise<FleetRefreshOutcome> =>
+      fleet.refreshForWindow(event.sender),
   );
 }
 

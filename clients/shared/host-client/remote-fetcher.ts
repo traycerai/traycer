@@ -48,15 +48,6 @@ export type RegisteredHostList = HostListResponse & {
   readonly blockedHosts?: readonly BlockedHost[];
 };
 
-export interface DirectoryGetTiming {
-  readonly start: number;
-  readonly end: number;
-}
-
-/** Main measures the HTTP read before admission. Keep the diagnostic separate
- * from the public listing and from the registration cache. */
-export const directoryGetTimings = new WeakMap<object, DirectoryGetTiming>();
-
 /**
  * Outcome of a `GET /api/v3/hosts` call. A discriminated, structured-clone-safe
  * shape (mirrors the auth outcomes) so it crosses the Electron IPC boundary

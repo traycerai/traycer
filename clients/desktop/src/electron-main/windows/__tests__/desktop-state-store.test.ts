@@ -650,6 +650,9 @@ describe("DesktopStateStore writes", () => {
 });
 
 describe("landing write timing", () => {
+  /** Windows has no directory sync, so none is counted there. */
+  const SYNCS = process.platform === "win32" ? undefined : 1;
+
   function timedSave(
     store: DesktopStateStore,
     trace: LandingWriteTiming,
@@ -680,40 +683,50 @@ describe("landing write timing", () => {
         waits: 1,
         batches: 1,
         joinedBatches: 1,
-        syncs: 1,
       });
+      expect(trace.fields.syncs).toBe(SYNCS);
       expect(trace.fields.busy).toBeUndefined();
       expect(trace.fields.unchanged).toBeUndefined();
     }
   });
 
-  it("gives a save queued behind a running write its own batch and sync", async () => {
-    const store = new DesktopStateStore({ filePath, logger });
-    await store.load();
-    const syncing = Promise.withResolvers<void>();
-    const synced = Promise.withResolvers<void>();
-    faults.syncDirectory = () => {
-      syncing.resolve();
-      return synced.promise;
-    };
-    const first = new LandingWriteTiming();
-    const writing = timedSave(store, first, "window-a", "Alpha");
-    await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
-    await syncing.promise;
-    const second = new LandingWriteTiming();
+  // The write is held open at its directory sync, which Windows does not have.
+  it.skipIf(process.platform === "win32")(
+    "gives a save queued behind a running write its own batch and sync",
+    async () => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      const syncing = Promise.withResolvers<void>();
+      const synced = Promise.withResolvers<void>();
+      faults.syncDirectory = () => {
+        syncing.resolve();
+        return synced.promise;
+      };
+      const first = new LandingWriteTiming();
+      const writing = timedSave(store, first, "window-a", "Alpha");
+      await vi.advanceTimersByTimeAsync(WRITE_BATCH_MS);
+      await syncing.promise;
+      const second = new LandingWriteTiming();
 
-    const queued = timedSave(store, second, "window-b", "Bravo");
-    faults.syncDirectory = null;
-    synced.resolve();
-    // The next batch is timed only once the running write has finished.
-    await vi.waitUntil(() => vi.getTimerCount() === 1);
-    await afterBatch(Promise.all([writing, queued]));
+      const queued = timedSave(store, second, "window-b", "Bravo");
+      faults.syncDirectory = null;
+      synced.resolve();
+      // The next batch is timed only once the running write has finished.
+      await vi.waitUntil(() => vi.getTimerCount() === 1);
+      await afterBatch(Promise.all([writing, queued]));
 
-    expect(second.fields).toMatchObject({ busy: 1, batches: 1, syncs: 1 });
-    expect(first.fields).toMatchObject({ batches: 1, syncs: 1 });
-    for (const trace of [first, second])
-      expect(trace.fields.joinedBatches).toBeUndefined();
-  });
+      expect(second.fields).toMatchObject({ busy: 1, batches: 1, syncs: 1 });
+      // The first receipt joins the queued save during settleLandingWrite.
+      expect(first.fields).toMatchObject({
+        waits: 1,
+        settleJoins: 1,
+        batches: 2,
+        syncs: 2,
+      });
+      for (const trace of [first, second])
+        expect(trace.fields.joinedBatches).toBeUndefined();
+    },
+  );
 
   it("tells a write that changed nothing from a synced one", async () => {
     const store = new DesktopStateStore({ filePath, logger });
@@ -729,21 +742,24 @@ describe("landing write timing", () => {
     expect(repeated.fields.syncs).toBeUndefined();
   });
 
-  it("records no sync for a write whose directory sync failed", async () => {
-    const store = new DesktopStateStore({ filePath, logger });
-    await store.load();
-    faults.syncDirectory = () => Promise.reject(new Error("injected EIO"));
-    const trace = new LandingWriteTiming();
+  it.skipIf(process.platform === "win32")(
+    "records no sync for a write whose directory sync failed",
+    async () => {
+      const store = new DesktopStateStore({ filePath, logger });
+      await store.load();
+      faults.syncDirectory = () => Promise.reject(new Error("injected EIO"));
+      const trace = new LandingWriteTiming();
 
-    await expect(
-      afterBatch(timedSave(store, trace, "window-a", "Alpha")),
-    ).rejects.toThrow();
+      await expect(
+        afterBatch(timedSave(store, trace, "window-a", "Alpha")),
+      ).rejects.toThrow();
 
-    expect(trace.fields.syncs).toBeUndefined();
-    expect(trace.fields.failures).toBe(1);
-    faults.syncDirectory = null;
-    await store.flush();
-  });
+      expect(trace.fields.syncs).toBeUndefined();
+      expect(trace.fields.failures).toBe(1);
+      faults.syncDirectory = null;
+      await store.flush();
+    },
+  );
 });
 
 describe("a window's projection through main to disk", () => {

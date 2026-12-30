@@ -1,3 +1,4 @@
+import { log } from "../app/logger";
 import {
   landingTiming,
   LandingWriteTiming,
@@ -87,8 +88,10 @@ export function registerPendingLandingReturnIpc(
           returns.removeSource(event.sender, frame, windowId, removal.data),
         );
         const timing = trace.finish();
+        if (token === null && measure === true)
+          log.info("[sandbox-landing-held]", { stage: "remove", ...timing });
         return token === null
-          ? { kind: "held" }
+          ? { kind: "held", ...(measure === true && { timing }) }
           : {
               kind: "source-removed",
               token,
@@ -110,9 +113,13 @@ export function registerPendingLandingReturnIpc(
           returns.retireSource(event.sender, frame, windowId, retirement.data),
         );
         const timing = trace.finish();
+        // A deferred lineage may outlive both the renderer and this IPC.
+        // Retain its attempt even when the held Send never reaches Create.
+        if (!retired && measure === true)
+          log.info("[sandbox-landing-held]", { stage: "retire", ...timing });
         return retired
           ? { kind: "source-retired", ...(measure === true && { timing }) }
-          : { kind: "held" };
+          : { kind: "held", ...(measure === true && { timing }) };
       }
       const request = pendingLandingReturnPrepareSchema.safeParse(raw);
       if (!request.success) return { kind: "held" };

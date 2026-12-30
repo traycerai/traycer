@@ -1,4 +1,4 @@
-import type { DirectoryGetTiming } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { directoryGetsSince } from "@traycer-clients/shared/host-client/directory-get-timing";
 
 type Step =
   | "create"
@@ -8,12 +8,11 @@ type Step =
   | "directoryIssued"
   | "directoryJoined"
   | "authIssued"
-  | "authJoined"
-  | "get";
+  | "authJoined";
 export type DirectoryTiming = {
   counts: Partial<Record<Step, number>>;
   reads: Array<{ step: Step; ms: number }>;
-  gets: Array<{ ms: number; endMs: number }>;
+  origin?: number;
 };
 type Observation = { start: number; data: DirectoryTiming };
 const observing = new WeakMap<object, Set<Observation>>();
@@ -26,6 +25,7 @@ export function observeDirectoryReads(
   start: number,
   data: DirectoryTiming,
 ): () => void {
+  data.origin = start;
   const entry = { start, data };
   const sources = [directory, auth];
   for (const source of sources) {
@@ -38,10 +38,7 @@ export function observeDirectoryReads(
   };
 }
 
-export function directoryStep(
-  source: object,
-  step: Exclude<Step, "get">,
-): void {
+export function directoryStep(source: object, step: Step): void {
   const entries = observing.get(source);
   if (!entries?.size) return;
   const now = Date.now();
@@ -51,18 +48,11 @@ export function directoryStep(
   }
 }
 
-export function directoryGet(
-  source: object,
-  get: DirectoryGetTiming | undefined,
-): void {
-  const entries = observing.get(source);
-  if (!entries || !get) return;
-  for (const { start, data } of entries) {
-    data.counts.get = (data.counts.get ?? 0) + 1;
-    if (data.gets.length < 20)
-      data.gets.push({
-        ms: get.start - start,
-        endMs: get.end - start,
-      });
-  }
+/** Snapshot at emission, after the directory subscriptions have ended. */
+export function deliveryDirectory(data: DirectoryTiming) {
+  const { origin } = data;
+  if (origin === undefined)
+    return { counts: data.counts, reads: data.reads, gets: [] };
+  const { gets, counts } = directoryGetsSince(origin);
+  return { counts: { ...data.counts, ...counts }, reads: data.reads, gets };
 }

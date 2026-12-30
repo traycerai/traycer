@@ -1,4 +1,7 @@
-import { directoryGetTimings } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  receiveDirectoryGet,
+  type DirectoryGet,
+} from "@traycer-clients/shared/host-client/directory-get-timing";
 import type {
   RemoteMcpLoginRequest,
   RemoteMcpLoginResult,
@@ -527,6 +530,7 @@ export interface DesktopPreloadBridge {
   onLocalHostChange(handler: (snapshot: LocalHostSnapshot | null) => void): {
     dispose: () => void;
   };
+  onDirectoryGet(handler: (event: DirectoryGet) => void): { dispose(): void };
   onRegisteredHostsChange(handler: (push: RegisteredHostsPush) => void): {
     dispose: () => void;
   };
@@ -1135,6 +1139,7 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.support = options.bridge.support;
     this.platform = options.bridge.platform;
     this.bridgeSubscriptions.push(
+      toDisposable(this.bridge.onDirectoryGet(receiveDirectoryGet)),
       this.platform.hostKeyPin.onPqSignal((signal) => {
         this.adoptedListingFenceSeq += 1;
         applyHostPqKeySignal(signal);
@@ -1393,22 +1398,14 @@ export class DesktopRunnerHost implements IRunnerHost {
   async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
     const fence = this.adoptedListingFenceSeq;
     const result = await this.bridge.listRegisteredHosts(bearerToken);
-    if (result.kind !== "ok") {
-      if (result.getTiming) directoryGetTimings.set(result, result.getTiming);
-      return result;
-    }
+    if (result.kind !== "ok") return result;
     if (typeof result.adoptedInFleetRevision === "number") {
       this.adoptedListings.set(result.response, {
         fence,
         revision: result.adoptedInFleetRevision,
       });
     }
-    const listing: HostListFetchResult = {
-      kind: "ok",
-      response: result.response,
-    };
-    if (result.getTiming) directoryGetTimings.set(listing, result.getTiming);
-    return listing;
+    return { kind: "ok", response: result.response };
   }
 
   listUserSessions(

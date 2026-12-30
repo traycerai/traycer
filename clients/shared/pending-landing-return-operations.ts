@@ -86,7 +86,10 @@ export const pendingLandingSourceRemoveResultSchema = z.discriminatedUnion(
       token,
       timing: landingWriteMarks.optional(),
     }),
-    z.strictObject({ kind: z.literal("held") }),
+    z.strictObject({
+      kind: z.literal("held"),
+      timing: landingWriteMarks.optional(),
+    }),
   ],
 );
 export const pendingLandingSourceRetireResultSchema = z.discriminatedUnion(
@@ -96,7 +99,10 @@ export const pendingLandingSourceRetireResultSchema = z.discriminatedUnion(
       kind: z.literal("source-retired"),
       timing: landingWriteMarks.optional(),
     }),
-    z.strictObject({ kind: z.literal("held") }),
+    z.strictObject({
+      kind: z.literal("held"),
+      timing: landingWriteMarks.optional(),
+    }),
   ],
 );
 export type PendingLandingSourceRemoveResult = z.infer<

@@ -2341,10 +2341,11 @@ export class DesktopStateStore {
       }
     }
     await syncDirectory(directory);
-    for (const trace of traces) {
-      trace.mark("syncMs");
-      trace.count("syncs");
-    }
+    if (process.platform !== "win32")
+      for (const trace of traces) {
+        trace.mark("syncMs");
+        trace.count("syncs");
+      }
     if (live) {
       this.durableText = this.renamedText;
       this.renamedText = null;
