@@ -96,10 +96,14 @@ import { createSingleTileCanvas } from "@/stores/epics/canvas/actions";
 import type { ChatRecordRef } from "@/stores/epics/open-epic/chat-record-refs";
 import {
   openStoreForTest,
+  openStoreForTestAtHost,
   type OpenedStoreForTest,
 } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
-import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import {
+  listedChatRecord,
+  silentLaneFactories,
+} from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import {
   clearNewTaskBots,
   noteNewTaskBot,
@@ -404,7 +408,7 @@ describe("a move in flight", () => {
     },
   );
 
-  it("persists the press for a second window and a reload before the answer", async () => {
+  function bindStaging() {
     const name = worktreeIntentStagingKey(VIEWER_ID);
     const account = { accountId: VIEWER_ID, legacyEmail: null };
     const first = useWorktreeIntentStagingStore;
@@ -415,6 +419,181 @@ describe("a move in flight", () => {
       first.persist.setOptions({ name: worktreeIntentStagingKey(null) });
       localStorage.removeItem(name);
     });
+    return { name, account, first };
+  }
+
+  async function reloadTaskOnFirstComputer(
+    rowKind: "fenced" | "held" | "missing",
+    ownerUserId: string,
+  ): Promise<void> {
+    const { epicId, chatId } = destination;
+    resetChatLiveMovesForTests();
+    queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+    const handle = openStoreForTestAtHost(
+      {
+        epicId,
+        userId: VIEWER_ID,
+        factories: silentLaneFactories(),
+        writeCommand: null,
+      },
+      TARGET_HOST_ID,
+    );
+    const registry = __getOpenEpicRegistryForTests();
+    registry.acquire(epicId, () => handle);
+    onTestFinished(() => {
+      registry.disposeAll();
+    });
+    const old = {
+      ...listedChatRecord({
+        chatId,
+        ownerUserId,
+        originHostId: TARGET_HOST_ID,
+        title: "Bot",
+        parentChatId: null,
+        docResident: false,
+      }),
+      visibility: "task" as const,
+      origin: "own" as const,
+      chatKind: "bot" as const,
+      parentKind: "unconfirmed" as const,
+      starterUserId: VIEWER_ID,
+      revision: 3,
+      evicted: false,
+      ownerEpoch: 0,
+      pendingMove: false,
+      runSettingsSummary: null,
+    };
+    const state = handle.store.getState();
+    state.applyChatRecordSnapshot({
+      rows: rowKind === "fenced" ? [old] : [],
+      issuedAtSeq: null,
+      refsIssuedAtSeq: null,
+      kept: [],
+      ended: [],
+      askedForViewer: VIEWER_ID,
+      revision: null,
+      supported: true,
+      answerSequence: 1,
+      publicIdStated: true,
+    });
+    if (rowKind === "held")
+      state.applyChatRecordRefs([old], null, true, VIEWER_ID);
+    await handle.flush();
+    const after = handle.store.getState();
+    expect(after.chats.byId[chatId]?.hostId).toBe(
+      rowKind === "fenced" ? TARGET_HOST_ID : undefined,
+    );
+    if (rowKind !== "missing")
+      expect(Object.values(after.chatRecordRefs.byKey)).toEqual([
+        expect.objectContaining({ hostId: TARGET_HOST_ID, ownerEpoch: 0 }),
+      ]);
+  }
+
+  it.each(["fenced", "held", "missing"] as const)(
+    "uses Local on return after a reload with a %s record on the first computer",
+    async (record) => {
+      // The return trip goes to the fixture's target, so the outbound trip starts there.
+      const { epicId, chatId } = destination;
+      const ownerUserId = record === "held" ? VIEWER_ID : "env_team";
+      const previous = useAuthStore.getState().contextMetadata;
+      useAuthStore.setState({
+        contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
+      });
+      onTestFinished(() =>
+        useAuthStore.setState({ contextMetadata: previous }),
+      );
+      const { first } = bindStaging();
+      const oldStage: WorktreeIntent = {
+        entries: [
+          {
+            workspacePath: "/work/app",
+            isPrimary: true,
+            repoIdentifier: null,
+            kind: "worktree",
+            scripts: null,
+            branch: {
+              type: "new",
+              name: "prior-branch",
+              source: "main",
+              carryUncommittedChanges: false,
+            },
+          },
+        ],
+      };
+      first.getState().stageIntent(TARGET_STAGING_KEY, oldStage);
+      const address = { epicId, chatId };
+      writeTransferDraft(address, "keep this text");
+      const draftBefore = readComposerDraftSnapshot(address);
+      expect(JSON.stringify(draftBefore.content)).toContain("keep this text");
+      const tabId = useEpicCanvasStore.getState().openEpicTab(epicId, "Epic");
+      useEpicCanvasStore.getState().openTileInTab(tabId, {
+        id: chatId,
+        instanceId: "original",
+        type: "chat",
+        name: "Agent",
+        hostId: TARGET_HOST_ID,
+        ownerUserId,
+      });
+      const openChat = () =>
+        Object.values(
+          useEpicCanvasStore.getState().canvasByTabId[tabId]
+            ?.tilesByInstanceId ?? {},
+        ).find((tile) => tile?.id === chatId);
+      const away = hostScopeOptionFixture({
+        hostId: SOURCE_HOST_ID,
+        name: "Other computer",
+      });
+      harness.client = clientAnswering({
+        ...accepted,
+        kind: "ready",
+        ownerHostId: SOURCE_HOST_ID,
+        ownerUserId,
+      });
+      const outbound = renderHook(
+        () =>
+          useChatMove({
+            epicId,
+            chatId,
+            sourceHostId: TARGET_HOST_ID,
+            sourceTileInstanceId: "original",
+            name: "Agent",
+            target: away,
+            worktreeIntent: undefined,
+            refusalMessage: refusalWords,
+            onClose: harness.closed,
+          }),
+        { wrapper },
+      );
+      act(() => outbound.result.current.move());
+      await waitFor(() => expect(openChat()?.hostId).toBe(SOURCE_HOST_ID));
+      outbound.unmount();
+      await reloadTaskOnFirstComputer(record, ownerUserId);
+      await first.persist.rehydrate();
+      expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toEqual(oldStage);
+      const returned = {
+        ...accepted,
+        kind: "ready" as const,
+        ownerUserId,
+        ownerEpoch: 2,
+      };
+      harness.client = Object.assign(clientAnswering(returned), {
+        requestWithSignalRequiringHostMethodVersion: () =>
+          Promise.resolve(returned),
+      });
+      const back = renderHook(() => useMoveToTarget(selectedFolder), {
+        wrapper,
+      });
+      act(() => back.result.current.move());
+      await waitFor(() => expect(openChat()?.hostId).toBe(TARGET_HOST_ID));
+      expect(readComposerDraftSnapshot(address)).toEqual(draftBefore);
+      expect(sendOnDestination(currentWindow).worktreeIntent).toBeNull();
+    },
+  );
+
+  it("persists the press for a second window and a reload before the answer", async () => {
+    const { name, account, first } = bindStaging();
     const prior = newWorktree("prior");
     first.getState().stageIntent(TARGET_STAGING_KEY, prior);
     vi.resetModules();
@@ -1517,51 +1696,6 @@ describe("a move names the chat by its kind", () => {
       ),
     });
   }
-
-  it.each(["press", "retry"])(
-    "checks the latest owner before a stale %s clears a new pick",
-    async (action) => {
-      const task = taskHolding({});
-      getOpenEpicRegistry().acquire("epic-1", () => task);
-      onTestFinished(() => releaseOpenEpicSession("epic-1"));
-      const request = vi
-        .fn<() => Promise<ChatContinueHereResponse>>()
-        .mockResolvedValue({
-          kind: "refused",
-          reason: "already-moved",
-          ownerHostId: TARGET_HOST_ID,
-          ...MOVED_STAY,
-        });
-      harness.client = chatMoveClient(request);
-      const view = renderMoveIn(task);
-      let move = view.result.current.move;
-      if (action === "retry") {
-        request.mockRejectedValueOnce(rpcError("RPC_ERROR"));
-        act(() => move());
-        await waitFor(() =>
-          expect(getChatLiveMove("epic-1", "chat-1")?.phase).toBe("failed"),
-        );
-        const retry = getChatLiveMove("epic-1", "chat-1")?.retry;
-        if (!retry) throw new Error("Expected retry");
-        move = retry;
-      }
-      act(() =>
-        task.store.setState({
-          chats: {
-            allIds: ["chat-1"],
-            byId: { "chat-1": row("chat-1", { hostId: TARGET_HOST_ID }) },
-          },
-        }),
-      );
-      const fresh = newWorktree("destination-current");
-      useWorktreeIntentStagingStore
-        .getState()
-        .stageIntent(TARGET_STAGING_KEY, fresh);
-      act(() => move());
-      await waitFor(() => expect(harness.openTile).toHaveBeenCalledOnce());
-      expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toEqual(fresh);
-    },
-  );
 
   const storeRefusal = (): HostClient<HostRpcRegistry> =>
     clientFailing(rpcError("CHAT_STORE_FEATURE_UNAVAILABLE"));

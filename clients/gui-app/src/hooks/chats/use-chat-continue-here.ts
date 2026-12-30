@@ -43,7 +43,6 @@ import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-r
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { clearMoveDestinationPick } from "@/stores/worktree/worktree-intent-staging-store";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
@@ -490,25 +489,9 @@ export function useChatMove(args: {
   const start = useCallback(
     function sendMove() {
       if (targetHostId === null) return;
-      const ownerLookup = {
-        queryClient,
-        epicId,
-        chatId,
-        staleHostId: sourceHostId,
-        ownerUserId: undefined,
-        publicId: sourcePublicId,
-      };
-      // Another window can finish the move while this dialog or its retry
-      // stays open. Check before our own press makes the target look current.
-      const row = getOpenEpicRegistry().peek(epicId)?.store.getState().chats
-        .byId[chatId];
-      if (
-        targetHostId !== sourceHostId &&
-        row?.hostId !== targetHostId &&
-        resolveCurrentChatOwnerHostId(ownerLookup) !== targetHostId
-      ) {
-        clearMoveDestinationPick({ epicId, chatId, targetHostId });
-      }
+      // After a reload the task may still list the destination as owner
+      // from an earlier stay. The move starts from the tab's bound host.
+      clearMoveDestinationPick({ epicId, chatId, targetHostId });
       evictStaleNotVisibleChatSessions(epicId, chatId, targetHostId);
       // An id is sent once: a press after a lost answer is a new request.
       const operationId = crypto.randomUUID();
@@ -522,7 +505,14 @@ export function useChatMove(args: {
         ...movePreview(epicId, chatId, sourceHostId, sourceTileInstanceId),
         retry: sendMove,
       });
-      resolveCurrentChatOwnerHostId(ownerLookup);
+      resolveCurrentChatOwnerHostId({
+        queryClient,
+        epicId,
+        chatId,
+        staleHostId: sourceHostId,
+        ownerUserId: undefined,
+        publicId: sourcePublicId,
+      });
       setRejectedHost(null);
       mutate({
         operationId,
