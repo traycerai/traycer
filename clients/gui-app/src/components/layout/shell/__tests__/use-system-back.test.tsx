@@ -1,6 +1,6 @@
 /**
  * What an OS back request does, in the order Android users expect: an open
- * drawer closes, a covering modal dismisses, otherwise the app's own history
+ * layer above a drawer goes first, then the drawer, otherwise the app's history
  * steps back through the SAME `goBack` the edge swipe and the desktop arrows
  * call, and with nothing behind the app steps out of the way.
  *
@@ -176,6 +176,59 @@ describe("useSystemBack", () => {
     expect(useMobileNavStore.getState().open).toBe(false);
     expect(backSpy).not.toHaveBeenCalled();
   });
+
+  it("leaves the drawer open when the sheet above it refuses Escape", async () => {
+    const systemBack = mount(createMemoryHistory({ initialEntries: ["/"] }));
+    useMobileNavStore.setState({ open: true });
+    const refuse = vi.fn((event: KeyboardEvent) => event.preventDefault());
+    const view = render(
+      <Sheet defaultOpen>
+        <SheetContent onEscapeKeyDown={refuse}>
+          <SheetTitle>Required</SheetTitle>
+        </SheetContent>
+      </Sheet>,
+    );
+    await view.findByText("Required");
+
+    act(() => systemBack.press());
+
+    expect(refuse).toHaveBeenCalledTimes(1);
+    expect(view.queryByText("Required")).not.toBeNull();
+    expect(useMobileNavStore.getState().open).toBe(true);
+    expect(systemBack.minimize).not.toHaveBeenCalled();
+  });
+
+  it.each(["above", "behind"])(
+    "respects a non-modal picker %s the drawer",
+    async (position) => {
+      const systemBack = mount(createMemoryHistory({ initialEntries: ["/"] }));
+      const view = render(
+        <Popover defaultOpen modal={false}>
+          <PopoverTrigger>Open</PopoverTrigger>
+          <PopoverContent>Pick one</PopoverContent>
+        </Popover>,
+      );
+      const picker = await view.findByText("Pick one");
+      useMobileNavStore.setState({ open: true });
+      // The drawer makes the body portals already there inert when it opens.
+      if (position === "behind") {
+        picker
+          .closest("[data-radix-popper-content-wrapper]")
+          ?.setAttribute("inert", "");
+      }
+
+      act(() => systemBack.press());
+      if (position === "above") {
+        await waitFor(() => expect(view.queryByText("Pick one")).toBeNull());
+        expect(useMobileNavStore.getState().open).toBe(true);
+        act(() => systemBack.press());
+      } else {
+        expect(view.queryByText("Pick one")).not.toBeNull();
+      }
+      expect(useMobileNavStore.getState().open).toBe(false);
+      expect(systemBack.minimize).not.toHaveBeenCalled();
+    },
+  );
 
   it("asks the shell to step out of the way when nothing is behind", () => {
     const history = createMemoryHistory({ initialEntries: ["/"] });

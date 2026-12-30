@@ -16,11 +16,11 @@ import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
  * means in this app, in the order the platform's users expect and one answer
  * per press:
  *
- * 1. An open navigation drawer closes.
- * 2. A modal layer covering the app, an open popover, or the guide's coachmark
+ * 1. A modal layer covering the app, an open popover, or the guide's coachmark
  *    is asked to dismiss - through the same Escape its own primitive already
  *    answers, so nothing has to be enumerated and a surface that refuses Escape
  *    (a required dialog) keeps refusing. A browser tile's link sheet is one.
+ * 2. The navigation drawer closes once nothing covers it.
  * 3. What the screen shows takes its own step (`system-back-claims.ts`): a
  *    browser tile's text selection is dismissed, on the page too, as the
  *    phone's own browser does, or an unsent comment asks before it goes.
@@ -41,13 +41,15 @@ export function useSystemBack(): void {
     const systemBack = runnerHost?.systemBack ?? null;
     if (systemBack === null) return;
     const subscription = systemBack.onBack(() => {
+      // The navigation drawer stays open behind its dialogs and menus.
+      // Let the top layer handle Escape, even if it refuses to close.
+      if (modalLayerCoversApp() || anchoredLayerOpen() || coachmarkShown()) {
+        dismissCoveringLayer();
+        return;
+      }
       const nav = useMobileNavStore.getState();
       if (nav.open) {
         nav.setOpen(false);
-        return;
-      }
-      if (modalLayerCoversApp() || anchoredLayerOpen() || coachmarkShown()) {
-        dismissCoveringLayer();
         return;
       }
       if (answerClaimedSystemBack()) return;
@@ -74,12 +76,13 @@ export function useSystemBack(): void {
  * A non-modal popover leaves the app under it live, so it claims no modal
  * layer, yet a back press with one open has to close it, not leave the screen.
  * Its dismissable layer answers the same Escape. A browser tile's selection
- * bar is not one: it belongs to the selection, which Back clears below.
+ * bar belongs to the selection, which Back clears below. The navigation
+ * drawer makes portals behind it inert while it is open.
  */
 function anchoredLayerOpen(): boolean {
   return (
     document.querySelector(
-      "[data-radix-popper-content-wrapper] [data-state='open']:not([role='tooltip']):not([data-touch-selection-bar])",
+      "[data-radix-popper-content-wrapper] [data-state='open']:not([role='tooltip']):not([data-touch-selection-bar]):not([inert], [inert] *)",
     ) !== null
   );
 }
@@ -92,7 +95,7 @@ function anchoredLayerOpen(): boolean {
 function coachmarkShown(): boolean {
   return (
     document.querySelector(
-      ".first-task-coachmark-floater[data-state='entered']",
+      ".first-task-coachmark-floater[data-state='entered']:not([inert], [inert] *)",
     ) !== null
   );
 }
