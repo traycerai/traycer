@@ -2691,7 +2691,7 @@ describe("<UserMessageBody /> agent messages", () => {
     beforeEach(() => {
       vi.useFakeTimers();
       reportableErrorToastMock.mockClear();
-      // A window behind another waits for focus before it reads the clipboard.
+      // A window behind another leaves the images out of the copy.
       vi.spyOn(document, "hasFocus").mockReturnValue(true);
     });
     afterEach(() => {
@@ -2822,6 +2822,32 @@ describe("<UserMessageBody /> agent messages", () => {
       ).toHaveProperty("disabled", false);
       expect(toastTitlesSince(toastsBefore)).toEqual([]);
       expect(reportableErrorToastMock).not.toHaveBeenCalled();
+    });
+
+    it("starts no second copy from the touch menu while the first is fetching", async () => {
+      const read = holdImageRead();
+      renderOnQuietShell(hashOnlyImageMessageContent("pressed-twice-hash"));
+      const toastsBefore = toast.getToasts().length;
+
+      for (const press of [1, 2]) {
+        fireEvent.pointerDown(
+          screen.getByRole("button", { name: "Message actions" }),
+          { button: 0 },
+        );
+        fireEvent.keyDown(screen.getByRole("menuitem", { name: "Copy" }), {
+          key: "Enter",
+        });
+        await act(() => vi.advanceTimersByTimeAsync(press));
+      }
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(attachmentMocks.readChatBytes).toHaveBeenCalledTimes(1);
+      expect(toastTitlesSince(toastsBefore)).toEqual(["Copying 1 image…"]);
+      await act(async () => {
+        read.resolve(new Uint8Array([10, 20, 30]));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(toastTitlesSince(toastsBefore)).toEqual(["Images copied"]);
     });
 
     it("never shows the button busy for a message with nothing to fetch", async () => {

@@ -254,21 +254,66 @@ describe("copySentMessage", () => {
     );
   });
 
-  it("neither reads nor writes again when every image is missing", async () => {
-    const copy = await copySentMessage({
-      content: HASH_ONLY,
-      plainText: PLAIN_TEXT,
-      resolveImageBytes: () => Promise.resolve(null),
-      textFirst: true,
-    });
+  it.each([
+    {
+      since: "nothing",
+      newer: null,
+      result: { kind: "copied", missingImages: 2 },
+      held: PLAIN_TEXT,
+    },
+    {
+      since: "something newer",
+      newer: "something newer",
+      result: { kind: "replaced" },
+      held: "something newer",
+    },
+  ])(
+    "looks but writes no more when every image is missing and $since was copied since",
+    async ({ newer, result, held }) => {
+      const copying = copySentMessage({
+        content: HASH_ONLY,
+        plainText: PLAIN_TEXT,
+        resolveImageBytes: () => Promise.resolve(null),
+        textFirst: true,
+      });
+      if (newer !== null) await clipboard.writeText(newer);
+      const writesBeforeImages = clipboard.writes;
 
-    expect(copy).toEqual({ kind: "copied", missingImages: 2 });
-    expect(clipboard.writes).toBe(1);
-    expect(clipboard.reads).toBe(0);
-  });
+      expect(await copying).toEqual(result);
+      expect(clipboard.writes).toBe(writesBeforeImages);
+      expect(await clipboard.plain).toBe(held);
+    },
+  );
 
-  it("waits for the window to be in front before reading and rewriting", async () => {
-    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  it.each([
+    { away: "left and came back", blurs: true, frontAtArrival: true },
+    { away: "is behind when they arrive", blurs: false, frontAtArrival: false },
+  ])(
+    "leaves the images out, without a look, when the window $away",
+    async ({ blurs, frontAtArrival }) => {
+      const hasFocus = vi.spyOn(document, "hasFocus");
+      const reads = heldReads();
+      const copying = copySentMessage({
+        content: HASH_ONLY,
+        plainText: PLAIN_TEXT,
+        resolveImageBytes: reads.resolveImageBytes,
+        textFirst: true,
+      });
+      if (blurs) {
+        hasFocus.mockReturnValue(false);
+        window.dispatchEvent(new Event("blur"));
+      }
+      hasFocus.mockReturnValue(frontAtArrival);
+
+      reads.answerAll();
+
+      expect(await copying).toEqual({ kind: "copied", missingImages: 2 });
+      expect(clipboard.reads).toBe(0);
+      expect(await clipboard.content()).toEqual(HASH_ONLY);
+    },
+  );
+
+  it("still puts the images in after focus moved into a frame of the window", async () => {
     const reads = heldReads();
     const copying = copySentMessage({
       content: HASH_ONLY,
@@ -276,16 +321,38 @@ describe("copySentMessage", () => {
       resolveImageBytes: reads.resolveImageBytes,
       textFirst: true,
     });
-    reads.answerAll();
-    await vi.advanceTimersByTimeAsync(CHAT_ATTACHMENT_READ_TIMEOUT_MS);
-    expect(clipboard.reads).toBe(0);
-    expect(await clipboard.content()).toEqual(HASH_ONLY);
+    window.dispatchEvent(new Event("blur"));
 
-    window.dispatchEvent(new Event("focus"));
+    reads.answerAll();
 
     expect(await copying).toEqual({ kind: "copied", missingImages: 0 });
     expect(await clipboard.content()).toEqual(INLINED);
   });
+
+  it.each([{ textFirst: true }, { textFirst: false }])(
+    "writes no more once a later copy of the same text was pressed (textFirst: $textFirst)",
+    async ({ textFirst }) => {
+      const newerContent = message(image("newer", BYTES_A));
+      const reads = heldReads();
+      const older = copySentMessage({
+        content: HASH_ONLY,
+        plainText: PLAIN_TEXT,
+        resolveImageBytes: reads.resolveImageBytes,
+        textFirst,
+      });
+      await copySentMessage({
+        content: newerContent,
+        plainText: PLAIN_TEXT,
+        resolveImageBytes: () => Promise.resolve(null),
+        textFirst,
+      });
+
+      reads.answerAll();
+
+      expect(await older).toEqual({ kind: "replaced" });
+      expect(await clipboard.content()).toEqual(newerContent);
+    },
+  );
 
   it.each([
     { refused: "the look at the clipboard", reads: true, richWrites: false },

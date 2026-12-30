@@ -89,6 +89,7 @@ export function useUserMessageCopy(
   onCopied: (() => void) | null,
 ): UserMessageCopy {
   const [state, setState] = useState<"idle" | "copying" | "copied">("idle");
+  const fetching = useRef(false);
   const resetTimer = useRef<number | undefined>(undefined);
   const resolveImageBytes = useSentImageBytesResolver();
   // The shell, read through its context as the tab's host is above: a message
@@ -99,6 +100,10 @@ export function useUserMessageCopy(
   useEffect(() => () => window.clearTimeout(resetTimer.current), []);
 
   const onCopy = useCallback(() => {
+    // Not every entry point can be disabled while its copy fetches (a menu
+    // item, the action line of a bot's conversation), and a second copy of
+    // the same message would only race the first.
+    if (fetching.current) return;
     const imageCount =
       structuredContent === null
         ? 0
@@ -106,7 +111,10 @@ export function useUserMessageCopy(
     const waitNotice = imageCount === 0 ? null : imageWaitNotice(imageCount);
     window.clearTimeout(resetTimer.current);
     // Only a copy that fetches can take long enough to show as one.
-    if (imageCount > 0) setState("copying");
+    if (imageCount > 0) {
+      fetching.current = true;
+      setState("copying");
+    }
     copySentMessage({
       content: structuredContent,
       plainText: text,
@@ -114,6 +122,7 @@ export function useUserMessageCopy(
       textFirst,
     }).then(
       (copy) => {
+        fetching.current = false;
         const whole = copy.kind === "copied" && copy.missingImages === 0;
         const noticeShown =
           waitNotice?.settle(whole ? "Images copied" : null) ?? false;
@@ -134,6 +143,7 @@ export function useUserMessageCopy(
       },
       (error: unknown) => {
         appLogger.error("[clipboard] message copy failed", {}, error);
+        fetching.current = false;
         waitNotice?.settle(null);
         setState("idle");
         reportCopyError();

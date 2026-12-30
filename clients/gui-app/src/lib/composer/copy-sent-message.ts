@@ -42,6 +42,13 @@ interface SentMessageCopyArgs {
 }
 
 /**
+ * The message copies this window has started. A copy whose images arrive
+ * after a later one was pressed is the older of the two and writes nothing
+ * more, whatever text the two share.
+ */
+let copiesStarted = 0;
+
+/**
  * Copies a sent message. A sent image is held by hash, which the prompt box
  * it is pasted into cannot always resolve (the start page, another task's
  * chat), so the copy carries each image's bytes, and those may have to be
@@ -51,8 +58,12 @@ interface SentMessageCopyArgs {
  * the images follow, so a paste made during the fetch brings the message and
  * not whatever was copied before it. The images replace that first write only
  * while the clipboard still holds it: anything the person copied meanwhile is
- * newer and stays. A shell that cannot look at the clipboard writes once, when
- * the images are in.
+ * newer and stays. The look that tells is taken only if the window stayed in
+ * front throughout. Had it left, another app may have filled the clipboard,
+ * which is not this copy's to read, so the images are left out instead.
+ *
+ * A shell that cannot look at the clipboard writes once, when the images are
+ * in.
  *
  * Call it from the press itself: the first write starts before anything is
  * awaited.
@@ -61,6 +72,8 @@ export async function copySentMessage(
   args: SentMessageCopyArgs,
 ): Promise<SentMessageCopy> {
   const { content, plainText } = args;
+  copiesStarted += 1;
+  const copy = copiesStarted;
   if (content === null) {
     await navigator.clipboard.writeText(plainText);
     return { kind: "copied", missingImages: 0 };
@@ -74,14 +87,35 @@ export async function copySentMessage(
   );
   if (!args.textFirst) {
     const inlined = await inlining;
+    if (copy !== copiesStarted) return { kind: "replaced" };
     return writeMessage(inlined.content, plainText, inlined.missing);
   }
-  const first = await writeMessage(content, plainText, hashes.length);
-  if (first.kind !== "copied") return first;
-  const inlined = await inlining;
-  if (inlined.missing === hashes.length) return first;
+  const front = watchWindowInFront();
   try {
-    if (!(await clipboardStillHolds(plainText))) return { kind: "replaced" };
+    const first = await writeMessage(content, plainText, hashes.length);
+    if (first.kind !== "copied") return first;
+    const inlined = await inlining;
+    if (copy !== copiesStarted) return { kind: "replaced" };
+    if (front.left()) return first;
+    return await followWithImages(first, inlined, plainText);
+  } finally {
+    front.stop();
+  }
+}
+
+/**
+ * Replaces the first write with the images that arrived, if the clipboard
+ * still holds that write.
+ */
+async function followWithImages(
+  first: SentMessageCopy,
+  inlined: InlinedImages,
+  plainText: string,
+): Promise<SentMessageCopy> {
+  try {
+    const held = await readClipboardText();
+    if (!sameLines(held, plainText)) return { kind: "replaced" };
+    if (inlined.arrived === 0) return first;
     await writeComposerContentToClipboard({
       content: inlined.content,
       plainText,
@@ -112,6 +146,7 @@ async function writeMessage(
 
 interface InlinedImages {
   readonly content: JsonContent;
+  readonly arrived: number;
   /** Images still held by hash, their bytes not having arrived. */
   readonly missing: number;
 }
@@ -130,6 +165,7 @@ async function inlineImagesWithinWait(
   );
   return {
     content: inlineHashOnlyImageBytes(content, base64ByHash),
+    arrived: base64ByHash.size,
     missing: hashes.length - base64ByHash.size,
   };
 }
@@ -156,20 +192,24 @@ async function withinCopyWait(
   }
 }
 
-/**
- * Whether the clipboard's text is still `text`. A window behind another may
- * neither read nor write the clipboard, so the look waits until this one is in
- * front again.
- */
-async function clipboardStillHolds(text: string): Promise<boolean> {
-  if (!document.hasFocus()) await windowInFront();
-  return sameLines(await readClipboardText(), text);
+interface WindowInFrontWatch {
+  /** Whether the window has been behind another since the watch began. */
+  readonly left: () => boolean;
+  readonly stop: () => void;
 }
 
-function windowInFront(): Promise<void> {
-  return new Promise((resolve) => {
-    window.addEventListener("focus", () => resolve(), { once: true });
-  });
+function watchWindowInFront(): WindowInFrontWatch {
+  let left = false;
+  // Focus moving into a frame of this window blurs it too, and leaves the
+  // window in front.
+  const onBlur = (): void => {
+    if (!document.hasFocus()) left = true;
+  };
+  window.addEventListener("blur", onBlur);
+  return {
+    left: () => left || !document.hasFocus(),
+    stop: () => window.removeEventListener("blur", onBlur),
+  };
 }
 
 /** Windows hands text back with its own line ends. */
