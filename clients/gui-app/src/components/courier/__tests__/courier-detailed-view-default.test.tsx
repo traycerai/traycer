@@ -876,12 +876,14 @@ describe("the wait of a chat on another computer for the task's list", () => {
     expect(result.current).toBe(false);
   });
 
-  it("holds a chat that loaded just before the list had a reader", () => {
+  it("holds a chat that loaded before the list had a reader, until two seconds from its first answer", () => {
     const { result, rerender } = renderHeld({ pending: false, loaded: true });
     expect(result.current).toBe(false);
+    pass(1_500);
     rerender({ pending: true, loaded: true });
+    pass(499);
     expect(result.current).toBe(true);
-    pass(2_000);
+    pass(1);
     expect(result.current).toBe(false);
   });
 
