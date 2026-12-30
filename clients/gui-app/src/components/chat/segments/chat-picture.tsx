@@ -124,7 +124,7 @@ function MountedPictures(props: Gallery): ReactElement {
     setState((current) => ({
       ...current,
       slots: current.slots.map((slot) =>
-        slot.next.hash === hash && slot.status === "waiting"
+        slot.next.hash === hash && (success || slot.status === "waiting")
           ? {
               next: slot.next,
               status: success ? "painted" : "failed",
@@ -164,7 +164,7 @@ function MountedPictures(props: Gallery): ReactElement {
         onLoadCapture={(event) => {
           const image = event.target;
           if (
-            !waiting ||
+            state === "painted" ||
             !(image instanceof HTMLImageElement) ||
             image.hasAttribute("aria-hidden")
           )

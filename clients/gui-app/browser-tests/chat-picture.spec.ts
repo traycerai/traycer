@@ -16,6 +16,7 @@ declare global {
     showChatPicture: (record: object, hash: string, bytes: string) => void;
     releaseChatPicture: () => void;
     picturePaints: Paint[];
+    chatPictureMissing: boolean;
   }
 }
 
@@ -197,6 +198,41 @@ for (const view of ["bots", "detailed", "worker"]) {
       );
     });
     if (view === "detailed") {
+      for (const [name, card] of [
+        ["Markdown", false],
+        ["generated", true],
+        ["gallery", { tool: "plot_chart", path: "chart.png" }],
+      ] as const) {
+        test(
+          "keeps a recovered " + name + " picture through the next replacement",
+          async ({ page }) => {
+            await page.evaluate(() => {
+              window.chatPictureMissing = true;
+            });
+            await draw(page, "red", 192, card);
+            await release(page);
+            const failure = page.locator("[data-assistant-image-failure]");
+            await expect(failure).toBeVisible({ timeout: 9000 });
+            await page.evaluate(() => {
+              window.chatPictureMissing = false;
+            });
+            await expect(page.locator('img[alt="chart"]')).toBeVisible({
+              timeout: 9000,
+            });
+            await expect(failure).toHaveCount(0);
+            await observe(page);
+            await draw(page, "blue", 192, card);
+            await release(page);
+            const colors = await page.evaluate(() =>
+              window.picturePaints.map((f) => f.pixels.join()),
+            );
+            expect(colors.filter((c, i) => c !== colors[i - 1])).toEqual([
+              "255,0,0,255",
+              "0,0,255,255",
+            ]);
+          },
+        );
+      }
       test("keeps the generic tool picture while its replacement loads", async ({
         page,
       }) => {

@@ -187,6 +187,8 @@ const pictureClient: ChatAttachmentReadClient = {
     return Promise.reject(new Error("Unexpected artifact read"));
   },
   async requestWithOptions(_, { hash }) {
+    if (Reflect.get(window, "chatPictureMissing"))
+      return { ok: false, reason: "missing" };
     const bytesBase64 = await pictures.get(hash);
     if (!bytesBase64) throw new Error("Missing picture");
     return { ok: true, bytesBase64, mediaType: "image/png" };
