@@ -4,9 +4,10 @@ import { watchAfterLayout } from "@/lib/dom/after-layout";
 
 type Edge = "top" | "bottom";
 
-/** The 1px border and the py-3 inset leave the first and last lines clear. */
+/** Both edges overlap the py-3 inset. Only the top uses the border pixel
+ * too: an inline time can extend below its line box by that pixel. */
 const CAPSULE_OVERLAP_REM = 0.75;
-const CAPSULE_OVERLAP_BORDER_PX = 1;
+const TOP_BORDER_PX = 1;
 
 /** How far in from the bubble's far side the capsule stands, clear of its rounded corner. */
 const CAPSULE_CORNER_REM = 1.25;
@@ -322,8 +323,10 @@ export function watchEdgeCapsule(input: {
 /** Keep the whole shell clear of the time and Send now's extended target. */
 function coversStamp(bubble: HTMLElement, pill: DOMRect): boolean {
   const stamp = bubble.querySelector("[data-courier-bubble-stamp] > span");
-  if (stamp !== null && overlaps(pill, stamp.getBoundingClientRect()))
-    return true;
+  if (stamp !== null) {
+    const label = stamp.querySelector("time") ?? stamp;
+    if (overlaps(pill, label.getBoundingClientRect())) return true;
+  }
   const send = bubble.querySelector<HTMLElement>("[data-courier-waiting-send]");
   if (send !== null) {
     const hit = send.getBoundingClientRect();
@@ -549,15 +552,14 @@ function capsulePlacement(parts: CapsuleParts): (() => void) | null {
   const h = holder.getBoundingClientRect();
   const corner = CAPSULE_CORNER_REM * rem;
   const fitsInside = b.width >= width + 2 * corner;
-  const overhang =
-    height - CAPSULE_OVERLAP_REM * rem - CAPSULE_OVERLAP_BORDER_PX * scale;
+  const overhang = height - CAPSULE_OVERLAP_REM * rem;
   let top = b.top;
   let foot = b.bottom;
   if (edge === "top") {
     const quote =
       place === "below-quote" ? bubble.querySelector(QUOTE_STRIP) : null;
     top = onEdge(place)
-      ? b.top - overhang
+      ? b.top - overhang + TOP_BORDER_PX * scale
       : (quote?.getBoundingClientRect().bottom ?? b.top) +
         CAPSULE_DROP_PX * scale;
     const stop = bubble.querySelector(CAPSULE_STOP);
