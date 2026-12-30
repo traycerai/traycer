@@ -576,7 +576,7 @@ describe("sandbox row operations", () => {
       },
     };
     await renderWithRunnerHost(
-      <SandboxTileStateFrame chat={null}>
+      <SandboxTileStateFrame staysOpen={false}>
         <textarea aria-label="Tile body" />
       </SandboxTileStateFrame>,
       client,

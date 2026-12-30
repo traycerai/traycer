@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { fixture, nextFrames } from "./fixtures";
+import { installPromptReader } from "./painted-prompt";
 import { installFrameReader } from "./painted-frames";
 import { createHash } from "node:crypto";
 
@@ -52,7 +53,8 @@ export async function open(
     { timeout: 12000 },
   );
   await installFrameReader(page);
-  await page.evaluate(() => {
+  if (options.paired) await installPromptReader(page);
+  await page.evaluate((paired) => {
     const capture: Window["__recordPaint"] = {
       phase: "loading",
       frames: [],
@@ -127,7 +129,7 @@ export async function open(
           id: row.dataset.messageId ?? "",
           top: top - bounds.top,
           bottom: bottom - bounds.top,
-          text: row.innerText,
+          text: paired ? (window.__paintedPrompt(row) ?? "") : row.innerText,
           pixels,
           pending: row.querySelectorAll('[role="status"]').length,
         });
@@ -174,7 +176,7 @@ export async function open(
         offset: scroller?.scrollTop ?? 0,
       });
     });
-  });
+  }, options.paired);
   const make = async (color: string, height: number) => {
     const bytes = await page.evaluate(
       ({ c, height }) => {

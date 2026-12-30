@@ -159,6 +159,7 @@ describe("Find (item 2, item 6)", () => {
   it.each([
     { query: "Pin breakdown", area: "chat", region: "contextUsage" },
     { query: "Ring only", area: "chat", region: "contextUsage" },
+    { query: "Beside", area: "chat", region: "messageButtons" },
     { query: "Cache read", area: "chat", region: "contextUsage" },
     { query: "Remaining", area: "statusBar", region: "usageLimits" },
   ] as const)(

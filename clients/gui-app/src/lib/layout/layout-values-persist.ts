@@ -80,6 +80,7 @@ function resolveOverrides(
     toolActivity: accessPatch(stored.toolActivity),
     thinking: sizedPatch(stored.thinking),
     timestamps: shownPatch(stored.timestamps),
+    messageButtons: messageButtonsPatch(stored.messageButtons),
     messageQueue: accessPatch(stored.messageQueue),
     runningAgents: sizedPatch(stored.runningAgents),
     changedFiles: sizedPatch(stored.changedFiles),
@@ -128,6 +129,15 @@ function shownPatch(value: unknown): Partial<ShownValues> {
   const stored: Record<string, unknown> = isRecord(value) ? value : {};
   return stored.shown === "shown" || stored.shown === "hidden"
     ? { shown: stored.shown }
+    : {};
+}
+
+function messageButtonsPatch(
+  value: unknown,
+): Partial<LayoutValues["messageButtons"]> {
+  const position = isRecord(value) ? value.position : undefined;
+  return position === "above" || position === "beside" || position === "below"
+    ? { position }
     : {};
 }
 

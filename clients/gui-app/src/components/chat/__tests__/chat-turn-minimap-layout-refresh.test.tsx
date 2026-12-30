@@ -140,6 +140,7 @@ function TimelineWithMinimap({
           onListMetricsChange={onListMetricsChange}
         />
         <ChatTurnMinimap
+          picture={null}
           rows={rows}
           listStartRef={listStartRef}
           transcriptWindow={transcriptWindow}

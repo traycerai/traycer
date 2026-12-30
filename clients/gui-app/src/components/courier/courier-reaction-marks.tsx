@@ -1,6 +1,7 @@
 import {
   memo,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -48,7 +49,11 @@ import {
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierReactionChoices } from "@/components/courier/courier-reaction-choices";
 import { CourierFocusReactions } from "@/components/courier/courier-focus-menu";
-import { useCourierDotsMenu } from "@/components/courier/use-courier-action-room";
+import {
+  useCourierActionPlacement,
+  useCourierActionPopup,
+  useCourierDotsMenu,
+} from "@/components/courier/use-courier-action-room";
 import { useDotsSubmenu } from "@/components/courier/use-dots-submenu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
 import { scrollParent } from "@/components/courier/scroll-parent";
@@ -96,6 +101,7 @@ function ReactionPicture(
       {...rest}
       role="img"
       aria-label={label}
+      data-courier-reaction-picture=""
       data-testid={testId}
       className={className}
     >
@@ -314,11 +320,11 @@ export function CourierReactionPicker(props: {
 
 /**
  * How a row of reactions closed, for where the focus goes: back to React
- * after a pick or Escape, on along the page's order after Tab (`"next"`) or
+ * after a pick, Escape or a position change, along the page after Tab or
  * Shift+Tab (`"previous"`), and nowhere after anything else (a scroll of the
  * list, a click elsewhere, the message or React going away).
  */
-type RowClose = "back" | "next" | "previous" | null;
+type RowClose = "back" | "moved" | "next" | "previous" | null;
 
 /**
  * A row of the six reactions over React, the one the person gave pressed. One
@@ -338,7 +344,17 @@ function CourierReactionRow(props: {
   const rowRef = useRef<HTMLDivElement>(null);
   const picked = useRef(false);
   const closing = useRef<RowClose>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useCourierActionPopup(size);
+  const placement = useCourierActionPlacement();
+  // A position change closes the picker without a dismissal event. Check
+  // focus before the row leaves the DOM, while Layout may already hold it.
+  useLayoutEffect(() => {
+    if (
+      closing.current === null &&
+      rowRef.current?.contains(document.activeElement)
+    )
+      closing.current = "moved";
+  }, [placement]);
   // The part of the conversation the row stays inside, found as it opens:
   // the list, so it flips under the button rather than covering the pane's
   // header, and keeps 8px from the list's edges.
@@ -440,9 +456,14 @@ function CourierReactionRow(props: {
           picked.current = false;
           const trigger = buttonRef.current;
           if (trigger === null || how === null) return;
-          if (how === "back") {
-            // After a pick or Escape, focus goes back to React with its
-            // label shut, and the list stays where it is.
+          if (how === "moved") {
+            // A click during the exit animation may already have put focus
+            // in the composer or another control.
+            const active = document.activeElement;
+            if (active !== document.body && active?.isConnected) return;
+          }
+          if (how === "back" || how === "moved") {
+            // Keep the label shut and the list where it is.
             returnFocusInPlace(trigger);
             return;
           }

@@ -123,6 +123,8 @@ const NO_LIVE_LEAF: Readonly<Partial<Record<RegionId, string>>> = {
     "a reasoning row reads its open state from the transcript's per-chat stores, which this fixture does not mount; the canvas phase drives the sample scene's real rows",
   timestamps:
     "the stamp lives in a transcript row's sender overline, which only the canvas phase's sample scene mounts",
+  messageButtons:
+    "the actions live on a focused transcript bubble, which the editor's static depiction does not mount",
   railArtifacts:
     "the shipped rail stacks Artifacts under Bots, and a stack draws only its top panel's icon (G3), so Artifacts has no live leaf of its own; the driver's groups phase covers the pair on the real rail",
 };

@@ -125,6 +125,14 @@ describe("a reading's Location row", () => {
   });
 });
 
+it("keeps message button placement live in a narrow browser and explains when it applies", () => {
+  const buttons = regionFacts("messageButtons");
+  expect(buttons.availability(contextFor(DESKTOP))).toEqual(LIVE);
+  expect(buttons.availability(contextFor(NARROW_BROWSER))).toEqual(
+    liveWithNote("Applies with a mouse or trackpad."),
+  );
+});
+
 describe("the minimap", () => {
   it("keeps its own row plain on the desktop layout", () => {
     expect(regionFacts("minimap").shellGate(contextFor(DESKTOP).shell)).toBe(
