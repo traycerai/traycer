@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
+import { TranscriptEndInsetContext } from "@/components/chat/transcript-end-inset-context";
+import { use, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { COURIER_CHAT_TILE_SELECTOR } from "@/components/courier/courier-message-details";
 import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
 import {
@@ -85,6 +86,25 @@ const POINTED = "data-courier-pointed";
  */
 const MENU_OPEN = "data-courier-menu-open";
 
+/** Less than the narrowest thing that can lie over the list, in px. */
+const CLEAR_STEP_PX = 16;
+
+/**
+ * Whether a click anywhere on `line` lands in `list`, and not on something
+ * that lies over it there: the round arrow or eye, the find bar, the message
+ * box. Asked of the browser over the whole of the line's box.
+ */
+function lineIsClear(line: HTMLElement, list: HTMLElement): boolean {
+  const box = line.getBoundingClientRect();
+  const steps = Math.ceil(box.width / CLEAR_STEP_PX);
+  return [box.top + 1, box.top + box.height / 2, box.bottom - 1].every((y) =>
+    Array.from(
+      { length: steps + 1 },
+      (_, step) => box.left + 1 + ((box.width - 2) * step) / steps,
+    ).every((x) => list.contains(document.elementFromPoint(x, y))),
+  );
+}
+
 /** Whether the pointer is on one of these elements. */
 function isPointedAt(from: ReadonlyArray<HTMLElement | null>): boolean {
   return from.some((element) => element?.matches(":hover") === true);
@@ -170,12 +190,15 @@ const OPEN_MENU = "[data-courier-line] [data-state=open]";
 /** Keep the same keys mounted across placement changes, including the focused one. */
 export function CourierCapsule(props: {
   readonly align: "start" | "end";
-  readonly placement: "side" | "top" | "touch";
+  readonly placement: "side" | "top" | "bottom" | "touch";
   readonly dots: boolean;
   readonly bubble: HTMLElement | null;
   readonly children: ReactNode;
 }): ReactNode {
   const { bubble, placement, align, dots } = props;
+  // The scroller's --transcript-end-inset does not inherit into the rows.
+  const bottom =
+    placement === "bottom" ? use(TranscriptEndInsetContext) : undefined;
   const railRef = useRef<HTMLDivElement>(null);
   const lineRef = useRef<HTMLDivElement>(null);
   const holdsFocus = useRef(false);
@@ -213,9 +236,17 @@ export function CourierCapsule(props: {
     const isPointed = (): boolean => isPointedAt(from);
     const tracking =
       placement === "side"
-        ? watchSideCapsule({ line, setPointed, setLinePointed, isPointed })
+        ? watchSideCapsule({
+            line,
+            lineIsClear,
+            setPointed,
+            setLinePointed,
+            isPointed,
+          })
         : watchEdgeCapsule({
             rail,
+            edge: placement,
+            lineIsClear,
             line,
             bubble,
             column,
@@ -282,16 +313,19 @@ export function CourierCapsule(props: {
         className={cn(
           "pointer-events-none absolute z-10",
           placement === "side" && SIDE_RAIL,
+          placement === "bottom" && "flex flex-col justify-end",
         )}
       >
         <div
           ref={lineRef}
           data-testid="courier-bubble-line"
           data-courier-line=""
+          style={bottom === undefined ? undefined : { bottom }}
           className={cn(
             CAPSULE,
             SHOWN_WHILE_POINTED,
-            placement === "side" ? SIDE_STICKY : "top-0",
+            placement === "side" && SIDE_STICKY,
+            placement === "top" && "top-0",
           )}
           onFocus={() => {
             holdsFocus.current = true;

@@ -65,6 +65,8 @@ import {
   TranscriptShownContext,
   type TranscriptShownListener,
 } from "@/components/chat/transcript-shown-context";
+import { useCourierActionPlacement } from "@/components/courier/use-courier-action-room";
+import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { CourierCardRunTime } from "@/components/courier/courier-bubble-stamp";
 import { CourierRowAuthor } from "@/components/courier/courier-row-author";
 import {
@@ -162,6 +164,15 @@ const CHAT_TIMELINE_LIST_HEADER = (
 const CHAT_TIMELINE_LIST_FOOTER = (
   <div aria-hidden="true" className="h-3 sm:h-4" />
 );
+
+/** The last row leaves 0.5rem of the 1.25rem that extends below its bubble. */
+function CourierActionFoot(): ReactNode {
+  const placement = useCourierActionPlacement();
+  const touch = useCourierTouchLine();
+  return !touch && placement === "below" ? (
+    <div aria-hidden className="h-3" />
+  ) : null;
+}
 
 /** LegendList's own `initialScrollIndex` shape - a row index plus
  *  the exact pixel offset/anchoring edge to bootstrap-scroll to. */
@@ -438,8 +449,6 @@ export const ChatTimeline = memo(function ChatTimeline({
     stableRows.set(mount, next);
     return next;
   }, [inputRows, mount, rowIndex]);
-  // A bot's conversation adds no footer of its own: what is docked under the
-  // transcript stands apart from its last row by itself.
   const courierSkin = useCourierSkin();
   // An old conversation opened in classic rows keeps its bottom spacing
   // until the rows themselves change. A known bot opens as before.
@@ -656,7 +665,7 @@ export const ChatTimeline = memo(function ChatTimeline({
     () => (
       <>
         <BotServiceLines />
-        {keepClassicFooter ? CHAT_TIMELINE_LIST_FOOTER : null}
+        {keepClassicFooter ? CHAT_TIMELINE_LIST_FOOTER : <CourierActionFoot />}
       </>
     ),
     [keepClassicFooter],
@@ -1256,7 +1265,11 @@ export function SeededChatTimeline(props: {
               </div>
               <div>
                 <BotServiceLines />
-                {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+                {courierSkin ? (
+                  <CourierActionFoot />
+                ) : (
+                  CHAT_TIMELINE_LIST_FOOTER
+                )}
               </div>
               <div style={{ height: contentInsetEndAdjustment }} />
             </div>
@@ -1464,9 +1477,8 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 /**
  * The gaps around a row of a bot's conversation. Under every row is the
  * `gap-2` a turn has between items when it is drawn whole, a split turn's
- * inner boundary included; a bubble's actions take no room: the capsule
- * stands beside it, which its row's paint clip reaches over (`index.css`). A
- * new run stands apart by
+ * inner boundary included. The row's paint clip reaches far enough to draw
+ * the bubble's actions outside that gap (`index.css`). A new run stands apart by
  * more, above the row that follows a run's end, so a run that grows leaves
  * every row already drawn as it was. A phone's runs stand closer.
  */

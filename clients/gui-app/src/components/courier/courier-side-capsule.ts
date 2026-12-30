@@ -13,32 +13,14 @@ export const SIDE_STICKY =
 export const SIDE_RAIL =
   "inset-y-[min(0.4375rem,calc(50%_-_1rem))] left-full ml-1.5";
 
-/** Less than the narrowest thing that can lie over the list, in px. */
-const CLEAR_STEP_PX = 16;
-
-/**
- * Whether a click anywhere on `line` lands in `list`, and not on something
- * that lies over it there: the round arrow or eye, the find bar, the message
- * box. Asked of the browser over the whole of the line's box.
- */
-function lineIsClear(line: HTMLElement, list: HTMLElement): boolean {
-  const box = line.getBoundingClientRect();
-  const steps = Math.ceil(box.width / CLEAR_STEP_PX);
-  return [box.top + 1, box.top + box.height / 2, box.bottom - 1].every((y) =>
-    Array.from(
-      { length: steps + 1 },
-      (_, step) => box.left + 1 + ((box.width - 2) * step) / steps,
-    ).every((x) => list.contains(document.elementFromPoint(x, y))),
-  );
-}
-
 export function watchSideCapsule(input: {
   readonly line: HTMLElement;
+  readonly lineIsClear: (line: HTMLElement, list: HTMLElement) => boolean;
   readonly setPointed: (pointed: boolean) => void;
   readonly setLinePointed: (pointed: boolean) => void;
   readonly isPointed: () => boolean;
 }) {
-  const { line, setPointed, setLinePointed, isPointed } = input;
+  const { line, lineIsClear, setPointed, setLinePointed, isPointed } = input;
   // The list the row scrolls in, found as the pointer enters it.
   let list: HTMLElement | null = null;
   let frame = 0;

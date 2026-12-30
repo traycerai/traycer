@@ -1,11 +1,9 @@
+import { scrollParent } from "@/components/courier/scroll-parent";
 import { watchAfterLayout } from "@/lib/dom/after-layout";
 
-/**
- * How far the capsule's lower edge reaches into its bubble: the bubble's 1px
- * border and its 0.75rem top inset (`COURIER_BOT_BUBBLE`, and the person's
- * bubble alike), which end above its first line, so the capsule covers no
- * text. The rest of the capsule stands over the gap above the bubble.
- */
+type Edge = "top" | "bottom";
+
+/** The 1px border and the py-3 inset leave the first and last lines clear. */
 const CAPSULE_OVERLAP_REM = 0.75;
 const CAPSULE_OVERLAP_BORDER_PX = 1;
 
@@ -31,6 +29,7 @@ const CONTROL = [
   '[role="link"]',
   AUTHOR_NAME,
   "[data-courier-capsule-stop]",
+  "[data-courier-reaction-picture]",
 ].join(", ");
 
 /**
@@ -46,21 +45,12 @@ const YIELD = "data-yield";
  */
 const CAPSULE_DROP_PX = 4;
 
-/**
- * Where a capsule the pointer shows stands. A hover tries them in this order
- * and takes the first that stands over no control: on the bubble's top edge
- * at the corner away from its sender; dropped just inside the bubble's top;
- * on the top edge at the sender's corner; inside the bubble under the quote
- * strip it leads with, which the dropped place always stands over.
- */
+/** Try the opposite corner before moving inside at the foot, clear of the time. */
 type CapsulePlace = "edge" | "dropped" | "far-edge" | "below-quote";
-
-/** The places tried after the top edge, in order. */
-const CAPSULE_FALLBACKS: ReadonlyArray<CapsulePlace> = [
-  "dropped",
-  "far-edge",
-  "below-quote",
-];
+const FALLBACKS: Record<Edge, readonly CapsulePlace[]> = {
+  top: ["dropped", "far-edge", "below-quote"],
+  bottom: ["far-edge", "dropped"],
+};
 
 /** The quote strip a bubble leads with (`CourierQuoteStrip`). */
 const QUOTE_STRIP = "[data-courier-quote-strip]";
@@ -75,6 +65,8 @@ const CAPSULE_STOP = "[data-courier-capsule-stop]";
 const CAPSULE_STOP_GAP_PX = 4;
 
 export function watchEdgeCapsule(input: {
+  readonly edge: Edge;
+  readonly lineIsClear: (line: HTMLElement, list: HTMLElement) => boolean;
   readonly rail: HTMLElement;
   readonly line: HTMLElement;
   readonly bubble: HTMLElement;
@@ -84,13 +76,24 @@ export function watchEdgeCapsule(input: {
   readonly setPointed: (pointed: boolean) => void;
   readonly isPointed: () => boolean;
 }) {
-  const { rail, line, bubble, column, box, end, setPointed, isPointed } = input;
+  const {
+    edge,
+    lineIsClear,
+    rail,
+    line,
+    bubble,
+    column,
+    box,
+    end,
+    setPointed,
+    isPointed,
+  } = input;
   const row = column.closest<HTMLElement>("[data-row-key]");
   // Before anything is measured, so that a capsule drawn anew under a
   // resting pointer is there at once instead of fading in.
   setPointed(isPointed());
-  // Its place for the hover under way: off the top edge's first corner
-  // while that would stand over a control.
+  const below = edge === "bottom";
+  let scroller: HTMLElement | null = null;
   let place: CapsulePlace = "edge";
   // Its place depends on the bubble, its column and its own width alone, not
   // on the scroll: it moves only when one of them changes size, or when a
@@ -106,6 +109,7 @@ export function watchEdgeCapsule(input: {
       bubble,
       column,
       end,
+      edge,
       place,
     });
     if (stand === null) return null;
@@ -128,30 +132,51 @@ export function watchEdgeCapsule(input: {
       recheck();
     };
   });
-  // Held at the top of the list while its bubble's top edge is above it.
-  const held = (): boolean =>
-    line.getBoundingClientRect().top > rail.getBoundingClientRect().top + 1;
-  // Whether the capsule stands over a control where it is. Over the
-  // bubble's text (held at the top of the list, or inside the bubble) the
-  // check intersects rects, as a short link can lie under any part of a key.
-  // At the sender's corner it stands only on the top edge itself, never held
-  // over the text, and beside what its row draws there outside the bubble,
-  // an author's name among them, which no part of a key may meet.
+  const held = (): boolean => {
+    const pill = line.getBoundingClientRect();
+    const track = rail.getBoundingClientRect();
+    return below ? pill.bottom < track.bottom - 1 : pill.top > track.top + 1;
+  };
+  const blockedAtFoot = (pinned: boolean): boolean =>
+    (scroller !== null && !lineIsClear(line, scroller)) ||
+    coversFoot(bubble, line, place === "dropped" && !pinned);
+  // A held capsule crosses the bubble's controls as it scrolls. One at
+  // the edge can reach a control outside its own row, even in the next row.
   const blockedAt = (): boolean => {
-    if (place !== "far-edge") {
-      return overControl(line, row, !onTopEdge(place) || held());
-    }
+    const pinned = held();
+    if (below ? blockedAtFoot(pinned) : place === "far-edge" && pinned)
+      return true;
+    const overText = pinned || !onEdge(place);
+    const keys = keyRects(line);
+    if (overText && (row !== null || below))
+      return controlUnder(line, row ?? column, keys, null);
+    if (overControl(line, keys, edge)) return true;
     return (
-      held() ||
-      overControl(line, row, false) ||
-      (row !== null && controlUnder(line, row, keyRects(line), bubble))
+      (below || (place === "far-edge" && row !== null)) &&
+      controlUnder(line, row ?? column, keys, bubble)
     );
   };
-  // Shown by the pointer, the capsule never stands over another control.
-  // As the hover begins, before any click, it takes the first of its places
-  // that is clear (`CapsulePlace`), else it yields. While it shows, the
-  // list's scroll moves a capsule held at the top, so each frame of scroll
-  // checks again whether it yields; it moves nothing.
+  const tryFallbacks = (): boolean => {
+    const candidates =
+      place === "edge"
+        ? FALLBACKS[edge]
+        : (["edge", ...FALLBACKS[edge]] as const);
+    for (const next of candidates) {
+      if (next === "below-quote" && bubble.querySelector(QUOTE_STRIP) === null)
+        continue;
+      place = next;
+      placeNow();
+      if (!blockedAt()) return true;
+    }
+    const resting = below ? "edge" : "dropped";
+    if (place !== resting) {
+      place = resting;
+      placeNow();
+    }
+    return false;
+  };
+  // Yield only after trying each clear place on entry. The foot can also
+  // meet the floating arrow as it scrolls, so it can change corners then.
   const settle = (fresh: boolean): void => {
     if (shownByKey(box, line)) {
       line.removeAttribute(YIELD);
@@ -165,44 +190,20 @@ export function watchEdgeCapsule(input: {
     } else if (!placed) {
       placeNow();
     }
-    let blocked = blockedAt();
-    if (blocked && fresh) {
-      const hasQuote = bubble.querySelector(QUOTE_STRIP) !== null;
-      for (const next of CAPSULE_FALLBACKS) {
-        if (next === "below-quote" && !hasQuote) continue;
-        place = next;
-        placeNow();
-        blocked = blockedAt();
-        if (!blocked) break;
-      }
-      // With no place clear it yields where it is checked again as the
-      // bubble scrolls or changes: inside the bubble's top.
-      if (blocked && place !== "dropped") {
-        place = "dropped";
-        placeNow();
-      }
-    }
-    if (line.hasAttribute(YIELD) !== blocked) {
-      line.toggleAttribute(YIELD, blocked);
-    }
+    const blocked = blockedAt() && !((fresh || below) && tryFallbacks());
+    line.toggleAttribute(YIELD, blocked);
   };
-  let scroller: HTMLElement | null = null;
   let frame = 0;
-  // Moving with its bubble, a capsule keeps what lies under it; only one
-  // held at the top of the list moves over the bubble's text, and one that
-  // yielded there is checked again once it moves with its bubble.
+  let sized: ResizeObserver | null = null;
   const onScroll = (): void => {
     if (frame !== 0) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      if (held() || line.hasAttribute(YIELD)) settle(false);
+      if (below || held() || line.hasAttribute(YIELD)) settle(false);
     });
   };
-  // While the pointer is on the row, a change of the bubble's own content
-  // (a streaming message rewritten in place, keeping its size) can bring a
-  // link under a key where the capsule stands, so whether it yields there is
-  // checked again, at most once a frame; it moves nothing. The capsule's own
-  // keys changing is not such a change.
+  // A link can appear without a resize. At the foot, so can a sibling
+  // reaction, thread chip or next step. Ignore changes to the keys themselves.
   let changed = 0;
   const content = new MutationObserver((records) => {
     if (records.every((record) => line.contains(record.target))) return;
@@ -213,11 +214,15 @@ export function watchEdgeCapsule(input: {
     });
   });
   const enter = (): void => {
+    scroller ??= scrollParent(line);
     settle(true);
     setPointed(true);
-    scroller ??= line.closest<HTMLElement>(SCROLLER);
+    if (below && scroller !== null && sized === null) {
+      sized = new ResizeObserver(onScroll);
+      sized.observe(scroller);
+    }
     scroller?.addEventListener("scroll", onScroll, { passive: true });
-    content.observe(bubble, {
+    content.observe(below ? column : bubble, {
       childList: true,
       characterData: true,
       subtree: true,
@@ -228,6 +233,8 @@ export function watchEdgeCapsule(input: {
     scroller?.removeEventListener("scroll", onScroll);
     cancelAnimationFrame(frame);
     frame = 0;
+    sized?.disconnect();
+    sized = null;
     content.disconnect();
     cancelAnimationFrame(changed);
     changed = 0;
@@ -268,8 +275,51 @@ export function watchEdgeCapsule(input: {
   return { enter, leave, release, stop };
 }
 
-/** The list the capsule's bubble scrolls in. */
-const SCROLLER = '[data-testid="chat-messages-scroll"]';
+/** Inside the foot, keep even the shell clear of the time, and the
+ * extended hit area of Send now. A fallback may only occupy blank space.
+ * A capsule held at the viewport boundary can pass over ordinary prose.
+ */
+function coversFoot(
+  bubble: HTMLElement,
+  line: HTMLElement,
+  inside: boolean,
+): boolean {
+  const pill = line.getBoundingClientRect();
+  const stamp = bubble.querySelector("[data-courier-bubble-stamp] > span");
+  if (stamp !== null && overlaps(pill, stamp.getBoundingClientRect()))
+    return true;
+  const send = bubble.querySelector<HTMLElement>("[data-courier-waiting-send]");
+  if (send !== null) {
+    const hit = send.getBoundingClientRect();
+    const rem = remPx() * screenScale(bubble);
+    if (
+      overlaps(
+        pill,
+        new DOMRect(
+          hit.left - 0.375 * rem,
+          hit.top,
+          hit.width + 0.75 * rem,
+          hit.height + 0.625 * rem,
+        ),
+      )
+    )
+      return true;
+  }
+  if (!inside) return false;
+  const body = bubble.querySelector("[data-courier-stamp-body]");
+  if (body === null) return true;
+  const range = document.createRange();
+  range.selectNodeContents(body);
+  return Array.from(range.getClientRects()).some((rect) =>
+    overlaps(pill, rect),
+  );
+}
+
+function overlaps(a: DOMRect, b: DOMRect): boolean {
+  return (
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+  );
+}
 
 /**
  * Whether a key's focus or a menu open from its keys shows the capsule: then
@@ -282,30 +332,19 @@ function shownByKey(box: HTMLElement | null, line: HTMLElement): boolean {
   );
 }
 
-/**
- * Whether any key of the capsule stands over another control. On the top
- * edge, what lies under a key's lower half is the bubble's own border and
- * inset, and its upper half rises over the row above, outside the bubble: each
- * key is hit-tested beneath the capsule at its centre and top corners. Over
- * the bubble's text (`overText`: held at the top of the list or dropped into
- * the bubble) the capsule stands within its own row, so the rects of the row's
- * controls are intersected with the keys' rects instead: a link has a rect per
- * line it wraps over, and any overlap at all counts. An author's name counts
- * where its text is, not across its whole line.
- */
+/** Hit-test each key's centre and its two outer corners beyond the edge. */
 function overControl(
   line: HTMLElement,
-  row: HTMLElement | null,
-  overText: boolean,
+  keys: readonly DOMRect[],
+  edge: Edge,
 ): boolean {
-  const keys = keyRects(line);
-  if (overText && row !== null) return controlUnder(line, row, keys, null);
   for (const r of keys) {
     const midX = (r.left + r.right) / 2;
+    const outer = edge === "top" ? r.top + 1 : r.bottom - 1;
     const points: ReadonlyArray<readonly [number, number]> = [
       [midX, (r.top + r.bottom) / 2],
-      [r.left + 1, r.top + 1],
-      [r.right - 1, r.top + 1],
+      [r.left + 1, outer],
+      [r.right - 1, outer],
     ];
     for (const [x, y] of points) {
       if (controlAt(line, x, y)) return true;
@@ -349,12 +388,7 @@ function controlUnder(
     for (const rect of controlRects(control)) {
       if (rect.width === 0 || rect.height === 0) continue;
       for (const key of keys) {
-        if (
-          rect.left < key.right &&
-          key.left < rect.right &&
-          rect.top < key.bottom &&
-          key.top < rect.bottom
-        ) {
+        if (overlaps(rect, key)) {
           return true;
         }
       }
@@ -408,25 +442,21 @@ interface CapsuleParts {
   readonly bubble: HTMLElement;
   readonly column: HTMLElement;
   readonly end: boolean;
+  readonly edge: Edge;
   readonly place: CapsulePlace;
 }
 
-function onTopEdge(place: CapsulePlace): boolean {
+function onEdge(place: CapsulePlace): boolean {
   return place === "edge" || place === "far-edge";
 }
 
 /**
- * Measures where the capsule stands at `place` and returns what puts it there: on the bubble's top edge, its lower edge
- * {@link CAPSULE_OVERLAP_REM} into the bubble, or inside the bubble,
- * {@link CAPSULE_DROP_PX} under its top or under the quote strip it leads
- * with; kept inside the column. On a bubble wide enough for it, it ends
- * {@link CAPSULE_CORNER_REM} in from the corner away from the sender, or for
- * `far-edge` from the sender's corner. On a narrower one it starts there and
- * reaches out past that corner. This places its rail;
- * the capsule follows the scroll inside it by CSS.
+ * The rail covers the bubble plus the overhang on the chosen edge. On a
+ * narrow bubble the keys extend out from the corner, still inside the full
+ * column. CSS holds the line at the visible end of its rail while scrolling.
  */
 function capsulePlacement(parts: CapsuleParts): (() => void) | null {
-  const { rail, line, bubble, column, end, place } = parts;
+  const { rail, line, bubble, column, end, edge, place } = parts;
   const holder = rail.offsetParent;
   if (!(holder instanceof HTMLElement)) return null;
   const scale = screenScale(holder);
@@ -438,26 +468,29 @@ function capsulePlacement(parts: CapsuleParts): (() => void) | null {
   const h = holder.getBoundingClientRect();
   const corner = CAPSULE_CORNER_REM * rem;
   const fitsInside = b.width >= width + 2 * corner;
-  const quote =
-    place === "below-quote" ? bubble.querySelector(QUOTE_STRIP) : null;
-  const top = onTopEdge(place)
-    ? b.top +
-      CAPSULE_OVERLAP_REM * rem +
-      CAPSULE_OVERLAP_BORDER_PX * scale -
-      height
-    : (quote?.getBoundingClientRect().bottom ?? b.top) +
-      CAPSULE_DROP_PX * scale;
+  const overhang =
+    height - CAPSULE_OVERLAP_REM * rem - CAPSULE_OVERLAP_BORDER_PX * scale;
+  let top = b.top;
+  let foot = b.bottom;
+  if (edge === "top") {
+    const quote =
+      place === "below-quote" ? bubble.querySelector(QUOTE_STRIP) : null;
+    top = onEdge(place)
+      ? b.top - overhang
+      : (quote?.getBoundingClientRect().bottom ?? b.top) +
+        CAPSULE_DROP_PX * scale;
+    const stop = bubble.querySelector(CAPSULE_STOP);
+    if (stop !== null)
+      foot = stop.getBoundingClientRect().top - CAPSULE_STOP_GAP_PX * scale;
+  } else {
+    foot += onEdge(place) ? overhang : -CAPSULE_DROP_PX * scale;
+  }
   // The corner the capsule stands at is the bubble's left one.
   const atLeft = end !== (place === "far-edge");
   const wanted = atLeft
     ? b.left + corner - (fitsInside ? 0 : width)
     : b.right - corner - (fitsInside ? width : 0);
   const left = Math.max(c.left, Math.min(wanted, c.right - width));
-  const stop = bubble.querySelector<HTMLElement>(CAPSULE_STOP);
-  const foot =
-    stop === null
-      ? b.bottom
-      : stop.getBoundingClientRect().top - CAPSULE_STOP_GAP_PX * scale;
   return () => {
     rail.style.left = `${(left - h.left) / scale}px`;
     rail.style.top = `${(top - h.top) / scale}px`;

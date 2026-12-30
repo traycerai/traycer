@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
 import { CourierCapsule } from "@/components/courier/courier-capsule";
-import { useRegionValues } from "@/lib/layout-overrides";
 import { CourierFocusMenuItem } from "@/components/courier/courier-focus-menu";
 import {
   beforeAccessMark,
@@ -25,7 +24,7 @@ import { useCourierSiblingThreads } from "@/components/courier/courier-sibling-t
 import { useOpenAfterMenu } from "@/components/chat/segments/use-open-after-menu";
 import {
   CourierDotsMenuContext,
-  useCourierButtonsFit,
+  useCourierActionPlacement,
   useCourierDotsMenu,
 } from "@/components/courier/use-courier-action-room";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
@@ -58,6 +57,13 @@ import {
   type CourierQuotedMessage,
 } from "@/stores/courier/courier-reply-store";
 
+const PLACEMENT = {
+  above: "top",
+  below: "bottom",
+  beside: "side",
+  dots: "side",
+} as const;
+
 /**
  * Touch keeps its dock. With a pointer only the side placement collapses
  * the actions into a menu when the reading column leaves too little room.
@@ -74,16 +80,14 @@ export function CourierBubbleLine(props: {
   readonly bubble: HTMLElement | null;
 }): ReactNode {
   const touch = useCourierTouchLine();
-  const { position } = useRegionValues("messageButtons");
-  const buttonsFit = useCourierButtonsFit();
+  const position = useCourierActionPlacement();
   if (props.actions === null) return null;
-  const placement = position === "beside" ? "side" : "top";
-  const dots = !touch && position === "beside" && !buttonsFit;
+  const dots = !touch && position === "dots";
   return (
     <CourierCapsule
       align={props.align}
       bubble={props.bubble}
-      placement={touch ? "touch" : placement}
+      placement={touch ? "touch" : PLACEMENT[position]}
       dots={dots}
     >
       {dots ? (

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import {
   courierActionRoom,
-  CourierButtonsFitContext,
+  CourierActionPlacementContext,
 } from "@/components/courier/use-courier-action-room";
 import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { useReadingWidthStyle, useRegionValues } from "@/lib/layout-overrides";
@@ -63,7 +63,9 @@ export function CourierActionRoom(props: {
     };
   }, [marksAtRight, measured]);
   return (
-    <CourierButtonsFitContext value={!measured || buttonsFit}>
+    <CourierActionPlacementContext
+      value={measured && !buttonsFit ? "dots" : position}
+    >
       {props.children}
       {measured ? (
         <div
@@ -81,6 +83,6 @@ export function CourierActionRoom(props: {
           </div>
         </div>
       ) : null}
-    </CourierButtonsFitContext>
+    </CourierActionPlacementContext>
   );
 }

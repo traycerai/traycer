@@ -1,3 +1,5 @@
+import type { MessageButtonsPosition } from "@/lib/layout/layout-values";
+import { SHIPPED_DEFAULT_VALUES } from "@/lib/layout/layout-presets";
 import { createContext, use } from "react";
 import {
   CHAT_TURN_MINIMAP_EDGE_INSET_REM,
@@ -51,15 +53,13 @@ export function courierActionRoom(input: {
   };
 }
 
-/**
- * Whether the conversation has room for the buttons at the right of its
- * messages (`CourierActionRoom`), one answer for all of them; without it each
- * message has the three dots there.
- */
-export const CourierButtonsFitContext = createContext(true);
+/** One answer per conversation, including a side capsule that only fits the dots. */
+export const CourierActionPlacementContext = createContext<
+  MessageButtonsPosition | "dots"
+>(SHIPPED_DEFAULT_VALUES.messageButtons.position);
 
-export function useCourierButtonsFit(): boolean {
-  return use(CourierButtonsFitContext);
+export function useCourierActionPlacement(): MessageButtonsPosition | "dots" {
+  return use(CourierActionPlacementContext);
 }
 
 /**

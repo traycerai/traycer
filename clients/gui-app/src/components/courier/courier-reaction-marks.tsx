@@ -96,6 +96,7 @@ function ReactionPicture(
       {...rest}
       role="img"
       aria-label={label}
+      data-courier-reaction-picture=""
       data-testid={testId}
       className={className}
     >
