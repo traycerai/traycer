@@ -291,7 +291,27 @@ export async function drawElement(
 
   // What no copy can show.
 
+  /** Hides its back, and is turned or moved in depth: an image shows its back. */
+  const canBeTurnedAway = (node: Element): boolean =>
+    ["", "::before", "::after"].some((part) => {
+      const { backfaceVisibility, transform, rotate, translate, scale } =
+        getComputedStyle(node, part || null);
+      // One that has a value for depth takes no other.
+      const isInDepth =
+        transform.startsWith("matrix3d") ||
+        rotate.includes(" ") ||
+        (translate !== "none" &&
+          !CSS.supports("translate", `${translate} 0px`)) ||
+        (scale !== "none" && !CSS.supports("scale", `${scale} 1`));
+      return backfaceVisibility === "hidden" && isInDepth;
+    });
+  /** What it holds lies by its depth, and in an image by its order. */
+  const pilesInDepth = (node: Element): boolean =>
+    getComputedStyle(node).transformStyle === "preserve-3d" &&
+    visible.some((part) => node.contains(part));
   const checkPage = (): void => {
+    if (visible.some(canBeTurnedAway) || nodes.some(pilesInDepth))
+      refuse("a page with boxes in depth");
     // Whatever moves can move something into the picture, or out of it.
     const isInMotion =
       document.getAnimations().length > 0 ||
@@ -379,19 +399,6 @@ export async function drawElement(
   /** Its blur runs over its edges in an image. */
   const blursWhatIsBehind = (node: Element): boolean =>
     getComputedStyle(node).backdropFilter.includes("(");
-  const turned = visible.filter((node) => {
-    const { transform, rotate } = getComputedStyle(node);
-    return transform.startsWith("matrix3d") || rotate.includes(" ");
-  });
-  /** An image shows what is turned away from it, and piles boxes by their order. */
-  const isInDepth = (node: Element): boolean => {
-    const { backfaceVisibility, transformStyle } = getComputedStyle(node);
-    return (
-      (backfaceVisibility === "hidden" && turned.includes(node)) ||
-      (transformStyle === "preserve-3d" &&
-        turned.some((part) => node.contains(part)))
-    );
-  };
   const isBeyondACopy = (node: Element): boolean =>
     node.shadowRoot !== null ||
     customElements.get(node.localName) !== undefined ||
@@ -402,7 +409,6 @@ export async function drawElement(
     // A part it takes from another file.
     (node instanceof SVGUseElement && !node.href.baseVal.startsWith("#")) ||
     blursWhatIsBehind(node) ||
-    isInDepth(node) ||
     // Its place counts the page's own bars, which an image has none of.
     (hasPageBars &&
       getComputedStyle(node).backgroundAttachment.includes("fixed")) ||
@@ -871,47 +877,74 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
       }
     return areas;
   };
+  // What is looked for in the check of places. All of it is decided here, as the
+  // page can change while the check waits for its image.
+
+  /** Shows what is in it in other colours, or cuts it to a shape. */
+  const isVeil = (node: Element): boolean => {
+    const style = getComputedStyle(node);
+    const look = `${style.opacity} ${style.filter} ${style.clipPath} ${style.maskImage} ${style.mixBlendMode} ${style.getPropertyValue("clip")}`;
+    return look !== "1 none none none normal auto";
+  };
   const parts = Array.from(placed.querySelectorAll("*"));
-  /** Nothing in one, or in what it is in, comes out in the colour it is given. */
-  const filtered = visible.filter(
-    (node) => node !== placed && getComputedStyle(node).filter !== "none",
+  const isUnderVeil = nodes.some(
+    (node) => node !== placed && node.contains(placed) && isVeil(node),
   );
-  const isFiltered = (part: Element): boolean =>
-    filtered.some((node) => node.contains(part));
-  /** What holds no other element and is whole in the picture. */
-  const innermost = parts
-    .filter(
-      (node) =>
-        node instanceof HTMLElement &&
-        node.childElementCount === 0 &&
-        // Its cells lie over it.
-        !node.matches("col") &&
-        inPicture.has(node) &&
-        !isFiltered(node),
-    )
+  const veils = parts.filter(
+    (node) => isVeil(node) || getComputedStyle(node).zIndex.startsWith("-"),
+  );
+  const leaves = parts.filter(
+    (node) =>
+      node instanceof HTMLElement &&
+      node.childElementCount === 0 &&
+      // Its cells lie over it.
+      !node.matches("col") &&
+      inPicture.has(node),
+  );
+  /** Those that are whole in the picture. One that a list cuts off is not. */
+  const wholeLeaves = leaves
     .map((node) => ({ node, place: node.getBoundingClientRect() }))
     .filter(
-      ({ place }) =>
-        // Of less no pixel has to be wholly in its colour.
-        Math.min(place.width, place.height) >= 4 &&
+      ({ node, place }) =>
+        !isEmpty(place) &&
         place.left >= shown.left &&
         place.top >= shown.top &&
         place.right <= shown.right &&
-        place.bottom <= shown.bottom,
+        place.bottom <= shown.bottom &&
+        holds(partShown(node, shown), place),
+    );
+  /** Those that come out in the colour that they are given. */
+  const innermost = wholeLeaves
+    .filter(
+      ({ node }) => !isUnderVeil && !veils.some((veil) => veil.contains(node)),
     )
-    // One that a list cuts off is not looked for.
-    .filter(({ node, place }) => holds(partShown(node, shown), place))
     // As many as there are colours that a soft edge does not make of others. The
     // last, as what is off by a little in each row is so most at the end.
     .slice(-32 * 32)
-    .map((part, index) => {
+    .map(({ node, place }, index) => {
       const [red, green] = [(index % 32) * 8, Math.floor(index / 32) * 8];
       return {
-        ...part,
+        isPicked: element.contains(node),
+        copy: copyOf.get(node),
+        place,
         colour: `rgb(${red},${green},255)`,
         pixel: 0xffff0000 + green * 256 + red,
       };
     });
+  /** Where nothing is left to look for, the box alone would say too little. */
+  const checkCanTell = (): void => {
+    const isInDrawing = placed !== element;
+    const needsPart =
+      isCutAtBothEnds ||
+      (isInDrawing ? shapePlace === null : wholeLeaves.length > 0);
+    if (
+      (isUnderVeil && (isInDrawing || leaves.length > 0)) ||
+      (needsPart && !innermost.some(({ isPicked }) => isPicked))
+    )
+      refuse("an element that nothing tells the place of");
+  };
+  checkCanTell();
+  const [placedCopy, pickedCopy] = [copyOf.get(placed), copyOf.get(element)];
   /**
    * The element, and the innermost parts of it, stand in the copy within 5 px of
    * where they stand on the page. An image can lay a page out a little
@@ -920,25 +953,21 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
    * does a part of a drawing that was picked in it.
    */
   const checkPlaces = async (): Promise<void> => {
-    copyOf.get(placed)?.setAttribute(PLACED, "");
-    for (const { node, colour } of innermost)
-      copyOf.get(node)?.setAttribute(INNERMOST, colour);
-    copyOf.get(element)?.setAttribute(PICKED, "");
+    placedCopy?.setAttribute(PLACED, "");
+    for (const { copy, colour } of innermost)
+      copy?.setAttribute(INNERMOST, colour);
+    pickedCopy?.setAttribute(PICKED, "");
     const filledWith = (colour: string): string =>
       `visibility:visible!important;opacity:1!important;background:${colour}!important;color:transparent!important;box-shadow:inset 0 0 0 9999px ${colour}!important;outline:2px solid ${colour}!important;outline-offset:-2px!important;border-color:${colour}!important;border-radius:0!important;clip-path:none!important;-webkit-mask:none!important;filter:none!important;object-fit:none!important;object-position:9999px!important`;
-    // What mixes a colour, cuts it to a shape or puts it behind, and moves nothing.
-    const UNVEILED =
-      "opacity:1!important;mix-blend-mode:normal!important;mask:none!important;clip:auto!important;clip-path:none!important;z-index:auto!important";
     const filled = await paint(
-      `[${ROOT}],[${ROOT}] *,::before,::after{visibility:hidden!important;${UNVEILED}}[${PLACED}],[${PLACED}] :is(td,th){${filledWith("#000")}}[${PLACED}] [${INNERMOST}]{${filledWith("var(--traycer-colour)")}}[${PLACED}]::marker{color:transparent!important}${innermost.map(({ colour }) => `[${INNERMOST}="${colour}"]{--traycer-colour:${colour}}`).join("")}svg[${PLACED}] *{filter:none!important}svg[${PLACED}] [${PICKED}],svg[${PLACED}] [${PICKED}] *{visibility:visible!important;fill:#fff!important;stroke:#fff!important}`,
+      `[${ROOT}],[${ROOT}] *,::before,::after{visibility:hidden!important}[${PLACED}],[${PLACED}] :is(td,th){${filledWith("#000")}}[${PLACED}] [${INNERMOST}]{${filledWith("var(--traycer-colour)")}}[${PLACED}]::marker{color:transparent!important}${innermost.map(({ colour }) => `[${INNERMOST}="${colour}"]{--traycer-colour:${colour}}`).join("")}svg[${PLACED}] *{opacity:1!important;filter:none!important;clip-path:none!important;-webkit-mask:none!important}svg[${PLACED}] [${PICKED}],svg[${PLACED}] [${PICKED}] *{visibility:visible!important;fill:#fff!important;stroke:#fff!important}`,
       surroundings,
       1,
     );
     // A style of the page could tell a part by it in the picture.
-    for (const { node } of innermost)
-      copyOf.get(node)?.removeAttribute(INNERMOST);
-    copyOf.get(placed)?.removeAttribute(PLACED);
-    copyOf.get(element)?.removeAttribute(PICKED);
+    for (const { copy } of innermost) copy?.removeAttribute(INNERMOST);
+    placedCopy?.removeAttribute(PLACED);
+    pickedCopy?.removeAttribute(PICKED);
     const areas = areasByColour(filled);
     /** How far each side of one lies outside of its place, or less than 0. */
     const outBy = (drawn: Area, place: Area): readonly number[] => [
@@ -979,7 +1008,7 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
         Math.abs(top - bottom) > 10
       );
     };
-    if (shapePlace !== null && !isFiltered(placed) && isElsewhere(shapePlace))
+    if (shapePlace !== null && isElsewhere(shapePlace))
       refuse("a picked part out of its place");
     const isOutOfPlace = (drawn: Area, place: Area): boolean => {
       const [left, right, top, bottom] = outBy(drawn, place);
@@ -1001,8 +1030,6 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
     });
     if (seen.some(({ drawn, place }) => isOutOfPlace(drawn, place)))
       refuse("a part out of its place");
-    if (isCutAtBothEnds && seen.length === 0)
-      refuse("a box that nothing tells the place of");
   };
 
   for (const [node, copy] of copyOf) writeElement(node, copy);

@@ -699,11 +699,19 @@ const STILL_AVIF =
   "AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUIAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAAAlAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAABAAAAAQAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EADAAAAAATY29scm5jbHgAAgACAAIAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAAAtbWRhdAoLAgAABVV//Gr5gEAyFhAAugIIIEEBAAAIAJXR4n6sTwStpHA=";
 
 /**
+ * A part that takes no room and paints nothing, at the foot of the element. By
+ * it a drawing can tell where the element stands, so that what the element holds
+ * is refused, or drawn, for what it is, also where that is its only other part.
+ */
+const PLAIN_PART =
+  '<i style="position:absolute;margin:105px 0 0 150px;width:10px;height:10px"></i>';
+
+/**
  * A page whose one element, 200 by 120, holds the HTML, with room around it for
  * the margin of its picture.
  */
 const alone = (html: string): string =>
-  `<!doctype html><html><head><meta charset="utf-8"></head><body><div data-tid="t" style="margin:40px;width:200px;height:120px">${html}</div><script>CSS.paintWorklet?.addModule(URL.createObjectURL(new Blob(["registerPaint('dots',class{paint(c){c.fillRect(0,0,9,9)}})"],{type:"text/javascript"})))</script></body></html>`;
+  `<!doctype html><html><head><meta charset="utf-8"></head><body><div data-tid="t" style="margin:40px;width:200px;height:120px">${PLAIN_PART}${html}</div><script>CSS.paintWorklet?.addModule(URL.createObjectURL(new Blob(["registerPaint('dots',class{paint(c){c.fillRect(0,0,9,9)}})"],{type:"text/javascript"})))</script></body></html>`;
 /** Styles the element that is asked for itself. */
 const styled = (css: string): string =>
   `<script>document.querySelector("[data-tid]").style.cssText+=";${css}"</script>`;
@@ -2560,6 +2568,20 @@ async function answersFor(
   return answers;
 }
 
+/**
+ * A margin of 40 px on the page, by what `registered("--off")` says, and of 77
+ * in the copy.
+ */
+const MOVED = "margin-left:var(--off,77px);";
+const OVER = "position:absolute;inset:0;";
+
+const layer = (style: string): string =>
+  `<i style="${OVER}background:#cde;${style}"></i>`;
+
+/** A card of a badge, moved in the copy unless not, and what comes after it. */
+const stack = (style: string, layers: string): string =>
+  `${registered("--off")}<div data-tid="t" style="position:relative;margin:40px;width:300px;height:120px;background:#eee"><b style="position:absolute;left:20px;top:20px;width:60px;height:24px;background:#ed1837;${style}">Paid</b>${layers}</div>`;
+
 test("an element that stands elsewhere in the copy than on the page gets no picture, also where the picture's edge or the view's would hide it", async ({
   page,
 }) => {
@@ -2630,14 +2652,53 @@ test("a part that the copy does not show, or a picked shape that moved in its dr
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP8z8DAwMDAxAADCBYAFQYCAS0n2mEAAAAASUVORK5CYII=";
   const badge = `${registered("--badge")}<div data-tid="t" style="position:relative;margin:60px 0 0 50px;width:300px;height:145px;background:#eee;overflow:hidden"><div style="position:absolute;left:var(--badge,415px);top:30px;width:82px;height:39px;background:#ed1837">Paid</div><div style="position:absolute;left:190px;top:45px;width:82px;height:45px;background:#047b51">Balance</div></div>`;
   const bar = `${registered("--bar")}${chart('<rect data-tid="t" x="80" y="55" width="56" height="64" fill="#ed1837" style="x:var(--bar,300px)"/>', "")}`;
-  // A mark under a veil is looked for all the same.
-  const faded = (what: string): string =>
-    `<section style="opacity:.8">${what}</section>`;
+  const rail = (style: string): string =>
+    card(
+      `<p>Text</p><i style="display:block;width:80px;height:3px;background:#07c;${style}"></i>`,
+    );
+  // The chart goes there after the page was read.
+  const intoGrey = `<section style="filter:grayscale(1)"></section><script>const decode=HTMLImageElement.prototype.decode;HTMLImageElement.prototype.decode=async function(){await decode.call(this);document.querySelector("section").append(document.querySelector("svg"))}</script>`;
   const pages: readonly Asked[] = [
     ["a badge gone out of its card", "div", 0, badge],
-    ["a badge gone out of its card, faded", "div", 0, faded(badge)],
     ["a bar moved inside its chart", "rect", 0, bar],
-    ["a bar moved inside its chart, faded", "rect", 0, faded(bar)],
+    [
+      "a bar moved in its chart, which then goes into a grey section",
+      "rect",
+      0,
+      `${bar}${intoGrey}`,
+    ],
+    [
+      "a badge over its backing by z-index, moved",
+      "div",
+      0,
+      stack(`${MOVED}z-index:2`, layer("z-index:1")),
+    ],
+    [
+      "a badge left in view by a clipped layer, moved",
+      "div",
+      0,
+      stack(MOVED, layer("z-index:3;clip-path:inset(60px 0 0 0)")),
+    ],
+    [
+      "a badge left in view by a masked layer, moved",
+      "div",
+      0,
+      stack(
+        MOVED,
+        layer("z-index:3;mask-image:linear-gradient(transparent 50%,#000 50%)"),
+      ),
+    ],
+    [
+      "a badge over a faded group's higher layer, moved",
+      "div",
+      0,
+      stack(
+        `${MOVED}z-index:1`,
+        `<div style="${OVER}opacity:.9">${layer("z-index:5")}</div>`,
+      ),
+    ],
+    ["a rail of 3 px, moved", "div", 0, `${registered("--off")}${rail(MOVED)}`],
+    ["a rail of 3 px", "div", 0, rail("")],
     [
       "a table with columns of their own",
       "div",
@@ -2714,9 +2775,14 @@ test("a part that the copy does not show, or a picked shape that moved in its dr
 
   expect(await answersFor(page, pages)).toEqual({
     "a badge gone out of its card": "refused",
-    "a badge gone out of its card, faded": "refused",
     "a bar moved inside its chart": "refused",
-    "a bar moved inside its chart, faded": "refused",
+    "a bar moved in its chart, which then goes into a grey section": "refused",
+    "a badge over its backing by z-index, moved": "refused",
+    "a badge left in view by a clipped layer, moved": "refused",
+    "a badge left in view by a masked layer, moved": "refused",
+    "a badge over a faded group's higher layer, moved": "refused",
+    "a rail of 3 px, moved": "refused",
+    "a rail of 3 px": "drawn",
     "a table with columns of their own": "drawn",
     "a part wholly under another": "drawn",
     "a faded row": "drawn",
@@ -2729,30 +2795,30 @@ test("a part that the copy does not show, or a picked shape that moved in its dr
   });
 });
 
-test("an element gets its picture under a veil over it, and with parts too small to look for", async ({
+test("an element under a veil, or with nothing but veiled parts to tell its place, gets no picture, and one with a part that can tell it gets one", async ({
   page,
 }) => {
-  const card = (inner: string): string =>
-    `<div data-tid="t" style="margin:40px;width:260px;padding:10px;background:#eee">${inner}</div>`;
-  const orders = card(
-    '<h2 style="margin:0;background:#9ab2de">Paid orders</h2><span style="display:block;width:90px;margin-top:12px;background:#ed1837">Paid</span>',
+  const card = (inner: string, style: string): string =>
+    `<div data-tid="t" style="margin:40px;width:260px;padding:10px;background:#eee;${style}">${inner}</div>`;
+  const orders = '<p style="margin:0">Paid orders</p>';
+  const fadedBadge =
+    '<b style="display:block;width:60px;opacity:.5;background:#ed1837">Paid</b>';
+  const drawing = (held: string): string =>
+    `<svg width="300" height="120" style="display:block;margin:40px"><rect width="300" height="120" fill="#eee"/>${held}</svg>`;
+  const chart = drawing(
+    '<rect data-tid="t" x="60" y="30" width="40" height="60" fill="#07c"/>',
   );
-  const chart =
-    '<svg width="300" height="120" style="display:block;margin:40px"><rect width="300" height="120" fill="#eee"/><rect data-tid="t" x="60" y="30" width="40" height="60" fill="#07c"/></svg>';
+  // Over a corner of the bar, so in its picture also without surroundings.
+  const label =
+    '<foreignObject x="80" y="70" width="40" height="30"><div>Sum</div></foreignObject>';
   const section = (style: string, what: string): string =>
     `<section style="${style}">${what}</section>`;
   const pages: readonly Asked[] = [
     [
-      "a card in a section at opacity .8",
+      "a card in a faded section",
       "div",
       0,
-      section("opacity:.8", orders),
-    ],
-    [
-      "a card in a section at opacity .3",
-      "div",
-      0,
-      section("opacity:.3", orders),
+      section("opacity:.8", card(orders, "")),
     ],
     [
       "a bar of a chart in a faded section",
@@ -2761,31 +2827,61 @@ test("an element gets its picture under a veil over it, and with parts too small
       section("opacity:.8", chart),
     ],
     [
-      "a card in a grey section",
-      "div",
-      0,
-      section("filter:grayscale(1)", orders),
-    ],
-    [
-      "a bar of a chart in an inverted section",
+      "a bar of a chart in a darker section",
       "rect",
       0,
-      section("filter:invert(1)", chart),
+      section("filter:brightness(.9)", chart),
+    ],
+    [
+      // By what is cut off it cannot be told where it stands.
+      "a card with a part cut off, in a faded section",
+      "div",
+      0,
+      section(
+        "opacity:.8",
+        card(
+          '<div style="height:20px;overflow:hidden"><p style="margin:0;height:60px">Long</p></div>',
+          "",
+        ),
+      ),
+    ],
+    [
+      "words in a drawing, faded, beside a label",
+      "foreignobject",
+      0,
+      drawing(
+        `<foreignObject data-tid="t" x="20" y="20" width="120" height="40"><div style="opacity:.5">Paid</div></foreignObject>${label}`,
+      ),
+    ],
+    [
+      "a bar of a chart with a label beside it",
+      "rect",
+      0,
+      drawing(
+        `<rect data-tid="t" x="60" y="30" width="40" height="60" fill="#07c"/>${label}`,
+      ),
+    ],
+    [
+      "words in a faded section",
+      "p",
+      0,
+      section("opacity:.8", '<p data-tid="t" style="margin:40px">Words</p>'),
+    ],
+    ["a card that is faded itself", "div", 0, card(orders, "opacity:.8")],
+    ["a card of only faded parts", "div", 0, card(fadedBadge, "")],
+    [
+      "a card of a faded part and a plain one",
+      "div",
+      0,
+      card(fadedBadge + orders, ""),
     ],
     [
       "words for a screen reader",
       "div",
       0,
       card(
-        '<p style="margin:0">Paid orders</p><div style="padding:8px 0;height:20px"><span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Close</span></div>',
-      ),
-    ],
-    [
-      "a part made small",
-      "div",
-      0,
-      card(
-        '<div style="transform:scale(.4);transform-origin:0 0"><p style="margin:0">Small</p><i style="display:block;height:6px;background:red"></i></div>',
+        `${orders}<div style="padding:8px 0;height:20px"><span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Close</span></div>`,
+        "",
       ),
     ],
     [
@@ -2793,7 +2889,8 @@ test("an element gets its picture under a veil over it, and with parts too small
       "div",
       0,
       card(
-        '<p style="margin:0">Paid orders</p><div style="mix-blend-mode:multiply"><p style="margin:8px 0;background:#ed1837">Paid</p></div>',
+        `${orders}<div style="mix-blend-mode:multiply"><p style="margin:8px 0;background:#ed1837">Paid</p></div>`,
+        "",
       ),
     ],
     [
@@ -2801,15 +2898,8 @@ test("an element gets its picture under a veil over it, and with parts too small
       "div",
       0,
       card(
-        '<p style="margin:0">Paid orders</p><div style="position:relative;z-index:-1;margin-top:8px"><p style="margin:0">Tucked</p></div>',
-      ),
-    ],
-    [
-      "words clipped away",
-      "div",
-      0,
-      card(
-        '<p style="margin:0">Paid orders</p><div style="padding:8px 0;height:30px"><span style="position:absolute;width:40px;height:20px;overflow:hidden;clip:rect(0,0,0,0)">Close</span></div>',
+        `${orders}<div style="position:relative;z-index:-1;margin-top:8px"><p style="margin:0">Tucked</p></div>`,
+        "",
       ),
     ],
     [
@@ -2821,16 +2911,19 @@ test("an element gets its picture under a veil over it, and with parts too small
   ];
 
   expect(await answersFor(page, pages)).toEqual({
-    "a card in a section at opacity .8": "drawn",
-    "a card in a section at opacity .3": "drawn",
-    "a bar of a chart in a faded section": "drawn",
-    "a card in a grey section": "drawn",
-    "a bar of a chart in an inverted section": "drawn",
+    "a card in a faded section": "refused",
+    "a bar of a chart in a faded section": "refused",
+    "a bar of a chart in a darker section": "refused",
+    "a card with a part cut off, in a faded section": "refused",
+    "words in a drawing, faded, beside a label": "refused",
+    "a bar of a chart with a label beside it": "drawn",
+    "words in a faded section": "drawn",
+    "a card that is faded itself": "drawn",
+    "a card of only faded parts": "refused",
+    "a card of a faded part and a plain one": "drawn",
     "words for a screen reader": "drawn",
-    "a part made small": "drawn",
     "a blended part": "drawn",
     "a part tucked behind its card": "drawn",
-    "words clipped away": "drawn",
     "a bar that a mask fades out in its chart": "drawn",
   });
 });
@@ -2838,40 +2931,38 @@ test("an element gets its picture under a veil over it, and with parts too small
 test("a box turned away, or piled in depth, gets no picture, and one that is only tilted or turned flat gets one", async ({
   page,
 }) => {
-  const card = (inner: string, style: string): string =>
-    `<div data-tid="t" style="margin:40px;width:300px;height:160px;position:relative;background:#eee;${style}">${inner}</div>`;
+  const card = (inner: string): string =>
+    `<div data-tid="t" style="margin:40px;width:300px;height:160px;position:relative;background:#eee">${inner}</div>`;
   const face = (words: string, ground: string, style: string): string =>
     `<div style="position:absolute;inset:0;background:${ground};color:#fff;${style}"><h2 style="margin:10px">${words}</h2></div>`;
+  /** A wrapper, of no size unless said, which holds two faces on each other. */
+  const piled = (size: string, first: string, second: string): string =>
+    card(
+      `<div style="transform-style:preserve-3d;${size}">${face("Near", "#07c", first)}${face("Far", "#c40", second)}</div>`,
+    );
   const hidden = "backface-visibility:hidden;";
   /** A word in a box of its own, under another. */
   const word = (style: string): string =>
     card(
       `<p>Here</p><b style="display:block;width:80px;background:#fc0;${style}">Word</b>`,
-      "",
+    );
+  /** A box whose style puts a turned box, which hides its back, beside it. */
+  const turnedPart = (part: string): string =>
+    card(
+      `<style>q${part}{content:"Away";display:block;background:#fc0;${hidden}transform:rotateY(180deg)}</style><q>Text</q>`,
     );
   const pages: readonly Asked[] = [
-    [
-      "a card to turn over, its front shown",
-      "div",
-      0,
-      card(
-        face("Front", "#07c", hidden) +
-          face("Back", "#c40", `${hidden}transform:rotateY(180deg)`),
-        "transform-style:preserve-3d",
-      ),
-    ],
     ["a box turned away", "div", 0, word(`${hidden}transform:rotateY(180deg)`)],
     ["a box turned away by rotate", "div", 0, word(`${hidden}rotate:y 180deg`)],
+    ["a box turned away by scale", "div", 0, word(`${hidden}scale:1 1 -1`)],
     [
-      "a nearer face before a farther one",
+      "a box brought nearer by translate, after two calc()s",
       "div",
       0,
-      card(
-        face("Near", "#07c", "transform:translateZ(40px)") +
-          face("Far", "#c40", "transform:translateZ(-10px)"),
-        "transform-style:preserve-3d",
-      ),
+      word(`${hidden}translate:calc(5% + 4px) calc(5% + 4px) 40px`),
     ],
+    ["a part before a box, turned away", "div", 0, turnedPart("::before")],
+    ["a part after a box, turned away", "div", 0, turnedPart("::after")],
     ["a box that hides its back", "div", 0, word(hidden)],
     [
       "one that is also moved by nothing in depth",
@@ -2886,25 +2977,93 @@ test("a box turned away, or piled in depth, gets no picture, and one that is onl
       word(`${hidden}transform:rotate(5deg)`),
     ],
     [
+      "a box moved by a calc()",
+      "div",
+      0,
+      word(`${hidden}translate:calc(50% + 4px)`),
+    ],
+    [
+      "a box moved by two values of translate",
+      "div",
+      0,
+      word(`${hidden}translate:10px 4px`),
+    ],
+    [
+      "a box sized by two values of scale",
+      "div",
+      0,
+      word(`${hidden}scale:.5 .8`),
+    ],
+    [
       "a box tilted in perspective",
       "div",
       0,
       card(
         '<div style="margin:20px;height:100px;background:#07c;color:#fff;transform:perspective(400px) rotateY(35deg)"><h2 style="margin:0">Tilted</h2></div>',
-        "",
+      ),
+    ],
+    [
+      "a face tilted under its parent's perspective",
+      "div",
+      0,
+      card(
+        '<div style="perspective:400px"><div style="margin:20px;height:100px;background:#07c;transform:rotateX(40deg)">Tilted</div></div>',
+      ),
+    ],
+    [
+      // No face is moved in depth here.
+      "faces in a box that keeps depth",
+      "div",
+      0,
+      card(
+        `<div style="transform-style:preserve-3d">${face("Far", "#c40", "")}${face("Near", "#07c", "translate:10px 4px")}</div>`,
+      ),
+    ],
+    [
+      "faces piled in a wrapper of no size",
+      "div",
+      0,
+      piled("", "transform:translateZ(20px)", "transform:translateZ(-20px)"),
+    ],
+    [
+      "faces piled in a wrapper of full size",
+      "div",
+      0,
+      piled(
+        "position:absolute;inset:0",
+        "transform:translateZ(20px)",
+        "transform:translateZ(-20px)",
+      ),
+    ],
+    [
+      "a box that keeps depth and is not rendered",
+      "div",
+      0,
+      card(
+        '<p>Here</p><div style="transform-style:preserve-3d;display:none">Away</div>',
       ),
     ],
   ];
 
   expect(await answersFor(page, pages)).toEqual({
-    "a card to turn over, its front shown": "refused",
     "a box turned away": "refused",
     "a box turned away by rotate": "refused",
-    "a nearer face before a farther one": "refused",
+    "a box turned away by scale": "refused",
+    "a box brought nearer by translate, after two calc()s": "refused",
+    "a part before a box, turned away": "refused",
+    "a part after a box, turned away": "refused",
     "a box that hides its back": "drawn",
     "one that is also moved by nothing in depth": "drawn",
     "one that is turned flat": "drawn",
+    "a box moved by a calc()": "drawn",
+    "a box moved by two values of translate": "drawn",
+    "a box sized by two values of scale": "drawn",
     "a box tilted in perspective": "drawn",
+    "a face tilted under its parent's perspective": "drawn",
+    "faces in a box that keeps depth": "refused",
+    "faces piled in a wrapper of no size": "refused",
+    "faces piled in a wrapper of full size": "refused",
+    "a box that keeps depth and is not rendered": "drawn",
   });
 });
 
