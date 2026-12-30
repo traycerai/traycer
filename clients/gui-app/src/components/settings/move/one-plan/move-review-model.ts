@@ -127,6 +127,12 @@ function clearedOnHost(
   row: MoveRow,
   snapshot: HostEffectiveSettingsSnapshot | null,
 ): boolean {
+  if (row.settingKind === "variable") {
+    return (
+      snapshot?.telemetry.maskedVariableNames?.includes(row.label) === true &&
+      !Object.hasOwn(snapshot.declarative.variables, row.label)
+    );
+  }
   if (row.settingKind !== "provider_env" || row.harnessId === null)
     return false;
   const values = snapshot?.declarative.providerEnvOverrides;
@@ -134,6 +140,14 @@ function clearedOnHost(
   const canonical = values?.[row.harnessId]?.[name];
   if (canonical !== undefined) return canonical === null;
   return row.harnessId === "claude" && values?.["claude-code"]?.[name] === null;
+}
+
+function clearedAtDestination(row: MoveRow): boolean {
+  return (
+    row.settingKind === "variable" &&
+    row.after === null &&
+    row.afterDetail === MOVE_UNSET_TEXT
+  );
 }
 
 function comparison(
@@ -147,16 +161,18 @@ function comparison(
       ? "•••"
       : value;
   };
+  // The directory can still have the team's old name when the plan arrives.
+  const after = row.after?.startsWith(moveNotInDestinationText(""))
+    ? row.after
+    : shown(row.after);
+  const cleared = clearedAtDestination(row);
   return {
     id: row.id,
     label: row.label,
     before: clearedOnHost(row, snapshot) ? MOVE_UNSET_TEXT : shown(row.before),
-    // The directory can still have the team's old name when the plan arrives.
-    after: row.after?.startsWith(moveNotInDestinationText(""))
-      ? row.after
-      : shown(row.after),
+    after: cleared ? MOVE_UNSET_TEXT : after,
     beforeDetail: row.beforeDetail,
-    afterDetail: row.afterDetail,
+    afterDetail: cleared ? null : row.afterDetail,
   };
 }
 
@@ -428,7 +444,17 @@ function groupsOf(
       lines: [],
     };
     if (kind === "variable")
-      groups.push({ ...base, title: "Variables", variables: names });
+      groups.push({
+        ...base,
+        title: "Variables",
+        variables: entries.map((row) =>
+          clearedOnHost(row, context.snapshot) ||
+          clearedAtDestination(row) ||
+          row.beforeDetail === MOVE_UNSET_TEXT
+            ? `${row.label} · ${MOVE_UNSET_TEXT}`
+            : row.label,
+        ),
+      });
     else if (kind === "connector")
       groups.push({
         ...base,
