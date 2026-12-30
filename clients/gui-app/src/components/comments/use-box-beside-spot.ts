@@ -54,6 +54,20 @@ function onScreen(inPane: CanvasBox, pane: DOMRect): CanvasBox {
   return { ...inPane, x: pane.x + inPane.x, y: pane.y + inPane.y };
 }
 
+/** Where on screen a comment's subject is, or what became of it. */
+function subjectOf(
+  where: CommentedWhere,
+  pane: DOMRect,
+  shown: CanvasBox,
+): CanvasBox | CommentedAway {
+  if (typeof where === "string") return where;
+  const subject = onScreen(where.whole, pane);
+  // An arrow to one cut off in its page would point at what is seen there now.
+  return where.isCutOff === true && isSeen(subject, shown)
+    ? "not-shown"
+    : subject;
+}
+
 /**
  * Tells the box's look what became of its subject while that cannot be seen,
  * and which way it is from the box `at`, both on screen.
@@ -142,11 +156,12 @@ export function useBoxBesideSpot({
         held.side = side;
       const { x, y } = placeBeside(at, side, size, room);
       box.style.transform = `translate3d(${sharp(x)}px, ${sharp(y)}px, 0)`;
+      const shown = surface.controlsHide === true ? room : around;
       markSubject(
         box,
         { x, y, ...size },
-        typeof where === "string" ? where : onScreen(where.whole, around),
-        surface.controlsHide === true ? room : around,
+        subjectOf(where, around, shown),
+        shown,
       );
     };
     const measure = (): void => {

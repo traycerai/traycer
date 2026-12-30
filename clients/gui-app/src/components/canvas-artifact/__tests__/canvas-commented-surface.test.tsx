@@ -25,6 +25,7 @@ import {
 import {
   BOARD_PATH,
   disposeBridges,
+  placeInView,
   realBridge,
   registryServing,
   textSelection,
@@ -117,7 +118,7 @@ describe("a comment on an element that has changed shape", () => {
       // The page now has the element at `now`.
       const { result } = surfaceOver(
         { snapshot: layout({}, BOARD), nodes: [] },
-        { ...NO_COMMENTED_PAGES, placeOf: () => now },
+        { ...NO_COMMENTED_PAGES, placeOf: () => placeInView(now) },
         "",
       );
 
@@ -324,7 +325,9 @@ describe("a comment on an element whose board's page is asked to bring it into v
       params: { nonce: "n", height: 120 },
     });
     const pressed = { x: 0, y: 0, width: 400, height: 20 };
-    vi.spyOn(bridge, "elementPlace").mockResolvedValue({ ...pressed, y: 300 });
+    vi.spyOn(bridge, "elementPlace").mockResolvedValue(
+      placeInView({ ...pressed, y: 300 }),
+    );
     const selection = textSelection(null, { box: pressed });
     const draft = pendingDraft({ selection, rect: pressed });
     const inPage = inPageThrough(bridge, () => draft);
@@ -357,8 +360,8 @@ describe("a comment on an element whose board's page is asked to bring it into v
 
   it("keeps the place of the element the comment has moved to, when the page answers late for the one before", async () => {
     const bridge = readyBridge();
-    const before = { x: 0, y: 100, width: 50, height: 20 };
-    const after = { x: 0, y: 200, width: 50, height: 20 };
+    const before = placeInView({ x: 0, y: 100, width: 50, height: 20 });
+    const after = placeInView({ x: 0, y: 200, width: 50, height: 20 });
     vi.spyOn(bridge, "elementPlace").mockImplementation((locator) =>
       Promise.resolve(
         "tid" in locator && locator.tid === "before" ? before : after,
@@ -387,8 +390,8 @@ describe("a comment on an element whose board's page is asked to bring it into v
 
   it("has the element where its page's scroll left it, from the one answer to that", async () => {
     const bridge = readyBridge();
-    const before = { x: 0, y: 100, width: 50, height: 20 };
-    const after = { x: 0, y: 200, width: 50, height: 20 };
+    const before = placeInView({ x: 0, y: 100, width: 50, height: 20 });
+    const after = placeInView({ x: 0, y: 200, width: 50, height: 20 });
     // The page says where the element is once, and never again.
     vi.spyOn(bridge, "elementPlace")
       .mockResolvedValueOnce(before)
@@ -412,7 +415,7 @@ describe("a comment on an element whose board's page is asked to bring it into v
 
   it("moves the canvas only for the last press of a line pressed again before its page has answered", async () => {
     const bridge = readyBridge();
-    const place = { x: 0, y: 300, width: 400, height: 20 };
+    const place = placeInView({ x: 0, y: 300, width: 400, height: 20 });
     vi.spyOn(bridge, "elementPlace").mockResolvedValue(place);
     const answers = [
       createDeferred<CanvasElementPlace | null>(),
@@ -451,7 +454,7 @@ describe("a comment on an element whose board's page is asked to bring it into v
 
   it("moves the canvas once for two presses of a line with the board's page gone between them", async () => {
     const bridge = readyBridge();
-    const place = { x: 0, y: 300, width: 400, height: 20 };
+    const place = placeInView({ x: 0, y: 300, width: 400, height: 20 });
     vi.spyOn(bridge, "elementPlace").mockResolvedValue(place);
     const answer = createDeferred<CanvasElementPlace | null>();
     vi.spyOn(bridge, "keepElementInView").mockReturnValue(answer.promise);

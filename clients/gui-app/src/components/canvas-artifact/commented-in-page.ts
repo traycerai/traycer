@@ -75,7 +75,7 @@ function isLost(place: PlaceInPage): boolean {
 function samePlace(a: PlaceInPage, b: PlaceInPage): boolean {
   return typeof a === "string" || typeof b === "string"
     ? a === b
-    : sameCanvasBox(a, b);
+    : sameCanvasBox(a, b) && a.isCutOff === b.isCutOff;
 }
 
 /**

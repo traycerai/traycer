@@ -1889,7 +1889,9 @@ function parseElementPlace(
 ): CanvasElementPlace | null {
   if (result === null) return null;
   if (result.box === null) return "not-there";
-  return result.drawn === true ? parseCanvasBox(result.box) : "not-drawn";
+  if (result.drawn !== true) return "not-drawn";
+  const box = parseCanvasBox(result.box);
+  return box === null ? null : { ...box, isCutOff: result.cutOff === true };
 }
 
 /** `deltaMode` 1 is lines and 2 is pages; a page is read as a few lines. */

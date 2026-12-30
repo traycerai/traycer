@@ -59,6 +59,7 @@ import {
   canvasCommentView,
   canvasElement,
   disposeBridges,
+  placeInView,
   realBridge,
 } from "./canvas-edit-test-support";
 
@@ -127,7 +128,7 @@ function page(picked: CanvasElement): LoadedPage {
   vi.spyOn(bridge, "status", "get").mockReturnValue("ready");
   const elementPlace = vi
     .spyOn(bridge, "elementPlace")
-    .mockResolvedValue(picked.box);
+    .mockResolvedValue(placeInView(picked.box));
   return { bridge, elementPlace };
 }
 
@@ -393,7 +394,11 @@ describe("a pick on a page that someone else has written anew", () => {
   // The host saved the comment and the answer was lost. Saved again on what now
   // stands at that place, it would be there twice.
   it.each([
-    { id: "kept the written id", place: element(1).box, fact: undefined },
+    {
+      id: "kept the written id",
+      place: placeInView(element(1).box),
+      fact: undefined,
+    },
     { id: "lost the written id", place: "not-there" as const, fact: "page" },
   ])(
     "asks about another element at its place after a lost answer, and saves once, the page having $id",
@@ -432,7 +437,7 @@ describe("a pick on a page that someone else has written anew", () => {
       tid: "own",
     });
     const moved = { ...element(3), tid: "own" };
-    await rewritePage(view.reportPage, moved, moved.box);
+    await rewritePage(view.reportPage, moved, placeInView(moved.box));
 
     await view.pick();
 

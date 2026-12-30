@@ -167,8 +167,13 @@ export function parseCanvasScroll(value: unknown): CanvasScroll | null {
       }),
   };
 }
+export interface CanvasElementBox extends CanvasBox {
+  /** Drawn there, with none of it to see, as in a list scrolled past it. */
+  readonly isCutOff: boolean;
+}
+
 /** Where a page has an element, or that it does not draw it, or has none. */
-export type CanvasElementPlace = CanvasBox | "not-drawn" | "not-there";
+export type CanvasElementPlace = CanvasElementBox | "not-drawn" | "not-there";
 
 export function parseCanvasBox(value: unknown): CanvasBox | null {
   if (!canvasRecord(value)) return null;

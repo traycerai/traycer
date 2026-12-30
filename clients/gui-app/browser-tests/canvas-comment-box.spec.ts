@@ -1106,6 +1106,25 @@ test.describe("the box's label", () => {
       await expectAnswerMovesNothing(page, "A");
     });
 
+  // A board's page ends at its frame, well inside the canvas's pane.
+  test("says out of view, with no arrow, of an element its board's page is scrolled past, while its place is in the pane", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+
+    await scrollBoardA(page, 230);
+
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_SHOWN);
+    const name = await boxOnBoard(page, "A", NAME);
+    const frame = await boxOf(page.locator(BOARD_A_FRAME));
+    expect(name.y + name.height).toBeLessThan(frame.y);
+    expect(name.y).toBeGreaterThan(await barsEnd(page));
+
+    await scrollBoardA(page, 0);
+
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+  });
+
   test("brings the element back from another board's full view", async ({
     page,
   }) => {

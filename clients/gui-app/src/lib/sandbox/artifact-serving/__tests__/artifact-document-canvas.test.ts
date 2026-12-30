@@ -19,6 +19,7 @@ import { buildPageFindPrelude } from "../../page-find-prelude";
 import {
   closeComposedPages,
   installPaintObserver,
+  installSightObserver,
   loaded,
   NONCE,
   optionsFor,
@@ -556,7 +557,7 @@ describe("the canvas bootstrap in a running page", () => {
       {
         jsonrpc: "2.0",
         id: 1,
-        result: { box: null, drawn: false, nonce: NONCE },
+        result: { box: null, drawn: false, cutOff: false, nonce: NONCE },
       },
     ]);
   });
@@ -610,6 +611,41 @@ describe("the canvas bootstrap in a running page", () => {
     });
   });
 
+  // The browser says what it sees of an element with the next picture it draws,
+  // and a page that is not drawn has to wait for that.
+  it("answers where an element is before the browser has said what it sees of it, and says once it has", () => {
+    const page = runComposedPage(
+      buildArtifactDocument(`<p data-tid="hero">hello</p>`, {
+        ...optionsFor(true),
+        canvasLinks: "native",
+      }),
+    );
+    loaded(page);
+    const element = page.window.document.querySelector("p");
+    if (element === null) throw new Error("the page has no paragraph");
+    // jsdom lays nothing out, and one of no size is never cut off.
+    Object.defineProperty(element, "getBoundingClientRect", {
+      value: () => new DOMRect(0, 0, 100, 20),
+    });
+    page.deliver(request(1, "set-mode", { mode: "edit" }));
+    page.flushFrames();
+
+    page.deliver(request(2, "element-box", { tid: "hero" }));
+    expect(page.canvasPosts().at(-1)).toMatchObject({
+      id: 2,
+      result: { box: { width: 100 }, cutOff: false },
+    });
+
+    page.see(element, 0);
+    page.flushFrames();
+    expect(page.canvasPosts().at(-1)).toMatchObject({
+      method: "traycer/canvas/layout",
+    });
+
+    page.deliver(request(3, "element-box", { tid: "hero" }));
+    expect(page.canvasPosts().at(-1)?.result).toMatchObject({ cutOff: true });
+  });
+
   it("answers an element-box for a unique marker, and null for a missing or ambiguous one", () => {
     const page = runCanvasPage(MARKUP);
     loaded(page);
@@ -620,6 +656,7 @@ describe("the canvas bootstrap in a running page", () => {
     expect(page.canvasPosts()[1].result).toEqual({
       box: null,
       drawn: false,
+      cutOff: false,
       nonce: NONCE,
     });
 
@@ -631,6 +668,7 @@ describe("the canvas bootstrap in a running page", () => {
     expect(page.canvasPosts()[2].result).toEqual({
       box: null,
       drawn: false,
+      cutOff: false,
       nonce: NONCE,
     });
   });
@@ -2202,6 +2240,7 @@ describe("startup errors in a real composed document", () => {
         };
         window.requestAnimationFrame = () => 0;
         installPaintObserver(window);
+        installSightObserver(window);
       },
     });
     const { window } = dom;

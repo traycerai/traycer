@@ -58,7 +58,11 @@ export interface Page {
   readonly flushFrames: () => void;
   /** The browser records a paint entry. */
   readonly paint: () => void;
+  /** The browser says how much of an element it was asked to watch is in view. */
+  readonly see: Sight;
 }
+
+type Sight = (target: Element, intersectionRatio: number) => void;
 
 /**
  * jsdom has no `PerformanceObserver`. This one hands out paint entries as a
@@ -87,6 +91,35 @@ export function installPaintObserver(window: DOMWindow): () => void {
   return () => {
     painted = true;
     for (const deliver of [...observers]) deliver();
+  };
+}
+
+/**
+ * jsdom has no `IntersectionObserver`. It draws nothing either, so this one says
+ * how much of an element is in view only when the answer is called.
+ */
+export function installSightObserver(window: DOMWindow): Sight {
+  type Report = (
+    entries: readonly {
+      readonly target: Element;
+      readonly intersectionRatio: number;
+    }[],
+  ) => void;
+  const watching: { report: Report; targets: Set<Element> }[] = [];
+  Object.defineProperty(window, "IntersectionObserver", {
+    value: class {
+      private readonly targets = new Set<Element>();
+      constructor(report: Report) {
+        watching.push({ report, targets: this.targets });
+      }
+      observe(target: Element): void {
+        this.targets.add(target);
+      }
+    },
+  });
+  return (target, intersectionRatio) => {
+    for (const { report, targets } of watching)
+      if (targets.has(target)) report([{ target, intersectionRatio }]);
   };
 }
 
@@ -120,6 +153,7 @@ export function runComposedPage(composed: string): Page {
       this.record.observed.delete(target);
     }
   };
+  const see = installSightObserver(window);
   const paint = installPaintObserver(window);
   // The page's frames are driven by the test, not a clock.
   const frames: FrameRequestCallback[] = [];
@@ -160,6 +194,7 @@ export function runComposedPage(composed: string): Page {
     deliverFrom: dispatchFrom,
     observers,
     paint,
+    see,
     flushFrames: () => {
       for (const frame of frames.splice(0)) frame(0);
     },

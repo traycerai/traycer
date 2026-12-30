@@ -7,6 +7,7 @@ import {
   GO_BACK,
   IN_VIEW,
   lineSays,
+  type LineSays,
   NO_BOX,
   NOT_SAVED,
   NOT_SHOWN,
@@ -1223,6 +1224,170 @@ test("says out of view, with no arrow and no outline, while its element is in a 
   await expect.poll(() => offUnder(page, "#fold p")).toBeLessThanOrEqual(1);
   await expect.poll(ringOff).toBeLessThanOrEqual(2);
 });
+
+/** Where an element is put: in what, and with which styles of its own. */
+interface Standing {
+  /** The element goes where this has `data-here`. */
+  readonly around: string;
+  readonly style: string;
+}
+
+async function stand(
+  page: Page,
+  selector: string,
+  { around, style }: Standing,
+): Promise<void> {
+  await pageFrame(page)
+    .locator(selector)
+    .evaluate(
+      (element: HTMLElement, standing) => {
+        const holder = document.createElement("div");
+        element.before(holder);
+        holder.innerHTML = standing.around;
+        holder.querySelector("[data-here]")?.append(element);
+        element.style.cssText += standing.style;
+      },
+      { around, style },
+    );
+}
+
+/** Whether the browser finds the element at its middle. */
+function seenAtMiddle(page: Page, selector: string): Promise<boolean> {
+  return pageFrame(page)
+    .locator(selector)
+    .evaluate((element) => {
+      const { left, top, width, height } = element.getBoundingClientRect();
+      return element.contains(
+        document.elementFromPoint(left + width / 2, top + height / 2),
+      );
+    });
+}
+
+const SHORT_LIST = "height:40px;overflow:hidden";
+/** A list with room to scroll the element in it far past its top. */
+const LIST = `<div data-list style="height:40px;overflow:auto"><div data-here></div><div style="height:3000px"></div></div>`;
+
+function scrollList(page: Page, to: number): Promise<void> {
+  return pageFrame(page)
+    .locator("[data-list]")
+    .evaluate((list, top) => {
+      list.scrollTop = top;
+    }, to);
+}
+
+test("says out of view, with no arrow, of an element its list is scrolled past, and points once its place has left the page", async ({
+  page,
+}) => {
+  await commentOn(page, "#fresh");
+  await stand(page, "#fresh", { around: LIST, style: "" });
+  const says = (): Promise<LineSays> => lineSays(draftBox(page));
+
+  await scrollList(page, 60);
+  await expect.poll(says).toEqual(NOT_SHOWN);
+  // Half of it back in the list.
+  await scrollList(page, 23);
+  await expect.poll(says).toEqual(IN_VIEW);
+  await scrollList(page, 60);
+  await expect.poll(says).toEqual(NOT_SHOWN);
+  await scrollList(page, 0);
+  await expect.poll(says).toEqual(IN_VIEW);
+  // The list shuts over it, which moves nothing.
+  const list = pageFrame(page).locator("[data-list]");
+  await list.evaluate((element: HTMLElement) => {
+    element.style.height = "0px";
+  });
+  await expect.poll(says).toEqual(NOT_SHOWN);
+  await list.evaluate((element: HTMLElement) => {
+    element.style.height = "40px";
+  });
+  await expect.poll(says).toEqual(IN_VIEW);
+
+  await scrollList(page, 60);
+  await expect.poll(says).toEqual(NOT_SHOWN);
+  await draftLabel(page).click();
+  await expect.poll(says).toEqual(IN_VIEW);
+  expect(await seenAtMiddle(page, "#fresh")).toBe(true);
+  await expect(draftText(page)).toBeFocused();
+
+  // Above the page's view, where an arrow has a place to point to.
+  await scrollList(page, 2000);
+  await expectPointing(draftBox(page), 0);
+});
+
+// The browser calls an element that only touches an edge intersecting it, with
+// none of it in view.
+test("says out of view of an element that only touches the edge of its list, and not with a pixel of it back", async ({
+  page,
+}) => {
+  await commentOn(page, "#fresh");
+  // At the top of its list and 20 px high: scrolled by 20 it only touches it.
+  await stand(page, "#fresh", {
+    around: LIST,
+    style: "margin:0;padding:0;height:20px",
+  });
+  const says = (): Promise<LineSays> => lineSays(draftBox(page));
+
+  await scrollList(page, 20);
+  await expect.poll(says).toEqual(NOT_SHOWN);
+
+  await scrollList(page, 19);
+  await expect.poll(says).toEqual(IN_VIEW);
+});
+
+// A shape goes by its whole drawing: WebKit 17 mistakes the shape itself.
+test("does not say out of view of a shape its list is scrolled past while some of its drawing is still there", async ({
+  page,
+}) => {
+  await openAt(page, "?drawing");
+  await pressComments(page, true);
+  await mousePick(page, "#shape");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  const says = (): Promise<LineSays> => lineSays(draftBox(page));
+  // The whole drawing is out of its list, the shape's place still in view.
+  await scrollList(page, 310);
+  await expect.poll(says).toEqual(NOT_SHOWN);
+
+  // The shape is still past the list, and some of its drawing is back.
+  await scrollList(page, 100);
+
+  await expect.poll(says).toEqual(IN_VIEW);
+  expect(await seenAtMiddle(page, "#shape")).toBe(false);
+});
+
+// What an element with no box, or no size, of its own shows can stand anywhere,
+// whatever list the element itself is past the view of: here what it shows is
+// placed outside the list, as a popup on an anchor is.
+for (const own of [
+  { lacks: "box", style: "display:contents" },
+  { lacks: "size", style: "width:0;height:0;padding:0" },
+])
+  test(`does not say out of view of an element with no ${own.lacks} of its own, whose content is seen outside its list`, async ({
+    page,
+  }) => {
+    await commentOn(page, "#top");
+    await stand(page, "#top", {
+      around: `<div style="${SHORT_LIST}"><div style="height:100px"></div><div data-here></div></div>`,
+      style: "",
+    });
+    const says = (): Promise<LineSays> => lineSays(draftBox(page));
+    // Out of view first, so that the line has to change for what follows.
+    await expect.poll(says).toEqual(NOT_SHOWN);
+
+    await pageFrame(page)
+      .locator("#top")
+      .evaluate((element: HTMLElement, style) => {
+        const shown = document.createElement("span");
+        shown.dataset.shown = "";
+        shown.style.cssText = "position:absolute;top:300px;left:16px";
+        shown.append(...element.childNodes);
+        element.append(shown);
+        element.style.cssText += style;
+      }, own.style);
+
+    await expect.poll(says).toEqual(IN_VIEW);
+    expect(await seenAtMiddle(page, "#top [data-shown]")).toBe(true);
+  });
 
 // Its pin has nowhere to stand either, and where it was stands the next
 // paragraph, which the pin would seem to be on.

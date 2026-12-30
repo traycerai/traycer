@@ -113,6 +113,34 @@ export function canvasBootstrap(
     // Inherited, so what an element with no box contains goes by its own.
     getComputedStyle(element).visibility === "visible" &&
     isVisible(element, { opacityProperty: true });
+  // The elements that the panels around them, or the page's own edge, leave none
+  // of to see, whatever lies on top of them. The browser says so with the next
+  // picture it draws, and a page that is not drawn has to wait for that. Until
+  // then an element is not here: what a reader can see must not be called out of
+  // view.
+  const cutOff = new WeakSet<Element>();
+  const sightObserver = new IntersectionObserver(
+    (entries) => {
+      for (const { target, intersectionRatio } of entries)
+        if (intersectionRatio === 0) cutOff.add(target);
+        else cutOff.delete(target);
+      layoutMoved();
+    },
+    // The second threshold tells an element that only touches the edge from one
+    // with some of it in view.
+    { root: document, threshold: [0, Number.EPSILON] },
+  );
+  const isCutOff = (element: Element): boolean => {
+    // What one with no box or size of its own shows can stand anywhere.
+    if (!hasOwnBox(element) || !hasSize(rectOf(element))) return false;
+    // A shape goes by its whole drawing, as WebKit 17 mistakes the shape.
+    let boxed = element;
+    while (boxed instanceof SVGElement && boxed.ownerSVGElement !== null)
+      boxed = boxed.ownerSVGElement;
+    // Asked again, it goes on as it was.
+    sightObserver.observe(boxed);
+    return cutOff.has(boxed);
+  };
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
   const pathOf = (element: Element, maxDepth: number): string => {
@@ -671,6 +699,7 @@ export function canvasBootstrap(
     return {
       box: element === null ? null : boxOf(rectOf(element)),
       drawn: element !== null && isDrawn(element),
+      cutOff: element !== null && isCutOff(element),
     };
   };
   /** Answers with the element's place as that has left it. */

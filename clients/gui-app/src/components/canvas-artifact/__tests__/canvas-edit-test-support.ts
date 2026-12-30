@@ -8,7 +8,11 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { SandboxServedPages } from "@/lib/sandbox/bridge-host";
-import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
+import type {
+  CanvasBox,
+  CanvasElement,
+  CanvasElementBox,
+} from "@/lib/sandbox/canvas-bridge";
 import {
   CanvasFrameRegistry,
   type CanvasCommentView,
@@ -196,6 +200,11 @@ export function canvasCommentView(
     page: null,
     clearNodeSelection: () => undefined,
   };
+}
+
+/** What a page answers of an element it has at `box`, with it all there to see. */
+export function placeInView(box: CanvasBox): CanvasElementBox {
+  return { ...box, isCutOff: false };
 }
 
 export function textSelection(
