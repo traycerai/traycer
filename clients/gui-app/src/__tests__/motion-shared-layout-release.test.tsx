@@ -29,9 +29,10 @@ type NodeStack = {
 const LAYOUT_ID = "notification-row";
 
 function projectionFor(element: HTMLElement): ProjectionNode {
-  const projection = visualElementStore.get(element)?.projection as
-    | ProjectionNode
+  const visual = visualElementStore.get(element) as
+    | { readonly projection?: ProjectionNode }
     | undefined;
+  const projection = visual?.projection;
   if (!projection) throw new Error("Motion did not create a projection node");
   return projection;
 }
@@ -73,7 +74,7 @@ afterEach(() => {
   MotionGlobalConfig.useManualTiming = false;
 });
 
-describe("motion-dom shared layout release patch", () => {
+describe("motion-dom shared layout release", () => {
   it("clears a closed row's resume chain while resize blocks layout updates", async () => {
     const resizeListener = vi.spyOn(window, "addEventListener");
     const width = vi.spyOn(window, "innerWidth", "get");
