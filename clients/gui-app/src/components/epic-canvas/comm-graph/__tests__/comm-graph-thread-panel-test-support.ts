@@ -222,24 +222,15 @@ export function layOutList(): void {
         return DOMRect.fromRect({ height: isList(this) ? LIST_HEIGHT : 0 });
       }
       const { children } = list;
-      let yBefore = 0;
-      let rowHeight = 0;
+      let y = 0;
       let totalHeight = 0;
-      let seen = false;
       for (let index = 0; index < children.length; index += 1) {
-        const child = children[index];
-        const height = heightOfRow(child);
-        if (child === this) {
-          yBefore = totalHeight;
-          rowHeight = height;
-          seen = true;
-        }
-        totalHeight += height;
+        if (children[index] === this) y = totalHeight;
+        totalHeight += heightOfRow(children[index]);
       }
-      const scrollTop = clampScrollTop(scrollTops.get(list) ?? 0, totalHeight);
       return DOMRect.fromRect({
-        y: (seen ? yBefore : totalHeight) - scrollTop,
-        height: rowHeight,
+        y: y - clampScrollTop(scrollTops.get(list) ?? 0, totalHeight),
+        height: heightOfRow(this),
       });
     },
   );
