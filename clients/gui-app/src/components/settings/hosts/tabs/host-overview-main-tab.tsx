@@ -1,3 +1,4 @@
+import { useClaimPlacementRead } from "@/hooks/auth/use-team-computers";
 import { ClaimPlacementRow } from "@/components/settings/team/claim-placement-row";
 import { useHostSelectionKey } from "@/components/settings/environment/configuration-source";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -122,9 +123,15 @@ export function HostOverviewMainTab(
   props: HostOverviewMainTabProps,
 ): ReactNode {
   const serviceConfirms = useOsServiceConfirms(props.service);
+  const local = props.isLocalSettingsHost && props.sandbox === null;
+  const claim = useClaimPlacementRead(props.hostId, local);
   return (
     <HostOverviewTabSections>
-      {props.isLocalSettingsHost && props.sandbox === null ? (
+      {local &&
+      !claim.isLoading &&
+      (claim.data === undefined ||
+        claim.data === null ||
+        claim.data.state === "local") ? (
         <LocalUpgradeCard hostId={props.hostId} hostName={props.hostName} />
       ) : null}
       <HostOverviewAttention

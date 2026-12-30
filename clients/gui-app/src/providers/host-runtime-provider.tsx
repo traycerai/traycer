@@ -74,6 +74,7 @@ import {
   readEffectiveHostIdSnapshot,
   useSelectionAuthorityStore,
 } from "@/stores/host/selection-authority-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { authQueryKeys } from "@/lib/query-keys";
 import { refreshHostListOnSandboxFrozen } from "@/lib/sandboxes/sandbox-frozen-terminal";
 import {
@@ -741,6 +742,19 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       requestCoordinator,
       queryClient,
     ]);
+
+    // Pending claims outlive Settings, but only for the account that claimed them.
+    useEffect(
+      () =>
+        useAuthStore.subscribe((next, previous) => {
+          const userId = previous.contextMetadata?.userId;
+          if (userId !== undefined && userId !== next.contextMetadata?.userId)
+            queryClient.removeQueries({
+              queryKey: authQueryKeys.claimPlacementsFor(userId),
+            });
+        }),
+      [queryClient],
+    );
 
     useEffect(() => {
       if (binding === null) return;

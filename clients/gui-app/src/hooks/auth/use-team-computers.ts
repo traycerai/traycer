@@ -1,4 +1,5 @@
 import {
+  type ClaimPlacement,
   claimForPersonal,
   personalClaimOffer,
   claimPlacement,
@@ -101,47 +102,92 @@ export function useClaimOffer(hostId: string | null, environmentId: string) {
   );
 }
 
+function newerPlacement(
+  previous: ClaimPlacement | null | undefined,
+  answer: ClaimPlacement | null,
+): ClaimPlacement | null {
+  if (!previous) return answer;
+  if (!answer || previous.generation > answer.generation) return previous;
+  if (previous.generation === answer.generation && answer.state === "wanted")
+    return previous;
+  return answer;
+}
+
+export function useClaimPlacementRead(hostId: string, enabled: boolean) {
+  const binding = useHostBinding();
+  const auth = binding?.auth ?? null;
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const queryClient = useQueryClient();
+  const queryKey = authQueryKeys.claimPlacement(auth, userId, hostId);
+  return useQuery(
+    queryOptions<ClaimPlacement | null>({
+      queryKey,
+      meta: signInReadMeta(userId, null),
+      enabled: enabled && auth !== null && userId !== null,
+      gcTime: Infinity,
+      staleTime: 0,
+      retry: false,
+      refetchInterval: (q) =>
+        enabled && q.state.data?.state === "wanted" ? 10000 : false,
+      queryFn: async (context): Promise<ClaimPlacement | null> => {
+        if (auth === null) return null;
+        const current = () =>
+          queryClient.getQueryData<ClaimPlacement | null>(context.queryKey);
+        try {
+          const answer = await claimPlacement(
+            auth.environmentCloud(),
+            hostId,
+            null,
+          );
+          return newerPlacement(current(), answer);
+        } catch (error) {
+          // Failed inactive sign-in reads can be discarded. A confirmed join must keep polling.
+          const held = current();
+          if (held?.state === "wanted") return held;
+          throw error;
+        }
+      },
+    }),
+  );
+}
+
 export function useClaimPlacement(hostId: string) {
   const binding = useHostBinding();
   const auth = binding?.auth ?? null;
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const queryClient = useQueryClient();
   const queryKey = authQueryKeys.claimPlacement(auth, userId, hostId);
-  const read = useQuery(
-    queryOptions({
-      queryKey,
-      meta: signInReadMeta(userId, null),
-      enabled: auth !== null && userId !== null,
-      gcTime: 0,
-      retry: false,
-      refetchInterval: (q) =>
-        q.state.data?.state === "wanted" ? 10000 : false,
-      queryFn: () =>
-        auth === null
-          ? null
-          : claimPlacement(auth.environmentCloud(), hostId, null),
-    }),
-  );
-  const keep = usePressCapturedMutation<void, Error, number, WritePress>(
-    useWritePress(),
-    {
-      mutationKey: authMutationKeys.keepLocal(hostId),
-      retry: false,
-      mutationFn: (generation, pressed) =>
-        failedOnPress(pressed, "teamComputer.keepLocal", null, async () => {
-          if (auth === null)
-            throw new Error("Sign in to keep this computer local.");
-          await sendOnPress(pressed, "teamComputer.keepLocal", null, () =>
-            claimPlacement(auth.environmentCloud(), hostId, generation),
-          );
-        }),
-      onSettled: () => {
-        void queryClient.invalidateQueries({ queryKey });
-        refreshComputerPlacementReads(queryClient, hostId);
-        void binding?.directory.refresh();
-      },
+  const read = useClaimPlacementRead(hostId, true);
+  const keep = usePressCapturedMutation<
+    ClaimPlacement | null,
+    Error,
+    number,
+    WritePress
+  >(useWritePress(), {
+    mutationKey: authMutationKeys.keepLocal(hostId),
+    retry: false,
+    mutationFn: (generation, pressed) =>
+      failedOnPress(pressed, "teamComputer.keepLocal", null, async () => {
+        if (auth === null)
+          throw new Error("Sign in to keep this computer local.");
+        return sendOnPress(pressed, "teamComputer.keepLocal", null, () =>
+          claimPlacement(auth.environmentCloud(), hostId, generation),
+        );
+      }),
+    onSuccess: async (answer) => {
+      await queryClient.cancelQueries({ queryKey, exact: true });
+      queryClient.setQueryData<ClaimPlacement | null>(queryKey, (previous) =>
+        newerPlacement(previous, answer),
+      );
     },
-  );
+    onError: () => {
+      void queryClient.invalidateQueries({ queryKey });
+    },
+    onSettled: () => {
+      refreshComputerPlacementReads(queryClient, hostId);
+      void binding?.directory.refresh();
+    },
+  });
   return { placement: read.data, keep };
 }
 
@@ -204,7 +250,34 @@ export function useTeamComputerClaim(
           "Could not claim this computer. Refresh the list to check what changed.",
         );
       }),
-    onSuccess: onClaimed,
+    onSuccess: async (_data, choice) => {
+      if (typeof choice !== "string" && userId !== null) {
+        const queryKey = authQueryKeys.claimPlacement(
+          auth,
+          userId,
+          choice.hostId,
+        );
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        if (useAuthStore.getState().contextMetadata?.userId !== userId) return;
+        // The claim confirms this generation even when the first read hits an older server.
+        const query = queryClient.getQueryCache().build(
+          queryClient,
+          queryClient.defaultQueryOptions<ClaimPlacement | null>({
+            queryKey,
+            gcTime: Infinity,
+            meta: signInReadMeta(userId, null),
+          }),
+        );
+        query.setData(
+          newerPlacement(query.state.data, {
+            state: "wanted",
+            generation: choice.personalAt + 1,
+          }),
+          { manual: true },
+        );
+      }
+      onClaimed?.();
+    },
     onSettled: (_data, _error, choice) => {
       const hostId = typeof choice === "string" ? choice : choice.hostId;
       void queryClient.invalidateQueries({

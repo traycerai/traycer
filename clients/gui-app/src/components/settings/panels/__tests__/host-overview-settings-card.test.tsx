@@ -505,6 +505,37 @@ describe("<HostOverviewSettingsCard />", () => {
       },
     ]);
   });
+  it("keeps a confirmed join through an older server read and trusts cancellation itself", async () => {
+    let first = true;
+    authnFixture = fakeEnvironmentCloud((req) => {
+      if (req.method === "POST")
+        return { status: 200, body: { state: "local", generation: 8 } };
+      if (!first) return { status: 404, body: null };
+      first = false;
+      return { status: 200, body: { state: "wanted", generation: 8 } };
+    });
+    const client = renderCard(
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
+      {},
+    );
+    await screen.findByText("Joins Personal when it's back online");
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["auth", "claim-placement"] });
+    });
+    expect(
+      client
+        .getQueriesData({ queryKey: ["auth", "claim-placement"] })
+        .map(([, value]) => value),
+    ).toEqual([{ state: "wanted", generation: 8 }]);
+    fireEvent.click(screen.getByRole("button", { name: "Keep it local" }));
+    await screen.findByText("Move to Personal…");
+    expect(
+      authnFixture.requests.filter((req) => req.method === "POST"),
+    ).toHaveLength(1);
+  });
   it("returns a refused join to the ordinary Personal move", async () => {
     authnFixture = fakeEnvironmentCloud({
       status: 200,

@@ -42,11 +42,13 @@ export const authQueryKeys = {
     hostId: string | null,
     environmentId: string,
   ) => ["auth", "claim-offer", auth, userId, hostId, environmentId] as const,
+  claimPlacementsFor: (userId: string) =>
+    ["auth", "claim-placement", userId] as const,
   claimPlacement: (
     auth: object | null,
     userId: string | null,
     hostId: string,
-  ) => ["auth", "claim-placement", auth, userId, hostId] as const,
+  ) => ["auth", "claim-placement", userId, auth, hostId] as const,
   teamComputers: (
     auth: object | null,
     userId: string | null,
