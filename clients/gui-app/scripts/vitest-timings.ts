@@ -8,14 +8,20 @@
  *   gh run download <run id> --repo traycerai/traycer \
  *     --pattern 'junit-traycer-clients-gui-app-*-of-*' --dir /tmp/gui-junit
  *   bun scripts/vitest-timings.ts /tmp/gui-junit
+ *
+ * Refresh it when a run's slowest shard is well above its median one: that is
+ * what a slow suite added since the last refresh looks like. Nothing breaks in
+ * the meantime; a stale file costs balance, never coverage.
  */
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { junitFileDurationsMs } from "../../../protocol/scripts/test-budget.ts";
-import { type FileTimings } from "./browser-test-shard-plan.ts";
-import { VITEST_TIMINGS_PATH } from "./vitest-shard-sequencer.ts";
+import {
+  type FileTimings,
+  VITEST_TIMINGS_PATH,
+} from "./browser-test-shard-plan.ts";
 
 const UNHANDLED_ERRORS_SUITE = "vitest unhandled errors";
 const WHOLE_RUN_MIN_FILES = 1_000;

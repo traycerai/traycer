@@ -1,12 +1,12 @@
 import { readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { relative } from "node:path";
 import { BaseSequencer, type TestSpecification } from "vitest/node";
 
-import { type FileTimings, planShards } from "./browser-test-shard-plan.ts";
-
-const GUI_APP_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-export const VITEST_TIMINGS_PATH = join(GUI_APP_ROOT, "test-timings.json");
+import {
+  type FileTimings,
+  planShards,
+  VITEST_TIMINGS_PATH,
+} from "./browser-test-shard-plan.ts";
 
 const TIMINGS = JSON.parse(
   readFileSync(VITEST_TIMINGS_PATH, "utf8"),
