@@ -237,7 +237,7 @@ test.describe("tablet 820x1180, touch", () => {
     isMobile: true,
   });
 
-  test("the touch overlay opens without drawing desktop message actions or moving the rows", async ({
+  test("the touch overlay opens without drawing a top pill or moving the rows", async ({
     page,
   }) => {
     await openFixture(page);

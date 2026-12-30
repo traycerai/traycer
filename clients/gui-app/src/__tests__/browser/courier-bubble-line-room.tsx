@@ -48,10 +48,6 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useChatDrafts } from "@/stores/task-bots/chat-draft-store";
 import { WAITING_STATUS_LABEL } from "@/stores/composer/chat-store";
-import {
-  WaitingSendContext,
-  type WaitingSend,
-} from "@/components/chat/waiting-send-context";
 import type {
   ApprovalSegment,
   ChatMessage,
@@ -155,8 +151,6 @@ const MENTION =
   new URLSearchParams(window.location.search).get("mention") === "1";
 const SCENE = new URLSearchParams(window.location.search).get("scene");
 const SIDE_SCENE = SCENE === "side";
-/** `?scene=action-edges`: own bubbles with a reaction, thread chip, and Send now. */
-const ACTION_EDGES_SCENE = SCENE === "action-edges";
 /**
  * `?scene=reply`: a bot's bubble, a line for a message another bot sent, and
  * right under it the person's reply to that first bubble.
@@ -180,8 +174,7 @@ const CAPSULE_CURRENT_REACTION: CourierReactionEmoji =
  * a code block, in a pane with a header and a composer, `?width=<px>` wide.
  */
 const WIDTHS_SCENE = SCENE === "widths";
-const HAS_PANE_CHROME =
-  SIDE_SCENE || ACTION_EDGES_SCENE || CAPSULE_SCENE || WIDTHS_SCENE;
+const HAS_PANE_CHROME = SIDE_SCENE || CAPSULE_SCENE || WIDTHS_SCENE;
 /** `?extra=1`: a one-word bot bubble and a bot bubble with a link after the first bot bubble, and a long bot bubble last. */
 const EXTRA_ROWS =
   new URLSearchParams(window.location.search).get("extra") === "1";
@@ -189,13 +182,6 @@ const PANE_WIDTH = Number.parseInt(
   new URLSearchParams(window.location.search).get("width") ?? "",
   10,
 );
-const FIXTURE_FONT_SIZE_PARAM = new URLSearchParams(window.location.search).get(
-  "font",
-);
-const FIXTURE_FONT_SIZE = Number(FIXTURE_FONT_SIZE_PARAM);
-if (FIXTURE_FONT_SIZE_PARAM !== null && Number.isFinite(FIXTURE_FONT_SIZE)) {
-  useSettingsStore.getState().setUiFontSize(FIXTURE_FONT_SIZE);
-}
 /**
  * `?scope=late`: the bot's chat is not known to the session until
  * `bindScope()`, so the bubbles stand drawn with no actions and gain them
@@ -237,27 +223,7 @@ const WIDTHS_REACTIONS: CourierReactions = {
     ],
   ]),
 };
-const ACTION_EDGES_REACTIONS: CourierReactions = {
-  ...NO_COURIER_REACTIONS,
-  botReactionByMessageId: new Map([
-    ["message-21", "👍" as CourierReactionEmoji],
-  ]),
-};
-const ACTION_EDGES_WAITING_SEND: WaitingSend = {
-  open: () => undefined,
-  offers: new Map([
-    [
-      "edge-own-waiting",
-      {
-        queueItemId: "edge-own-waiting",
-        action: "send_now",
-        pending: false,
-      },
-    ],
-  ]),
-};
 function sceneReactions(): CourierReactions {
-  if (ACTION_EDGES_SCENE) return ACTION_EDGES_REACTIONS;
   if (CAPSULE_SCENE) return CAPSULE_REACTIONS;
   if (WIDTHS_SCENE) return WIDTHS_REACTIONS;
   return NO_COURIER_REACTIONS;
@@ -729,29 +695,7 @@ function widthsConversation(): ChatMessage[] {
   ];
 }
 
-/** Own messages with each accessory that needs to keep its right edge. */
-function actionEdgesConversation(): ChatMessage[] {
-  const at = (minutes: number): number => START + minutes * MINUTE_MS;
-  return [
-    {
-      ...personRow(21, at(0), "Own message with a reaction"),
-      persistentMessageId: "edge-own-reaction",
-    },
-    {
-      ...personRow(22, at(1), "Own message with a thread chip"),
-      persistentMessageId: "edge-own-thread",
-    },
-    {
-      ...personRow(23, at(2), "Own message waiting to send now"),
-      persistentMessageId: "edge-own-waiting",
-      statusLabel: WAITING_STATUS_LABEL,
-      waitingForTurn: { queueItemId: "edge-own-waiting" },
-    },
-  ];
-}
-
 function conversation(): ChatMessage[] {
-  if (ACTION_EDGES_SCENE) return actionEdgesConversation();
   if (WIDTHS_SCENE) return widthsConversation();
   if (SIDE_SCENE) return sideConversation();
   if (CAPSULE_SCENE) return capsuleConversation();
@@ -937,8 +881,8 @@ const BOT_CHATS = [
     createdAt: 1,
     updatedAt: 1,
   }),
-  // The viewer's thread from a bubble, which shows as its chip.
-  ...(SIDE_SCENE || ACTION_EDGES_SCENE
+  // The viewer's thread from the "Threaded" bubble, which shows as its chip.
+  ...(SIDE_SCENE
     ? [
         chatProjection(THREAD_CHAT_ID, {
           title: "Check the notes",
@@ -946,7 +890,7 @@ const BOT_CHATS = [
           userId: VIEWER_ID,
           chatKind: "thread",
           threadOf: CHAT_ID,
-          anchorMessageId: ACTION_EDGES_SCENE ? "message-22" : "threaded",
+          anchorMessageId: "threaded",
           createdAt: 2,
           updatedAt: 2,
         }),
@@ -1220,20 +1164,12 @@ function Conversation(): ReactNode {
       </CourierSkinContext>
     </CourierTeamChatContext>
   );
-  const withReactions =
-    REACT || CAPSULE_SCENE || WIDTHS_SCENE || ACTION_EDGES_SCENE ? (
-      <CourierReactionsContext value={REACTIONS_VALUE}>
-        {skinned}
-      </CourierReactionsContext>
-    ) : (
-      skinned
-    );
-  return ACTION_EDGES_SCENE ? (
-    <WaitingSendContext value={ACTION_EDGES_WAITING_SEND}>
-      {withReactions}
-    </WaitingSendContext>
+  return REACT || CAPSULE_SCENE || WIDTHS_SCENE ? (
+    <CourierReactionsContext value={REACTIONS_VALUE}>
+      {skinned}
+    </CourierReactionsContext>
   ) : (
-    withReactions
+    skinned
   );
 }
 

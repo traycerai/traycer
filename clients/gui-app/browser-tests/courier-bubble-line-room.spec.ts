@@ -47,6 +47,7 @@ async function heightsOfRowsOf(
 
 interface PillReading {
   readonly pillHeight: number;
+  readonly topOffset: number;
   readonly sideGap: number;
   readonly firstLineOverlap: boolean;
   readonly authorElements: number;
@@ -70,6 +71,10 @@ async function readPill(subject: Subject): Promise<PillReading> {
       throw new Error("no pill or bubble");
     const p = pill.getBoundingClientRect();
     const b = bubble.getBoundingClientRect();
+    const groupRect = pillGroup.getBoundingClientRect();
+    const bubbleStartsAtColumnStart =
+      b.left - groupRect.left < groupRect.right - b.right;
+    const fitsInside = b.width >= p.width + 40;
     const textRects = (root: Element, requireFirstLine: boolean): DOMRect[] => {
       const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
       const rects: DOMRect[] = [];
@@ -134,7 +139,10 @@ async function readPill(subject: Subject): Promise<PillReading> {
       : Number.NaN;
     return {
       pillHeight: p.height,
-      sideGap: p.left - b.right,
+      topOffset: p.top - b.top,
+      sideGap: bubbleStartsAtColumnStart
+        ? b.right - (fitsInside ? p.right : p.left)
+        : (fitsInside ? p.left : p.right) - b.left,
       firstLineOverlap,
       authorElements: authors.length,
       authorIntersections,
@@ -144,7 +152,7 @@ async function readPill(subject: Subject): Promise<PillReading> {
   });
 }
 
-async function expectSidePill(
+async function expectTopPill(
   subject: Subject,
   bubbleCase: BubbleCase,
   testInfo: TestInfo,
@@ -156,7 +164,8 @@ async function expectSidePill(
   });
   expect(reading.firstLineOverlap, JSON.stringify(reading)).toBe(false);
   expect(Math.abs(reading.pillHeight - 32)).toBeLessThanOrEqual(1);
-  expect(Math.abs(reading.sideGap - 6)).toBeLessThanOrEqual(1);
+  expect(Math.abs(reading.topOffset + 19)).toBeLessThanOrEqual(1);
+  expect(Math.abs(reading.sideGap - 20)).toBeLessThanOrEqual(1);
   if (bubbleCase.onItsWay) {
     // While held by the host, the corner shows the waiting bar in place of the time
     // (no "waiting for" text); the bar is drawn over the bubble.
@@ -196,8 +205,8 @@ async function setTheme(page: Page, mode: "light" | "dark"): Promise<void> {
   await nextFrames(page, 4);
 }
 
-/** Keeps the bubble's actions away from the list's clipped top edge. */
-async function keepActionsBelowListTop(subject: Subject): Promise<void> {
+/** Makes room for the pill to rise into view without covering the bubble. */
+async function makeRoomAbove(subject: Subject): Promise<void> {
   await subject.bubble.evaluate((bubble) => {
     const scroller = document.querySelector<HTMLElement>(
       '[data-testid="chat-messages-scroll"]',
@@ -211,7 +220,7 @@ async function keepActionsBelowListTop(subject: Subject): Promise<void> {
   await nextFrames(subject.group.page(), 4);
 }
 
-/** Hovers the bubble's text area to show its side actions. */
+/** Hovers the bubble's text area below the top pill. */
 async function hoverBubble(subject: Subject): Promise<void> {
   await subject.bubble.hover({ position: { x: 30, y: 20 } });
 }
@@ -257,14 +266,14 @@ test.describe("desktop 1000x900", () => {
       await openFixture(page);
       const subject = await subjectOf(page, bubbleCase);
       await expect(subject.pill).toHaveCSS("position", "sticky");
-      await keepActionsBelowListTop(subject);
+      await makeRoomAbove(subject);
       const rowsBefore = await rowBoxes(page);
 
       await hoverBubble(subject);
       await expectActionsShown(subject.actions);
       await nextFrames(page, 4);
 
-      await expectSidePill(subject, bubbleCase, testInfo);
+      await expectTopPill(subject, bubbleCase, testInfo);
       expect(await rowBoxes(page)).toEqual(rowsBefore);
       if (bubbleCase === FOOTER_CASE) {
         await picture(page, testInfo, "pill-review-footer");
@@ -275,13 +284,12 @@ test.describe("desktop 1000x900", () => {
     });
   }
 
-  test("keyboard focus: the answered question's bubble reaches its right-side actions clear of the card", async ({
+  test("keyboard focus: the answered question's bubble opens its pill clear of the card", async ({
     page,
   }, testInfo) => {
-    await page.setViewportSize({ width: 1280, height: 900 });
     await openFixture(page);
     const subject = await subjectOf(page, ANSWERED_CASE);
-    await keepActionsBelowListTop(subject);
+    await makeRoomAbove(subject);
     const rowsBefore = await rowBoxes(page);
 
     // From the bubble, which is not in the tab order itself, real Tab presses
@@ -291,7 +299,7 @@ test.describe("desktop 1000x900", () => {
     await expectActionsShown(subject.actions);
     await nextFrames(page, 4);
 
-    await expectSidePill(subject, ANSWERED_CASE, testInfo);
+    await expectTopPill(subject, ANSWERED_CASE, testInfo);
     expect(await rowBoxes(page)).toEqual(rowsBefore);
   });
 
@@ -305,12 +313,12 @@ test.describe("desktop 1000x900", () => {
         await setTheme(page, mode);
         const subject = await subjectOf(page, bubbleCase);
 
-        await keepActionsBelowListTop(subject);
+        await makeRoomAbove(subject);
         await hoverBubble(subject);
         await expectActionsShown(subject.actions);
         await nextFrames(page, 4);
 
-        await expectSidePill(subject, bubbleCase, testInfo);
+        await expectTopPill(subject, bubbleCase, testInfo);
         await picture(page, testInfo, `pill-${label}-${mode}`);
       });
     }
@@ -356,11 +364,11 @@ test.describe("desktop 1000x900", () => {
     ];
     for (const bubbleCase of afterCases) {
       const part = await subjectOf(page, bubbleCase);
-      await keepActionsBelowListTop(part);
+      await makeRoomAbove(part);
       await hoverBubble(part);
       await expectActionsShown(part.actions);
       await nextFrames(page, 4);
-      await expectSidePill(part, bubbleCase, testInfo);
+      await expectTopPill(part, bubbleCase, testInfo);
       await page.mouse.move(1, 1);
     }
   });
@@ -414,7 +422,7 @@ test.describe("group chat, desktop 1000x900", () => {
       await expectActionsShown(subject.actions);
       await nextFrames(page, 4);
 
-      const reading = await expectSidePill(subject, bubbleCase, testInfo);
+      const reading = await expectTopPill(subject, bubbleCase, testInfo);
       expect(reading.authorElements).toBeGreaterThan(0);
       expect(reading.authorIntersections).toBe(0);
       expect(await rowBoxes(page)).toEqual(rowsBefore);

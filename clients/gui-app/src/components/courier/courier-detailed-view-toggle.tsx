@@ -50,12 +50,6 @@ const FLOATING_EYE_GAP_PX = 6;
 /** The eye's distance from the pane's right edge. */
 const FLOATING_EYE_EDGE_PX = 4;
 
-/**
- * The eye's lower edge from the top of the conversation, set on the pane: the
- * actions of a tall message hold just below it (`courier-bubble-actions.tsx`).
- */
-const EYE_BOTTOM = "--courier-eye-bottom";
-
 /** The chat whose view the eye floating over its conversation switches. */
 export function CourierViewEyeScope(props: {
   readonly chatId: string;
@@ -115,7 +109,6 @@ export function CourierFloatingEye(props: {
     top: FLOATING_EYE_GAP_PX,
     right: FLOATING_EYE_EDGE_PX,
     fits: true,
-    bottomInConversation: 0,
   });
   const place = useCallback(
     (holder: HTMLDivElement | null) => {
@@ -123,14 +116,14 @@ export function CourierFloatingEye(props: {
       const pane = holder.parentElement;
       if (pane === null) return;
       const reposition = (): void => {
-        const next = floatingEyeSpot({
-          pane,
-          eye: holder,
-          dock,
-          railOnRight: minimapSide === "right",
-        });
-        setSpot(next);
-        pane.style.setProperty(EYE_BOTTOM, `${next.bottomInConversation}px`);
+        setSpot(
+          floatingEyeSpot({
+            pane,
+            eye: holder,
+            dock,
+            railOnRight: minimapSide === "right",
+          }),
+        );
       };
       reposition();
       let frame = 0;
@@ -178,7 +171,6 @@ export function CourierFloatingEye(props: {
         cancelAnimationFrame(frame);
         observer.disconnect();
         drawn.disconnect();
-        pane.style.removeProperty(EYE_BOTTOM);
       };
     },
     [findOpen, dock, minimapSide],
@@ -265,8 +257,6 @@ interface FloatingEyeSpot {
   readonly right: number;
   /** Whether it fits above the dock; it is not drawn where it does not. */
   readonly fits: boolean;
-  /** Its lower edge from the top of the conversation, px. */
-  readonly bottomInConversation: number;
 }
 
 /**
@@ -316,12 +306,7 @@ function floatingEyeSpot(input: {
   const fits =
     dock === null ||
     eyeBottom + FLOATING_EYE_GAP_PX <= dock.getBoundingClientRect().top;
-  return {
-    top,
-    right,
-    fits,
-    bottomInConversation: top + size - conversationTop,
-  };
+  return { top, right, fits };
 }
 
 /**

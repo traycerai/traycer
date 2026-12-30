@@ -129,10 +129,7 @@ import {
   useCourierPointerBubbles,
   useCourierTouchLine,
 } from "@/components/courier/use-courier-touch-line";
-import {
-  COURIER_DOTS_INSET,
-  COURIER_PERSON_BUBBLE_WIDTH,
-} from "@/components/courier/courier-cards";
+import { COURIER_PERSON_BUBBLE_WIDTH } from "@/components/courier/courier-cards";
 import {
   CourierStampedBubble,
   type CourierBubbleWaiting,
@@ -765,6 +762,7 @@ function ExternalEventDisplayView(props: {
 }): ReactNode {
   const { message, sender, event } = props;
   const [card, setCard] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const courierSkin = useCourierSkin();
   const touch = useCourierTouchLine();
   const scoped = useCourierChatScope() !== null;
@@ -781,11 +779,13 @@ function ExternalEventDisplayView(props: {
     author: userMessageReplyAuthor(message),
     shownSentAt: userMessageShownSentAt(message),
     bubble: card,
+    column,
   };
   return (
     // Nobody in this chat wrote it, so it stands where the others' messages do.
     <CourierOtherPersonContext value>
       <div
+        ref={setColumn}
         className={userMessageColumnClass(courierSkin, true)}
         data-user-message-display=""
         data-courier-bubble-group=""
@@ -835,6 +835,7 @@ function WebhookMessageDisplayView(props: {
 }): ReactNode {
   const { message, request } = props;
   const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   const courierSkin = useCourierSkin();
   const scoped = useCourierChatScope() !== null;
   const touch = useCourierTouchLine();
@@ -853,11 +854,13 @@ function WebhookMessageDisplayView(props: {
     author: parts.name,
     shownSentAt,
     bubble: box,
+    column,
   };
   return (
     // It stands at the row's start in every chat, and so do its actions.
     <CourierOtherPersonContext value>
       <div
+        ref={setColumn}
         className={userMessageColumnClass(courierSkin, true)}
         data-user-message-display=""
         data-courier-bubble-group=""
@@ -926,7 +929,6 @@ function RequestAnswerBubble(props: {
   const columnClass = cn(
     "flex w-full min-w-0 flex-col",
     otherPerson ? "items-start" : "items-end",
-    courierSkin && COURIER_DOTS_INSET,
   );
   const words = (
     <RequestAnswerContent messageId={props.messageId} recorded={recorded} />
@@ -1023,6 +1025,7 @@ function ActionableRequestAnswer(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   // Read once for the frame and its focus: off a touch screen the frame keeps
   // a pointer's width, as `useCourierPointerBubbles` has a person's own
   // bubble do in a bot's conversation.
@@ -1039,9 +1042,11 @@ function ActionableRequestAnswer(props: {
     details: false,
     shownSentAt: props.sentAt,
     bubble,
+    column,
   };
   return (
     <div
+      ref={setColumn}
       className={cn(props.columnClass, "group/courier-bubble")}
       data-user-message-display=""
       data-request-answer=""
@@ -1594,6 +1599,7 @@ function UserMessageDisplayView({
 }): ReactNode {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const [column, setColumn] = useState<HTMLDivElement | null>(null);
   // Null until measured, and capped until then: the transcript measures a row
   // in the commit that mounts it, and one first drawn at its full height moves
   // the reader by that height.
@@ -1687,10 +1693,12 @@ function UserMessageDisplayView({
     author: userMessageReplyAuthor(message),
     shownSentAt: userMessageShownSentAt(message),
     bubble,
+    column,
   };
 
   return (
     <div
+      ref={setColumn}
       className={userMessageColumnClass(courierSkin, otherPerson)}
       data-user-message-display=""
       data-courier-bubble-group=""
@@ -1972,7 +1980,7 @@ function userMessageColumnClass(
   return cn(
     "group/user-message flex min-w-0 w-full flex-col",
     otherPerson ? "items-start" : "items-end",
-    courierSkin && cn("group/courier-bubble", COURIER_DOTS_INSET),
+    courierSkin && "group/courier-bubble",
   );
 }
 
@@ -2124,6 +2132,8 @@ interface UserMessageCourierInput {
   readonly shownSentAt: number;
   /** The bubble's frame, beside which its actions stand. */
   readonly bubble: HTMLElement | null;
+  /** The column the bubble stands in, where the room beside it is measured. */
+  readonly column: HTMLElement | null;
 }
 
 /** Who a reply to a person's message names, as the viewer sees it. */
@@ -2199,6 +2209,7 @@ function CourierUserMessageActionsLine(props: {
       align={props.align}
       actions={userMessageCourierLineActions(props.scope, input, more)}
       bubble={input.bubble}
+      column={input.column}
     />
   );
 }
@@ -2410,7 +2421,13 @@ function ShowMoreToggle({
   return (
     // The time in a bot's conversation takes its own line after it, and the
     // room the text keeps for the time stays whether it is drawn or not.
-    <div data-courier-stamp-skip="" className="mt-1 flex justify-center">
+    // The capsule of a bubble's actions never stands over it
+    // (`data-courier-capsule-stop`).
+    <div
+      data-courier-stamp-skip=""
+      data-courier-capsule-stop=""
+      className="mt-1 flex justify-center"
+    >
       <Button
         type="button"
         variant="muted"
@@ -2499,10 +2516,7 @@ function CourierUserMessageEditor({
   const phone = useIsMobileViewport();
   return (
     <div
-      className={cn(
-        "flex w-full min-w-0 flex-col items-end gap-1.5",
-        COURIER_DOTS_INSET,
-      )}
+      className="flex w-full min-w-0 flex-col items-end gap-1.5"
       data-courier-user-message-editor=""
     >
       <div className={cn("w-full min-w-0", !phone && "max-w-[86%]")}>

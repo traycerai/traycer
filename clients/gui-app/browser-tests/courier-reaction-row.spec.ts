@@ -6,30 +6,24 @@ import {
   groupOf,
 } from "./support/courier-bubble-line.ts";
 
-function capsuleUrl(current: "thumbs-up" | "party"): string {
+function capsuleUrl(width: number, current: "thumbs-up" | "party"): string {
   const currentParam = current === "party" ? "&current=party" : "";
-  return `${fixture("courier-bubble-line-room")}?scene=capsule&react=1&width=1200${currentParam}`;
-}
-
-async function openCapsule(
-  page: Page,
-  current: "thumbs-up" | "party",
-): Promise<void> {
-  await page.goto(capsuleUrl(current), { waitUntil: "commit" });
-  await page.waitForFunction(
-    () => window.__courierBubbleLineRoom?.ready === true,
-  );
+  return `${fixture("courier-bubble-line-room")}?scene=capsule&react=1&width=${String(width)}${currentParam}`;
 }
 
 async function openReactRow(
   page: Page,
   options: {
+    readonly width: number;
     readonly text: string;
     readonly index: number;
     readonly current: "thumbs-up" | "party";
   },
 ): Promise<Locator> {
-  await openCapsule(page, options.current);
+  await page.goto(capsuleUrl(options.width, options.current));
+  await page.waitForFunction(
+    () => window.__courierBubbleLineRoom?.ready === true,
+  );
   const react = page
     .getByRole("button", { name: "React", exact: true })
     .nth(options.index);
@@ -72,8 +66,7 @@ async function actionPillGeometry(pill: Locator) {
       top: line.top,
       right: line.right,
       bottom: line.bottom,
-      gap: line.left - message.right,
-      topOffset: line.top - message.top,
+      edgeOffset: line.bottom - message.top,
     };
   });
 }
@@ -81,16 +74,16 @@ async function actionPillGeometry(pill: Locator) {
 test.describe("desktop reaction row", () => {
   test.setTimeout(10_000);
   test.use({
-    viewport: { width: 1440, height: 800 },
+    viewport: { width: 1100, height: 800 },
     isMobile: false,
     hasTouch: false,
     deviceScaleFactor: 1,
   });
 
-  test("keeps the reaction row in the list at its top without moving messages, picks once, and returns focus", async ({
+  test("flips below React at the list top without moving messages, picks once, and returns focus", async ({
     page,
   }) => {
-    await openCapsule(page, "thumbs-up");
+    await page.goto(capsuleUrl(720, "thumbs-up"));
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();
@@ -102,8 +95,7 @@ test.describe("desktop reaction row", () => {
     await expectActionsShown(actionPill);
     const before = await rowAndScrollGeometry(page);
     const beforePill = await actionPillGeometry(actionPill);
-    expect(beforePill.gap).toBeCloseTo(6, 0);
-    expect(beforePill.topOffset).toBeCloseTo(7, 0);
+    expect(Math.abs(beforePill.edgeOffset - 13)).toBeLessThanOrEqual(1);
     const triggerBox = await react.boundingBox();
     if (triggerBox === null) throw new Error("React has no box");
     await page.mouse.click(
@@ -165,10 +157,9 @@ test.describe("desktop reaction row", () => {
           (geometry.trigger.left + geometry.trigger.right) / 2,
       ),
     ).toBeLessThanOrEqual(2);
-    expect(geometry.picker.bottom).toBeLessThanOrEqual(
-      geometry.trigger.top + 1,
-    );
-    expect(geometry.picker.top).toBeGreaterThanOrEqual(geometry.list.top);
+    expect(
+      Math.abs(geometry.picker.top - geometry.trigger.bottom - 7),
+    ).toBeLessThanOrEqual(1);
     expect(geometry.picker.left).toBeGreaterThanOrEqual(geometry.list.left + 8);
     expect(geometry.picker.right).toBeLessThanOrEqual(geometry.list.right - 8);
     const afterOpen = await rowAndScrollGeometry(page);
@@ -196,7 +187,10 @@ test.describe("desktop reaction row", () => {
   test("the current reaction key removes it and Escape returns focus", async ({
     page,
   }) => {
-    await openCapsule(page, "thumbs-up");
+    await page.goto(capsuleUrl(720, "thumbs-up"));
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
     const trigger = page
       .getByRole("button", { name: "React", exact: true })
       .nth(1);
@@ -238,7 +232,7 @@ test.describe("desktop reaction row", () => {
 test.describe("reaction row keyboard and dismissal", () => {
   test.setTimeout(10_000);
   test.use({
-    viewport: { width: 1440, height: 800 },
+    viewport: { width: 1100, height: 800 },
     isMobile: false,
     hasTouch: false,
     deviceScaleFactor: 1,
@@ -247,7 +241,10 @@ test.describe("reaction row keyboard and dismissal", () => {
   test("React opens the row on its current key and arrows, Home, and End move focus", async ({
     page,
   }) => {
-    await openCapsule(page, "party");
+    await page.goto(capsuleUrl(720, "party"));
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .nth(1);
@@ -273,8 +270,9 @@ test.describe("reaction row keyboard and dismissal", () => {
   test("a small pointer scroll closes the row without refocusing an action", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1440, height: 380 });
+    await page.setViewportSize({ width: 1100, height: 380 });
     await openReactRow(page, {
+      width: 720,
       text: "I traced the missing rows to the nightly export.",
       index: 0,
       current: "thumbs-up",
@@ -312,8 +310,11 @@ test.describe("reaction row keyboard and dismissal", () => {
   test("a small keyboard scroll closes the row without changing the final scroll position", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1440, height: 380 });
-    await openCapsule(page, "thumbs-up");
+    await page.setViewportSize({ width: 1100, height: 380 });
+    await page.goto(capsuleUrl(720, "thumbs-up"));
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();
@@ -348,6 +349,7 @@ test.describe("reaction row keyboard and dismissal", () => {
     page,
   }) => {
     const react = await openReactRow(page, {
+      width: 720,
       text: "I traced the missing rows to the nightly export.",
       index: 0,
       current: "thumbs-up",
@@ -377,7 +379,10 @@ test.describe("reaction row keyboard and dismissal", () => {
   test("Tab and Shift+Tab leave the row in the React button's capsule order", async ({
     page,
   }) => {
-    await openCapsule(page, "thumbs-up");
+    await page.goto(capsuleUrl(720, "thumbs-up"));
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
     const group = groupOf(page, "I traced the missing rows");
     const react = group.getByRole("button", { name: "React", exact: true });
     await group.getByText("I traced the missing rows").hover();
@@ -407,6 +412,7 @@ test.describe("reaction row keyboard and dismissal", () => {
     page,
   }) => {
     const react = await openReactRow(page, {
+      width: 720,
       text: "I traced the missing rows to the nightly export.",
       index: 0,
       current: "thumbs-up",
@@ -425,6 +431,7 @@ test.describe("reaction row keyboard and dismissal", () => {
     page,
   }) => {
     const react = await openReactRow(page, {
+      width: 720,
       text: "I traced the missing rows to the nightly export.",
       index: 0,
       current: "thumbs-up",
@@ -476,11 +483,93 @@ test.describe("reaction row keyboard and dismissal", () => {
     expect(hit).toBe("👀");
   });
 
+  for (const width of [260, 239]) {
+    test(`shrinks and evenly distributes all six keys at 20px text in a ${width}px pane`, async ({
+      page,
+    }) => {
+      await page.addInitScript(() => {
+        document.addEventListener(
+          "DOMContentLoaded",
+          () => {
+            document.documentElement.style.fontSize = "20px";
+          },
+          { once: true },
+        );
+      });
+      await openReactRow(page, {
+        width,
+        text: "All green.",
+        index: 2,
+        current: "thumbs-up",
+      });
+      expect(
+        await page.evaluate(
+          () => getComputedStyle(document.documentElement).fontSize,
+        ),
+      ).toBe("20px");
+      const row = page.getByTestId("courier-reaction-row");
+      await row.evaluate(async (element) => {
+        await Promise.all(
+          element.getAnimations().map((animation) => animation.finished),
+        );
+      });
+      const list = page.locator('[data-testid="chat-messages-scroll"]');
+      const listBox = await list.boundingBox();
+      const rowBox = await row.boundingBox();
+      if (listBox === null || rowBox === null)
+        throw new Error("list or reaction row has no box");
+      expect(rowBox.x).toBeGreaterThanOrEqual(listBox.x + 8 - 0.5);
+      expect(rowBox.x + rowBox.width).toBeLessThanOrEqual(
+        listBox.x + listBox.width - 8 + 0.5,
+      );
+      const choices = row.getByTestId("courier-reaction-choice");
+      await expect(choices).toHaveCount(6);
+      const boxes = await choices.evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const box = button.getBoundingClientRect();
+          return {
+            left: box.left,
+            right: box.right,
+            width: box.width,
+            top: box.top,
+          };
+        }),
+      );
+      const widths = boxes.map((box) => box.width);
+      for (const choiceWidth of widths) {
+        expect(Math.abs(choiceWidth - (widths[0] ?? 0))).toBeLessThanOrEqual(
+          0.5,
+        );
+      }
+      const centersHitKeys = await page.evaluate(() => {
+        const keys = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            "[data-courier-reaction-choice]",
+          ),
+        );
+        return keys.map((key) => {
+          const box = key.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            box.left + box.width / 2,
+            box.top + box.height / 2,
+          );
+          return (
+            hit
+              ?.closest("[data-courier-reaction-choice]")
+              ?.getAttribute("data-courier-reaction-choice") ?? null
+          );
+        });
+      });
+      expect(centersHitKeys).toEqual(["👍", "👀", "✅", "🎉", "❤️", "😄"]);
+    });
+  }
+
   test("the reaction row remains visible in light and dark themes", async ({
     page,
   }) => {
     const row = page.getByTestId("courier-reaction-row");
     await openReactRow(page, {
+      width: 720,
       text: "I traced the missing rows to the nightly export.",
       index: 0,
       current: "thumbs-up",
@@ -494,7 +583,12 @@ test.describe("reaction row keyboard and dismissal", () => {
   });
 
   test("a second activation on React closes the row", async ({ page }) => {
-    await openCapsule(page, "thumbs-up");
+    await page.goto(
+      `${fixture("courier-bubble-line-room")}?scene=capsule&react=1&width=720`,
+    );
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();
@@ -514,11 +608,99 @@ test.describe("reaction row keyboard and dismissal", () => {
     await expect(page.getByTestId("courier-reaction-row")).toHaveCount(0);
   });
 
+  for (const width of [420, 340] as const) {
+    test(`keeps the reaction row inside the list at ${width}px pane width`, async ({
+      page,
+    }) => {
+      await page.goto(
+        `${fixture("courier-bubble-line-room")}?scene=capsule&react=1&width=${String(width)}`,
+      );
+      await page.waitForFunction(
+        () => window.__courierBubbleLineRoom?.ready === true,
+      );
+      const react = page
+        .getByRole("button", { name: "React", exact: true })
+        .first();
+      // The actions stand on the bubble's top edge: a reader's wheel brings
+      // that edge into view, as the list follows its end until one does.
+      const list = page.getByTestId("chat-messages-scroll");
+      const listBox = await list.boundingBox();
+      if (listBox === null) throw new Error("the list has no box");
+      await page.mouse.move(listBox.x + 20, listBox.y + 100);
+      await page.mouse.wheel(0, -2000);
+      await expect
+        .poll(() => list.evaluate((element) => element.scrollTop))
+        .toBe(0);
+      await page
+        .getByText("I traced the missing rows to the nightly export.")
+        .hover({ position: { x: 20, y: 10 } });
+      const box = await react.boundingBox();
+      if (box === null) throw new Error("React has no box");
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      const row = page.getByTestId("courier-reaction-row");
+      await expect(row).toBeVisible();
+      await row.evaluate(async (element) => {
+        await Promise.all(
+          element.getAnimations().map((animation) => animation.finished),
+        );
+      });
+      const measured = await page.evaluate(() => {
+        const element = (selector: string): Element => {
+          const found = document.querySelector(selector);
+          if (found === null) throw new Error(`missing ${selector}`);
+          return found;
+        };
+        const picker = element(
+          '[data-testid="courier-reaction-row"]',
+        ).getBoundingClientRect();
+        const list = element(
+          '[data-testid="chat-messages-scroll"]',
+        ).getBoundingClientRect();
+        return {
+          left: picker.left,
+          right: picker.right,
+          listLeft: list.left,
+          listRight: list.right,
+        };
+      });
+      expect(measured.left).toBeGreaterThanOrEqual(measured.listLeft + 8);
+      expect(measured.right).toBeLessThanOrEqual(measured.listRight - 8);
+      const group = groupOf(page, "I traced the missing rows");
+      const capsule = capsuleOf(group);
+      await expectActionsShown(capsule);
+      const choices = row.getByTestId("courier-reaction-choice");
+      await expect(choices).toHaveCount(6);
+      const choiceBoxes = await choices.evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const box = button.getBoundingClientRect();
+          return {
+            left: box.left,
+            right: box.right,
+            top: box.top,
+            bottom: box.bottom,
+          };
+        }),
+      );
+      expect(
+        choiceBoxes.every(
+          (box) =>
+            box.left >= measured.listLeft + 8 &&
+            box.right <= measured.listRight - 8,
+        ),
+      ).toBe(true);
+    });
+  }
+
   test("flips the row below React when the bubble reaches the list top", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1440, height: 380 });
-    await openCapsule(page, "thumbs-up");
+    await page.setViewportSize({ width: 1100, height: 380 });
+    await page.goto(
+      `${fixture("courier-bubble-line-room")}?scene=capsule&react=1&width=720`,
+    );
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();
@@ -558,8 +740,13 @@ test.describe("reaction row keyboard and dismissal", () => {
   test("the row closes when its message scrolls out of view", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1440, height: 380 });
-    await openCapsule(page, "thumbs-up");
+    await page.setViewportSize({ width: 1100, height: 380 });
+    await page.goto(
+      `${fixture("courier-bubble-line-room")}?scene=capsule&react=1&width=720`,
+    );
+    await page.waitForFunction(
+      () => window.__courierBubbleLineRoom?.ready === true,
+    );
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();

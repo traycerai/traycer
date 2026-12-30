@@ -98,11 +98,10 @@ async function showRequests(page: Page, scene: string): Promise<void> {
 }
 
 /** How far anything in the element reaches past its right edge. */
-function pastEdge(column: Locator, excludeSelector: string): Promise<number> {
-  return column.evaluate((element, excluded) => {
+function pastEdge(column: Locator): Promise<number> {
+  return column.evaluate((element) => {
     const edge = element.getBoundingClientRect().right;
     const reaches = Array.from(element.querySelectorAll("*"), (child) => {
-      if (excluded !== "" && child.closest(excluded) !== null) return 0;
       return child.getBoundingClientRect().right - edge;
     });
     // A cell keeps its text's own box in, so the painted words are measured
@@ -113,18 +112,17 @@ function pastEdge(column: Locator, excludeSelector: string): Promise<number> {
       const held = node.parentElement;
       if (held === null || getComputedStyle(held).overflowX !== "visible")
         continue;
-      if (excluded !== "" && held.closest(excluded) !== null) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
       const box = range.getBoundingClientRect();
       if (box.width > 0) words.push(box.right - edge);
     }
     return Math.max(
-      excluded === "" ? element.scrollWidth - element.clientWidth : 0,
+      element.scrollWidth - element.clientWidth,
       ...reaches,
       ...words,
     );
-  }, excludeSelector);
+  });
 }
 
 function rightEdge(element: Locator): Promise<number> {
@@ -193,7 +191,7 @@ test("webhook status and copy fields fit in a narrow chat", async ({
   const resumeBox = await boxOf(resume);
   expect(statusBox.width).toBeCloseTo(resumeBox.width, 0);
   expect(statusBox.y + statusBox.height).toBeLessThanOrEqual(resumeBox.y);
-  expect(await pastEdge(card, "")).toBeLessThanOrEqual(0.5);
+  expect(await pastEdge(card)).toBeLessThanOrEqual(0.5);
 });
 
 for (const width of [158, 390, 1280]) {
@@ -398,7 +396,7 @@ for (const form of [
       ).toBeVisible();
       await nextFrames(page, 2);
 
-      expect(await pastEdge(column, "")).toBeLessThanOrEqual(0.5);
+      expect(await pastEdge(column)).toBeLessThanOrEqual(0.5);
     });
 
     test("a request with unbroken words stays in its column", async ({
@@ -414,39 +412,10 @@ for (const form of [
       // The preview deliberately truncates its writer. Measure the request
       // itself, including the raw text revealed by Show all.
       const request = column.locator("[data-user-message-display]");
-      await request.hover();
-      const actions = request.locator("[data-courier-line]");
-      const scroller = column.getByTestId("chat-messages-scroll");
-      if (form.touch) {
-        await expect(actions).toHaveCount(0);
-      } else {
-        await expect(actions).toBeVisible();
-        const [requestBox, actionsBox, listBox] = await Promise.all([
-          boxOf(request),
-          boxOf(actions),
-          boxOf(scroller),
-        ]);
-        expect(actionsBox.x).toBeGreaterThanOrEqual(
-          requestBox.x + requestBox.width - 0.5,
-        );
-        expect(actionsBox.x + actionsBox.width).toBeLessThanOrEqual(
-          listBox.x + listBox.width + 0.5,
-        );
-      }
       expect(await rightEdge(request)).toBeLessThanOrEqual(
         await rightEdge(column),
       );
-      expect(
-        await pastEdge(
-          request,
-          form.touch ? "" : "[data-courier-capsule-rail]",
-        ),
-      ).toBeLessThanOrEqual(0.5);
-      expect(
-        await scroller.evaluate(
-          (element) => element.scrollWidth - element.clientWidth,
-        ),
-      ).toBe(0);
+      expect(await pastEdge(request)).toBeLessThanOrEqual(0.5);
     });
 
     test("the line and its cards line up with the message column beside the faces", async ({

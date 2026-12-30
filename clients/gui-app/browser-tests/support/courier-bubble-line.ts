@@ -98,23 +98,14 @@ export async function rowBoxes(page: Page): Promise<Record<string, string>> {
 
 /** Presses Tab, at most a few times, until the button named `name` holds focus. */
 export async function tabUntilFocused(page: Page, name: string): Promise<void> {
-  const seen: string[] = [];
   for (let press = 0; press < 4; press += 1) {
     await page.keyboard.press("Tab");
-    const focused = await page.evaluate(() => {
-      const element = document.activeElement;
-      if (element === null) return { label: null, description: "none" };
-      return {
-        label: element.getAttribute("aria-label"),
-        description: `${element.tagName.toLowerCase()}[${element.getAttribute("aria-label") ?? ""}]:${element.textContent.trim().slice(0, 40)}`,
-      };
-    });
-    seen.push(focused.description);
-    if (focused.label === name) return;
+    const focused = await page.evaluate(
+      () => document.activeElement?.getAttribute("aria-label") ?? null,
+    );
+    if (focused === name) return;
   }
-  throw new Error(
-    `Tab did not reach ${name} within 4 presses: ${seen.join(" → ")}`,
-  );
+  throw new Error(`Tab did not reach ${name} within 4 presses`);
 }
 
 /** The actions have faded in: the pill is what the reader sees. */

@@ -125,9 +125,6 @@ for (const layout of LAYOUTS) {
     test("offers Edit on the viewer's message but not the teammate's", async ({
       page,
     }) => {
-      if (!layout.touch) {
-        await page.setViewportSize({ width: 1440, height: layout.height });
-      }
       await openFixture(page, false);
 
       const teammate = page.locator(

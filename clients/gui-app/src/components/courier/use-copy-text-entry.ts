@@ -1,5 +1,4 @@
 import type { CourierBubbleMoreEntry } from "@/components/courier/courier-bubble-actions";
-import { useCourierButtonsFit } from "@/components/courier/use-courier-action-room";
 import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { toast } from "sonner";
@@ -22,13 +21,11 @@ function toastCopied(): void {
 
 /**
  * What a copy from a bubble's actions says once it lands: on a touch screen
- * and in the menu behind the three dots the actions close as it is taken, so a
- * toast says it; elsewhere the button itself shows a check.
+ * the actions close as it is taken, so a toast says it; elsewhere the button
+ * itself shows a check.
  */
 export function useCourierCopiedToast(): (() => void) | null {
-  const touch = useCourierTouchLine();
-  const buttonsFit = useCourierButtonsFit();
-  return touch || !buttonsFit ? toastCopied : null;
+  return useCourierTouchLine() ? toastCopied : null;
 }
 
 /** The More entry that copies `text` as plain text. */

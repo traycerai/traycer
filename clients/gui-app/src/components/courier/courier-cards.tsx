@@ -35,25 +35,13 @@ export const COURIER_BOT_BUBBLE = `${COURIER_BOT_CORNER} ${COURIER_BOT_OUTLINE} 
 export const COURIER_PERSON_FILL = "bg-foreground/6 dark:bg-foreground/12";
 
 /**
- * How much further in than the column's edge a message that reaches it ends,
- * so that the three dots fit at its right: what they lack there
- * (`CourierActionRoom`), nothing where the buttons fit or on a touch screen.
- * It holds the person's messages with what stands under them, and the cards
- * as wide as the column.
- */
-export const COURIER_DOTS_INSET = "pr-[var(--courier-dots-inset,0px)]";
-
-/**
  * A bubble's widest off a touch screen (`useCourierPointerBubbles`): its
  * column less 3rem on the side away from its sender, the bot's and the
  * person's alike, so a long message uses the room and still reads as standing
- * on its sender's side. The person's stands in a column that keeps
- * {@link COURIER_DOTS_INSET} and is as wide as without it, so its text wraps
- * the same.
+ * on its sender's side. Its actions take no room: they show on its top edge.
  */
 export const COURIER_BOT_BUBBLE_WIDTH = "max-w-[calc(100%_-_3rem)]";
-export const COURIER_PERSON_BUBBLE_WIDTH =
-  "max-w-[calc(100%_-_3rem_+_var(--courier-dots-inset,0px))]";
+export const COURIER_PERSON_BUBBLE_WIDTH = "max-w-[calc(100%_-_3rem)]";
 
 /**
  * The bot's message bubble, on the left. A `focusable` one takes focus from a

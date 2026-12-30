@@ -8,13 +8,14 @@ import {
 } from "./courier-bubble-line.ts";
 import { fixture, nextFrames } from "./fixtures.ts";
 
-// Off a phone, a bubble's actions stand beside its right edge without changing
-// row height or covering its content (fixture
-// `src/__tests__/browser/courier-bubble-line-room.tsx`: the real list under the
-// bubble view's skin, bubbles ending in each kind of content and followed by
-// each kind of item). On a phone a tap shows the actions over the list, in a
-// layer outside the rows, so no row moves for them either. Boxes and real
-// input, so a real browser.
+// A bubble's actions stand on its top edge without covering its first text
+// line (fixture `src/__tests__/browser/courier-bubble-line-room.tsx`: the
+// real list under the bubble view's skin, bubbles ending in each kind of
+// content and followed by each kind of item). Off a phone the capsule takes
+// no room: no row moves when it shows, and it stays clear of its own bubble's
+// content. On a phone a tap shows the
+// actions over the list, in a layer outside the rows, so no row moves for
+// them either. Boxes and real input, so a real browser.
 
 declare global {
   interface Window {
