@@ -25,9 +25,9 @@ import { useMutation } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   createArtifactExport,
+  serializeArtifactMarkdown,
   type ArtifactExportFormat,
 } from "@/lib/artifacts/artifact-export";
-import { markdownSerializerForExport } from "@/lib/artifacts/export-markdown";
 import { arrangeArtifactExport } from "@/lib/artifacts/artifact-export-selection";
 import { exportIsTheRemedy } from "@/lib/epic-export-remedy";
 import {
@@ -367,11 +367,6 @@ function useWholeListExport(source: "host" | "recovery") {
                     : `“${artifact.title}”, nested under “${nestedUnder}”, is still loading.`,
                 );
               };
-              const serialize = markdownSerializerForExport(
-                input.format,
-                input.archive,
-                picked.length,
-              );
               for (const artifact of picked) {
                 checkAuthority();
                 // A stale menu must not try to lease an object artifact as a Markdown body.
@@ -416,7 +411,7 @@ function useWholeListExport(source: "host" | "recovery") {
                   checkAuthority();
                   serialized.push({
                     ...artifact,
-                    markdown: serialize(hold.fragment),
+                    markdown: serializeArtifactMarkdown(hold.fragment),
                   });
                 } finally {
                   // Before the next materialize, so at most one body is resident -

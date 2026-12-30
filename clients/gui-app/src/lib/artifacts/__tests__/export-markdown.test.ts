@@ -1,3 +1,4 @@
+import { MarkdownManager } from "@tiptap/markdown";
 import { it, expect, vi } from "vitest";
 import { jsonContentToArtifactMarkdown } from "@traycer/protocol/common/json-content-serializer";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -137,7 +138,7 @@ const cases: [string, JsonContent[], boolean][] = [
 ];
 it.each(cases)(
   "checks a single Markdown download with %s",
-  async (_, blocks, repair) => {
+  (_, blocks, repair) => {
     const doc = { type: "doc", content: blocks };
     const before = bundle.markdownManager.serialize(doc);
     const markdown = exported(...blocks);
@@ -155,24 +156,103 @@ it.each(cases)(
       ).toBe(true);
       expect(exported(...(stored.content ?? []))).toBe(markdown);
     } else expect(markdown).toBe(before);
-    const leaf = {
-      id: "leaf",
-      title: "Note",
-      parentId: "root",
-      markdown,
-    };
-    const common = { format: "markdown", archiveTitle: "Pages" } as const;
-    const single = await createArtifactExport({
-      ...common,
-      archive: false,
-      artifacts: [leaf],
-    });
-    expect(await single.blob.text()).toBe(markdown);
   },
 );
 
+it.each([
+  ["a list-like paragraph", paragraph(text("\ufeff1. foo"))],
+  ["a marked paragraph", paragraph(text("\ufeff"), text("!", "bold"))],
+  ["an unpaired surrogate", paragraph(text("a\ud800b"))],
+] satisfies [string, JsonContent][])(
+  "keeps the original file when UTF-8 decoding changes %s",
+  async (_, first) => {
+    const original = bundle.markdownManager.serialize({
+      type: "doc",
+      content: [first, broken],
+    });
+    const { blob } = await createArtifactExport({
+      format: "markdown",
+      archive: false,
+      archiveTitle: "Note",
+      artifacts: [
+        {
+          id: "note",
+          title: "Note",
+          parentId: null,
+          markdown: exported(first, broken),
+        },
+      ],
+    });
+    const bytes = new TextEncoder().encode(original);
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(bytes);
+    expect(await blob.text()).toBe(new TextDecoder().decode(bytes));
+  },
+);
+
+const wideTable = [
+  Array(100).fill("ID").join("|"),
+  Array(100).fill("---").join("|"),
+  ...Array.from({ length: 1000 }, (_, i) => String(i)),
+];
+it.each([
+  ["short rows", paragraph(text(wideTable.join("\n")))],
+  [
+    "hard breaks",
+    paragraph(
+      ...wideTable.flatMap((s, i) =>
+        i ? [{ type: "hardBreak" }, text(s)] : [text(s)],
+      ),
+    ),
+  ],
+  ["nested lists", paragraph(text("- ".repeat(256) + "a".repeat(32200)))],
+  ["deeper lists", paragraph(text("- ".repeat(512) + "x"))],
+  ["ordered lists", paragraph(text("  1. ".repeat(33) + "x"))],
+  [
+    "nested quotes",
+    { type: "blockquote", content: [paragraph(text("- ".repeat(32) + "x"))] },
+  ],
+] satisfies [string, JsonContent][])(
+  "rejects %s before expanding the file",
+  (_, first) => {
+    const blocks = [first, paragraph(text("1. foo"))];
+    const original = bundle.markdownManager.serialize({
+      type: "doc",
+      content: blocks,
+    });
+    const reader = vi.spyOn(MarkdownManager.prototype, "parse");
+    try {
+      expect(exported(...blocks)).toBe(original);
+      expect(reader).not.toHaveBeenCalled();
+    } finally {
+      reader.mockRestore();
+    }
+  },
+);
+
+it("keeps the verification reader and replacements local to each download", () => {
+  const snapshot = bundle.snapshot;
+  const reader = vi.spyOn(MarkdownManager.prototype, "parse");
+  let nested = "";
+  const hook = vi
+    .spyOn(bundle, "snapshot")
+    .mockImplementationOnce(snapshot)
+    .mockImplementationOnce((fragment) => {
+      nested = exported(paragraph(text("x")), paragraph(text("1. foo")));
+      return snapshot(fragment);
+    });
+  try {
+    expect(exported(broken)).toBe("&#97;**!**");
+    expect(nested).toBe("x\n\n1\\. foo");
+    expect(reader.mock.contexts).not.toContain(bundle.markdownManager);
+    expect(new Set(reader.mock.contexts).size).toBe(2);
+  } finally {
+    reader.mockRestore();
+    hook.mockRestore();
+  }
+});
+
 it("skips parsing when every eligible block already has the page spelling", () => {
-  const reader = vi.spyOn(bundle.markdownManager, "parse");
+  const reader = vi.spyOn(MarkdownManager.prototype, "parse");
   try {
     expect(
       exported(paragraph(text("One")), paragraph(text("Two", "bold"))),

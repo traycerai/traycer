@@ -1,3 +1,4 @@
+import { MarkdownManager } from "@tiptap/markdown";
 import { unzipSync } from "fflate";
 import { expect, it, vi } from "vitest";
 import { artifactDocumentBundle as bundle } from "@/editor-core/artifact-document-bundle";
@@ -35,10 +36,12 @@ it.each([
     });
     const manager = bundle.markdownManager;
     const parse = manager.parse.bind(manager);
-    const reader = vi.spyOn(manager, "parse").mockImplementation((source) => {
-      if (fails && source === "1. foo") throw new Error("cannot verify");
-      return parse(source);
-    });
+    const reader = vi.spyOn(MarkdownManager.prototype, "parse");
+    if (fails)
+      reader.mockImplementation((source) => {
+        if (source === "1. foo") throw new Error("cannot verify");
+        return parse(source);
+      });
     try {
       const { artifacts } = await readArtifactExportBodies({
         client: client.stream,

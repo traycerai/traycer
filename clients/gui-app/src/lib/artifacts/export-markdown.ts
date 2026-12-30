@@ -48,6 +48,12 @@ function selfContained(node: JSONContent): boolean {
 // Let Tiptap render the document, including its separators and empty blocks.
 // Only the completed spelling of a top-level child can be substituted.
 class FileRenderer extends MarkdownManager {
+  readFile(markdown: string): Node | null {
+    return mayParse(markdown)
+      ? schema.nodeFromJSON(this.parse(markdown))
+      : null;
+  }
+
   readonly replacements = new Map<number, string>();
   override renderNodeToMarkdown(
     ...args: Parameters<MarkdownManager["renderNodeToMarkdown"]>
@@ -62,8 +68,23 @@ class FileRenderer extends MarkdownManager {
   }
 }
 
-let fileRenderer: FileRenderer | undefined;
-const { schema, markdownManager: base } = bundle;
+const { schema } = bundle;
+
+// Tables pad short rows to the header width. Each nested list or quote
+// can make the reader scan the remaining line again.
+function mayParse(markdown: string): boolean {
+  const lines = markdown.split(/\r\n|[\n\r\u0085\u2028\u2029]/);
+  const marker = /[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$))/y;
+  for (const line of lines) {
+    if (lines.length * line.split("|").length > 8192) return false;
+    marker.lastIndex = 0;
+    let depth = 0;
+    while (marker.test(line)) {
+      if (++depth > 32) return false;
+    }
+  }
+  return true;
+}
 
 function withinBudget(doc: JSONContent, original: string): boolean {
   return (
@@ -78,22 +99,18 @@ function pageSpelling(block: JSONContent): string {
   );
 }
 
-function choose(doc: JSONContent, original: string) {
+function choose(renderer: FileRenderer, doc: JSONContent, original: string) {
   const blocks = doc.content ?? [];
-  if (!blocks.length || !withinBudget(doc, original)) return null;
+  if (!blocks.length) return null;
   // Only a block within the replacement limit can change the rendered file.
   const differs = blocks.some((block, i) => {
     if (!selfContained(block)) return false;
-    const current = base.renderNodeToMarkdown(block, doc, i);
+    const current = renderer.renderNodeToMarkdown(block, doc, i);
     return current.length <= blockLimit && pageSpelling(block) !== current;
   });
   if (!differs) return null;
-  const before = schema.nodeFromJSON(base.parse(original));
-  if (before.childCount !== blocks.length) return null;
-  const renderer = (fileRenderer ??= new FileRenderer({
-    extensions: bundle.extensions,
-    marked: createIsolatedMarked(),
-  }));
+  const before = renderer.readFile(original);
+  if (!before || before.childCount !== blocks.length) return null;
   const expected = [];
   try {
     for (const [i, block] of blocks.entries()) {
@@ -103,7 +120,7 @@ function choose(doc: JSONContent, original: string) {
         expected.push(prior);
         continue;
       }
-      if (base.renderNodeToMarkdown(block, doc, i).length > blockLimit)
+      if (renderer.renderNodeToMarkdown(block, doc, i).length > blockLimit)
         return null;
       const page = pageSpelling(block);
       if (page.length > blockLimit) return null;
@@ -113,16 +130,26 @@ function choose(doc: JSONContent, original: string) {
     if (!renderer.replacements.size) return null;
     const markdown = renderer.serialize(doc);
     if (markdown.length > fileLimit || markdown === original) return null;
-    return verifyFile(markdown, expected);
+    // Blob.text() decodes UTF-8 and may discard a leading signature.
+    const delivered = new TextDecoder().decode(
+      new TextEncoder().encode(markdown),
+    );
+    if (delivered !== markdown) return null;
+    return verifyFile(renderer, delivered, expected);
   } finally {
     renderer.replacements.clear();
   }
 }
 
 // Lists and quotes that work on their own can merge across a blank line.
-function verifyFile(markdown: string, expected: Node[]) {
-  const read = schema.nodeFromJSON(base.parse(markdown));
+function verifyFile(
+  renderer: FileRenderer,
+  markdown: string,
+  expected: Node[],
+) {
+  const read = renderer.readFile(markdown);
   if (
+    !read ||
     read.childCount !== expected.length ||
     !expected.every((block, i) => block.eq(read.child(i)))
   )
@@ -145,20 +172,29 @@ export function markdownSerializerForExport(
   archive: boolean,
   count: number,
 ) {
-  return format !== "pdf" && !archive && count === 1
+  return format !== "pdf" && Object.is(archive, false) && count === 1
     ? serializeSingleMarkdown
     : serializeArtifactMarkdown;
 }
 
 function serializeSingleMarkdown(fragment: Y.XmlFragment): string {
   const doc = bundle.snapshot(fragment);
-  const original = base.serialize(doc);
+  const original = bundle.markdownManager.serialize(doc);
   try {
-    const selected = choose(doc, original);
+    if (!withinBudget(doc, original)) return original;
+    // The lexer retains its last token tree. Share neither that tree nor
+    // replacement indices with the editor or another download.
+    const renderer = new FileRenderer({
+      extensions: bundle.extensions,
+      marked: createIsolatedMarked(),
+    });
+    const selected = choose(renderer, doc, original);
     if (!selected) return original;
     // The same bytes produce the same stored snapshot, so one replay suffices.
-    const baseline = base.serialize(selected.snapshot);
-    const replay = choose(selected.snapshot, baseline)?.markdown ?? baseline;
+    const baseline = renderer.serialize(selected.snapshot);
+    if (!withinBudget(selected.snapshot, baseline)) return original;
+    const replay =
+      choose(renderer, selected.snapshot, baseline)?.markdown ?? baseline;
     return replay === selected.markdown ? replay : original;
   } catch {
     // A parse or schema failure must never prevent the original download.

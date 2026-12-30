@@ -345,7 +345,7 @@ export async function readArtifactExportBodies({
 }: {
   readonly client: ExportStreamClient;
   readonly format?: ArtifactExportFormat;
-  readonly archive?: boolean;
+  readonly archive: boolean;
   readonly epicId: string;
   readonly authorityEpoch: string;
   readonly sources: ReadonlyArray<Omit<ArtifactExportSource, "markdown">>;
@@ -354,11 +354,7 @@ export async function readArtifactExportBodies({
   readonly rememberProgress: RememberExportProgress | undefined;
   readonly signal: AbortSignal;
 }): Promise<IndexedArtifactExport> {
-  const markdown = markdownSerializerForExport(
-    format,
-    archive ?? false,
-    sources.length,
-  );
+  const markdown = markdownSerializerForExport(format, archive, sources.length);
   const serialize =
     format === "pdf"
       ? (fragment: Y.XmlFragment) =>
@@ -499,7 +495,7 @@ export async function readArtifactExportBodies({
 export async function readIndexedArtifactExport(args: {
   readonly client: ExportStreamClient;
   readonly format?: ArtifactExportFormat;
-  readonly archive?: boolean;
+  readonly archive: boolean;
   readonly request: EpicIndexExportSelectionOpenRequestV10;
   readonly authorityEpoch: string;
   readonly beforeBody?: BeforeExportBody;
@@ -543,7 +539,7 @@ export async function readIndexedArtifactExport(args: {
         return await readArtifactExportBodies({
           client,
           format: args.format ?? "markdown",
-          archive: args.archive ?? false,
+          archive: args.archive,
           epicId: request.epicId,
           authorityEpoch,
           sources,

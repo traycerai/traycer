@@ -27,6 +27,13 @@ import {
   readIndexedArtifactExport,
 } from "@/lib/artifacts/index-artifact-export";
 
+// Only the document bundle and the fake stream participate in these reads.
+vi.mock(
+  "@/editor-core",
+  () => import("@/editor-core/artifact-document-bundle"),
+);
+vi.mock("@/lib/registries/epic-session-registry", () => ({}));
+
 const EPIC_ID = "epic-export-reader";
 const INTERRUPTED = "The export was interrupted.";
 
@@ -66,6 +73,7 @@ function end(entries: number, skipped: number): PlanFrame {
 
 function read(request: EpicIndexExportSelectionOpenRequestV10) {
   return readIndexedArtifactExport({
+    archive: true,
     client: client.stream,
     request,
     authorityEpoch: PLAN_EPOCH,
@@ -552,6 +560,7 @@ describe("readArtifactExportBodies", () => {
       abort.signal,
       (signal, rememberProgress) =>
         readArtifactExportBodies({
+          archive: true,
           client: client.stream,
           epicId: EPIC_ID,
           authorityEpoch: PLAN_EPOCH,
