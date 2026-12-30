@@ -126,14 +126,14 @@ async function jumpToRow(
 }
 
 /**
- * Jumps through `indexes`, several so no row is still drawn for having just
- * been on screen, and waits until `gone` is not drawn: what is left of the
- * rows around it is left for another reason.
+ * The list keeps rows from the previous two commits. Jump to three distinct
+ * ranges away from `gone` so its removal never depends on another render
+ * when scrolling stops.
  */
 async function scrollFar(
   scroller: Locator,
   list: Locator,
-  indexes: ReadonlyArray<number>,
+  indexes: readonly [number, number, number],
   gone: Locator,
 ): Promise<void> {
   for (const index of indexes) {
@@ -640,7 +640,7 @@ test("a row dragged with the mouse stays through Tab, a far scroll and a touch e
   await row(page, sourcePath(405)).dispatchEvent("pointerdown", {
     pointerType: "touch",
   });
-  await scrollFar(scroller, list, [200, 250], row(page, sourcePath(405)));
+  await scrollFar(scroller, list, [200, 250, 300], row(page, sourcePath(405)));
   await expect(held).toHaveCount(1);
   await page.mouse.up();
 
