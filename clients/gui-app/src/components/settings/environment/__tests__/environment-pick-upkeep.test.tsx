@@ -805,11 +805,11 @@ describe("the saved Personal computer", () => {
     },
   );
 
-  it("keeps the name for Forget when the account no longer lists the computer", () => {
+  it("drops the saved choice when the account no longer lists the computer", () => {
     render(
       pickerElementForScope(hostScopeFixture({ hosts: [], host: null }), false),
     );
-    expect(shownUnderPersonal()).toEqual(macShown);
+    expect(shownUnderPersonal()).toBeUndefined();
   });
 
   it("holds the choice while the computer's status is unread", () => {

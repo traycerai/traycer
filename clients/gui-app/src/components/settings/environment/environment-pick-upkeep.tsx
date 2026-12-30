@@ -198,10 +198,8 @@ export function EnvironmentPickUpkeep(): ReactNode {
       )
         return false;
       const { hostId } = host;
+      if (!listed.has(hostId)) return true;
       const personal = key === environmentPickValue(PERSONAL_PICK);
-      // A missing Personal computer keeps its name for Forget. A move
-      // needs positive placement, even if the old list has dropped it.
-      if (!listed.has(hostId)) return !personal;
       if (!personalReady || (!personal && key !== `local:${hostId}`))
         return false;
       const placement = settledPlacement(
