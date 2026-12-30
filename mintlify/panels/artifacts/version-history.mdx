@@ -3,7 +3,7 @@ title: "Version history and recovery"
 description: "See how a document changed, restore an earlier version, and bring back deleted artifacts."
 ---
 
-Traycer saves versions of specs, tickets, stories, and reviews as you, collaborators, and agents edit them. [HTML artifacts](/panels/artifacts/html#versions) have their own version button, which previews older versions but doesn't restore them.
+Traycer saves versions of specs, tickets, stories, and reviews as you, collaborators, and agents edit them. [HTML artifacts](/panels/artifacts/html#versions) and [files](/panels/artifacts/files-and-export#file-artifacts) have their own version button, which previews older versions but doesn't restore them. Canvases have no versions.
 
 ## Restore an earlier version
 
@@ -31,13 +31,13 @@ Each version says where it came from:
 
 ## Restore a deleted artifact
 
-1. In the [Artifacts](/panels/artifacts) panel, open the **⋯** menu and choose **Deleted artifacts**. It is also in the command palette.
-2. Select an artifact to preview its **Latest saved version**.
+1. In the [Artifacts](/panels/artifacts) panel, open the **⋯** menu and choose **Deleted artifacts**.
+2. Select a document to preview it. Other types have no preview.
 3. Click **Restore artifact**.
 
-This works for documents, HTML artifacts, and files. Canvases can't be restored.
+Every type can be restored, for 30 days after you delete it.
 
-Artifacts are restored one at a time, so restore nested ones separately.
+Artifacts nested under it come back if they were deleted with it. Restore any you deleted earlier separately. If its parent was deleted too, the parent comes back with it.
 
 ## Related
 
