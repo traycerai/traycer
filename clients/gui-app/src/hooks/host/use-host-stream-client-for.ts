@@ -522,6 +522,7 @@ export function buildHostStreamClient(
   const makeLegacy = (): WsStreamClient<HostStreamRpcRegistry> =>
     new WsStreamClient<HostStreamRpcRegistry>({
       registry: hostStreamRpcRegistry,
+      onEarlyExit: (fields) => appLogger.info("[stream] early exit", fields),
       // THE SAME READ THE REMOTE BRANCH ABOVE IS GIVEN, now honoured on the local
       // leg too. It was previously consulted only for the remote attach-grant
       // mint, which made "local, and therefore indifferent to cloud
@@ -736,6 +737,21 @@ export function buildHostStreamClient(
                   endpoint.websocketUrl !== null
                   ? toStreamDialUrl(endpoint.websocketUrl)
                   : null;
+              },
+              onLocalEarlyExit: (fields) => {
+                // The generation already contains this carrier's original
+                // address. Compare only that part, even if the PID changed.
+                const endpoint = params.endpoint();
+                const original = localGeneration.slice(
+                  localGeneration.indexOf(TRANSPORT_KEY_SEPARATOR) + 1,
+                );
+                appLogger.info("[stream] local carrier early exit", {
+                  ...fields,
+                  lane: "local-mux",
+                  endpointSame:
+                    endpoint?.hostId === hostId &&
+                    endpoint.websocketUrl === original,
+                });
               },
               auth: admission.auth,
               prepareOpen: async (...args) => {

@@ -157,6 +157,7 @@ import { LocalStreamAdmission } from "../local-stream-admission";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import {
   RemoteSession as ProtocolRemoteSession,
+  type LocalCarrierExit,
   type LocalPreparedStreamOpen,
   type LocalSessionOptions,
   type RemoteSessionEvidence as ProtocolRemoteSessionEvidence,
@@ -6296,6 +6297,7 @@ describe("RemoteSession openAck without optionalRpc", () => {
 
 describe("local multiplexed RemoteSession transport", () => {
   interface AdmissionFixture {
+    onLocalEarlyExit?: (fields: LocalCarrierExit) => void;
     readonly admission: LocalStreamAdmission;
     readonly credentialStates: Array<{
       readonly hostId: string;
@@ -6430,6 +6432,9 @@ describe("local multiplexed RemoteSession transport", () => {
       onLegacyRequired: () => undefined,
       onHostCredentialState: (state) =>
         fixture.admission.noteCredentialState(state),
+      ...(fixture.onLocalEarlyExit === undefined
+        ? {}
+        : { onLocalEarlyExit: fixture.onLocalEarlyExit }),
     });
   }
 
@@ -6491,6 +6496,226 @@ describe("local multiplexed RemoteSession transport", () => {
       },
     };
   }
+
+  it.each([
+    "transport",
+    "withdrawn",
+    "withdrawn-and-closed",
+    "forced",
+    "ready",
+  ] as const)(
+    "reports the scheduled delay only for local carrier exits before readiness (%s)",
+    async (stage) => {
+      const fixture = createAdmissionFixture();
+      const reports: LocalCarrierExit[] = [];
+      let closeObservedAtReport = false;
+      let liveDelaysAtReport: number[] = [];
+      const timerSpy = vi.spyOn(globalThis, "setTimeout");
+      const clearSpy = vi.spyOn(globalThis, "clearTimeout");
+      fixture.onLocalEarlyExit = (fields) => {
+        reports.push(fields);
+        closeObservedAtReport = closeResolved;
+        liveDelaysAtReport = timerSpy.mock.results.flatMap((result, index) => {
+          if (
+            result.type !== "return" ||
+            clearSpy.mock.calls.some(([handle]) => handle === result.value)
+          )
+            return [];
+          const delay = timerSpy.mock.calls[index]?.[1];
+          return typeof delay === "number" ? [delay] : [];
+        });
+      };
+      let closeResolved = false;
+      const closed = Promise.withResolvers<void>();
+      const opened = Promise.withResolvers<{
+        readonly socket: FakeSocket;
+        readonly manifest: unknown;
+      }>();
+      const readySubscribe = Promise.withResolvers<void>();
+      const factory = createAdmissionSocketFactory(
+        (socket, open) => {
+          opened.resolve({ socket, manifest: open.manifest });
+        },
+        (_socket, message) => {
+          if (message.type === MuxFrameType.SUBSCRIBE) readySubscribe.resolve();
+        },
+        () => {
+          closeResolved = true;
+          closed.resolve();
+        },
+      );
+      const session = createAdmissionSession(
+        fixture,
+        new FakeRelayHost(),
+        new MutableBearerLease("relay-credential", "user-1"),
+        factory,
+        (manifest, identity, cloudAuthorized, dialedUrl, stillCurrent) =>
+          fixture.admission.prepareOpen(
+            manifest,
+            identity,
+            cloudAuthorized,
+            dialedUrl,
+            stillCurrent,
+          ),
+      );
+      const stream = new RemoteStreamClient(session).subscribe(
+        "cursor.subscribe",
+        { cursor: null },
+      );
+      try {
+        if (stage === "withdrawn-and-closed") {
+          if (!signalsBackoff(stream))
+            throw new Error("missing backoff signal");
+          stream.onBackoffEntered(() => session.close());
+        }
+        session.start();
+        const { socket, manifest } = await opened.promise;
+        if (stage === "ready") {
+          socket.onmessage?.({
+            type: "text",
+            data: JSON.stringify({
+              kind: "openAck",
+              manifest,
+              capabilities: [STREAM_CAPABILITY_MUX_V1],
+            }),
+          });
+          await readySubscribe.promise;
+          expect(session.isReady()).toBe(true);
+        }
+        if (stage === "withdrawn" || stage === "withdrawn-and-closed") {
+          session.withdrawUnadmittedLeg();
+          await closed.promise;
+        } else if (stage === "forced") {
+          session.forceReconnect("test force during open");
+          socket.onclose?.({
+            code: 1006,
+            reason: "transport ended during forced open",
+            wasClean: false,
+          });
+        } else {
+          socket.onclose?.({
+            code: 1006,
+            reason: "transport ended",
+            wasClean: false,
+          });
+        }
+      } finally {
+        clearSpy.mockRestore();
+        timerSpy.mockRestore();
+        stream.close();
+        session.close();
+      }
+      if (stage === "ready") {
+        expect(reports).toEqual([]);
+        return;
+      }
+      if (stage === "withdrawn-and-closed") {
+        expect(reports).toEqual([
+          {
+            attempt: 1,
+            closeClass: "withdrawn",
+            rung: 1,
+            delayMs: 0,
+            resumeTried: false,
+          },
+        ]);
+        return;
+      }
+      expect(reports).toHaveLength(1);
+      const [report] = reports;
+      expect(report).toEqual({
+        attempt: 1,
+        closeClass: stage === "forced" ? "transport" : stage,
+        rung: 1,
+        delayMs:
+          stage === "withdrawn"
+            ? 1_000
+            : stage === "forced"
+              ? 0
+              : report.delayMs,
+        resumeTried: false,
+      });
+      if (stage === "withdrawn") {
+        expect(closeObservedAtReport).toBe(true);
+        expect(liveDelaysAtReport).toContain(1_000);
+      } else if (stage === "forced") {
+        expect(report.delayMs).toBe(0);
+        expect(liveDelaysAtReport).toContain(0);
+      } else {
+        expect(report.delayMs).toBeGreaterThan(0);
+        expect(liveDelaysAtReport).toContain(report.delayMs);
+      }
+    },
+  );
+
+  it.each(["closed", "terminal"] as const)(
+    "reports %s once after closing, even if the observer closes again",
+    async (reason) => {
+      const fixture = createAdmissionFixture();
+      const reports: LocalCarrierExit[] = [];
+      const closedAtReport: boolean[] = [];
+      fixture.onLocalEarlyExit = (fields) => {
+        reports.push(fields);
+        closedAtReport.push(
+          session.isClosed() &&
+            (reason === "closed" ||
+              session.terminalFatal()?.code === "FORBIDDEN"),
+        );
+        if (reports.length === 1) session.close();
+      };
+      const opened = Promise.withResolvers<FakeSocket>();
+      const factory = createAdmissionSocketFactory(
+        (socket) => opened.resolve(socket),
+        () => undefined,
+        () => undefined,
+      );
+      const session = createAdmissionSession(
+        fixture,
+        new FakeRelayHost(),
+        new MutableBearerLease("relay-credential", "user-1"),
+        factory,
+        (manifest, identity, cloudAuthorized, dialedUrl, stillCurrent) =>
+          fixture.admission.prepareOpen(
+            manifest,
+            identity,
+            cloudAuthorized,
+            dialedUrl,
+            stillCurrent,
+          ),
+      );
+      try {
+        session.start();
+        const socket = await opened.promise;
+        if (reason === "closed") session.close();
+        else
+          socket.onmessage?.({
+            type: "text",
+            data: JSON.stringify({
+              kind: "fatalError",
+              details: {
+                code: "FORBIDDEN",
+                reason: "not allowed",
+                retryable: false,
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+              },
+            }),
+          });
+        expect(reports).toEqual([
+          {
+            attempt: 1,
+            closeClass: reason,
+            rung: 0,
+            delayMs: 0,
+            resumeTried: false,
+          },
+        ]);
+        expect(closedAtReport).toEqual([true]);
+      } finally {
+        session.close();
+      }
+    },
+  );
 
   it("keeps the invited sign-in fingerprint after its token-expired refusal", async () => {
     const fixture = createAdmissionFixture();
