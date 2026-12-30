@@ -861,6 +861,63 @@ describe("UndeliveredSendsStore", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
+  it("serves the in-flight and settled landing Create to a reloaded driver without retrying a lost reply", async () => {
+    const process = await launch();
+    const { store } = process;
+    const source = {
+      draftId: "draft",
+      windowId: "w1",
+      clearRevision: revisionOf(process),
+      ownershipEpoch: 1,
+    };
+    const initial = send("s1", { landingSource: source, epicConfirmed: false });
+    put(process, sendKey("s1"), initial, null);
+    const create = {
+      os: "linux" as const,
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: null,
+      region: null,
+      displayName: "new",
+      idleMinutes: null,
+      burst: false,
+      createdByHostId: null,
+      createdByAgentId: null,
+      environmentId: null,
+      destroyAfterRestingMinutes: 10080,
+      createdByTaskId: null,
+      clientRequestId: "s1",
+    };
+    const answer = Promise.withResolvers<{
+      kind: "network-error";
+      detail: string;
+    }>();
+    const issue = vi.fn(() => answer.promise);
+    const original = store.landingSandboxCreate("user-a", create, issue);
+    put(
+      process,
+      sendKey("s1"),
+      send("s1", { landingSource: source, epicConfirmed: true }),
+      initial,
+    );
+    const replay = store.landingSandboxCreate("user-a", { ...create }, issue);
+    answer.resolve({ kind: "network-error", detail: "lost" });
+    expect(await replay).toEqual(await original);
+    expect(await store.landingSandboxCreate("user-a", create, issue)).toEqual(
+      await original,
+    );
+    expect(
+      await store.landingSandboxCreate("user-a", { ...create, cpus: 4 }, issue),
+    ).not.toEqual(await original);
+    expect(issue).toHaveBeenCalledTimes(1);
+    await store.landingSandboxCreate(
+      "user-a",
+      { ...create, clientRequestId: "start-once" },
+      issue,
+    );
+    expect(issue).toHaveBeenCalledTimes(2);
+  });
+
   it("admits one landing send per account and draft across windows and reload", async () => {
     const first = await launch();
     const source = {

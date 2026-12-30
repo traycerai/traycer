@@ -1,3 +1,6 @@
+import { jsonValuesEqual } from "@/lib/json-values-equal";
+import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { SandboxCreateRequest } from "@traycer/protocol/host/sandbox-control";
 import { recoverJsonProperties } from "./recover-json-properties";
 import { randomUUID } from "node:crypto";
 import {
@@ -22,6 +25,7 @@ import {
   NO_WRITER_JUDGE,
   undeliveredSendImageHashes,
   undeliveredSendRecordPrefix,
+  undeliveredSendRecordKey,
   undeliveredSendStoreOf,
   UNDELIVERED_SEND_STORE_NAMES,
   UNDELIVERED_SEND_TOMBSTONE,
@@ -697,6 +701,76 @@ export class UndeliveredSendsStore {
    */
   dispatchProofIdentity(): symbol {
     return this.dispatchIdentity;
+  }
+
+  // Renderer reloads lose their promise cache. Keep the exact answer, even
+  // an unknown one, for as long as this send is held in desktop main.
+  private readonly landingCreates = new Map<
+    string,
+    {
+      readonly userId: string;
+      readonly request: SandboxCreateRequest;
+      readonly answer: Promise<SandboxCreateFetchResult>;
+    }
+  >();
+
+  landingSandboxCreate(
+    userId: string | null,
+    request: SandboxCreateRequest,
+    issue: () => Promise<SandboxCreateFetchResult>,
+  ): Promise<SandboxCreateFetchResult> {
+    const id = request.clientRequestId;
+    if (id === null || request.createdByTaskId !== null) return issue();
+    const key = undeliveredSendRecordKey(UNDELIVERED_SEND_STORE_NAMES[2], id);
+    this.forgetFinishedCreates();
+    const existing = this.landingCreates.get(key);
+    if (existing !== undefined) {
+      if (
+        existing.userId !== userId ||
+        !jsonValuesEqual(existing.request, request)
+      )
+        return Promise.resolve({
+          kind: "network-error",
+          detail: "landing create changed",
+        });
+      return existing.answer;
+    }
+    const text =
+      this.state.kind === "ready" ? this.state.entries.get(key) : undefined;
+    if (text === undefined || text === UNDELIVERED_SEND_TOMBSTONE)
+      return issue();
+    let record: unknown;
+    try {
+      record = JSON.parse(text);
+    } catch {
+      record = null;
+    }
+    if (!isRecord(record) || !isRecord(record.landingSource)) return issue();
+    if (
+      userId === null ||
+      record.userId !== userId ||
+      record.id !== id ||
+      record.returnRequested !== undefined
+    )
+      return Promise.resolve({
+        kind: "network-error",
+        detail: "landing send unavailable",
+      });
+    const answer = issue();
+    this.landingCreates.set(key, { userId, request, answer });
+    return answer;
+  }
+
+  private forgetFinishedCreates(): void {
+    if (this.state.kind !== "ready") return;
+    const { entries } = this.state;
+    for (const held of this.landingCreates.keys()) {
+      if (
+        !entries.has(held) ||
+        entries.get(held) === UNDELIVERED_SEND_TOMBSTONE
+      )
+        this.landingCreates.delete(held);
+    }
   }
 
   /** Compare currently served bytes without retrying or claiming disk durability. */

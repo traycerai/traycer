@@ -863,6 +863,8 @@ export interface WindowUnsyncedSnapshot {
  */
 export class RunnerIpcBridge {
   beginMarkedDraftMove: BeginMarkedDraftMove | null = null;
+  landingCreates: Pick<UndeliveredSendsStore, "landingSandboxCreate"> | null =
+    null;
   private pendingLandingReturns: PendingLandingReturnMain | null = null;
 
   pinHostAbsentFromCompleteFleet: (hostId: string) => boolean = () => false;
@@ -1093,6 +1095,7 @@ export class RunnerIpcBridge {
   }
 
   installUndeliveredSends(store: UndeliveredSendsStore): void {
+    this.landingCreates = store;
     registerUndeliveredSendsIpc(this, store, (keys, wholeStore) => {
       this.pendingLandingReturns?.invalidate(keys, wholeStore);
     });

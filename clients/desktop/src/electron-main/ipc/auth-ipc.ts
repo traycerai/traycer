@@ -1011,11 +1011,28 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
     async (_event, bearerToken: unknown, request: unknown) => {
       assertString(bearerToken, "createSandbox.bearerToken");
       const parsedRequest = parseSandboxCreateRequest(request);
-      return createSandboxViaHttp(
-        config.serverBaseUrl,
-        bearerToken,
-        await iapProxyToken(),
+      const issue = async () =>
+        createSandboxViaHttp(
+          config.serverBaseUrl,
+          bearerToken,
+          await iapProxyToken(),
+          parsedRequest,
+        );
+      if (
+        bridge.landingCreates === null ||
+        parsedRequest.clientRequestId === null ||
+        parsedRequest.createdByTaskId !== null
+      )
+        return issue();
+      const session = bridge.authSession.get();
+      const userId =
+        session.verified && session.token === bearerToken
+          ? (session.profile?.userId ?? null)
+          : null;
+      return bridge.landingCreates.landingSandboxCreate(
+        userId,
         parsedRequest,
+        issue,
       );
     },
   );
