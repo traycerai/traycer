@@ -1,3 +1,8 @@
+import {
+  recordSetupRead,
+  nextListRead,
+  setupFor,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import type {
   BrowserAnnotationRecord,
@@ -59,6 +64,8 @@ import {
   sendOf,
   reloadPendingSandboxStores,
   userSignedIn,
+  replaceSameUserSessionFamily,
+  chosenSignInForTests,
   deliveryLines,
   expectDeliveredLine,
   readListAnsweringAfter,
@@ -281,6 +288,7 @@ import {
   PendingSandboxSendStrip,
   SandboxReadyLineForChat,
 } from "../pending-sandbox-sends";
+import { usePreparingDeliveries } from "../preparing-deliveries";
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
 import { registerActiveModelPicker } from "@/lib/commands/active-model-picker-registry";
 
@@ -314,13 +322,34 @@ import { NO_FILES } from "@/lib/composer/message-files";
 import { useFirstMessageDefaultProfileId } from "@/hooks/providers/use-first-message-default-profile-id";
 import { DEFAULT_ACCOUNT_SETTLE_WAIT_MS } from "@/hooks/providers/use-signed-out-terminal-default-account";
 
+function mountDriverOn(client: QueryClient) {
+  return render(
+    <RunnerHostContext.Provider value={RUNNER_HOST}>
+      <QueryClientProvider client={client}>
+        <PendingSandboxSendsDriver />
+      </QueryClientProvider>
+    </RunnerHostContext.Provider>,
+  );
+}
+
+async function waitForAccountDelivery() {
+  await waitFor(() =>
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.delivery?.chatId,
+    ).toEqual(expect.any(String)),
+  );
+}
+
+type ListHarnesses = () =>
+  | Promise<ListGuiHarnessesResponse>
+  | ListGuiHarnessesResponse;
+type ListProviders = (
+  params: RequestOfMethod<HostRpcRegistry, "providers.list">,
+) => Promise<ProvidersListResponse> | ProvidersListResponse;
+
 function codexCatalogClient(
-  listHarnesses: () =>
-    | Promise<ListGuiHarnessesResponse>
-    | ListGuiHarnessesResponse,
-  listProviders: (
-    params: RequestOfMethod<HostRpcRegistry, "providers.list">,
-  ) => Promise<ProvidersListResponse> | ProvidersListResponse,
+  listHarnesses: ListHarnesses,
+  listProviders: ListProviders,
 ) {
   const invalidationClient = new QueryClient();
   onTestFinished(() => invalidationClient.clear());
@@ -356,15 +385,23 @@ function codexCatalogClient(
 }
 
 async function mountWithCodexCatalog(
+  phase: "creating" | "handoff",
   send: Partial<PendingSandboxSend>,
-  listHarnesses: () =>
-    | Promise<ListGuiHarnessesResponse>
-    | ListGuiHarnessesResponse,
-  listProviders: (
-    params: RequestOfMethod<HostRpcRegistry, "providers.list">,
-  ) => Promise<ProvidersListResponse> | ProvidersListResponse,
+  listHarnesses: ListHarnesses,
+  listProviders: ListProviders,
 ): Promise<MockHostMessenger<HostRpcRegistry>> {
-  seed({ ...SEEDED, send });
+  seed({ ...SEEDED, phase, send });
+  if (phase === "creating")
+    useStagedSandboxStore.getState().report(SURFACE, { step: "applying" });
+  const messenger = await installCodexCatalog(listHarnesses, listProviders);
+  mount();
+  return messenger;
+}
+
+async function installCodexCatalog(
+  listHarnesses: ListHarnesses,
+  listProviders: ListProviders,
+) {
   answerHost(SANDBOX_HOST, CODEX_READY);
   const { client, messenger } = codexCatalogClient(
     listHarnesses,
@@ -398,8 +435,6 @@ async function mountWithCodexCatalog(
       return actualProviders.useProvidersListForClient(client, activity);
     });
   onTestFinished(() => providerQuery.mockRestore());
-  mount();
-  await advanceReadinessClock(0);
   return messenger;
 }
 
@@ -459,7 +494,7 @@ function waitingCodexList(
   const id = mode === "alias" ? "canonical" : "work";
   return {
     ...pending,
-    profileRecordsEnvironmentId: "test-environment",
+    profileRecordsEnvironmentId: PERSONAL_ENVIRONMENT_ID,
     providers: pending.providers.map((row) => ({
       ...row,
       profiles: row.profiles.map((profile) => ({
@@ -1295,6 +1330,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const startedAt = Date.now();
       const requestTimes: number[] = [];
       await mountWithCodexCatalog(
+        "handoff",
         {},
         () => {
           requestTimes.push(Date.now() - startedAt);
@@ -1323,6 +1359,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const startedAt = Date.now();
       const requestTimes: number[] = [];
       await mountWithCodexCatalog(
+        "handoff",
         {},
         () => {
           requestTimes.push(Date.now() - startedAt);
@@ -1349,6 +1386,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const startedAt = Date.now();
       const requestTimes: number[] = [];
       await mountWithCodexCatalog(
+        "handoff",
         {},
         async () => {
           requestTimes.push(Date.now() - startedAt);
@@ -1380,6 +1418,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const slowRead = deferred<ListGuiHarnessesResponse>();
       const requestTimes: number[] = [];
       await mountWithCodexCatalog(
+        "handoff",
         {},
         () => {
           requestTimes.push(Date.now());
@@ -1417,6 +1456,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const requestTimes: number[] = [];
       let ready = false;
       await mountWithCodexCatalog(
+        "handoff",
         {},
         () => {
           requestTimes.push(Date.now() - start);
@@ -1448,6 +1488,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const providerTimes: number[] = [];
       let installed = false;
       await mountWithCodexCatalog(
+        "handoff",
         {},
         () => {
           harnessTimes.push(Date.now() - start);
@@ -1486,6 +1527,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         const answer = waitingCodexList(mode === "10.23" ? "no-home" : mode);
         const hints: (string | undefined)[] = [];
         await mountWithCodexCatalog(
+          "handoff",
           {
             accountFollowsDefault: true,
             settings: { ...PICKED_SETTINGS, profileId: "work" },
@@ -1595,6 +1637,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
             const account = useFirstMessageDefaultProfileId({
               requestId: SEND_ID,
               pendingSandbox: {
+                opening: null,
                 hintBuilt: attempts,
                 fullEntryHash: full.entryHash,
               },
@@ -1714,7 +1757,13 @@ describe("a send waiting for the requested agent on its sandbox", () => {
           useFirstMessageDefaultProfileId({
             requestId: sandbox ? SEND_ID : "landing",
             ...(sandbox
-              ? { pendingSandbox: { hintBuilt: attempts, fullEntryHash } }
+              ? {
+                  pendingSandbox: {
+                    opening: null,
+                    hintBuilt: attempts,
+                    fullEntryHash,
+                  },
+                }
               : {}),
             active: true,
             client,
@@ -1809,6 +1858,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         let fullReads = 0;
         let namedReads = 0;
         await mountWithCodexCatalog(
+          "handoff",
           {
             accountFollowsDefault: true,
             settings: { ...PICKED_SETTINGS, profileId: "work" },
@@ -1951,6 +2001,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         const nextFull = deferred<ProvidersListResponse>();
         let reads = 0;
         await mountWithCodexCatalog(
+          "handoff",
           {
             accountFollowsDefault: true,
             settings: { ...PICKED_SETTINGS, profileId: "work" },
@@ -1995,6 +2046,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const fullList = deferred<ProvidersListResponse>();
       let fullListReads = 0;
       const messenger = await mountWithCodexCatalog(
+        "handoff",
         FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
         () => ({
           harnesses: [
@@ -2015,7 +2067,11 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       expect(messenger.calls).toContainEqual(
         expect.objectContaining({
           method: "providers.list",
-          params: { native: null, onlyProvider: "codex" },
+          params: {
+            native: null,
+            onlyProvider: "codex",
+            expectedEnvironmentId: PERSONAL_ENVIRONMENT_ID,
+          },
         }),
       );
       expect(createChatCalls()).toMatchObject([
@@ -2033,6 +2089,123 @@ describe("a send waiting for the requested agent on its sandbox", () => {
     }
   });
 
+  it("starts the selected account lookup while applying, scoped to the current environment, without dispatching early", async () => {
+    recordNegotiatedHostManifest(SANDBOX_HOST, {
+      "epic.createChat": { major: 1, minor: 2 },
+      "agent.gui.listHarnesses": { major: 1, minor: 0 },
+      "providers.list": { major: 10, minor: 24 },
+    });
+    const requests: RequestOfMethod<HostRpcRegistry, "providers.list">[] = [];
+    await mountWithCodexCatalog(
+      "creating",
+      {
+        accountFollowsDefault: true,
+        settings: { ...PICKED_SETTINGS, profileId: "work" },
+      },
+      () => codexCatalog(true),
+      (params) => {
+        requests.push(params);
+        return "onlyProvider" in params
+          ? waitingCodexList("no-home")
+          : codexOnlyAccounts(false, false);
+      },
+    );
+    await waitFor(() =>
+      expect(requests[0]).toHaveProperty("onlyProvider", "codex"),
+    );
+
+    expect(requests).toEqual([
+      {
+        native: null,
+        onlyProvider: "codex",
+        waitingProfileId: "work",
+        expectedEnvironmentId: PERSONAL_ENVIRONMENT_ID,
+      },
+    ]);
+    expect(createChatCalls()).toEqual([]);
+
+    act(() => {
+      useStagedSandboxStore
+        .getState()
+        .report(SURFACE, { phase: "handoff", step: "delivering" });
+    });
+    await waitForAccountDelivery();
+    expect(createChatCalls()).toHaveLength(1);
+    expect(requests.slice(1)).toEqual([{ native: null }]);
+  });
+
+  it.each(["session family", "setup admission"] as const)(
+    "replaces a held account read when only the %s changes",
+    async (change) => {
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 2 },
+        "providers.list": { major: 10, minor: 23 },
+      });
+      const old = deferred<ProvidersListResponse>();
+      const fresh = deferred<ProvidersListResponse>();
+      const full = deferred<ProvidersListResponse>();
+      let answer = old;
+      const asked = new Set<Promise<ProvidersListResponse>>();
+      await mountWithCodexCatalog(
+        "handoff",
+        FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
+        () => ({
+          harnesses: [
+            ...CODEX_READY.harnesses,
+            harnessRow("traycer", { enabled: true, available: true }),
+          ],
+        }),
+        (params) => {
+          if (!("onlyProvider" in params)) return full.promise;
+          asked.add(answer.promise);
+          return answer.promise;
+        },
+      );
+      await waitFor(() => expect(asked.has(old.promise)).toBe(true));
+      answer = fresh;
+      const chosen = chosenSignInForTests();
+      const before = setupFor(SANDBOX_HOST);
+      const sameRow = before?.report;
+      if (!sameRow) throw new Error("Missing setup admission");
+      if (change === "session family") {
+        const next = `replacement-${chosen.sessionFamily}`;
+        replaceSameUserSessionFamily(next);
+        expect(chosenSignInForTests()).toEqual({
+          ...chosen,
+          sessionFamily: next,
+        });
+        expect(setupFor(SANDBOX_HOST)).toBe(before);
+      } else {
+        act(() => {
+          recordSetupRead([], nextListRead());
+          recordSetupRead([sameRow], nextListRead());
+        });
+        expect(setupFor(SANDBOX_HOST)?.report).toBe(sameRow);
+        expect(setupFor(SANDBOX_HOST)?.stamp).not.toBe(before.stamp);
+        expect(chosenSignInForTests()).toEqual(chosen);
+      }
+      await act(async () => {
+        const prior = codexOnlyAccounts(false, false);
+        old.resolve({
+          ...prior,
+          providers: prior.providers.map((provider) => ({
+            ...provider,
+            profiles: [{ ...WORK_PROFILE, profileId: "previous" }],
+          })),
+        });
+        await old.promise;
+      });
+      await waitFor(() => expect(asked.has(fresh.promise)).toBe(true));
+      expect(createChatCalls()).toEqual([]);
+      fresh.resolve(codexOnlyAccounts(false, false));
+      await waitForAccountDelivery();
+      expect(createChatCalls()).toMatchObject([
+        { input: { settings: { profileId: "work" } } },
+      ]);
+      full.resolve(codexOnlyAccounts(false, false));
+    },
+  );
+
   it.each([
     ["a named default waiting for its folder", true, "work"],
     ["a local default", true, null],
@@ -2049,6 +2222,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         const fullList = deferred<ProvidersListResponse>();
         const scoped: RequestOfMethod<HostRpcRegistry, "providers.list">[] = [];
         await mountWithCodexCatalog(
+          "handoff",
           {
             ...(accountFollowsDefault
               ? { accountFollowsDefault: true as const }
@@ -2074,7 +2248,11 @@ describe("a send waiting for the requested agent on its sandbox", () => {
           expect(createChatCalls()).toEqual([]);
           await advanceReadinessClock(2_000);
           expect(scoped.length).toBeGreaterThan(1);
-          const filtered = { native: null, onlyProvider: "codex" };
+          const filtered = {
+            native: null,
+            onlyProvider: "codex",
+            expectedEnvironmentId: PERSONAL_ENVIRONMENT_ID,
+          };
           expect(scoped[0]).toEqual(
             profileId === null
               ? filtered
@@ -2110,6 +2288,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         });
         const fullList = deferred<ProvidersListResponse>();
         const messenger = await mountWithCodexCatalog(
+          "handoff",
           FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
           () => ({
             harnesses: [
@@ -2127,7 +2306,11 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         expect(messenger.calls).toContainEqual(
           expect.objectContaining({
             method: "providers.list",
-            params: { native: null, onlyProvider: "codex" },
+            params: {
+              native: null,
+              onlyProvider: "codex",
+              expectedEnvironmentId: PERSONAL_ENVIRONMENT_ID,
+            },
           }),
         );
         expect(createChatCalls()).toEqual([]);
@@ -2138,53 +2321,56 @@ describe("a send waiting for the requested agent on its sandbox", () => {
   );
 
   it("uses the full provider list on a 10.22 host", async () => {
-    vi.useFakeTimers();
-    try {
-      recordNegotiatedHostManifest(SANDBOX_HOST, {
-        "epic.createChat": { major: 1, minor: 2 },
-        "providers.list": { major: 10, minor: 22 },
-      });
-      const fullList = deferred<ProvidersListResponse>();
-      const messenger = await mountWithCodexCatalog(
-        FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
-        () => ({
-          harnesses: [
-            ...CODEX_READY.harnesses,
-            harnessRow("traycer", { enabled: true, available: true }),
-          ],
-        }),
-        () => fullList.promise,
-      );
-      await advanceReadinessClock(0);
-      expect(createChatCalls()).toEqual([]);
-      fullList.resolve(codexOnlyAccounts(false, false));
-      await advanceReadinessClock(0);
-
+    recordNegotiatedHostManifest(SANDBOX_HOST, {
+      "epic.createChat": { major: 1, minor: 2 },
+      "providers.list": { major: 10, minor: 22 },
+    });
+    const fullList = deferred<ProvidersListResponse>();
+    const messenger = await mountWithCodexCatalog(
+      "handoff",
+      FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
+      () => ({
+        harnesses: [
+          ...CODEX_READY.harnesses,
+          harnessRow("traycer", { enabled: true, available: true }),
+        ],
+      }),
+      () => fullList.promise,
+    );
+    await waitFor(() =>
       expect(messenger.calls).toContainEqual(
         expect.objectContaining({
           method: "providers.list",
           params: { native: null },
         }),
-      );
-      expect(
-        messenger.calls.some(
-          (call) =>
-            call.method === "providers.list" &&
-            typeof call.params === "object" &&
-            call.params !== null &&
-            "onlyProvider" in call.params,
-        ),
-      ).toBe(false);
-      expect(createChatCalls()).toMatchObject([
-        {
-          input: {
-            settings: { ...PICKED_SETTINGS, profileId: "work" },
-          },
+      ),
+    );
+    expect(createChatCalls()).toEqual([]);
+    fullList.resolve(codexOnlyAccounts(false, false));
+    await waitForAccountDelivery();
+
+    expect(messenger.calls).toContainEqual(
+      expect.objectContaining({
+        method: "providers.list",
+        params: { native: null },
+      }),
+    );
+    expect(
+      messenger.calls.some(
+        (call) =>
+          call.method === "providers.list" &&
+          typeof call.params === "object" &&
+          call.params !== null &&
+          "onlyProvider" in call.params,
+      ),
+    ).toBe(false);
+    expect(createChatCalls()).toMatchObject([
+      {
+        input: {
+          settings: { ...PICKED_SETTINGS, profileId: "work" },
         },
-      ]);
-    } finally {
-      vi.useRealTimers();
-    }
+      },
+    ]);
   });
 
   it.each([
@@ -4081,13 +4267,7 @@ describe("a send recovered without its message going back to a task", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
-    render(
-      <RunnerHostContext.Provider value={RUNNER_HOST}>
-        <QueryClientProvider client={client}>
-          <PendingSandboxSendsDriver />
-        </QueryClientProvider>
-      </RunnerHostContext.Provider>,
-    );
+    mountDriverOn(client);
   }
 
   async function sendRecovered(): Promise<void> {
@@ -8653,6 +8833,137 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(mocks.wire).toEqual([]);
   });
 
+  it.each([
+    ["stable", "unchanged"],
+    ["stable", "overlapping drivers"],
+    ["remount", "full list pending"],
+    ["remount", "full list answered"],
+    ["session family", "before image"],
+    ["setup admission", "before image"],
+    ["session family", "after image"],
+    ["setup admission", "after image"],
+  ] as const)(
+    "claims the current profile after image preparation (%s, %s)",
+    async (change, answerOrder) => {
+      const { content, held, read } = await holdImageRead();
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 2 },
+        "agent.gui.listHarnesses": { major: 1, minor: 0 },
+        "providers.list": { major: 10, minor: 23 },
+      });
+      // Team uploads begin at handoff, after the first filtered read.
+      seed({
+        ...SEEDED,
+        target: TEAM_TARGET,
+        phase: "creating",
+        send: {
+          ...FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
+          content,
+          dispatch: null,
+        },
+      });
+      useStagedSandboxStore.getState().report(SURFACE, { step: "applying" });
+      const full = deferred<ProvidersListResponse>();
+      const fresh = deferred<ProvidersListResponse>();
+      const firstAsked = Promise.withResolvers<void>();
+      let freshAsked = false;
+      const prior = codexOnlyAccounts(false, false);
+      const replacement = {
+        ...prior,
+        providers: prior.providers.map((provider) => ({
+          ...provider,
+          profiles: [{ ...WORK_PROFILE, profileId: "replacement" }],
+        })),
+      };
+      let readAgain = false;
+      await installCodexCatalog(
+        () => ({
+          harnesses: [
+            ...CODEX_READY.harnesses,
+            harnessRow("traycer", { enabled: true, available: true }),
+          ],
+        }),
+        (params) => {
+          if (!("onlyProvider" in params)) return full.promise;
+          if (!readAgain) {
+            firstAsked.resolve();
+            return prior;
+          }
+          freshAsked = true;
+          return change === "remount" ? prior : fresh.promise;
+        },
+      );
+      const queries = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      onTestFinished(() => queries.clear());
+      const driver = mountDriverOn(queries);
+      await firstAsked.promise;
+      expect(read).not.toHaveBeenCalled();
+      handOff();
+      await waitFor(() =>
+        expect(read.mock.results[0]?.value).toBe(held.promise),
+      );
+      expect(createChatCalls()).toEqual([]);
+
+      expect(usePreparingDeliveries.getState().has(SEND_ID)).toBe(true);
+      readAgain = change !== "stable";
+      if (answerOrder === "overlapping drivers") {
+        mountDriverOn(queries);
+      } else if (change === "remount") {
+        driver.unmount();
+        mountDriverOn(queries);
+      } else if (change === "session family") {
+        replaceSameUserSessionFamily(
+          `next-${chosenSignInForTests().sessionFamily}`,
+        );
+      } else if (change === "setup admission") {
+        const same = setupFor(SANDBOX_HOST)?.report;
+        if (!same) throw new Error("Missing setup admission");
+        act(() => {
+          recordSetupRead([], nextListRead());
+          recordSetupRead([same], nextListRead());
+        });
+      }
+      if (readAgain) await waitFor(() => expect(freshAsked).toBe(true));
+      if (answerOrder === "before image")
+        await act(async () => {
+          fresh.resolve(replacement);
+          await fresh.promise;
+        });
+      await act(async () => {
+        held.resolve(IMAGE_BYTES);
+        await held.promise;
+      });
+      if (answerOrder === "after image") {
+        await waitFor(() =>
+          expect(usePreparingDeliveries.getState().has(SEND_ID)).toBe(false),
+        );
+        expect(createChatCalls()).toEqual([]);
+        fresh.resolve(replacement);
+      }
+      if (answerOrder === "full list answered") {
+        await act(async () => {
+          full.resolve(prior);
+          await full.promise;
+        });
+      }
+      await waitForAccountDelivery();
+      expect(usePreparingDeliveries.getState().has(SEND_ID)).toBe(false);
+      const profileId =
+        change === "stable" || change === "remount" ? "work" : "replacement";
+      expect(createChatCalls()).toMatchObject([
+        {
+          input: {
+            settings: { profileId },
+            initialMessage: { settings: { profileId } },
+          },
+        },
+      ]);
+      if (answerOrder !== "full list answered") full.resolve(prior);
+    },
+  );
+
   it("does not claim a message when settings become stale during attachment preparation, and Cancel returns its text", () =>
     heldAttachment("settings"));
 
@@ -8664,9 +8975,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
   it("returns the message on Cancel when the guest never reports a phase", () =>
     heldAttachment("phase"));
 
-  async function heldAttachment(
-    change: "settings" | "wake" | "guest" | "phase",
-  ) {
+  async function holdImageRead() {
     const hash = await putAndEnd(
       landingImageStore.startImageWrite(),
       IMAGE_BYTES,
@@ -8685,6 +8994,13 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       read.mockRestore();
       restoreLocks();
     });
+    return { hash, content, started: started.promise, held, read };
+  }
+
+  async function heldAttachment(
+    change: "settings" | "wake" | "guest" | "phase",
+  ) {
+    const { hash, content, started, held } = await holdImageRead();
     seed({
       ...SEEDED,
       elapsedSeconds: 90,
@@ -8696,7 +9012,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
-    await started.promise;
+    await started;
     expect(
       usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
     ).toBeNull();

@@ -1,97 +1,61 @@
 ---
 title: "General"
-description: "Composer behavior, keeping the computer awake while agents run, the worktree branch prefix, and resetting this device's app state."
+description: "Set composer behavior, what happens to the host when you quit, the worktree branch prefix, and reset this device's app state."
 ---
 
-**General** holds app behavior that doesn't belong to a provider, a host, or one part of the app. It sits in the **Application** group of [Settings](/settings). Most settings apply to the app on this device, whichever host you are looking at.
+These settings apply to the app on this device, whichever host you are looking at. In the desktop app, the top of the page shows its version and **Check for updates**.
 
 <a id="chat-composer" />
 <a id="chat--composer" />
 
-## Messages & Composer
+## Messages & composer
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Voice input** | On | Dictate prompts with the composer's mic button or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> (the same keys on macOS). The microphone opens only while you are dictating, and turning this off closes it. Audio never leaves this device. |
-| **Quote reply on text selection** | On | Selecting text in an agent's reply shows a quote button that inserts the selection into the composer. |
-| **Steer with ⌘+Enter** (**Steer with Ctrl+Enter** on Windows and Linux) | On | While a turn is running, <kbd>Cmd</kbd> + <kbd>Enter</kbd> / <kbd>Ctrl</kbd> + <kbd>Enter</kbd> sends the composer text into that turn as a steering message, ahead of the queue. Plain <kbd>Enter</kbd> still queues. Works with agents that support steering; see [Message queue](/panels/agents/message-queue). |
+| **Default chat view** | Focused view | How bot chats and threads open until you switch one yourself: **Focused view** or **Detailed view**. |
+| **Voice input** | Off | Dictate prompts with the mic button or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> (the same keys on macOS). The microphone opens only while you dictate. Audio stays on this computer unless the app is using a [remote host](/bots/chat#voice-input). |
+| **Voice for calls** | Traycer's default voice | The voice you hear when you [call a bot](/bots/calls). A change applies to your next call. |
+| **Quote reply on text selection** | On | Selecting text in a reply shows a button that quotes it in the composer. |
+| **Steer with ⌘+Enter** (**Ctrl+Enter** on Windows and Linux) | On | Sends your message into the running turn, ahead of the queue, on coding agents that support it. Plain <kbd>Enter</kbd> queues, except in a bot's or thread's chat outside Detailed view, where it steers too. See [Message queue](/bots/message-queue). |
+| **Ask before ending a turn to send a message** | On | Asks before a message ends the current turn. |
 
-To hide the mic button but keep the dictation shortcut, set **Microphone** to **Hidden** in [Appearance](/settings/appearance#composer) › **Layout** instead of turning voice input off.
+To hide the mic button but keep the shortcut, use [Appearance](/settings/appearance#composer) › **Layout** instead of turning voice input off.
 
-## Running Agents
+## Agents
 
-**Prevent sleep while running** keeps the computer awake while an agent is running, so work continues when you step away. It is off by default.
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Prevent sleep while running** | Off | Keeps the computer awake while an agent is running. Desktop only. |
+| **When you quit Traycer** | Keep the host running in the background | See [below](#when-you-quit-traycer). |
+| **Worktree branch prefix** | `traycer/` | See [below](#worktree-branch-prefix). |
+| **Let agents draft feedback for you to review** | | Lets agents draft problems and suggestions about Traycer. Nothing is sent until you review a draft and press Send. |
+| **Ask before archiving a bot** | On | When off, one press archives the bot and removes its triggers and channels. |
+| **Ask before deleting a bot** | On | When off, one press deletes the bot for good and removes its triggers and channels. |
 
-<a id="automatically-archive-idle-chats" />
+### When you quit Traycer
 
-## When Agents Are Archived
-
-An agent that another agent started is archived after at least an hour without activity. It stays active while it is working, while it waits for your answer or approval, while you have it open, and while a failure waits for you to see it.
-
-You archive bots and threads yourself.
-
-Sending a new message unarchives an agent.
-
-## When You Quit Traycer
-
-On Desktop, **General › Agents › When you quit Traycer** controls the host on this computer, regardless of which host is selected in Settings.
+This controls the host on this computer.
 
 | Choice | What happens |
 | --- | --- |
-| **Keep the host running in the background** (default) | Starts the host at login and keeps work running after you quit Traycer. Other devices can still connect to it. |
-| **Ask me each time** | Starts the host with Traycer and asks whether to keep work running or stop it when you quit. |
-| **Stop the host if nothing is running, otherwise ask** | Starts the host with Traycer. On quit, stops an idle host automatically and asks if work is running or the host reports terminals still in use. |
-| **Stop the host with the app** | Starts the host with Traycer and stops it when you quit, ending work running on it. |
-| **Don't run a host on this computer** | Uses remote hosts instead of starting a local host. Choosing this while Traycer manages a local host asks you to confirm stopping it. |
+| **Keep the host running in the background** | Agents keep working after you quit, and your other devices can still connect. The host starts when you log in. |
+| **Ask me each time** | The host starts with Traycer. When you quit, you choose whether to keep work running. |
+| **Stop the host if nothing is running, otherwise ask** | The host starts with Traycer. When you quit, it stops if idle, and asks if work is running. |
+| **Stop the host with the app** | The host starts with Traycer and stops when you quit, ending its work. |
+| **Don't run a host on this Mac** (**PC** or **computer** elsewhere) | Traycer uses your other hosts only. |
 
-If a terminal is still in use, you can keep the host running so it carries on, stop the host and quit, or cancel quitting. Stopping the host ends that terminal.
+A host you started in a terminal keeps running. You can also change this from the [CLI](/cli/commands#host-lifecycle).
 
-A host you started manually in a terminal keeps running when you quit Desktop. If Settings says a restart is needed to apply your choice, follow that notice.
+### Worktree branch prefix
 
-You can also inspect or change the choice with the [host lifecycle CLI commands](/cli/commands#host-lifecycle).
+New branches Traycer creates for worktrees start with this prefix. Leave it empty for no prefix. Changes save as you type.
 
-## Worktrees
-
-**Default branch prefix** is the start of every branch name Traycer creates for a new worktree. The default is `traycer/`.
-
-- The row previews an example branch name, such as "New branches start like `traycer/<name>`", and updates as you type.
-- Changes save automatically. The reset button next to the field restores `traycer/`.
-- Leave the field empty to create branches with no prefix.
-- A prefix can be up to 40 characters. It can't contain spaces, `~ ^ : ? * [ \`, `..` or `@{`, can't start with `-` or `/`, and can't contain `//`. No part between slashes can start with `.` or end with `.lock`.
-
-A repository can set its own prefix in `<repo>/.traycer/environment.json`, which takes precedence over this one for that repository. See [Setup and teardown scripts](/concepts/worktrees/scripts).
+A repository can set its own prefix, which takes precedence. See [Setup and teardown scripts](/concepts/worktrees/scripts).
 
 ## Beta
 
-| Setting | Default | What it does |
-| --- | --- | --- |
-| **Tracy** | Off | An assistant that starts tasks for you and follows them up, with its own place beside your tasks. Turn it on separately on each device. |
+**[Tracy](/bots/tracy)** is an assistant that starts tasks for you and follows them up. It is off by default. Turn it on separately on each device.
 
-## Danger Zone
+## Danger zone
 
-**Clear local app state** resets this device's app state, then reloads the app:
-
-- open tabs and layout
-- drafts
-- settings and view preferences
-
-You stay signed in, and nothing on your hosts or in your Tasks is deleted. Traycer asks you to confirm first, and the reset can't be undone.
-
-File edit snapshots are cleared per host, from **Host › Overview › Data**; see [Overview](/settings/host).
-
-## Desktop Only
-
-The mobile app doesn't show **Prevent sleep while running**. It shows **Voice input** only on phones that can turn speech into text themselves.
-
-## Moved Settings
-
-Several rows that used to be on this page now live elsewhere:
-
-| Former setting | Where it is now |
-| --- | --- |
-| **Notify on agent turn completion** | The **Done** row in [Alerts](/settings/alerts): its **Notify** switch and its chime. |
-| **Local snapshots**, **Clear local snapshots** | **File edit snapshots** in Host › Overview › **Data**, per host. See [Overview](/settings/host). |
-| **Data migration** | **Import & migration** in Host › Overview › **Data**. See [Overview](/settings/host). |
-| Default permission mode | **Modes** in [Permissions](/settings/permissions). |
-| Product tour | **Initial tour** in [Getting started](/settings/getting-started). |
-| Resource monitor and resource-stat toggles, **Pin context usage breakdown** | [Appearance](/settings/appearance#layout) › **Layout**. |
+**Clear local app state** resets open tabs, layout, drafts, settings and view preferences on this device, then reloads the app. You stay signed in, and your Tasks and hosts are unaffected. It can't be undone.

@@ -2,7 +2,10 @@ import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
 import type { CanvasElementCapture } from "@traycer/protocol/persistence/epic/messages";
-import { subscribeToCanvasPicks } from "@/components/canvas-artifact/canvas-selection-store";
+import {
+  subscribeToCanvasPicks,
+  useCanvasSelectionStore,
+} from "@/components/canvas-artifact/canvas-selection-store";
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
@@ -27,6 +30,12 @@ import {
 } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 
+/**
+ * `false` while the surface cannot show the thread, `"in-page"` once it has
+ * turned to a page that still has to bring the thread's place into view.
+ */
+type ThreadReveal = boolean | "in-page";
+
 /** What a comment attached to a message is on. */
 export interface AttachedCommentPlace {
   /** The canvas's board or the artifact's page. */
@@ -47,7 +56,7 @@ export interface AttachedCommentPlace {
 export type AttachedBoardReveal = "shown" | "waits" | "gone";
 
 interface RegisteredCommentEditor {
-  readonly reveal: (threadId: string) => boolean;
+  readonly reveal: (threadId: string) => ThreadReveal;
   readonly revealAttached:
     | ((place: AttachedCommentPlace) => AttachedBoardReveal)
     | undefined;
@@ -110,7 +119,7 @@ const surfaceListeners = new Set<() => void>();
 /** A new one each time, also for the same thread in the same tile. */
 export type RevealedThread = PendingThread;
 
-/** By task, the opened thread its tile has turned to. */
+/** By task, the opened thread a page of its tile still has to show. */
 const revealedThreads = new Map<string, RevealedThread>();
 const revealListeners = new Set<() => void>();
 
@@ -132,6 +141,44 @@ export function finishRevealedThread(revealed: RevealedThread): boolean {
   if (revealedThreads.get(revealed.epicId) !== revealed) return false;
   retireRevealed(revealed.epicId);
   return true;
+}
+
+/** What is in view by now, and whose element its page has yet to describe. */
+const beingSelected = new Set<RevealedThread | AwaitedAttachedComment>();
+
+export async function selectOpened(
+  opened: RevealedThread | AwaitedAttachedComment,
+  select: () => Promise<void>,
+): Promise<void> {
+  beingSelected.add(opened);
+  try {
+    await select();
+  } finally {
+    beingSelected.delete(opened);
+  }
+}
+
+/**
+ * What was opened in that tile and its page still has to show or to select,
+ * `null` for nothing. Until it has, what is selected there is not for a comment
+ * being written to say.
+ */
+export function openingIn({
+  epicId,
+  tileInstanceId,
+}: Pick<ReaderPlace, "epicId" | "tileInstanceId">):
+  | PendingReveal["kind"]
+  | null {
+  const pending = pendingReveals.get(epicId);
+  const opening = [
+    pending?.kind === "attached" ? pending : undefined,
+    revealedThreads.get(epicId),
+    ...beingSelected,
+  ].find(
+    (opened) =>
+      opened?.epicId === epicId && opened.tileInstanceId === tileInstanceId,
+  );
+  return opening?.kind ?? null;
 }
 
 /**
@@ -276,12 +323,58 @@ function isThreadUnchanged(pending: PendingReveal): boolean {
  * to the front by itself, as one can while a task loads, is no such choice, and
  * neither is choosing this tile again.
  */
-function wentToAnotherTile(pending: PendingReveal): boolean {
-  const { epicId, viewTabId, tileInstanceId } = pending;
-  if (lastExplicitNestedFocusIntentSeq(epicId, viewTabId) <= pending.chosenSeq)
+function wentToAnotherTile({
+  epicId,
+  viewTabId,
+  tileInstanceId,
+  chosenSeq,
+}: ReaderPlace & Pick<PendingReveal, "chosenSeq">): boolean {
+  if (lastExplicitNestedFocusIntentSeq(epicId, viewTabId) <= chosenSeq)
     return false;
   const chosen = lastExplicitlyChosenTile(epicId, viewTabId);
   return chosen !== null && chosen.tileInstanceId !== tileInstanceId;
+}
+
+let turns = 0;
+
+/**
+ * An artifact shows another of its pages, or a canvas has started or stopped
+ * playing a board, or opened or closed its full view.
+ */
+export function countTurn(): void {
+  turns += 1;
+}
+
+type ReaderPlace = Pick<
+  CommentThreadPlace,
+  "epicId" | "viewTabId" | "tileInstanceId"
+>;
+
+/**
+ * Tells, from now on, whether the reader has done something else since.
+ *
+ * The app gives a comment being written its outline back, its keyboard and,
+ * after a press on its line, its place in view. Each can come late. So each is
+ * given only where the reader is looking at that comment, and only if they have
+ * done nothing since it was asked for: no pick, no thread or attached comment
+ * opened and no page turned, not even one turned back by now. Another tile
+ * counts while they are there: back at this one, or at its task, they look at
+ * the comment again.
+ * Moving or zooming the canvas does not count. And none of the three may count
+ * as an act of the reader itself, or it would cancel what they did ask for.
+ */
+export function watchReader(place: ReaderPlace): () => boolean {
+  const { picks } = useCanvasSelectionStore.getState();
+  const before = { picks, press: lastPresses.get(place.epicId), turns };
+  const chosenSeq = lastExplicitNestedFocusIntentSeq(
+    place.epicId,
+    place.viewTabId,
+  );
+  return () =>
+    before.picks !== useCanvasSelectionStore.getState().picks ||
+    before.press !== lastPresses.get(place.epicId) ||
+    before.turns !== turns ||
+    wentToAnotherTile({ ...place, chosenSeq });
 }
 
 /**
@@ -371,12 +464,10 @@ function tryPendingReveal(
     if (!pending.isBoardShown) tryAttachedBoard(pending, editor);
     return;
   }
-  if (
-    !editor.reveal(pending.threadId) ||
-    pendingReveals.get(place.epicId) !== pending
-  )
+  const revealed = editor.reveal(pending.threadId);
+  if (revealed === false || pendingReveals.get(place.epicId) !== pending)
     return;
-  revealedThreads.set(place.epicId, pending);
+  if (revealed === "in-page") revealedThreads.set(place.epicId, pending);
   retirePending(place.epicId);
 }
 
@@ -558,7 +649,7 @@ export type RegisterCommentEditorArgs = CommentEditorScope &
         readonly revealAttached?: never;
       }
     | {
-        readonly reveal: (threadId: string) => boolean;
+        readonly reveal: (threadId: string) => ThreadReveal;
         /** Left out by a surface that no attached comment is on. */
         readonly revealAttached?: (
           place: AttachedCommentPlace,
@@ -677,6 +768,7 @@ export function clearCommentEditorRegistryForTests(): void {
   editorsByArtifact.clear();
   pendingReveals.clear();
   revealedThreads.clear();
+  beingSelected.clear();
   lastPresses.clear();
   unsubscribePending?.();
   unsubscribePending = null;

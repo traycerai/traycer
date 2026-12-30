@@ -397,6 +397,7 @@ async function makeAdmissionFixture(
       findById: (hostId) =>
         hostId === LOCAL_HOST_ID ? LOCAL_HOST_ENTRY : null,
       refresh: () => Promise.resolve([]),
+      refreshAfterJoinedMiss: () => undefined,
       getLocalHostId: () => LOCAL_HOST_ID,
       onChange: () => ({ dispose: () => undefined }),
     };

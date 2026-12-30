@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from "react";
+import { useSettingsHostScopeStore } from "./settings-host-scope-store";
 import { create } from "zustand";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderTabKey } from "@/components/settings/panels/provider-settings-tabs";
@@ -7,39 +9,21 @@ export type ScopedSettingsSection = "providers" | "shell";
 
 export interface ScopedProviderLocation {
   readonly providerId: ProviderId;
+  readonly focusKey?: string | null;
   readonly segment: HostProviderSegment | null;
   /** The Environment view's tab; null once a host view chose the segment. */
   readonly environmentTab: ProviderTabKey | null;
 }
 
-/** The host a Providers or Variables & shells page edits, for one viewer and environment. */
-export interface SettingsScopeEntry {
-  /** The viewer, environment and section the choice was made in. */
-  readonly key: string;
-  readonly hostId: string | null;
-  readonly provider: ScopedProviderLocation | null;
-}
-
-/**
- * Held outside the page so promoting the Settings modal to a tab keeps the
- * chosen host and provider: the modal's unmount is not a close while a
- * handoff is pending.
- */
+/** Navigation is independent of the host selection. */
 interface SettingsScopeState {
-  readonly entries: Readonly<
-    Record<ScopedSettingsSection, SettingsScopeEntry | null>
-  >;
+  readonly location: {
+    readonly key: string;
+    readonly provider: ScopedProviderLocation;
+  } | null;
+  readonly save: (key: string, provider: ScopedProviderLocation) => void;
   readonly handoffPending: boolean;
-  /**
-   * Bumped by each link into a section: the page it reaches starts over on
-   * the environment, as a fresh open would, even if it stayed mounted.
-   */
   readonly opens: Readonly<Record<ScopedSettingsSection, number>>;
-  readonly save: (
-    section: ScopedSettingsSection,
-    entry: SettingsScopeEntry,
-  ) => void;
-  readonly clear: (section: ScopedSettingsSection) => void;
   readonly open: (section: ScopedSettingsSection) => void;
   readonly beginHandoff: () => void;
   readonly endHandoff: () => void;
@@ -48,20 +32,57 @@ interface SettingsScopeState {
 }
 
 export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
-  entries: { providers: null, shell: null },
+  location: null,
   handoffPending: false,
   opens: { providers: 0, shell: 0 },
-  save: (section, entry) =>
-    set((state) => ({ entries: { ...state.entries, [section]: entry } })),
-  clear: (section) =>
-    set((state) => ({ entries: { ...state.entries, [section]: null } })),
+  save: (key, provider) => set({ location: { key, provider } }),
   open: (section) =>
     set((state) => ({
-      entries: { ...state.entries, [section]: null },
+      location: null,
       opens: { ...state.opens, [section]: state.opens[section] + 1 },
     })),
   beginHandoff: () => set({ handoffPending: true }),
   endHandoff: () => set({ handoffPending: false }),
-  reset: () =>
-    set({ entries: { providers: null, shell: null }, handoffPending: false }),
+  reset: () => {
+    useSettingsHostScopeStore.getState().editEnvironment();
+    set({ location: null, handoffPending: false });
+  },
 }));
+
+/** Only the window knows when a visit ends. A retained pane can outlive
+ * a phone route, and an evicted pane can die before its desktop tab. */
+export function useSettingsVisit(
+  surface: "modal" | "tab" | "route" | null,
+): void {
+  const previous = useRef(surface);
+  useLayoutEffect(() => {
+    const store = useSettingsScopeStore.getState();
+    if (surface !== null) store.endHandoff();
+    else if (previous.current !== null && !store.handoffPending) store.reset();
+    previous.current = surface;
+  }, [surface]);
+}
+
+export function hostSegmentOfTab(
+  tab: ProviderTabKey,
+): HostProviderSegment | null {
+  switch (tab) {
+    case "mcp":
+      return "connectors";
+    case "plugins":
+      return "plugins";
+    case "account":
+    case "usage":
+      return "sign-in";
+    case "general":
+      return "cli";
+    case "env":
+      return "env";
+    case "permissions":
+      return "permissions";
+    case "modelProviders":
+      return "model-providers";
+    default:
+      return null;
+  }
+}

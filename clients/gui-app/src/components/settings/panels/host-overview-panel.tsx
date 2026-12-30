@@ -27,6 +27,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  use,
 } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { Stethoscope } from "lucide-react";
@@ -105,16 +106,13 @@ import {
   useConfigurationSource,
 } from "@/components/settings/environment/configuration-source";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
-import { useHostsListNavigation } from "@/components/settings/hosts/hosts-list-navigation";
+import { HostsListNavigationContext } from "@/components/settings/hosts/hosts-list-navigation";
 import { useHostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
 import {
   HostOverviewMainTab,
   HostOverviewUpdatesTab,
   type HostVersionFallback,
 } from "@/components/settings/hosts/tabs/host-overview-main-tab";
-import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
-import { HostVariablesTab } from "@/components/settings/hosts/tabs/host-variables-tab";
-import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useHostOverviewUpdates } from "@/components/settings/panels/host-overview-updates-state";
 import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
 import { useOverviewOsService } from "@/components/settings/panels/host-overview-os-service";
@@ -287,16 +285,12 @@ export function HostOverviewPanel(props: {
 }): ReactNode {
   const { scope } = props;
   const isMobile = useIsMobileViewport();
-  const embedded = useHostsListNavigation() !== null && !isMobile;
+  const embedded = use(HostsListNavigationContext) && !isMobile;
   const servedByCloud = useServedByCloud();
   const configSource = useConfigurationSource();
   const configEnvironmentId = useConfigurationEnvironmentId();
   const configName = useConfigurationName();
   const pageCtx = useHostOverviewPageContext();
-  const providerId = useHostsPageStore((state) => state.providerId);
-  const segment = useHostsPageStore((state) => state.segment);
-  const focusKey = useHostsPageStore((state) => state.focusKey);
-  const selectProvider = useHostsPageStore((state) => state.selectProvider);
   const host = scope.host;
   const sandbox = host?.sandbox ?? null;
   const mayChangeConfiguration = useCanEditConfiguration();
@@ -2279,26 +2273,6 @@ export function HostOverviewPanel(props: {
       showPackageManagerHint={props.hasLocalBridge}
     />
   );
-  const providersTab = isLocalSettingsHost ? null : (
-    <HostProvidersTab
-      environmentId={effectiveEnvironmentId}
-      hostId={host.hostId}
-      canEdit={mayChangeConfiguration}
-      providerId={providerId}
-      segment={segment}
-      focusKey={focusKey}
-      layout="menu"
-      onSelect={selectProvider}
-    />
-  );
-  const variablesTab = isLocalSettingsHost ? null : (
-    <HostVariablesTab
-      environmentId={effectiveEnvironmentId}
-      hostId={host.hostId}
-      canEdit={mayChangeConfiguration}
-      focusKey={focusKey}
-    />
-  );
   const portsTab = (
     <HostOverviewPortsTab
       ports={portForwards}
@@ -2482,8 +2456,6 @@ export function HostOverviewPanel(props: {
             overview: overviewTab,
             running: runningTab,
             updates: updatesTab,
-            providers: providersTab,
-            variables: variablesTab,
             ports: portsTab,
             simulators: simulatorsTab,
             data: dataTab,

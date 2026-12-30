@@ -32,6 +32,7 @@ import {
   createFakeSandboxBinding,
   type FakeSandboxBinding,
 } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
+import { sandboxesPanelBinding } from "./sandboxes-panel-binding";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
@@ -53,11 +54,8 @@ vi.mock("@/lib/host", async (importOriginal) => ({
     const authnBinding = requireTeamEnvironmentAuthnBinding();
     if (mocks.binding === null) return authnBinding;
     return {
-      ...authnBinding,
-      ...mocks.binding,
+      ...sandboxesPanelBinding(authnBinding, mocks.binding),
       directory: authnBinding.directory,
-      // The list is cached under its `auth`'s identity, so authn members go onto that object.
-      auth: Object.assign(mocks.binding.auth, authnBinding.auth),
     };
   },
 }));

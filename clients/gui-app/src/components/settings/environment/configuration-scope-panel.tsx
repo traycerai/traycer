@@ -1,10 +1,5 @@
-import {
-  Fragment,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  type ReactNode,
-} from "react";
+import { useHostReadRefusal } from "../host-scope/use-host-read-refusal";
+import { Fragment, useLayoutEffect, useState, type ReactNode } from "react";
 import { Layers } from "lucide-react";
 import { providerIdOfHarness } from "@traycer/protocol/host/environment/item-identity";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
@@ -18,17 +13,19 @@ import { HostOverrideDropdown } from "./environment-host-controls";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import {
   useSettingsScopeStore,
   type ScopedProviderLocation,
-  type SettingsScopeEntry,
 } from "@/stores/settings/settings-scope-store";
+import type { ProviderRequest } from "@/stores/settings/settings-host-scope-store";
 import {
-  acknowledgeSettingsOpenIntent,
-  settingsOpenIntentHostId,
-  useSettingsOpenIntent,
-} from "@/stores/tabs/settings-open-intent-store";
+  guiHarnessIdToProviderId,
+  providerIdToGuiHarnessId,
+} from "@/lib/provider-ordering";
+import { PROVIDER_TAB_ORDER } from "../panels/provider-settings-tabs";
+import { hostSegmentOfTab } from "@/stores/settings/settings-scope-store";
+import { OwnSandboxConfigurationSource } from "./own-sandbox-configuration-source";
 import { useCanEditConfiguration } from "./configuration-source";
 import {
   useEnvironmentOverrideHostList,
@@ -38,9 +35,6 @@ import {
 import { useConfigurationName } from "./team-pick-label";
 
 type Section = "providers" | "shell";
-
-const emptyDifferences = new Set<string>();
-const emptySummaries = new Map<string, string>();
 
 export function EditingScope(props: {
   readonly shared: boolean;
@@ -81,8 +75,7 @@ function ScopeHint(props: {
 }): ReactNode {
   let hint: string | null = null;
   if (props.shared) {
-    hint =
-      "These defaults apply to all hosts unless overridden. Choose a host to change just that one.";
+    hint = "Used by every host unless it has its own.";
   } else if (props.hostName !== null) {
     hint = `Changes apply only to ${props.hostName}.`;
   }
@@ -115,8 +108,6 @@ export function HostScopeDropdown(props: {
       testId="settings-scope-host"
       candidateHosts={hosts}
       selectedHostId={props.selectedHostId}
-      diffIds={emptyDifferences}
-      fieldSummariesByHostId={emptySummaries}
       osFilter={props.os}
       onOpenForHost={(id) => {
         useSettingsEnvironmentPickStore.getState().endFollows();
@@ -139,6 +130,7 @@ export interface SharedScope {
 }
 
 interface Props {
+  readonly request?: ProviderRequest | null;
   readonly section: Section;
   readonly environmentId: string;
   readonly children: (scope: SharedScope) => ReactNode;
@@ -146,100 +138,128 @@ interface Props {
 
 export function ConfigurationScopePanel(props: Props): ReactNode {
   const viewer = useCloudChatViewerId();
-  const scopeKey = JSON.stringify([viewer, props.environmentId, props.section]);
+  const scopeKey = JSON.stringify([viewer, props.environmentId]);
   return <ScopedPage key={scopeKey} scopeKey={scopeKey} {...props} />;
 }
 
-const mountedScopedPages = new Map<Section, number>();
+function providerLocation(request: ProviderRequest): ProviderLocation | null {
+  if (request.field) {
+    const { providerId, environmentTab, segment } = request.field;
+    return { providerId, environmentTab, segment };
+  }
+  const providerId = guiHarnessIdToProviderId(request.harnessId);
+  if (providerId === null) return null;
+  const environmentTab = request.startSignIn
+    ? "usage"
+    : (PROVIDER_TAB_ORDER.find((value) => value === request.tab) ??
+      (request.profileId ? "usage" : null));
+  return {
+    providerId,
+    environmentTab,
+    segment: environmentTab === null ? null : hostSegmentOfTab(environmentTab),
+  };
+}
 
-/** A real close forgets the chosen host; a modal-to-tab handoff keeps it. */
-function useScopeLifecycle(section: Section): void {
-  const replay = useRef<SettingsScopeEntry | null>(null);
-  useEffect(() => {
-    mountedScopedPages.set(section, (mountedScopedPages.get(section) ?? 0) + 1);
-    const store = useSettingsScopeStore.getState();
-    if (replay.current !== null) {
-      store.save(section, replay.current);
-      replay.current = null;
-    } else if (store.handoffPending) {
-      store.endHandoff();
-    }
-    return () => {
-      const remaining = (mountedScopedPages.get(section) ?? 1) - 1;
-      mountedScopedPages.set(section, remaining);
-      const current = useSettingsScopeStore.getState();
-      if (current.handoffPending || remaining > 0) return;
-      replay.current = current.entries[section];
-      current.clear(section);
-    };
-  }, [section]);
+function selectionFor(
+  hostId: string,
+  hosts: readonly EnvironmentOverrideHost[],
+): { hostId: string; name: string } {
+  const prior = useSettingsHostScopeStore.getState();
+  const host = hosts.find((row) => row.hostId === hostId);
+  return {
+    hostId,
+    name:
+      host?.displayName ??
+      Object.values(prior.hostByEnvironment).find(
+        (row) => row?.hostId === hostId,
+      )?.name ??
+      hostId,
+  };
 }
 
 function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
   const { section, scopeKey } = props;
   const hostList = useEnvironmentOverrideHostList();
   const { hosts } = hostList;
-  const canEdit = useCanEditConfiguration();
+
   const name = useConfigurationName();
-  const intent = useSettingsOpenIntent(section);
-  useScopeLifecycle(section);
-  const stored = useSettingsScopeStore((state) => state.entries[section]);
-  const opens = useSettingsScopeStore((state) => state.opens[section]);
-  const entry = stored?.key === scopeKey ? stored : null;
-  const hostId = entry?.hostId ?? null;
-  const provider = entry?.provider ?? null;
-  const save = (next: {
-    readonly hostId: string | null;
-    readonly provider: ProviderLocation | null;
-  }): void =>
-    useSettingsScopeStore.getState().save(section, { key: scopeKey, ...next });
-  const choose = (id: string | null): void => save({ hostId: id, provider });
-  const setProvider = (location: ProviderLocation): void =>
-    save({ hostId, provider: location });
-  // A link to a provider (a chat's "Manage variables for Codex") names the
-  // environment's settings: it leaves a host chosen earlier.
-  const providerLink = useProvidersFocusStore(
-    (state) => section === "providers" && state.focusHarnessId !== null,
+  const stored = useSettingsScopeStore((s) => s.location);
+  const [initial] = useState(() =>
+    props.request ? providerLocation(props.request) : null,
   );
+  // Record even an exact landing. The editor reports subsequent changes
+  // (including a tab it had to resolve differently) through onLocationChange.
   useLayoutEffect(() => {
-    if (!providerLink) return;
-    const current = useSettingsScopeStore.getState().entries[section];
-    if (current?.key === scopeKey && current.hostId !== null) {
-      useSettingsScopeStore.getState().clear(section);
+    if (initial && stored?.key !== scopeKey) {
+      useSettingsScopeStore.getState().save(scopeKey, initial);
     }
-  }, [providerLink, scopeKey, section]);
-  const requested = intent?.tab === "host-overrides" ? intent : null;
-  useLayoutEffect(() => {
-    if (requested === null) return;
-    const current = useSettingsScopeStore.getState().entries[section];
-    useSettingsScopeStore.getState().save(section, {
-      key: scopeKey,
-      hostId: settingsOpenIntentHostId(requested),
-      provider: current?.key === scopeKey ? current.provider : null,
+  }, [initial, stored, scopeKey]);
+  const location = stored?.key === scopeKey ? stored.provider : initial;
+  const arrival = location === initial ? props.request : null;
+  const provider = arrival?.field ?? location;
+  const opens = useSettingsScopeStore((state) => state.opens[section]);
+  // Accounts belong to the pool. Only the delivered account page uses
+  // its editor; placement never changes the target of a different section.
+  const account =
+    arrival?.profileId ||
+    arrival?.tab === "account" ||
+    arrival?.tab === "usage";
+  const editing = useSettingsHostScopeStore((s) =>
+    account ? null : s.editing,
+  );
+  const selected = useSettingsHostScopeStore((s) =>
+    s.editing === null ? undefined : s.hostByEnvironment[s.editing],
+  );
+  const hostId = selected?.hostId;
+  const setProvider = (location: ProviderLocation): void =>
+    useSettingsScopeStore.getState().save(scopeKey, location);
+  const choose = (
+    id: string | null,
+    location: ProviderLocation | null,
+  ): void => {
+    const store = useSettingsHostScopeStore.getState();
+    if (id === null) {
+      store.editEnvironment();
+      if (location !== null) setProvider(location);
+      return;
+    }
+    store.editHost(hostList.scopeKey, {
+      ...selectionFor(id, hosts),
+      destination:
+        location === null
+          ? undefined
+          : {
+              harnessId: providerIdToGuiHarnessId(location.providerId),
+              field: location,
+            },
     });
-    acknowledgeSettingsOpenIntent(requested.id);
-  }, [requested, scopeKey, section]);
+    if (location !== null) useSettingsScopeStore.getState().open("providers");
+  };
+
   // A missing target must never turn a one-host edit into an environment edit.
   // A listed host whose own status is unread is still loading, not missing.
   const targetState =
-    hostId !== null && hostId === hostList.pendingHostId
-      ? "loading"
-      : hostList.state;
-  const host = hosts.find((row) => row.hostId === hostId);
-  if (hostId === null) {
+    hostId === hostList.pendingHostId ? "loading" : hostList.state;
+  const host =
+    editing === hostList.scopeKey
+      ? hosts.find((row) => row.hostId === hostId)
+      : undefined;
+  if (editing === null) {
     return (
       <Fragment key={opens}>
         {props.children({
           provider,
-          chooseHost: (id, location) =>
-            save({ hostId: id, provider: location }),
+          chooseHost: choose,
           onLocationChange: setProvider,
         })}
       </Fragment>
     );
   }
+  if (hostId === undefined)
+    return <p role="status">This host isn’t available. Choose another host.</p>;
   return (
     <ScopedHostShell
+      retry={hostList.retry}
       section={props.section}
       environmentId={props.environmentId}
       environmentName={name}
@@ -247,25 +267,33 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
       host={host}
       hosts={hosts}
       targetState={targetState}
+      unreadHostId={hostList.pendingHostId}
       provider={provider}
-      canEdit={canEdit}
-      onChooseHost={choose}
-      onProviderChange={setProvider}
+      remembered={!props.request}
+      onChooseHost={(id) => {
+        choose(id, provider === null ? null : { ...provider, focusKey: null });
+      }}
+      onProviderChange={(location) => {
+        setProvider(location);
+      }}
     />
   );
 }
 
 function ScopedHostShell(props: {
+  readonly retry: () => void;
   readonly section: Section;
   readonly environmentId: string;
   readonly environmentName: string;
   readonly hostId: string;
   readonly host: EnvironmentOverrideHost | undefined;
   readonly hosts: ReadonlyArray<EnvironmentOverrideHost>;
+  readonly unreadHostId: string | null;
   readonly targetState: EnvironmentOverrideHostList["state"];
   readonly provider: ProviderLocation | null;
-  readonly canEdit: boolean;
+
   readonly onChooseHost: (id: string | null) => void;
+  readonly remembered: boolean;
   readonly onProviderChange: (location: ProviderLocation) => void;
 }): ReactNode {
   const mobile = useIsMobileViewport();
@@ -279,7 +307,7 @@ function ScopedHostShell(props: {
       description={
         host === undefined
           ? props.environmentName
-          : `in ${props.environmentName} · ${host.displayName}`
+          : `in ${props.environmentName}`
       }
       fillHeight={fillHeight}
       scopeControl={
@@ -304,18 +332,26 @@ function ScopedHostShell(props: {
       }
     >
       <ScopedHostBody
+        retry={props.retry}
         hostKnown={host !== undefined}
+        failedHostId={
+          host !== undefined && props.hostId === props.unreadHostId
+            ? props.hostId
+            : null
+        }
         listState={props.targetState}
       >
-        <HostEditor
-          key={props.hostId}
-          provider={props.provider}
-          onProviderChange={props.onProviderChange}
-          section={props.section}
-          environmentId={props.environmentId}
-          hostId={props.hostId}
-          canEdit={props.canEdit}
-        />
+        <OwnSandboxConfigurationSource own={host?.ownSandbox === true}>
+          <HostEditor
+            key={props.hostId}
+            remembered={props.remembered}
+            provider={props.provider}
+            onProviderChange={props.onProviderChange}
+            section={props.section}
+            environmentId={props.environmentId}
+            hostId={props.hostId}
+          />
+        </OwnSandboxConfigurationSource>
       </ScopedHostBody>
     </SettingsPanelShell>
   );
@@ -325,17 +361,27 @@ function hostScopeLabel(
   host: EnvironmentOverrideHost | undefined,
   state: EnvironmentOverrideHostList["state"],
 ): string {
-  if (host !== undefined) return `Host: ${host.displayName}`;
+  if (host !== undefined) return host.displayName;
   return state === "ready" ? "Host unavailable" : "Host";
 }
 
 /** The chosen host's editor, once the host list has it. */
 function ScopedHostBody(props: {
+  readonly retry: () => void;
+  readonly failedHostId: string | null;
   readonly hostKnown: boolean;
   readonly listState: EnvironmentOverrideHostList["state"];
   readonly children: ReactNode;
 }): ReactNode {
-  if (props.hostKnown) return props.children;
+  if (props.hostKnown)
+    return (
+      <>
+        {props.failedHostId === null ? null : (
+          <UnreachableHost hostId={props.failedHostId} />
+        )}
+        {props.children}
+      </>
+    );
   if (props.listState === "loading") {
     return (
       <div role="status" aria-label="Loading hosts">
@@ -346,26 +392,33 @@ function ScopedHostBody(props: {
   if (props.listState === "failed") {
     return (
       <p role="status" className="text-ui-sm text-muted-foreground">
-        Couldn’t load the hosts.
+        Can't reach{" "}
+        <Button type="button" variant="outline" size="sm" onClick={props.retry}>
+          Try again
+        </Button>
       </p>
     );
   }
   return (
     <p role="status" className="text-ui-sm text-muted-foreground">
-      This host isn’t available. Choose another host.
+      This host isn’t available. Choose another host.{" "}
+      <Button type="button" variant="outline" size="sm" onClick={props.retry}>
+        Try again
+      </Button>
     </p>
   );
 }
 
 function HostEditor(props: {
   readonly provider: ProviderLocation | null;
+  readonly remembered: boolean;
   readonly onProviderChange: (location: ProviderLocation) => void;
   readonly section: Section;
   readonly environmentId: string;
   readonly hostId: string;
-  readonly canEdit: boolean;
 }): ReactNode {
-  const { environmentId, hostId, canEdit } = props;
+  const { environmentId, hostId } = props;
+  const canEdit = useCanEditConfiguration();
   if (props.section === "shell")
     return (
       <HostVariablesTab
@@ -380,8 +433,8 @@ function HostEditor(props: {
       environmentId={environmentId}
       hostId={hostId}
       canEdit={canEdit}
-      focusKey={null}
-      layout="list"
+      remembered={props.remembered}
+      focusKey={props.provider?.focusKey ?? null}
       providerId={props.provider?.providerId ?? null}
       segment={props.provider?.segment ?? null}
       onSelect={(id, next) => {
@@ -394,5 +447,17 @@ function HostEditor(props: {
           });
       }}
     />
+  );
+}
+
+function UnreachableHost({ hostId }: { readonly hostId: string }): ReactNode {
+  const { retryStatus } = useHostReadRefusal(hostId);
+  return (
+    <div role="status" className="flex items-center gap-2 text-ui-sm">
+      Can't reach
+      <Button type="button" variant="outline" size="sm" onClick={retryStatus}>
+        Try again
+      </Button>
+    </div>
   );
 }

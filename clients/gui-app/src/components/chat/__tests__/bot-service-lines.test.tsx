@@ -71,7 +71,6 @@ import {
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
 import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import {
   setBotServiceNeeds,
   useBotServiceNeedsStore,
@@ -184,10 +183,6 @@ function file(
   seedRows([botServiceEntry({ epicId: EPIC_ID, chatId, updatedAt, stop })]);
 }
 
-beforeEach(() => {
-  useProvidersFocusStore.getState().clearFocusHarnessId();
-});
-
 afterEach(() => {
   cleanup();
   useHostNotificationsStore.getState().reset();
@@ -238,31 +233,26 @@ describe("BotServiceLines", () => {
       names: "a provider's profile",
       stop: { ...SIGN_IN, providerId: "claude-code", profileId: "profile-1" },
       focus: {
-        focusHarnessId: "claude",
-        focusHostId: HOST,
-        focusProfileId: "profile-1",
+        harnessId: "claude",
+        profileId: "profile-1",
         startSignIn: true,
+        tab: "usage",
       },
     },
     {
       names: "a provider alone",
       stop: { ...SIGN_IN, providerId: "claude-code" },
       focus: {
-        focusHarnessId: "claude",
-        focusHostId: HOST,
-        focusProfileId: null,
+        harnessId: "claude",
+        profileId: null,
         startSignIn: false,
+        tab: "usage",
       },
     },
     {
       names: "neither",
       stop: SIGN_IN,
-      focus: {
-        focusHarnessId: null,
-        focusHostId: null,
-        focusProfileId: null,
-        startSignIn: false,
-      },
+      focus: undefined,
     },
   ])(
     "opens Providers to sign in again when the row names $names",
@@ -275,10 +265,13 @@ describe("BotServiceLines", () => {
       ).toBeDefined();
       fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
 
-      expect(useProvidersFocusStore.getState()).toMatchObject(focus);
-      expect(openSettings.mock.calls).toEqual([
-        [expect.objectContaining({ section: "providers" })],
-      ]);
+      expect(openSettings).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          section: "providers",
+          hostId: HOST,
+          provider: focus,
+        }),
+      );
     },
   );
 
@@ -298,15 +291,80 @@ describe("BotServiceLines", () => {
     expect(screen.getByText("Priya’s Account is switched off")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Turn it on" }));
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusProfileId: "profile-1",
-      startSignIn: false,
-    });
-    expect(openSettings.mock.calls).toEqual([
-      [expect.objectContaining({ section: "providers" })],
+    expect(openSettings.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: HOST,
+          provider: {
+            profileId: "profile-1",
+            startSignIn: false,
+          },
+        },
+      ],
     ]);
   });
 
+  it("opens the computer’s own account from the signed-out bot", () => {
+    listed.providers = [
+      {
+        providerId: "claude-code",
+        enabled: true,
+        profiles: [],
+        localSignIn: { status: "signed-out", needsSignIn: true },
+      },
+    ];
+    file(BOT, { ...SIGN_IN, providerId: "claude-code" }, 10);
+    mountLines();
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        section: "providers",
+        resetToGeneral: false,
+        tab: null,
+        draft: null,
+        hostId: HOST,
+        provider: {
+          harnessId: "claude",
+          profileId: "ambient",
+          startSignIn: true,
+          tab: "usage",
+        },
+      }),
+    );
+  });
+
+  it("opens usage for an unknown account without starting sign-in", () => {
+    listed.providers = [
+      {
+        providerId: "claude-code",
+        enabled: true,
+        profiles: [],
+        localSignIn: { status: "signed-out", needsSignIn: true },
+      },
+    ];
+    file(
+      BOT,
+      { ...SIGN_IN, providerId: "claude-code", profileId: "unknown" },
+      10,
+    );
+    mountLines();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+
+    expect(openSettings).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        section: "providers",
+        hostId: HOST,
+        provider: {
+          harnessId: "claude",
+          profileId: null,
+          startSignIn: false,
+          tab: "usage",
+        },
+      }),
+    );
+  });
   it("offers another account for one that was removed", () => {
     listed.providers = [
       { providerId: "claude-code", enabled: true, profiles: [] },

@@ -1,7 +1,10 @@
+import { captureArtifactExportPeer } from "@/lib/artifacts/fresh-artifact-export";
+import { installPdfCanvas } from "@/lib/artifacts/__tests__/pdf-canvas";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { unzipSync } from "fflate";
+import type { TDocumentDefinitions } from "pdfmake/interfaces";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
 import { afterEach, expect, it, vi } from "vitest";
@@ -9,6 +12,12 @@ import * as Y from "yjs";
 import { createFakeBridgePair } from "@traycer-clients/shared/replica-runtime/worker/test-support/fake-bridge-pair";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { UNARY_RESPONSE_TIMEOUT_MS } from "@traycer/protocol/host-transport/remote/config";
+import { fetchArtifactAttachmentRequestSchema } from "@traycer/protocol/host/epic/artifact-attachment";
+import { buildScopedImageCacheKey } from "@/lib/attachments/image-blob-cache";
+import {
+  createMemoryTranscriptImageBytesBackend,
+  installTranscriptImageBytesBackend,
+} from "@/lib/attachments/transcript-image-bytes-store";
 import { artifactBodyFragmentName } from "@traycer/protocol/persistence/epic/artifacts";
 import { useEpicExportArtifacts } from "@/hooks/epic/use-epic-export-artifacts-mutation";
 import { useIndexArtifactExport } from "@/hooks/epic/use-index-artifact-export";
@@ -41,9 +50,24 @@ const saveNames = vi.hoisted(() => [] as string[]);
 const saves = vi.hoisted(() => [] as Blob[]);
 const notify = vi.hoisted(() => vi.fn());
 const success = vi.hoisted(() => vi.fn());
+const createPdf = vi.hoisted(() =>
+  vi.fn((_definition: TDocumentDefinitions) => ({
+    getBlob: () => Promise.resolve(new Blob(["%PDF-mocked"])),
+  })),
+);
 vi.mock("@/lib/runner-error-toast", () => ({ toastFromRunnerError: notify }));
 vi.mock("@/lib/files/saved-file-toast", () => ({
   toastSavedFile: success,
+}));
+vi.mock("pdfmake/build/pdfmake", () => ({
+  default: {
+    addVirtualFileSystem: vi.fn(),
+    createPdf,
+  },
+}));
+vi.mock("pdfmake/build/vfs_fonts", () => ({
+  "Roboto-Bold.ttf": "bold-font-data",
+  "Roboto-Regular.ttf": "regular-font-data",
 }));
 vi.mock("@/lib/files/save-blob-to-disk", async (original) => ({
   ...(await original<typeof import("@/lib/files/save-blob-to-disk")>()),
@@ -63,6 +87,7 @@ afterEach(() => {
   for (const close of dispose.splice(0).reverse()) close();
   saves.length = 0;
   saveNames.length = 0;
+  createPdf.mockClear();
   notify.mockClear();
   success.mockClear();
   vi.useRealTimers();
@@ -203,7 +228,9 @@ async function exportRig(
     refresh,
     stream,
     start,
+    hostClient,
     exportWhole: result.current.full.mutate,
+    exportRow: result.current.paged.startRow,
     connection,
     changeAuthority: () => lane.changeAuthorityEpoch("replacement-epoch"),
     isPending: () =>
@@ -545,6 +572,163 @@ it("exports later readable entries and recovers all five bodies that start unava
   }
   expect(rig.stream.bodies.every((body) => body.closed)).toBe(true);
   expect(notify).not.toHaveBeenCalled();
+});
+
+it.each(["whole", "paged"] as const)(
+  "exports a hosted PNG and describes a missing attachment in a %s PDF",
+  async (mode) => {
+    const canvas = installPdfCanvas();
+    const rig = await exportRig(mode, {
+      includeNested: false,
+      hostHasNested: false,
+    });
+    const original = canvas.createCanvas(2, 2);
+    original.getContext("2d").fillRect(0, 0, 1, 1);
+    const png = original.toDataURL("image/png").split(",")[1];
+    const foundHash = "a".repeat(64);
+    const missingHash = "b".repeat(64);
+    const remoteHash = "c".repeat(64);
+    const doc = new Y.Doc();
+    dispose.push(() => doc.destroy());
+    const fragment = doc.getXmlFragment(artifactBodyFragmentName(ROOT));
+    const paragraph = new Y.XmlElement("paragraph");
+    paragraph.push([new Y.XmlText("Overview")]);
+    fragment.push([paragraph]);
+    for (const [hash, alt] of [
+      [foundHash, "Found diagram"],
+      [missingHash, "Missing diagram"],
+      [remoteHash, "Remote diagram"],
+    ]) {
+      const node = new Y.XmlElement("image");
+      node.setAttribute("attachmentHash", hash);
+      node.setAttribute("mediaType", "image/png");
+      node.setAttribute("alt", alt);
+      node.setAttribute(
+        "src",
+        hash === remoteHash
+          ? "https://example.test/signed.png?key=secret"
+          : `images/${hash}.png`,
+      );
+      fragment.push([node]);
+    }
+    const request = vi
+      .spyOn(rig.hostClient, "requestForWithSignal")
+      .mockImplementation((_entry, method, params) => {
+        if (method !== "epic.fetchArtifactAttachment") {
+          throw new Error(`Unexpected RPC ${method}`);
+        }
+        const { hash } = fetchArtifactAttachmentRequestSchema.parse(params);
+        if (mode === "paged" && hash === missingHash)
+          throw new Error("Computer offline");
+        return Promise.resolve(
+          hash === foundHash
+            ? ({ ok: true, bytesBase64: png, mediaType: "image/png" } as const)
+            : ({ ok: false, reason: "missing" } as const),
+        );
+      });
+    dispose.push(() => request.mockRestore());
+    rig.stream.serveBodies((body) => {
+      body.emitDoc("");
+      body.emitUpdate(Y.encodeStateAsUpdate(doc));
+    });
+
+    act(() =>
+      mode === "paged"
+        ? rig.exportRow(ROOT, "pdf", false)
+        : rig.exportWhole({
+            artifacts: [{ id: ROOT, title: "Plan" }],
+            format: "pdf",
+            archive: false,
+            archiveTitle: null,
+            includeNested: false,
+          }),
+    );
+    await waitFor(() => expect(saves).toHaveLength(1));
+
+    const [[definition]] = createPdf.mock.calls;
+    const content = JSON.stringify(definition.content);
+    expect(content).toContain("Overview");
+    expect(content).toContain("Missing diagram");
+    expect(content).toContain("Remote diagram");
+    expect(content).not.toMatch(/example\.test|signed\.png|secret/);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(content).not.toContain("Found diagram");
+    expect(content).toContain(`data:image/png;base64,${png}`);
+    for (const hash of [foundHash, missingHash]) {
+      expect
+        .soft(request)
+        .toHaveBeenCalledWith(
+          expect.objectContaining({ hostId: mockLocalHostEntry.hostId }),
+          "epic.fetchArtifactAttachment",
+          { epicId: TASK, artifactId: ROOT, hash },
+          expect.any(AbortSignal),
+        );
+    }
+  },
+);
+
+it("uses a cached transcript image after a full attachment RPC budget", async () => {
+  const canvas = installPdfCanvas();
+  const png = canvas.createCanvas(2, 2).toDataURL("image/png").split(",")[1];
+  const bytes = Uint8Array.from(atob(png), (character) =>
+    character.charCodeAt(0),
+  );
+  const slowHash = "d".repeat(64);
+  const cachedHash = "e".repeat(64);
+  const rig = await exportRig("whole", {
+    includeNested: false,
+    hostHasNested: false,
+  });
+  const backend = createMemoryTranscriptImageBytesBackend();
+  const scopeKey = JSON.stringify([
+    "epic-attachment",
+    mockLocalHostEntry.hostId,
+    TASK,
+    ROOT,
+  ]);
+  await backend.set(buildScopedImageCacheKey(scopeKey, cachedHash), {
+    bytes,
+    mediaType: "image/png",
+    accessedAt: Date.now(),
+  });
+  const get = backend.get.bind(backend);
+  const started = Promise.withResolvers<void>();
+  const lookup = Promise.withResolvers<void>();
+  backend.get = async (key) => {
+    const cached = await get(key);
+    if (cached) {
+      lookup.resolve();
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
+    return cached;
+  };
+  installTranscriptImageBytesBackend(backend);
+  dispose.push(() => installTranscriptImageBytesBackend(null));
+  const request = vi
+    .spyOn(rig.hostClient, "requestForWithSignal")
+    .mockImplementation(() => {
+      started.resolve();
+      return new Promise<never>(() => undefined);
+    });
+  dispose.push(() => request.mockRestore());
+  const peer = captureArtifactExportPeer(rig.handle, rig.hostClient);
+  if (!peer) throw new Error("Missing export peer");
+  const read = peer.imageReader(new AbortController().signal);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const slow = expect(read(ROOT, slowHash)).rejects.toMatchObject({
+    name: "TimeoutError",
+  });
+  await started.promise;
+  await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS);
+  await slow;
+  const hit = expect(read(ROOT, cachedHash)).resolves.toEqual({
+    bytes,
+    mediaType: "image/png",
+  });
+  await lookup.promise;
+  await vi.advanceTimersByTimeAsync(10);
+  await hit;
+  expect(request).toHaveBeenCalledTimes(1);
 });
 
 it("exports recovered overflow bodies while the first two waits stay parked", async () => {

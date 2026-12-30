@@ -5,7 +5,9 @@ import {
   canonicalJsonStringify,
 } from "@traycer/protocol/environment/canonical-sha256";
 import {
+  AMBIENT_AUTH_PROVIDER_IDS,
   PROVIDER_ID_VALUES,
+  PROVIDER_KEY_PROVIDER_IDS,
   type ProviderId,
 } from "@traycer/protocol/host/provider-ids";
 import { PROVIDER_DISPLAY_NAMES } from "@traycer/protocol/host/provider-schemas";
@@ -33,6 +35,7 @@ import {
   hostEffectiveDeclarativeSettingsSchema,
   hostEffectiveProviderOptionsSchema,
   MAX_EFFECTIVE_CLI_CUSTOM_PATHS,
+  KNOWN_OPENCODE_ENV_TO_PROVIDER_ID,
   type HostEffectiveCliSelection,
   type HostEffectiveDeclarativeSettings,
   type HostEffectiveMcpServer,
@@ -41,6 +44,7 @@ import {
   type HostEffectiveProviderOptions,
   type HostEffectiveSettingsSnapshot,
   type HostEffectiveShell,
+  type HostEffectiveTelemetry,
 } from "@traycer/protocol/host/environment/effective-settings-contracts";
 
 /**
@@ -50,6 +54,12 @@ import {
  */
 
 const sha256HexSchema = lazySchema(() => z.string().regex(/^[0-9a-f]{64}$/u));
+
+export const MOVE_UNSET_TEXT = "Unset";
+
+export function moveNotInDestinationText(destinationLabel: string): string {
+  return `Not in ${destinationLabel}`;
+}
 
 export const MOVE_DIRECTIONS = [
   "local_to_personal",
@@ -247,7 +257,8 @@ export const moveOperationSchema = lazySchema(() =>
       op: z.literal("put_host_override"),
       environmentId: z.string().min(1),
       hostId: z.string().min(1),
-      kind: z.literal("host_mcp_server"),
+      kind: z.enum(["host_mcp_server", "cli_path", "variable", "env_override"]),
+      origin: z.literal("provider_config").optional(),
       key: z.string().min(1),
       value: z.json(),
       requiresExecutableWrite: z.boolean(),
@@ -320,6 +331,7 @@ export const movePlanSchema = lazySchema(() =>
     firstMoveToPersonal: z.boolean(),
     sourceSnapshotHash: sha256HexSchema.nullable(),
     rows: z.array(moveRowSchema),
+    choosableRowIds: z.array(z.string().min(1)).optional(),
     operations: z.array(moveOperationSchema),
     summary: movePlanSummarySchema,
   }),
@@ -353,6 +365,7 @@ export interface MovePlanContext {
   readonly skills: MoveSkills;
   readonly isThisHost?: boolean | undefined;
   readonly sourceOnline?: boolean | undefined;
+  readonly providerConnectorKeys?: ReadonlySet<string>;
   readonly storedSourceTeamSnapshot?: MoveStoredTeamSource | null | undefined;
 }
 
@@ -847,6 +860,8 @@ interface ScalarDiffSpec {
   readonly sameLabel?: string;
   readonly isSame?: boolean;
   readonly suppress?: boolean;
+  /** Only a real pair of strings in the typed projection can be kept. */
+  readonly onConflict?: (id: string) => void;
 }
 
 function diffScalarSetting(
@@ -893,15 +908,27 @@ function diffScalarSetting(
         os: cmpOs,
       });
     } else if (!suppress) {
-      rows.push({
-        ...makeRow("replaced", s.kind, s.key, hid, s.label, s.source, s.dest),
-        os: cmpOs,
-      });
+      const row = makeRow(
+        "replaced",
+        s.kind,
+        s.key,
+        hid,
+        s.label,
+        s.source,
+        s.dest,
+      );
+      rows.push({ ...row, os: cmpOs });
+      s.onConflict?.(row.id);
     }
   }
 }
 
 // ── Cloud environment projection (dest[sourceHostOs] ?? dest["any"]) ────────
+
+// A model key can be present without a visibility setting.
+interface ProjectedModelProvider {
+  readonly hidden: boolean | null;
+}
 
 interface ProjectedCloudState {
   readonly explicitEnabled: ReadonlyMap<string, boolean>;
@@ -912,6 +939,7 @@ interface ProjectedCloudState {
     { readonly pinnedVersion: string | null; readonly autoDownload: boolean }
   >;
   readonly variables: ReadonlyMap<string, string>;
+  readonly maskedVariables: ReadonlySet<string>;
   readonly shell: HostEffectiveShell | null;
   readonly providerEnv: ReadonlyMap<string, ReadonlyMap<string, string>>;
   readonly mcpServers: ReadonlyMap<
@@ -925,30 +953,24 @@ interface ProjectedCloudState {
   >;
   readonly modelProviders: ReadonlyMap<
     string,
-    ReadonlyMap<string, { readonly hidden: boolean }>
+    ReadonlyMap<string, ProjectedModelProvider>
   >;
   readonly accountsByHarness: ReadonlyMap<string, readonly string[]>;
-  readonly harnessesWithArtifacts: ReadonlySet<string>;
 }
 
 function projectPerOsItems(
   items: readonly MoveEnvironmentItem[],
   kind: string,
   hostOs: HostOs,
-): Map<string, unknown> {
-  const anyByKey = new Map<string, unknown>();
-  const osByKey = new Map<string, unknown>();
+): Map<string, MoveEnvironmentItem> {
+  const out = new Map<string, MoveEnvironmentItem>();
   for (const item of items) {
     if (item.kind !== kind) continue;
-    if (item.os === hostOs) osByKey.set(item.key, item.value);
-    else if (item.os === "any") anyByKey.set(item.key, item.value);
-  }
-  const out = new Map<string, unknown>();
-  for (const k of [...new Set([...anyByKey.keys(), ...osByKey.keys()])].sort(
-    compareCodeUnits,
-  )) {
-    const chosen = osByKey.has(k) ? osByKey.get(k) : anyByKey.get(k);
-    if (chosen !== undefined) out.set(k, chosen);
+    if (
+      item.os === hostOs ||
+      (item.os === "any" && out.get(item.key)?.os !== hostOs)
+    )
+      out.set(item.key, item);
   }
   return out;
 }
@@ -1002,28 +1024,25 @@ function projectCloudSnapshot(
       readonly config: NormalizedConnectorConfig;
     }
   >();
-  const modelProviders = new Map<string, Map<string, { hidden: boolean }>>();
+  const modelProviders = new Map<string, Map<string, ProjectedModelProvider>>();
   const accountsMap = new Map<string, string[]>();
-  const harnessesWithArtifacts = new Set<string>();
 
-  const ensureMprov = (id: string): Map<string, { hidden: boolean }> => {
+  const ensureMprov = (id: string): Map<string, ProjectedModelProvider> => {
     const cur =
-      modelProviders.get(id) ?? new Map<string, { hidden: boolean }>();
+      modelProviders.get(id) ?? new Map<string, ProjectedModelProvider>();
     modelProviders.set(id, cur);
     return cur;
   };
   const addAccount = (harnessId: string, label: string): void => {
-    harnessesWithArtifacts.add(harnessId);
     const list = accountsMap.get(harnessId) ?? [];
     if (!list.includes(label)) list.push(label);
     accountsMap.set(harnessId, list);
   };
 
   for (const mp of snapshot.modelProviderKeys ?? []) {
-    harnessesWithArtifacts.add(mp.harnessId);
     const map = ensureMprov(mp.harnessId);
     if (!map.has(mp.modelProviderId)) {
-      map.set(mp.modelProviderId, { hidden: false });
+      map.set(mp.modelProviderId, { hidden: null });
     }
   }
   for (const pk of snapshot.providerKeys ?? []) {
@@ -1043,7 +1062,6 @@ function projectCloudSnapshot(
         const j = readStr(v, "autoJudge");
         if (j === "traycer" || j === "provider") {
           autoJudge.set(item.key, j);
-          harnessesWithArtifacts.add(item.key);
         }
         break;
       }
@@ -1057,7 +1075,6 @@ function projectCloudSnapshot(
             ...(providerOptions.get(item.key) ?? {}),
             ...norm,
           });
-          harnessesWithArtifacts.add(item.key);
         }
         break;
       }
@@ -1083,7 +1100,6 @@ function projectCloudSnapshot(
         const parts = splitColon(item.key);
         const hidden = readBool(v, "hidden");
         if (parts !== null && hidden !== null) {
-          harnessesWithArtifacts.add(parts[0]);
           ensureMprov(parts[0]).set(parts[1], { hidden });
         }
         break;
@@ -1104,16 +1120,18 @@ function projectCloudSnapshot(
   }
 
   const variables = new Map<string, string>();
-  for (const [k, raw] of projectPerOsItems(
+  const maskedVariables = new Set<string>();
+  for (const [k, { value: raw }] of projectPerOsItems(
     snapshot.items,
     "variable",
     hostOs,
   )) {
     const val = isRec(raw) ? readStr(raw, "value") : null;
     if (val !== null) variables.set(k, val);
+    else if (isRec(raw) && raw.value === null) maskedVariables.add(k);
   }
   const shell = readShellValue(
-    projectPerOsItems(snapshot.items, "shell", hostOs).get("shell"),
+    projectPerOsItems(snapshot.items, "shell", hostOs).get("shell")?.value,
   );
   const providerEnv = new Map<string, Map<string, string>>();
   const envOverrideGroups = new Map<
@@ -1148,7 +1166,6 @@ function projectCloudSnapshot(
     if (winner === null) continue;
     const parts = parseEnvOverrideKey(canonicalKey);
     if (parts === null) continue;
-    harnessesWithArtifacts.add(parts.prefix);
     const map = providerEnv.get(parts.prefix) ?? new Map<string, string>();
     map.set(parts.name, winner.value);
     providerEnv.set(parts.prefix, map);
@@ -1160,12 +1177,12 @@ function projectCloudSnapshot(
     providerOptions,
     packPolicies,
     variables,
+    maskedVariables,
     shell,
     providerEnv,
     mcpServers,
     modelProviders,
     accountsByHarness: accountsMap,
-    harnessesWithArtifacts,
   };
 }
 
@@ -1173,10 +1190,12 @@ function sharedItemDisplay(
   name: string,
   enabledByHarness: Readonly<Record<string, boolean>>,
   harnesses: readonly string[],
-): { label: string; state: string } {
+): { label: string; state: string | null } {
+  const known = harnesses.filter((id) => Object.hasOwn(enabledByHarness, id));
+  if (!known.length) return { label: name, state: null };
   const state = enablementText(
-    harnesses.map((id) => enabledByHarness[id] !== false),
-    harnesses,
+    known.map((id) => enabledByHarness[id] === true),
+    known,
   );
   return { label: state === "On" ? name : `${name} · ${state}`, state };
 }
@@ -1265,6 +1284,25 @@ function isSourceHarnessActive(
   );
 }
 
+function hasStoredKey(
+  snapshot: MoveCloudEnvironmentSnapshot,
+  id: string,
+): boolean {
+  return (
+    snapshot.providerKeys?.some((key) => key.harnessId === id) === true &&
+    PROVIDER_KEY_PROVIDER_IDS.some(
+      (provider) => harnessIdOfProvider(provider) === id,
+    )
+  );
+}
+
+function enabledAfterClearing(id: string, storedKey: boolean): boolean {
+  return (
+    DEFAULT_ENABLED_HARNESS_IDS.has(id) ||
+    (!OPT_IN_ONLY_HARNESS_IDS.has(id) && storedKey)
+  );
+}
+
 function resolvePackId(
   harnessId: string,
   envKind: "personal" | "team",
@@ -1276,6 +1314,7 @@ function resolvePackId(
 }
 
 export function computeMovePlanHash(input: {
+  readonly choosableRowIds?: readonly string[];
   readonly direction: MoveDirection;
   readonly hostId: string;
   readonly sourceHostOs: HostOs;
@@ -1287,6 +1326,10 @@ export function computeMovePlanHash(input: {
   readonly operations: readonly MoveOperation[];
 }): string {
   return canonicalJsonSha256({
+    // A server without keep support must reject a review offering choices.
+    ...(input.choosableRowIds?.length
+      ? { choosableRowIds: input.choosableRowIds }
+      : {}),
     direction: input.direction,
     hostId: input.hostId,
     sourceHostOs: input.sourceHostOs,
@@ -1305,7 +1348,13 @@ export function computeMovePlanHash(input: {
       before: r.before,
       after: r.after,
     })),
-    operations: input.operations,
+    // Connector provenance affects badges only. Keep existing reviews valid
+    // when the executable configuration and the rows are unchanged.
+    operations: input.operations.map((op) => {
+      if (op.op !== "put_host_override" || op.origin === undefined) return op;
+      const { origin: _origin, ...write } = op;
+      return write;
+    }),
   });
 }
 
@@ -1359,7 +1408,7 @@ function skillRows(
         null,
         name,
         "On",
-        destLabel === null ? null : `Not in ${destLabel}`,
+        destLabel === null ? null : moveNotInDestinationText(destLabel),
       ),
     ),
     ...onlyIn(after, before).map(({ key, name }) =>
@@ -1369,6 +1418,7 @@ function skillRows(
 }
 
 function finishMovePlan(p: {
+  readonly choosableRowIds?: string[];
   readonly context: MovePlanContext;
   readonly sourceEnvId: string | null;
   readonly targetEnvId: string | null;
@@ -1389,6 +1439,9 @@ function finishMovePlan(p: {
       op.requiresExecutableWrite,
   );
   const base = {
+    ...(p.choosableRowIds === undefined
+      ? {}
+      : { choosableRowIds: p.choosableRowIds }),
     direction: p.context.direction,
     hostId: p.context.hostId,
     hostName: p.context.hostName,
@@ -1431,7 +1484,7 @@ function finishMovePlan(p: {
 function synthesizeStoredTeamDeclarative(
   stored: MoveStoredTeamSource,
   hostOs: HostOs,
-): HostEffectiveDeclarativeSettings {
+): HostEffectiveDeclarativeSettings & { maskedVariableNames: string[] } {
   const overrideItems: MoveEnvironmentItem[] = [];
   const envOverrideHostOverrides: {
     readonly harnessId: string;
@@ -1494,6 +1547,7 @@ function synthesizeStoredTeamDeclarative(
         const url = readStr(v, "url");
         hostMcps.push({
           scope: "machine_only",
+          sourceLabel: "host_override",
           harnessId: parts[0],
           name: parts[1],
           transport: tr,
@@ -1515,11 +1569,7 @@ function synthesizeStoredTeamDeclarative(
   const mergedProviderEnv = new Map<string, Map<string, string>>(
     [...projected.providerEnv].map(([k, m]) => [k, new Map(m)]),
   );
-  const harnessesWithArtifacts = new Set<string>(
-    projected.harnessesWithArtifacts,
-  );
   for (const ov of envOverrideHostOverrides) {
-    harnessesWithArtifacts.add(ov.harnessId);
     const map =
       mergedProviderEnv.get(ov.harnessId) ?? new Map<string, string>();
     map.set(ov.name, ov.value);
@@ -1534,11 +1584,7 @@ function synthesizeStoredTeamDeclarative(
   for (const id of CANONICAL_HARNESS_IDS) {
     providerEnabled[id] =
       projected.explicitEnabled.get(id) ??
-      (DEFAULT_ENABLED_HARNESS_IDS.has(id)
-        ? true
-        : OPT_IN_ONLY_HARNESS_IDS.has(id)
-          ? false
-          : harnessesWithArtifacts.has(id));
+      enabledAfterClearing(id, hasStoredKey(stored.environment, id));
     const packId = resolvePackId(id, "team");
     const pin =
       (packId ? projected.packPolicies.get(packId) : undefined)
@@ -1573,16 +1619,13 @@ function synthesizeStoredTeamDeclarative(
         harnessId,
         modelProviderId,
         origin: "traycer_cloud" as const,
-        hidden: cfg.hidden,
+        hidden: cfg.hidden ?? false,
       })),
     ),
   };
-  const enabledHarnesses = CANONICAL_HARNESS_IDS.filter((id) =>
-    isSourceHarnessActive(base, id),
-  );
-
   return {
     ...base,
+    maskedVariableNames: [...projected.maskedVariables],
     mcpServers: [
       ...[...projected.mcpServers.values()].map((s) => ({
         scope: "environment" as const,
@@ -1614,7 +1657,7 @@ function synthesizeStoredTeamDeclarative(
             }
           : {}),
         enabledByHarness: Object.fromEntries(
-          enabledHarnesses.map((id) => [
+          CANONICAL_HARNESS_IDS.map((id) => [
             id,
             (s.mcpServerId !== null
               ? mcpToggles.get(`${id}:${s.mcpServerId}`)
@@ -1634,9 +1677,10 @@ function collectSourceSnapshotRows(
   rows: MoveRow[],
   d: HostEffectiveDeclarativeSettings,
   mode: "depart" | "keep",
+  providerConnectorKeys: ReadonlySet<string> | undefined,
   hostOs: HostOs,
-  telemetryPathVersions: Readonly<Record<string, string | null>>,
-  includeTeamMachineOverrides: boolean,
+  telemetry: HostEffectiveTelemetry | undefined,
+  masks: readonly string[] | undefined,
 ): readonly string[] {
   const harnesses = allHarnessesOrdered(collectDeclarativeHarnessKeys(d));
   const activeHarnesses = harnesses.filter((id) =>
@@ -1645,13 +1689,24 @@ function collectSourceSnapshotRows(
   const activeSet = new Set<string>(activeHarnesses);
   const aft = (val: string): string | null => (mode === "keep" ? val : null);
   const emit = (
+    category: "depart" | "keep",
     kind: MoveRowSettingKind,
     key: string,
     hid: string | null,
     label: string,
-    val: string,
+    val: string | null,
   ): void => {
-    rows.push(makeRow(mode, kind, key, hid, label, val, aft(val)));
+    rows.push(
+      makeRow(
+        category,
+        kind,
+        key,
+        hid,
+        label,
+        val,
+        category === "keep" ? val : null,
+      ),
+    );
   };
   const emitOs = (
     kind: MoveRowSettingKind,
@@ -1691,55 +1746,183 @@ function collectSourceSnapshotRows(
     const val = d.variables[k];
     if (val !== undefined) emitOs("variable", `var:${k}`, null, k, val);
   }
+  const retainedMasks = new Set(
+    telemetry?.retainedMaskedVariableNames ?? masks,
+  );
+  for (const name of [...new Set(masks)].sort(compareCodeUnits)) {
+    if (Object.hasOwn(d.variables, name)) continue;
+    const category =
+      mode === "keep" && retainedMasks.has(name) ? "keep" : "depart";
+    rows.push({
+      ...makeRow(
+        category,
+        "variable",
+        `var:${name}`,
+        null,
+        name,
+        MOVE_UNSET_TEXT,
+        category === "keep" ? MOVE_UNSET_TEXT : null,
+      ),
+      beforeDetail: telemetry === undefined ? MOVE_UNSET_TEXT : null,
+      os: hostOs,
+    });
+  }
   if (d.shell !== null) {
     const s = shellText(d.shell);
     emitOs("shell", "shell", null, `Shell · ${s}`, s);
   }
 
+  const telemetryPathVersions = telemetry?.detectedPathVersions ?? {};
+  const native = telemetry?.nativeMcpServers;
+  // An empty map proves absence. Only a missing read needs the stored origin.
+  const remains = (id: string, name: string): boolean => {
+    const bag = native?.[id];
+    return bag === undefined
+      ? providerConnectorKeys?.has(`${id}:${name}`) === true
+      : Object.hasOwn(bag, name);
+  };
+  const keepConnector = (
+    id: string,
+    name: string,
+    before: boolean | null,
+    after: boolean | null,
+  ): void => {
+    rows.push(
+      makeRow(
+        "keep",
+        "machine_connector",
+        `xconn:${id}::${name}`,
+        id,
+        after === false ? `${name} · Off` : name,
+        before === null ? null : onOff(before),
+        after === null ? null : onOff(after),
+      ),
+    );
+  };
+  const hostSwitches = new Map<string, boolean>();
+  for (const s of d.mcpServers) {
+    if (s.scope === "machine_only" && s.sourceLabel === "host_override")
+      hostSwitches.set(`${s.harnessId}:${s.name}`, s.enabled);
+  }
+  const departConnector = (
+    id: string,
+    name: string,
+    enabled: boolean,
+  ): void => {
+    emit(
+      "depart",
+      "machine_connector",
+      `xconn:${id}::${name}`,
+      id,
+      mode === "depart"
+        ? `${harnessName(id)} · ${name}`
+        : enabled
+          ? name
+          : `${name} · Off`,
+      onOff(enabled),
+    );
+  };
+  const effectiveSwitches = new Map<string, boolean>();
   for (const s of [...d.mcpServers].sort(compareMcpServerByName)) {
     if (s.scope === "environment") {
-      const { label, state } = sharedItemDisplay(
-        s.name,
-        s.enabledByHarness,
-        activeHarnesses,
+      const providers = mode === "depart" ? harnesses : activeHarnesses;
+      const known = providers.filter((id) =>
+        Object.hasOwn(s.enabledByHarness, id),
       );
-      emit("connector", `conn:${s.name}`, null, label, state);
-    } else {
-      if (
-        mode === "keep"
-          ? !activeSet.has(s.harnessId)
-          : !includeTeamMachineOverrides
-      )
-        continue;
-      emit(
-        "machine_connector",
-        `xconn:${s.harnessId}::${s.name}`,
-        s.harnessId,
-        mode === "depart"
-          ? `${harnessName(s.harnessId)} · ${s.name}`
-          : s.enabled
-            ? s.name
-            : `${s.name} · Off`,
-        onOff(s.enabled),
+      if (known.length === 0) continue;
+      // When the name survives, only providers losing an active connection
+      // belong in Removed. Otherwise retain the shared switch summary.
+      const retained = new Set(
+        activeHarnesses.filter((id) => remains(id, s.name)),
       );
+      if (retained.size > 0) {
+        for (const id of known) {
+          if (!activeSet.has(id)) continue;
+          const key = `${id}:${s.name}`;
+          const host = hostSwitches.get(key);
+          // The host uses an enabled shared connector first, then an
+          // enabled computer definition. A native namesake stays hidden.
+          const enabled = s.enabledByHarness[id] || host === true;
+          effectiveSwitches.set(key, enabled);
+          if (!retained.has(id) && (enabled || host !== undefined))
+            departConnector(id, s.name, enabled);
+        }
+      } else {
+        const { label, state } = sharedItemDisplay(
+          s.name,
+          s.enabledByHarness,
+          known,
+        );
+        emit("depart", "connector", `conn:${s.name}`, null, label, state);
+      }
+      continue;
+    }
+    const { harnessId: id, name } = s;
+    const key = `${id}:${name}`;
+    // The shared entry sorts first. When it emits a per-provider row,
+    // that row already accounts for the computer definition.
+    if (s.sourceLabel === "host_override" && !remains(id, name)) {
+      if (!effectiveSwitches.has(key)) departConnector(id, name, s.enabled);
+    } else if (
+      native?.[id] === undefined &&
+      mode === "keep" &&
+      activeSet.has(id)
+    ) {
+      const enabled = s.sourceLabel === "host_override" ? null : s.enabled;
+      keepConnector(id, name, enabled, enabled);
+    } else if (mode === "keep" && !effectiveSwitches.has(key)) {
+      effectiveSwitches.set(key, s.enabled);
+    }
+  }
+  if (mode === "keep" && native) {
+    for (const id of activeHarnesses) {
+      const bag = native[id];
+      if (!bag) continue;
+      for (const name of Object.keys(bag).sort(compareCodeUnits))
+        keepConnector(
+          id,
+          name,
+          effectiveSwitches.get(`${id}:${name}`) ?? bag[name],
+          bag[name],
+        );
     }
   }
 
-  for (const id of activeHarnesses) {
+  for (const id of harnesses) {
     const hName = harnessName(id);
     const cli = d.cliSelections[id];
+    if (mode === "keep" && !activeSet.has(id)) continue;
+    if (
+      mode === "depart" &&
+      d.providerEnabled[id] !== undefined &&
+      activeSet.has(id) !== enabledAfterClearing(id, false)
+    ) {
+      emit(
+        "depart",
+        "provider_enabled",
+        `pon:${id}`,
+        id,
+        hName,
+        onOff(activeSet.has(id)),
+      );
+    }
+    const defaultPath =
+      cli?.selection === "path" &&
+      (telemetry?.unmanagedHarnessIds?.includes(id) ||
+        resolvePackId(id, "personal") === null);
     if (
       cli !== undefined &&
       (mode === "keep" ||
-        cli.selection !== "bundled" ||
+        (cli.selection !== "bundled" && !defaultPath) ||
+        cli.line !== undefined ||
         cli.pinnedVersion !== null)
     ) {
       const text =
         cli.selection === "bundled"
           ? cli.pinnedVersion !== null
             ? `Managed · ${cli.pinnedVersion}`
-            : mode === "depart"
-              ? "Managed · Latest"
+            : mode === "depart" && cli.line !== undefined
+              ? `Managed · ${cli.line}.x`
               : "Managed"
           : (cli.path ?? "PATH");
       const ver =
@@ -1763,12 +1946,22 @@ function collectSourceSnapshotRows(
         mode === "keep"
           ? `${hName} · Permissions · ${jt}`
           : `${hName} · Permissions`;
-      emit("provider_auto_judge", `perm:${id}`, id, lbl, jt);
+      emit(mode, "provider_auto_judge", `perm:${id}`, id, lbl, jt);
     }
 
     const opts = normalizeProviderOptions(d.providerOptions[id]);
+    const retained = telemetry?.retainedProviderOptions?.[id];
+    if (mode === "depart" && retained) {
+      if (opts.claudeSessionNameTemplate === retained.claudeSessionNameTemplate)
+        delete opts.claudeSessionNameTemplate;
+      if (
+        opts.catalogProbeTimeoutSeconds === retained.catalogProbeTimeoutSeconds
+      )
+        delete opts.catalogProbeTimeoutSeconds;
+    }
     if (!isOptsEmpty(opts)) {
       emit(
+        mode,
         "provider_options",
         `poptions:${id}`,
         id,
@@ -1786,28 +1979,34 @@ function collectSourceSnapshotRows(
           `penv:${id}::${k}`,
           id,
           `${hName} · ${k}`,
-          val ?? "Unset",
+          val ?? MOVE_UNSET_TEXT,
         );
       }
     }
   }
 
-  for (const mp of [...d.modelProviders]
-    .filter((x) =>
-      mode === "depart"
-        ? x.origin === "traycer_cloud"
-        : activeSet.has(x.harnessId),
-    )
-    .sort(compareModelProvider)) {
+  for (const mp of [...d.modelProviders].sort(compareModelProvider)) {
     const isCloud = mp.origin === "traycer_cloud";
+    // Stop clears owned OpenCode API keys even if the provider is disabled.
+    // A hidden preference alone has no key, and native API keys stay on disk.
+    const losesKey =
+      isCloud && mp.harnessId === "opencode" && mp.sourceKind === "api_key";
+    const losesVisibility = mp.harnessId === "opencode" && mp.hidden;
+    if (
+      mode === "depart"
+        ? !isCloud && !losesVisibility
+        : !losesKey && !activeSet.has(mp.harnessId)
+    )
+      continue;
     const base = isCloud
       ? `${harnessName(mp.harnessId)} · ${mp.modelProviderId}`
       : mp.modelProviderId;
     emit(
+      losesKey ? "depart" : mode,
       isCloud ? "model_provider" : "machine_model_provider",
       `${isCloud ? "mprov" : "xmprov"}:${mp.harnessId}::${mp.modelProviderId}`,
       mp.harnessId,
-      mode === "keep" && mp.hidden ? `${base} · Hidden` : base,
+      (mode === "keep" || !isCloud) && mp.hidden ? `${base} · Hidden` : base,
       mp.hidden ? "Hidden" : "Shown",
     );
   }
@@ -1820,7 +2019,6 @@ function diffSharedConnector<TSource, TDest>(
   ctx: {
     readonly rows: MoveRow[];
     readonly activeDestHarnesses: readonly string[];
-    readonly toggledHarnesses: ReadonlySet<string>;
     readonly isFromLocalToPersonal: boolean;
     readonly destLabel: string;
   },
@@ -1834,34 +2032,45 @@ function diffSharedConnector<TSource, TDest>(
     readonly onMove: (activeDestHarnesses: readonly string[]) => void;
   },
 ): void {
-  if (ctx.activeDestHarnesses.length === 0) return;
+  // A clearing erases the source switches even for inactive providers.
+  // Older snapshots omit some switches. Never invent a value for them.
+  const harnesses = ctx.activeDestHarnesses;
+  if (
+    harnesses.length === 0 &&
+    (ctx.isFromLocalToPersonal || spec.sourceItem === undefined)
+  )
+    return;
   const rowKey = `conn:${spec.name}`;
   const keysFor = (ids: readonly string[]): string[] =>
-    ids.map((id) => `conn:${id}::${spec.name}`);
-  const allKeys = keysFor(ctx.activeDestHarnesses);
-  const untoggled = ctx.activeDestHarnesses.filter(
-    (id) => !ctx.toggledHarnesses.has(id),
-  );
-  const basis = untoggled.length > 0 ? untoggled : ctx.activeDestHarnesses;
+    ids.length ? ids.map((id) => `conn:${id}::${spec.name}`) : [rowKey];
+  const allKeys = keysFor(harnesses);
+  const basis = ctx.isFromLocalToPersonal
+    ? harnesses.filter((id) => Object.hasOwn(spec.sourceEnabledByHarness, id))
+    : allHarnessesOrdered(Object.keys(spec.sourceEnabledByHarness)).filter(
+        (id) => Object.hasOwn(spec.sourceEnabledByHarness, id),
+      );
 
   if (spec.sourceItem !== undefined && spec.destItem === undefined) {
     if (ctx.isFromLocalToPersonal) {
       const { label, state } = sharedItemDisplay(
         spec.name,
         spec.sourceEnabledByHarness,
-        ctx.activeDestHarnesses,
+        harnesses,
       );
       ctx.rows.push({
         ...makeRow("move", "connector", rowKey, null, label, state, state),
         keys: allKeys,
       });
-      spec.onMove(ctx.activeDestHarnesses);
+      spec.onMove(harnesses);
     } else {
-      const bef = enablementText(
-        basis.map((id) => spec.sourceEnabledByHarness[id] !== false),
-        basis,
-      );
-      const aft = `Not in ${ctx.destLabel}`;
+      const bef =
+        basis.length === 0
+          ? null
+          : enablementText(
+              basis.map((id) => spec.sourceEnabledByHarness[id] !== false),
+              basis,
+            );
+      const aft = moveNotInDestinationText(ctx.destLabel);
       ctx.rows.push({
         ...makeRow("replaced", "connector", rowKey, null, spec.name, bef, aft),
         keys: keysFor(basis),
@@ -1871,8 +2080,8 @@ function diffSharedConnector<TSource, TDest>(
   }
   if (spec.sourceItem === undefined && spec.destItem !== undefined) {
     const after = enablementText(
-      ctx.activeDestHarnesses.map(spec.isDestEnabledForHarness),
-      ctx.activeDestHarnesses,
+      harnesses.map(spec.isDestEnabledForHarness),
+      harnesses,
     );
     ctx.rows.push({
       ...makeRow("gain", "connector", rowKey, null, spec.name, null, after),
@@ -1882,12 +2091,11 @@ function diffSharedConnector<TSource, TDest>(
   }
   if (spec.sourceItem === undefined || spec.destItem === undefined) return;
 
+  if (basis.length === 0 && spec.configDiff === null) return;
   const perHarness = basis.map((harnessId) => ({
     harnessId,
     key: `conn:${harnessId}::${spec.name}`,
-    sOn: Object.hasOwn(spec.sourceEnabledByHarness, harnessId)
-      ? (spec.sourceEnabledByHarness[harnessId] ?? true)
-      : true,
+    sOn: spec.sourceEnabledByHarness[harnessId] === true,
     dOn: spec.isDestEnabledForHarness(harnessId),
   }));
   if (spec.configDiff !== null) {
@@ -1906,10 +2114,14 @@ function diffSharedConnector<TSource, TDest>(
         rowKey,
         null,
         spec.name,
-        `${sEnablement} · ${spec.configDiff.sourceFacet}`,
-        `${dEnablement} · ${spec.configDiff.destFacet}`,
+        basis.length
+          ? `${sEnablement} · ${spec.configDiff.sourceFacet}`
+          : spec.configDiff.sourceFacet,
+        basis.length
+          ? `${dEnablement} · ${spec.configDiff.destFacet}`
+          : spec.configDiff.destFacet,
       ),
-      keys: perHarness.map((e) => e.key),
+      keys: keysFor(basis),
     });
     return;
   }
@@ -1921,7 +2133,7 @@ function diffSharedConnector<TSource, TDest>(
     );
     ctx.rows.push({
       ...makeRow("same", "connector", rowKey, null, spec.name, w, w),
-      keys: perHarness.map((e) => e.key),
+      keys: keysFor(basis),
     });
   } else if (
     changed.length === perHarness.length &&
@@ -1935,7 +2147,6 @@ function diffSharedConnector<TSource, TDest>(
     });
   } else {
     for (const e of changed) {
-      if (ctx.toggledHarnesses.has(e.harnessId)) continue;
       const lbl = `${harnessName(e.harnessId)} · ${spec.name}`;
       ctx.rows.push(
         makeRow(
@@ -1957,7 +2168,7 @@ function diffSharedConnector<TSource, TDest>(
 function planTeamToLocal(
   sourceDeclarative: HostEffectiveDeclarativeSettings | null,
   sourceSnapshotHash: string | null,
-  telemetryPathVersions: Readonly<Record<string, string | null>>,
+  telemetry: HostEffectiveTelemetry | undefined,
   context: MovePlanContext,
 ): MovePlan {
   const stored = context.storedSourceTeamSnapshot;
@@ -1993,19 +2204,20 @@ function planTeamToLocal(
       "Your devices",
     ),
   ];
-  const effectiveSource =
-    sourceDeclarative ??
-    (stored
+  const fallback =
+    sourceDeclarative === null && stored
       ? synthesizeStoredTeamDeclarative(stored, context.sourceHostOs)
-      : null);
+      : null;
+  const effectiveSource = sourceDeclarative ?? fallback;
   if (effectiveSource !== null) {
     collectSourceSnapshotRows(
       rows,
       effectiveSource,
       "depart",
+      context.providerConnectorKeys,
       context.sourceHostOs,
-      telemetryPathVersions,
-      sourceDeclarative === null,
+      telemetry,
+      fallback?.maskedVariableNames ?? telemetry?.maskedVariableNames,
     );
   }
 
@@ -2047,7 +2259,7 @@ function planTeamToLocal(
 function planPersonalToLocal(
   sourceDeclarative: HostEffectiveDeclarativeSettings,
   sourceSnapshotHash: string,
-  telemetryPathVersions: Readonly<Record<string, string | null>>,
+  telemetry: HostEffectiveTelemetry | undefined,
   context: MovePlanContext,
 ): MovePlan {
   const rows: MoveRow[] = [];
@@ -2055,9 +2267,10 @@ function planPersonalToLocal(
     rows,
     sourceDeclarative,
     "keep",
+    context.providerConnectorKeys,
     context.sourceHostOs,
-    telemetryPathVersions,
-    false,
+    telemetry,
+    telemetry?.maskedVariableNames,
   );
   const cliSelections: Record<string, HostEffectiveCliSelection> = {};
   for (const id of harnesses) {
@@ -2163,10 +2376,48 @@ function planPersonalToLocal(
   });
 }
 
+/** Read only from the same snapshot that produced the reviewed plan. */
+export function keepMoveRowOperation(
+  plan: MovePlan,
+  source: MoveSourceSnapshotInput,
+  rowId: string,
+): Extract<MoveOperation, { op: "put_host_override" }> | null {
+  if (
+    source === null ||
+    plan.targetEnvironmentId === null ||
+    (plan.direction !== "local_to_personal" &&
+      plan.direction !== "team_to_personal") ||
+    !plan.choosableRowIds?.includes(rowId)
+  )
+    return null;
+  const matches = plan.rows.filter((row) => row.id === rowId);
+  const row = matches[0];
+  if (matches.length !== 1 || row?.category !== "replaced") return null;
+  const settings = isFullSnapshot(source) ? source.declarative : source;
+  const id = row.harnessId;
+  const name = row.key.slice(
+    id === null ? "var:".length : `penv:${id}::`.length,
+  );
+  const value =
+    id === null
+      ? settings.variables[name]
+      : sourceProviderEnvForHarness(settings.providerEnvOverrides, id)[name];
+  if (typeof value !== "string" || value !== row.before) return null;
+  return {
+    op: "put_host_override",
+    environmentId: plan.targetEnvironmentId,
+    hostId: plan.hostId,
+    kind: id === null ? "variable" : "env_override",
+    key: id === null ? name : `${id}:${name}`,
+    value: { value },
+    requiresExecutableWrite: isLaunchSensitiveEnvName(name),
+  };
+}
+
 function planToCloudEnvironment(
   sourceDeclarative: HostEffectiveDeclarativeSettings,
   sourceSnapshotHash: string,
-  telemetryPathVersions: Readonly<Record<string, string | null>>,
+  telemetry: HostEffectiveTelemetry | undefined,
   destSnapshot: MoveCloudEnvironmentSnapshot,
   context: MovePlanContext,
 ): MovePlan {
@@ -2185,13 +2436,17 @@ function planToCloudEnvironment(
   const rows: MoveRow[] = [];
   const operations: MoveOperation[] = [];
   const destEnvId = destSnapshot.environmentId;
-  const notInDest = `Not in ${destSnapshot.label}`;
+  const notInDest = moveNotInDestinationText(destSnapshot.label);
   const isFromLocalToPersonal =
     context.direction === "local_to_personal" &&
     destSnapshot.kind === "personal";
   const firstMoveToPersonal =
     isFromLocalToPersonal && destSnapshot.hostCount === 0;
   const isToTeam = destSnapshot.kind === "team";
+  const choosableRowIds: string[] = [];
+  const offerChoice = (id: string): void => {
+    if (!isToTeam) choosableRowIds.push(id);
+  };
 
   const putItem = (
     kind: MovePutItemKind,
@@ -2240,6 +2495,8 @@ function planToCloudEnvironment(
     ...dest.modelProviders.keys(),
   ]);
 
+  const telemetryPathVersions = telemetry?.detectedPathVersions ?? {};
+  const unmanagedHarnessIds = telemetry?.unmanagedHarnessIds ?? [];
   const destOff = new Map<string, boolean>();
   const toggledHarnesses = new Set<string>();
   const scalar = (s: ScalarDiffSpec): void =>
@@ -2248,14 +2505,13 @@ function planToCloudEnvironment(
   for (const id of harnesses) {
     const sEnabled = isSourceHarnessActive(sourceDeclarative, id);
     const explicitDest = dest.explicitEnabled.get(id);
+    const storedKey = hasStoredKey(destSnapshot, id);
     let dEnabled: boolean;
     let movedEnablement = false;
     if (explicitDest !== undefined) {
       dEnabled = explicitDest;
     } else if (firstMoveToPersonal) {
-      const baseDefault =
-        DEFAULT_ENABLED_HARNESS_IDS.has(id) ||
-        dest.harnessesWithArtifacts.has(id);
+      const baseDefault = DEFAULT_ENABLED_HARNESS_IDS.has(id) || storedKey;
       dEnabled = sEnabled;
       if (sEnabled !== baseDefault) {
         movedEnablement = true;
@@ -2274,16 +2530,24 @@ function planToCloudEnvironment(
         putItem("provider_enabled", id, "any", { enabled: sEnabled }, false);
       }
     } else {
-      dEnabled = OPT_IN_ONLY_HARNESS_IDS.has(id)
-        ? false
-        : DEFAULT_ENABLED_HARNESS_IDS.has(id) ||
-            dest.harnessesWithArtifacts.has(id)
-          ? true
-          : sEnabled;
+      // Only Local → Personal retains the computer's mode.
+      dEnabled = isFromLocalToPersonal
+        ? sEnabled || storedKey
+        : enabledAfterClearing(id, storedKey);
     }
     destOff.set(id, !dEnabled);
     if (!movedEnablement && sEnabled !== dEnabled) {
-      toggledHarnesses.add(id);
+      // A switch row can explain an inactive setting only on a move
+      // without clearing. Crossing a team boundary erases it independently.
+      if (isFromLocalToPersonal) toggledHarnesses.add(id);
+      const dependsOnSignIn =
+        context.direction === "personal_to_team" &&
+        sEnabled &&
+        explicitDest === undefined &&
+        !storedKey &&
+        AMBIENT_AUTH_PROVIDER_IDS.some(
+          (provider) => harnessIdOfProvider(provider) === id,
+        );
       rows.push(
         makeRow(
           "replaced",
@@ -2292,7 +2556,9 @@ function planToCloudEnvironment(
           id,
           harnessName(id),
           onOff(sEnabled),
-          onOff(dEnabled),
+          dependsOnSignIn
+            ? "On only if signed in on this computer"
+            : onOff(dEnabled),
         ),
       );
     }
@@ -2307,14 +2573,23 @@ function planToCloudEnvironment(
     ]);
   }
   for (const id of harnesses) {
-    if (destOff.get(id) === true) continue;
+    if (isFromLocalToPersonal && destOff.get(id) === true) continue;
     const sAcc = sourceAccounts.get(id) ?? [];
     const dAcc = dest.accountsByHarness.get(id) ?? [];
-    if (sAcc.length === 0 && dAcc.length === 0) continue;
+    // Key slots are separate from profiles and never staged as accounts.
+    const labels = new Set(sAcc.map((a) => a.label));
+    if (context.direction === "personal_to_team") {
+      if (telemetry?.personalKeyHarnessIds?.includes(id)) {
+        const teamHasKey = destSnapshot.providerKeys?.some(
+          (key) => key.harnessId === id,
+        );
+        labels.add(teamHasKey ? "API key from Personal" : "API key");
+      } else if (telemetry?.storedKeyHarnessIds?.includes(id))
+        labels.add("API key on this computer");
+    }
+    if (labels.size === 0 && dAcc.length === 0) continue;
     const hName = harnessName(id);
-    const sLabels = [...new Set(sAcc.map((a) => a.label))].sort(
-      compareCodeUnits,
-    );
+    const sLabels = [...labels].sort(compareCodeUnits);
     const dLabels = [...dAcc].sort(compareCodeUnits);
     const isSame = stringArraysEqual(sLabels, dLabels);
     const sSum = sLabels.length > 0 ? sLabels.join(", ") : null;
@@ -2353,32 +2628,78 @@ function planToCloudEnvironment(
   }
 
   // Global Variables (`var:<name>`) & Shell (`shell`)
+  const maskedNames = new Set(telemetry?.maskedVariableNames);
+  const projectedVariables = new Map<string, string | null>();
   for (const name of [
     ...new Set([
       ...Object.keys(sourceDeclarative.variables),
+      ...maskedNames,
       ...dest.variables.keys(),
+      ...dest.maskedVariables,
     ]),
   ].sort(compareCodeUnits)) {
-    scalar({
-      kind: "variable",
-      key: `var:${name}`,
-      label: name,
-      moveOs: "any",
-      compareOs: context.sourceHostOs,
-      source: Object.hasOwn(sourceDeclarative.variables, name)
-        ? (sourceDeclarative.variables[name] ?? null)
-        : null,
-      dest: dest.variables.get(name) ?? null,
-      canMove: isFromLocalToPersonal,
-      onMove: (val) =>
-        putItem(
+    const value = Object.hasOwn(sourceDeclarative.variables, name)
+      ? sourceDeclarative.variables[name]
+      : undefined;
+    const masked = value === undefined && maskedNames.has(name);
+    const destination = dest.variables.get(name);
+    if (destination !== undefined) projectedVariables.set(name, destination);
+    if (dest.maskedVariables.has(name)) {
+      projectedVariables.set(name, null);
+      const change = value === undefined ? "gain" : "replaced";
+      const category = masked ? "same" : change;
+      // Keep the null typed on the wire. The detail gives older reviews
+      // the display text without confusing a literal "Unset" with a mask.
+      const row = makeRow(
+        category,
+        "variable",
+        `var:${name}`,
+        null,
+        name,
+        masked ? MOVE_UNSET_TEXT : (value ?? null),
+        masked ? MOVE_UNSET_TEXT : null,
+      );
+      if (category === "replaced") offerChoice(row.id);
+      rows.push({
+        ...row,
+        afterDetail: masked ? null : MOVE_UNSET_TEXT,
+        os: context.sourceHostOs,
+      });
+    } else if (masked) {
+      const stays = isFromLocalToPersonal && destination === undefined;
+      rows.push({
+        ...makeRow(
+          stays ? "stay" : "replaced",
           "variable",
+          `var:${name}`,
+          null,
           name,
-          "any",
-          { value: val },
-          isLaunchSensitiveEnvName(name),
+          MOVE_UNSET_TEXT,
+          stays ? MOVE_UNSET_TEXT : (destination ?? notInDest),
         ),
-    });
+        os: context.sourceHostOs,
+      });
+    } else {
+      scalar({
+        kind: "variable",
+        key: `var:${name}`,
+        label: name,
+        moveOs: "any",
+        compareOs: context.sourceHostOs,
+        source: value ?? null,
+        dest: destination ?? null,
+        onConflict: offerChoice,
+        canMove: isFromLocalToPersonal,
+        onMove: (v) =>
+          putItem(
+            "variable",
+            name,
+            "any",
+            { value: v },
+            isLaunchSensitiveEnvName(name),
+          ),
+      });
+    }
   }
 
   const sShell = sourceDeclarative.shell;
@@ -2419,39 +2740,165 @@ function planToCloudEnvironment(
     (id) => destOff.get(id) !== true,
   );
   const movedPackIds = new Set<string>();
-  for (const id of activeDestHarnesses) {
+  for (const id of harnesses) {
     const isToggled = toggledHarnesses.has(id);
     const hName = harnessName(id);
     const sCli = sourceDeclarative.cliSelections[id];
-    const packId = resolvePackId(id, destSnapshot.kind);
+    const managedOnly = isToTeam && id === "antigravity";
+    const packId =
+      !managedOnly && unmanagedHarnessIds.includes(id)
+        ? null
+        : resolvePackId(id, destSnapshot.kind);
     const dPolicy = packId !== null ? dest.packPolicies.get(packId) : undefined;
     const dPin = dPolicy?.pinnedVersion ?? null;
     const cliKey = `cli:${id}`;
     const cliLabel = `${hName} CLI`;
 
-    if (packId === null) {
-      if (sCli?.selection === "custom" && sCli.path !== null && !isToggled) {
-        rows.push({
-          ...makeRow(
-            "replaced",
-            "cli",
-            cliKey,
-            id,
-            cliLabel,
-            sCli.path,
-            "PATH",
-          ),
-          beforeDetail: Object.hasOwn(telemetryPathVersions, sCli.path)
+    if (sCli?.selection === "custom" && sCli.path === null) {
+      throw new Error("A custom CLI selection requires a path");
+    }
+    const installed =
+      sCli?.selection === "path" || sCli?.selection === "custom";
+    // Only the selected installation is reviewed when a team is involved.
+    const customPaths = isFromTeam || isToTeam ? [] : (sCli?.customPaths ?? []);
+    const keepInstalled =
+      installed &&
+      !managedOnly &&
+      (packId !== null ||
+        sCli.selection === "custom" ||
+        customPaths.length > 0);
+    const path = sCli?.path ?? "PATH";
+    if (keepInstalled || customPaths.length > 0) {
+      operations.push({
+        op: "put_host_override",
+        environmentId: destEnvId,
+        hostId: context.hostId,
+        kind: "cli_path",
+        key: id,
+        value: keepInstalled
+          ? {
+              selection: sCli.selection,
+              path,
+              ...(customPaths.length > 0 ? { customPaths } : {}),
+            }
+          : { selection: "inherit", customPaths },
+        requiresExecutableWrite: true,
+      });
+    }
+    if (keepInstalled || (installed && managedOnly)) {
+      rows.push({
+        ...makeRow(
+          keepInstalled ? "stay" : "replaced",
+          "cli",
+          cliKey,
+          id,
+          keepInstalled ? `${cliLabel} · ${path}` : cliLabel,
+          path,
+          keepInstalled
+            ? path
+            : dPin === null
+              ? "Managed"
+              : `Managed · ${dPin}`,
+        ),
+        beforeDetail:
+          sCli.path !== null && Object.hasOwn(telemetryPathVersions, sCli.path)
             ? (telemetryPathVersions[sCli.path] ?? null)
             : null,
+      });
+    }
+    const sEnv = sourceProviderEnvForHarness(
+      sourceDeclarative.providerEnvOverrides,
+      id,
+    );
+    const dEnv = dest.providerEnv.get(id) ?? new Map<string, string>();
+    const compareProviderEnv = (): void => {
+      for (const k of [...new Set([...Object.keys(sEnv), ...dEnv.keys()])].sort(
+        compareCodeUnits,
+      )) {
+        const sVal = Object.hasOwn(sEnv, k) ? sEnv[k] : undefined;
+        if (sVal === null) continue;
+        const dVal = dEnv.get(k) ?? null;
+        // Even an off provider can lose a value the next time it is enabled.
+        if (
+          isFromLocalToPersonal &&
+          destOff.get(id) === true &&
+          (sVal === undefined || dVal === null || sVal === dVal)
+        )
+          continue;
+        scalar({
+          kind: "provider_env",
+          key: `penv:${id}::${k}`,
+          harnessId: id,
+          moveOs: "any",
+          compareOs: context.sourceHostOs,
+          label: `${hName} · ${k}`,
+          source: sVal ?? null,
+          dest: dVal,
+          onConflict: offerChoice,
+          suppress: false,
+          canMove: isFromLocalToPersonal,
+          onMove: (value) => {
+            putItem(
+              "env_override",
+              `${id}:${k}`,
+              "any",
+              { value },
+              isLaunchSensitiveEnvName(k),
+            );
+          },
         });
-      } else if (sCli?.selection === "path") {
+      }
+    };
+    for (const k of Object.keys(sEnv).sort(compareCodeUnits)) {
+      if (sEnv[k] !== null) continue;
+      const destValue = dEnv.get(k);
+      const label = `${hName} · ${k}`;
+      const staysCleared = destValue === undefined && isFromLocalToPersonal;
+      rows.push({
+        ...makeRow(
+          staysCleared ? "stay" : "replaced",
+          "provider_env",
+          `penv:${id}::${k}`,
+          id,
+          staysCleared ? `${label} · ${MOVE_UNSET_TEXT}` : label,
+          MOVE_UNSET_TEXT,
+          destValue ?? (isFromLocalToPersonal ? MOVE_UNSET_TEXT : notInDest),
+        ),
+        os: context.sourceHostOs,
+      });
+    }
+    const losesLine =
+      !isFromLocalToPersonal &&
+      sCli?.selection === "bundled" &&
+      sCli.line !== undefined;
+    if (losesLine) {
+      rows.push(
+        makeRow(
+          "replaced",
+          "cli",
+          cliKey,
+          id,
+          cliLabel,
+          sCli.pinnedVersion !== null && sCli.pinnedVersion !== dPin
+            ? `Managed · ${sCli.pinnedVersion}`
+            : `Managed · ${sCli.line}.x`,
+          dPin === null ? "Managed" : `Managed · ${dPin}`,
+        ),
+      );
+    }
+    if (isFromLocalToPersonal && destOff.get(id) === true) {
+      compareProviderEnv();
+      continue;
+    }
+
+    if (packId === null) {
+      if (!keepInstalled && sCli?.selection === "path") {
         rows.push(makeRow("same", "cli", cliKey, id, cliLabel, "PATH", "PATH"));
       }
-    } else {
+    } else if (!installed && !losesLine) {
       const dDisplay = dPin !== null ? `Managed · ${dPin}` : "Managed";
       if (sCli === undefined) {
-        if (dPin !== null && !isToggled) {
+        if (dPin !== null) {
           rows.push(
             makeRow(
               "replaced",
@@ -2464,31 +2911,13 @@ function planToCloudEnvironment(
             ),
           );
         }
-      } else if (sCli.selection === "path" || sCli.selection === "custom") {
-        if (!isToggled) {
-          rows.push({
-            ...makeRow(
-              "replaced",
-              "cli",
-              cliKey,
-              id,
-              cliLabel,
-              sCli.path ?? "PATH",
-              dDisplay,
-            ),
-            beforeDetail:
-              sCli.path !== null &&
-              Object.hasOwn(telemetryPathVersions, sCli.path)
-                ? (telemetryPathVersions[sCli.path] ?? null)
-                : null,
-          });
-        }
       } else {
         const sPin = sCli.pinnedVersion;
         const movePin = firstMoveToPersonal && sPin !== null && dPin === null;
         scalar({
           kind: "cli",
           key: cliKey,
+          suppress: isToggled && dPin === null,
           harnessId: id,
           label: cliLabel,
           moveLabel: `${hName} · Managed ${sPin ?? ""}`,
@@ -2528,6 +2957,7 @@ function planToCloudEnvironment(
         key: `perm:${id}`,
         harnessId: id,
         label: permLabel,
+        suppress: isToggled && dExpJudge === undefined,
         moveLabel: `${permLabel} · ${sText}`,
         source: sText,
         dest: moveJudge ? null : dText,
@@ -2547,7 +2977,18 @@ function planToCloudEnvironment(
     const sOpts = normalizeProviderOptions(
       sourceDeclarative.providerOptions[id],
     );
-    const dOpts = normalizeProviderOptions(dest.providerOptions.get(id));
+    // Only the first move seeds missing options. On later moves the
+    // destination overlays each field on the settings left on disk.
+    const sharedOptions = dest.providerOptions.get(id);
+    const moveOptions = firstMoveToPersonal && sharedOptions === undefined;
+    const dOpts = moveOptions
+      ? {}
+      : normalizeProviderOptions({
+          ...(isFromLocalToPersonal
+            ? sOpts
+            : telemetry?.retainedProviderOptions?.[id]),
+          ...sharedOptions,
+        });
     const sEmpty = isOptsEmpty(sOpts);
     const dEmpty = isOptsEmpty(dOpts);
     if (!sEmpty || !dEmpty) {
@@ -2556,6 +2997,7 @@ function planToCloudEnvironment(
         key: `poptions:${id}`,
         harnessId: id,
         label: `${hName} · CLI options`,
+        suppress: isToggled && dEmpty,
         source: sEmpty ? null : formatOptsSummary(sOpts),
         dest: dEmpty ? null : formatOptsSummary(dOpts),
         isSame:
@@ -2563,49 +3005,15 @@ function planToCloudEnvironment(
           !dEmpty &&
           canonicalJsonStringify(sOpts) === canonicalJsonStringify(dOpts),
         absentDest: "Default",
-        canMove: firstMoveToPersonal,
+        canMove: moveOptions,
         onMove: () => putItem("provider_options", id, "any", sOpts, false),
       });
     }
 
-    const sEnv = sourceProviderEnvForHarness(
-      sourceDeclarative.providerEnvOverrides,
-      id,
-    );
-    const dEnv = dest.providerEnv.get(id) ?? new Map<string, string>();
-    for (const k of [...new Set([...Object.keys(sEnv), ...dEnv.keys()])].sort(
-      compareCodeUnits,
-    )) {
-      const sVal = Object.hasOwn(sEnv, k) ? sEnv[k] : undefined;
-      const dVal = dEnv.get(k) ?? null;
-      scalar({
-        kind: "provider_env",
-        key: `penv:${id}::${k}`,
-        harnessId: id,
-        moveOs: "any",
-        compareOs: context.sourceHostOs,
-        label: `${hName} · ${k}`,
-        source: sVal !== undefined ? (sVal ?? "Unset") : null,
-        dest: dVal,
-        isSame: sVal !== undefined && sVal === dVal,
-        canMove: isFromLocalToPersonal && sVal !== undefined && sVal !== null,
-        onMove: () => {
-          if (sVal !== undefined && sVal !== null) {
-            putItem(
-              "env_override",
-              `${id}:${k}`,
-              "any",
-              { value: sVal },
-              isLaunchSensitiveEnvName(k),
-            );
-          }
-        },
-      });
-    }
+    compareProviderEnv();
 
     const dMprovs =
-      dest.modelProviders.get(id) ??
-      new Map<string, { readonly hidden: boolean }>();
+      dest.modelProviders.get(id) ?? new Map<string, ProjectedModelProvider>();
     const sLocal = new Map<string, HostEffectiveModelProvider>();
     const sCloud = new Map<string, HostEffectiveModelProvider>();
     for (const e of sourceDeclarative.modelProviders) {
@@ -2617,14 +3025,49 @@ function planToCloudEnvironment(
     }
 
     const reconciled = new Set<string>();
+    // Apply the same global → provider overlay as the spawn environment.
+    // Only Windows folds the spelling of a variable name.
+    const envConnections = new Set<string>();
+    if (id === "opencode") {
+      const values = new Map<string, string | null>();
+      const add = (
+        entries: Iterable<readonly [string, string | null]>,
+      ): void => {
+        for (const [name, value] of entries)
+          values.set(
+            context.sourceHostOs === "windows" ? name.toUpperCase() : name,
+            value,
+          );
+      };
+      if (isFromLocalToPersonal)
+        add(Object.entries(sourceDeclarative.variables));
+      add(projectedVariables);
+      if (isFromLocalToPersonal) add(Object.entries(sEnv));
+      add(dEnv);
+      for (const [name, provider] of Object.entries(
+        KNOWN_OPENCODE_ENV_TO_PROVIDER_ID,
+      ))
+        if (values.get(name)?.trim()) envConnections.add(provider);
+    }
     for (const mpId of [...sLocal.keys()].sort(compareCodeUnits)) {
       const loc = sLocal.get(mpId);
       if (loc === undefined) continue;
       const destCloud = dMprovs.get(mpId);
+      if (
+        destCloud === undefined &&
+        id === "opencode" &&
+        loc.sourceKind === "env" &&
+        !envConnections.has(mpId)
+      )
+        continue;
       const sVis = loc.hidden ? "Hidden" : "Shown";
       if (destCloud !== undefined) {
         reconciled.add(mpId);
-        const dVis = destCloud.hidden ? "Hidden" : "Shown";
+        const dVis =
+          (destCloud.hidden ??
+          (id === "opencode" && isFromLocalToPersonal && loc.hidden))
+            ? "Hidden"
+            : "Shown";
         const cat = sVis === dVis ? "same" : "replaced";
         rows.push(
           makeRow(
@@ -2635,6 +3078,18 @@ function planToCloudEnvironment(
             `${hName} · ${mpId}`,
             sVis,
             dVis,
+          ),
+        );
+      } else if (!isFromLocalToPersonal && id === "opencode" && loc.hidden) {
+        rows.push(
+          makeRow(
+            "replaced",
+            "machine_model_provider",
+            `xmprov:${id}::${mpId}`,
+            id,
+            `${hName} · ${mpId}`,
+            sVis,
+            "Shown",
           ),
         );
       } else if (!isFromTeam) {
@@ -2661,6 +3116,7 @@ function planToCloudEnvironment(
       scalar({
         kind: "model_provider",
         key: `mprov:${id}::${mpId}`,
+        suppress: isToggled && dEntry === undefined,
         harnessId: id,
         label: `${hName} · ${mpId}`,
         source:
@@ -2693,7 +3149,6 @@ function planToCloudEnvironment(
   const sharedCtx = {
     rows,
     activeDestHarnesses,
-    toggledHarnesses,
     isFromLocalToPersonal,
     destLabel: destSnapshot.label,
   };
@@ -2712,8 +3167,25 @@ function planToCloudEnvironment(
   }
   sourceMachineMcps.sort(compareMachineMcpServer);
   for (const e of sourceMachineMcps) {
-    if (isFromTeam || destOff.get(e.harnessId) === true) continue;
+    const key = `${e.harnessId}:${e.name}`;
+    const fromProvider =
+      e.sourceLabel === "native_config" ||
+      context.providerConnectorKeys?.has(key) === true;
     const state = onOff(e.enabled);
+    if (isFromTeam && !fromProvider) {
+      rows.push(
+        makeRow(
+          "replaced",
+          "machine_connector",
+          `xconn:${e.harnessId}::${e.name}`,
+          e.harnessId,
+          `${harnessName(e.harnessId)} · ${e.name}`,
+          state,
+          notInDest,
+        ),
+      );
+      continue;
+    }
     rows.push(
       makeRow(
         "stay",
@@ -2730,7 +3202,8 @@ function planToCloudEnvironment(
       environmentId: destEnvId,
       hostId: context.hostId,
       kind: "host_mcp_server",
-      key: `${e.harnessId}:${e.name}`,
+      ...(fromProvider ? { origin: "provider_config" as const } : {}),
+      key,
       value: {
         transport: e.transport,
         ...(e.command !== undefined ? { command: e.command } : {}),
@@ -2827,6 +3300,7 @@ function planToCloudEnvironment(
   });
 
   return finishMovePlan({
+    choosableRowIds,
     context,
     sourceEnvId: context.sourceEnvironmentId,
     targetEnvId: destEnvId,
@@ -2847,7 +3321,7 @@ export function computeMovePlan(
 ): MovePlan {
   let sourceDeclarative: HostEffectiveDeclarativeSettings | null = null;
   let sourceSnapshotHash: string | null = null;
-  let telemetryPathVersions: Readonly<Record<string, string | null>> = {};
+  let telemetry: HostEffectiveTelemetry | undefined;
 
   if (sourceSnapshot !== null) {
     if (isFullSnapshot(sourceSnapshot)) {
@@ -2855,8 +3329,7 @@ export function computeMovePlan(
       sourceSnapshotHash = computeEffectiveSettingsSnapshotHash(
         sourceSnapshot.declarative,
       );
-      telemetryPathVersions =
-        sourceSnapshot.telemetry.detectedPathVersions ?? {};
+      telemetry = sourceSnapshot.telemetry;
     } else {
       sourceDeclarative = sourceSnapshot;
       sourceSnapshotHash = computeEffectiveSettingsSnapshotHash(sourceSnapshot);
@@ -2867,7 +3340,7 @@ export function computeMovePlan(
     return planTeamToLocal(
       sourceDeclarative,
       sourceSnapshotHash,
-      telemetryPathVersions,
+      telemetry,
       context,
     );
   }
@@ -2880,7 +3353,7 @@ export function computeMovePlan(
     return planPersonalToLocal(
       sourceDeclarative,
       sourceSnapshotHash,
-      telemetryPathVersions,
+      telemetry,
       context,
     );
   }
@@ -2892,7 +3365,7 @@ export function computeMovePlan(
   return planToCloudEnvironment(
     sourceDeclarative,
     sourceSnapshotHash,
-    telemetryPathVersions,
+    telemetry,
     destSnapshot,
     context,
   );

@@ -356,6 +356,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
       account: string;
       epic: string;
       ready: Promise<boolean>;
+      acquired: boolean | undefined;
       end: () => void;
       closing: boolean;
     }
@@ -454,18 +455,21 @@ function createHeldBodyJournal(): HeldBodyJournal {
     announce: boolean,
   ): Promise<boolean> {
     const existing = claims.get(id);
-    if (existing) return existing.ready;
+    // A live cut holds this scope for its whole lifetime. Replace just the
+    // failed lock attempt, so its original placement can become current.
+    if (existing && (existing.acquired !== false || !announce))
+      return existing.ready;
     if (!locks && !id.startsWith(instance + "/")) return Promise.resolve(false);
     const granted = Promise.withResolvers<boolean>();
     const release = Promise.withResolvers<void>();
-    const scope = {
-      account,
-      epic,
+    const attempt = {
+      acquired: undefined,
       ready: granted.promise,
       end: release.resolve,
-      closing: false,
     };
-    claims.set(id, scope);
+    const scope = existing ?? { account, epic, closing: false, ...attempt };
+    if (existing) Object.assign(existing, attempt);
+    else claims.set(id, scope);
     if (!locks) granted.resolve(true);
     else {
       void locks
@@ -492,9 +496,10 @@ function createHeldBodyJournal(): HeldBodyJournal {
         .catch(() => granted.resolve(false));
     }
     void granted.promise.then((ok) => {
-      if (ok || claims.get(id) !== scope) return;
+      scope.acquired = ok;
+      if (ok || announce || claims.get(id) !== scope) return;
       claims.delete(id);
-      if (!announce) watch(id, account, epic);
+      watch(id, account, epic);
     });
     return granted.promise;
   }
@@ -556,6 +561,8 @@ function createHeldBodyJournal(): HeldBodyJournal {
   }
 
   function releaseClosed(): void {
+    // An in-flight drain has temporarily taken its batches out of dirty.
+    if (draining) return;
     for (const [id, scope] of claims) {
       if (
         !scope.closing ||
@@ -582,16 +589,25 @@ function createHeldBodyJournal(): HeldBodyJournal {
     return changed.some((batch) => lacking.has(batch)) ? "strict" : "default";
   }
 
-  async function writeChanged(changed: readonly Batch[]): Promise<void> {
-    const writable = new Set(
-      await Promise.all(
-        [...new Set(changed.map((b) => b.key[3]))].map(async (id) =>
-          (await claims.get(id)?.ready) ? id : null,
-        ),
-      ),
+  async function writeChanged(changed: readonly Batch[]): Promise<Batch[]> {
+    const refused = new Set<string>();
+    const writable = new Set<string>();
+    await Promise.all(
+      [...new Set(changed.map((b) => b.key[3]))].map(async (id) => {
+        const scope = claims.get(id);
+        if (!scope) return;
+        // Closing stops new edits but this writer still owes its last batch.
+        const local = id.startsWith(instance + "/");
+        const granted = local
+          ? await claim(id, scope.account, scope.epic, true)
+          : await scope.ready;
+        if (granted) writable.add(id);
+        else if (local) refused.add(id);
+      }),
     );
-    changed = changed.filter((b) => writable.has(b.key[3]));
-    if (!changed.length && !purges.size) return;
+    const failed = changed.filter((batch) => refused.has(batch.key[3]));
+    changed = changed.filter((batch) => writable.has(batch.key[3]));
+    if (!changed.length && !purges.size) return failed;
     const transaction = await openTransaction(
       "readwrite",
       durabilityOf(changed),
@@ -641,6 +657,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
     }
     settlePlaces(saved.map(({ batch }) => batch));
     announceStored(saved.map(({ batch }) => batch));
+    return failed;
   }
 
   function announceStored(saved: readonly Batch[]): void {
@@ -711,24 +728,31 @@ function createHeldBodyJournal(): HeldBodyJournal {
           const started = wake;
           const changed = [...dirty];
           dirty.clear();
+          let failed: readonly Batch[];
           try {
-            await writeChanged(changed);
-            retry = true;
+            failed = await writeChanged(changed);
           } catch (error: unknown) {
             appLogger.warn("[held-body-journal] write failed", {
               name:
                 error instanceof DOMException ? error.name : "storage error",
             });
-            const failedBatches = changed.filter(
-              (b) => b.generation === generation,
-            );
-            for (const batch of failedBatches) dirty.add(batch);
-            if (!retry && started === wake) {
-              markWriteFailed(failedBatches);
-              break;
-            }
-            retry = started !== wake;
+            failed = changed;
           }
+          if (failed.length === 0 && purges.size === 0) {
+            retry = true;
+            continue;
+          }
+          const failedBatches = failed.filter(
+            (b) =>
+              b.generation === generation &&
+              b.clearRevision === currentClearRevision(),
+          );
+          for (const batch of failedBatches) dirty.add(batch);
+          if (!retry && started === wake) {
+            markWriteFailed(failedBatches);
+            break;
+          }
+          retry = started !== wake;
         }
       } finally {
         draining = false;
@@ -958,7 +982,7 @@ function createHeldBodyJournal(): HeldBodyJournal {
                   written,
                   current: () =>
                     entries.get(cut) === ref &&
-                    owner !== undefined &&
+                    owner?.acquired === true &&
                     !owner.closing &&
                     claims.get(batch.key[3]) === owner &&
                     batch.generation === generation &&

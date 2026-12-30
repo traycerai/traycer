@@ -61,6 +61,17 @@ export function useIsActiveTileOwner(tileInstanceId: string | null): boolean {
 }
 
 /**
+ * Whether an overlay, such as a dialog or the notifications, has the global
+ * keys. The tile behind it is still in front, as it is not on another route.
+ */
+export function useIsTileCovered(): boolean {
+  return useTileFindStore(
+    ({ ownerBlocker }) =>
+      ownerBlocker !== null && ownerBlocker.reason !== "non-canvas-route",
+  );
+}
+
+/**
  * True when a blocker holds global keys while canvas tiles are still mounted
  * behind it.
  *

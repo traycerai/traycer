@@ -893,7 +893,15 @@ describe("after the element of an attached comment was shown", () => {
     await boards.settle();
     const draft = useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
     expect(draft).toBeDefined();
-    const page = new DrawnPage(boards.page(BOARD).served, [paragraph({})]);
+    const page = new DrawnPage(boards.page(BOARD).served, [
+      // What the comment being written is on.
+      paragraph({
+        marker: BOARD_HTML.indexOf("<p>One"),
+        selector: FIRST_SELECTOR,
+        text: "One",
+      }),
+      paragraph({}),
+    ]);
     page.selectedText = paragraph({});
 
     press(attachedParagraph({}), REVISION);

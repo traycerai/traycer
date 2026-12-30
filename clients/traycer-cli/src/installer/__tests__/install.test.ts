@@ -298,6 +298,8 @@ vi.mock("../../store/paths", async () => {
   return {
     ...actual,
     hostHomeDir: (environment: Environment) => hostHomeFor(environment),
+    hostStagedDir: (environment: Environment) =>
+      join(hostHomeFor(environment), "staged"),
     hostInstallDir: (environment: Environment) => installDirFor(environment),
     hostInstallRecordPath: (environment: Environment) =>
       join(installDirFor(environment), "install.json"),
@@ -3048,23 +3050,35 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     expect(record?.version).toBe("1.0.0");
   });
 
-  it("commits the fresh staged source normally when nothing needs recovering", async () => {
-    const result = await commitHostInstallSource({
-      freshWindowsSlot: false,
-      environment: ENV,
-      staged: freshStagedSource("2.0.0"),
-      onProgress: () => {},
-      lifecycle: null,
-      onWillSwap: null,
-      storeFormatFloor: ungatedStoreFormatFloorEvidence("host install", false),
-      onSwapCommitted: null,
-    });
+  it.each(["empty", "stage file", "sidecar directory"])(
+    "installs a fresh source with the stage slot in state %s",
+    async (slot) => {
+      if (slot !== "empty") {
+        seedDamagedInstall();
+        const dir = join(hostHomeFor(ENV), "staged");
+        if (slot === "stage file") writeFileSync(dir, "not a directory");
+        else mkdirSync(join(dir, "staged.json"), { recursive: true });
+      }
+      const result = await commitHostInstallSource({
+        freshWindowsSlot: false,
+        environment: ENV,
+        staged: freshStagedSource("2.0.0"),
+        onProgress: () => {},
+        lifecycle: null,
+        onWillSwap: null,
+        storeFormatFloor: ungatedStoreFormatFloorEvidence(
+          "host install",
+          false,
+        ),
+        onSwapCommitted: null,
+      });
 
-    expect(result.record.version).toBe("2.0.0");
-    expect(readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8")).toBe(
-      "binary-2.0.0",
-    );
-  });
+      expect(result.record.version).toBe("2.0.0");
+      expect(
+        readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8"),
+      ).toBe("binary-2.0.0");
+    },
+  );
 
   it("cleans the staged source when pre-commit reconciliation throws", async () => {
     // A present but malformed install record makes the first reconcile throw

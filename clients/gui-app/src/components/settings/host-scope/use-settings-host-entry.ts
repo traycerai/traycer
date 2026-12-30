@@ -23,7 +23,10 @@ import {
   WINDOW_HOST_SELECTION,
 } from "@/components/settings/host-scope/use-host-scope";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
+import {
+  type HostOptions,
+  useHostOptions,
+} from "@/components/settings/host-scope/use-host-options";
 import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { ENVIRONMENT_DIRECTORY_QUERY_SCOPE } from "@/hooks/environment/use-environment-list-query";
 import {
@@ -56,8 +59,6 @@ type HostEntryOutcome =
 interface HostEntryReads {
   /** A read of the host's configuration, or of who runs it, failed. */
   readonly failed: boolean;
-  readonly refusalCount: number;
-  readonly refusalIdentity: string | null;
   /**
    * The host's own status read stands failed, and the account's answers do
    * not place the host without it: asks again, as `retry` does.
@@ -111,7 +112,7 @@ export function useSettingsHostEntry(): HostEntryReads & {
     const store = useSettingsHostScopeStore.getState();
     if (store.pendingAct !== targetAct) return;
     if (outcome.kind === "abandon") {
-      store.abandonHostEntry(outcome.hostId);
+      if (store.editing === null) store.abandonHostEntry(outcome.hostId);
       return;
     }
     if (store.pendingHostId !== outcome.host.hostId) return;
@@ -126,6 +127,17 @@ export function useSettingsHostEntry(): HostEntryReads & {
     store.completeHostEntry(outcome.host, outcome.pick);
   }, [outcome, targetAct]);
   return { ...resolution, undecided: outcome === null };
+}
+
+// A listed sandbox can still be placed when the computer directory failed.
+function directoryRefusal(
+  hostId: string | null,
+  target: HostScopeOption | undefined,
+  options: HostOptions,
+): "failed" | "missing" | null {
+  if (hostId === null || target !== undefined) return null;
+  if (options.listsFailed) return "failed";
+  return options.listsResolved ? "missing" : null;
 }
 
 /**
@@ -160,10 +172,10 @@ export function useHostEntryResolution(
     local === undefined && target !== undefined,
     own.unread,
   );
+  const refusal = directoryRefusal(targetHostId, target, options);
   const outcome = resolveSettingsHostEntry({
     targetHostId,
-    targetMissing:
-      target === undefined && options.listsResolved && !options.listsFailed,
+    targetMissing: refusal === "missing",
     unread: own.unread,
     local,
     place,
@@ -184,14 +196,13 @@ export function useHostEntryResolution(
     return rereadAccount(queryClient, targetHostId, place.listEntryHash);
   };
   const retry = (): void => {
+    if (refusal !== null) options.retryLists();
     void reread();
   };
   const unplaced = place.member === undefined && !place.awaited;
   return {
     retryStatus: own.state === "failed" && unplaced ? retry : null,
-    refusalCount: place.refusalCount,
-    refusalIdentity: place.refusalIdentity,
-    failed: !own.unread && place.failed,
+    failed: refusal === "failed" || (!own.unread && place.failed),
     retry,
     outcome,
     account: {
@@ -269,8 +280,6 @@ interface TargetPlacement {
   readonly awaited: boolean;
   /** The binding, or the host list a confirmed one names, was not read. */
   readonly failed: boolean;
-  readonly refusalCount: number;
-  readonly refusalIdentity: string | null;
   readonly retryFailedBinding: () => void;
 }
 
@@ -305,8 +314,10 @@ function useTargetPlacement(
   const binding = confirmed ?? accountBinding ?? undefined;
   const candidate = configurationOf(binding);
   const placeable = asked && binding !== undefined;
-  const { membership, refusalCount, refusalIdentity, listEntryHash } =
-    useHostsRunningConfigurationRead(candidate, placeable);
+  const { membership, listEntryHash } = useHostsRunningConfigurationRead(
+    candidate,
+    placeable,
+  );
   return {
     candidate,
     member:
@@ -322,8 +333,6 @@ function useTargetPlacement(
     failed:
       bindings.failedHostIds.includes(hostId) ||
       (confirmed !== undefined && membership.state === "failed"),
-    refusalCount,
-    refusalIdentity,
     retryFailedBinding: bindings.retryFailed,
   };
 }

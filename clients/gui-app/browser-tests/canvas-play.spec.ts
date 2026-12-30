@@ -549,22 +549,20 @@ function coverTimeOfRewrite(page: Page): Promise<number> {
 test.describe("the old page over an edited board's new one", () => {
   // Chromium doesn't draw a page that is completely hidden, and such a page
   // reports no paint, so only the one-second limit would take the old page
-  // away. Now and then it draws one all the same, more often one that is quick
-  // to draw: hence the shadows, and three canvases.
-  test("goes once the new page has painted, well before the limit", async ({
-    page,
-  }) => {
-    const row =
-      '<p style="border-radius:9px;box-shadow:0 2px 9px">A long board</p>';
-    await serveBoardsFromPage(page, row.repeat(2500));
-    const covered: number[] = [];
-    for (let canvas = 0; canvas < 3; canvas += 1) {
+  // away. Now and then it draws one all the same, especially a quick one.
+  // The shadows make the board slow to draw. Three independent canvases
+  // guard against a lucky paint, with one page load per test.
+  for (const canvas of [1, 2, 3]) {
+    test(`goes once the new page has painted, well before the limit on canvas ${canvas}`, async ({
+      page,
+    }) => {
+      const row =
+        '<p style="border-radius:9px;box-shadow:0 2px 9px">A long board</p>';
+      await serveBoardsFromPage(page, row.repeat(2500));
       await loadCanvas(page, "");
-      covered.push(await coverTimeOfRewrite(page));
-    }
-
-    expect(Math.max(...covered)).toBeLessThan(700);
-  });
+      expect(await coverTimeOfRewrite(page)).toBeLessThan(700);
+    });
+  }
 });
 
 // Only a real browser lays a list out, so only here can it be scrolled, and the

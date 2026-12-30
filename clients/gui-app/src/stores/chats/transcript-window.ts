@@ -69,10 +69,7 @@ import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/
 import { isInterviewBlockSettled } from "@traycer/protocol/host/agent/gui/interview-settlement";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
-import {
-  decodedLocalImageSource,
-  findAssistantImageResolution,
-} from "@/lib/images/assistant-image-resolution";
+import { findAssistantImageResolution } from "@/lib/images/assistant-image-resolution";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   interviewBlockIdIsRepeated,
@@ -11136,12 +11133,11 @@ function siblingInImageContext(
     );
   return sources.every((source) => {
     if (/%(?![0-9a-f]{2})/iu.test(source)) return false;
-    // The renderer decodes local paths before matching a resolution and uses
-    // the authored URL for remote images.
-    const lookupSource = decodedLocalImageSource(source) ?? source;
+    // Match the renderer. Decoding before lookup would turn a literal
+    // percent escape into another file's name.
     return jsonValuesEqual(
-      resolution(message, lookupSource),
-      resolution(other, lookupSource),
+      resolution(message, source),
+      resolution(other, source),
     );
   })
     ? sibling
@@ -12622,12 +12618,21 @@ function allTranscriptHydrationGaps(
   const from = Math.max(0, range.fromOrdinal);
   const to = Math.min(window.rowCount, range.toOrdinal);
   if (to <= from) return [];
-  const covered = [...window.spans]
-    .filter((span) => span.fromOrdinal < to && spanEnd(span) > from)
-    .sort((left, right) => left.fromOrdinal - right.fromOrdinal);
+  // Spans are sorted and disjoint. A single required row should not
+  // copy and scan every span in the chat to find the one that covers it.
+  const { spans } = window;
+  let start = 0;
+  let end = spans.length;
+  while (start < end) {
+    const mid = Math.floor((start + end) / 2);
+    if (spanEnd(spans[mid]) <= from) start = mid + 1;
+    else end = mid;
+  }
   const gaps: OrdinalRange[] = [];
   let cursor = from;
-  for (const span of covered) {
+  for (let i = start; i < spans.length; i++) {
+    const span = spans[i];
+    if (span.fromOrdinal >= to) break;
     if (span.fromOrdinal > cursor) {
       gaps.push({ fromOrdinal: cursor, toOrdinal: span.fromOrdinal });
     }
