@@ -311,6 +311,112 @@ describe("HostCliSegment regressions", () => {
       }
     },
   );
+  it("keeps installed and saved custom selections distinct when their paths collide", async () => {
+    const harness = await mountCli({});
+    const path = "/usr/local/bin/claude";
+    const savedCustom = cliOverride(path, [path], "1");
+    const installedSelection = {
+      ...cliOverride("PATH", [path], "2"),
+      value: { selection: "path", path: "PATH", customPaths: [path] },
+    } satisfies HostOverrideRow;
+    const customSelection = cliOverride(path, [path], "3");
+    const installed = {
+      kind: "path",
+      path,
+      version: "2.1.0",
+      available: true,
+      versionPending: false,
+    } as const;
+    const view = render(
+      <HostCliSegment
+        {...cliProps}
+        overrides={[savedCustom]}
+        readiness={{
+          ...OFFLINE_READINESS,
+          liveReadable: true,
+          client: requireTeamHostClient(),
+          offlineNote: null,
+        }}
+        liveState={{
+          ...providerState("claude-code", null),
+          candidates: [installed],
+        }}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    const installedRadio = screen.getByRole("radio", { name: `Use ${path}` });
+    const customRadio = screen.getByRole("radio", {
+      name: `Use custom ${path}`,
+    });
+    expect(installedRadio).toHaveProperty("checked", false);
+    expect(customRadio).toHaveProperty("checked", true);
+
+    harness.cloudResponses.set(PUT_PATH, () =>
+      jsonEnvironmentAnswer({ override: installedSelection }),
+    );
+    await userEvent.click(installedRadio);
+    await waitFor(() =>
+      expect(pathWrites(harness).at(-1)).toEqual({
+        key: "claude",
+        revision: "1",
+        value: { selection: "path", path, customPaths: [path] },
+      }),
+    );
+    await waitFor(() =>
+      expect(installedRadio).toHaveProperty("disabled", false),
+    );
+
+    view.rerender(
+      <HostCliSegment
+        {...cliProps}
+        overrides={[installedSelection]}
+        readiness={{
+          ...OFFLINE_READINESS,
+          liveReadable: true,
+          client: requireTeamHostClient(),
+          offlineNote: null,
+        }}
+        liveState={{
+          ...providerState("claude-code", null),
+          candidates: [installed],
+        }}
+      />,
+    );
+    harness.cloudResponses.set(PUT_PATH, () =>
+      jsonEnvironmentAnswer({ override: customSelection }),
+    );
+    await userEvent.click(
+      screen.getByRole("radio", { name: `Use custom ${path}` }),
+    );
+    await waitFor(() =>
+      expect(pathWrites(harness).at(-1)).toEqual({
+        key: "claude",
+        revision: "2",
+        value: customSelection.value,
+      }),
+    );
+    await waitFor(() =>
+      expect(installedRadio).toHaveProperty("disabled", false),
+    );
+    const remaining = { selection: "path", path, customPaths: [] };
+    harness.cloudResponses.set(PUT_PATH, () =>
+      jsonEnvironmentAnswer({
+        override: { ...installedSelection, value: remaining, revision: "3" },
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: `Remove ${path}` }),
+    );
+    await waitFor(() =>
+      expect(pathWrites(harness).at(-1)).toEqual({
+        key: "claude",
+        revision: "2",
+        value: remaining,
+      }),
+    );
+    expect(installedRadio).toHaveProperty("checked", true);
+  });
   it("locks the custom path and Cancel until its save settles", async () => {
     const harness = await mountCli({});
     const pending = holdCliPut(harness, PUT_PATH);

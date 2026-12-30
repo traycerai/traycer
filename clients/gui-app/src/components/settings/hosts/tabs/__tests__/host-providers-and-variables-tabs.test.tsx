@@ -2141,7 +2141,7 @@ describe("Hosts overview settings links", () => {
     ]);
     expect(
       screen.getByTestId("host-settings-link-providers").textContent,
-    ).toContain("Own settings: Claude Code, Codex");
+    ).toContain("Own settings: Codex, Claude Code");
     expect(
       screen.getByTestId("host-settings-link-providers").textContent,
     ).not.toContain("personal-calendar");

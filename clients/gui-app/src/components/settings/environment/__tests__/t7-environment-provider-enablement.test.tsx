@@ -21,7 +21,7 @@ import {
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { ConfigurationScopePanel } from "@/components/settings/environment/configuration-scope-panel";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
-import { environmentMutationKeys } from "@/lib/query-keys";
+import { hostQueryKeys, environmentMutationKeys } from "@/lib/query-keys";
 import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
 import { negotiateMethodsOn, reachableHost } from "./mcp-skills-test-support";
@@ -130,6 +130,64 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       screen.getByRole("tab", { name: "Permissions", selected: true }),
     ).toBeTruthy();
     expect(useSettingsScopeStore.getState().handoffPending).toBe(false);
+  });
+
+  it("closes the variable editor when its host leaves during an edit", async () => {
+    let member = true;
+    const harness = await mountProvidersPage({
+      items: () => [
+        configurationItem({
+          kind: "variable",
+          key: "REGION",
+          os: "any",
+          value: { value: "north" },
+        }),
+      ],
+      extraHandlers: {
+        "environment.host.list": () => ({
+          hosts: member ? [reachableHost] : [],
+        }),
+      },
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () => jsonEnvironmentAnswer({ overrides: [] }),
+    );
+    render(
+      <ConfigurationScopePanel section="shell" environmentId="env-a">
+        {(scope) => (
+          <button
+            type="button"
+            onClick={() => scope.chooseHost(reachableHost.hostId, null)}
+          >
+            Environment editor
+          </button>
+        )}
+      </ConfigurationScopePanel>,
+      { wrapper: harness.Wrapper },
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Environment editor" }),
+    );
+    const field = await screen.findByLabelText(/Value for REGION/);
+    await userEvent.type(field, "west");
+    expect(
+      await screen.findByRole("button", { name: /^Save for/ }),
+    ).toBeTruthy();
+    member = false;
+    await act(() =>
+      harness.queryClient.refetchQueries({
+        predicate: (q) =>
+          hostQueryKeys.matchesMethodOnAnyHost(
+            q.queryKey,
+            "environment.host.list",
+          ),
+      }),
+    );
+    expect(await screen.findByText(/This host isn’t available/)).toBeTruthy();
+    expect(field.isConnected).toBe(false);
+    expect(screen.queryByText("Environment editor")).toBeNull();
+    expect(harness.cloudRequests.filter((r) => r.method === "PUT")).toEqual([]);
   });
 
   it("waits for the environment host list before rejecting a remembered host", async () => {

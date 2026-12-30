@@ -25,6 +25,7 @@ import type { HostLiveReadiness } from "@/components/settings/hosts/tabs/provide
 import { holdingNotifications } from "@/components/settings/secrets/__tests__/secret-row-test-support";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 import { hostOverrideMutationKeys } from "@/lib/query-keys/host-override-keys";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { jsonEnvironmentAnswer } from "../../../../../../__tests__/create-fake-runner-host";
@@ -214,6 +215,114 @@ function hangPut(
 }
 
 describe("T7 review fixes", () => {
+  it.each([
+    { laterDraft: false, expectedRevision: "2" },
+    { laterDraft: true, expectedRevision: null },
+  ])(
+    "keeps the submitted revision after a cancelled refresh only for the same draft (later draft: $laterDraft)",
+    async ({ laterDraft, expectedRevision }) => {
+      let committed: HostOverrideRow | null = null;
+      let blockRefresh = true;
+      const harness = await mountEditor({});
+      harness.cloudResponses.set(
+        "GET /api/v3/environments/env-a/host-overrides",
+        () => {
+          if (committed !== null && blockRefresh) {
+            return new Promise(() => undefined);
+          }
+          return jsonEnvironmentAnswer({
+            overrides: committed === null ? [] : [committed],
+          });
+        },
+      );
+      harness.cloudResponses.set(
+        "PUT /api/v3/environments/env-a/host-overrides/host-a/variable",
+        ({ body }) => {
+          if (
+            !isRecord(body) ||
+            !isRecord(body.value) ||
+            typeof body.value.value !== "string"
+          ) {
+            throw new Error("expected a variable write");
+          }
+          if (body.revision !== (committed?.revision ?? null)) {
+            return {
+              status: 409,
+              text: JSON.stringify({
+                code: "revision_conflict",
+                current: committed,
+              }),
+            };
+          }
+          committed = overrideRow({
+            hostId: "host-a",
+            kind: "variable",
+            key: "DB_HOST",
+            value: { value: body.value.value },
+            revision: committed === null ? "2" : "3",
+          });
+          return savedOverride(committed);
+        },
+      );
+      const user = userEvent.setup();
+      render(
+        <HostVariablesTab
+          environmentId="env-a"
+          hostId="host-a"
+          canEdit
+          focusKey={null}
+        />,
+        { wrapper: harness.Wrapper },
+      );
+      const input = await screen.findByLabelText("Value for DB_HOST on Alpha");
+      await user.clear(input);
+      await user.type(input, "dirty");
+      const save = screen.getByRole("button", { name: /^Save for / });
+      act(() => {
+        fireEvent.click(save);
+        if (laterDraft) fireEvent.change(input, { target: { value: "newer" } });
+      });
+      const queryKey = hostOverrideQueryKeys.host(
+        "env-a",
+        "host-a",
+        TEAM_TEST_VIEWER,
+      );
+      await waitFor(() => {
+        expect(committed).toMatchObject({ revision: "2" });
+        expect(harness.queryClient.isFetching({ queryKey })).toBe(1);
+      });
+      await harness.queryClient.cancelQueries({ queryKey }, { revert: true });
+      await waitFor(() => expect(input).toHaveProperty("disabled", false));
+      expect(input).toHaveProperty("value", laterDraft ? "newer" : "dirty");
+
+      blockRefresh = false;
+      await user.click(screen.getByRole("button", { name: /^Save for / }));
+      await waitFor(() =>
+        expect(writes(harness, "PUT", "/host-a/variable")).toHaveLength(2),
+      );
+      const puts = writes(harness, "PUT", "/host-a/variable");
+      expect(puts).toHaveLength(2);
+      expect(puts[1].body).toMatchObject({ revision: expectedRevision });
+      expect(committed).toMatchObject({
+        revision: laterDraft ? "2" : "3",
+        value: { value: "dirty" },
+      });
+      if (laterDraft) {
+        expect(
+          await screen.findByText(/Changed by another member/),
+        ).toBeTruthy();
+        expect(input).toHaveProperty("value", "newer");
+      } else {
+        await waitFor(() =>
+          expect(
+            screen.queryByRole("button", { name: /^Save for / }),
+          ).toBeNull(),
+        );
+        expect(input).toHaveProperty("value", "dirty");
+      }
+    },
+  );
+
   it("keeps one host's draft off the next host when a late save lands", async () => {
     let gets = 0;
     const harness = await mountEditor({});

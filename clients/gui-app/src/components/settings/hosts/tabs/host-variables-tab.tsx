@@ -149,12 +149,9 @@ function HostInheritedVariableRow(props: {
   return (
     <li
       data-host-override-row={overrideRow !== null ? "" : undefined}
-      className={cn(
-        "flex min-w-0 flex-col gap-1.5 px-4 py-2.5",
-        overrideRow !== null && "pl-5",
-      )}
+      className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-2.5"
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
+      <div className="grid min-w-0 flex-1 basis-60 grid-cols-[28cqw_minmax(0,1fr)] items-center gap-2">
         <Input
           value={item.key}
           disabled
@@ -194,8 +191,7 @@ function HostInheritedVariableRow(props: {
           ) : null}
         </div>
       </div>
-      <HostOverrideWriteNotice failure={props.failure} />
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="ml-auto flex flex-wrap items-center gap-2">
         <HostValueSource
           kind={overrideRow === null ? "inherited" : "overridden"}
           environmentName={props.environmentName}
@@ -217,6 +213,7 @@ function HostInheritedVariableRow(props: {
           />
         ) : null}
       </div>
+      <HostOverrideWriteNotice failure={props.failure} />
     </li>
   );
 }
@@ -240,9 +237,9 @@ function HostAddedVariableRow(props: {
   return (
     <li
       data-host-override-row=""
-      className="flex min-w-0 flex-col gap-1.5 py-2.5 pr-4 pl-5"
+      className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-2.5"
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
+      <div className="grid min-w-0 flex-1 basis-60 grid-cols-[28cqw_minmax(0,1fr)] items-center gap-2">
         <Input
           value={row.key}
           disabled
@@ -282,8 +279,7 @@ function HostAddedVariableRow(props: {
           ) : null}
         </div>
       </div>
-      <HostOverrideWriteNotice failure={props.failure} />
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="ml-auto flex flex-wrap items-center gap-2">
         <HostValueSource
           kind="host-only"
           environmentName=""
@@ -301,6 +297,7 @@ function HostAddedVariableRow(props: {
           </Button>
         ) : null}
       </div>
+      <HostOverrideWriteNotice failure={props.failure} />
     </li>
   );
 }
@@ -1132,8 +1129,8 @@ export function HostVariablesTab(props: HostVariablesTabProps): ReactNode {
         <h2 className="px-1 font-semibold text-ui-xs text-muted-foreground">
           Variables
         </h2>
-        <div className="overflow-clip rounded-lg border border-border/60 bg-card/40">
-          <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
+        <div className="@container overflow-clip rounded-lg border border-border/60 bg-card/40">
+          <div className="grid min-w-0 grid-cols-[28cqw_minmax(0,1fr)] items-center gap-2 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
             <span>Name</span>
             <span>Value</span>
           </div>

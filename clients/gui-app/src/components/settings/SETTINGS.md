@@ -718,9 +718,9 @@ Supporting pieces, all viewport-agnostic where possible:
   slot holds a labelled button, so focus and screen-reader order would then
   reach Reset before the field it acts on (WCAG 2.4.3 / 1.3.2). No `order-*`
   on interactive content: source order is the only order.
-- Below `md`, Providers and host Providers show the provider list first.
-  Picking one opens its detail with a Back bar that names the provider; a phone
-  that opens a named provider directly skips the list. The provider detail
+- Below `md`, Providers opens on the list. A host view or a link to a named
+  provider opens on its detail. Back returns to the list, with search on a
+  long list of enabled providers. The provider detail
   stays mounted across widths, so narrowing a window keeps the detail and any
   unsaved edit. Its Section picker stays inside the hidden detail until a
   provider is chosen.
@@ -1941,6 +1941,8 @@ press.
 Overview lists the providers with their own settings in provider order.
 The Variables & shells row indicates whether the host uses its own values.
 Both rows open the environment page with this host selected, under any filter.
+The two editors share that choice for one Settings visit. A failed status read
+keeps a listed computer’s cloud controls available alongside Try again.
 
 **Viewing a host.** The Settings rail keeps the icon, host name, status and
 chevron on one line. Its tooltip gives the full name. The menu opens with up
@@ -6221,9 +6223,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
     detail panes show a section selector with the same active tool.
   - **Tab state.** Every host opens on Overview
     (`DEFAULT_HOST_OVERVIEW_TAB`). An explicit selection carries across host
-    changes. While the stored tab has no trigger on this host (Providers or
-    Variables on a host with no environment id), the bar shows Overview and
-    does not write that fallback back. `OpenSettingsModalOpts.tab` opens the
+    changes. Old links to Providers and Variables open the environment page
+    for the named computer, or the current computer if unnamed. A named link
+    waits for placement before mounting an editor. `OpenSettingsModalOpts.tab` opens the
     named tab (read through `useSettingsOpenIntent("host")`, acknowledged with
     `acknowledgeSettingsOpenIntent`, and its `hostId` carried into the
     Settings scope before paint, as Permissions does); a tab this page does

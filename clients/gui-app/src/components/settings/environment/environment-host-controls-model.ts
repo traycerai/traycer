@@ -1,3 +1,4 @@
+import { useListedHosts } from "./use-listed-hosts";
 import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
 import { createContext, useMemo } from "react";
 import {
@@ -493,13 +494,14 @@ export function useEnvironmentOverrideHostList(): EnvironmentOverrideHostList {
     () => (sandboxList === null ? null : listedSandboxRows(sandboxList)),
     [sandboxList],
   );
+  const listed = useListedHosts(membership);
   const complete =
     membership.state === "ready" && !membership.thisComputerUnread;
   const hosts = useMemo(() => {
     if (!isPool) return [];
     return buildOverrideHostEntries({
       isTeamEnvironment,
-      membershipHosts: membership.hosts,
+      membershipHosts: listed,
       hostRecords: hostList.data?.hosts ?? [],
       inventoryRows: inventory.data ?? [],
       scopeHosts: globalScope.hosts,
@@ -512,7 +514,7 @@ export function useEnvironmentOverrideHostList(): EnvironmentOverrideHostList {
     isPool,
     isTeamEnvironment,
     listedSandboxes,
-    membership.hosts,
+    listed,
   ]);
   return {
     hosts,

@@ -211,11 +211,17 @@ describe("settings section is store-backed, not URL-backed", () => {
   });
 
   it.each([
-    { requestedTab: "providers", expectedSection: "providers" },
-    { requestedTab: "variables", expectedSection: "shell" },
+    {
+      requestedTab: "providers",
+      expectedSection: "providers",
+      hostId: "studio",
+    },
+    { requestedTab: "variables", expectedSection: "shell", hostId: "studio" },
+    { requestedTab: "providers", expectedSection: "providers", hostId: null },
+    { requestedTab: "variables", expectedSection: "shell", hostId: null },
   ] as const)(
-    "routes the host $requestedTab page to $expectedSection with its host selected",
-    async ({ requestedTab, expectedSection }) => {
+    "routes the host $requestedTab page to $expectedSection with host $hostId",
+    async ({ requestedTab, expectedSection, hostId }) => {
       const router = buildModalRouter();
       render(<RouterProvider router={router} />);
       await waitFor(() => expect(modalProbe.current).not.toBeNull());
@@ -226,7 +232,7 @@ describe("settings section is store-backed, not URL-backed", () => {
           resetToGeneral: false,
           tab: requestedTab,
           draft: null,
-          hostId: "studio",
+          hostId,
         });
       });
 
@@ -236,8 +242,8 @@ describe("settings section is store-backed, not URL-backed", () => {
         );
         expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
           section: expectedSection,
-          tab: "host-overrides",
-          hostId: "studio",
+          tab: "host-entry",
+          hostId,
         });
       });
       expect(modalProbe.current?.active).toMatchObject({

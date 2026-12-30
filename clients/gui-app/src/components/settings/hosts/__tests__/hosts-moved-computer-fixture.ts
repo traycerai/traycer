@@ -1,3 +1,5 @@
+import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 // Import this fixture first so Vitest registers the host boundary mocks
 // before loading the Settings shell and its stores. The real scope hooks,
 // open intent and persistence bridge follow the window's computer through
@@ -169,6 +171,7 @@ let restoreListLayout: (() => void) | null = null;
 
 beforeEach(() => {
   restoreListLayout = installListLayout();
+  useSettingsSectionStore.getState().setSection("host");
   setSystemModalsAvailable(true);
 });
 
@@ -393,6 +396,14 @@ export function mountShell(generation: (() => number) | undefined): {
       };
     },
   });
+  harness.cloudResponses.set(
+    `GET /api/v3/environments/${PERSONAL_ENV}/host-overrides`,
+    () => jsonEnvironmentAnswer({ overrides: [] }),
+  );
+  harness.cloudResponses.set(
+    `GET /api/v3/environments/${PERSONAL_ENV}/items`,
+    () => jsonEnvironmentAnswer({ items: [] }),
+  );
   return {
     retryVerdict: () =>
       harness.queryClient.refetchQueries({

@@ -92,6 +92,7 @@ export function UsedByHostsLabel(props: {
 export function HostPickerMenuItem(props: {
   readonly host: EnvironmentOverrideHost;
   readonly osFilter: HostOs | null;
+  readonly mono?: boolean;
   readonly fieldSummary: string;
   readonly selected: boolean;
   readonly onPick: (hostId: string) => void;
@@ -124,7 +125,7 @@ export function HostPickerMenuItem(props: {
           </span>
           {hasSummary ? (
             <span className="truncate text-ui-xs text-muted-foreground">
-              {fieldSummary}
+              {props.mono ? <code>{fieldSummary}</code> : fieldSummary}
             </span>
           ) : null}
         </span>

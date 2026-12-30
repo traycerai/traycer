@@ -79,6 +79,60 @@ function override(
 }
 
 describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_options, permissions & model providers", () => {
+  it("passes cli_path focus when choosing a host from the CLI path menu", async () => {
+    const items: EnvironmentConfigurationItem[] = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "claude",
+        value: { enabled: true },
+        revision: 1,
+      }),
+    ];
+    const harness = await mountProvidersPage({
+      items: () => items,
+      extraHandlers: {
+        "environment.host.list": () => ({
+          hosts: [{ ...reachableHost, hostId: "host-a", hostLabel: "Mac" }],
+        }),
+      },
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () =>
+        jsonEnvironmentAnswer({
+          overrides: [
+            {
+              hostId: "host-a",
+              kind: "cli_path",
+              key: "claude",
+              value: {
+                selection: "custom",
+                path: "/opt/claude",
+                customPaths: ["/opt/claude"],
+              },
+              revision: "1",
+              updatedAt: "2026-12-20T00:00:00.000Z",
+            },
+          ],
+        }),
+    );
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await selectProvider("Claude Code");
+    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await userEvent.click(
+      await screen.findByRole("button", { name: /CLI path: 1 host/ }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: /claude/ }),
+    );
+
+    const selected = await screen.findByRole("radio", {
+      name: "Use /opt/claude",
+      checked: true,
+    });
+    await waitFor(() => expect(document.activeElement).toBe(selected));
+  });
+
   it("names the hosts that differ beside the setting they differ on, and nowhere else", async () => {
     const items = [
       configurationItem({

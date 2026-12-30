@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import {
@@ -676,6 +677,33 @@ describe("Update N hosts on the Hosts page", () => {
     fireEvent.change(search, { target: { value: "" } });
   });
 
+  it("keeps both settings links inherited when only a retired skill row remains", async () => {
+    onTestFinished(installListLayout());
+    const { harness } = serveHosts([STUDIO], NEXT);
+    harness.cloudResponses.set(
+      `GET /api/v3/environments/${PERSONAL_ENVIRONMENT_ID}/host-overrides/summary`,
+      () =>
+        authnAnswer(200, {
+          hosts: [
+            {
+              hostId: STUDIO_ID,
+              overrideRevision: "1",
+              entries: [
+                { kind: "host_skill", key: "retired", effectiveEnvOs: null },
+              ],
+            },
+          ],
+        }),
+    );
+    await renderSection("host");
+    for (const tab of ["providers", "variables"]) {
+      await waitFor(() =>
+        expect(
+          screen.getByTestId("host-settings-link-" + tab).textContent,
+        ).toContain("From Personal"),
+      );
+    }
+  });
   it("drops a host from the filtered list and batch when its last own setting clears", async () => {
     onTestFinished(installListLayout());
     const { harness } = serveHosts([STUDIO, ...SANDBOXES], NEXT);

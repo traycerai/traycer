@@ -1,3 +1,4 @@
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 import { useLayoutEffect, type ReactNode } from "react";
 import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { OTHER_HOST_ID } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
@@ -21,7 +22,8 @@ function SettingsShell(): ReactNode {
     });
     return () => setSystemTabModalApi(null);
   }, [actions]);
-  return <SettingsModalContent section="host" />;
+  const section = useSettingsSectionStore((s) => s.section);
+  return <SettingsModalContent section={section ?? "host"} />;
 }
 
 /** A rendered Personal list can precede this Mac's first status after reload. */

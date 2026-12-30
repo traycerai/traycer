@@ -1,3 +1,4 @@
+import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import "../../../../../../__tests__/test-browser-apis";
 import {
   act,
@@ -67,6 +68,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 }));
 
 afterEach(() => {
+  setPhoneLayoutOnly(false);
   cleanup();
   resetTeamPageHarness();
   useHostsPageStore.getState().reset();
@@ -103,6 +105,80 @@ describe("HostProvidersTab navigation regressions", () => {
     expect(screen.queryByRole("tabpanel")).toBeNull();
   });
 
+  it.each([false, true])(
+    "finds a provider and moves keyboard focus into its sections (phone %s)",
+    async (phone) => {
+      setPhoneLayoutOnly(phone);
+      const harness = mountSignedInTeamPage(poolSource("editor"), {
+        ...providerHandlers(() =>
+          [
+            "codex",
+            "claude",
+            "opencode",
+            "amp",
+            "cursor",
+            "copilot",
+            "grok",
+          ].map((key) =>
+            configurationItem({
+              kind: "provider_enabled",
+              key,
+              value: { enabled: true },
+            }),
+          ),
+        ),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+      });
+      await teamPageSignedIn();
+      admitCurrentUserToTeamWindow();
+      const user = userEvent.setup();
+      render(<ControlledHostProvidersTab />, { wrapper: harness.Wrapper });
+      if (phone)
+        await user.click(await screen.findByTestId("providers-phone-back"));
+      const search = await screen.findByRole("textbox", {
+        name: "Search providers",
+      });
+      await user.type(search, "OpenCode");
+      const row = screen.getByRole("button", { name: /^OpenCode/ });
+      row.focus();
+      await user.keyboard("{Enter}");
+      const target = phone
+        ? await screen.findByRole("combobox", { name: "Section" })
+        : await screen.findByRole("tab", { selected: true });
+      await waitFor(() => expect(document.activeElement).toBe(target));
+    },
+  );
+  it("falls back when a remembered provider was turned off", async () => {
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => [
+        configurationItem({
+          kind: "provider_enabled",
+          key: "opencode",
+          value: { enabled: false },
+        }),
+      ]),
+      "environment.host.list": () => ({ hosts: [reachableHost] }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    render(
+      <HostProvidersTab
+        remembered
+        environmentId="env-a"
+        hostId={reachableHost.hostId}
+        canEdit
+        providerId="opencode"
+        segment="cli"
+        focusKey={null}
+        onSelect={() => undefined}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    expect(
+      await screen.findByRole("tab", { name: "CLI & Args", selected: true }),
+    ).toBeTruthy();
+    expect(screen.queryByText(/OpenCode is off/)).toBeNull();
+  });
   it("uses one roving tab stop, supports arrows and Home/End, and associates the panel", async () => {
     const user = userEvent.setup();
     const harness = mountSignedInTeamPage(poolSource("editor"), {

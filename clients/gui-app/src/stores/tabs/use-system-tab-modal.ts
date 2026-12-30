@@ -94,7 +94,7 @@ function resolveSettingsTarget(
     return {
       ...opts,
       section: opts.tab === "providers" ? "providers" : "shell",
-      tab: opts.hostId === null ? null : "host-overrides",
+      tab: "host-entry",
     };
   }
   const retired = RETIRED_SECTION_HOST_TABS[opts.section];
@@ -145,7 +145,8 @@ export function useSystemTabModalActions(): SystemTabModalActions {
       // A link names the environment's settings unless it asks for a host's.
       if (
         (opts.section === "providers" || opts.section === "shell") &&
-        opts.tab !== "host-overrides"
+        opts.tab !== "host-overrides" &&
+        opts.tab !== "host-entry"
       )
         useSettingsScopeStore.getState().open(opts.section);
       // The modal opens only on a window wider than a phone once the app is up

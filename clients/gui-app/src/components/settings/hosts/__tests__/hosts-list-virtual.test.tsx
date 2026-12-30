@@ -349,6 +349,29 @@ describe("Hosts list virtualization, search, own settings, and short ids", () =>
     restoreLayout = null;
   });
 
+  it.each(["Can't reach", "Setting up", "Failed", "Update required"])(
+    "keeps %s visible alongside accessible own settings",
+    (statusWord) => {
+      render(
+        computerPane(
+          [
+            { ...computerRow("check", "Work", true), statusWord },
+            ...manyComputers(8),
+          ],
+          "",
+          null,
+          () => undefined,
+        ),
+      );
+      const row = screen.getByRole("button", {
+        name: new RegExp("Work.*Own settings.*" + statusWord),
+      });
+      expect(row.contains(screen.getByText(statusWord))).toBe(true);
+      expect(
+        screen.getByText("Own settings").closest(".sr-only"),
+      ).not.toBeNull();
+    },
+  );
   it("virtualizes 283 hosts and scrolls the revealed row into the window", () => {
     const envHosts = manyComputers(HOST_COUNT);
     const presentation = present({
@@ -629,6 +652,8 @@ describe("Hosts list virtualization, search, own settings, and short ids", () =>
       onOwnOnlyChange,
       onShowLocalOffline: () => undefined,
     });
+    const ownRow = screen.getByText("Own settings").closest("button");
+    expect(ownRow?.textContent).toMatch(/Online|Offline/);
     expect(screen.getByText("Own settings")).toBeTruthy();
     cleanup();
 

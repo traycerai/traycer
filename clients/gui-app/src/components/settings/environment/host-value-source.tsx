@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { Laptop, Layers, RotateCcw, SlidersHorizontal } from "lucide-react";
+import { Layers, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,8 +15,24 @@ export type HostValueSourceKind = "inherited" | "overridden" | "host-only";
 const SOURCE_ICONS = {
   inherited: Layers,
   overridden: SlidersHorizontal,
-  "host-only": Laptop,
+  "host-only": SlidersHorizontal,
 } as const;
+
+export function OwnSettingsLabel({
+  children,
+}: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <span
+      data-host-override-only-tag=""
+      className="inline-flex min-w-0 items-center gap-1"
+    >
+      <SlidersHorizontal className="size-3 shrink-0" aria-hidden />
+      {children}
+    </span>
+  );
+}
 
 const SOURCE_WORDS = {
   overridden: "This host only",

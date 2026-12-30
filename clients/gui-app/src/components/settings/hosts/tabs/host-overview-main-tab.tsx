@@ -1,3 +1,4 @@
+import { OwnSettingsLabel } from "@/components/settings/environment/host-value-source";
 import type { ComponentProps, ReactNode } from "react";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
@@ -50,10 +51,10 @@ import {
 import { cn } from "@/lib/utils";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 import { openHostSettings } from "@/stores/settings/hosts-page-store";
-import { PROVIDER_ID_VALUES } from "@traycer/protocol/host/provider-ids";
+import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
 import { harnessIdOfProvider } from "@traycer/protocol/host/environment/item-identity";
 import { PROVIDER_DISPLAY_NAMES } from "@traycer/protocol/host/provider-schemas";
-import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 
@@ -190,7 +191,6 @@ export function HostOverviewUpdatesTab(
 
 /** The pages that hold this host's own settings and its worktrees. */
 function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
-  const mobile = useIsMobileViewport();
   const openOverrides = (tab: "providers" | "variables") =>
     openHostSettings({
       hostId: props.hostId,
@@ -199,11 +199,11 @@ function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
   const compact = useSettingsDensity() === "compact";
   const { overrides, environmentName } = props;
   const own = new Set(overrides?.map((row) => row.harnessId));
-  const providers = PROVIDER_ID_VALUES.filter((providerId) =>
-    own.has(harnessIdOfProvider(providerId)),
-  ).map((providerId) => PROVIDER_DISPLAY_NAMES[providerId]);
+  const providers = ORDERED_PROVIDERS.map((p) => p.providerId)
+    .filter((providerId) => own.has(harnessIdOfProvider(providerId)))
+    .map((providerId) => PROVIDER_DISPLAY_NAMES[providerId]);
   const from = overrides === null ? null : `From ${environmentName}`;
-  const label = mobile ? "Own" : "Own settings";
+
   return (
     <section className="flex min-w-0 flex-col">
       <h3
@@ -224,9 +224,9 @@ function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
               onOpen={() => openOverrides("providers")}
             >
               {providers.length > 0 ? (
-                <span className="text-foreground">
-                  {label}: {providers.join(", ")}
-                </span>
+                <OwnSettingsLabel>
+                  Own settings: {providers.join(", ")}
+                </OwnSettingsLabel>
               ) : (
                 from
               )}
@@ -238,7 +238,7 @@ function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
               onOpen={() => openOverrides("variables")}
             >
               {own.has(null) ? (
-                <span className="text-foreground">Own settings</span>
+                <OwnSettingsLabel>Own settings</OwnSettingsLabel>
               ) : (
                 from
               )}

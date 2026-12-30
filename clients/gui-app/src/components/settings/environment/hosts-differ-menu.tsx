@@ -1,3 +1,5 @@
+import { OwnSettingsLabel } from "@/components/settings/environment/host-value-source";
+import { ChevronDown } from "lucide-react";
 import { openHostSettings } from "@/stores/settings/hosts-page-store";
 import type { ResolvedOverrideLandingTarget } from "./environment-host-controls-model";
 import type { ReactNode } from "react";
@@ -28,6 +30,7 @@ export interface DifferingHost {
  */
 export function HostsDifferMenu(props: {
   readonly inMenu?: boolean;
+  readonly mono?: boolean;
   readonly settingName: string;
   readonly heading: string;
   readonly differing: readonly DifferingHost[];
@@ -45,6 +48,7 @@ export function HostsDifferMenu(props: {
       host={host}
       osFilter={null}
       fieldSummary={value}
+      mono={props.mono === true}
       selected={false}
       onPick={(hostId) => {
         useSettingsEnvironmentPickStore.getState().endFollows();
@@ -55,7 +59,9 @@ export function HostsDifferMenu(props: {
   if (props.inMenu)
     return (
       <DropdownMenuSub>
-        <DropdownMenuSubTrigger>{label}</DropdownMenuSubTrigger>
+        <DropdownMenuSubTrigger>
+          <OwnSettingsLabel>{label}</OwnSettingsLabel>
+        </DropdownMenuSubTrigger>
         <DropdownMenuSubContent>{items}</DropdownMenuSubContent>
       </DropdownMenuSub>
     );
@@ -64,19 +70,24 @@ export function HostsDifferMenu(props: {
       <DropdownMenuTrigger asChild>
         <Button
           type="button"
-          variant="warning"
+          variant="ghost"
           size="pill"
           aria-label={`${props.settingName}: ${label}`}
           data-testid="hosts-differ-button"
         >
-          {label}
+          <OwnSettingsLabel>
+            {label}
+            <ChevronDown className="size-3" aria-hidden />
+          </OwnSettingsLabel>
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
         className="w-[min(var(--radix-dropdown-menu-content-available-width),16rem)]"
       >
-        <DropdownMenuLabel>{props.heading}</DropdownMenuLabel>
+        {props.mono ? null : (
+          <DropdownMenuLabel>{props.heading}</DropdownMenuLabel>
+        )}
         {items}
       </DropdownMenuContent>
     </DropdownMenu>

@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { create } from "zustand";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderTabKey } from "@/components/settings/panels/provider-settings-tabs";
@@ -15,7 +16,7 @@ export interface ScopedProviderLocation {
 
 /** The host a Providers or Variables & shells page edits, for one viewer and environment. */
 export interface SettingsScopeEntry {
-  /** The viewer, environment and section the choice was made in. */
+  /** The viewer and environment the choice was made in. */
   readonly key: string;
   readonly hostId: string | null;
   readonly provider: ScopedProviderLocation | null;
@@ -40,7 +41,7 @@ interface SettingsScopeState {
     section: ScopedSettingsSection,
     entry: SettingsScopeEntry,
   ) => void;
-  readonly clear: (section: ScopedSettingsSection) => void;
+  readonly clear: () => void;
   readonly open: (section: ScopedSettingsSection) => void;
   readonly beginHandoff: () => void;
   readonly endHandoff: () => void;
@@ -53,12 +54,22 @@ export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
   handoffPending: false,
   opens: { providers: 0, shell: 0 },
   save: (section, entry) =>
-    set((state) => ({ entries: { ...state.entries, [section]: entry } })),
-  clear: (section) =>
-    set((state) => ({ entries: { ...state.entries, [section]: null } })),
+    set((state) => {
+      const other = section === "providers" ? "shell" : "providers";
+      const previous = state.entries[other];
+      const companion = {
+        key: entry.key,
+        hostId: entry.hostId,
+        provider: previous?.key === entry.key ? previous.provider : null,
+      };
+      return {
+        entries: { ...state.entries, [section]: entry, [other]: companion },
+      };
+    }),
+  clear: () => set({ entries: { providers: null, shell: null } }),
   open: (section) =>
     set((state) => ({
-      entries: { ...state.entries, [section]: null },
+      entries: { providers: null, shell: null },
       opens: { ...state.opens, [section]: state.opens[section] + 1 },
     })),
   beginHandoff: () => set({ handoffPending: true }),
@@ -66,3 +77,21 @@ export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
   reset: () =>
     set({ entries: { providers: null, shell: null }, handoffPending: false }),
 }));
+
+// A change of page (including the phone's section list) keeps the choice.
+// A tab being promoted from the modal may overlap the outgoing surface.
+let visits = 0;
+function startSettingsVisit(): () => void {
+  visits++;
+  return () => {
+    visits--;
+    queueMicrotask(() => {
+      const store = useSettingsScopeStore.getState();
+      if (visits === 0 && !store.handoffPending) store.reset();
+    });
+  };
+}
+
+export function useSettingsVisit(): void {
+  useEffect(startSettingsVisit, []);
+}

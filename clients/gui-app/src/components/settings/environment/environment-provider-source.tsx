@@ -800,6 +800,7 @@ function buildCliHostsAction(input: {
       input.chooseHost(id, {
         providerId: input.providerId,
         segment: "cli",
+        focusKey: "cli_path",
         environmentTab: input.activeTab,
       }),
   };
@@ -1108,6 +1109,7 @@ function CliPathHostRow(props: {
       control={
         complete && differing.length > 0 ? (
           <HostsDifferMenu
+            mono
             settingName="CLI path"
             heading="CLI path"
             differing={differing}

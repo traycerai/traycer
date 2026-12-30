@@ -14,27 +14,12 @@
   --override-focus-ring: oklch(0.78 0.14 295);
 }
 
-[data-host-override-row] {
-  position: relative;
-}
-
-[data-host-override-row]::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0.5rem;
-  bottom: 0.5rem;
-  width: 3px;
-  border-radius: 9999px;
-  background-color: var(--override-accent);
-}
-
 [data-host-override-only-tag] {
   font-size: 0.75rem;
   line-height: 1.125rem;
   font-weight: 600;
   color: var(--override-accent-ink);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 [data-host-override-focus-within]:focus-within {

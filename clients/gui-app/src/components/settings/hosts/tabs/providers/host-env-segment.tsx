@@ -33,7 +33,7 @@ import {
 } from "@/hooks/environment/use-host-override-mutations";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { isUntoldSaveFailure } from "@/lib/environment/settings-save-follow";
-import { cn } from "@/lib/utils";
+
 import {
   resetHostFormOnSwitch,
   useHostFormScope,
@@ -168,12 +168,9 @@ function HostInheritedEnvRow(props: {
   return (
     <li
       data-host-override-row={overrideRow !== null ? "" : undefined}
-      className={cn(
-        "flex min-w-0 flex-col gap-1.5 px-4 py-2.5",
-        overrideRow !== null && "pl-5",
-      )}
+      className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-2.5"
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
+      <div className="grid min-w-0 flex-1 basis-60 grid-cols-[28cqw_minmax(0,1fr)] items-center gap-2">
         <Input
           value={props.varName}
           disabled
@@ -215,8 +212,7 @@ function HostInheritedEnvRow(props: {
           ) : null}
         </div>
       </div>
-      <HostOverrideWriteNotice failure={props.failure} />
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="ml-auto flex flex-wrap items-center gap-2">
         <HostValueSource
           kind={overrideRow === null ? "inherited" : "overridden"}
           environmentName={props.environmentName}
@@ -235,6 +231,7 @@ function HostInheritedEnvRow(props: {
           />
         ) : null}
       </div>
+      <HostOverrideWriteNotice failure={props.failure} />
     </li>
   );
 }
@@ -263,9 +260,9 @@ function HostAddedEnvRow(props: {
   return (
     <li
       data-host-override-row=""
-      className="flex min-w-0 flex-col gap-1.5 py-2.5 pr-4 pl-5"
+      className="flex min-w-0 flex-wrap items-center gap-2 px-4 py-2.5"
     >
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2">
+      <div className="grid min-w-0 flex-1 basis-60 grid-cols-[28cqw_minmax(0,1fr)] items-center gap-2">
         <Input
           value={props.varName}
           disabled
@@ -307,8 +304,7 @@ function HostAddedEnvRow(props: {
           ) : null}
         </div>
       </div>
-      <HostOverrideWriteNotice failure={props.failure} />
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="ml-auto flex flex-wrap items-center gap-2">
         <HostValueSource
           kind="host-only"
           environmentName=""
@@ -326,6 +322,7 @@ function HostAddedEnvRow(props: {
           </Button>
         ) : null}
       </div>
+      <HostOverrideWriteNotice failure={props.failure} />
     </li>
   );
 }
@@ -640,8 +637,8 @@ export function HostEnvSegment(props: {
         </p>
       </div>
 
-      <div className="overflow-clip rounded-lg border border-border/60 bg-card/40">
-        <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)] items-center gap-2 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
+      <div className="@container overflow-clip rounded-lg border border-border/60 bg-card/40">
+        <div className="grid min-w-0 grid-cols-[28cqw_minmax(0,1fr)] items-center gap-2 border-b border-border/50 bg-foreground/3 px-4 py-2 text-ui-xs font-medium text-muted-foreground">
           <span>Name</span>
           <span>Value</span>
         </div>

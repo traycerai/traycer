@@ -89,6 +89,7 @@ export interface HostProvidersTabProps {
   readonly environmentId: string | null;
   readonly hostId: string;
   readonly canEdit: boolean;
+  readonly remembered?: boolean;
   readonly providerId: string | null;
   readonly segment: HostProviderSegment | null;
   readonly focusKey: string | null;
@@ -361,6 +362,26 @@ function isCloudQuerySettled(
   return query.isSuccess && !query.isFetching && isInvalidated !== true;
 }
 
+function providerSelection(
+  props: HostProvidersTabProps,
+  enabledProviders: readonly ProviderId[],
+): {
+  requestedId: ProviderId | null;
+  targetProvider: ProviderId | null;
+  activeProvider: ProviderId | null;
+} {
+  const requestedId =
+    props.providerId === null ? null : providerIdOfHarness(props.providerId);
+  const targetProvider =
+    requestedId === null ||
+    (props.remembered === true && !enabledProviders.includes(requestedId))
+      ? (enabledProviders.at(0) ?? null)
+      : requestedId;
+  const activeProvider =
+    enabledProviders.find((id) => id === targetProvider) ?? null;
+  return { requestedId, targetProvider, activeProvider };
+}
+
 /** Cloud overrides stay available offline. Host-only reads never wake a sandbox. */
 export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
   const { environmentId, hostId, canEdit, focusKey, onSelect } = props;
@@ -415,12 +436,10 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
     ).map((entry) => entry.providerId);
   }, [envItems, hasExistingAuth, itemsKnown]);
 
-  const targetProvider =
-    props.providerId === null
-      ? (enabledProviders.at(0) ?? null)
-      : providerIdOfHarness(props.providerId);
-  const activeProvider =
-    enabledProviders.find((id) => id === targetProvider) ?? null;
+  const { requestedId, targetProvider, activeProvider } = providerSelection(
+    props,
+    enabledProviders,
+  );
   const fetchingProviders = providerReadsPending(
     {
       items: envItems,
@@ -434,11 +453,10 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
   const activeSegment = resolveActiveSegment(props.segment, availableSegments);
   // The provider list records where it opened, so switching to the
   // Environment view keeps the same provider and tab.
-  const requestedProvider = props.providerId;
   useEffect(() => {
-    if (requestedProvider !== null) return;
-    if (activeProvider !== null) onSelect(activeProvider, activeSegment);
-  }, [activeProvider, activeSegment, onSelect, requestedProvider]);
+    if (activeProvider !== null && requestedId !== activeProvider)
+      onSelect(activeProvider, activeSegment);
+  }, [activeProvider, activeSegment, onSelect, requestedId]);
 
   const liveState = resolveLiveProviderState({
     liveReadable: readiness.liveReadable,

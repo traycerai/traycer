@@ -1,3 +1,4 @@
+import { HostSettingsEntry } from "../environment/host-settings-entry";
 import {
   ComputerProviderSection,
   ProviderEnabledAction,
@@ -285,6 +286,13 @@ function focusedSettingsProfile(
 }
 
 export function ProvidersSettingsPanel() {
+  return (
+    <HostSettingsEntry section="providers">
+      <ProvidersForSource />
+    </HostSettingsEntry>
+  );
+}
+function ProvidersForSource() {
   const source = useConfigurationSource();
   if (source.kind === "pool") {
     return (

@@ -1,3 +1,4 @@
+import { OwnSettingsLabel } from "@/components/settings/environment/host-value-source";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -413,6 +414,16 @@ function HostStatusDot(props: {
   );
 }
 
+function canReplaceStatus(host: HostListRowItem): boolean {
+  return (
+    (host.statusWord === null ||
+      host.statusWord === "Offline" ||
+      host.statusWord === "Online") &&
+    !host.canUpdate &&
+    host.sandboxState === null
+  );
+}
+
 function HostRowButton(props: {
   readonly host: HostListRowItem;
   readonly selected: boolean;
@@ -424,8 +435,9 @@ function HostRowButton(props: {
     host.latestAvailableVersion === null
       ? "Update available"
       : `Can update to ${host.latestAvailableVersion}`;
-  const statusText =
-    props.showOwn && host.hasDifferences ? "Own settings" : host.statusWord;
+  const own = host.hasDifferences;
+  const replaceStatus = props.showOwn && own && canReplaceStatus(host);
+  const statusText = host.statusWord ?? (host.isOnline ? "Online" : "Offline");
   return (
     <button
       type="button"
@@ -461,15 +473,19 @@ function HostRowButton(props: {
         </span>
       </span>
       <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-ui-xs font-medium text-muted-foreground">
-        {statusText === null ? null : (
-          <span
-            className={cn(
-              statusText === host.localLabel && "@max-[14rem]/host-row:sr-only",
-            )}
-          >
-            {statusText}
+        {own ? (
+          <span className={replaceStatus ? "inline-flex" : "sr-only"}>
+            <OwnSettingsLabel>Own settings</OwnSettingsLabel>
           </span>
-        )}
+        ) : null}
+        <span
+          className={cn(
+            (host.statusWord === null || replaceStatus) && "sr-only",
+            statusText === host.localLabel && "@max-[14rem]/host-row:sr-only",
+          )}
+        >
+          {statusText}
+        </span>
         {host.canUpdate ? (
           <TooltipWrapper
             label={updateTip}
@@ -482,6 +498,7 @@ function HostRowButton(props: {
               className="inline-flex text-primary"
             >
               <CircleArrowUp className="size-3.5 shrink-0" aria-hidden />
+              <span className="sr-only">{updateTip}</span>
             </span>
           </TooltipWrapper>
         ) : null}
