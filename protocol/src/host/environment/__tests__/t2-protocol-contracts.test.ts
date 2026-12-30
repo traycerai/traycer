@@ -265,7 +265,7 @@ describe("provider-pack-map", () => {
 });
 
 describe("host.effectiveSettings.read", () => {
-  it("is registered at 1.1 with unsupported degrade and stays off RELEASED_FLOOR_METHOD_NAMES", () => {
+  it("is registered at 1.2 with unsupported degrade and stays off RELEASED_FLOOR_METHOD_NAMES", () => {
     const method = "host.effectiveSettings.read";
     expect(() =>
       validateVersionedRpcRegistry({
@@ -277,7 +277,7 @@ describe("host.effectiveSettings.read", () => {
 
     const entry = hostRpcRegistry[method];
     expect(entry.degrade).toEqual({ kind: "unsupported" });
-    expect(entry[1].latestMinor).toBe(1);
+    expect(entry[1].latestMinor).toBe(2);
     expect(entry[1].versions[0].contract).toBe(hostEffectiveSettingsReadV10);
     expect(entry[1].versions[0].upgradeFromPreviousVersion).toBeNull();
   });
@@ -341,6 +341,16 @@ describe("host.effectiveSettings.read", () => {
     expect(entry[1].versions[1].contract.responseSchema.parse(current)).toEqual(
       current,
     );
+    const witnessed = {
+      ...current,
+      telemetry: { ...current.telemetry, openCodeKeyWitness: "a".repeat(64) },
+    };
+    expect(
+      entry[1].versions[2].contract.responseSchema.parse(witnessed),
+    ).toEqual(witnessed);
+    expect(
+      entry[1].versions[1].contract.responseSchema.parse(witnessed),
+    ).toEqual(current);
     const legacy = hostEffectiveSettingsReadV10.responseSchema.parse(current);
     expect(legacy).toEqual(parsedSnapshot);
     expect(

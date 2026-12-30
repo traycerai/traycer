@@ -75,7 +75,7 @@ export function FileTreeWorkspacePicker(props: FileTreeWorkspacePickerProps) {
       secondaryLabel={triggerSecondaryLabel}
       triggerClassName={undefined}
       triggerTestId="file-tree-workspace-picker-trigger"
-      contentClassName="w-[min(90vw,28rem)] gap-0 p-0"
+      contentClassName="w-[min(90vw,28rem)]"
       contentTestId="file-tree-workspace-picker-popover"
     >
       <WorktreePickerHostSection

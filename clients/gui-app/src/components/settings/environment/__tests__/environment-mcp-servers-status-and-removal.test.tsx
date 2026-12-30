@@ -704,71 +704,31 @@ describe("The MCP servers page", () => {
     ).toEqual([{ environmentId: "env-personal" }]);
   });
 
-  it("offers the first connector on an empty page", async () => {
-    negotiateMethods(ALL_METHODS);
-    const harness = mountSignedInTeamPage(
-      poolSource("editor"),
-      handlers({ servers: () => [], hostServers: [] }),
-    );
-    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
-
-    await screen.findByRole("heading", { name: "Connectors", level: 1 });
-    expect(
-      await screen.findByRole("button", { name: "Add custom" }),
-    ).toBeTruthy();
-  });
-
-  it.each([
-    {
-      held: [hostMcpServer("github", [])],
-      line: "1 server on this computer only, not in Acme",
-      link: "See it on Codex ▸ MCP",
-    },
-    {
-      held: [hostMcpServer("github", []), hostMcpServer("linear", [])],
-      line: "2 servers on this computer only, not in Acme",
-      link: "See them on Codex ▸ MCP",
-    },
-  ])(
-    "says $line on an empty page, linking to the provider's MCP tab",
-    async ({ held, line, link }) => {
+  it.each([reachableHost.hostId, "host-elsewhere"])(
+    "offers the first connector without linking to a provider-only server (window host %s)",
+    async (hostId) => {
       negotiateMethods(ALL_METHODS);
-      windowHostBoundary.hostId = reachableHost.hostId;
+      windowHostBoundary.hostId = hostId;
       const harness = mountSignedInTeamPage(
         poolSource("editor"),
-        handlers({ servers: () => [], hostServers: held }),
+        handlers({
+          servers: () => [],
+          hostServers: [],
+          hostServersByProvider: { codex: [hostMcpServer("local-only", [])] },
+        }),
       );
       render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
-
+      await waitForConnectorList();
+      await settled(harness);
+      screen.getByRole("heading", { name: "Connectors", level: 1 });
+      expect(screen.getByRole("button", { name: "Add custom" })).toBeTruthy();
+      expect(screen.queryByText("local-only")).toBeNull();
+      expect(screen.queryByText(/on this computer only/)).toBeNull();
       expect(
-        await screen.findByText(
-          (_content, element) => element?.textContent === `${line} · ${link}`,
-          // With nothing to add, the line is all the section says.
-          { selector: "p" },
-        ),
-      ).toBeTruthy();
-      expect(screen.getByRole("button", { name: link })).toBeTruthy();
+        screen.queryByRole("button", { name: /See .* on Codex ▸ MCP/ }),
+      ).toBeNull();
     },
   );
-
-  it("says nothing about servers on this computer when the viewing host is another computer", async () => {
-    negotiateMethods(ALL_METHODS);
-    windowHostBoundary.hostId = "host-elsewhere";
-    const harness = mountSignedInTeamPage(
-      poolSource("editor"),
-      handlers({
-        servers: () => [],
-        hostServers: [hostMcpServer("github", [])],
-      }),
-    );
-    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
-
-    await screen.findByRole("heading", { name: "Connectors", level: 1 });
-    await waitFor(() => {
-      expect(harness.paramsOf("providers.list").length).toBeGreaterThan(1);
-    });
-    expect(screen.queryByText(/on this computer only/)).toBeNull();
-  });
 
   it("says the read failed, and Retry reads again", async () => {
     negotiateMethods(ALL_METHODS);

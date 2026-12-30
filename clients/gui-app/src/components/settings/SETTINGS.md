@@ -1590,13 +1590,9 @@ off, the mode, who gets it, a deleted skill's restore and the settings. All othe
 writes are always the second: what the list shows of them can be somebody else's
 doing at the same time.
 
-Each provider keeps its MCP tab. On Personal or a team it switches the
-configuration's servers for that provider (an MCP server's `offFor`) and lists,
-under "On <host> only · not shared", what the provider holds on the viewing
-host by itself, at global scope and in each project and worktree this client
-opened there (`on-host-only-entries.tsx`), each with where it lives and "Add to
-<name>". A refused Add shows the host's own words beside the button, here and
-on a Local row; only a failed send toasts. A provider has no Skills tab, though
+The Connectors page lists the environment's servers. A computer's Connectors
+tab lists those servers and the computer's overrides. Neither lists servers
+held only in a provider's own settings. A provider has no Skills tab, though
 a computer advertises one for released apps: the environment's skills and those
 in a computer's folders are on the Skills page. The page's words live in
 `mcp-skills-copy.ts`.
@@ -1634,14 +1630,12 @@ Verify and versions. The leak-response order is open there, beside the versions:
 "If this secret leaked", the four steps, and the offline fallback. There is no
 "Secret leaked?" disclosure. Their actions are unchanged.
 
-**Personal ▸ Empty states and words.** Each page opens empty to what it
-holds and one action: Variables and shells "Variables are plain values every
-computer and sandbox running Personal gets."; MCP servers "MCP servers give agents tools." with
-Add a server, and under it, while a provider holds servers on this computer
-that Personal does not, "1 server on this computer only, not in Personal ·
-See it on <Provider> ▸ MCP" (`OnHostOnlyServersLine`) (Secrets: see Personal ▸
-Secrets below). A desktop server added here stays on this host until Add to
-Personal, so its empty state does not claim "on every host". Four words carry these pages: Personal, secret,
+**Personal ▸ Empty states and words.** An empty Variables and shells page
+reads "Variables are plain values every computer and sandbox running Personal
+gets." An empty Connectors page shows the catalogue and Add custom. See
+Personal ▸ Secrets below for the Secrets page. A desktop server added here
+stays on this host until Add to Personal, so its empty state does not claim
+"on every host". Four words carry these pages: Personal, secret,
 variable and host. "Environment", "binding" and "placeholder" appear in no
 desktop string a person reads; a value a shell provides is a "shell
 variable". The one exception is the auto-mode policy file's own

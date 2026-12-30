@@ -50,7 +50,7 @@ function importedTheme(
   id: string,
   name: string,
   appearance: "light" | "dark",
-  collection: { id: string; name: string },
+  collection: ThemeDefinition["collection"],
 ): ThemeDefinition {
   return {
     version: 1,
@@ -217,6 +217,25 @@ describe("theme editor flow", () => {
       expect(useThemeLibraryStore.getState().themes).toEqual([]);
       expect(useThemeLibraryStore.getState().error).toBeNull();
     });
+  });
+
+  it("keeps an unrelated standalone theme whose id ends in the new appearance", async () => {
+    const light = importedTheme("sample", "Sample", "light", undefined);
+    const other = importedTheme("sample-dark", "Other", "dark", undefined);
+    const library = useThemeLibraryStore.getState();
+    await library.saveThemes([light, other]);
+    library.setDraft(light);
+    renderThemes();
+    const editor = within(await findThemeEditor());
+    fireEvent.click(editor.getByRole("button", { name: "Dark" }));
+    fireEvent.click(editor.getByRole("button", { name: "Save theme" }));
+
+    await waitFor(() =>
+      expect(useThemeLibraryStore.getState().draft).toBeNull(),
+    );
+    const { themes } = useThemeLibraryStore.getState();
+    expect(themes.find((theme) => theme.id === other.id)).toEqual(other);
+    expect(new Set(themes.map((theme) => theme.id)).size).toBe(3);
   });
 
   it("preserves an imported pack while creating a separate appearance pair", async () => {

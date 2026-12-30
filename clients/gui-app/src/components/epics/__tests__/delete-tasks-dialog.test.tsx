@@ -141,7 +141,6 @@ function worktree(
   };
 }
 
-/** Nine worktrees: four clean, two dirty, two ahead and one unread. */
 const NINE_WORKTREES: readonly TaskDeleteWorktreeCandidate[] = [
   ...["clean-1", "clean-2", "clean-3", "clean-4"].map((name) =>
     worktree(name, {}),
@@ -149,12 +148,14 @@ const NINE_WORKTREES: readonly TaskDeleteWorktreeCandidate[] = [
   ...["dirty-1", "dirty-2"].map((name) =>
     worktree(name, { uncommittedCount: 1, provenRemovable: false }),
   ),
-  ...["ahead-1", "ahead-2"].map((name) =>
-    worktree(name, {
-      branchStatus: { ahead: 2, behind: 0, mergedIntoDefault: false },
-      provenRemovable: false,
-    }),
-  ),
+  worktree("ahead", {
+    branchStatus: { ahead: 2, behind: 0, mergedIntoDefault: false },
+    provenRemovable: false,
+  }),
+  worktree("no-upstream", {
+    branchStatus: { ahead: null, behind: null, mergedIntoDefault: false },
+    provenRemovable: false,
+  }),
   worktree("unread", { branchStatus: null, provenRemovable: false }),
 ];
 
@@ -329,8 +330,8 @@ describe("DeleteTasksDialog", () => {
     ).toEqual([
       "Remove 4 with no uncommitted changes",
       "Remove 2 with uncommitted changes",
-      "Remove 2 with commits that exist only here",
-      "Remove 1 that couldn't be checked",
+      "Remove 1 with commits that exist only here",
+      "Remove 2 that couldn't be checked",
     ]);
     expect(screen.queryAllByTestId("delete-tasks-worktree-checkbox")).toEqual(
       [],

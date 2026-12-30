@@ -1,4 +1,9 @@
 import { moveJumpHold, setBlockingRead } from "./jump-hydration-fixture";
+import { installBrowserDraftOwner } from "@/stores/home/__tests__/browser-draft-storage.fixture";
+import {
+  readInterviewDraftSnapshot,
+  useInterviewDraftStore,
+} from "@/stores/composer/interview-draft-store";
 import { describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -736,10 +741,18 @@ describe.each(["answered", "errored"] as const)(
       });
     }
 
+    const replayDelivery = {
+      deliveryId: "delivery-old",
+      status: "failed",
+      retryable: true,
+      generation: 1,
+    } as const;
+
     function sendLifecycleFrame(
       callbacks: ChatStreamCallbacks,
       settlementId: string,
       resolvedAt: number,
+      delivery: typeof replayDelivery | null,
     ): void {
       const meta = {
         hasBinaryPayload: false as const,
@@ -749,7 +762,7 @@ describe.each(["answered", "errored"] as const)(
         settlementId,
         settlementSource: "runtime" as const,
         resolvedAt,
-        delivery: null,
+        delivery,
       };
       if (outcome === "answered") {
         callbacks.onInterviewAnswered({
@@ -851,10 +864,120 @@ describe.each(["answered", "errored"] as const)(
       return { harness, settlementId: card.settlement.settlementId };
     }
 
+    it("keeps a newer question across an older delivery update before and after its row arrives", () => {
+      installBrowserDraftOwner(OWNER_ID);
+      const harness = createWindowedHarness();
+      const address = { epicId: EPIC_ID, chatId: CHAT_ID };
+      const { store } = harness.handle;
+      try {
+        const callbacks = harness.callbacks();
+        callbacks.onConnectionStatus("open", null, null, null);
+        const pendingInterviews = [{ blockId, requestedAt: 30 }];
+        callbacks.onWindowedSnapshot(
+          runningSnapshot(
+            {
+              epoch: 1,
+              rowCount: 1,
+              tailFromOrdinal: 1,
+              tailMessages: [],
+              accumulatedFileChangeCount: 0,
+            },
+            {
+              pendingInterviews,
+              interviewAnswerability: [{ blockId, ordinal: 0 }],
+            },
+          ),
+        );
+        sendLifecycleFrame(
+          callbacks,
+          "first-settlement",
+          settledAt,
+          replayDelivery,
+        );
+        const card = { ...waitingInterview, blockId, timestamp: 30 };
+        callbacks.onRange({
+          ...delta,
+          kind: "range",
+          range: {
+            requestId: harness.lastRangeRequestId(),
+            epoch: 1,
+            fromOrdinal: 0,
+            rowIds: ["row-0"],
+            messages: [assistantWithBlocks("m-1", 30, "t-1", [card])],
+            events: [],
+            rowContext: {},
+            reachedStart: true,
+            reachedEnd: true,
+          },
+        });
+        expect(store.getState().pendingInterviews).toEqual(pendingInterviews);
+        const draft = {
+          pageIndex: 0,
+          answers: [{ selected: [], otherText: "SQLite", otherSelected: true }],
+        };
+        useInterviewDraftStore.getState().saveDraft(address, blockId, draft);
+        const actionId = store.getState().interviewAnswer(blockId, []);
+        if (actionId === null) throw new Error("Expected an answer action");
+        sendLifecycleFrame(
+          callbacks,
+          "first-settlement",
+          settledAt,
+          replayDelivery,
+        );
+        const state = store.getState();
+        expect(blockOf(state.messages[0], blockId)).toEqual(card);
+        expect(state.pendingInterviews).toEqual(pendingInterviews);
+        expect(state.pendingActions[actionId]).toBeDefined();
+        expect(readInterviewDraftSnapshot(address, blockId)).toMatchObject(
+          draft,
+        );
+
+        sendLifecycleFrame(callbacks, "second-settlement", 40, null);
+        expect(store.getState().pendingInterviews).toEqual([]);
+        expect(readInterviewDraftSnapshot(address, blockId)).toBeNull();
+      } finally {
+        useInterviewDraftStore.getState().clearDraft(address, blockId);
+        harness.handle.dispose();
+      }
+    });
+
+    it("settles the only open question when the host clock steps back", () => {
+      const harness = createWindowedHarness();
+      try {
+        const callbacks = harness.callbacks();
+        const card = { ...waitingInterview, blockId, timestamp: 30 };
+        callbacks.onWindowedSnapshot(
+          runningSnapshot(
+            {
+              epoch: 1,
+              rowCount: 1,
+              tailFromOrdinal: 0,
+              tailMessages: [assistantWithBlocks("m-1", 30, "t-1", [card])],
+              accumulatedFileChangeCount: 0,
+            },
+            {
+              pendingInterviews: [{ blockId, requestedAt: 30 }],
+              interviewAnswerability: [{ blockId, ordinal: 0 }],
+            },
+          ),
+        );
+
+        sendLifecycleFrame(callbacks, "only-settlement", 29, null);
+
+        const state = harness.handle.store.getState();
+        expect(blockOf(state.messages[0], blockId)).toMatchObject({
+          settlement: { settlementId: "only-settlement" },
+        });
+        expect(state.pendingInterviews).toEqual([]);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
     it("is no longer pending once the frame arrives", () => {
       const { harness, settlementId } = openWithSettledCard();
       try {
-        sendLifecycleFrame(harness.callbacks(), settlementId, settledAt);
+        sendLifecycleFrame(harness.callbacks(), settlementId, settledAt, null);
         expect(harness.handle.store.getState().pendingInterviews).toEqual([]);
       } finally {
         harness.handle.dispose();
@@ -896,10 +1019,15 @@ describe.each(["answered", "errored"] as const)(
           );
           expect(pending()).toEqual([{ blockId, requestedAt: 30 }]);
           // The host sends a settlement again when its delivery changes.
-          sendLifecycleFrame(callbacks, settlementId, settledAt);
+          sendLifecycleFrame(
+            callbacks,
+            settlementId,
+            settledAt,
+            replayDelivery,
+          );
           expect(pending()).toEqual([{ blockId, requestedAt: 30 }]);
 
-          sendLifecycleFrame(callbacks, "second-settlement", 40);
+          sendLifecycleFrame(callbacks, "second-settlement", 40, null);
           expect(pending()).toEqual([]);
         } finally {
           harness.handle.dispose();

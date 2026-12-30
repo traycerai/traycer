@@ -345,11 +345,11 @@ function stubPanelScrolling(): void {
  */
 class ControllablePanelResizeObserver implements ResizeObserver {
   private static observers: ControllablePanelResizeObserver[] = [];
-  private readonly callback: ResizeObserverCallback;
-  private target: Element | null = null;
+  readonly #callback: ResizeObserverCallback;
+  #target: Element | null = null;
 
   constructor(callback: ResizeObserverCallback) {
-    this.callback = callback;
+    this.#callback = callback;
     ControllablePanelResizeObserver.observers.push(this);
   }
 
@@ -366,21 +366,21 @@ class ControllablePanelResizeObserver implements ResizeObserver {
   static remeasure(): void {
     act(() => {
       for (const observer of ControllablePanelResizeObserver.observers) {
-        if (observer.target !== null) observer.callback([], observer);
+        if (observer.#target !== null) observer.#callback([], observer);
       }
     });
   }
 
   observe(target: Element): void {
-    this.target = target;
+    this.#target = target;
   }
 
   unobserve(): void {
-    this.target = null;
+    this.#target = null;
   }
 
   disconnect(): void {
-    this.target = null;
+    this.#target = null;
   }
 }
 
