@@ -35,7 +35,10 @@ import {
   useSettingsHostScopeStore,
   type SettingsHostSelection,
 } from "@/stores/settings/settings-host-scope-store";
-import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
+import {
+  useHostsRunningConfiguration,
+  type LiveConfigurationMembership,
+} from "@/components/settings/environment/use-hosts-running-configuration";
 import { useSettingsHostEntry } from "@/components/settings/host-scope/use-settings-host-entry";
 import {
   configurationOf,
@@ -45,6 +48,7 @@ import {
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import {
+  currentConfirmedMove,
   resolveEnvironmentDefaultHostId,
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
@@ -253,7 +257,7 @@ export function useHostScope(): SettingsHostScope {
       ? UNRESOLVED_PICK
       : rawPick;
   const editing = useSettingsHostScopeStore((s) => s.editing);
-  const selection = useSettingsHostScopeStore(
+  const savedSelection = useSettingsHostScopeStore(
     (s) => s.hostByEnvironment[s.editing ?? environmentPickValue(pick)] ?? null,
   );
   const viewerGeneration = useSyncExternalStore(
@@ -277,11 +281,19 @@ export function useHostScope(): SettingsHostScope {
     );
     return options.hosts.filter((host) => memberIds.has(host.hostId));
   }, [ready, pick, membership.hosts, options.hosts]);
-  const waitingPersonalHost = unreadSavedPersonalHostId(
-    pick,
-    selection,
-    membership.unreadListedHostId,
+  const confirmedHostId = useSettingsEnvironmentPickStore(
+    (state) => currentConfirmedMove(state)?.hostId,
   );
+  const { selection, waitingPersonalHost } = displayedHostSelection({
+    pick,
+    selection: savedSelection,
+    editing,
+    pendingHostId,
+    confirmedHostId,
+    membership,
+    placedOutsidePersonal: entry.placedOutsidePersonal,
+    memberCount: members.length,
+  });
   const held = heldForConfirmation({
     selection: editing === null ? selection : null,
     pick,
@@ -360,7 +372,7 @@ export function useHostScope(): SettingsHostScope {
       store.pendingHostId !== pendingHostId ||
       store.pendingAct !== pendingAct ||
       store.hostByEnvironment[store.editing ?? environmentPickValue(pick)]
-        ?.hostId !== selection?.hostId
+        ?.hostId !== savedSelection?.hostId
     )
       return null;
     const unreachableListed =
@@ -386,8 +398,8 @@ export function useHostScope(): SettingsHostScope {
       }
       return false;
     }
-    // Pinning the displayed account row would cancel its pending placement.
-    if (hostId === fromRow?.hostId) return;
+    // A pending placement owns its row. A fallback row remains selectable.
+    if (hostId === fromRow?.hostId && selection === savedSelection) return;
     const host = readHostAtDispatch(hostId);
     if (host === null) return false;
     chooseHost(pick, { hostId, name: host.name });
@@ -443,6 +455,52 @@ function resolveSettingsScopedHostId(input: {
   if (input.fromRow !== null) return input.fromRow.hostId;
   if (input.pick.kind === "local") return input.pick.hostId;
   return input.selection?.hostId ?? input.firstHostId;
+}
+
+// Follow Personal's default without overwriting a choice that can return.
+// A confirmed move into Personal wins over a lagging source status.
+function displayedHostSelection(input: {
+  readonly pick: EnvironmentPick;
+  readonly selection: SettingsHostSelection | null;
+  readonly editing: string | null;
+  readonly pendingHostId: string | null;
+  readonly confirmedHostId: string | undefined;
+  readonly membership: LiveConfigurationMembership;
+  readonly placedOutsidePersonal: (hostId: string) => boolean;
+  readonly memberCount: number;
+}): {
+  selection: SettingsHostSelection | null;
+  waitingPersonalHost: string | null;
+} {
+  const { selection, membership } = input;
+  if (
+    selection !== null &&
+    input.pick.kind === "personal" &&
+    input.editing === null &&
+    input.pendingHostId === null &&
+    selection.hostId !== input.confirmedHostId &&
+    membership.state === "ready" &&
+    !membership.readFailed &&
+    selection.hostId !== membership.unreadListedHostId &&
+    !membership.hosts.some((host) => host.hostId === selection.hostId) &&
+    input.placedOutsidePersonal(selection.hostId)
+  ) {
+    // If the only Personal row is unreachable, show Retry without letting
+    // Hosts auto-select that row over the saved computer.
+    return {
+      selection: null,
+      waitingPersonalHost:
+        input.memberCount === 0 ? membership.unreadListedHostId : null,
+    };
+  }
+  return {
+    selection,
+    waitingPersonalHost: unreadSavedPersonalHostId(
+      input.pick,
+      selection,
+      membership.unreadListedHostId,
+    ),
+  };
 }
 
 function isSettingsScopeReadOnly(

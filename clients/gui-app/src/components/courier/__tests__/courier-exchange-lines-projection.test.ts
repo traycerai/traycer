@@ -206,7 +206,6 @@ const marksContext = {
   unseen: null,
   greetedAt: null,
   teamChat: false,
-  group: true,
   authors: null,
   viewerUserId: null,
   ownerUserId: null,
