@@ -76,6 +76,14 @@ async function hoverRow(page: Page, id: string) {
   return row;
 }
 
+/** The row's background once its colour transition has ended. */
+async function settledBackground(page: Page, id: string): Promise<string> {
+  await page.waitForFunction("document.getAnimations().length === 0");
+  return page
+    .locator(`[data-draft-row-id='${id}']`)
+    .evaluate((node) => getComputedStyle(node).backgroundColor);
+}
+
 test("Undo on the Deleted toast keeps the Drafts list open", async ({
   page,
 }) => {
@@ -218,4 +226,47 @@ test("clicking Undo leaves focus in the editor while another toast is up", async
   await expect(page.locator(TOAST)).toHaveCount(1);
   await expect(page.locator(TOAST)).toContainText("Another toast");
   await expect(page.locator(EDITOR)).toBeFocused();
+});
+
+test("a mouse resting on a row leaves it plain while the arrows move the highlight", async ({
+  page,
+}) => {
+  await openList(page);
+  const highlighted = page.locator(`${ROW}[data-selected='true']`);
+  const row = await hoverRow(page, "landing-b");
+  const keys = row.getByRole("button", { name: "Delete draft" }).locator("..");
+
+  await page.keyboard.press("ArrowDown");
+
+  await expect(highlighted).toHaveAttribute("data-draft-row-id", "landing-c");
+  expect(await row.evaluate((node) => node.matches(":hover"))).toBe(true);
+  await expect(keys).toHaveCSS("opacity", "0");
+  const plain = await settledBackground(page, "landing-a");
+  expect(await settledBackground(page, "landing-b")).toBe(plain);
+  expect(await settledBackground(page, "landing-c")).not.toBe(plain);
+
+  const { x, y } = await centreOf(row);
+  await page.mouse.move(x + 3, y + 3);
+
+  await expect(highlighted).toHaveAttribute("data-draft-row-id", "landing-b");
+  await expect(keys).toHaveCSS("opacity", "1");
+});
+
+test("a row the arrows highlight under a resting mouse looks highlighted", async ({
+  page,
+}) => {
+  await openList(page);
+  const highlighted = page.locator(`${ROW}[data-selected='true']`);
+  const row = await hoverRow(page, "landing-b");
+  await page.keyboard.press("ArrowDown");
+  await expect(highlighted).toHaveAttribute("data-draft-row-id", "landing-c");
+  const highlightedAwayFromMouse = await settledBackground(page, "landing-c");
+
+  await page.keyboard.press("ArrowUp");
+
+  await expect(highlighted).toHaveAttribute("data-draft-row-id", "landing-b");
+  expect(await row.evaluate((node) => node.matches(":hover"))).toBe(true);
+  expect(await settledBackground(page, "landing-b")).toBe(
+    highlightedAwayFromMouse,
+  );
 });

@@ -55,6 +55,7 @@ import type {
   SandboxStatus,
 } from "@/lib/sandbox/bridge-host";
 import type { CanvasTextSelection } from "@/lib/sandbox/canvas-bridge";
+import { countTurn } from "@/lib/comments/comment-editor-registry";
 import { cn } from "@/lib/utils";
 import { registerHistoryGestureFrame } from "@/components/layout/shell/desktop-history-frame-wheel";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
@@ -779,6 +780,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   }));
 
   const goBack = (): void => {
+    countTurn();
     setHistory((previous) => {
       const target = previous.backStack.at(-1);
       if (target === undefined) return previous;
@@ -790,6 +792,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     });
   };
   const goHome = (): void => {
+    countTurn();
     setHistory((previous) => ({
       ...nextVisit(previous),
       currentPath: previous.entryPath,
@@ -881,11 +884,14 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     path: currentPath,
     visit: current.visit,
     onNavigate: (path) => {
+      // By a link in the page: the other ways ask for the page first.
+      if (path !== currentPath) countTurn();
       scrollRestore.onNavigate(path);
       setProvenPage({ path });
       setHistory((previous) => ({ ...pageAt(previous, path), status: "page" }));
     },
     onPageWaiting: (path) => {
+      if (path !== currentPath) countTurn();
       props.onPageWaiting?.();
       setProvenPage(null);
       setHistory((previous) => ({

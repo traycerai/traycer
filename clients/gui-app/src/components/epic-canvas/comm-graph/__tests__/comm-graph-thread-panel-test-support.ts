@@ -174,17 +174,22 @@ export function layOutList(): void {
     const isBare = isCollapsible === "false" && row.childElementCount === 1;
     return isBare ? ROW_HEIGHT / 2 : ROW_HEIGHT;
   };
-  const heightOfFirst = (list: Element, count: number): number =>
-    Array.from(list.children)
-      .slice(0, count)
-      .reduce((height, row) => height + heightOfRow(row), 0);
-  const heightOfRows = (list: Element): number =>
-    heightOfFirst(list, list.children.length);
+  const clampScrollTop = (held: number, totalHeight: number): number => {
+    const furthest = Math.max(0, totalHeight - LIST_HEIGHT);
+    return Math.min(furthest, Math.max(0, held));
+  };
+  const heightOfRows = (list: Element): number => {
+    const { children } = list;
+    let total = 0;
+    for (let index = 0; index < children.length; index += 1) {
+      total += heightOfRow(children[index]);
+    }
+    return total;
+  };
   const scrollTopOf = (element: Element): number => {
     const held = scrollTops.get(element) ?? 0;
     if (!isList(element)) return held;
-    const furthest = Math.max(0, heightOfRows(element) - LIST_HEIGHT);
-    return Math.min(furthest, Math.max(0, held));
+    return clampScrollTop(held, heightOfRows(element));
   };
   vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(
     function (this: Element) {
@@ -216,10 +221,15 @@ export function layOutList(): void {
       if (list === null || !isList(list)) {
         return DOMRect.fromRect({ height: isList(this) ? LIST_HEIGHT : 0 });
       }
+      const { children } = list;
+      let y = 0;
+      let totalHeight = 0;
+      for (let index = 0; index < children.length; index += 1) {
+        if (children[index] === this) y = totalHeight;
+        totalHeight += heightOfRow(children[index]);
+      }
       return DOMRect.fromRect({
-        y:
-          heightOfFirst(list, Array.from(list.children).indexOf(this)) -
-          scrollTopOf(list),
+        y: y - clampScrollTop(scrollTops.get(list) ?? 0, totalHeight),
         height: heightOfRow(this),
       });
     },

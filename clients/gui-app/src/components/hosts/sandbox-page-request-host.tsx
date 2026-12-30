@@ -265,12 +265,7 @@ function SandboxPageRequestDialog(props: {
     openHostPage({
       hostId: openHostId,
       tab: "overview",
-      providerId: null,
-      segment: null,
-      focusKey: null,
       returnTo,
-      hostFilter: null,
-      hostFilterLabel: null,
     });
     clearSandboxPageRequest();
   }, [openHostId, returnTo]);

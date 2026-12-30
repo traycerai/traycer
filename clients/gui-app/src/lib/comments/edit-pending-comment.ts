@@ -32,10 +32,12 @@ export function editPendingComment(
     tileId: owner.tileId,
     commentCardId: owner.commentCardId,
     draftId: crypto.randomUUID(),
-    selectAgain:
+    elementLost:
       status.state === "failed" &&
       (status.reason === "E_COMMENT_BOARD_STALE" ||
-        status.reason === "page-changed"),
+        status.reason === "page-changed")
+        ? "save"
+        : undefined,
   });
   usePendingCommentStore.getState().remove(epicId, threadId);
 }

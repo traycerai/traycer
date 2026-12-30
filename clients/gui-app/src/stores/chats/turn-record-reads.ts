@@ -81,6 +81,7 @@ export function createTurnReadPlanner(
   scope: Pick<ReadTurnFrame, "epicId" | "chatId">,
 ): TurnReadPlanner & {
   readonly pins: readonly RangeDeclaration[];
+  readonly idle: boolean;
   denied(turnId: string, missing: readonly RecordRef[]): boolean;
   plan(state: TurnReduction, demand: Demand): readonly RequestFrame[];
   sendFailed(frame: RequestFrame): void;
@@ -291,6 +292,14 @@ export function createTurnReadPlanner(
       retries.delete(turnId);
     },
     release,
+    get idle() {
+      return (
+        !pending.size &&
+        !retryReleases.size &&
+        !retries.size &&
+        !unavailable.size
+      );
+    },
     get pins() {
       return [...pending.values(), ...retryReleases.values()].flatMap((p) =>
         p?.declaration ? [p.declaration] : [],

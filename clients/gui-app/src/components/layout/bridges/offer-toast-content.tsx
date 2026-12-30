@@ -20,11 +20,15 @@ export function OfferToastContent(
   const sheetOpen = useMoveSheetOpen();
   // An import may have been claimed before sign-in unlocked the invitation.
   // Keep the same toast mounted until the move finishes or is dismissed.
-  const behind =
-    settingsShown ||
-    (props.toastId !== MOVE_INVITATION_TOAST_ID && (invitationUp || sheetOpen));
+  const invitation =
+    props.toastId === MOVE_INVITATION_TOAST_ID ||
+    props.toastId.startsWith(`${MOVE_INVITATION_TOAST_ID}:`);
+  const behind = settingsShown || (!invitation && (invitationUp || sheetOpen));
   return (
-    <div data-offer-behind={behind}>
+    <div
+      data-offer-behind={behind}
+      data-move-invitation={invitation || undefined}
+    >
       <ActionToastContent {...props} />
     </div>
   );

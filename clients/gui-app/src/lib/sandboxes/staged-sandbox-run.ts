@@ -2115,8 +2115,19 @@ async function readRow(
   );
   if (selected === null) return undefined;
   const { row, sentAt, sequence } = selected;
-  if (row?.hostId === started.hostId && setup.needsSetup(row))
-    started.newSend?.awake(row, trigger, selected.kind);
+  if (
+    row?.hostId === started.hostId &&
+    setup.needsSetup(row) &&
+    started.newSend?.awake(row, trigger, selected.kind)
+  ) {
+    deps.directory.refreshAfterJoinedMiss(
+      () =>
+        stillCurrent(surfaceKey, input.clientRequestId) &&
+        (setup.setupFor(started.hostId)?.proof === null ||
+          dialableHostEndpoint(deps.directory.findById(started.hostId)) ===
+            null),
+    );
+  }
   if (!rowAnswerIsCurrent(selected.kind, sequence, started, row)) {
     driveBeforeAdmission(input, before, row);
     return undefined;

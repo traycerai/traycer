@@ -166,3 +166,63 @@ for (const view of ["detailed", "worker", "focused"] as const) {
     });
   }
 }
+
+test("a late image keeps the reader in the first reply after a steer", async ({
+  page,
+}, info) => {
+  const { red } = await open(page, "focused", false, {});
+  const prose = Array.from({ length: 45 }, (_, i) => `Line ${String(i)}`).join(
+    "\n\n",
+  );
+  const first = reply("focused", "Alpha", prose + "\n\n" + chart("Alpha"), {});
+  const next = reply("focused", "Bravo", prose, { at: 130 });
+  const start = await group(page, [first, next], {});
+  const split = await group(
+    page,
+    [first, reply("focused", "Bravo", prose, { at: 130, split: true })],
+    { tag: "11" },
+  );
+  await push(page, "opening", await snapshot(page, "focused", start, {}));
+
+  // Put the image error at the reading edge, far from the start of the reply.
+  const error = page.getByText("Couldn't display this image.", { exact: true });
+  const distance = await error.evaluate((el) => {
+    const scroller = el.closest('[data-testid="chat-messages-scroll"]');
+    if (!scroller) throw new Error("Missing transcript");
+    return (
+      el.getBoundingClientRect().top - scroller.getBoundingClientRect().top
+    );
+  });
+  await page.mouse.move(300, 350);
+  await page.mouse.wheel(0, distance + 1);
+  await push(page, "reading", []);
+  await push(page, "split", [
+    {
+      kind: "turn",
+      turns: [split.manifest],
+      bodies: split.bodies,
+      answer: null,
+    },
+  ]);
+  await push(page, "late", [
+    whole({ ...first, imageResolutions: [red] }, "11", "12"),
+  ]);
+
+  const hasChart = (f: Paint) =>
+    f.rows.some((r) => r.text.includes("Alpha chart"));
+  const frames = await read(page, info, hasChart, "Alpha chart");
+  const before = frames.filter((f) => f.phase === "reading").at(-1);
+  if (!before) throw new Error("Missing reading frame");
+  expect(before.offset).toBeGreaterThan(500);
+  const after = frames.filter((f) => f.phase === "split" || f.phase === "late");
+  expect(
+    after.some(
+      (f) =>
+        f.phase === "split" && f.rows.some((r) => r.text.includes("Steer now")),
+    ),
+  ).toBe(true);
+  expect(
+    after.find((f) => !hasChart(f) || Math.abs(f.offset - before.offset) > 1),
+  ).toBeUndefined();
+  expect(after.at(-1)?.rows[0].pixels).toContain(redPixel);
+});

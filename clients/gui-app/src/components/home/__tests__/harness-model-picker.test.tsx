@@ -832,7 +832,6 @@ import {
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
@@ -1486,7 +1485,6 @@ describe("<HarnessModelPicker />", () => {
     profileUsageHookMock.runTargetHostIds = [];
     profileUsageHookMock.calls = [];
     openSettingsMock.mockClear();
-    useProvidersFocusStore.getState().clearFocusHarnessId();
     useKeybindingStore.getState().resetAll();
     // Memory is a module singleton read by `commitSelection`; reset so a
     // seeded record can't leak between tests.
@@ -4381,25 +4379,15 @@ describe("<HarnessModelPicker />", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Add API key" }));
 
-    expect(useProvidersFocusStore.getState().focusHarnessId).toBe("openrouter");
-    expect(useProvidersFocusStore.getState().focusTab).toBe("account");
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    expect(openSettingsMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hostId: "default",
+        section: "providers",
+        provider: { harnessId: "openrouter", tab: "account" },
+      }),
+    );
   });
 
-  // The end-to-end half of the Set up CLI destination, through the REAL
-  // `openProviderSettings`. The seam is asserted in
-  // `pickers/__tests__/harness-model-picker-empty-setup-cta.test.tsx`, but with
-  // a stand-in callback that honours the argument by construction - so a
-  // regression INSIDE this callback (the unconditional `setFocusTab("usage")`
-  // this replaced) would leave that file green, and the sibling test below,
-  // which asserts the "usage" destination, would stay green by definition.
-  // Only a click through the real picker can tell the two apart.
   it("sends Set up CLI to General through the picker's own settings callback", async () => {
     // Built on OpenRouter rather than OpenCode because an unavailable provider
     // is only kept in the rail when it takes an API key - which is what the
@@ -4423,23 +4411,24 @@ describe("<HarnessModelPicker />", () => {
       },
     ];
 
-    renderPicker(undefined);
+    renderPicker({ createProfileHostId: "host-b" });
 
     await openPicker();
     fireEvent.click(screen.getByRole("tab", { name: "OpenRouter" }));
     fireEvent.click(screen.getByRole("button", { name: "Set up CLI" }));
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "openrouter",
-      focusTab: "general",
-    });
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "host-b",
+          provider: {
+            harnessId: "openrouter",
+            tab: "general",
+          },
+        },
+      ],
+    ]);
   });
 
   it("opens settings on the picker's exact provider, profile, and host", async () => {
@@ -4463,21 +4452,21 @@ describe("<HarnessModelPicker />", () => {
       screen.getByRole("button", { name: "Provider CLI settings" }),
     );
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "claude",
-      focusHostId: "host-b",
-      focusTargetHostId: "host-b",
-      focusProfileId: "work-profile",
-      startSignIn: false,
-      focusTab: "usage",
-    });
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "host-b",
+          provider: {
+            harnessId: "claude",
+
+            profileId: "work-profile",
+            startSignIn: false,
+            tab: "usage",
+          },
+        },
+      ],
+    ]);
   });
 
   function refuseWorkSlot(
@@ -4551,20 +4540,20 @@ describe("<HarnessModelPicker />", () => {
     await openPickerByTriggerName("Select model, Work");
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "claude",
-      focusHostId: "host-b",
-      focusTargetHostId: "host-b",
-      focusProfileId: "work-profile",
-      startSignIn: true,
-    });
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "host-b",
+          provider: {
+            harnessId: "claude",
+
+            profileId: "work-profile",
+            startSignIn: true,
+          },
+        },
+      ],
+    ]);
   });
 
   describe("Kiro catalog sign-in", () => {
@@ -4656,16 +4645,22 @@ describe("<HarnessModelPicker />", () => {
           screen.queryByRole("button", { name: "Report issue" }),
         ).toBeNull();
         fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-        expect(useProvidersFocusStore.getState()).toMatchObject({
-          focusHarnessId: "kiro",
-          focusTargetHostId: "host-b",
-          focusProfileId: "work-profile",
-          startSignIn: true,
-          focusTab: "usage",
-        });
-        expect(openSettingsMock).toHaveBeenCalledWith(
-          expect.objectContaining({ section: "providers" }),
-        );
+        expect(openSettingsMock.mock.calls).toMatchObject([
+          [
+            {
+              section: "providers",
+              hostId: "host-b",
+              provider: {
+                harnessId: "kiro",
+
+                profileId: "work-profile",
+                startSignIn: true,
+                tab: "usage",
+              },
+            },
+          ],
+        ]);
+
         expect(queryMock.terminalLoginRequests).toHaveLength(0);
       },
     );
@@ -4702,12 +4697,20 @@ describe("<HarnessModelPicker />", () => {
       });
       await openPickerByTriggerName(/^Select model/);
       fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-      expect(useProvidersFocusStore.getState()).toMatchObject({
-        focusHarnessId: "kiro",
-        focusTargetHostId: "host-b",
-        focusProfileId: "ambient",
-        startSignIn: true,
-      });
+      expect(openSettingsMock.mock.calls).toMatchObject([
+        [
+          {
+            section: "providers",
+            hostId: "host-b",
+            provider: {
+              harnessId: "kiro",
+
+              profileId: "ambient",
+              startSignIn: true,
+            },
+          },
+        ],
+      ]);
     });
 
     it.each([
@@ -4752,20 +4755,20 @@ describe("<HarnessModelPicker />", () => {
     await openPickerByTriggerName(/^Claude Opus 4\.7/);
     fireEvent.click(screen.getByRole("button", { name: "Sign in to Work" }));
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "claude",
-      focusHostId: "host-b",
-      focusTargetHostId: "host-b",
-      focusProfileId: "work-profile",
-      startSignIn: true,
-    });
-    expect(openSettingsMock).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "host-b",
+          provider: {
+            harnessId: "claude",
+
+            profileId: "work-profile",
+            startSignIn: true,
+          },
+        },
+      ],
+    ]);
   });
 
   it("withholds Sign in once the account's row reads waiting, before any models refetch", async () => {
@@ -4850,12 +4853,19 @@ describe("<HarnessModelPicker />", () => {
       screen.getByRole("button", { name: "Provider CLI settings" }),
     );
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "claude",
-      focusHostId: "default-host-1",
-      focusTargetHostId: "default-host-1",
-      focusProfileId: "work-profile",
-    });
+    expect(openSettingsMock.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: "default-host-1",
+          provider: {
+            harnessId: "claude",
+
+            profileId: "work-profile",
+          },
+        },
+      ],
+    ]);
   });
 
   it("keeps the query when switching harness, re-scopes the results, and commits", async () => {

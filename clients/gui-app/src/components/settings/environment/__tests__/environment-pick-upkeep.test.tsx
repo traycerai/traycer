@@ -2,7 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactElement, ReactNode } from "react";
 import { useEffect, useLayoutEffect } from "react";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
-import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentStatusResponseV11,
+  EnvironmentStatusResponseV14,
+} from "@traycer/protocol/host/environment-schemas";
 import {
   act,
   cleanup,
@@ -843,6 +846,45 @@ describe("a Local pick whose computer moved to Personal", () => {
       view.client.setQueryData(queryKey, running);
     });
     expect(store.getState().defaultPick).toEqual(PERSONAL_PICK);
+    expect(shownUnderPersonal()).toEqual(oldShown);
+  });
+
+  it("holds a confirmed Local pick outside Overview until a later move settles on the same computer", () => {
+    const store = useSettingsEnvironmentPickStore;
+    store.getState().followMove({
+      act: store.getState().startMove(oldLocal.hostId),
+      hostId: oldLocal.hostId,
+      configuration: oldLocal,
+      commitGeneration: 2,
+    });
+    runningOn(["old", "mac"], {});
+    showMacUnderPersonal();
+    const view = renderPicker("mac");
+    const queryKey = queryKeys.hostMethod<
+      HostRpcRegistry,
+      "environment.status"
+    >(oldLocal.hostId, "environment.status", {});
+    const answerPersonal = (sharingGeneration: number, pending: boolean) => {
+      act(() => {
+        const status = view.client.setQueryData<EnvironmentStatusResponseV14>(
+          queryKey,
+          environmentStatusFixture({
+            sharingGeneration,
+            moveDestination: pending ? { kind: "personal" } : null,
+          }),
+        );
+        answer(oldLocal.hostId, status ?? null, V11);
+      });
+      view.rerender(pickerElement("mac"));
+    };
+    answerPersonal(1, false);
+    expect(store.getState().pick).toEqual(oldLocal);
+    answerPersonal(2, false);
+    expect(store.getState().pick).toEqual(oldLocal);
+    answerPersonal(3, true);
+    expect(store.getState().pick).toEqual(oldLocal);
+    answerPersonal(3, false);
+    expect(store.getState().pick).toEqual(PERSONAL_PICK);
     expect(shownUnderPersonal()).toEqual(oldShown);
   });
 

@@ -55,7 +55,7 @@ import {
 } from "./connector-list-row";
 import { githubConnectLines } from "./connector-selection";
 import type { ConnectorRowPage } from "./connector-settled-row";
-import { DiffersOnLink } from "./environment-host-controls";
+import { ConnectorHostsMenu } from "./hosts-differ-menu";
 import {
   GithubAccountHeader,
   GithubAccountLine,
@@ -748,18 +748,11 @@ function ServerDifference({
   const difference = page.differences.get(server.serverId);
   if (!difference) return null;
   return (
-    <DiffersOnLink
+    <ConnectorHostsMenu
       inMenu
       hosts={page.overrideHosts}
-      diffingHostIds={[...difference.keys()]}
-      filteredProviderTargets={difference}
-      tab="providers"
-      providerId={null}
-      segment="connectors"
-      focusKey={server.serverId}
-      returnTo={{ section: "mcp-servers", label: LIST_COPY.title }}
-      hostFilterLabel={server.name}
-      className={undefined}
+      targets={difference}
+      name={server.name}
     />
   );
 }

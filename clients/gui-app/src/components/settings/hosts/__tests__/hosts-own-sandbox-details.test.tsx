@@ -10,7 +10,7 @@ import type {
   HostScopeOption,
   HostScopeSandbox,
 } from "@/components/settings/host-scope/host-scope-model";
-import { HostsPage } from "@/components/settings/hosts/hosts-page";
+import { ConfigurationScopePanel } from "@/components/settings/environment/configuration-scope-panel";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import {
@@ -99,6 +99,21 @@ async function mountVariablesOf(sandbox: HostScopeSandbox | null) {
   const items: readonly EnvironmentConfigurationItem[] = [];
   const harness = mountSignedInTeamPage(PERSONAL_ON_TEAM_COMPUTER, {
     ...providerHandlers(() => [...items]),
+    "environment.list": () => ({
+      environments: [
+        {
+          environmentId: "env-a",
+          ownerKind: "user" as const,
+          ownerId: TEAM_TEST_VIEWER,
+          roomId: "room-a",
+          label: "Personal",
+          effectiveRole: "owner" as const,
+          kind: "personal" as const,
+          hostCount: 1,
+          providerHandle: null,
+        },
+      ],
+    }),
     "environment.host.list": () => ({
       hosts: [
         {
@@ -115,19 +130,9 @@ async function mountVariablesOf(sandbox: HostScopeSandbox | null) {
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "team", environmentId: "env-a" },
   });
-  useSettingsHostScopeStore.setState({
-    hostByEnvironment: {
-      "team:env-a": { hostId: HOST_ID, name: "detail-box" },
-    },
-  });
-  useHostsPageStore.setState({
-    tab: "variables",
-    providerId: null,
-    segment: null,
-    focusKey: null,
-    query: "",
-    differs: false,
-  });
+  useSettingsHostScopeStore
+    .getState()
+    .editHost("personal", { hostId: HOST_ID, name: "detail-box" });
   harness.cloudResponses.set(
     "GET /api/v3/environments/env-a/host-overrides/summary",
     () => jsonEnvironmentAnswer({ hosts: [] }),
@@ -136,7 +141,12 @@ async function mountVariablesOf(sandbox: HostScopeSandbox | null) {
     "GET /api/v3/environments/env-a/host-overrides",
     () => jsonEnvironmentAnswer({ overrides: [] }),
   );
-  render(<HostsPage />, { wrapper: harness.Wrapper });
+  render(
+    <ConfigurationScopePanel section="shell" environmentId="env-a">
+      {() => null}
+    </ConfigurationScopePanel>,
+    { wrapper: harness.Wrapper },
+  );
 }
 
 describe("A person's own sandbox on Personal while the window is on a team's computer", () => {
@@ -157,7 +167,7 @@ describe("A person's own sandbox on Personal while the window is on a team's com
     },
     { what: "a computer", sandbox: null, locked: true },
   ])(
-    "draws the Variables tab's Add a variable with locked $locked on $what",
+    "draws the host Variables editor’s Add a variable with locked $locked on $what",
     async ({ sandbox, locked }) => {
       await mountVariablesOf(sandbox);
       const add = await screen.findByRole<HTMLButtonElement>("button", {

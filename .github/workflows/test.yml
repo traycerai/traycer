@@ -281,7 +281,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The GUI suite runs two fork workers, and files share a worker
     # (`isolate: false`): `clients/gui-app/__tests__/test-file-reset.ts` resets
-    # what one file leaves for the next. Twenty-eight Vitest shards and one React
+    # what one file leaves for the next. Thirty-six Vitest shards and one React
     # Compiler leg run in parallel; shards are free here, so more of them costs
     # only queue slots.
     strategy:
@@ -311,116 +311,148 @@ jobs:
           # for that reason and are retired here in favour of one scheme.
           - project: traycer-clients-gui-app
             name: "test (traycer-clients-gui-app)"
-            test_args: "-- --shard=1/28"
-            cache_key: "traycer-clients-gui-app-1-of-28"
+            test_args: "-- --shard=1/36"
+            cache_key: "traycer-clients-gui-app-1-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 2 of 28)"
-            test_args: "-- --shard=2/28"
-            cache_key: "traycer-clients-gui-app-2-of-28"
+            name: "test (traycer-clients-gui-app shard 2 of 36)"
+            test_args: "-- --shard=2/36"
+            cache_key: "traycer-clients-gui-app-2-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 3 of 28)"
-            test_args: "-- --shard=3/28"
-            cache_key: "traycer-clients-gui-app-3-of-28"
+            name: "test (traycer-clients-gui-app shard 3 of 36)"
+            test_args: "-- --shard=3/36"
+            cache_key: "traycer-clients-gui-app-3-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 4 of 28)"
-            test_args: "-- --shard=4/28"
-            cache_key: "traycer-clients-gui-app-4-of-28"
+            name: "test (traycer-clients-gui-app shard 4 of 36)"
+            test_args: "-- --shard=4/36"
+            cache_key: "traycer-clients-gui-app-4-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 5 of 28)"
-            test_args: "-- --shard=5/28"
-            cache_key: "traycer-clients-gui-app-5-of-28"
+            name: "test (traycer-clients-gui-app shard 5 of 36)"
+            test_args: "-- --shard=5/36"
+            cache_key: "traycer-clients-gui-app-5-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 6 of 28)"
-            test_args: "-- --shard=6/28"
-            cache_key: "traycer-clients-gui-app-6-of-28"
+            name: "test (traycer-clients-gui-app shard 6 of 36)"
+            test_args: "-- --shard=6/36"
+            cache_key: "traycer-clients-gui-app-6-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 7 of 28)"
-            test_args: "-- --shard=7/28"
-            cache_key: "traycer-clients-gui-app-7-of-28"
+            name: "test (traycer-clients-gui-app shard 7 of 36)"
+            test_args: "-- --shard=7/36"
+            cache_key: "traycer-clients-gui-app-7-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 8 of 28)"
-            test_args: "-- --shard=8/28"
-            cache_key: "traycer-clients-gui-app-8-of-28"
+            name: "test (traycer-clients-gui-app shard 8 of 36)"
+            test_args: "-- --shard=8/36"
+            cache_key: "traycer-clients-gui-app-8-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 9 of 28)"
-            test_args: "-- --shard=9/28"
-            cache_key: "traycer-clients-gui-app-9-of-28"
+            name: "test (traycer-clients-gui-app shard 9 of 36)"
+            test_args: "-- --shard=9/36"
+            cache_key: "traycer-clients-gui-app-9-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 10 of 28)"
-            test_args: "-- --shard=10/28"
-            cache_key: "traycer-clients-gui-app-10-of-28"
+            name: "test (traycer-clients-gui-app shard 10 of 36)"
+            test_args: "-- --shard=10/36"
+            cache_key: "traycer-clients-gui-app-10-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 11 of 28)"
-            test_args: "-- --shard=11/28"
-            cache_key: "traycer-clients-gui-app-11-of-28"
+            name: "test (traycer-clients-gui-app shard 11 of 36)"
+            test_args: "-- --shard=11/36"
+            cache_key: "traycer-clients-gui-app-11-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 12 of 28)"
-            test_args: "-- --shard=12/28"
-            cache_key: "traycer-clients-gui-app-12-of-28"
+            name: "test (traycer-clients-gui-app shard 12 of 36)"
+            test_args: "-- --shard=12/36"
+            cache_key: "traycer-clients-gui-app-12-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 13 of 28)"
-            test_args: "-- --shard=13/28"
-            cache_key: "traycer-clients-gui-app-13-of-28"
+            name: "test (traycer-clients-gui-app shard 13 of 36)"
+            test_args: "-- --shard=13/36"
+            cache_key: "traycer-clients-gui-app-13-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 14 of 28)"
-            test_args: "-- --shard=14/28"
-            cache_key: "traycer-clients-gui-app-14-of-28"
+            name: "test (traycer-clients-gui-app shard 14 of 36)"
+            test_args: "-- --shard=14/36"
+            cache_key: "traycer-clients-gui-app-14-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 15 of 28)"
-            test_args: "-- --shard=15/28"
-            cache_key: "traycer-clients-gui-app-15-of-28"
+            name: "test (traycer-clients-gui-app shard 15 of 36)"
+            test_args: "-- --shard=15/36"
+            cache_key: "traycer-clients-gui-app-15-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 16 of 28)"
-            test_args: "-- --shard=16/28"
-            cache_key: "traycer-clients-gui-app-16-of-28"
+            name: "test (traycer-clients-gui-app shard 16 of 36)"
+            test_args: "-- --shard=16/36"
+            cache_key: "traycer-clients-gui-app-16-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 17 of 28)"
-            test_args: "-- --shard=17/28"
-            cache_key: "traycer-clients-gui-app-17-of-28"
+            name: "test (traycer-clients-gui-app shard 17 of 36)"
+            test_args: "-- --shard=17/36"
+            cache_key: "traycer-clients-gui-app-17-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 18 of 28)"
-            test_args: "-- --shard=18/28"
-            cache_key: "traycer-clients-gui-app-18-of-28"
+            name: "test (traycer-clients-gui-app shard 18 of 36)"
+            test_args: "-- --shard=18/36"
+            cache_key: "traycer-clients-gui-app-18-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 19 of 28)"
-            test_args: "-- --shard=19/28"
-            cache_key: "traycer-clients-gui-app-19-of-28"
+            name: "test (traycer-clients-gui-app shard 19 of 36)"
+            test_args: "-- --shard=19/36"
+            cache_key: "traycer-clients-gui-app-19-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 20 of 28)"
-            test_args: "-- --shard=20/28"
-            cache_key: "traycer-clients-gui-app-20-of-28"
+            name: "test (traycer-clients-gui-app shard 20 of 36)"
+            test_args: "-- --shard=20/36"
+            cache_key: "traycer-clients-gui-app-20-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 21 of 28)"
-            test_args: "-- --shard=21/28"
-            cache_key: "traycer-clients-gui-app-21-of-28"
+            name: "test (traycer-clients-gui-app shard 21 of 36)"
+            test_args: "-- --shard=21/36"
+            cache_key: "traycer-clients-gui-app-21-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 22 of 28)"
-            test_args: "-- --shard=22/28"
-            cache_key: "traycer-clients-gui-app-22-of-28"
+            name: "test (traycer-clients-gui-app shard 22 of 36)"
+            test_args: "-- --shard=22/36"
+            cache_key: "traycer-clients-gui-app-22-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 23 of 28)"
-            test_args: "-- --shard=23/28"
-            cache_key: "traycer-clients-gui-app-23-of-28"
+            name: "test (traycer-clients-gui-app shard 23 of 36)"
+            test_args: "-- --shard=23/36"
+            cache_key: "traycer-clients-gui-app-23-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 24 of 28)"
-            test_args: "-- --shard=24/28"
-            cache_key: "traycer-clients-gui-app-24-of-28"
+            name: "test (traycer-clients-gui-app shard 24 of 36)"
+            test_args: "-- --shard=24/36"
+            cache_key: "traycer-clients-gui-app-24-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 25 of 28)"
-            test_args: "-- --shard=25/28"
-            cache_key: "traycer-clients-gui-app-25-of-28"
+            name: "test (traycer-clients-gui-app shard 25 of 36)"
+            test_args: "-- --shard=25/36"
+            cache_key: "traycer-clients-gui-app-25-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 26 of 28)"
-            test_args: "-- --shard=26/28"
-            cache_key: "traycer-clients-gui-app-26-of-28"
+            name: "test (traycer-clients-gui-app shard 26 of 36)"
+            test_args: "-- --shard=26/36"
+            cache_key: "traycer-clients-gui-app-26-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 27 of 28)"
-            test_args: "-- --shard=27/28"
-            cache_key: "traycer-clients-gui-app-27-of-28"
+            name: "test (traycer-clients-gui-app shard 27 of 36)"
+            test_args: "-- --shard=27/36"
+            cache_key: "traycer-clients-gui-app-27-of-36"
           - project: traycer-clients-gui-app
-            name: "test (traycer-clients-gui-app shard 28 of 28)"
-            test_args: "-- --shard=28/28"
-            cache_key: "traycer-clients-gui-app-28-of-28"
+            name: "test (traycer-clients-gui-app shard 28 of 36)"
+            test_args: "-- --shard=28/36"
+            cache_key: "traycer-clients-gui-app-28-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 29 of 36)"
+            test_args: "-- --shard=29/36"
+            cache_key: "traycer-clients-gui-app-29-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 30 of 36)"
+            test_args: "-- --shard=30/36"
+            cache_key: "traycer-clients-gui-app-30-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 31 of 36)"
+            test_args: "-- --shard=31/36"
+            cache_key: "traycer-clients-gui-app-31-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 32 of 36)"
+            test_args: "-- --shard=32/36"
+            cache_key: "traycer-clients-gui-app-32-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 33 of 36)"
+            test_args: "-- --shard=33/36"
+            cache_key: "traycer-clients-gui-app-33-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 34 of 36)"
+            test_args: "-- --shard=34/36"
+            cache_key: "traycer-clients-gui-app-34-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 35 of 36)"
+            test_args: "-- --shard=35/36"
+            cache_key: "traycer-clients-gui-app-35-of-36"
+          - project: traycer-clients-gui-app
+            name: "test (traycer-clients-gui-app shard 36 of 36)"
+            test_args: "-- --shard=36/36"
+            cache_key: "traycer-clients-gui-app-36-of-36"
           - project: traycer-clients-gui-app
             name: "test (traycer-clients-gui-app react-compiler)"
             test_args: "-- --react-compiler"
@@ -877,14 +909,25 @@ jobs:
           tools: node
           cold: ${{ inputs.cold }}
           mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
-      # The standard runner starts immediately. A larger runner queued for
-      # more than three minutes, while cache restore on this runner took 3m27
-      # plus a 32s install versus 3m51 for the uncached install below.
+      # The standard runner starts immediately, while a larger runner queued
+      # for more than three minutes and a node_modules cache restore took 3m27.
+      # Install only the root, CLI, shared and protocol workspaces by default;
+      # add clients/desktop when a desktop credential or identity check runs,
+      # and unpack Electron only for the Windows Electron identity check.
       - id: ci_acquisition_1
         shell: bash
+        env:
+          NEED_DESKTOP: ${{ needs.windows-credentials-changes.result != 'success' || needs.windows-credentials-changes.outputs.run != 'false' || needs.windows-credentials-changes.outputs.identity != 'false' }}
+          NEED_ELECTRON: ${{ needs.windows-credentials-changes.result != 'success' || needs.windows-credentials-changes.outputs.identity != 'false' }}
         run: |
-          bun install --frozen-lockfile
-          bun run --cwd clients/desktop install-electron
+          if [ "$NEED_DESKTOP" = true ]; then
+            bun install --frozen-lockfile --ignore-scripts --filter ./ --filter @traycer-clients/traycer-cli --filter @traycer-clients/shared --filter @traycer/protocol --filter @traycer-clients/desktop
+          else
+            bun install --frozen-lockfile --ignore-scripts --filter ./ --filter @traycer-clients/traycer-cli --filter @traycer-clients/shared --filter @traycer/protocol
+          fi
+          if [ "$NEED_ELECTRON" = true ]; then
+            bun run --cwd clients/desktop install-electron
+          fi
           echo "executed=true" >> "$GITHUB_OUTPUT"
       - name: Build the CLI SEA
         run: bun run --filter @traycer-clients/traycer-cli build:sea

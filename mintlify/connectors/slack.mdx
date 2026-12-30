@@ -3,36 +3,41 @@ title: "Slack"
 description: "Add a bot to Slack, mention it or send it a direct message, and answer approval requests in Slack."
 ---
 
-Mention a bot in a Slack channel, or send it a direct message, to give it work without leaving Slack. Each bot has its own name and picture there.
+import BotNeedsPersonal from "/snippets/bot-needs-personal.mdx";
+
+Give a bot work by mentioning it in a channel or sending it a direct message. Each bot is its own Slack app, with its own name and picture.
+
+<BotNeedsPersonal />
 
 <Steps>
   <Step title="Connect the workspace">
-    In **Settings › Connectors**, choose **Slack**. Check the workspace in the browser and approve the installation. If Slack requires an admin, use **Copy message** when offered. If Traycer shows **Finish in Slack**, follow that link to complete setup.
+    In **Settings › Connectors**, choose **Slack**, check the workspace in the browser and approve. If you see **Finish in Slack**, click it to complete setup.
   </Step>
   <Step title="Add the bot">
-    Choose **Add a bot** or open **Edit bot › Channels** and choose **Slack**. Traycer adds it to Slack under its own name and picture. If the bot shows **Install in Slack**, choose it to finish.
+    Choose **Add a bot**, or open **Edit bot › Channels** and choose **Slack**. If the bot shows **Install in Slack**, click it to finish.
   </Step>
-  <Step title="Try a mention">
-    In a channel, mention the bot by its name and ask a short question. For a bot named Scout, try `@Scout, summarize this thread`. If Slack says the bot isn't in the channel, choose to add it. The bot answers in the thread.
+  <Step title="Mention it">
+    In a channel, mention the bot by name, for example `@Scout, summarize this thread`. If Slack says the bot isn't in the channel, add it. The bot answers in the thread.
   </Step>
 </Steps>
 
-## Send a Direct Message
+For a direct message, choose **Open in Slack** on the bot's Slack row. You don't need to mention it there.
 
-Choose **Open in Slack** on the bot's Slack row in Traycer, or find the bot by its name in Slack. In a direct message you don't need to mention it.
+## If something stops you
 
-## If a Bot Has No Name of Its Own
+| What you see | What to do |
+| --- | --- |
+| **Waiting for approval** | Your workspace requires approved apps. Choose **Copy request** and send it to a Slack admin. See [Slack for workspace admins](/connectors/slack-admins). |
+| "Slack needs a name in Latin letters." or "Slack doesn't allow this name." | Choose **Rename**. |
+| "This workspace has reached Slack's app limit." | Choose **Manage apps in Slack** and remove an app you no longer use. |
+| `@Traycer scout` as the bot's address | This bot uses the shared Traycer app. Pick **@Traycer** in Slack and type the bot's name after it. It answers in channels, not in direct messages. |
 
-If Traycer shows `@Traycer scout` for a bot, it uses the shared Traycer app. Pick **@Traycer** in Slack and type the bot's name after it, for example `@Traycer scout, summarize this thread`. It answers in channels, not in direct messages.
-
-## If Slack Needs an Admin
-
-Some workspaces require approved apps. See [Slack: For Workspace Admins](/agents-and-models/slack-admins).
-
-## Approve a Request
+## Approve a request
 
 When a bot asks for approval in Slack, review the action in your direct messages and choose **Allow** or **Deny**. Only the person asked can answer.
 
-## Disconnect
+## Remove a bot or disconnect
 
-Disconnecting Slack stops the affected bots from answering. If Traycer lists any under **Still in Slack**, remove those apps in Slack. If you add a bot again, it starts with no channels. To stop just one bot, open its **Channels** tab and choose **Remove from Slack**.
+To remove one bot, open its **Channels** tab and choose **Remove from Slack**. If you add it again, it starts with no channels.
+
+Disconnecting Slack stops every bot in that workspace. If Traycer lists any under **Still in Slack**, remove those apps in Slack.

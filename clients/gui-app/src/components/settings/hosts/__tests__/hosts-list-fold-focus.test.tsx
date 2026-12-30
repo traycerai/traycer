@@ -55,11 +55,7 @@ function OfflineSandboxes(props: { readonly total: number }): ReactNode {
         envHosts,
         stillLocalHosts: [],
         query: "",
-        differs: false,
-        hostFilter: null,
-        hostFilterLabel: null,
-        stickHostId: null,
-        summaryByHostId: new Map(),
+        ownOnly: false,
         listSegment: "sandboxes",
         suspendedExpanded: false,
         offlineShown,
@@ -67,12 +63,11 @@ function OfflineSandboxes(props: { readonly total: number }): ReactNode {
       })}
       selectedHostId={null}
       query=""
-      differs={false}
+      ownOnly={false}
       listSegment="sandboxes"
       reveal={null}
       onQueryChange={() => undefined}
-      onToggleDiffers={() => undefined}
-      onClearHostFilter={() => undefined}
+      onOwnOnlyChange={() => undefined}
       onSelectListSegment={() => undefined}
       onSelectHost={() => undefined}
       onExpandSuspended={() => undefined}

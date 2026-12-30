@@ -1,4 +1,5 @@
 import { useArtifactEscape } from "@/components/artifacts/artifact-expanded-context";
+import { countTurn } from "@/lib/comments/comment-editor-registry";
 import { COMMENT_OPENER } from "@/lib/comments/comment-opener";
 import { ArtifactExpandButton } from "@/components/artifacts/artifact-expand-button";
 import { ArtifactExpansion } from "@/components/artifacts/artifact-expansion";
@@ -1442,6 +1443,26 @@ function CanvasEditorSurface({
       return next;
     });
   }, [playingBoard]);
+  /** Turns the canvas to a page, at the view the person left there. */
+  const turnToPage = useCallback(
+    (id: string): void => {
+      setChosenPage(id);
+      if (id === page) return;
+      // Ends a running gesture first, so the page left keeps the view on screen.
+      cancelWheelSettlement();
+      const shown = pageViews.switchTo(
+        id,
+        canvasPageItems(snapshot, id, boardFiles).boards,
+        viewportRef.current,
+      );
+      // A copy, as this can be an object React Flow was given or has reported
+      // before. It takes no move from the first, and can take the second for an
+      // old report of its own.
+      setViewport({ ...shown });
+      setSettledViewport(shown);
+    },
+    [snapshot, boardFiles, page, pageViews, cancelWheelSettlement, setViewport],
+  );
   const revealCanvasPin = useCallback(
     (pageId: string, pin: StackedPin, board: string | null): boolean => {
       // A vanished page keeps the sidebar thread where it is: no silent
@@ -1539,15 +1560,17 @@ function CanvasEditorSurface({
       if (flow === null || !Object.hasOwn(snapshot.boards, path)) return false;
       const board = snapshot.boards[path];
       rememberBoard(path);
+      const boardPage = canvasItemPage(snapshot.pages, board);
+      // A page switch stops play, here as everywhere.
+      if (boardPage !== page) stopPlay();
       if (activeFullscreen !== null) {
+        // For when full view closes: the board is on the canvas then too.
+        turnToPage(boardPage);
         setFullscreen(path);
         return true;
       }
-      const boardPage = canvasItemPage(snapshot.pages, board);
       cancelWheelSettlement();
       pageViews.moveTo(boardPage, viewportRef.current);
-      // A page switch stops play, here as everywhere.
-      if (boardPage !== page) stopPlay();
       setChosenPage(boardPage);
       // Where it is now, someone else's drag included.
       const frame =
@@ -1569,10 +1592,20 @@ function CanvasEditorSurface({
       placedOn,
       flow,
       rememberBoard,
+      turnToPage,
       activeFullscreen,
       setFullscreen,
     ],
   );
+  /** For an Escape, which lets go of what is selected first. */
+  const stopPlayUnlessSelected = (): boolean => {
+    const selectionHeld =
+      frameEvents?.holdsElement?.() === true ||
+      nodes.some((node) => node.selected);
+    if (selectionHeld || playingBoard === null) return false;
+    stopPlay();
+    return true;
+  };
   const commentedSurface = useCanvasCommentedSurface({
     snapshot,
     drawnItems: drawn,
@@ -1584,6 +1617,7 @@ function CanvasEditorSurface({
     revealBoard: revealCommentBoard,
     // A draft's box shows on a board being tried out too: no comment mode.
     revealPoint: (pageId, pin) => void revealCanvasPin(pageId, pin, null),
+    takeEscape: stopPlayUnlessSelected,
     inPage: frameEvents?.commentedInPage ?? NO_COMMENTED_PAGES,
   });
   const commentSurfaces = canvasCommentSurfaces({
@@ -1643,6 +1677,12 @@ function CanvasEditorSurface({
     },
     [clearNodeSelection, frameEvents, rememberBoard, setFullscreen, stopReveal],
   );
+  const onShow = useRef({ page, activeFullscreen, playingBoard });
+  useLayoutEffect(() => {
+    const before = onShow.current;
+    onShow.current = { page, activeFullscreen, playingBoard };
+    if (!shallow(before, onShow.current)) countTurn();
+  }, [page, activeFullscreen, playingBoard]);
   useEffect(() => {
     frameEvents?.onCanvasView?.({
       tool: commenting ? "comment" : tool,
@@ -1650,6 +1690,7 @@ function CanvasEditorSurface({
       // the rest of the page editable, pasting included.
       play: activeFullscreen !== null,
       playedBoard: activeFullscreen ?? playingBoard,
+      page,
       commenting,
       setCommenting,
       outlinesSelection: canvasSelectionEnabled(readOnly, tool),
@@ -1667,6 +1708,7 @@ function CanvasEditorSurface({
   }, [
     frameEvents,
     tool,
+    page,
     activeFullscreen,
     playingBoard,
     commenting,
@@ -2024,21 +2066,8 @@ function CanvasEditorSurface({
     pointer.clear();
     endLiveDrag();
     stopPlay();
-    setChosenPage(id);
     setInteractions({});
-    if (id === page) return;
-    // Ends a running gesture first, so the page left keeps the view on screen.
-    cancelWheelSettlement();
-    const shown = pageViews.switchTo(
-      id,
-      canvasPageItems(snapshot, id, boardFiles).boards,
-      viewportRef.current,
-    );
-    // A copy, as this can be an object React Flow was given or has reported
-    // before. It takes no move from the first, and can take the second for an
-    // old report of its own.
-    setViewport({ ...shown });
-    setSettledViewport(shown);
+    turnToPage(id);
   };
   // Arming a tool never stops play; only the stop icon, Escape with nothing
   // more local to do, a play elsewhere, a link hop or a page switch does.
@@ -2090,13 +2119,9 @@ function CanvasEditorSurface({
       chooseTool("select");
       return;
     }
-    const selectionHeld =
-      frameEvents?.holdsElement?.() === true ||
-      nodes.some((node) => node.selected);
-    if (!selectionHeld && playingBoard !== null) {
+    if (stopPlayUnlessSelected()) {
       event.preventDefault();
       event.stopPropagation();
-      stopPlay();
     }
   };
   useArtifactEscape((event) => {

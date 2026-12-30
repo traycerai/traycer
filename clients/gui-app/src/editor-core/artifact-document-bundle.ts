@@ -3,6 +3,7 @@ import {
   mergeAttributes,
   type AnyExtension,
   type JSONContent,
+  type MarkdownRendererHelpers,
 } from "@tiptap/core";
 import {
   type Attrs,
@@ -141,8 +142,35 @@ export function createArtifactMarkdownExtension(): AnyExtension {
   return Markdown.configure({ marked: createIsolatedMarked() });
 }
 
+/**
+ * Reads and writes `++` as text. Tiptap takes the words between two `++` for
+ * an underline and drops the signs, so "C++17 and C++20" was exported to PDF
+ * as "C17 and C20". A page's Markdown has no form for an underline, on the
+ * host either, so underlined words are written as plain words.
+ */
+const pageKit = StarterKit.extend({
+  addExtensions() {
+    return (this.parent?.() ?? []).map((extension) =>
+      extension.name === "underline"
+        ? extension.extend({
+            markdownTokenizer: {
+              name: "underline",
+              level: "inline",
+              start: () => -1,
+              tokenize: () => undefined,
+            },
+            renderMarkdown: (
+              node: JSONContent,
+              helpers: MarkdownRendererHelpers,
+            ) => helpers.renderChildren(node),
+          })
+        : extension,
+    );
+  },
+});
+
 const extensions: AnyExtension[] = [
-  StarterKit.configure({
+  pageKit.configure({
     undoRedo: false,
     codeBlock: false,
     link: false,
@@ -189,29 +217,35 @@ function isJsonContent(value: unknown): value is JSONContent {
   return Array.isArray(value.content) && value.content.every(isJsonContent);
 }
 
+function snapshot(fragment: Y.XmlFragment): JSONContent {
+  let json: unknown;
+  try {
+    json = readArtifactDocument(fragment, schema, {
+      trackNode: undefined,
+      // The schema has a node for every element the host writes, the
+      // reference included, so export writes each one out.
+      omitElements: new Set(),
+    }).toJSON();
+  } catch (cause: unknown) {
+    throw new Error("Artifact document could not be serialized.", {
+      cause,
+    });
+  }
+  if (!isJsonContent(json)) {
+    throw new Error("Artifact document could not be serialized.");
+  }
+  return json;
+}
+
 export const artifactDocumentBundle = {
   extensions,
   schema,
   markdownManager,
+  snapshot,
+  isJsonContent,
   markdown: {
     serialize(fragment: Y.XmlFragment): string {
-      let json: unknown;
-      try {
-        json = readArtifactDocument(fragment, schema, {
-          trackNode: undefined,
-          // The schema has a node for every element the host writes, the
-          // reference included, so export writes each one out.
-          omitElements: new Set(),
-        }).toJSON();
-      } catch (cause: unknown) {
-        throw new Error("Artifact document could not be serialized.", {
-          cause,
-        });
-      }
-      if (!isJsonContent(json)) {
-        throw new Error("Artifact document could not be serialized.");
-      }
-      return markdownManager.serialize(json);
+      return markdownManager.serialize(snapshot(fragment));
     },
   },
 };

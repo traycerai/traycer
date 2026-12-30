@@ -82,19 +82,14 @@ export function useHostsRunningConfiguration(
 /** A configuration's members, with the host list read they come from. */
 export interface HostsRunningConfigurationRead {
   readonly membership: LiveConfigurationMembership;
+  /** The directory alone, before adding computers known only by status. */
+  readonly listed: EnvironmentHostSummaries | undefined;
   /**
    * The host list's query entry (its `queryHash`), or `null` while no
    * environment is known to read. A reader that must act only on an answer
    * given after it asked watches this entry's successes.
    */
   readonly listEntryHash: string | null;
-  /**
-   * `listEntryHash` while the list can be read: the entry counts its refusals
-   * on that one entry, and starts over when it changes.
-   */
-  readonly refusalIdentity: string | null;
-  /** Authority refusals the read has recorded; the entry ends a wait on a new one. */
-  readonly refusalCount: number;
 }
 
 /** {@link useHostsRunningConfiguration}, with the read behind it. */
@@ -240,8 +235,8 @@ export function useHostsRunningConfigurationRead(
       readFailed: list.isError && !list.isFetching,
       retry,
     },
+    listed: data,
     listEntryHash,
-    ...listRefusals(list, listEntryHash),
   };
 }
 
@@ -319,28 +314,6 @@ function personalComputerStillIncluded(
     !computers.participants.some((entry) => entry.hostId === hostId) ||
     hostRunsPersonal(host, status, version)
   );
-}
-
-/**
- * Only a read the query can make answers: with its cloud gate closed, a
- * cached refusal is not a new one.
- */
-function listRefusals(
-  list: {
-    readonly isEnabled: boolean;
-    readonly error: HostRpcError | null;
-    readonly errorUpdateCount: number;
-  },
-  listEntryHash: string | null,
-): Pick<HostsRunningConfigurationRead, "refusalIdentity" | "refusalCount"> {
-  if (!list.isEnabled) return { refusalIdentity: null, refusalCount: 0 };
-  const refused =
-    list.error !== null &&
-    environmentReadData({ data: true, error: list.error }) === undefined;
-  return {
-    refusalIdentity: listEntryHash,
-    refusalCount: refused ? list.errorUpdateCount : 0,
-  };
 }
 
 /**
