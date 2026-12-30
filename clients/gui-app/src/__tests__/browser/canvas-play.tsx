@@ -1027,7 +1027,7 @@ if (query.has("inPane")) {
     name: "Play",
     hostId: HOST_ID,
   });
-} else {
+} else if (!TABS) {
   putInFront("play-tile");
 }
 const canvasPaneId =
