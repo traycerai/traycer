@@ -15,7 +15,7 @@ The tabs you see depend on the [environment you pick](/settings#environments):
 
 ## Modes
 
-**New conversations start in** sets the default mode for conversations you start from this app. The default is **Full access**.
+**New conversations start in** sets the default mode for conversations you start from this app. The default is **Full access**. Once you change the mode or model in the composer, new conversations on that computer start in the mode you used last instead.
 
 | Mode | Runs without asking |
 | --- | --- |
@@ -24,7 +24,7 @@ The tabs you see depend on the [environment you pick](/settings#environments):
 
 In Auto, edits to files that decide what runs later also ask you, such as git hooks, CI workflows, `package.json`, `.vscode/tasks.json` and SSH configuration.
 
-You can change any conversation's mode from the composer. Agents created from the [CLI](/cli/commands) start in **Full access** unless you pass `--permission-mode`.
+You can change any conversation's mode from the composer. Agents created from the [CLI](/cli/commands) start in **Full access** unless you pass `--permission-mode`. An agent in **Auto** can only create other agents in **Auto**.
 
 ## Judge
 
@@ -41,11 +41,11 @@ The judge is the model that reviews commands in Auto mode. The choice is stored 
 
 ### Providers with a built-in reviewer
 
-Claude Code can review its own commands with its own classifier. That is faster and free, but your [rules](#rules) don't apply to it. Choose between it and **Traycer's judge** here, or on the provider's **Permissions** tab in [Providers](/settings/providers).
+Claude Code and Antigravity can review commands with their own classifier. That is faster and free, but your [rules](#rules) don't apply to it. **Traycer's judge** is the default. To change it, open the provider's **Permissions** tab in [Providers](/settings/providers).
 
 ## Rules
 
-Rules tell the judge what to trust and what to bring to you. They add to Traycer's built-in rules and apply to your account on every host. With a team picked, this tab holds the team's **Approval policy**, which covers agents on every host running the team.
+Rules tell the judge what to trust and what to bring to you. They add to Traycer's built-in rules and apply to your account on every host except a team's.
 
 | Section | Use it for |
 | --- | --- |
@@ -54,26 +54,51 @@ Rules tell the judge what to trust and what to bring to you. They add to Traycer
 | **Ask first** | Actions to send to you, unless you asked for exactly that. |
 | **Never allow** | Security boundaries. These always come to you. You can still approve them; the judge never will. |
 
-Click **Save rules** to apply your changes.
+Click **Save rules** to apply your changes. **Reset to default** removes your rules and keeps the built-in ones. Your rules can be up to 64 KB.
+
+### Team policy
+
+With a team picked, this tab holds the team's **Approval policy**. It covers agents on every host running the team, in place of each member's own rules. Editors and admins can change it.
+
+The policy is one Markdown text. Put each rule under one of these headings, then click **Save**:
+
+| Heading | Same as |
+| --- | --- |
+| `## Environment` | **Trusted context** |
+| `## Allow` | **Always allow** |
+| `## Soft deny` | **Ask first** |
+| `## Hard deny` | **Never allow** |
 
 ### Allow from now on
 
-When the judge sends you something only because you didn't ask for that exact action, the approval card offers **Allow from now on…**. It opens **Rules** with a drafted **Always allow** rule. Edit it, then click **Save rules**. Nothing changes until you save.
+When the judge sends you something only because you didn't ask for that exact action, the approval card offers **Allow from now on…**. It opens **Rules** with a drafted **Always allow** rule. Edit it, then click **Save rules**. Nothing changes until you save. A team's hosts don't offer it.
 
 ### Repository rules
 
-A repository can add restrictions in `<repo>/.traycer/auto-policy.md`. Only its **Ask first** and **Never allow** sections apply. A repository can't allow something your rules would send to you.
+A repository can add restrictions in `<repo>/.traycer/auto-policy.md`. Write them under these two headings:
+
+```markdown .traycer/auto-policy.md
+## Soft deny
+
+- Publishing a package
+
+## Hard deny
+
+- Changing anything in the production cluster
+```
+
+`Soft deny` works like **Ask first**, and `Hard deny` like **Never allow**. Traycer ignores everything else in the file, so a repository can't allow something your rules would send to you. It also ignores a file over 64 KB. Changes to the file apply to new conversations.
 
 ## Activity
 
-**Recent decisions** lists what the judge decided on this computer, and why. Commands it approves don't show a card in the conversation, so check them here. Filter by **Allowed**, **Asked you**, **Refused** or **Couldn't decide**.
+**Activity** lists the last 200 decisions the judge made on this computer, and why. Commands it approves don't show a card in the conversation, so check them here. Filter by **Allowed**, **Asked you**, **Refused** or **Couldn't decide**.
 
 For a provider's built-in classifier, the list shows only what it allowed. What it refused reaches you as an ordinary approval.
 
 ## Allowed
 
-**Allowed** lists what agents may do on this computer without asking: each **Allow in this chat** that still applies, and your saved **Always allow** rules. Click **Remove** to take one back.
+**Allowed** lists what agents may do on this computer without asking: each **Allow in this chat** that still applies, and each rule you saved with **Always allow** on an approval card. Click **Remove** to take one back. The **Always allow** section under [Rules](#rules) is separate.
 
 ## Browser
 
-**Let agents use the in-app browser** decides whether agents get Traycer's browser. When it is off, they use their own browser tools. See [Browser settings](/settings/browser#agents).
+**Let agents use the in-app browser** decides whether agents get Traycer's browser. It is on by default. When it is off, they use their own browser tools. Running agents follow a change on their next turn. See [Browser settings](/settings/browser#agents).
