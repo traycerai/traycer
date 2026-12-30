@@ -143,10 +143,7 @@
           },
           {
             "group": "Help",
-            "pages": [
-              "reference/troubleshooting",
-              "extension"
-            ]
+            "pages": ["reference/troubleshooting", "extension"]
           }
         ]
       },
@@ -175,10 +172,7 @@
           },
           {
             "group": "Incidents and alerts",
-            "pages": [
-              "connectors/pagerduty",
-              "connectors/sentry"
-            ]
+            "pages": ["connectors/pagerduty", "connectors/sentry"]
           },
           {
             "group": "More services",
@@ -227,9 +221,7 @@
           },
           {
             "group": "CLI",
-            "pages": [
-              "cli/commands"
-            ]
+            "pages": ["cli/commands"]
           }
         ]
       },
@@ -238,11 +230,7 @@
         "pages": [
           {
             "group": "Changelog",
-            "pages": [
-              "changelog",
-              "host/changelog",
-              "cli/changelog"
-            ]
+            "pages": ["changelog", "host/changelog", "cli/changelog"]
           }
         ]
       }
@@ -524,12 +512,7 @@
     }
   },
   "contextual": {
-    "options": [
-      "copy",
-      "view",
-      "chatgpt",
-      "claude"
-    ]
+    "options": ["copy", "view", "chatgpt", "claude"]
   },
   "footer": {
     "socials": {
