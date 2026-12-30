@@ -79,7 +79,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mountOnSandbox(state: SandboxSummary["state"]) {
+async function mountOnSandbox(state: SandboxSummary["state"], text: string) {
   row = sandboxSummaryFixture({
     hostId: SANDBOX,
     displayName: "build-box",
@@ -91,7 +91,7 @@ async function mountOnSandbox(state: SandboxSummary["state"]) {
     remoteHosts: [sandboxEntry(state)],
     rows: [],
     prepareDraft: async (created) => {
-      await editChatDraft(created, { content: doc("build it") });
+      if (text !== "") await editChatDraft(created, { content: doc(text) });
       await setChatDraftHost(
         { userId: USER, id: created.id },
         SANDBOX,
@@ -113,7 +113,7 @@ async function mountOnSandbox(state: SandboxSummary["state"]) {
 
 describe("a New bot tab whose sandbox is not awake", () => {
   it("keeps its message box while the sandbox resumes, leaves the word to the computer picker, and sends only once it is awake", async () => {
-    const rig = await mountOnSandbox("resuming");
+    const rig = await mountOnSandbox("resuming", "build it");
 
     await untilClockless(
       () =>
@@ -137,11 +137,11 @@ describe("a New bot tab whose sandbox is not awake", () => {
     expect(screen.getByTestId("draft-box")).toBe(box);
   });
 
-  it("offers Resume under the box of a suspended sandbox, and reads as resuming once pressed", async () => {
+  it("offers Resume under a box with a message in it, and reads as resuming once pressed", async () => {
     vi.spyOn(AuthService.prototype, "runSandboxVerb").mockImplementation(
       () => new Promise(() => undefined),
     );
-    await mountOnSandbox("suspended");
+    await mountOnSandbox("suspended", "build it");
 
     fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
 
@@ -150,5 +150,26 @@ describe("a New bot tab whose sandbox is not awake", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
     expect(bodySeam.latestProps?.canSubmit).toBe(false);
+  });
+
+  it("adds nothing to an empty box, and typing wakes the sandbox once", async () => {
+    const run = vi
+      .spyOn(AuthService.prototype, "runSandboxVerb")
+      .mockImplementation(() => new Promise(() => undefined));
+    await mountOnSandbox("suspended", "");
+    await untilClockless(
+      () =>
+        bodySeam.latestProps?.workspaceDisabledHint ===
+        "You can send once build-box is awake.",
+    );
+    expect(screen.queryByRole("button", { name: /Resume|Wake/ })).toBeNull();
+
+    act(() => bodySeam.latestProps?.onAuthoredDocumentChange?.());
+    await untilClockless(() => run.mock.calls.length > 0);
+    act(() => bodySeam.latestProps?.onAuthoredDocumentChange?.());
+
+    expect(run.mock.calls.map(([id, verb]) => [id, verb])).toEqual([
+      [row.id, "resume"],
+    ]);
   });
 });

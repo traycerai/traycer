@@ -2293,27 +2293,26 @@ function canSendFromBox(
 }
 
 /**
- * Which one place says what the draft's host is doing: the notice over the
- * box, with its Wake for a picked sandbox that is asleep, the computer picker
- * for one on its way, or the sandbox's line under the box.
+ * What says how the draft's sandbox is doing. The computer picker names its
+ * state, so the line under the box stays away while there is nothing to add:
+ * the sandbox is on its way, or typing in the empty box wakes it. The host
+ * notice is for a host that is no sandbox at rest or on its way.
  */
 function draftHostSays(
   sandbox: DraftSandbox,
-  placed: {
-    readonly rule: NewBotTabHost | null;
-    readonly chosenBy: DraftHostChooser;
-    readonly hasPicker: boolean;
-  },
+  box: { readonly hasPicker: boolean; readonly empty: boolean },
   unavailable: boolean,
-): { readonly notice: boolean; readonly line: ChatSandboxLine | null } {
-  const { rule, chosenBy, hasPicker } = placed;
-  const picked =
-    rule !== null && (chosenBy !== "rule" || rule.taskPin !== null);
-  const noticeWakes = unavailable && picked && sandbox.canWake;
-  if (noticeWakes) return { notice: true, line: null };
+): {
+  readonly notice: boolean;
+  readonly line: ChatSandboxLine | null;
+  readonly typingStarts: boolean;
+} {
+  const typingStarts = sandbox.canWake && box.empty;
+  const quiet = box.hasPicker && (sandbox.pickerSays || typingStarts);
   return {
     notice: unavailable && sandbox.line === null,
-    line: hasPicker && sandbox.pickerSays ? null : sandbox.line,
+    line: quiet ? null : sandbox.line,
+    typingStarts,
   };
 }
 
@@ -2370,10 +2369,13 @@ function DraftEditor(props: {
     { hostId: activeHostId, chosenBy },
     poolUnavailable,
   );
-  const sandbox = useDraftSandbox(epicId, activeHostId);
+  const sandbox = useDraftSandbox(draft, activeHostId);
   const hostSays = draftHostSays(
     sandbox,
-    { rule, chosenBy, hasPicker: choosesPlace(draft) },
+    {
+      hasPicker: choosesPlace(draft),
+      empty: !contentIsSubmittable(local.content),
+    },
     poolUnavailable,
   );
   const [start] = useState(() => editorStart(initial, local.content));
@@ -2869,7 +2871,7 @@ function DraftEditor(props: {
       footer={
         <ChatSandboxFooter
           line={hostSays.line}
-          typingStarts={false}
+          typingStarts={hostSays.typingStarts}
           changeHost={null}
         />
       }
@@ -2970,6 +2972,7 @@ function DraftEditor(props: {
         onAuthoredDocumentChange={() => {
           forgetAskedSend(draft.id);
           prestart.noteEdit();
+          if (sandbox.canWake) sandbox.startOnUse();
         }}
         onSelectionChange={local.onSelectionChange}
       />

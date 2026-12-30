@@ -1,6 +1,6 @@
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { useChatSandboxState } from "@/hooks/sandboxes/use-chat-sandbox-state";
-import { useSandboxOperation } from "@/hooks/sandboxes/use-sandbox-operation";
+import { useChatSandboxStart } from "@/hooks/sandboxes/use-chat-sandbox-start";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
@@ -16,10 +16,12 @@ export interface DraftSandbox {
   readonly line: ChatSandboxLine | null;
   /** Why Send waits for the sandbox, or `null` when it does not. */
   readonly sendHint: string | null;
-  /** Asleep with its credits in order, and nothing is waking it. */
+  /** Asleep with its credits in order, and nothing is waking it: typing does. */
   readonly canWake: boolean;
   /** A plain move, which the box's computer picker names as well. */
   readonly pickerSays: boolean;
+  /** The person typed in the box. Asks once in a sleep. */
+  readonly startOnUse: () => void;
 }
 
 const NO_WAIT: DraftSandbox = {
@@ -27,6 +29,7 @@ const NO_WAIT: DraftSandbox = {
   sendHint: null,
   canWake: false,
   pickerSays: false,
+  startOnUse: () => undefined,
 };
 
 /** Asleep, on its way there, or waking: a first message would find no host. */
@@ -48,28 +51,28 @@ function isNotAwake(state: ChatSandboxState): boolean {
 
 /**
  * What the sandbox a New bot or New thread tab is on does to its message box.
- * The box stays, and Send waits until the sandbox is awake. An awake sandbox
- * this device can't reach is the host notice's to say.
+ * The box stays, typing in it wakes a sleeping sandbox as in a chat, and Send
+ * waits until the sandbox is awake. An awake sandbox this device can't reach is
+ * the host notice's to say.
  */
-export function useDraftSandbox(epicId: string, hostId: string): DraftSandbox {
-  const state = useChatSandboxState(epicId, hostId, true);
-  const operation = useSandboxOperation(
-    state.kind === "resting" ? state.sandbox.id : "",
-  );
+export function useDraftSandbox(
+  chat: { readonly epicId: string; readonly chatId: string },
+  hostId: string,
+): DraftSandbox {
+  const state = useChatSandboxState(chat.epicId, hostId, true);
+  const start = useChatSandboxStart(chat, state, "none");
   const openWakes =
     useIsMutatingOf({ mutationKey: sandboxMutationKeys.wake(hostId) }) > 0;
   if (!isNotAwake(state)) return NO_WAIT;
-  const pressed =
-    operation?.kind === "pending" &&
-    (operation.verb === "start" || operation.verb === "resume");
   const view = resolveChatSandbox(state, {
     reachable: true,
     ownedByViewer: true,
     environmentOwned: false,
-    startAsked: openWakes || pressed ? "recent" : false,
+    startAsked: openWakes ? "recent" : start.asked,
   });
   const pickerSays =
     state.kind === "moving" && sandboxCapacityWait(state.sandbox) === null;
+  const startOnUse = () => start.start("use");
   const box = boxSandboxOf(view);
   if (box === undefined)
     return {
@@ -77,6 +80,7 @@ export function useDraftSandbox(epicId: string, hostId: string): DraftSandbox {
       sendHint: view.line?.text ?? null,
       canWake: false,
       pickerSays,
+      startOnUse,
     };
   return {
     line: view.line,
@@ -93,5 +97,6 @@ export function useDraftSandbox(epicId: string, hostId: string): DraftSandbox {
     ),
     canWake: box.kind === "resting" && !box.sandbox.frozen,
     pickerSays,
+    startOnUse,
   };
 }
