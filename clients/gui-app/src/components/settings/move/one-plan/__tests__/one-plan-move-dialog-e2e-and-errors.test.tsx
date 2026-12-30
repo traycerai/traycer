@@ -1434,6 +1434,68 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(harness.acceptanceRequests[0]?.keyChoices).toBeUndefined();
   });
 
+  it("defaults a null Personal variable to Unset while letting the computer value be chosen", async () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      teamId: null,
+      detectedPathVersions: {},
+      declarative: { variables: { MOVE_VALUE: "computer-value" } },
+    });
+    const personal = makeCloudSnapshot({
+      hostCount: 0,
+      items: [
+        {
+          kind: "variable",
+          key: "MOVE_VALUE",
+          os: "any",
+          value: { value: null },
+        },
+      ],
+    });
+    const harness = mountE2eDialog({
+      initialSnapshot: snapshot,
+      destSnapshot: personal,
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(0)],
+      registeredOwner: undefined,
+      manifest: fullHostManifest(),
+      acceptanceResponder: () => null,
+      executeResponder: (_attempt, request) => ({
+        outcome: "completed",
+        newEnvironmentId: request.targetEnvironmentId,
+        newSharingGeneration: 3,
+        profileResults: [],
+      }),
+      extraHostHandlers: {},
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "local", to: { kind: "personal" } });
+
+    const group = within(
+      await screen.findByRole("radiogroup", { name: "MOVE_VALUE" }),
+    );
+    expect(
+      group.getByRole("radio", { name: /Use Personal's\s*Unset/u }),
+    ).toHaveProperty("checked", true);
+    const computerChoice = group.getByRole("radio", {
+      name: /Keep this Mac's\s*computer-value/u,
+    });
+    expect(computerChoice).toHaveProperty("checked", false);
+
+    fireEvent.click(computerChoice);
+    expect(computerChoice).toHaveProperty("checked", true);
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+    await waitFor(() =>
+      expect(useOnePlanMoveStore.getState().request).toBeNull(),
+    );
+    expect(harness.acceptanceRequests[0]?.keyChoices).toEqual([
+      { key: "keep:replaced:var:MOVE_VALUE", choice: "stays" },
+    ]);
+  });
+
   it("separates lost Personal connectors and keys from connectors in the provider’s own setup", async () => {
     const snapshot = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,
