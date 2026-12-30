@@ -76,13 +76,13 @@ export function buildDefaultRemoteFetcher(
   auth: AuthService,
   runnerHost: IRunnerHost,
 ): RemoteHostFetcher {
-  return async (era, read) => {
+  return async (era) => {
     // Read in the same synchronous run as the bearer gate it explains:
     // `fetchRegisteredHosts` refuses (or sends) before its first await, so the
     // projection cannot end between this read and that refusal.
     const awaitingVerdict = auth.isProjectingVerdictFor(era);
     try {
-      const response = await auth.fetchRegisteredHosts(era, read);
+      const response = await auth.fetchRegisteredHosts(era);
       if (response === null) {
         // See the mapping contract above: only a refresh issued for a
         // signed-out era may read `null` as the authoritative clear. For an era
@@ -167,9 +167,7 @@ export interface AuthBoundHostDirectoryOptions {
   readonly remoteFetcher: RemoteHostFetcher | null;
   readonly localHostIdSeeder: () => Promise<string | null>;
   /** Forwarded to {@link HostDirectoryService}; see its own doc (F22). */
-  readonly onRegistryPollTick:
-    | ((reason: "timer" | "ring" | "focus") => void)
-    | null;
+  readonly onRegistryPollTick: (() => void) | null;
 }
 
 /**

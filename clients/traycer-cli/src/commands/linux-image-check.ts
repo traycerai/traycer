@@ -127,10 +127,7 @@ async function access(cloud: TaskCloud): Promise<[string, string, string]> {
 }
 
 async function list(cloud: TaskCloud) {
-  const result = await listSandboxesViaHttp(
-    ...(await access(cloud)),
-    "cli-image:user-action",
-  );
+  const result = await listSandboxesViaHttp(...(await access(cloud)));
   check(result.kind === "ok", "Could not verify the staging sandbox list.");
   return result.response.sandboxes;
 }
@@ -278,10 +275,7 @@ async function exercise(
     while (elapsed() < 22 * MINUTE) {
       if ((await read(identity)).state === "destroyed") {
         const active = await observe(async () =>
-          listSandboxesViaHttp(
-            ...(await access(cloud)),
-            "cli-image:user-action",
-          ),
+          listSandboxesViaHttp(...(await access(cloud))),
         );
         check(
           active.kind === "ok" &&

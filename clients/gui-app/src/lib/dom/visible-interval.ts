@@ -18,7 +18,6 @@ import {
 
 export interface VisibleIntervalOptions {
   readonly tick: () => void;
-  readonly onShow?: () => void;
   readonly intervalMs: number;
   readonly fireOnShow: boolean;
 }
@@ -56,8 +55,7 @@ export function startVisibleInterval(
       start();
       if (shouldFireOnShow) {
         wakeups += 1;
-        if (options.onShow) options.onShow();
-        else options.tick();
+        options.tick();
       }
       return;
     }

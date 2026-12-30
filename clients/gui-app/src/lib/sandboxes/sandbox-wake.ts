@@ -1,4 +1,3 @@
-import { invalidateListAfterMutation, noteListJoin } from "@/lib/list-reads";
 import {
   matchQuery,
   MutationObserver as QueryMutationObserver,
@@ -53,7 +52,6 @@ import {
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import {
   recordSandboxRowAnswer,
-  fetchSandboxListObservation,
   sandboxListQueryOptions,
   sandboxListReadBoundary,
   sandboxListReadSequence,
@@ -172,7 +170,7 @@ async function readSandboxFacts(
   current: () => boolean,
 ): Promise<SandboxFactsRead> {
   assertStillSignedIn(current);
-  const result = await auth.listSandboxes("sandbox-wake:mutation");
+  const result = await auth.listSandboxes();
   assertStillSignedIn(current);
   if (result.kind !== "ok") return { kind: "unread" };
   const row = result.response.sandboxes.find((s) => s.hostId === hostId);
@@ -188,22 +186,18 @@ async function readSandboxFacts(
  * the row too. `undefined`: the read failed.
  */
 export async function readListedRow(
-  auth: Pick<AuthService, "listSandboxes">,
+  auth: AuthService,
   hostId: string,
   origin: Pick<WakeOrigin, "client" | "userId" | "current">,
 ): Promise<SandboxSummary | null | undefined> {
   assertStillSignedIn(origin.current);
-  const options = sandboxListQueryOptions(
-    auth,
-    origin.userId,
-    true,
-    "sandbox-wake:mutation",
-  );
-  noteListJoin(origin.client, options.queryKey, "sandbox-wake:mutation");
-  const answer = await fetchSandboxListObservation(origin.client, {
-    ...options,
-    retry: false,
-  }).catch(() => undefined);
+  const answer = await origin.client
+    .fetchQuery({
+      ...sandboxListQueryOptions(auth, origin.userId, true),
+      staleTime: 0,
+      retry: false,
+    })
+    .catch(() => undefined);
   assertStillSignedIn(origin.current);
   if (answer === undefined || answer === null) return undefined;
   return answer.sandboxes.find((item) => item.hostId === hostId) ?? null;
@@ -269,7 +263,7 @@ async function wakeSandboxHost(
         sandboxCapacityWait(initial)?.operationId === operationId &&
         initial.id === sandboxId
       ) {
-        void invalidateListAfterMutation(origin.client, {
+        void origin.client.invalidateQueries({
           queryKey: sandboxQueryKeys.list(auth, origin.userId),
           exact: true,
         });
@@ -567,7 +561,7 @@ export function toastWakeFailed(): void {
 }
 
 function invalidateRegisteredHosts(client: QueryClient): void {
-  void invalidateListAfterMutation(client, {
+  void client.invalidateQueries({
     queryKey: authQueryKeys.registeredHostsAll(),
   });
 }

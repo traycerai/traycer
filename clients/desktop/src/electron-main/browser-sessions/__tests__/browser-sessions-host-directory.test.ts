@@ -1,4 +1,3 @@
-import { listVolume } from "@traycer/protocol/common/list-volume";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -100,14 +99,11 @@ describe("main resolves the browser.sessions host itself", () => {
       }
     });
 
-    const notes = vi.spyOn(listVolume, "note");
     const entry = await directory.resolve("host-1");
 
     expect(entry?.kind).toBe("local");
     expect(entry?.owner).toBeNull();
     await ownerPublished;
-    expect(notes.mock.calls).toEqual([["hosts", "accepted"]]);
-    notes.mockRestore();
     expect(entry?.owner).toBeNull();
     expect(directory.peek("host-1")?.owner).toEqual(owner);
     expect(entry?.websocketUrl).toBe("ws://127.0.0.1:1111");
