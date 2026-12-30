@@ -1,10 +1,3 @@
-import { listActivity } from "@/lib/list-reads";
-import type { ListRead } from "@traycer/protocol/common/list-read";
-import {
-  BASE_COUNT,
-  BASE_TOTAL_BYTES,
-} from "@traycer/protocol/common/list-check";
-import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
 import type {
   SandboxSetupApproval,
   SandboxSetupServerResult,
@@ -123,7 +116,6 @@ import type {
   SandboxCreateFetchResult,
   SandboxDestroyGuard,
   SandboxListFetchResult,
-  SandboxListSend,
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
@@ -1143,7 +1135,6 @@ export class AuthService
   private readonly runnerHost: IRunnerHost;
   private readonly tokenStore: AuthTokenStore;
   private readonly contextProvider: DefaultRequestContextProvider;
-  private readonly sandboxLists: ListCheckReader;
   private readonly listeners = new Set<AuthListener>();
   private readonly errorListeners = new Set<AuthErrorListener>();
   private readonly cloudAuthorizationRevokedListeners = new Set<
@@ -1522,9 +1513,6 @@ export class AuthService
 
   constructor(options: AuthServiceOptions) {
     this.runnerHost = options.runnerHost;
-    this.sandboxLists =
-      this.runnerHost.sandboxListTransport?.inProcess?.reader ??
-      new ListCheckReader({ count: BASE_COUNT, bytes: BASE_TOTAL_BYTES });
     this.tokenStore = new AuthTokenStore(options.runnerHost.tokenStore);
     // A host-only token is minted only with a sign-in authn has confirmed.
     options.runnerHost.hostTokens.bindSignIn((userId) =>
@@ -1533,8 +1521,6 @@ export class AuthService
     this.contextProvider = new DefaultRequestContextProvider({
       origin: "renderer",
     });
-    this.contextProvider.onChange(() => this.sandboxLists.clear());
-    this.contextProvider.onBearerRotated(() => this.sandboxLists.clear());
     this.refreshScheduler = createProactiveRefreshScheduler<number>({
       getToken: () => this.currentBearer,
       revalidate: () => this.forceRefresh(),
@@ -4782,10 +4768,7 @@ export class AuthService
    * from the `onChange` emission for a transition-driven refresh, or
    * {@link currentAuthEra} for an ambient one.
    */
-  async fetchRegisteredHosts(
-    era: AuthEra,
-    trigger: ListRead | void,
-  ): Promise<RegisteredHostList | null> {
+  async fetchRegisteredHosts(era: AuthEra): Promise<RegisteredHostList | null> {
     // THE ISSUE-TIME CREDENTIAL CHECK, and it lives here because this is where
     // the credential is read. Every previous attempt to fence this refresh put
     // the check one layer up — on the memo, on the commit — and each time the
@@ -4853,14 +4836,9 @@ export class AuthService
       inFlight.era.identity === era.identity &&
       inFlight.era.credentialGeneration === era.credentialGeneration
     ) {
-      listActivity.count(trigger ?? "registry-directory:reconcile", "join", 1);
       return inFlight.request;
     }
-    const request = this.performFetchRegisteredHosts(
-      bearer,
-      era,
-      trigger ?? "registry-directory:reconcile",
-    );
+    const request = this.performFetchRegisteredHosts(bearer, era);
     this.registeredHostsInFlight = { bearer, era, request };
     try {
       return await request;
@@ -4897,9 +4875,8 @@ export class AuthService
   private async performFetchRegisteredHosts(
     bearer: string,
     era: AuthEra,
-    read: ListRead,
   ): Promise<RegisteredHostList | null> {
-    const result = await this.runnerHost.listRegisteredHosts(bearer, read);
+    const result = await this.runnerHost.listRegisteredHosts(bearer);
     if (result.kind === "unauthorized") {
       return null;
     }
@@ -5374,52 +5351,14 @@ export class AuthService
     );
   }
 
-  /** Only the account query negotiates list checks. Resolve the live bearer
-   * after proxy preparation, including on recovery, without exposing it to
-   * the query or retaining it alongside a list. */
-  beginSandboxListQuery(userId: string | null) {
-    const transport = this.runnerHost.sandboxListTransport;
-    if (!transport || userId === null) return null;
-    const initial = this.cloudBearer();
-    if (initial === null) return null;
-    const stored = transport.inProcess?.capture(userId, initial);
-    const chosen = this.chosenSignIn();
-    const credentialGeneration = this.getCredentialGeneration();
-    const sameSignIn = () =>
-      userId === chosen.userId && this.signInCurrent(chosen);
-    const current = () =>
-      (stored === undefined || stored()) &&
-      sameSignIn() &&
-      this.getCredentialGeneration() === credentialGeneration &&
-      this.cloudBearer() !== null;
-    return {
-      reader: this.sandboxLists,
-      userId,
-      credentialGeneration,
-      current,
-      rotated: () =>
-        sameSignIn() && this.getCredentialGeneration() > credentialGeneration,
-      prepare: () => transport.prepare(),
-      send: (id: number, request: Omit<SandboxListSend, "bearer">) => {
-        const bearer = this.cloudBearer();
-        if (bearer === null || !current()) return null;
-        return transport.send(id, { ...request, bearer });
-      },
-      finish: transport.finish.bind(transport),
-    };
-  }
-
-  async listSandboxes(read: ListRead | void): Promise<SandboxListFetchResult> {
+  async listSandboxes(): Promise<SandboxListFetchResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
     }
     const chosen = this.chosenSignIn();
-    const result = await this.runnerHost.listSandboxes(bearer, read);
-    if (this.signInCurrent(chosen)) return result;
-    if (result.kind === "ok")
-      listActivity.count(read ?? "sandbox-query:user-action", "discard", 1);
-    return { kind: "unauthorized" };
+    const result = await this.runnerHost.listSandboxes(bearer);
+    return this.signInCurrent(chosen) ? result : { kind: "unauthorized" };
   }
 
   async getSandboxCosts(
@@ -5640,7 +5579,6 @@ export class AuthService
    */
   private advanceIdentityGeneration(): void {
     this.identityGeneration += 1;
-    this.sandboxLists.clear();
     this.releaseStaleQueuedForceRefresh();
     for (const { listener } of Array.from(
       this.voiceCallStandingRegistrations,

@@ -292,16 +292,11 @@ it("asks once more when a pre-configuration directory read finishes offline", as
   expect(run.stage()?.step).toBe("applying");
   expect(listing.directory.isRefreshing()).toBe(true);
   const joined = listing.directory.refresh();
-  const followUp = vi.spyOn(listing.directory, "refreshForEra");
   oldListing.resolve(offlineSandboxHost(NEW_HOST_ID));
   await joined;
   expect(listing.directory.isRefreshing()).toBe(true);
   await run.completed;
   expect(listing.reads).toHaveLength(3);
-  expect(followUp).toHaveBeenCalledWith(
-    expect.anything(),
-    "registry-directory:mismatch",
-  );
   expect(run.stage()?.phase).toBe("handoff");
 });
 

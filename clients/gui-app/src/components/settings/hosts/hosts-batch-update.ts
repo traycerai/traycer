@@ -1,4 +1,3 @@
-import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostUpdateStoreFloorRefusal } from "@traycer/protocol/host/maintenance/schemas";
@@ -358,10 +357,10 @@ export function useHostsBatchUpdateMutation(
       const currentUserId =
         useAuthStore.getState().contextMetadata?.userId ?? null;
       if (currentUserId !== userId) return;
-      void invalidateListAfterMutation(queryClient, {
+      void queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHosts(binding.auth, currentUserId),
       });
-      void invalidateListAfterMutation(queryClient, {
+      void queryClient.invalidateQueries({
         queryKey: sandboxQueryKeys.list(binding.auth, currentUserId),
       });
       refreshEnvironmentHostLists(queryClient);

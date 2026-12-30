@@ -1,4 +1,3 @@
-import { invalidateListAfterMutation, noteListJoin } from "@/lib/list-reads";
 import {
   sandboxCapacityWait,
   type SandboxControlFailure,
@@ -11,12 +10,7 @@ import {
 } from "@traycer/protocol/host/sandbox-control";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { SandboxOperationError } from "@/hooks/sandboxes/sandbox-failure-copy";
-import {
-  readSandboxListForPress,
-  sandboxListQueryOptions,
-  sandboxListReadBoundary,
-  sandboxListReadSequence,
-} from "@/hooks/sandboxes/use-sandbox-list-query";
+import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { pressSignIn, type PressSignIn } from "@/lib/auth/press-sign-in";
 import { useHostBinding } from "@/lib/host";
 import { sandboxMutationKeys, sandboxQueryKeys } from "@/lib/query-keys";
@@ -86,28 +80,14 @@ export function useSandboxCancelWake(
       const stillQueued = (): boolean => current() && !replaced();
       /** Retires older reads, then reads this account's list afresh. */
       const reread = async (): Promise<boolean> => {
-        // Cancelling a row's catch-up can start its second pass before we resume.
-        const boundary = sandboxListReadBoundary();
         await client.cancelQueries({ queryKey, exact: true });
         if (!current()) return false;
-        noteListJoin(client, queryKey, "capacity-wake:mutation");
-        const options = {
-          ...sandboxListQueryOptions(
-            auth,
-            userId,
-            true,
-            "capacity-wake:mutation",
-          ),
+        await client.fetchQuery({
+          ...sandboxListQueryOptions(auth, userId, true),
           staleTime: 0,
           retry: false,
-        };
-        await readSandboxListForPress(client, auth, () =>
-          client.fetchQuery(options),
-        );
-        const list = client.getQueryData<SandboxListResponse | null>(queryKey);
-        return (
-          current() && !!list && (sandboxListReadSequence(list) ?? 0) > boundary
-        );
+        });
+        return current();
       };
       if (replaced()) {
         // Details shows a new sandbox's create answer until the list reads
@@ -131,10 +111,7 @@ export function useSandboxCancelWake(
           await client.cancelQueries({ queryKey, exact: true });
           if (stillQueued()) {
             void binding.directory.refresh();
-            await invalidateListAfterMutation(client, {
-              queryKey,
-              exact: true,
-            });
+            await client.invalidateQueries({ queryKey, exact: true });
           }
         }
       }

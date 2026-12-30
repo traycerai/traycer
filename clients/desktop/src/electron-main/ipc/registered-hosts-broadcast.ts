@@ -107,7 +107,7 @@ export function registerRegisteredHostsBroadcast(
     // fleet merges the two by scope (`RegistryScope` in
     // `desktop-selection-ports.ts`): the push refreshes the personal rows
     // between ticks, and this read owns the team rows.
-    void fleet.refresh("desktop-fleet:timer");
+    void fleet.refresh();
   }, REGISTERED_HOSTS_POLL_MS);
   // The cadence must never be what keeps the main process alive.
   timer.unref();
