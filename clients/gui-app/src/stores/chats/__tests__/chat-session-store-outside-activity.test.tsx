@@ -24,6 +24,8 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
+import { useCheckingPosts } from "@/components/courier/use-checking-posts";
+import { TranscriptOnScreenContext } from "@/stores/chats/use-transcript-on-screen";
 import { checkingPostReads } from "@/stores/chats/checking-post-reads";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { useStore } from "zustand";
@@ -1123,6 +1125,85 @@ function indexRows(skeleton: TranscriptWindow["skeleton"]) {
   );
 }
 
+it.each([
+  { status: "confirmed", second: posted("second", 2, "u-1") },
+  { status: "checking", second: checkingPost(2, "u-1") },
+  {
+    status: "failed",
+    second: post("second", 2, "u-1", {
+      status: "failed",
+      cause: "no_answer",
+      dismissed: false,
+    }),
+  },
+])(
+  "stops reading mixed rows only after every arrival has a confirmed post (second post $status)",
+  ({ status, second }) => {
+    const chat = hostChat(
+      [
+        outsideRow(priya("u-0", 0)),
+        outsideRow(priya("u-1", 1)),
+        turn("first-gap", 2, [
+          {
+            ...reply("first", 2, "u-0"),
+            externalReply: { sendId: "first", status: "posted" },
+          },
+          second,
+          reply("send", 2, null),
+        ]),
+        userMessage("boundary", 3),
+        turn("later-gap", 4, [checkingPost(4, "u-1"), reply("send", 4, null)]),
+        userMessage("u-5", 5),
+      ],
+      () => false,
+    );
+    const { handle, stream } = activitySession("focused", current);
+    deliver(stream, "focused", chat, 5);
+    const project = createActivityProjection();
+    const { skeleton } = handle.store.getState().transcriptWindow;
+    const input = {
+      skeleton,
+      rows: indexRows(skeleton),
+      turnEvents: new Map(),
+      opened: new Set<string>(),
+    };
+    const { result } = renderHook(
+      () => {
+        const checkingPosts = useStore(
+          handle.store,
+          (state) => state.transcriptWindow.checkingPosts,
+        );
+        const [line] = project({ ...input, checkingPosts }).lines.values();
+        useCheckingPosts(line);
+        return line.active;
+      },
+      {
+        wrapper: ({ children }) => (
+          <TranscriptOnScreenContext value={handle.store}>
+            {children}
+          </TranscriptOnScreenContext>
+        ),
+      },
+    );
+    const ranges = () => stream.ranges.map((r) => [r.fromOrdinal, r.toOrdinal]);
+    vi.advanceTimersByTime(100);
+    expect(ranges()).toEqual([[2, 2]]);
+    act(() => answerLastAsk(stream, chat));
+    vi.advanceTimersByTime(100);
+    expect(result.current).toBe(status === "checking" ? 1 : 0);
+    if (status === "confirmed") {
+      expect(ranges()).toEqual([[2, 2]]);
+    } else {
+      expect(ranges()).toEqual([
+        [2, 2],
+        [4, 4],
+      ]);
+      act(() => answerLastAsk(stream, chat));
+      expect(result.current).toBe(1);
+    }
+  },
+);
+
 const checkingCases = [false, true].flatMap((raised) =>
   ["complete", "cut", "lost", "refused", "unavailable"].flatMap((outcome) =>
     ["mounted", "unmounted", "evicted", "kept"].flatMap((mount) =>
@@ -1259,7 +1340,6 @@ it("shows an ended delivery in progress when a late watch finds a checking post 
       userMessage("boundary", 1),
       turn("answer", 2, [
         checkingPost(2, originalDeliveryId),
-        posted("confirmed", 2, retryRowId),
         post("failed", 2, retryRowId, {
           status: "failed",
           cause: "no_answer",

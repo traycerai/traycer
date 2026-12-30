@@ -1,5 +1,6 @@
 import { whenIdle } from "@/lib/when-idle";
 import type { OpenChatRangeResponse } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { contentBlocksById } from "@traycer/protocol/persistence/chat-transcript/pinned-todo-fold";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
@@ -10,14 +11,34 @@ import {
   type TranscriptWindow,
 } from "./transcript-window";
 
+interface ScannedPost {
+  readonly target: string;
+  readonly kind: "checking" | "confirmedInGaps";
+}
+
 export interface CheckingPosts {
   readonly bodyDigest: string;
-  readonly targets: readonly string[];
+  readonly posts: readonly ScannedPost[];
+}
+
+function collectPost(
+  posts: ScannedPost[],
+  block: OpenContentBlock | undefined,
+  fallbackTarget: string | undefined,
+): void {
+  if (block?.type !== "tool_call" && block?.type !== "text") return;
+  const target = block.answersEvent?.messageId ?? fallbackTarget;
+  if (!target) return;
+  const status =
+    block.type === "tool_call" ? block.connectorPost?.status : undefined;
+  if (status === "checking") posts.push({ target, kind: "checking" });
+  if (status === "posted" || block.externalReply?.status === "posted")
+    posts.push({ target, kind: "confirmedInGaps" });
 }
 
 // A range can contain several turns which reuse block IDs. Resolve each
 // slice against just its own messages before discarding the bodies.
-function checkingPosts(
+function scanPosts(
   chatId: string,
   range: OpenChatRangeResponse,
   targets: ReadonlyMap<string, string | undefined>,
@@ -25,7 +46,7 @@ function checkingPosts(
   const byId = new Map(
     range.messages.map((message) => [message.messageId, message]),
   );
-  const result = new Map<string, string[]>();
+  const result = new Map<string, ScannedPost[]>();
   for (const { rowId, source } of projectTranscriptRows({
     chatId,
     activeTurnId: null,
@@ -36,18 +57,11 @@ function checkingPosts(
     const blocks = contentBlocksById(
       source.messageIds.flatMap((id) => byId.get(id) ?? []),
     );
-    const checking: string[] = [];
+    const posts: ScannedPost[] = [];
     for (const id of source.blockIds) {
-      const block = blocks.get(id);
-      if (
-        block?.type !== "tool_call" ||
-        block.connectorPost?.status !== "checking"
-      )
-        continue;
-      const target = block.answersEvent?.messageId ?? targets.get(rowId);
-      if (target) checking.push(target);
+      collectPost(posts, blocks.get(id), targets.get(rowId));
     }
-    if (checking.length) result.set(rowId, checking);
+    if (posts.length) result.set(rowId, posts);
   }
   return result;
 }
@@ -59,7 +73,10 @@ export function checkingPostReads(read: () => void) {
   const watched = new Map<string, number>();
   const pending = new Set<string>();
   const continuations = new Map<number, string>();
-  const seenTargets = new Set<string>();
+  const seenTargets = {
+    checking: new Set<string>(),
+    confirmedInGaps: new Set<string>(),
+  };
   const asked = new Map<string, string>();
   const scanned = new Map<string, string>();
   let index: TranscriptWindow["skeleton"] | null = null;
@@ -112,7 +129,8 @@ export function checkingPostReads(read: () => void) {
     }
     if (index !== window.skeleton) {
       index = window.skeleton;
-      seenTargets.clear();
+      seenTargets.checking.clear();
+      seenTargets.confirmedInGaps.clear();
       cursor = first + 1;
     }
     cursor = Math.max(first + 1, cursor);
@@ -223,23 +241,23 @@ export function checkingPostReads(read: () => void) {
       asked.delete(id);
       scanned.set(id, entry.bodyDigest);
     }
-    return remember(window, checkingPosts(chatId, range, targets));
+    return remember(window, scanPosts(chatId, range, targets));
   }
 
   function remember(
     window: TranscriptWindow,
-    posts: ReadonlyMap<string, readonly string[]>,
+    rows: ReadonlyMap<string, readonly ScannedPost[]>,
   ): TranscriptWindow {
     // Older indexes may reveal a retry's original delivery id only on hydration.
     // Keep its target until a mounted line asks for it.
     let changed = false;
-    for (const [id, checking] of posts) {
+    for (const [id, posts] of rows) {
       const bodyDigest = scanned.get(id);
       if (!bodyDigest) continue;
-      facts.set(id, { bodyDigest, targets: checking });
-      for (const target of checking) {
-        if (seenTargets.has(target)) continue;
-        seenTargets.add(target);
+      facts.set(id, { bodyDigest, posts });
+      for (const { target, kind } of posts) {
+        if (seenTargets[kind].has(target)) continue;
+        seenTargets[kind].add(target);
         if (watched.has(target)) changed = true;
         else pending.add(target);
       }
@@ -252,7 +270,7 @@ export function checkingPostReads(read: () => void) {
     return { ...window, checkingPosts: { get: (id) => facts.get(id) } };
   }
 
-  // A newly mounted line may already have a checking post in the shared table.
+  // A newly mounted line may already have a post in the shared table.
   function reveal(
     window: TranscriptWindow,
     targets: readonly string[],

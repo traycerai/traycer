@@ -274,9 +274,9 @@ function noteMixedGap(
   ordinal: number,
 ): void {
   walk.lastMixedGap = Math.max(walk.lastMixedGap, ordinal);
-  const checking = walk.checkingPosts?.get(entry.rowId);
-  if (checking && checking.bodyDigest === entry.bodyDigest) {
-    for (const target of checking.targets) walk.index.checking.add(target);
+  const scanned = walk.checkingPosts?.get(entry.rowId);
+  if (scanned && scanned.bodyDigest === entry.bodyDigest) {
+    for (const { target, kind } of scanned.posts) walk.index[kind].add(target);
   }
 }
 
@@ -914,6 +914,8 @@ function sameDelivery(
 ): boolean {
   return (
     hasReplyFor(before.posted, arrival) === hasReplyFor(now.posted, arrival) &&
+    hasReplyFor(before.confirmedInGaps, arrival) ===
+      hasReplyFor(now.confirmedInGaps, arrival) &&
     hasReplyFor(before.checking, arrival) === hasReplyFor(now.checking, arrival)
   );
 }

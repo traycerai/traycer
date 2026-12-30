@@ -286,7 +286,7 @@ it.each(["discord", "gitlab"])(
           id === mixed.rowId
             ? {
                 bodyDigest: mixed.bodyDigest,
-                targets: ["incoming"],
+                posts: [{ target: "incoming", kind: "checking" }],
               }
             : undefined,
       },

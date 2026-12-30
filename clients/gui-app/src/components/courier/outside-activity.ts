@@ -68,6 +68,8 @@ export interface Delivery {
   readonly posted: Set<string>;
   readonly stampedAnswers: Set<string>;
   readonly checking: Set<string>;
+  /** Stops background reads without supplying a post to place. */
+  readonly confirmedInGaps: Set<string>;
 }
 
 export function deliveries(): Delivery {
@@ -76,6 +78,7 @@ export function deliveries(): Delivery {
     posted: new Set(),
     stampedAnswers: new Set(),
     checking: new Set(),
+    confirmedInGaps: new Set(),
   };
 }
 
@@ -495,7 +498,10 @@ export function activityLine(
       checkPostsAfter !== null &&
       parts.some(
         ({ arrival }) =>
-          arrival && arrival.count > 0 && !hasReplyFor(index.posted, arrival),
+          arrival &&
+          arrival.count > 0 &&
+          !hasReplyFor(index.posted, arrival) &&
+          !hasReplyFor(index.confirmedInGaps, arrival),
       )
         ? checkPostsAfter
         : null,
