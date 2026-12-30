@@ -44,17 +44,7 @@ import { recordSandboxWakes } from "@/stores/sandboxes/woken-sandbox-store";
 
 // A retry can resume after the account has changed and changed back.
 // TanStack keeps this failure only until the next independent fetch.
-const failedListReads = new WeakMap<
-  Error,
-  { readonly current: () => boolean; readonly sequence: number }
->();
-
-/** A failed fallback still spent a list read. A join shares its original dispatch. */
-export function failedSandboxListReadSequence(error: unknown): number | null {
-  return error instanceof Error
-    ? (failedListReads.get(error)?.sequence ?? null)
-    : null;
-}
+const retryIsCurrent = new WeakMap<Error, () => boolean>();
 
 const listReadStarts = new WeakMap<
   SandboxListResponse,
@@ -78,13 +68,43 @@ export function sandboxListReadSequence(
   return listReadStarts.get(data)?.sequence ?? null;
 }
 
-// A cancelled request may still answer. Track the send on the exact query
-// while pending, and on the accepted response once the query settles.
-const listReadInFlight = new WeakMap<Promise<unknown>, number>();
+// A cancelled query can resolve with the previous data. Track dispatch on
+// the retryer's promise, shared by all joiners, independently of that data.
+type DispatchListener = (sequence: number) => void;
+const dispatched = new WeakMap<Promise<unknown>, number>();
+const following = new WeakMap<Promise<unknown>, Set<DispatchListener>>();
 
-function cachedSandboxListQuery(client: QueryClient, queryKey: QueryKey) {
+function cachedSandboxQuery<T>(client: QueryClient, queryKey: QueryKey) {
   const { queryHash } = client.defaultQueryOptions({ queryKey });
-  return client.getQueryCache().get<SandboxListResponse | null>(queryHash);
+  return client.getQueryCache().get<T>(queryHash);
+}
+
+function recordDispatch(
+  request: Promise<unknown> | undefined,
+  sequence: number,
+): void {
+  if (!request || (dispatched.get(request) ?? 0) >= sequence) return;
+  dispatched.set(request, sequence);
+  following.get(request)?.forEach((listener) => listener(sequence));
+}
+
+/** Follow immediately after fetchQuery. Report an existing dispatch on join
+ * and any later dispatch (a paused read resuming or the row's list fallback). */
+export function followSandboxDispatch(
+  client: QueryClient,
+  queryKey: QueryKey,
+  listener: DispatchListener,
+): () => void {
+  const request = cachedSandboxQuery(client, queryKey)?.promise;
+  if (!request) return () => {};
+  const listeners = following.get(request) ?? new Set<DispatchListener>();
+  following.set(request, listeners);
+  listeners.add(listener);
+  const started = dispatched.get(request);
+  if (started !== undefined) listener(started);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function sandboxListReadAfter(
@@ -92,12 +112,15 @@ export function sandboxListReadAfter(
   queryKey: QueryKey,
   boundary: number,
 ): Promise<unknown> | null {
-  const query = cachedSandboxListQuery(client, queryKey);
+  const query = cachedSandboxQuery<SandboxListResponse | null>(
+    client,
+    queryKey,
+  );
   if (!query) return null;
   const { fetchStatus, status, data, isInvalidated } = query.state;
   if (fetchStatus !== "idle") {
     const pending = query.promise;
-    return pending && (listReadInFlight.get(pending) ?? 0) > boundary
+    return pending && (dispatched.get(pending) ?? 0) > boundary
       ? pending
       : null;
   }
@@ -201,24 +224,24 @@ export function sandboxListQueryOptions(
     meta: signInReadMeta(userId, null),
     queryFn: async (context) => {
       clearOnAccountChange(setup.resetSandboxSetupOwner);
-      const query = cachedSandboxListQuery(context.client, context.queryKey);
+      const query = cachedSandboxQuery(context.client, context.queryKey);
       const previous = query?.state.fetchFailureReason;
       if (
         previous instanceof Error &&
         (userId !== signedInUserId() ||
-          failedListReads.get(previous)?.current() === false)
+          retryIsCurrent.get(previous)?.() === false)
       )
         return null;
       const sentAt = Date.now();
       const read = setup.beginSandboxListRead(userId);
-      if (query?.promise) listReadInFlight.set(query.promise, read.sequence);
+      recordDispatch(query?.promise, read.sequence);
       const result = await auth.listSandboxes().catch((error: unknown) => {
         // Even a non-Error rejection needs an identity for the retry fence.
         const failure =
           error instanceof Error
             ? error
             : new Error("Could not load sandboxes.", { cause: error });
-        failedListReads.set(failure, read);
+        retryIsCurrent.set(failure, read.current);
         if (read.current()) forgetListedSandboxStates();
         throw failure;
       });
@@ -252,7 +275,7 @@ export function sandboxListQueryOptions(
       // sandbox is gone", and the pickers and host list treat a missing
       // answer as unknown (they fail closed), which is the truth here.
       const failure = new Error(sandboxFailureMessage(result));
-      failedListReads.set(failure, read);
+      retryIsCurrent.set(failure, read.current);
       forgetListedSandboxStates();
       throw failure;
     },
@@ -642,6 +665,7 @@ export function selectNewestSandboxRowAnswer(
 }
 
 interface SingleSandboxRowFetchInput {
+  readonly request: Promise<unknown> | undefined;
   readonly client: QueryClient;
   readonly auth: SandboxRowReadAuth;
   readonly userId: string | null;
@@ -694,6 +718,7 @@ async function tryReadSingleSandboxRow(
   if (typeof auth.getSandbox !== "function") return "fallback";
   const sentAt = Date.now();
   const read = setup.beginSandboxRowRead(userId, sandboxId);
+  recordDispatch(input.request, read.sequence);
   const result = await auth.getSandbox(sandboxId).catch((): null => null);
   if (
     !sameLifetime() ||
@@ -756,12 +781,16 @@ async function fallbackSandboxRowFromList(
     void client.cancelQueries({ queryKey: listOptions.queryKey, exact: true });
   };
   signal.addEventListener("abort", onAbort, { once: true });
+  const list = client.fetchQuery({
+    ...listOptions,
+    staleTime: 0,
+    retry: false,
+  });
+  const stop = followSandboxDispatch(client, listOptions.queryKey, (sequence) =>
+    recordDispatch(input.request, sequence),
+  );
   try {
-    const response = await client.fetchQuery({
-      ...listOptions,
-      staleTime: 0,
-      retry: false,
-    });
+    const response = await list;
     if (isAborted() || outOfAccount() || response === null) return null;
     return listAnswerForSandbox(
       sandboxId,
@@ -770,6 +799,7 @@ async function fallbackSandboxRowFromList(
       sandboxListReadSentAt,
     );
   } finally {
+    stop();
     signal.removeEventListener("abort", onAbort);
   }
 }
@@ -797,6 +827,7 @@ export function sandboxRowQueryOptions(
       const sameLifetime = setup.captureSandboxSetupLifetime();
       const listBoundaryBefore = sandboxListReadBoundary();
       const fetchInput: SingleSandboxRowFetchInput = {
+        request: cachedSandboxQuery(context.client, context.queryKey)?.promise,
         client: context.client,
         auth,
         userId,

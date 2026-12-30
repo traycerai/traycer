@@ -487,7 +487,7 @@ it("does not spend a ring by joining a mounted reader's pre-ring request", async
 });
 
 it.each(["list-only", "failed row"])(
-  "does not spend a ring on a pre-ring list joined after %s",
+  "only spends a ring when a fresh single precedes the pre-ring list join (%s)",
   async (source) => {
     const { base, getSandbox, asleep, run, readSettings } = startRun({
       answers: [waitingRow()],
@@ -534,7 +534,9 @@ it.each(["list-only", "failed row"])(
     await mounted;
     await vi.advanceTimersByTimeAsync(2000);
     await run;
-    expect(await fresh.promise).toBe(releasedAt);
+    expect(await fresh.promise).toBe(
+      releasedAt + (source === "list-only" ? 0 : 2000),
+    );
     expect(stageOf().phase).toBe("handoff");
     expect(list).toHaveBeenCalledTimes(2);
   },
@@ -634,15 +636,29 @@ it.each(["finishes before fallback", "fails after joining"])(
     }
     const now = Date.now();
     await vi.advanceTimersByTimeAsync(2000);
+    if (order === "fails after joining") {
+      // The failed single already spent the ring. Its first fresh list
+      // starts at the ordinary poll, then fails and waits one more poll.
+      await vi.advanceTimersByTimeAsync(2000);
+    }
     await run;
-    expect(fresh).toEqual([now, now + 2000]);
+    expect(fresh).toEqual(
+      order === "fails after joining"
+        ? [now + 2000, now + 4000]
+        : [now, now + 2000],
+    );
     expect(stageOf().phase).toBe("handoff");
   },
 );
 
-it.each(["success", "failure"])(
-  "counts a post-ring list joined by an older row on %s",
-  async (result) => {
+it.each([
+  ["first", "success"],
+  ["first", "failure"],
+  ["follow-up", "success"],
+  ["follow-up", "failure"],
+] as const)(
+  "counts an independent post-ring list joined on the %s round on %s",
+  async (round, result) => {
     const { base, getSandbox, asleep, run } = startRun({
       answers: [waitingRow(), confirmedRow()],
     });
@@ -656,17 +672,19 @@ it.each(["success", "failure"])(
     if (!read) throw new Error("Missing row reader");
     const next = Promise.withResolvers<number>();
     const releasePoll = Promise.withResolvers<void>();
-    getSandbox
-      .mockImplementationOnce(async () => {
-        started.resolve();
-        await releaseRow.promise;
-        throw new Error("row unavailable");
-      })
-      .mockImplementationOnce(async (...args) => {
-        next.resolve(Date.now());
-        await releasePoll.promise;
-        return read(...args);
-      });
+    getSandbox.mockImplementationOnce(async () => {
+      started.resolve();
+      await releaseRow.promise;
+      if (round === "follow-up") return { kind: "ok", sandbox: waitingRow() };
+      throw new Error("row unavailable");
+    });
+    if (round === "follow-up")
+      getSandbox.mockRejectedValueOnce(new Error("row unavailable"));
+    getSandbox.mockImplementationOnce(async (...args) => {
+      next.resolve(Date.now());
+      await releasePoll.promise;
+      return read(...args);
+    });
     const list = vi
       .spyOn(base.auth, "listSandboxes")
       .mockImplementationOnce(async () => {
@@ -679,6 +697,7 @@ it.each(["success", "failure"])(
       .fetchQuery(sandboxRowQueryOptions(base.auth, null, SANDBOX_ID, true))
       .catch(() => null);
     await started.promise;
+    const beforeRing = getSandbox.mock.calls.length;
     ringCloudRecoveryHolds(client, NEW_HOST_ID);
     const options = sandboxListQueryOptions(base.auth, null, true);
     const listRead = client
@@ -691,6 +710,9 @@ it.each(["success", "failure"])(
         expect.objectContaining({ queryKey: options.queryKey }),
       ),
     );
+    expect(getSandbox.mock.calls.length - beforeRing).toBe(
+      round === "first" ? 0 : 1,
+    );
     const now = Date.now();
     releaseList.resolve();
     await Promise.all([rowRead, listRead]);
@@ -700,5 +722,63 @@ it.each(["success", "failure"])(
     // The normal poll may refresh the cached list when it sees Awake.
     releasePoll.resolve();
     await run;
+  },
+);
+
+it.each([
+  ["list-only", "cached", 1],
+  ["failed single", "cached", 1],
+  ["list-only", "empty", 1],
+  ["failed single", "empty", 1],
+  ["list-only", "cached", 2],
+  ["failed single", "empty", 2],
+] as const)(
+  "paces a cancelled list for %s with %s data after %i rings",
+  async (source, cache, rings) => {
+    const { base, getSandbox, asleep, run, readSettings } = startRun({
+      answers: [waitingRow()],
+    });
+    onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+    vi.spyOn(base.directory, "findById").mockReturnValue(DIALABLE);
+    await asleep;
+    const client = base.deps.queryClient;
+    const options = sandboxListQueryOptions(base.auth, null, true);
+    const list = vi.spyOn(base.auth, "listSandboxes");
+    if (cache === "cached") {
+      list.mockResolvedValueOnce(listOf(waitingRow()));
+      await client.fetchQuery(options);
+    }
+    const before = client.getQueryData(options.queryKey);
+    expect(before !== undefined).toBe(cache === "cached");
+    if (source === "list-only") {
+      Object.defineProperty(base.auth, "getSandbox", {
+        value: undefined,
+        configurable: true,
+      });
+    } else getSandbox.mockRejectedValue(new Error("row unavailable"));
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const times: number[] = [];
+    list.mockImplementation(async () => {
+      times.push(Date.now());
+      if (times.length === 1) {
+        started.resolve();
+        await release.promise;
+      }
+      return listOf(confirmedRow());
+    });
+    const now = Date.now();
+    ringCloudRecoveryHolds(client, NEW_HOST_ID);
+    await started.promise;
+    if (rings === 2) ringCloudRecoveryHolds(client, NEW_HOST_ID);
+    // A different wake cancels the account list but leaves this row alone.
+    await client.cancelQueries({ queryKey: options.queryKey, exact: true });
+    expect(client.getQueryData(options.queryKey)).toBe(before);
+    expect(readSettings).not.toHaveBeenCalled();
+    release.resolve();
+    await vi.advanceTimersByTimeAsync(2000);
+    await run;
+    expect(times).toEqual([now, rings === 2 ? now : now + 2000]);
+    expect(stageOf().phase).toBe("handoff");
   },
 );

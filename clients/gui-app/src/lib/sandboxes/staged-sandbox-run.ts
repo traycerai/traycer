@@ -64,7 +64,7 @@ import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutatio
 import {
   sandboxListQueryOptions,
   sandboxListReadBoundary,
-  failedSandboxListReadSequence,
+  followSandboxDispatch,
   sandboxListReadSequence,
   sandboxListReadSentAt,
   sandboxRowQueryOptions,
@@ -1877,7 +1877,8 @@ async function settle(
 }
 
 interface ArrivalWatch {
-  beginRead(): (sequence: number | null) => void;
+  beginRead(): void;
+  readonly dispatched: (sequence: number) => void;
   race(
     row: SandboxSummary | null | undefined,
     poll: Promise<void>,
@@ -1892,36 +1893,35 @@ function watchArrival({
   deps,
   surfaceKey,
 }: SandboxSettlement): ArrivalWatch {
-  let owed: { readonly boundary: number } | null = null;
+  let boundary: number | null = null;
+  let immediate = false;
   let wake: (() => void) | null = null;
   const stop = readStagedSandbox(surfaceKey)?.sendTaken
     ? ringHoldsFor(deps.queryClient).watch(started.hostId, () => {
         if (!isDocumentVisible()) return;
-        owed = { boundary: sandboxListReadBoundary() };
+        boundary = sandboxListReadBoundary();
+        immediate = true;
         wake?.();
       })
     : null;
   return {
     beginRead() {
       wake = null;
-      const atStart = owed;
-      return (sequence) => {
-        // Row and list dispatches share one clock. Count the read that
-        // actually answered or failed, even when the row joined a list.
-        // An unmarked cancellation must not loop or swallow a later ring.
-        if (
-          owed &&
-          (sequence === null ? owed === atStart : sequence > owed.boundary)
-        )
-          owed = null;
-      };
+      immediate = false;
+    },
+    dispatched(sequence) {
+      // A failed fresh single still spent the ring, even if its fallback
+      // joins an older list. Purely pre-ring work leaves one follow-up.
+      if (boundary === null) return;
+      if (sequence > boundary) boundary = null;
+      immediate = boundary !== null;
     },
     race(
       row: SandboxSummary | null | undefined,
       poll: Promise<void>,
     ): Promise<void | RowTrigger> {
       if (!stop || row?.state === "awake") return poll;
-      if (owed !== null) return Promise.resolve("recovered");
+      if (immediate) return Promise.resolve("recovered");
       const ring = Promise.withResolvers<RowTrigger>();
       wake = () => ring.resolve("recovered");
       return Promise.race([poll, ring.promise]);
@@ -2157,18 +2157,16 @@ async function readRow(
     sandboxId,
     true,
   );
-  const answered = arrival.beginRead();
-  const answer = await deps.queryClient
-    .fetchQuery({ ...options, staleTime: 0 })
-    .catch((error: unknown) => {
-      answered(failedSandboxListReadSequence(error));
-      return undefined;
-    });
-  if (answer === undefined) return undefined;
-  if (answer === null) {
-    answered(null);
-    return undefined;
-  }
+  arrival.beginRead();
+  const pending = deps.queryClient.fetchQuery({ ...options, staleTime: 0 });
+  const stop = followSandboxDispatch(
+    deps.queryClient,
+    options.queryKey,
+    arrival.dispatched,
+  );
+  const answer = await pending.catch(() => undefined);
+  stop();
+  if (answer === null || answer === undefined) return undefined;
   const selected = selectNewestSandboxRowAnswer(
     sandboxId,
     answer,
@@ -2179,7 +2177,6 @@ async function readRow(
   );
   if (selected === null) return undefined;
   const { row, sentAt, sequence } = selected;
-  answered(sequence);
   if (
     row?.hostId === started.hostId &&
     setup.needsSetup(row) &&
