@@ -41,13 +41,24 @@ describe("fetchClaimedComputers", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [input, init] = fetchMock.mock.calls[0];
     expect(String(input)).toBe(
-      "https://authn.example.test/api/v3/environments/team%20%2FA/claimed-computers",
+      "https://authn.example.test/api/v3/environments/team%20%2FA/claimed-computers?includeEndedGeneration=1",
     );
     expect(init?.method).toBe("GET");
     expect(new Headers(init?.headers).get("Authorization")).toBe(
       `Bearer ${TOKEN}`,
     );
     expect(init?.redirect).toBe("manual");
+  });
+
+  it("keeps both ended generations when a computer was claimed twice", async () => {
+    const claims = [9, 4].map((endedGeneration) => ({
+      ...CLAIM,
+      endedGeneration,
+    }));
+    stubFetch(async () => jsonResponse(200, { claims }));
+    await expect(
+      fetchClaimedComputers(BASE, TOKEN, ENVIRONMENT_ID, null),
+    ).resolves.toEqual({ kind: "ok", claims });
   });
 
   it.each([

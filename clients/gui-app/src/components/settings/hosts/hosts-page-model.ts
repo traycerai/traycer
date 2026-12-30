@@ -297,6 +297,7 @@ export function summaryByHostIdFromAnswer<TEntry>(
 }
 
 export interface BuildHostsPageRowsInput {
+  readonly environmentId?: string | null;
   readonly isTeamEnvironment: boolean;
   readonly envRecords: readonly EnvironmentHostSummary[];
   readonly fallbackMembers: ReadonlyArray<{
@@ -340,6 +341,14 @@ function collectOrderedEnvHostIds(input: BuildHostsPageRowsInput): {
 } {
   const seenEnvIds = new Set<string>();
   const orderedEnvIds: string[] = [];
+  // Registry membership can switch before the serving restart. Keep the
+  // source row for display without granting it any new authority.
+  for (const host of input.scopeHosts) {
+    if (input.environmentId && host.movingFrom === input.environmentId) {
+      seenEnvIds.add(host.hostId);
+      orderedEnvIds.push(host.hostId);
+    }
+  }
   if (input.fallbackMembers.length > 0) {
     for (const member of input.fallbackMembers) {
       if (!seenEnvIds.has(member.hostId)) {
@@ -547,6 +556,8 @@ function resolveComputerDisplayStatus(
   readonly statusWord: string | null;
 } {
   const isOnline = isComputerOnline(scopeHost, record?.reachable ?? null);
+  if (scopeHost?.movingFrom !== undefined)
+    return { dotTone: "idle", isOnline, statusWord: "Moving…" };
   if (scopeHost?.settingUp) {
     return { dotTone: "idle", isOnline, statusWord: "Setting up" };
   }
@@ -893,7 +904,7 @@ function buildSingleHostRow(
     sandboxSummary: sbSummary,
     ...versions,
     policyRoute,
-    canUpdate,
+    canUpdate: scopeHost?.movingFrom === undefined && canUpdate,
     isQueuedForUpdate,
     versionFacts,
     hasDifferences,
@@ -959,7 +970,13 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
   for (const hostId of orderedEnvIds) {
     const row = buildSingleHostRow(ctx, hostId, false, null);
     if (row !== null)
-      envHosts.push(withFailedRead(row, unavailableMemberIds.has(hostId)));
+      envHosts.push(
+        withFailedRead(
+          row,
+          unavailableMemberIds.has(hostId) &&
+            scopeById.get(hostId)?.movingFrom === undefined,
+        ),
+      );
   }
   envHosts.sort(
     (left, right) =>

@@ -1,3 +1,18 @@
+import { useRefreshMovedHostOwnership } from "@/hooks/auth/use-host-ownership";
+import { refreshMovedHostLists } from "@/hooks/environment/environment-host-list-key";
+import { isGithubConnector, githubConnectorLabel } from "./connector-labels";
+import { stopCleanup } from "./stop-cleanup";
+import {
+  FAILURE_REASONS,
+  itemLabel,
+} from "@/components/settings/personal/personal-page-status";
+import { ownValue } from "@/lib/own-value";
+import {
+  type DisplayedMove,
+  updateMove,
+  useMoveActivities,
+  useMoveActivityBridge,
+} from "@/stores/settings/move-activity";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -48,14 +63,20 @@ import {
   useBindingAnswer,
   useInventoryAnswer,
 } from "@/components/settings/panels/use-overview-inventory";
-import { useMoveVerdict } from "@/hooks/environment/use-one-plan-move";
+import {
+  setupFinishedApplying,
+  useMoveVerdict,
+} from "@/hooks/environment/use-one-plan-move";
 import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useEnvironmentHostReadQuery } from "@/hooks/environment/use-environment-host-read-query";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
-import { moveAwaitsConsent } from "@/lib/environment/move-in-progress";
+import {
+  moveAwaitsConsent,
+  moveStoppedReason,
+} from "@/lib/environment/move-in-progress";
 import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -103,10 +124,29 @@ export function MoveProgressDialog(): ReactNode {
     (state) => state.pendingMoves,
   );
   const userId = useAuthStore(signedInUserId);
+  useRefreshMovedHostOwnership(userId);
+  useMoveActivityBridge(userId);
+  const activities = useMoveActivities();
   return (
     <>
+      {Array.from(activities.values()).map((entry) =>
+        entry.userId === userId &&
+        entry.acceptanceId !== null &&
+        !pending.some(({ move }) => move.attemptId === entry.attemptId) ? (
+          <PendingMoveWatch
+            key={entry.attemptId}
+            pending={{
+              userId,
+              act: -1,
+              observing: true,
+              committed: entry.committed,
+              move: { ...entry, acceptanceId: entry.acceptanceId },
+            }}
+          />
+        ) : null,
+      )}
       {pending.map((entry) =>
-        entry.userId === userId && entry.executing !== true ? (
+        entry.userId === userId ? (
           <PendingMoveWatch
             key={JSON.stringify([
               entry.userId,
@@ -136,7 +176,33 @@ export function MoveProgressDialog(): ReactNode {
   );
 }
 
-function MoveProgressDialogBody(props: {
+function useProgressAnswer(
+  target: MoveProgressDialogTarget,
+  answer: EnvironmentStatusResponseV14 | null,
+) {
+  const activity = useMoveActivities((entries) =>
+    target.attemptId === undefined
+      ? null
+      : (entries.get(target.attemptId) ?? null),
+  );
+  if (target.attemptId === undefined) return { activity, data: answer };
+  if (!activity || activity.silent || !answer || activity.acceptanceId === null)
+    return { activity, data: null };
+  const stage = matchingMoveStage(
+    { ...activity, acceptanceId: activity.acceptanceId },
+    answer,
+    activity.committed,
+    false,
+  );
+  const data =
+    stage === "moving" || (activity.stopped && stage === "move_stopped")
+      ? answer
+      : null;
+  return { activity, data };
+}
+
+export function MoveProgressDialogBody(props: {
+  readonly inline?: boolean;
   readonly target: MoveProgressDialogTarget;
   readonly onClose: () => void;
 }): ReactNode {
@@ -158,8 +224,13 @@ function MoveProgressDialogBody(props: {
   });
   // The status cached when the dialog opened is from before the accept: a
   // finish, a stop or a count is read only from an answer since.
-  const data = useAnsweredSinceMount(queryClient, statusHash, status.data);
-  const state = data === null ? null : hostSettingsCardState(data);
+  const answer = useAnsweredSinceMount(queryClient, statusHash, status.data);
+  // A live answer can still describe the previous move on this computer.
+  // Only the observer can establish a one-plan stop or finish.
+  const { activity, data } = useProgressAnswer(target, answer);
+  const describeProgress =
+    target.attemptId === undefined ? hostSettingsCardState : moveProgressState;
+  const state = data === null ? null : describeProgress(data);
   const onDestination =
     data !== null &&
     computerOnDestination(
@@ -203,17 +274,17 @@ function MoveProgressDialogBody(props: {
   useEffect(() => {
     if (!moved) return;
     finishedAt.current ??= Date.now();
-    const timer = setTimeout(onClose, DONE_CLOSE_DELAY_MS);
+    const timer = setTimeout(
+      onClose,
+      target.attemptId ? 2000 : DONE_CLOSE_DELAY_MS,
+    );
     return () => {
       clearTimeout(timer);
     };
-  }, [moved, onClose]);
-  const allApplied =
-    destinationKind === "personal"
-      ? (target.movedCount ?? appliedAtFinish(moved, data))
-      : null;
+  }, [moved, onClose, target.attemptId]);
+  const itemTotal = appliedAtFinish(target, moved, data);
   const awaitingCount =
-    destinationKind === "personal" && moved && allApplied === null;
+    destinationKind === "personal" && moved && itemTotal === null;
   // While the finished view waits on its count, this host's status is asked
   // again, until MOVE_DONE_LAST_REREAD_MS after the finish, and never over a
   // read in flight.
@@ -286,10 +357,11 @@ function MoveProgressDialogBody(props: {
           hostName: target.hostName,
           status: data,
         };
-  const { away, cantReach } = useMoveAway(
+  const absence = useMoveAway(
     target,
     scope,
     statusReadError(queryClient, statusHash, status.isError),
+    activity,
   );
   const view = moveDialogView({
     target,
@@ -297,15 +369,24 @@ function MoveProgressDialogBody(props: {
     destinationKind,
     state,
     finished: moved,
-    allApplied,
+    itemTotal,
     owedCounts: owedMoveCounts(state, data),
     statusReadFailed: status.isError,
-    away,
-    cantReach,
+    ...absence,
     client,
     lineProps,
     onClose,
   });
+  if (props.inline)
+    return (
+      <div
+        className="flex min-h-0 flex-col gap-4 overflow-y-auto p-6 max-[28rem]:pb-safe-bottom"
+        data-move-review=""
+        data-testid="move-progress-dialog"
+      >
+        {view}
+      </div>
+    );
   return (
     <DialogContent
       className="sm:max-w-lg"
@@ -367,8 +448,16 @@ function computerOnDestination(
 }
 
 /** A single decision controls both the Done view and any delayed navigation. */
-function resolvePendingMove(pending: PendingMove, landed: boolean): void {
+function resolvePendingMove(
+  pending: PendingMove,
+  status: EnvironmentStatusResponseV14 | null,
+): void {
+  const landed = status !== null;
   const { move, userId, act } = pending;
+  if (pending.observing) {
+    if (move.attemptId) updateMove(move.attemptId, null);
+    return;
+  }
   const picks = useSettingsEnvironmentPickStore.getState();
   if (
     !picks.pendingMoves.includes(pending) ||
@@ -376,25 +465,18 @@ function resolvePendingMove(pending: PendingMove, landed: boolean): void {
     signedInUserId(useAuthStore.getState()) !== userId
   )
     return;
+  if (move.attemptId) updateMove(move.attemptId, null);
   picks.forgetMove(pending);
-  const progress = useMoveProgressDialogStore.getState();
-  const { target } = progress;
-  if (
-    target?.hostId === move.hostId &&
-    target.acceptanceId === move.acceptanceId &&
-    target.commitKnown === false
-  ) {
-    if (landed)
-      useMoveProgressDialogStore.setState({
-        target: { ...target, verified: true },
-      });
-    else progress.closeDialog();
-  }
+  const application =
+    status && move.attemptId ? applicationResult(status, pending) : undefined;
+  settleReopenedDialog(move, landed, application);
+  const followOnClose = pending.onResolved?.(landed, application);
   if (!landed) return;
   if (move.destinationKind === "local") {
     useOnePlanMoveStore.getState().keepLocal(move.hostId);
     pending.onLocal?.();
   }
+  if (followOnClose) return;
   followMovedComputer({
     hostId: move.hostId,
     hostName: move.hostName,
@@ -403,6 +485,73 @@ function resolvePendingMove(pending: PendingMove, landed: boolean): void {
     commitGeneration: move.commitGeneration,
     act,
   });
+}
+
+// A terminal revision also includes writes the computer could not make.
+function applicationResult(
+  status: EnvironmentStatusResponseV14,
+  pending: PendingMove,
+): MoveProgressDialogTarget["application"] {
+  const logins = pending.githubLogins ?? new Map<string, string>();
+  if (pending.move.destinationKind === "local") {
+    // Successful removals disappear from status, so there is no denominator.
+    // A stopped host can forget the sharing generation before its next
+    // status read. A later generation belongs to another stop.
+    if (
+      status.sharingGeneration !== null &&
+      status.sharingGeneration !== pending.move.commitGeneration
+    )
+      return undefined;
+    const cleanup = stopCleanup(status, logins);
+    const failures = [...(cleanup?.failedLines ?? [])];
+    if (cleanup?.pendingLine)
+      failures.push({ id: "pending", text: cleanup.pendingLine });
+    return { total: 0, applied: 0, failures };
+  }
+  if (!applyingOnDestination(true, pending.move, status)) return undefined;
+  const counts = moveItemCounts(status);
+  if (!counts.total) return undefined;
+  const failures = status.items.flatMap((item) => {
+    if (item.status !== "failed" && item.status !== "unsupported") return [];
+    const { code } = item;
+    const reason = ownValue(FAILURE_REASONS, code);
+    const name = isGithubConnector(item)
+      ? githubConnectorLabel(item.key, logins)
+      : itemLabel(item);
+    const label =
+      item.status === "unsupported" ? "Update needed" : "Not applied";
+    return [
+      {
+        id: JSON.stringify([item.kind, item.key, item.os]),
+        text: [name, label, reason].filter(Boolean).join(" · "),
+      },
+    ];
+  });
+  return { ...counts, failures };
+}
+
+function settleReopenedDialog(
+  move: PendingMove["move"],
+  landed: boolean,
+  application: MoveProgressDialogTarget["application"],
+): void {
+  const progress = useMoveProgressDialogStore.getState();
+  const { target } = progress;
+  if (
+    target?.hostId === move.hostId &&
+    target.acceptanceId === move.acceptanceId &&
+    (target.attemptId !== undefined || target.commitKnown === false)
+  ) {
+    if (landed)
+      useMoveProgressDialogStore.setState({
+        target: {
+          ...target,
+          verified: true,
+          ...(application && { application }),
+        },
+      });
+    else progress.closeDialog();
+  }
 }
 
 function sharingGenerationOf(binding: EnvironmentHostBinding): number | null {
@@ -447,6 +596,7 @@ function laterTeamBindingSpec(input: {
   const { commitGeneration, targetEnvironmentId } = target;
   const statusGeneration = data?.sharingGeneration ?? null;
   if (
+    target.attemptId !== undefined ||
     target.commitKnown === false ||
     target.verified === true ||
     typeof commitGeneration !== "number" ||
@@ -550,6 +700,7 @@ function targetMoveFinished(input: {
   readonly data: EnvironmentStatusResponseV14 | null;
 }): boolean {
   if (input.target.verified === true) return true;
+  if (input.target.attemptId !== undefined) return false;
   if (input.laterTeamBinding !== "not_needed") return false;
   return (
     input.target.commitKnown !== false &&
@@ -572,6 +723,22 @@ function settledActualPlacement(
   return data.principal?.kind ?? null;
 }
 
+function observedPlacement(
+  data: EnvironmentStatusResponseV14 | undefined,
+  move: PendingMove["move"],
+  committed: boolean,
+) {
+  if (
+    data &&
+    move.attemptId &&
+    setupFinishedApplying(data) &&
+    applyingOnDestination(committed, move, data)
+  ) {
+    return move.destinationKind;
+  }
+  return settledActualPlacement(data);
+}
+
 function pendingWatchCandidate(input: {
   readonly actual: "local" | "personal" | "team" | null;
   readonly destinationKind: PendingMove["move"]["destinationKind"];
@@ -582,6 +749,91 @@ function pendingWatchCandidate(input: {
     input.actual === input.destinationKind &&
     (input.advanced || (input.actual === "local" && input.generation === null))
   );
+}
+
+// First start applies the destination's settings after the handover. These
+// have no move item counts, but use the same setup retry on failure.
+function moveProgressState(
+  data: EnvironmentStatusResponseV14,
+): HostSettingsCardState {
+  if (data.setup?.stage !== "applying") return hostSettingsCardState(data);
+  const reason = moveStoppedReason(data.setup.state);
+  return reason === null
+    ? { kind: "moving", applied: 0, total: 0 }
+    : { kind: "move_stopped", reason, left: 0 };
+}
+
+function applyingOnDestination(
+  committed: boolean,
+  move: PendingMove["move"],
+  data: EnvironmentStatusResponseV14,
+): boolean {
+  return (
+    committed &&
+    data.sharingGeneration === move.commitGeneration &&
+    data.moveDestination === null &&
+    (!data.move || data.move.acceptanceId === move.acceptanceId) &&
+    runsDestination(data, move.destinationKind, "Team")
+  );
+}
+
+function unrecordedProgress(
+  data: EnvironmentStatusResponseV14,
+  stage: HostSettingsCardState["kind"],
+) {
+  if (data.move) return null;
+  return stage === "moving" || stage === "move_stopped" ? stage : null;
+}
+
+function matchingMoveStage(
+  move: PendingMove["move"],
+  data: EnvironmentStatusResponseV14,
+  committed: boolean,
+  candidate: boolean,
+): HostSettingsCardState["kind"] | null {
+  const generation = data.sharingGeneration;
+  const stage = hostSettingsCardState(data).kind;
+
+  // A host applying the move may still hold its source generation. Idle
+  // answers there, an older move and an unversioned host prove nothing.
+  const current = generation === move.commitGeneration;
+  if (!current && generation !== move.commitGeneration - 1) return null;
+  if (data.setup?.stage === "applying") {
+    if (!applyingOnDestination(committed, move, data)) return null;
+    return moveProgressState(data).kind;
+  }
+  if (data.move && data.move.state !== "done")
+    return data.move.acceptanceId === move.acceptanceId ? stage : null;
+  if (data.moveDestination?.kind === move.destinationKind) return stage;
+  if (!current || !committed || data.moveDestination !== null) return null;
+  if (candidate) return stage;
+  return unrecordedProgress(data, stage);
+}
+
+function useCommittedHostLists(
+  move: PendingMove["move"],
+  userId: string,
+  committed: boolean,
+) {
+  const client = useQueryClient();
+  const { sourceEnvironmentId, targetEnvironmentId, acceptanceId, hostId } =
+    move;
+  useEffect(() => {
+    if (committed)
+      refreshMovedHostLists(client, userId, {
+        sourceEnvironmentId,
+        targetEnvironmentId,
+        hostId,
+      });
+  }, [
+    client,
+    committed,
+    userId,
+    acceptanceId,
+    sourceEnvironmentId,
+    targetEnvironmentId,
+    hostId,
+  ]);
 }
 
 /**
@@ -595,11 +847,23 @@ function PendingMoveWatch({
 }): ReactNode {
   const { move, userId } = pending;
   const client = useHostClientForHostId(move.hostId);
+  const door = useHostDoorState(move.hostId);
   const supported = useHostMethodSupport(move.hostId, "environment.status");
   const query = useEnvironmentStatusQuery(move.hostId, {
     client,
     options: { enabled: supported === true, poll: true },
   });
+  // Only the server can close this acceptance, even while the computer
+  // is unreachable or still moving. A commit also needs settled placement.
+  const receipt = useMoveVerdict(
+    move,
+    userId,
+    !pending.committed && !pending.executing,
+  );
+  const freshVerdict =
+    receipt.isSuccess && receipt.isFetchedAfterMount ? receipt.data.kind : null;
+  const verdict = pending.committed ? "committed" : freshVerdict;
+  useCommittedHostLists(move, userId, verdict === "committed");
   const status = useInventoryAnswer(
     hostQueryKeys.method<HostRpcRegistry, "environment.status">(
       move.hostId,
@@ -607,10 +871,14 @@ function PendingMoveWatch({
       {},
     ),
     query,
-    move.acceptanceId,
+    JSON.stringify([
+      move.acceptanceId,
+      pending.executing === true,
+      move.attemptId !== undefined && verdict === "committed",
+    ]),
   );
   const data = status?.data;
-  const actual = settledActualPlacement(data);
+  const actual = observedPlacement(data, move, verdict === "committed");
   const generation = data?.sharingGeneration ?? null;
   const advanced = generation !== null && generation >= move.commitGeneration;
   const candidate = pendingWatchCandidate({
@@ -619,30 +887,52 @@ function PendingMoveWatch({
     advanced,
     generation,
   });
-  // Only the server can close this acceptance, even while the computer
-  // is unreachable or still moving. A commit also needs settled placement.
-  const receipt = useMoveVerdict(move, userId);
-  const verdict =
-    receipt.isSuccess && receipt.isFetchedAfterMount ? receipt.data.kind : null;
+  const attemptId = move.attemptId;
   useEffect(() => {
+    if (attemptId === undefined) return;
+    if (verdict === "committed") updateMove(attemptId, { committed: true });
+    if (
+      door !== null &&
+      door.kind !== "host-claimed" &&
+      doorStateRefusesForGood(door.kind)
+    ) {
+      resolvePendingMove(pending, null);
+      return;
+    }
+    if (!status?.isCurrent() || !data) return;
+    const stage = matchingMoveStage(
+      move,
+      data,
+      verdict === "committed",
+      candidate,
+    );
+    if (stage !== null)
+      updateMove(attemptId, {
+        lastAnswer: status.answeredAt,
+        stopped: stage === "move_stopped",
+      });
+  }, [attemptId, pending, door, status, data, candidate, move, verdict]);
+  useEffect(() => {
+    if (pending.executing) return;
     if (verdict === "closed") {
-      resolvePendingMove(pending, false);
+      resolvePendingMove(pending, null);
       return;
     }
     if (status === null || !status.isCurrent() || actual === null) return;
     if (advanced && actual !== move.destinationKind) {
-      resolvePendingMove(pending, false);
+      resolvePendingMove(pending, null);
       return;
     }
     if (candidate && actual === "local" && verdict === "committed")
-      resolvePendingMove(pending, true);
+      resolvePendingMove(pending, status.data);
   }, [pending, status, actual, advanced, candidate, move, verdict]);
-  if (!candidate || actual === "local" || status === null) return null;
+  if (pending.executing || !candidate || actual === "local" || status === null)
+    return null;
   return (
     <ConfirmPlacement
       pending={pending}
       statusCurrent={status.isCurrent}
-      generation={generation}
+      status={status.data}
       committed={verdict === "committed"}
     />
   );
@@ -677,14 +967,15 @@ function evaluatePendingPlacementBinding(input: {
 function ConfirmPlacement({
   pending,
   statusCurrent,
-  generation,
+  status,
   committed,
 }: {
   readonly pending: PendingMove;
   readonly statusCurrent: () => boolean;
-  readonly generation: number | null;
+  readonly status: EnvironmentStatusResponseV14;
   readonly committed: boolean;
 }): ReactNode {
+  const generation = status.sharingGeneration;
   const { move } = pending;
   const client = useHostClientForHostId(move.hostId);
   const placement = useEnvironmentHostReadQuery(client, move.hostId, true);
@@ -727,12 +1018,24 @@ function ConfirmPlacement({
     ) {
       return;
     }
+    // The binding effect runs before its parent. Record a simultaneous
+    // receipt before retirement can release the provisional claim.
+    if (committed && move.attemptId)
+      updateMove(move.attemptId, { committed: true });
     if (verdict === "mismatched") {
-      resolvePendingMove(pending, false);
+      resolvePendingMove(pending, null);
       return;
     }
-    if (committed) resolvePendingMove(pending, true);
-  }, [pending, answer, verdict, statusCurrent, committed]);
+    if (committed) resolvePendingMove(pending, status);
+  }, [
+    pending,
+    answer,
+    verdict,
+    statusCurrent,
+    status,
+    committed,
+    move.attemptId,
+  ]);
   return null;
 }
 
@@ -786,10 +1089,15 @@ function moveSettled(
 
 /** What the finished move applied, once the status shows it finished; null before. */
 function appliedAtFinish(
+  target: MoveProgressDialogTarget,
   finished: boolean,
   data: EnvironmentStatusResponseV14 | null,
 ): number | null {
-  return finished && data !== null ? completedMoveCount(data) : null;
+  if (!finished || target.destinationKind === "local") return null;
+  if (target.attemptId !== undefined)
+    return target.application?.total ?? target.movedCount ?? null;
+  if ((target.destinationKind ?? "personal") !== "personal") return null;
+  return target.movedCount ?? (data === null ? null : completedMoveCount(data));
 }
 
 /** The count of a move that still owes uploads; null while it owes none. */
@@ -811,7 +1119,7 @@ function moveDialogView(input: {
   readonly destinationKind: "local" | "personal" | "team";
   readonly state: HostSettingsCardState | null;
   readonly finished: boolean;
-  readonly allApplied: number | null;
+  readonly itemTotal: number | null;
   /** The count of a move that still owes uploads; null while it owes none. */
   readonly owedCounts: MovingCounts | null;
   readonly statusReadFailed: boolean;
@@ -829,7 +1137,9 @@ function moveDialogView(input: {
         hostName={target.hostName}
         destinationLabel={destinationLabel}
         destinationKind={destinationKind}
-        allApplied={input.allApplied}
+        application={target.application}
+        itemTotal={input.itemTotal}
+        steady={target.attemptId !== undefined}
         onDone={input.onClose}
       />
     );
@@ -838,6 +1148,7 @@ function moveDialogView(input: {
     return <MoveAwayView hostName={target.hostName} away={away} />;
   }
   const stillOnOwnSettings =
+    target.attemptId === undefined &&
     destinationKind !== "local" &&
     !input.statusReadFailed &&
     input.cantReach === null &&
@@ -865,7 +1176,7 @@ function moveDialogView(input: {
       stillOnOwnSettings={stillOnOwnSettings}
       counts={input.owedCounts}
       cantReach={input.cantReach}
-      lineProps={input.lineProps}
+      lineProps={target.attemptId === undefined ? input.lineProps : null}
     />
   );
 }
@@ -875,10 +1186,19 @@ function useMoveAway(
   target: MoveProgressDialogTarget,
   scope: HostScope,
   readError: HostRpcError | null,
+  activity: DisplayedMove | null,
 ): { readonly away: MoveAway | null; readonly cantReach: string | null } {
   const lost = readError !== null && isHostTransportFailure(readError);
   const refusal = useHostReadRefusal(target.hostId);
   const door = useHostDoorState(target.hostId);
+  if (target.attemptId !== undefined) {
+    if (activity === null || activity.silent)
+      return {
+        away: null,
+        cantReach: unreachableNoticeTitle({ name: target.hostName }),
+      };
+    if (!activity.stopped) return { away: null, cantReach: null };
+  }
   const committed = target.planId !== undefined;
   return {
     away: moveAway({
@@ -888,12 +1208,15 @@ function useMoveAway(
       lost,
       committed,
     }),
-    cantReach: cantReachLine({
-      scope,
-      hostName: target.hostName,
-      lost,
-      committed,
-    }),
+    cantReach:
+      target.attemptId !== undefined
+        ? null
+        : cantReachLine({
+            scope,
+            hostName: target.hostName,
+            lost,
+            committed,
+          }),
   };
 }
 
@@ -1068,13 +1391,15 @@ function MoveAwayView(props: {
 }
 
 function MoveDoneView(props: {
+  readonly steady: boolean;
   readonly hostName: string;
   readonly destinationLabel: string;
   readonly destinationKind: "local" | "personal" | "team";
-  readonly allApplied: number | null;
+  readonly application: MoveProgressDialogTarget["application"];
+  readonly itemTotal: number | null;
   readonly onDone: () => void;
 }): ReactNode {
-  const { allApplied } = props;
+  const { itemTotal } = props;
   const title = `${props.hostName} is on ${props.destinationLabel}`;
   const description =
     props.destinationKind === "local"
@@ -1085,11 +1410,14 @@ function MoveDoneView(props: {
       <DialogHeader>
         <DialogTitle>{title}</DialogTitle>
       </DialogHeader>
-      {allApplied === null || allApplied === 0 ? null : (
+      {itemTotal === null || itemTotal === 0 ? null : (
         <p data-testid="move-progress-dialog-done-count">
-          {`${String(allApplied)} of ${String(allApplied)} items applied`}
+          {`${String(props.application?.applied ?? itemTotal)} of ${String(itemTotal)} items applied`}
         </p>
       )}
+      {props.application?.failures.map((line) => (
+        <p key={line.id}>{line.text}</p>
+      ))}
       <UpdateProgressBar percent={100} label={title} className={undefined} />
       <DialogDescription>{description}</DialogDescription>
       <DialogFooter>
@@ -1099,7 +1427,7 @@ function MoveDoneView(props: {
           data-testid="move-progress-dialog-done"
           onClick={props.onDone}
         >
-          Done
+          {props.steady ? "Close" : "Done"}
         </Button>
       </DialogFooter>
     </>

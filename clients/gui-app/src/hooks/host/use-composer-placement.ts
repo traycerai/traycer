@@ -1,3 +1,4 @@
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useCallback, useMemo } from "react";
 import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -196,9 +197,10 @@ function useComposerPlacementForPin(
     }),
     [entries, isPinned, namedHostDead, readClient, resolvedHostId],
   );
+  const moving = useMovingHost(resolvedHostId);
   const submitTarget = useMemo<LandingPlacementTarget>(
-    () => ({ ...target, client: submitClient }),
-    [submitClient, target],
+    () => ({ ...target, client: moving ? null : submitClient }),
+    [moving, submitClient, target],
   );
   const followsEffective = overrideHostId === null && pinFollowsEffective;
   return { pin, target, submitTarget, hostLabelFor, followsEffective };

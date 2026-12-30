@@ -1,3 +1,5 @@
+import { scopedPersistKey } from "@/lib/persist/keys";
+import { beginMove, useMoveActivities } from "@/stores/settings/move-activity";
 import * as hostRead from "@/hooks/environment/use-environment-host-read-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
@@ -78,6 +80,7 @@ import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dial
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import {
   type PendingMove,
+  hasActiveMoveForHost,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
 
@@ -894,6 +897,386 @@ it("shows the reported count without inferring a destination from the principal"
 });
 
 describe("<MoveProgressDialog />", () => {
+  const acceptedMove = {
+    hostId: HOST_ID,
+    hostName: "Atlas",
+    direction: "team_to_personal",
+    sourceEnvironmentId: "env-a",
+    destinationKind: "personal",
+    targetEnvironmentId: ENVIRONMENT_ID,
+    commitGeneration: 5,
+    acceptanceId: ACCEPTANCE_ID,
+    attemptId: ATTEMPT_ID,
+  } as const;
+
+  it.each(["running", "stalled"] as const)(
+    "keeps a sibling watching from storage alone across silence and a %s reply",
+    async (state) => {
+      const key = scopedPersistKey("moving", "user-me", "") + ATTEMPT_ID;
+      window.localStorage.setItem(
+        key,
+        JSON.stringify({
+          ...acceptedMove,
+          userId: "user-me",
+          committed: true,
+          stopped: false,
+          lastAnswer: Date.now(),
+        }),
+      );
+      const harness = mount({ ...localStatus(), sharingGeneration: 4 });
+      await settle();
+      await advance(60_000);
+      expect(useMoveActivities.getState().get(ATTEMPT_ID)?.silent).toBe(true);
+      expect(useSettingsEnvironmentPickStore.getState().pendingMoves).toEqual(
+        [],
+      );
+      harness.feed.answer = {
+        ...(state === "running" ? movingStatus(1, 3) : stoppedStatus(state)),
+        sharingGeneration: 5,
+      };
+      await deliverSteadyStatusRead();
+      expect(useMoveActivities.getState().get(ATTEMPT_ID)).toMatchObject({
+        silent: false,
+        stopped: state === "stalled",
+      });
+      harness.feed.answer = {
+        ...movedStatusOf(["applied"]),
+        principal: { kind: "personal" },
+        sharingGeneration: 5,
+      };
+      await deliverSteadyStatusRead();
+      await settle();
+      expect(window.localStorage.getItem(key)).toBeNull();
+      expect(useMoveActivities.getState().has(ATTEMPT_ID)).toBe(false);
+      expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+      expect(dialogIsGone()).toBe(true);
+    },
+  );
+
+  function pressMove(): number {
+    return pressTo("personal");
+  }
+
+  function pressTo(destination: "personal" | "local"): number {
+    const move =
+      destination === "personal"
+        ? acceptedMove
+        : {
+            ...acceptedMove,
+            destinationKind: destination,
+            direction: "personal_to_local" as const,
+            sourceEnvironmentId: ENVIRONMENT_ID,
+            targetEnvironmentId: null,
+          };
+    const start = Date.now();
+    act(() => {
+      beginMove({
+        ...move,
+        userId: "user-me",
+        committed: true,
+        stopped: false,
+        lastAnswer: start,
+      });
+      const picks = useSettingsEnvironmentPickStore.getState();
+      picks.waitForMove({
+        move,
+        userId: "user-me",
+        act: picks.startMove(HOST_ID),
+        committed: true,
+      });
+      useMoveProgressDialogStore.getState().openDialog({
+        ...move,
+        movedCount: 3,
+        commitKnown: false,
+        planId: "p",
+      });
+    });
+    return start;
+  }
+
+  it("releases the hold immediately on revoked access without announcing completion", async () => {
+    mount({ ...movingStatus(0, 1), sharingGeneration: 4 });
+    pressMove();
+    await settle();
+    act(() => {
+      noteHostDoorState({
+        hostId: HOST_ID,
+        kind: "membership-removed",
+        detail: { code: "UNAUTHORIZED", doorReason: "membership_removed" },
+      });
+    });
+    expect(useMoveActivities.getState().has(ATTEMPT_ID)).toBe(false);
+    expect(
+      useSettingsEnvironmentPickStore.getState().pendingMoves,
+    ).toHaveLength(0);
+    expect(dialogIsGone()).toBe(true);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+  });
+
+  it("drops the hold when a later placement contradicts the destination", async () => {
+    mount(
+      environmentStatusFixture({
+        principal: { kind: "team", teamName: "Other" },
+        sharingGeneration: 6,
+        setup: { stage: "done", state: "done" },
+        moveDestination: null,
+      }),
+    );
+    pressMove();
+    await settle();
+    expect(useMoveActivities.getState().has(ATTEMPT_ID)).toBe(false);
+    expect(dialogIsGone()).toBe(true);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();
+  });
+
+  it("shows a matching stopped move immediately and keeps retry available", async () => {
+    const harness = mount({
+      ...stoppedStatus("stalled"),
+      sharingGeneration: 5,
+    });
+    pressMove();
+    await settle();
+    expect(useMoveActivities.getState().get(ATTEMPT_ID)?.stopped).toBe(true);
+    expect(screen.getByTestId("move-progress-dialog-stopped")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    const last = useMoveActivities.getState().get(ATTEMPT_ID)?.lastAnswer;
+    if (last === undefined) throw new Error("move disappeared");
+    harness.feed.hold = new Promise<void>(() => undefined);
+    act(() => {
+      hostsMock.setConnectable(false);
+    });
+    await advance(last + 59_999 - Date.now());
+    expect(screen.queryByTestId("move-progress-dialog-cant-reach")).toBeNull();
+    await advance(1);
+    expect(screen.getByTestId("move-progress-dialog-cant-reach")).toBeTruthy();
+  });
+
+  it("finishes a stuck applying stage only on the exact committed destination with its settings applied", async () => {
+    const applied = environmentStatusFixture({
+      sharingGeneration: 5,
+      desiredRevision: 4,
+      receivedRevision: 4,
+      appliedRevision: 4,
+      setup: { stage: "applying", state: "running" },
+    });
+    const harness = mount({ ...applied, sharingGeneration: 4 });
+    pressMove();
+    await settle();
+    expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+    harness.feed.answer = { ...applied, sharingGeneration: null };
+    await deliverSteadyStatusRead();
+    expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+    harness.feed.answer = { ...applied, appliedRevision: 3 };
+    await deliverSteadyStatusRead();
+    expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+    harness.feed.answer = applied;
+    await deliverSteadyStatusRead();
+    await settle();
+    expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+    expect(useMoveActivities.getState().has(ATTEMPT_ID)).toBe(false);
+  });
+
+  it.each(["failed", "applied"] as const)(
+    "reports actual results when applying ends with a %s item",
+    async (status) => {
+      const first = itemStatusFixture({
+        kind: "variable",
+        key: "A",
+        status,
+        code: status === "failed" ? "native_write_failed" : "ok",
+      });
+      const pending = itemStatusFixture({
+        kind: "variable",
+        key: "B",
+        status: "pending",
+      });
+      const third = itemStatusFixture({ kind: "variable", key: "C" });
+      const answer = environmentStatusFixture({
+        sharingGeneration: 5,
+        desiredRevision: 4,
+        receivedRevision: 4,
+        appliedRevision: 4,
+        setup: { stage: "applying", state: "running" },
+        items: [first, pending, third],
+      });
+      const harness = mount(answer);
+      pressMove();
+      await settle();
+      expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+      harness.feed.answer = {
+        ...answer,
+        items: [first, { ...pending, status: "applied" }, third],
+      };
+      await deliverSteadyStatusRead();
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+      expect(useMoveActivities.getState().has(ATTEMPT_ID)).toBe(false);
+      expect(
+        screen.getByTestId("move-progress-dialog-done-count").textContent,
+      ).toBe(
+        status === "failed" ? "2 of 3 items applied" : "3 of 3 items applied",
+      );
+      if (status === "failed")
+        expect(
+          screen.getByText(/A.*the setting couldn't be written/),
+        ).toBeTruthy();
+    },
+  );
+
+  it.each([
+    ["failed", 5, "LOG_LEVEL couldn't be removed: permission denied."],
+    ["pending", 5, "1 item still being removed from this computer."],
+    ["failed", null, "LOG_LEVEL couldn't be removed: permission denied."],
+    ["pending", null, "1 item still being removed from this computer."],
+    ["failed", 6, null],
+  ] as const)(
+    "shows the %s Local removal only for this stop (generation %s)",
+    async (status, sharingGeneration, line) => {
+      mount({
+        ...localStatus(),
+        sharingGeneration,
+        stoppedAt: Date.UTC(2026, 9, 1),
+        items: [
+          itemStatusFixture({
+            kind: "variable",
+            key: "LOG_LEVEL",
+            status,
+            code: "permission_denied",
+          }),
+        ],
+      });
+      pressTo("local");
+      await settle();
+      expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+      expect(
+        screen.queryByTestId("move-progress-dialog-done-count"),
+      ).toBeNull();
+      if (line === null) expect(screen.queryByText(/LOG_LEVEL/)).toBeNull();
+      else expect(screen.getByText(line)).toBeTruthy();
+    },
+  );
+
+  it("names an unsupported GitHub connector on Personal without its internal key", async () => {
+    const serverName = "gh_0123456789ab";
+    mount(
+      environmentStatusFixture({
+        sharingGeneration: 5,
+        items: [
+          itemStatusFixture({
+            kind: "mcp_server",
+            key: serverName,
+            status: "unsupported",
+          }),
+        ],
+      }),
+    );
+    pressMove();
+    await settle();
+    expect(screen.getByText("GitHub · Update needed")).toBeTruthy();
+    expect(screen.queryByText(new RegExp(serverName))).toBeNull();
+  });
+
+  it("keeps answering destination setup alive until it fails and offers setup recovery", async () => {
+    const applying = environmentStatusFixture({
+      appliedRevision: null,
+      principal: { kind: "personal" },
+      sharingGeneration: 5,
+      move: null,
+      moveDestination: null,
+      setup: { stage: "applying", state: "running" },
+    });
+    const harness = mount(applying);
+    pressMove();
+    await settle();
+    for (let i = 0; i < 13; i++) await deliverSteadyStatusRead();
+    expect(screen.queryByTestId("move-progress-dialog-cant-reach")).toBeNull();
+    expect(screen.queryByTestId("move-progress-dialog-done")).toBeNull();
+    harness.feed.answer = {
+      ...applying,
+      setup: { stage: "applying", state: "failed" },
+    };
+    await deliverSteadyStatusRead();
+    expect(screen.getByTestId("move-progress-dialog-stopped")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await settle();
+    expect(harness.requests("environment.setup.retry")).toEqual([{}]);
+  });
+
+  it("recovers a stalled acceptance after silence and lets Retry resume it", async () => {
+    const harness = mount({ ...localStatus(), sharingGeneration: 4 });
+    pressMove();
+    await settle();
+    await advance(60_000);
+    expect(screen.getByTestId("move-progress-dialog-cant-reach")).toBeTruthy();
+    harness.feed.answer = { ...stoppedStatus("stalled"), sharingGeneration: 5 };
+    await deliverSteadyStatusRead();
+    expect(screen.queryByTestId("move-progress-dialog-cant-reach")).toBeNull();
+    expect(screen.getByTestId("move-progress-dialog-stopped")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await settle();
+    expect(harness.requests("environment.setup.retry")).toEqual([{}]);
+    harness.feed.answer = { ...movingStatus(1, 3), sharingGeneration: 5 };
+    await deliverSteadyStatusRead();
+    expect(screen.queryByTestId("move-progress-dialog-stopped")).toBeNull();
+    expect(screen.queryByTestId("move-progress-dialog-cant-reach")).toBeNull();
+    expect(useMoveActivities.getState().get(ATTEMPT_ID)?.stopped).toBe(false);
+  });
+
+  it("renews on identical progress and gives up holding on old healthy answers while still watching", async () => {
+    const harness = mount({
+      ...movingStatus(1, 3),
+      sharingGeneration: 4,
+      moveDestination: { kind: "personal" },
+    });
+    const start = pressMove();
+    await settle();
+    await deliverNextStatusRead();
+    const last = useMoveActivities.getState().get(ATTEMPT_ID)?.lastAnswer;
+    if (last === undefined) throw new Error("move disappeared");
+    expect(last).toBeGreaterThan(start);
+    harness.feed.answer = environmentStatusFixture({
+      principal: { kind: "team", teamName: "Alpha" },
+      sharingGeneration: 4,
+      moveDestination: null,
+    });
+    await deliverNextStatusRead();
+    await advance(last + 59_999 - Date.now());
+    expect(screen.queryByTestId("move-progress-dialog-cant-reach")).toBeNull();
+    await advance(1);
+    expect(
+      screen.getByTestId("move-progress-dialog-cant-reach").textContent,
+    ).toContain("Atlas");
+    expect(
+      useSettingsEnvironmentPickStore.getState().pendingMoves,
+    ).toHaveLength(1);
+    expect(
+      hasActiveMoveForHost(
+        useSettingsEnvironmentPickStore.getState(),
+        HOST_ID,
+        "user-me",
+      ),
+    ).toBe(false);
+    harness.feed.answer = {
+      ...movedStatusOf(["applied"]),
+      principal: { kind: "personal" },
+      sharingGeneration: 5,
+    };
+    await act(async () => {
+      await harness.queryClient.refetchQueries({
+        queryKey: hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+          HOST_ID,
+          "environment.status",
+          {},
+        ),
+      });
+    });
+    await settle();
+    expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+  });
+
   it("shows the moving view without a count and with an unmeasured bar while the computer has no item to report", async () => {
     mount(movingStatus(0, 0));
     openDialog();

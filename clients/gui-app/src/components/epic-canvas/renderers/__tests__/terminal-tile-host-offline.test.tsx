@@ -1,3 +1,5 @@
+import { moveComputer } from "../../__tests__/computer-move-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -358,6 +360,29 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
   afterEach(() => {
     cleanup();
     __disposeAllXtermHostsForTests();
+  });
+
+  it("keeps the terminal wait through both temporary directory returns", () => {
+    const previous = useAuthStore.getState().contextMetadata;
+    useAuthStore.setState({
+      contextMetadata: { userId: "owner-1", username: "Owner" },
+    });
+    try {
+      const online = listedComputerEntry(HOST_ID, "Work Mac", "connectable");
+      const offline = listedComputerEntry(HOST_ID, "Work Mac", "offline");
+      const { update } = renderTile([online]);
+      const finish = moveComputer(HOST_ID, "owner-1", "team");
+      const line = screen.getByText("Moving…");
+      for (const row of [offline, online, offline, online]) {
+        update([row]);
+        expect(screen.getByText("Moving…")).toBe(line);
+      }
+      finish();
+      expect(screen.queryByText("Moving…")).toBeNull();
+      expect(testState.closedNotification).not.toHaveBeenCalled();
+    } finally {
+      useAuthStore.setState({ contextMetadata: previous });
+    }
   });
 
   it("says the computer is unreachable, not that the terminal is closed, and files no notification", () => {

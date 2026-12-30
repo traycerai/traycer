@@ -161,6 +161,7 @@ export function openHostSettings(input: {
 /** Opens Settings ▸ Hosts (section id "host") on this target. */
 export function openHostPage(
   target: HostPageTarget & {
+    readonly followInPlace?: boolean;
     readonly confirmedPlacement?: {
       readonly configuration: ResolvedEnvironmentPick;
       readonly hostName: string;
@@ -179,7 +180,13 @@ export function openHostPage(
       });
   }
   useHostsPageStore.getState().openTarget(target);
-  getSystemTabModalApi()?.openSettings({
+  const api = getSystemTabModalApi();
+  if (
+    target.followInPlace &&
+    !(api?.isSettingsVisible?.() ?? api?.isOverlayActive("settings"))
+  )
+    return;
+  api?.openSettings({
     section: "host",
     resetToGeneral: false,
     tab: target.tab,

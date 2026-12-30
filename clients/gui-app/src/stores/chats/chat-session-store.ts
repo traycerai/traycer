@@ -6,6 +6,9 @@ import {
   setupEventsForActions,
   type ChatEventFacts,
 } from "./chat-event-facts";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useMoveActivities } from "@/stores/settings/move-activity";
+import { recordChatClose } from "@/stores/epics/open-epic/task-access";
 import type { FocusedTurn } from "./focused-replies";
 import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
@@ -3652,6 +3655,38 @@ interface ChatStreamStatus {
   readonly retryCause: FatalErrorDetails | null;
   readonly continuity: StreamContinuity;
   readonly poolHandshake: PoolChatStreamHandshake | null;
+}
+
+// A wake can lose the host session before this stream gets its close.
+// The old stream's open status alone cannot turn that into a task refusal.
+function noteServingClose(
+  hostId: string,
+  userId: string | null,
+  event: ChatStreamStatus,
+  admitted: boolean,
+) {
+  const { reason } = event;
+  if (
+    hostId === POOL_HOST_ID ||
+    event.status !== "closed" ||
+    reason?.kind !== "fatalError"
+  )
+    return;
+  const move = Array.from(useMoveActivities.getState().values()).find(
+    (entry) =>
+      entry.hostId === hostId && entry.userId === userId && entry.committed,
+  );
+  recordChatClose(
+    reason.details,
+    move?.attemptId,
+    admitted &&
+      reason.signInVerdict === null &&
+      useSelectionAuthorityStore
+        .getState()
+        .leases.some(
+          (lease) => lease.hostId === hostId && lease.status === "ready",
+        ),
+  );
 }
 
 interface StreamNotificationAttempt {
@@ -20730,9 +20765,12 @@ function buildChatSessionStore(
         !get().poolChatIdentityMismatch &&
         options.fatalCloseNotification !== "silent" &&
         !closeHasOwnSurface(reason);
+      let admitted = false;
       const applyConnectionStatus = (event: ChatStreamStatus): void => {
         if (!streamGuard.isCurrent(streamGeneration)) return;
+        noteServingClose(servingHostId, options.userId, event, admitted);
         const { status, reason, poolHandshake } = event;
+        admitted = status === "open";
         recordConnectionChange(event);
         if (retryFailedPoolOpen(event)) return;
         const poolCopyRefusal =
