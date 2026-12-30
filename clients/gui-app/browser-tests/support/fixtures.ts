@@ -98,6 +98,13 @@ export function isHitAtCentre(locator: Locator): Promise<boolean> {
 }
 
 /**
+ * Far beyond one frame on a loaded runner. Now and then Chrome stops drawing a
+ * page that still answers, and a wait for its next frame would then run out the
+ * test's 180-second timeout without saying what it waited for.
+ */
+const FRAME_TIMEOUT_MS = 30_000;
+
+/**
  * Resolves once web fonts have loaded and `count` animation frames have been
  * presented, counted page-side. It is the wait for "the browser has laid out
  * and painted what I just changed", and the synchronisation for a NEGATIVE
@@ -108,21 +115,33 @@ export function isHitAtCentre(locator: Locator): Promise<boolean> {
  * time but never reads early.
  */
 export async function nextFrames(page: Page, count: number): Promise<void> {
-  await page.evaluate(async (frames: number) => {
-    await document.fonts.ready;
-    await new Promise<void>((resolve) => {
-      let remaining = frames;
-      const tick = (): void => {
-        remaining -= 1;
-        if (remaining <= 0) {
-          resolve();
-          return;
+  await page.evaluate(
+    async ({ frames, limitMs }) => {
+      const within = async (what: string, wait: Promise<unknown>) => {
+        let timer: number | undefined;
+        const limit = new Promise<never>((_resolve, reject) => {
+          timer = window.setTimeout(() => {
+            reject(new Error(`nextFrames: no ${what} in ${String(limitMs)}ms`));
+          }, limitMs);
+        });
+        try {
+          await Promise.race([wait, limit]);
+        } finally {
+          window.clearTimeout(timer);
         }
-        requestAnimationFrame(tick);
       };
-      requestAnimationFrame(tick);
-    });
-  }, count);
+      await within("end of font loading", document.fonts.ready);
+      for (let frame = 1; frame <= frames; frame += 1) {
+        await within(
+          `animation frame ${String(frame)} of ${String(frames)}`,
+          new Promise((resolve) => {
+            requestAnimationFrame(resolve);
+          }),
+        );
+      }
+    },
+    { frames: count, limitMs: FRAME_TIMEOUT_MS },
+  );
 }
 
 /**
