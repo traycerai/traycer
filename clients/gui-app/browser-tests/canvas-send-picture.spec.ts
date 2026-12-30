@@ -12,6 +12,10 @@ import {
   wheelsDelivered,
   type Box,
 } from "./support/fixtures.ts";
+import {
+  serveArtifactFiles,
+  type ServedFile,
+} from "./support/serve-artifacts.ts";
 
 // Browser regression: Send to, from the comment box on a canvas, photographs
 // only what shows of the element in the canvas's pane, never what lies beside
@@ -34,11 +38,7 @@ const COMMENT = "This looks like a profile.";
 
 interface ProbeWindow extends Window {
   __sendProbe?: {
-    readonly serve: (url: string) => Promise<{
-      readonly status: number;
-      readonly mediaType: string;
-      readonly base64: string;
-    }>;
+    readonly serve: (url: string) => Promise<ServedFile>;
     readonly captures: () => readonly {
       readonly rect: Box;
       readonly base64: string;
@@ -70,24 +70,11 @@ async function open(page: Page): Promise<void> {
   await page.exposeFunction("__photograph", async (rect: Box) =>
     (await page.screenshot({ clip: rect })).toString("base64"),
   );
-  // Boards come from an address no network answers; the page serves them.
-  await page.route(
-    /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
-    async (route) => {
-      const served = await page.evaluate(
-        (url) => (window as ProbeWindow).__sendProbe?.serve(url),
-        route.request().url(),
-      );
-      if (served === undefined) {
-        await route.abort();
-        return;
-      }
-      await route.fulfill({
-        status: served.status,
-        contentType: served.mediaType,
-        body: Buffer.from(served.base64, "base64"),
-      });
-    },
+  await serveArtifactFiles(page, (url) =>
+    page.evaluate(
+      (requested) => (window as ProbeWindow).__sendProbe?.serve(requested),
+      url,
+    ),
   );
   await page.goto(fixture("canvas-send-picture"));
   await expect(

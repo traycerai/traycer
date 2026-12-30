@@ -250,7 +250,7 @@ function pageBridge() {
     const isHeadline =
       "marker" in locator
         ? locator.marker === H1_MARKER
-        : locator.tid === "headline";
+        : "tid" in locator && locator.tid === "headline";
     return isHeadline ? headline() : null;
   };
   vi.spyOn(bridge, "describeElement").mockImplementation((locator) =>
