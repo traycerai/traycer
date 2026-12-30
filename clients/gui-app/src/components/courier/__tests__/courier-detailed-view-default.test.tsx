@@ -6,7 +6,7 @@ import {
   renderHook,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   OpeningBotContext,
   PublishedCloudChatHistoryContext,
@@ -26,6 +26,7 @@ import {
   useChatViewPending,
   useCourierChatSkin,
   useIsCourierChat,
+  useTranscriptHeldForList,
 } from "@/components/courier/use-courier-chat";
 import {
   chatProjection,
@@ -821,5 +822,66 @@ describe("the view eye", () => {
         "toggle",
       ),
     ).toBe("Detailed view");
+  });
+});
+
+describe("the wait of a chat on another computer for the task's list", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** The hook over a task whose list has not answered. */
+  function renderHeld(first: {
+    readonly pending: boolean;
+    readonly loaded: boolean;
+  }) {
+    warmEpic(EPIC_ID, []);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("Missing task");
+    handleHostIds.set(handle, HOST);
+    return renderHook(
+      (props: { readonly pending: boolean; readonly loaded: boolean }) =>
+        useTranscriptHeldForList({
+          chatId: "remote-chat",
+          onTaskHost: false,
+          ...props,
+        }),
+      {
+        initialProps: first,
+        wrapper: ({ children }) => (
+          <EpicSessionContext value={handle}>{children}</EpicSessionContext>
+        ),
+      },
+    );
+  }
+
+  function pass(ms: number): void {
+    act(() => {
+      vi.advanceTimersByTime(ms);
+    });
+  }
+
+  it("ends two seconds after the first answer when a retry unloads the chat meanwhile", () => {
+    const { result, rerender } = renderHeld({ pending: true, loaded: true });
+    pass(1_500);
+    rerender({ pending: true, loaded: false });
+    pass(300);
+    rerender({ pending: true, loaded: true });
+    pass(199);
+    expect(result.current).toBe(true);
+    pass(1);
+    expect(result.current).toBe(false);
+  });
+
+  it("holds a chat that loaded just before the list had a reader", () => {
+    const { result, rerender } = renderHeld({ pending: false, loaded: true });
+    expect(result.current).toBe(false);
+    rerender({ pending: true, loaded: true });
+    expect(result.current).toBe(true);
+    pass(2_000);
+    expect(result.current).toBe(false);
   });
 });

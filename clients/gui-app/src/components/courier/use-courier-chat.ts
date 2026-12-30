@@ -185,17 +185,22 @@ export function useTranscriptHeldForList(input: {
   readonly onTaskHost: boolean;
 }): boolean {
   const { chatId, pending, loaded, onTaskHost } = input;
+  const [answered, setAnswered] = useState(false);
   const [letThrough, setLetThrough] = useState(false);
+  const untold = useMaybeEpicStore((s) => chatRowUntold(s, chatId), false);
   const choice = useCourierViewChoice(chatId);
   const byDefault = useDefaultDetailedView();
   const detailed = choice === "detailed" || (choice === null && byDefault);
-  const waits = pending && !onTaskHost && !letThrough && !detailed;
+  if (loaded && !answered) setAnswered(true);
+  // Runs from the first answer through a retry that unloads the chat, and
+  // before the list has a reader: one can register just after this is drawn.
   const late = useLoadDeadline(
-    waits && loaded ? chatId : null,
+    answered && untold && !letThrough ? chatId : null,
     CHAT_ANSWER_WAIT_MS,
   );
-  const held = waits && !late;
-  if (loaded && !held && !letThrough) setLetThrough(true);
+  const settled = !untold || late;
+  if (loaded && settled && !letThrough) setLetThrough(true);
+  const held = pending && !settled && !letThrough && !detailed;
   return onTaskHost ? pending : held;
 }
 
