@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Disposable, type Page } from "@playwright/test";
 
 /** The Message queue's chip in the row above the message box. */
 export const QUEUE_CHIP = '[data-testid="chat-dock-chip-queue"]';
@@ -11,15 +11,20 @@ export async function openQueue(page: Page): Promise<void> {
   await expect(chip).toHaveAttribute("aria-pressed", "true");
 }
 
+/** Each page's script from `chooseQueueSize`. */
+const queueSizeScripts = new WeakMap<Page, Disposable>();
+
 /**
  * Stores the person's choice for the Message queue before each page `page`
- * loads. A later call wins.
+ * loads. A later call replaces the script of an earlier one, because
+ * Playwright runs several init scripts in no defined order.
  */
 export async function chooseQueueSize(
   page: Page,
   size: "chip" | "full",
 ): Promise<void> {
-  await page.addInitScript((picked) => {
+  await queueSizeScripts.get(page)?.dispose();
+  const script = await page.addInitScript((picked) => {
     window.localStorage.setItem(
       "traycer-gui-app:layout",
       JSON.stringify({
@@ -32,4 +37,5 @@ export async function chooseQueueSize(
       }),
     );
   }, size);
+  queueSizeScripts.set(page, script);
 }

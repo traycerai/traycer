@@ -139,6 +139,8 @@ for (const width of [390, 320]) {
           throw new Error("the dialog's send button is not the hit target");
         }
         await page.touchscreen.tap(target.px, target.py);
+        // Past the dialog's opening guard, so a refused tap that acts late shows.
+        await page.clock.runFor(1_000);
         await page.clock.resume();
         await nextFrames(page, 5);
         expect(await sentFromDialog(page)).toBe(0);

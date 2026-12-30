@@ -1147,12 +1147,19 @@ for (const view of ["Focused", "Detailed"] as const) {
   });
 }
 
-test("a queue opened from its chip while the chat is still loading stays open once the chat is live", async ({
+test("the queue's chip opens nothing until the task is created, and a queue opened from it then stays open once the chat is live", async ({
   page,
 }) => {
   await chooseQueueSize(page, "chip");
   await sendFirst(page, "ack=held&pending=1&started=1");
   await sendFollowUp(page);
+  // Until the task's create is answered, only the message box takes input.
+  const chip = page.locator(QUEUE_CHIP);
+  const centre = await centreOf(chip);
+  await page.mouse.click(centre.x, centre.y);
+  await nextFrames(page, 5);
+  await expect(chip).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(QUEUE_ROW)).toHaveCount(0);
   await answerAndGrant(page);
   await openQueue(page);
   await expect(page.locator(QUEUE_ROW)).toContainText(FOLLOW_UP);
