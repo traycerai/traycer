@@ -26,6 +26,7 @@ import {
 } from "./mcp-skills-test-support";
 import {
   TEAM_TEST_VIEWER,
+  type TeamPageHarness,
   mountSignedInTeamPage,
   poolSource,
   requireViewingHostClient,
@@ -352,6 +353,17 @@ function capturePolls() {
   return ticks;
 }
 
+async function pollTools(
+  ticks: ReadonlySet<() => void>,
+  harness: TeamPageHarness,
+) {
+  await waitFor(() => expect(ticks.size).toBeGreaterThan(0));
+  act(() => {
+    for (const tick of [...ticks]) tick();
+  });
+  await settled(harness);
+}
+
 it.each([false, true])(
   "only looks up the environment and targets the connected OAuth relay on a cold page (pending %s)",
   async (pending) => {
@@ -625,6 +637,7 @@ it.each([
 ] as const)(
   "observes cold completion after %s (%s, %i failed snapshots) without another force",
   async (step, timeout, failures) => {
+    const ticks = capturePolls();
     const {
       cold,
       ready,
@@ -645,10 +658,10 @@ it.each([
     recovery.failures = failures;
     act(() => pending.reject(new Error(timeout)));
     await settled(harness);
+    if (failures) await pollTools(ticks, harness);
     hostServers[0] = ready;
-    expect(
-      await screen.findByText("Fetch", {}, { timeout: 3500 }),
-    ).toBeTruthy();
+    await pollTools(ticks, harness);
+    expect(await screen.findByText("Fetch")).toBeTruthy();
     expect(discoverServer).toHaveBeenCalledTimes(step === "Retry" ? 2 : 1);
   },
 );
@@ -785,10 +798,7 @@ async function watchTimedOutCommand(start: "running" | "cold") {
   await waitFor(() => expect(ticks.size).toBeGreaterThan(0));
   async function pollAt(seconds: number) {
     clock.mockReturnValue(arrival + seconds * 1000);
-    act(() => {
-      for (const tick of [...ticks]) tick();
-    });
-    await settled(harness);
+    await pollTools(ticks, harness);
   }
   return { ...rig, ticks, pollAt, clock, arrival };
 }
@@ -881,6 +891,34 @@ const codexSnapshot = providersNativeQueryKeys.mcpList(WINDOW_HOST_ID, {
   scope: "global",
   workspaceRoot: null,
   account: "environment",
+});
+
+it("keeps the failed list warning and invalidation when discovery times out", async () => {
+  const ticks = capturePolls();
+  const { harness, recovery, pending, ready, hostServers } =
+    await openColdCommand("cold");
+  const { queryClient } = harness;
+  recovery.failures = 1;
+  await act(() => rereadMountedQueries(queryClient, codexSnapshot));
+  const warning = "Couldn't read the tools";
+  expect(await screen.findByText(warning)).toBeTruthy();
+  const error = queryClient.getQueryState(codexSnapshot)?.error;
+  expect(error).toBeInstanceOf(Error);
+
+  act(() => pending.reject(new Error(remoteTimeout)));
+  await settled(harness);
+  await waitFor(() => expect(ticks.size).toBeGreaterThan(0));
+  expect.soft(screen.queryByText(warning)).toBeTruthy();
+  expect.soft(queryClient.getQueryState(codexSnapshot)).toMatchObject({
+    isInvalidated: true,
+    data: { refreshError: error },
+  });
+  expect(recovery.reads).toBe(1);
+
+  hostServers[0] = ready;
+  await pollTools(ticks, harness);
+  expect(await screen.findByText("Fetch")).toBeTruthy();
+  expect(screen.queryByText(warning)).toBeNull();
 });
 
 it.each(["arguments", "command"])(
@@ -1023,21 +1061,18 @@ it("stops pending recovery when the page closes", async () => {
 });
 
 it("continues watching when the first snapshot on show is still pending", async () => {
-  const { hostServers, cold, ready, pending, harness, recovery } =
-    await openColdCommand("cold");
-  hostServers[0] = { ...cold, discoveryPending: true };
-  act(() => pending.reject(new Error(remoteTimeout)));
-  await settled(harness);
-  await waitFor(() => expect(recovery.reads).toBeGreaterThan(0), {
-    timeout: 3500,
-  });
+  const { hostServers, ready, harness, recovery, pollAt } =
+    await watchTimedOutCommand("cold");
+  await pollAt(31);
+  expect(recovery.reads).toBe(1);
   setDesktopWindowOnScreen(false);
   const before = recovery.reads;
   setDesktopWindowOnScreen(true);
   await settled(harness);
   expect(recovery.reads).toBeGreaterThan(before);
   hostServers[0] = ready;
-  expect(await screen.findByText("Fetch", {}, { timeout: 3500 })).toBeTruthy();
+  await pollAt(32);
+  expect(await screen.findByText("Fetch")).toBeTruthy();
 });
 
 it("uses a new snapshot after a stale-target refusal between list and force", async () => {
