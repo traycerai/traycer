@@ -1,4 +1,8 @@
 import {
+  requestedFirstPage,
+  type RefreshReason,
+} from "@/lib/cloud-epic-tasks-query/first-page-refresh";
+import {
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -86,7 +90,6 @@ import { subscribeDocumentVisibility } from "@/lib/dom/document-visibility";
 import { historyReadCrossedDelete } from "@/lib/cloud-epic-tasks-query/history-read-fence";
 import {
   readFirstPageUnasked,
-  needsFacetRead,
   type UnaskedReader,
 } from "@/lib/cloud-epic-tasks-query/unasked-first-page-read";
 import { queryKeys, uiQueryKeys } from "@/lib/query-keys";
@@ -253,7 +256,7 @@ export interface CloudEpicTasksQueryResult {
    */
   readonly refetchOnScreen: (
     minAgeMs: number,
-    reason: "tick" | "filters" | "list",
+    reason: RefreshReason,
   ) => Promise<unknown>;
   /**
    * The local-first revalidation leg is outstanding: the rendered first page is
@@ -1300,28 +1303,22 @@ export function useCloudEpicTasksQueryForClient(
     [readPageUnasked],
   );
   const refetchOnScreen = useCallback(
-    (minAgeMs: number, reason: "tick" | "filters" | "list") => {
+    (minAgeMs: number, reason: RefreshReason) => {
       if (hostId === null || userId === null) return Promise.resolve(undefined);
       const page = queryClient.getQueryCache().find<ListTasksResponse>({
         queryKey: cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
         exact: true,
       });
       if (!page) return Promise.resolve(undefined);
-      const held = page.state;
-      const idle = held.fetchStatus === "idle";
-      const needsCounts = reason === "filters" && needsFacetRead(page, idle);
-      const isReplaceable =
-        held.data !== undefined &&
-        !isPendingLocalFirstResponse(held.data) &&
-        (needsCounts ||
-          (idle &&
-            Date.now() - Math.max(held.dataUpdatedAt, held.errorUpdatedAt) >=
-              minAgeMs));
+      const held = page.state.data;
+      if (held === undefined || isPendingLocalFirstResponse(held))
+        return Promise.resolve(undefined);
+      const read = requestedFirstPage(identity, page, reason, minAgeMs);
       const losesPages =
         hasInFlightCloudEpicTasksNextPage(identity) ||
         (!keepsPages && hasCloudEpicTasksCursorPages(identity));
-      return isReplaceable && !losesPages
-        ? readPageUnasked(reason === "tick" ? "tick" : "list", Date.now())
+      return read !== null && !losesPages
+        ? readPageUnasked(read, Date.now())
         : Promise.resolve(undefined);
     },
     [

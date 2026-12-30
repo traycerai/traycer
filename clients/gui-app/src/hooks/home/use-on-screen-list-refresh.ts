@@ -1,5 +1,10 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 import type { CloudEpicTasksQueryResult } from "@/hooks/epics/use-cloud-epic-tasks-query";
+import {
+  holdFirstPage,
+  observeFirstPage,
+  type RefreshReason,
+} from "@/lib/cloud-epic-tasks-query/first-page-refresh";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 
 /** How often a task list on screen reads its page again. */
@@ -24,7 +29,7 @@ export interface OnScreenList {
   readonly ticks: boolean;
 }
 
-type Read = (minAgeMs: number, reason: "tick" | "filters" | "list") => void;
+type Read = (minAgeMs: number, reason: RefreshReason) => void;
 
 interface TickingList {
   readonly ticks: boolean | "picker";
@@ -34,7 +39,6 @@ interface TickingList {
 
 interface TickingPage {
   readonly lists: Set<TickingList>;
-  deferred: boolean;
   stop?: (() => void) | undefined;
 }
 
@@ -49,10 +53,13 @@ function held(page: TickingPage): boolean {
 function joinPage(pageIdentity: string, list: TickingList): () => void {
   const page: TickingPage = tickingPages.get(pageIdentity) ?? {
     lists: new Set(),
-    deferred: false,
   };
   tickingPages.set(pageIdentity, page);
   page.lists.add(list);
+  const release = list.ticks === false ? holdFirstPage(pageIdentity) : null;
+  const stopObserving = observeFirstPage(pageIdentity, () =>
+    list.read(0, "resume"),
+  );
   if (list.ticks !== "picker" && !page.stop) {
     page.stop = startVisibleInterval({
       tick: () => {
@@ -75,18 +82,8 @@ function joinPage(pageIdentity: string, list: TickingList): () => void {
       page.stop = undefined;
     }
     if (page.lists.size === 0) tickingPages.delete(pageIdentity);
-    // All lists register in layout effects. Check the final set after a
-    // selection ends or its list leaves, including simultaneous new holds.
-    if (list.ticks === false && page.deferred) {
-      queueMicrotask(() => {
-        if (!page.deferred || held(page)) return;
-        page.deferred = false;
-        if (page.lists.size > 0) {
-          const [visible] = page.lists;
-          visible.read(0, "filters");
-        }
-      });
-    }
+    stopObserving();
+    release?.();
   };
 }
 
@@ -114,19 +111,6 @@ function usePageRegistration(
   }, [onScreen, ticks, pageIdentity]);
 }
 
-function readOnOpening(
-  list: RefreshableList,
-  age: number,
-  reason: "list" | "filters",
-): void {
-  const page = tickingPages.get(list.pageIdentity);
-  if (reason === "filters" && page && held(page)) {
-    page.deferred = true;
-    return;
-  }
-  void list.refetchOnScreen(age, reason);
-}
-
 /**
  * Keeps a task list current while the person can see it: one read when it
  * comes on screen or turns to another request, then one per interval. Off
@@ -140,7 +124,7 @@ export function useOnScreenListRefresh(
   const filtersOpen = input.filtersOpen === true;
   usePageRegistration(input.list, onScreen, ticks, filtersOpen);
   const read = useEffectEvent((age: number, reason: "list" | "filters") => {
-    readOnOpening(input.list, age, reason);
+    void input.list.refetchOnScreen(age, reason);
   });
   const previousPage = useRef<string | null>(null);
   useEffect(() => {
@@ -183,7 +167,7 @@ export function usePickerListRefresh(input: {
     filtersOpen === true,
   );
   const read = useEffectEvent((age: number) => {
-    readOnOpening(input.list, age, split ? "filters" : "list");
+    void input.list.refetchOnScreen(age, split ? "filters" : "list");
   });
   useEffect(() => {
     if (opening === null || !showsTasks) return;

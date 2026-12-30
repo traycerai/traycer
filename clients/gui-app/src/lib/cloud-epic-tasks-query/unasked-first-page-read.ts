@@ -25,6 +25,10 @@ export interface FacetRead {
 
 const facetReads = new WeakMap<object, FacetRead>();
 
+export function hasCarriedFacets(query: object): boolean {
+  return facetReads.get(query)?.carried === true;
+}
+
 export function beginFacetRead(
   query: object,
   counts: ListTasksResponse["facets"],
@@ -113,19 +117,11 @@ export async function answerReplacing(
   answer: Promise<ListTasksResponse>,
   page: {
     readonly signal: AbortSignal;
-    /**
-     * A cursor read that this one gives way to has started or ended since: the
-     * pages after `held` may be ones the answer cannot be placed before.
-     */
-    readonly wasExtended: () => boolean;
     readonly isStale: () => boolean;
   },
 ): Promise<ListTasksResponse> {
   try {
     const next = await answer;
-    if (page.wasExtended()) {
-      throw new Error("More of this task list was loaded meanwhile.");
-    }
     const cloudPage = next.completeness?.cloudPage ?? "settled";
     if (cloudPage !== "settled" && cloudPage !== held.completeness?.cloudPage) {
       throw new Error("The answer lacks the cloud tasks this list holds.");

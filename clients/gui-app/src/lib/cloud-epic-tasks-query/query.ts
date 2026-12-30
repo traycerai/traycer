@@ -1,3 +1,8 @@
+import {
+  checkFirstPageCommit,
+  completeFirstPageRefresh,
+  firstPageHeld,
+} from "@/lib/cloud-epic-tasks-query/first-page-refresh";
 import type {
   CloudListTasksRequest,
   CloudListTasksResponse,
@@ -425,7 +430,7 @@ export function fetchCloudEpicTasksFirstPageByHostId(
         queryClient: options.queryClient,
         firstRead: composition.contribution,
       });
-      rememberHistoryFirstPage({
+      rememberAfterAdmission(options, {
         accountId: userId,
         hostId: answeringHostId,
         request: options.request,
@@ -581,13 +586,13 @@ function historyLocalTarget(listHostId: string): HistoryLocalTarget | null {
 }
 
 /**
- * For each first page read that gives way to cursor reads, whether one of them
- * has started or ended on its page since it began.
+ * The local contribution can arrive before its cloud page. Check the same
+ * holds before it can independently replace rows in the list.
  */
-const cursorReadCrossings = new WeakMap<AbortSignal, () => boolean>();
+const firstPageBlocks = new WeakMap<AbortSignal, () => boolean>();
 
-function wasCrossedByCursorRead(signal: AbortSignal | undefined): boolean {
-  return signal !== undefined && cursorReadCrossings.get(signal)?.() === true;
+function firstPageBlocked(signal: AbortSignal | undefined): boolean {
+  return signal !== undefined && firstPageBlocks.get(signal)?.() === true;
 }
 
 /**
@@ -664,7 +669,7 @@ async function readHistoryContributionForPage(
         : null,
     });
     // Its page will be dropped, and these rows would change the list alone.
-    if (wasCrossedByCursorRead(options.abortSignal)) return contribution;
+    if (firstPageBlocked(options.abortSignal)) return contribution;
     if (contribution.kind === "absent" && keepsLast()) return contribution;
     if (unfiltered || readProcessHostRpcTierPlan().pool !== null) {
       noteHistoryContribution(userId, hostId, {
@@ -819,7 +824,25 @@ export function filteredHistoryContributionQueryOptions(input: {
   });
 }
 
+// A cancelled or refused answer must not come back through the replica.
+// A carried count has no freshness record outside its query.
+const pendingReplicas = new WeakMap<
+  AbortSignal,
+  Parameters<typeof rememberHistoryFirstPage>[0]
+>();
+
+function rememberAfterAdmission(
+  options: FetchCloudEpicTasksFirstPageOptions,
+  snapshot: Parameters<typeof rememberHistoryFirstPage>[0],
+): void {
+  if (options.facetRead?.mode === "rows") return;
+  if (options.facetRead && options.abortSignal)
+    pendingReplicas.set(options.abortSignal, snapshot);
+  else rememberHistoryFirstPage(snapshot);
+}
+
 interface PendingFirstPageCommit {
+  readonly signal: AbortSignal;
   readonly facetRead: FacetRead | undefined;
   readonly queryClient: QueryClient;
   readonly queryKey: readonly unknown[];
@@ -851,8 +874,26 @@ function applyPendingFirstPageCommit(
   const pending = pendingFirstPageCommits.get(incoming);
   if (pending === undefined) return;
   pendingFirstPageCommits.delete(incoming);
+  const query = pending.queryClient
+    .getQueryCache()
+    .find({ queryKey: pending.queryKey, exact: true });
+  if (query && query.state.data !== undefined) {
+    checkFirstPageCommit(
+      pending.identity,
+      query,
+      firstPageBlocked(pending.signal),
+    );
+  }
+  const snapshot = pendingReplicas.get(pending.signal);
+  if (snapshot) rememberHistoryFirstPage(snapshot);
   if (pending.facetRead) {
     pending.facetRead.carried = pending.facetRead.mode === "rows";
+    if (
+      query &&
+      !pending.facetRead.carried &&
+      (incoming.completeness?.cloudPage ?? "settled") === "settled"
+    )
+      completeFirstPageRefresh(query);
   }
   completeCloudEpicTasksFirstPageFetch(pending.identity, {
     coveredReopenSeq: pending.pendingReopenSeq,
@@ -937,11 +978,16 @@ export function cloudEpicTasksFirstPageQueryOptions(
       // A read nobody asked for waits for the whole answer: the local half
       // alone is less than the page on screen, and its cloud half can fail.
       const unaskedReader = unaskedReaderOf(signal);
-      if (unaskedReader === "list" || unaskedReader === "tick") {
+      if (held !== undefined) {
+        const yieldsToCursor =
+          unaskedReader === "list" || unaskedReader === "tick";
         const steps = cloudEpicTasksCursorReadSteps(identity);
-        cursorReadCrossings.set(
+        firstPageBlocks.set(
           signal,
-          () => cloudEpicTasksCursorReadSteps(identity) !== steps,
+          () =>
+            firstPageHeld(identity) ||
+            (yieldsToCursor &&
+              cloudEpicTasksCursorReadSteps(identity) !== steps),
         );
       }
       const keptUnlessReplaced =
@@ -969,7 +1015,6 @@ export function cloudEpicTasksFirstPageQueryOptions(
           ? answer
           : answerReplacing(keptUnlessReplaced, answer, {
               signal,
-              wasExtended: () => wasCrossedByCursorRead(signal),
               isStale: () =>
                 client.getQueryState(queryKey)?.isInvalidated === true,
             });
@@ -979,6 +1024,7 @@ export function cloudEpicTasksFirstPageQueryOptions(
         // aborted fetch that reverted before committing.
         const taggedPage: ListTasksResponse = { ...page };
         pendingFirstPageCommits.set(taggedPage, {
+          signal,
           facetRead,
           queryClient: client,
           queryKey,

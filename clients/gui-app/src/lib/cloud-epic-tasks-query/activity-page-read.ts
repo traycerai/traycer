@@ -1,3 +1,8 @@
+import {
+  deferHeldFirstPage,
+  completeFirstPageRefresh,
+} from "@/lib/cloud-epic-tasks-query/first-page-refresh";
+import { hasCarriedFacets } from "@/lib/cloud-epic-tasks-query/unasked-first-page-read";
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import {
@@ -126,6 +131,10 @@ export function readPageForActivity(
       if (followsAnother && mayTakeNow(input) && takeable(input) === null) {
         await nextArrival();
       }
+      const query = input.queryClient
+        .getQueryCache()
+        .find({ queryKey: input.queryKey, exact: true });
+      if (query && deferHeldFirstPage(input.identity, query)) return undefined;
       const recent = takeable(input);
       if (recent === null) return readAndShare(input);
       const local = recent.localContribution;
@@ -136,6 +145,7 @@ export function readPageForActivity(
         input.applyLocalContribution?.(local) === false
       )
         return readAndShare(input);
+      if (query && deferHeldFirstPage(input.identity, query)) return undefined;
       takenIdentities.add(input.identity);
       // Dated by its read, so a change made here since then is never undone by
       // an answer that began before it.
@@ -144,6 +154,7 @@ export function readPageForActivity(
         recent.page,
         { updatedAt: recent.beganAt },
       );
+      if (query) completeFirstPageRefresh(query);
       return { status: "success" };
     });
   });
@@ -217,6 +228,18 @@ function nextArrival(): Promise<void> {
   });
 }
 
+/** A receiving window has no record of which counts were carried. */
+function shareablePage(input: ActivityPageRead): ListTasksResponse | undefined {
+  const query = input.queryClient.getQueryCache().find<ListTasksResponse>({
+    queryKey: input.queryKey,
+    exact: true,
+  });
+  const page = query?.state.data;
+  if (!query || !page || !isSettledPage(page) || hasCarriedFacets(query))
+    return undefined;
+  return page;
+}
+
 async function readAndShare(
   input: ActivityPageRead,
 ): Promise<PageReadOutcome | undefined> {
@@ -229,10 +252,8 @@ async function readAndShare(
   if (!isTargetCurrent(input) || !isRecent(beganAt, leadAtStart)) {
     return outcome;
   }
-  const page = input.queryClient.getQueryData<ListTasksResponse>(
-    input.queryKey,
-  );
-  if (page === undefined || !isSettledPage(page)) return outcome;
+  const page = shareablePage(input);
+  if (!page) return outcome;
   const localPeerId = input.expectedLocalPeerId?.() ?? null;
   let read: SharedPageRead;
   if (localPeerId === null) {

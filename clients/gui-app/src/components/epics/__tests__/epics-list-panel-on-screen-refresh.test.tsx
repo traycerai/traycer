@@ -422,17 +422,65 @@ describe("History reads its page while it is on screen", () => {
     await startSelecting();
     const before = server.reads().length;
     fireEvent.click(screen.getByTestId("sidebar-task-history-filter"));
-    await tick(0);
+    await committed(() =>
+      expect(screen.getByTestId("sidebar-task-history-filters")).toBeTruthy(),
+    );
     expect(server.reads()).toHaveLength(before);
     expect(screen.getAllByText("rows-only").length).toBeGreaterThan(0);
 
     fireEvent.keyDown(document, { key: "Escape" });
-    await tick(0);
+    await committed(() =>
+      expect(screen.queryByTestId("sidebar-task-history-filters")).toBeNull(),
+    );
     await press("Cancel");
     await committed(() => expect(server.reads()).toHaveLength(before + 1));
     expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
     await server.settle();
     expect(screen.getAllByText("full").length).toBeGreaterThan(0);
+  });
+
+  it("keeps a renewed selection when a deferred reply lands and reads again on release", async () => {
+    const server = await historyServerWithFacetOmission(onePage);
+    await mountPanel(server, {});
+    render(phoneSidebar(server, true));
+    await server.settle();
+    await startSelecting();
+    const deferred = heldReply(() =>
+      Promise.resolve(
+        settledPoolHistoryPage([row("replacement")], false, undefined),
+      ),
+    );
+    server.serve(deferred.reply);
+    fireEvent.click(screen.getByTestId("sidebar-task-history-filter"));
+    await committed(() =>
+      expect(screen.getByTestId("sidebar-task-history-filters")).toBeTruthy(),
+    );
+    fireEvent.keyDown(document, { key: "Escape" });
+    await committed(() =>
+      expect(screen.queryByTestId("sidebar-task-history-filters")).toBeNull(),
+    );
+    await press("Cancel");
+    await committed(() => expect(server.queryClient.isFetching()).toBe(1));
+    await startSelecting();
+    await press("Select all");
+    expect(document.body.textContent).toContain("1 selected");
+    await deferred.release(server.expectIdle);
+    expect(document.body.textContent).toContain("1 selected");
+    expect(screen.queryAllByText("replacement")).toHaveLength(0);
+    expect(screen.getAllByText("listed").length).toBeGreaterThan(0);
+
+    const beforeRelease = server.reads().length;
+    server.serve(() =>
+      Promise.resolve(
+        settledPoolHistoryPage([row("released")], false, undefined),
+      ),
+    );
+    await press("Cancel");
+    await committed(() =>
+      expect(screen.getAllByText("released").length).toBeGreaterThan(0),
+    );
+    expect(server.reads()).toHaveLength(beforeRelease + 1);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
   });
 
   it("opens picker filters with full counts after a rows-only tick", async () => {
@@ -466,11 +514,12 @@ describe("History reads its page while it is on screen", () => {
     await server.settle();
     const beforeFilter = server.reads().length;
     fireEvent.click(screen.getByRole("button", { name: "Filter" }));
-    await tick(0);
-    expect(server.reads()).toHaveLength(beforeFilter);
-    expect(screen.getByTestId("epics-filter-popover").textContent).toContain(
-      "Mine2",
+    await committed(() =>
+      expect(screen.getByTestId("epics-filter-popover").textContent).toContain(
+        "Mine2",
+      ),
     );
+    expect(server.reads()).toHaveLength(beforeFilter);
   });
 
   it("keeps the full picker rows when its request beats a pending 1.13 tick", async () => {
@@ -504,6 +553,56 @@ describe("History reads its page while it is on screen", () => {
     expect(screen.queryAllByText("late-rows")).toHaveLength(0);
   });
 
+  it.each(["during", "after"] as const)(
+    "picker filters keep Mine 4 when opened %s Show more settles",
+    async (when) => {
+      const server = await historyServerWithFacetOmission(twoPages);
+      const panel = await mountPanel(server, {});
+      const cursor = heldReply(twoPages);
+      server.serve(async (params) => {
+        if (params.cursor !== undefined) return cursor.reply(params);
+        const page = settledPoolHistoryPage(
+          [row("alice"), row("bob"), row("third")],
+          true,
+          "page-two",
+        );
+        if (params.omitFacets !== "all") return page;
+        const { facets: _facets, ...rowsOnly } = page;
+        return rowsOnly;
+      });
+      await tick(15_000);
+      await server.settle();
+      expect(server.reads().at(-1)).toHaveProperty("omitFacets", "all");
+      await showMore();
+      await committed(() =>
+        expect(server.reads().at(-1)?.cursor).toBe("page-two"),
+      );
+
+      render(pickerPanel(server));
+      await committed(() =>
+        expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy(),
+      );
+      if (when === "during") {
+        fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+        await committed(() =>
+          expect(screen.getByTestId("epics-filter-popover")).toBeTruthy(),
+        );
+      }
+      await cursor.release(server.expectIdle);
+      if (when === "after") {
+        fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+        await committed(() =>
+          expect(screen.getByTestId("epics-filter-popover")).toBeTruthy(),
+        );
+      }
+      panel.unmount();
+      await server.settle();
+      expect(screen.getByTestId("epics-filter-popover").textContent).toContain(
+        "Mine4",
+      );
+    },
+  );
+
   it("does not duplicate a pending 1.11 tick when sidebar filters open", async () => {
     const server = await historyServer(onePage);
     await mountPanel(server, {});
@@ -517,11 +616,13 @@ describe("History reads its page while it is on screen", () => {
     server.serve(pendingTick.reply);
     const before = server.reads().length;
     await tick(15_000);
-    expect(server.reads()).toHaveLength(before + 1);
     fireEvent.click(screen.getByTestId("sidebar-task-history-filter"));
-    await tick(0);
-    expect(server.reads()).toHaveLength(before + 1);
+    await committed(() =>
+      expect(screen.getByTestId("sidebar-task-history-filters")).toBeTruthy(),
+    );
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
     await pendingTick.release(server.expectIdle);
+    expect(server.reads()).toHaveLength(before + 1);
     expect(screen.getAllByText("tick-row").length).toBeGreaterThan(0);
   });
 
@@ -560,8 +661,7 @@ describe("History reads its page while it is on screen", () => {
     expect(screen.getByTestId("history-filter-drawer").textContent).toContain(
       "more",
     );
-    await tick(15_000);
-    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
+    expect(screen.getByText("older")).toBeTruthy();
   });
 
   it("keeps a page just read when shown, and reads it at the next tick", async () => {
