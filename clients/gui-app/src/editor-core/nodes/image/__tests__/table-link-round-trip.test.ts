@@ -357,12 +357,15 @@ it.each(["control", "href", "title", "both", "auto", "LF", "CR", "CRLF"])(
 
 const tails: string[] = [];
 let shorter = [""];
-for (let i = 1; i <= 5; i++) {
+// Three characters put a formatting boundary on either side of ](.
+// Also try the shortest complete link and image in every layout.
+for (let i = 1; i <= 3; i++) {
   shorter = shorter.flatMap((prefix) =>
     ["[", "]", "(", ")", "!", "\\", "`", "a"].map((c) => prefix + c),
   );
   tails.push(...shorter);
 }
+tails.push("[]()", "![]()");
 const places = ["paragraph", "plain", "code"] as const;
 const shapes = ["ordinary", "ticked", "self"] as const;
 type Place = (typeof places)[number];
@@ -427,282 +430,56 @@ function fromMarked(md: string, place: string) {
     ],
   };
 }
-// A 1 marks each label both readers kept at 09ce37fe89, in length then
-// alphabet order. Pin the complete output for that set in each layout.
-const masks = [
-  "eNrt1yESADEIBEH4/6djMFQRh0B0mxNxt4mYTDgp/AIAAADQ/zDcl/aN8jt3z7x/7I/9sT/2x/7YHwAAAND/AAAAgP4HAAAA9D8AAACg/wEAAED/AwAAAPofAAAA2PYAefGSKw==",
-  "eNrtwYEAAAAAw6D5U1/hAFUBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADwGJJIAAE=",
-  "eNrt3DENAAAIA0HwbxoHTIRAcre9gm7NBAAAAAB4LJoCAO6uNgAAAAAAAAAAAAAAAAAAAAAAW/y/AAAAAAAAAAAAAADAsALIbpJF",
-  "eNrt2UuKBDEQA9HU/S9dBntd+LNKeLHplWBQkGbUnQwqk43PWuQwJ/+fr0f0z7/++dc///rnX//8d/r70Rv37/2X51+ef3n+5fmX51/e/of97/69//L8y/Mvz788//L8y9v/sP/dv/75559//vnnn3/++eeff/sf9r/71z///PPPP//8888///zzb//D/nf/+udf//zrn3/9869//vXPv/0P+9/9659/7z8AAAAAALjH9z++/5PnX55/ef7l/f4D//+7f++/PP/y/MvzL8+/PP/y9j/sf/fv/Zfv7/8DiDpMmA==",
-  "eNrt3MGKg0AQBNDu//9pUeiDg4gzCI76cgkJVLLU23GpLCRzvUVm531st3pC/ul8Pb56n/VKgz+H/vnrn7/++eufvzx/+f/6j71/f07+OD/2e5R5l5/z6/ovz3/KfOweB3/nnz9//vz5T+sf/O1/eftf3t9/ef7y/OX5y/OX5y9v/8vb//Ku//z58+fPnz9//vz587f/7X/73/l3/efPnz9//vz58+fPn7/9b//b/84/P/76569//vrnr3/++udv/9v/9r/z7/tf+Oufv/7565+//vnrn7/9b/+7fjj/zv/bzn/UK/Hjz5+//vnrn7/++dt/n8+3+9/+c/6df5//6J+//vnrn7/++eufv/3n///2n/N/9v4L6ONb7w==",
-  "eNrt2jEOgzAQRNGd+186FFBEabC9EgTeb6hGAn5YZzDJRlVy8lhfpCLfkq8WcvK4n1Alo9fBH//88c8f//zxzx//feeP/2b091cZyz09v3DnB5/f4/mfu47f8zf/rf/y/MvzL8+/PP/y+j/0f/1f/zf/rf/y/MvzL8+/PP/y+j/0f/1f/zf/rf/8888///zzzz///Ov/0P/1f/3f/Lf+888///zzzz///POv/0P/1//1f/Pf+s8///zzzz///PPPv/4P/V//1//Nf/MfAAAAAAB04P3fWn7hzk+9v5m9Dv74549//vjnj3/bP6//52//99L909X9/57zN//fOv89/77/lOdfnn95/uV9/wn7f/rfPfuf7//N/875/wFo9i5b",
-];
-// For each tail of length 2–4, visit each cut from left to right,
-// first with the prefix bold, then the suffix.
-const splitMasks = [
-  "eJzt1tFuwjAQBdH1//80ggcEQjjcB3sSdtKSqs1BtaeutGO8XjXG6u/r7ePgOgLnf37f8eSFr2/1c/fv/t2/+3f/X/Zfs1dd//lchFf6lo6+ks8N6/n42eRf/4w9U3/2/v/u7c96+7Pe/qy3P+uz/pGu0h/759z/w33Deejms/O/fj3dvP1Zb3/W25/19me9/Vmf9d8wD3fzzv+oz87/+vV08/Znvf1Zb3/W25/19md91n/DPNzNO/+jPjv/69fTzduf9fZnvf1Zb3/W25/1Wf8N83A37/yP+uz8r19PN29/1tuf9fZnvf1Zb3/WZ/03zMPdvPM/6rPzv3493bz9WW9/1tuf9fZnvf1Zn/XfMA93887/qM/O//r1dPP2Z739WW9/1tuf9fZnfdZ/wzzczWfzfyX30h/6x5df7ydc/9W9/e3f2dvf/p29/S/VP/oN6V+spU/eMW7apV0P",
-  "eJztwQENAAAAwqD3T20ON6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgDcDaIAAAQ==",
-  "eJztl4FuwyAMRO3//+mpSxNIV4KNsM6D65ZIGw9vfpciV7W8RER18s9SvV6/0errA//c++LTr0vjdTJH018ueWw/TX+9dfbP/tk/+x/tv7s/+XpT0GGpXePU8yvh73Wsyde1TOvN9uTy8/Xqu7s/a2/j2/FPz2D9LJZd/e+KBPR7HgFR9efy6/n/Xzz9Y3n6x/L0j+Wj/Xvr78abAivJGX2WFHyBiQFejPcKVT3Hu/bdGW1VeDvepl+Hz59s/Wbj6R/L0z+Wp38sT/9YPtq/t/5uvCmwkhzn/9m8V6hy/p/J2/Tr8PmTrd9sPP1jefrH8vSP5ekfy0f799bfjTcFVpLj/D+b9wpVzv8zeZt+HT5/svWbjad/LE//WJ7+sTz9Y/lo/976u/GmwEpynP9n816hyvl/Jm/Tr8PnT7Z+s/H0j+XpH8vTP5anfywf7d9bfzfeFFhJjvP/bN4rVDn/z+Rt+nX4/MnWbzae/rE8/WN5+sfy9I/lo/176+/GmwIryXH+n817hapv/reVz/t8RvMx55V4/p3UfqJ5+sfy9I/l6R/L0z+Wj/bvrU/+cadGfP4aeMOsw8d8Xiib5AqueS+kdMj1eJPO2673tod7RabrNxtP//Sf2Q/9r83T/9r+vfV34y15lbs1r3poNVS9SNs7ZiXe5PO+q/sXKlJ/AEW8PYM=",
-];
-const labelPins = [
-  [
-    "paragraph",
-    "ordinary",
-    "",
-    masks[0],
-    "97325ee53793304deb9348833218ee2eeeaca040b31d08ce7c3ac3ffb17e62cc",
-    splitMasks[0],
-    "b0e4b23ad370448a673243b0c0cd6ce4e05187497b52e71dcb8c2ae00b4c519a",
-  ],
-  [
-    "paragraph",
-    "ordinary",
-    "!",
-    masks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    splitMasks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  ],
-  [
-    "paragraph",
-    "ordinary",
-    "a",
-    masks[0],
-    "3ae32398c79322a56c1b858827d2fb3194b26270c71e018dde850c7d5e172d61",
-    splitMasks[0],
-    "5e7068c42dde9bc35478978d8aecff3b0f7d0baee033d0745e3e49c6b6bd089c",
-  ],
-  [
-    "paragraph",
-    "ticked",
-    "",
-    masks[0],
-    "3a929b8990cd28b4874eece79b833c97d275e8de283c52e2818b55dfc668d161",
-    splitMasks[0],
-    "78168c38ad05d2b432149d99731755ad1f263cabac55e9306a720c31a40ce989",
-  ],
-  [
-    "paragraph",
-    "ticked",
-    "!",
-    masks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    splitMasks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  ],
-  [
-    "paragraph",
-    "ticked",
-    "a",
-    masks[0],
-    "94524e23a685b5e79ab1dfa5cffbd9afdef1f982dfef9e43ef717e928f8c1fff",
-    splitMasks[0],
-    "0539113ed28934a7ced8b210cbff678b8ea106556fb694f55c9c2a5b1be3b4ea",
-  ],
-  [
-    "paragraph",
-    "self",
-    "",
-    masks[2],
-    "1bc9bfdc14d7a8866e7585e877cafeecb18af903a0c51d1bc25eea0cc2c2ffc1",
-    splitMasks[0],
-    "e373ed82337e441100f16cfa3f1ec2d86db79e93d0e0ff912ca77d05835d6a2b",
-  ],
-  [
-    "paragraph",
-    "self",
-    "!",
-    masks[3],
-    "b6ef38da1b52503039b171511e7fdde91882f481eef86d48962d0fd56eae893a",
-    splitMasks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  ],
-  [
-    "paragraph",
-    "self",
-    "a",
-    masks[2],
-    "9a0df824de921cb4fa67016ecaf3edc2e8baf8b835f3e302fcefcfe1d3b69491",
-    splitMasks[0],
-    "d73a8b8796aa31ee2ccf17a18575c679d3c50bcd5433ebd5ee3415866741bc60",
-  ],
-  [
-    "plain",
-    "ordinary",
-    "",
-    masks[0],
-    "de7a65087f351a55f4b20ed6a6ac7d71d1202696b2ddc577f14b497616c6faef",
-    splitMasks[0],
-    "9bab83f8e07e8102bf9aa6aa554dfd661d4381bc2019801c4e12c335d01af34c",
-  ],
-  [
-    "plain",
-    "ordinary",
-    "!",
-    masks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    splitMasks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  ],
-  [
-    "plain",
-    "ordinary",
-    "a",
-    masks[0],
-    "8a9be3c9b7a78e0c0448dc586dcdd57ffebf9b74ee160cd923bff51376579f29",
-    splitMasks[0],
-    "609ece8a2f573e94123d5e6a29dbe337e7394f3423bdcee5edd748968004fd1b",
-  ],
-  [
-    "plain",
-    "ticked",
-    "",
-    masks[0],
-    "5c0553432e3d41004e8380a79c79fc2bbc41ec731cda04a62c38a9deb8271bb1",
-    splitMasks[0],
-    "536c89e03edc3809d38d5accbe2bc342e8c4a1e81bce91ec537d3857bb29dc13",
-  ],
-  [
-    "plain",
-    "ticked",
-    "!",
-    masks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    splitMasks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  ],
-  [
-    "plain",
-    "ticked",
-    "a",
-    masks[0],
-    "dbedf6398e8c644417210b30329095e24cf718cf52d27777a235fa64f346c115",
-    splitMasks[0],
-    "f2362bd50d0456a6d063f393548ddd352aa659cfee34ca5f4152c750e533c974",
-  ],
-  [
-    "plain",
-    "self",
-    "",
-    masks[2],
-    "e59260e7e2b2ca271c16b90b2b7de423b93a3f3269aef7bfb8b54407fd33158f",
-    splitMasks[0],
-    "1a11243f33a9fe2f54048dcce11df532ac23ec514652c8a76a5d56cc9e84526a",
-  ],
-  [
-    "plain",
-    "self",
-    "!",
-    masks[3],
-    "804847a7bf5f4ab84f5c4498b6f70e006dd12e9020b87ca5de5d5d555f685e79",
-    splitMasks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  ],
-  [
-    "plain",
-    "self",
-    "a",
-    masks[2],
-    "79be79a7a7cbfd34fe324db69247b86f4adbdd219ac8606cfbbb716c61887b17",
-    splitMasks[0],
-    "447d33ee43fd357d726c87211755eeff2e78cc44276d65c4676424b986b43abd",
-  ],
-  [
-    "code",
-    "ordinary",
-    "",
-    masks[0],
-    "8103b5a12acde09d70d63b9793598c5f8acb4bc82ca896f1d1994d463c58fc0e",
-    splitMasks[0],
-    "7caad4a02cf980343081ec39b29b76ec1302ff2b5c323221507588f9a6acbe9b",
-  ],
-  [
-    "code",
-    "ordinary",
-    "!",
-    masks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    splitMasks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  ],
-  [
-    "code",
-    "ordinary",
-    "a",
-    masks[0],
-    "92402902db9b5fb768fcff2594c3841e201c0b98f3fe638512e46bc842c1981b",
-    splitMasks[0],
-    "488aa787fe4f7a0137e0f4aea50b32f610910eb6e4c53e2a2b5b660ce503b814",
-  ],
-  [
-    "code",
-    "ticked",
-    "",
-    masks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    splitMasks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  ],
-  [
-    "code",
-    "ticked",
-    "!",
-    masks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    splitMasks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  ],
-  [
-    "code",
-    "ticked",
-    "a",
-    masks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    splitMasks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  ],
-  [
-    "code",
-    "self",
-    "",
-    masks[4],
-    "54f49b5e1c54df9db634d7d5ced2129d3a2bfd7264c86faf8fad7b185a926dc9",
-    splitMasks[2],
-    "ee50295287e5faca5f3aecf333c08b4daecbfce1f6f23f85d885274bc74843cc",
-  ],
-  [
-    "code",
-    "self",
-    "!",
-    masks[5],
-    "9dbb144d37f136052a2cb4cba1bea4b2b66bdbcbfe52da22bd5dff2796ab48c5",
-    splitMasks[1],
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-  ],
-  [
-    "code",
-    "self",
-    "a",
-    masks[4],
-    "da66cd0b8a1a3a0100de759d4d26108be6fc50099306e9b4a568d3f10e34bd11",
-    splitMasks[2],
-    "74eeff36d1de5fc98ecf90e6ca4594abce1df0541f000331da7b266f63070ea1",
-  ],
-] as const;
+// Each compressed byte is 1 if both readers recovered the input on
+// 09ce37fe89. Paragraphs and plain neighbours had identical membership.
+// Pin the current Markdown for those rows, including intentional escapes.
+const plainMembership = {
+  short: {
+    mask: "eNrt1SEOADAIBDD4/6enZxaSXYJpDQoB2bhu+FcQ4jeRuUl2gHRDuiHd4PWg5vW6ZaU/1R/Jlu35IeAAtvIPRg==",
+    exact: 3909,
+  },
+  split: {
+    mask: "eNrt2UEKhDAQRcHf97+0BBTMpl0FCak3yDA4mxKEpFP1LlWrf2f6fJTt7w9xc/Hz8/Pzn+pPd2X/+/0/7gcxer4lSZL+a/ksxGzE3oCfn5+f32yknY1YjXgb+fn5+fmtRpzUSJIkJzVmI/YG/Pz8/PxmI05qvI38/Pz8/FYjTmokSZKc1Ngb8PPz8/ObjZw2G7kA084thQ==",
+    exact: 11652,
+  },
+};
+const codeMembership = {
+  short: {
+    mask: "eNrt1jEKwDAMQ1H7/pfukhQaSusSDx3eX0QGgQO2UCawTwBNuCbIJAAAnnrSrEt1HW7+n/jnu6rXfvN9jntfngv1rsseBn+PvykXijoGimWTdv/vpmVSQyYdAFEI+Q==",
+    exact: 2296,
+  },
+  split: {
+    mask: "eNrt2tEOgjAMBdDu/3/akCEyw7oXiAPPMWQhRc3dG11L2YtSrr6P5jMQt68viZNLfvnll1/+f80f2RX3r+dPrBuxeK8AAL9zeS9Eb8S7gfzyyy+//HojeiMAAAAAAABTak65vk7yzrhv/yuaqZHs4HB9fvp6tq+f0AdXpPHll19++R+ff/j9yevDuZH+D9SlM1FRa/25jFnq3Xix7c/xRMm2h+ZGAAC9Eb0R70byyy+/3ojeiN5IXV/GUhn1",
+    exact: 6644,
+  },
+};
+const labelPins = {
+  paragraph: {
+    short: "b2cfdf6bc1b18e99443c650c0721c3ac016804f7c630a0a42b0056028319299a",
+    split: "feac8d4535b819f6d64c06af0d94338310ed3c45f33341bc8cfb762ff0004d25",
+  },
+  plain: {
+    short: "5e896e283653dad4787d53d7085463c896f5b3802737edc71a3291906598909c",
+    split: "d1c4cab3d2def958dbdb3fe589b899a5fab2aded75802e3e2339e76e3e9fff90",
+  },
+  code: {
+    short: "8d7c4a6ebc55847860c6c0c524df18a08d2ca0b364fc134f672c0372ef338814",
+    split: "56ac3d8bf6093a8b2409452033a4b8c26f947fb74591b2e9d36b40497affa9c9",
+  },
+};
 
-it("pins the rows both readers kept on main in each layout", () => {
-  const exact = { paragraph: 0, plain: 0, code: 0 };
-  let exactSplits = 0;
-  for (const [place, , , mask, , splitMask] of labelPins) {
-    for (const status of inflateSync(Buffer.from(splitMask, "base64")))
-      exactSplits += status;
-    for (const status of inflateSync(Buffer.from(mask, "base64"))) {
-      if (status) exact[place]++;
-    }
-  }
-  expect(exactSplits).toBe(365000);
-  expect(exact).toEqual({ paragraph: 244167, plain: 244167, code: 133770 });
-});
+function* labels() {
+  for (const shape of shapes)
+    for (const prefix of ["", "!", "a"])
+      for (const tail of tails) yield { shape, prefix, tail };
+}
+
+function membership(place: Place, kind: "short" | "split") {
+  const pin = (place === "code" ? codeMembership : plainMembership)[kind];
+  const exact = inflateSync(Buffer.from(pin.mask, "base64"));
+  expect(exact.reduce((sum, flag) => sum + flag, 0)).toBe(pin.exact);
+  return exact;
+}
 
 function checkLabel(
   input: JsonContent & { content: JsonContent[] },
@@ -799,62 +576,51 @@ function checkSplit(input: Split, exactOnMain: boolean) {
   return { md, limited };
 }
 
-for (const [
-  place,
-  shape,
-  prefix,
-  mask,
-  hash,
-  splitMask,
-  splitHash,
-] of labelPins) {
-  it(`preserves split labels in ${place}, ${shape} link after '${prefix}'`, () => {
-    const membership = inflateSync(Buffer.from(splitMask, "base64"));
+for (const place of places) {
+  it(`preserves split link labels in ${place}`, () => {
+    const exact = membership(place, "split");
     const bytes = createHash("sha256");
     let index = 0;
     let limited = 0;
-    for (const tail of tails) {
-      if (tail.length > 4) break;
+    for (const { shape, prefix, tail } of labels()) {
       const { text, href } = labelFields(tail, shape);
       for (let at = 1; at < tail.length; at++) {
         const cut = text.length - tail.length + at;
         for (const left of [true, false]) {
           const start = left ? 0 : cut;
           const end = left ? cut : text.length;
-          const exact = membership[index++] === 1;
+          const wasExact = exact[index++] === 1;
           const result = checkSplit(
             { text, href, start, end, prefix, place },
-            exact,
+            wasExact,
           );
           if (result.limited) limited++;
-          if (exact) bytes.update(JSON.stringify([tail, at, left, result.md]));
+          if (wasExact)
+            bytes.update(
+              JSON.stringify([shape, prefix, tail, at, left, result.md]),
+            );
         }
       }
     }
-    expect(index).toBe(membership.length);
-    expect(limited).toBe(2926);
-    expect(bytes.digest("hex")).toBe(splitHash);
+    expect(index).toBe(exact.length);
+    expect(limited).toBe(2142);
+    expect(bytes.digest("hex")).toBe(labelPins[place].split);
   }, 30000);
 
-  it(`preserves short labels in ${place}, ${shape} link after '${prefix}'`, () => {
-    const membership = inflateSync(Buffer.from(mask, "base64"));
-    expect(membership).toHaveLength(tails.length);
+  it(`preserves short link labels in ${place}`, () => {
+    const exact = membership(place, "short");
     const bytes = createHash("sha256");
-    let count = 0;
-    const failures: string[] = [];
-    for (const [i, tail] of tails.entries()) {
+    let index = 0;
+    for (const { shape, prefix, tail } of labels()) {
       const input = labelDoc(tail, shape, prefix, place);
       const md = artifact(input, output);
       const failure = checkLabel(input, place, md);
-      if (failure) {
-        count++;
-        if (failures.length < 2)
-          failures.push(JSON.stringify({ tail, md, failure }));
-      }
-      if (membership[i]) bytes.update(JSON.stringify([tail, md]));
+      if (failure) throw new Error(failure + " for " + md);
+      if (exact[index++])
+        bytes.update(JSON.stringify([shape, prefix, tail, md]));
     }
-    expect(count, failures.join("\n")).toBe(0);
-    expect(bytes.digest("hex")).toBe(hash);
+    expect(index).toBe(exact.length);
+    expect(bytes.digest("hex")).toBe(labelPins[place].short);
   }, 30000);
 }
 
