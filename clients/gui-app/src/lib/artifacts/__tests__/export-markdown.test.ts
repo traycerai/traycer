@@ -1,11 +1,10 @@
 import { unzipSync } from "fflate";
-import { it, expect } from "vitest";
+import { it, expect, vi } from "vitest";
 import { jsonContentToArtifactMarkdown } from "@traycer/protocol/common/json-content-serializer";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { artifactDocumentBundle as bundle } from "@/editor-core/artifact-document-bundle";
 import { guiReader } from "@/editor-core/__tests__/artifact-ingest-readers";
 import { createArtifactExport } from "../artifact-export";
-import { prepareMarkdown } from "../export-markdown";
 import { exported, paragraph, text } from "./export-fixtures";
 
 const edge = [text("a"), text("!", "bold")];
@@ -161,7 +160,7 @@ it.each(cases)(
       id: "leaf",
       title: "Note",
       parentId: "root",
-      ...prepareMarkdown(doc),
+      markdown,
     };
     const common = { format: "markdown", archiveTitle: "Pages" } as const;
     const single = await createArtifactExport({
@@ -183,6 +182,18 @@ it.each(cases)(
     ).toEqual(new Uint8Array(await single.blob.arrayBuffer()));
   },
 );
+
+it("skips parsing when every eligible block already has the page spelling", () => {
+  const reader = vi.spyOn(bundle.markdownManager, "parse");
+  try {
+    expect(
+      exported(paragraph(text("One")), paragraph(text("Two", "bold"))),
+    ).toBe("One\n\n**Two**");
+    expect(reader).not.toHaveBeenCalled();
+  } finally {
+    reader.mockRestore();
+  }
+});
 
 it("keeps working blocks and their original separators around a repair", () => {
   const before = paragraph(docs);

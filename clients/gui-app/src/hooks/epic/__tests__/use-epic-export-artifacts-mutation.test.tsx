@@ -33,6 +33,7 @@ vi.mock("@/lib/files/saved-file-toast", () => ({
   toastSavedFile: vi.fn(),
 }));
 
+const anySignal: unknown = expect.any(AbortSignal);
 const track = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/analytics", async (importOriginal) => {
@@ -334,6 +335,7 @@ describe("useEpicRecoveryExportArtifacts", () => {
       "immediate",
     );
     expect(createArtifactExport).toHaveBeenCalledWith({
+      signal: anySignal,
       artifacts: [
         { id: "spec", title: "Spec", parentId: null, markdown: "a**!**" },
         { id: "ticket", title: "Ticket", parentId: "spec", markdown: "a**!**" },
@@ -385,6 +387,7 @@ describe("useEpicRecoveryExportArtifacts", () => {
       "immediate",
     );
     expect(createArtifactExport).toHaveBeenCalledWith({
+      signal: anySignal,
       artifacts: [
         { id: "spec", title: "Spec", parentId: null, markdown: "# body" },
         { id: "ticket", title: "Ticket", parentId: "spec", markdown: "# body" },
@@ -463,6 +466,7 @@ describe("useEpicRecoveryExportArtifacts", () => {
         await exportWithout(["Second"], 3);
 
         expect(createArtifactExport).toHaveBeenCalledExactlyOnceWith({
+          signal: anySignal,
           artifacts: [
             { id: "First", title: "First", parentId: null, markdown: "# body" },
             { id: "Third", title: "Third", parentId: null, markdown: "# body" },

@@ -8,6 +8,7 @@ import type * as Y from "yjs";
 import { artifactDocumentBundle as bundle } from "@/editor-core/artifact-document-bundle";
 import { createIsolatedMarked } from "@/lib/markdown/isolated-marked";
 
+export const maxCheckedFiles = 100;
 const fileLimit = 32768;
 const blockLimit = 2048;
 const maxBlocks = 256;
@@ -70,9 +71,23 @@ function withinBudget(doc: JSONContent, original: string): boolean {
   );
 }
 
+function pageSpelling(block: JSONContent): string {
+  return jsonContentToArtifactMarkdown(
+    { type: "doc", content: [block] },
+    { platform: "POSIX", mentionFormat: "llm" },
+  );
+}
+
 function choose(doc: JSONContent, original: string) {
   const blocks = doc.content ?? [];
   if (!blocks.length || !withinBudget(doc, original)) return null;
+  // Only a block within the replacement limit can change the rendered file.
+  const differs = blocks.some((block, i) => {
+    if (!selfContained(block)) return false;
+    const current = base.renderNodeToMarkdown(block, doc, i);
+    return current.length <= blockLimit && pageSpelling(block) !== current;
+  });
+  if (!differs) return null;
   const before = schema.nodeFromJSON(base.parse(original));
   if (before.childCount !== blocks.length) return null;
   const expected = [];
@@ -86,10 +101,7 @@ function choose(doc: JSONContent, original: string) {
       }
       if (base.renderNodeToMarkdown(block, doc, i).length > blockLimit)
         return null;
-      const page = jsonContentToArtifactMarkdown(
-        { type: "doc", content: [block] },
-        { platform: "POSIX", mentionFormat: "llm" },
-      );
+      const page = pageSpelling(block);
       if (page.length > blockLimit) return null;
       renderer.replacements.set(i, page);
       expected.push(stored);
@@ -124,19 +136,7 @@ function verifyFile(markdown: string, expected: Node[]) {
 
 export function serializeArtifactMarkdown(fragment: Y.XmlFragment): string {
   const doc = bundle.snapshot(fragment);
-  return verifiedMarkdown(doc, base.serialize(doc));
-}
-
-// Keep local checks out of the read deadline. Only strings travel from
-// a completed read to the archive, never a room or a live editor document.
-export function prepareMarkdown(doc: JSONContent) {
-  const markdown = base.serialize(doc);
-  if (!withinBudget(doc, markdown) || !doc.content?.some(selfContained))
-    return { markdown };
-  return { markdown, markdownInput: JSON.stringify(doc) };
-}
-
-export function verifiedMarkdown(doc: JSONContent, original: string): string {
+  const original = base.serialize(doc);
   try {
     const selected = choose(doc, original);
     if (!selected) return original;
@@ -150,9 +150,8 @@ export function verifiedMarkdown(doc: JSONContent, original: string): string {
   }
 }
 
-// Ready bodies can all arrive in one task. Give the browser a turn between
-// documents without keeping their leases open across the yield.
-export function yieldBetweenExports(): Promise<void> {
+// A resolved promise alone cannot let the browser paint between ready pages.
+export function yieldExportTurn(): Promise<void> {
   return new Promise((resolve) => {
     const { port1, port2 } = new MessageChannel();
     port1.onmessage = () => {

@@ -1,5 +1,5 @@
+import { maxCheckedFiles } from "./export-markdown";
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
-import { prepareMarkdown } from "./export-markdown";
 import { abortCauseOf } from "@traycer-clients/shared/auth/request-abort";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type {
@@ -24,6 +24,7 @@ import { displayTitle } from "@/lib/display-title";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 import { waitUnlessAborted } from "@/lib/wait-unless-aborted";
 import {
+  serializeArtifactMarkdown,
   type ArtifactExportFormat,
   type ArtifactExportSource,
 } from "./artifact-export";
@@ -172,14 +173,14 @@ function openPlan(
 interface BodyReadOptions {
   signal: AbortSignal;
   park: () => boolean;
-  format: ArtifactExportFormat | undefined;
+  serialize: (fragment: Y.XmlFragment) => string;
 }
 
 async function readBody(
   client: ExportStreamClient,
   entry: ExportBodyIdentity & { readonly epicId: string },
   options: BodyReadOptions,
-): Promise<SerializedBody | null | typeof BODY_RETRY> {
+): Promise<string | null | typeof BODY_RETRY> {
   const request = { ...entry, identityGuard: null };
   const open = (): Promise<BodyRead> => {
     options.signal.throwIfAborted();
@@ -195,16 +196,12 @@ async function readBody(
   return reopened === BODY_MOVED ? null : reopened;
 }
 
-type SerializedBody = Pick<
-  ArtifactExportSource,
-  "markdown" | "markdownInput" | "pdfBody"
->;
-type BodyRead = SerializedBody | null | typeof BODY_MOVED | typeof BODY_RETRY;
+type BodyRead = string | null | typeof BODY_MOVED | typeof BODY_RETRY;
 
 function waitForBody(
   session: IStreamSession,
   entry: ExportBodyIdentity,
-  { signal, park, format }: BodyReadOptions,
+  { signal, park, serialize }: BodyReadOptions,
 ): Promise<BodyRead> {
   const result = Promise.withResolvers<BodyRead>();
   let doc: Y.Doc | null = null;
@@ -217,12 +214,7 @@ function waitForBody(
       const fragment = doc.getXmlFragment(
         artifactBodyFragmentName(entry.artifactId),
       );
-      const snapshot = artifactDocumentBundle.snapshot(fragment);
-      result.resolve(
-        format === "pdf"
-          ? { markdown: null, pdfBody: JSON.stringify(snapshot) }
-          : prepareMarkdown(snapshot),
-      );
+      result.resolve(serialize(fragment));
     } catch {
       result.resolve(null);
     }
@@ -361,6 +353,18 @@ export async function readArtifactExportBodies({
   readonly rememberProgress: RememberExportProgress | undefined;
   readonly signal: AbortSignal;
 }): Promise<IndexedArtifactExport> {
+  // The plan includes unreadable bodies. Their completion order cannot affect spelling.
+  const markdown =
+    sources.length > maxCheckedFiles
+      ? artifactDocumentBundle.markdown.serialize.bind(
+          artifactDocumentBundle.markdown,
+        )
+      : serializeArtifactMarkdown;
+  const serialize =
+    format === "pdf"
+      ? (fragment: Y.XmlFragment) =>
+          JSON.stringify(artifactDocumentBundle.snapshot(fragment))
+      : markdown;
   const artifacts: ArtifactExportSource[] = sources.map((source) => ({
     ...source,
     markdown: null,
@@ -416,13 +420,16 @@ export async function readArtifactExportBodies({
         const body = await readBody(
           client,
           { epicId, artifactId: source.id, authorityEpoch },
-          { signal: bodySignal, park, format },
+          { signal: bodySignal, park, serialize },
         );
         bodySignal.throwIfAborted();
         if (body === BODY_RETRY) {
           pending.add(entry);
         } else if (body !== null) {
-          artifacts[index] = { ...source, ...body };
+          artifacts[index] =
+            format === "pdf"
+              ? { ...source, markdown: null, pdfBody: body }
+              : { ...source, markdown: body };
           read += 1;
         }
       })

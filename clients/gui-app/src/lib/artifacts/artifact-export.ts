@@ -17,7 +17,7 @@ import type {
   TDocumentDefinitions,
 } from "pdfmake/interfaces";
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
-import { verifiedMarkdown, yieldBetweenExports } from "./export-markdown";
+import { yieldExportTurn } from "./export-markdown";
 
 export type ArtifactExportFormat = "markdown" | "pdf";
 
@@ -37,8 +37,6 @@ export interface ArtifactExportSource {
    * contributes no file.
    */
   readonly markdown: string | null;
-  /** Stored blocks for the Markdown check after the read completes. */
-  readonly markdownInput?: string;
   /** Hosted PDF input retains the attachment hashes that Markdown omits. */
   readonly pdfBody?: string;
   /**
@@ -876,21 +874,12 @@ async function buildExportFiles(
         `Artifact "${artifact.title}" is unavailable for export.`,
       );
     }
-    if (request.format === "pdf") {
-      files.set(filenames[index], await pdfBytes(artifact, body, request));
-      continue;
-    }
-    if (files.size > 0) {
-      await yieldBetweenExports();
-      request.signal?.throwIfAborted();
-    }
-    let markdown = body;
-    if (artifact.markdownInput !== undefined) {
-      const doc: unknown = JSON.parse(artifact.markdownInput);
-      if (artifactDocumentBundle.isJsonContent(doc))
-        markdown = verifiedMarkdown(doc, body);
-    }
-    files.set(filenames[index], new TextEncoder().encode(markdown));
+    files.set(
+      filenames[index],
+      request.format === "pdf"
+        ? await pdfBytes(artifact, body, request)
+        : new TextEncoder().encode(body),
+    );
   }
   request.signal?.throwIfAborted();
   return files;
@@ -917,6 +906,10 @@ export async function createArtifactExport(
     throw new Error("No artifacts could be exported.");
   }
   if (request.archive) {
+    if (request.format === "markdown" && files.size > 1) {
+      await yieldExportTurn();
+      request.signal?.throwIfAborted();
+    }
     const { zipSync } = await import("fflate");
     return {
       blob: new Blob([zipSync(Object.fromEntries(files))], {

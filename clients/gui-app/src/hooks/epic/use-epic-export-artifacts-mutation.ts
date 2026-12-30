@@ -28,8 +28,11 @@ import {
   serializeArtifactMarkdown,
   type ArtifactExportFormat,
 } from "@/lib/artifacts/artifact-export";
+import {
+  maxCheckedFiles,
+  yieldExportTurn,
+} from "@/lib/artifacts/export-markdown";
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
-import { yieldBetweenExports } from "@/lib/artifacts/export-markdown";
 import { arrangeArtifactExport } from "@/lib/artifacts/artifact-export-selection";
 import { exportIsTheRemedy } from "@/lib/epic-export-remedy";
 import {
@@ -368,9 +371,15 @@ function useWholeListExport(source: "host" | "recovery") {
                     : `“${artifact.title}”, nested under “${nestedUnder}”, is still loading.`,
                 );
               };
+              const serialize =
+                input.format === "pdf" || picked.length > maxCheckedFiles
+                  ? artifactDocumentBundle.markdown.serialize.bind(
+                      artifactDocumentBundle.markdown,
+                    )
+                  : serializeArtifactMarkdown;
               for (const artifact of picked) {
                 if (input.format === "markdown" && serialized.length)
-                  await yieldBetweenExports();
+                  await yieldExportTurn();
                 checkAuthority();
                 // A stale menu must not try to lease an object artifact as a Markdown body.
                 const records = epicHandle.store.getState().artifacts.byId;
@@ -414,12 +423,7 @@ function useWholeListExport(source: "host" | "recovery") {
                   checkAuthority();
                   serialized.push({
                     ...artifact,
-                    markdown:
-                      input.format === "pdf"
-                        ? artifactDocumentBundle.markdown.serialize(
-                            hold.fragment,
-                          )
-                        : serializeArtifactMarkdown(hold.fragment),
+                    markdown: serialize(hold.fragment),
                   });
                 } finally {
                   // Before the next materialize, so at most one body is resident -
@@ -437,6 +441,7 @@ function useWholeListExport(source: "host" | "recovery") {
               }
               const output = await createArtifactExport({
                 artifacts: serialized,
+                signal: admission.signal,
                 format: input.format,
                 archive: input.archive,
                 archiveTitle: input.archiveTitle ?? firstArtifact.title,
