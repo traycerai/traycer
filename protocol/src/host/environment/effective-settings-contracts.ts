@@ -234,6 +234,25 @@ export type HostEffectiveDeclarativeSettings = z.infer<
   typeof hostEffectiveDeclarativeSettingsSchema
 >;
 
+/** Configured variable names the host reports as OpenCode connections. */
+export const KNOWN_OPENCODE_ENV_TO_PROVIDER_ID: Readonly<
+  Record<string, string>
+> = Object.freeze({
+  OPENCODE_API_KEY: "opencode",
+  ANTHROPIC_API_KEY: "anthropic",
+  OPENAI_API_KEY: "openai",
+  OPENROUTER_API_KEY: "openrouter",
+  GEMINI_API_KEY: "google",
+  GOOGLE_GENERATIVE_AI_API_KEY: "google",
+  XAI_API_KEY: "xai",
+  GROQ_API_KEY: "groq",
+  MISTRAL_API_KEY: "mistral",
+  DEEPSEEK_API_KEY: "deepseek",
+  TOGETHER_API_KEY: "togetherai",
+  CEREBRAS_API_KEY: "cerebras",
+  HF_TOKEN: "huggingface",
+});
+
 /**
  * Volatile probe telemetry explicitly EXCLUDED from `snapshotHash`.
  */

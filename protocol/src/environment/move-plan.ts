@@ -33,6 +33,7 @@ import {
   hostEffectiveDeclarativeSettingsSchema,
   hostEffectiveProviderOptionsSchema,
   MAX_EFFECTIVE_CLI_CUSTOM_PATHS,
+  KNOWN_OPENCODE_ENV_TO_PROVIDER_ID,
   type HostEffectiveCliSelection,
   type HostEffectiveDeclarativeSettings,
   type HostEffectiveMcpServer,
@@ -1705,9 +1706,18 @@ function collectSourceSnapshotRows(
     hid: string | null,
     label: string,
     val: string,
+    category: "depart" | "keep",
   ): void => {
     rows.push({
-      ...makeRow(mode, kind, key, hid, label, val, aft(val)),
+      ...makeRow(
+        category,
+        kind,
+        key,
+        hid,
+        label,
+        val,
+        category === "keep" ? val : null,
+      ),
       os: hostOs,
     });
   };
@@ -1735,11 +1745,11 @@ function collectSourceSnapshotRows(
 
   for (const k of Object.keys(d.variables).sort(compareCodeUnits)) {
     const val = d.variables[k];
-    if (val !== undefined) emitOs("variable", `var:${k}`, null, k, val);
+    if (val !== undefined) emitOs("variable", `var:${k}`, null, k, val, mode);
   }
   if (d.shell !== null) {
     const s = shellText(d.shell);
-    emitOs("shell", "shell", null, `Shell · ${s}`, s);
+    emitOs("shell", "shell", null, `Shell · ${s}`, s, mode);
   }
 
   const telemetryPathVersions = telemetry?.detectedPathVersions ?? {};
@@ -1823,15 +1833,20 @@ function collectSourceSnapshotRows(
       cli !== undefined &&
       (mode === "keep" ||
         cli.selection !== "bundled" ||
+        cli.line !== undefined ||
         cli.pinnedVersion !== null)
     ) {
+      // A team's pack pin ends with membership. The computer's selection
+      // (including a managed major line) survives the owner change.
+      const losesPin =
+        mode === "depart" &&
+        cli.selection === "bundled" &&
+        cli.pinnedVersion !== null;
       const text =
         cli.selection === "bundled"
           ? cli.pinnedVersion !== null
             ? `Managed · ${cli.pinnedVersion}`
-            : mode === "depart"
-              ? "Managed · Latest"
-              : "Managed"
+            : "Managed"
           : (cli.path ?? "PATH");
       const ver =
         cli.selection !== "bundled" &&
@@ -1839,11 +1854,19 @@ function collectSourceSnapshotRows(
         Object.hasOwn(telemetryPathVersions, cli.path)
           ? (telemetryPathVersions[cli.path] ?? null)
           : null;
-      const lbl = mode === "keep" ? `${hName} CLI · ${text}` : `${hName} CLI`;
+      const lbl = losesPin ? `${hName} CLI` : `${hName} CLI · ${text}`;
       rows.push({
-        ...makeRow(mode, "cli", `cli:${id}`, id, lbl, text, aft(text)),
+        ...makeRow(
+          losesPin ? "depart" : "keep",
+          "cli",
+          `cli:${id}`,
+          id,
+          lbl,
+          text,
+          losesPin ? null : text,
+        ),
         beforeDetail: ver,
-        afterDetail: mode === "keep" ? ver : null,
+        afterDetail: ver,
       });
     }
 
@@ -1879,6 +1902,7 @@ function collectSourceSnapshotRows(
           id,
           `${hName} · ${k}`,
           val ?? MOVE_UNSET_TEXT,
+          val === null ? "keep" : mode,
         );
       }
     }
@@ -2391,9 +2415,7 @@ function planToCloudEnvironment(
     if (explicitDest !== undefined) {
       dEnabled = explicitDest;
     } else if (firstMoveToPersonal) {
-      const baseDefault =
-        DEFAULT_ENABLED_HARNESS_IDS.has(id) ||
-        dest.harnessesWithArtifacts.has(id);
+      const baseDefault = DEFAULT_ENABLED_HARNESS_IDS.has(id);
       dEnabled = sEnabled;
       if (sEnabled !== baseDefault) {
         movedEnablement = true;
@@ -2412,12 +2434,11 @@ function planToCloudEnvironment(
         putItem("provider_enabled", id, "any", { enabled: sEnabled }, false);
       }
     } else {
-      dEnabled = OPT_IN_ONLY_HARNESS_IDS.has(id)
-        ? false
-        : DEFAULT_ENABLED_HARNESS_IDS.has(id) ||
-            dest.harnessesWithArtifacts.has(id)
-          ? true
-          : sEnabled;
+      // Only a move from Local to Personal retains the local switch.
+      // A team boundary clears it. Accounts, options and keys aren't switches.
+      dEnabled = isFromLocalToPersonal
+        ? sEnabled
+        : DEFAULT_ENABLED_HARNESS_IDS.has(id);
     }
     destOff.set(id, !dEnabled);
     if (!movedEnablement && sEnabled !== dEnabled) {
@@ -2811,6 +2832,31 @@ function planToCloudEnvironment(
     for (const mpId of [...sLocal.keys()].sort(compareCodeUnits)) {
       const loc = sLocal.get(mpId);
       if (loc === undefined) continue;
+      // An env-backed connection exists only as long as one of its
+      // configured keys does. Provider overrides take precedence over globals.
+      if (
+        id === "opencode" &&
+        loc.sourceKind === "env" &&
+        !Object.entries(KNOWN_OPENCODE_ENV_TO_PROVIDER_ID).some(
+          ([name, provider]) => {
+            if (provider !== mpId) return false;
+            const providerValue =
+              dEnv.get(name) ??
+              (sEnv[name] === null || isFromLocalToPersonal
+                ? sEnv[name]
+                : undefined);
+            const value =
+              providerValue !== undefined
+                ? providerValue
+                : (dest.variables.get(name) ??
+                  (isFromLocalToPersonal
+                    ? sourceDeclarative.variables[name]
+                    : undefined));
+            return !!value?.trim();
+          },
+        )
+      )
+        continue;
       const destCloud = dMprovs.get(mpId);
       const sVis = loc.hidden ? "Hidden" : "Shown";
       if (destCloud !== undefined) {
