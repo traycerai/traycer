@@ -6,10 +6,11 @@ import type {
   RecordFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import type { OpenChatRangeResponse } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
-import { createTurnReducer } from "./turn-manifests";
+import { createTurnReducer, precedesIndex } from "./turn-manifests";
 import { createTurnReadPlanner } from "./turn-record-reads";
 import {
   installTurnPublication,
+  skeletonOrdinalByRowId,
   type TranscriptWindow,
   type OrdinalRange,
 } from "./transcript-window";
@@ -46,6 +47,7 @@ export interface TurnSession {
     activeTurnId: string | null,
     required: readonly number[],
   ): number | null;
+  indexed(window: TranscriptWindow): TranscriptWindow;
   evicted(window: TranscriptWindow): TranscriptWindow;
   disconnect(window: TranscriptWindow): TranscriptWindow | undefined;
   rest(): void;
@@ -91,7 +93,7 @@ export function createTurnSession(
     reconnect = false;
     for (const run of snapshot.openingRows ?? [])
       next = apply(next, { kind: "offer", bodies: run });
-    return next;
+    return indexed(next);
   }
   function frame(
     window: TranscriptWindow,
@@ -184,6 +186,47 @@ export function createTurnSession(
       for (; index < batch.length; index++) reads.sendFailed(batch[index]);
     }
   }
+  function indexed(window: TranscriptWindow): TranscriptWindow {
+    const {
+      skeletonComplete,
+      invalidated,
+      recordParts,
+      epoch,
+      indexRevision,
+      turnLayout,
+    } = window;
+    // A final chunk can end at the opening row count even if a later part
+    // was read after an append. Wait for the matching index deltas.
+    if (
+      !state ||
+      reconnect ||
+      !turnLayout ||
+      !skeletonComplete ||
+      invalidated ||
+      recordParts?.length
+    )
+      return window;
+    const index = skeletonOrdinalByRowId(window.skeleton);
+    const absent = new Map<string, Set<string>>();
+    for (const { turnId, rowId } of turnLayout.rows) {
+      if (index.has(rowId)) continue;
+      // Only targets are from this subscription. A frozen previous host
+      // can have a much higher revision at the very same epoch.
+      const target = state.targets.get(turnId)?.manifest.placement;
+      if (target && !precedesIndex(target, window)) continue;
+      const rows = absent.get(turnId) ?? new Set<string>();
+      rows.add(rowId);
+      absent.set(turnId, rows);
+    }
+    if (!absent.size) return window;
+    const next = apply(window, { kind: "prune", epoch, indexRevision, absent });
+    sendReads(
+      reads.release(
+        [...absent.keys()].filter((id) => !next.turns?.published.has(id)),
+      ),
+    );
+    return next;
+  }
   function evicted(window: TranscriptWindow): TranscriptWindow {
     if (
       !state ||
@@ -217,6 +260,7 @@ export function createTurnSession(
     range,
     declare,
     plan,
+    indexed,
     evicted,
     disconnect,
     rest() {

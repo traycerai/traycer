@@ -1,3 +1,4 @@
+import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { expect, it, vi } from "vitest";
 import { openChatSubscribeWindowedServerFrameSchemaV183 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
@@ -564,6 +565,204 @@ it("freezes the picture and renews the subscription when an index part runs back
     const state = handle.store.getState();
     expect(state.transcriptWindow.turns?.frozen.has(turnId)).toBe(true);
     expect(state.messages[0]).toBe(before);
+  } finally {
+    handle.dispose();
+  }
+});
+
+it.each(["detailed", "focused"])(
+  "discards only missing rows of a complete replacement index in %s",
+  (view) => {
+    const harness = createWindowedHarness();
+    const callbacks = harness.callbacks();
+    const store = harness.handle.store;
+    const window = () => store.getState().transcriptWindow;
+    const rows = () => window().turnLayout?.rows.map((r) => r.rowId);
+    const original = opening();
+    const index =
+      view === "focused"
+        ? { focusedIndex: { ruleVersion: BOTS_VIEW_RULE_VERSION } }
+        : {};
+    function attach(ids: string[], from: number, revision: number) {
+      callbacks.onConnectionStatus("reconnecting", null, null, null);
+      callbacks.onSubscribeAttempt?.();
+      callbacks.onConnectionStatus("open", null, null, null);
+      const tail = ids.slice(from);
+      const turns = tail.map((id, i): TurnManifest => ({
+        ...group("v"),
+        turnId: "t/" + id,
+        order: [{ kind: "message", id, tag: "v" }],
+        placement: {
+          epoch: 1,
+          indexRevision: revision,
+          rows: [
+            {
+              rowId: "assistant:" + id,
+              ordinal: from + i,
+              hidden: false,
+              context: {},
+            },
+          ],
+        },
+      }));
+      callbacks.onRecordFrame?.({
+        ...original,
+        snapshot: {
+          ...original.snapshot,
+          ...index,
+          activeTurn: null,
+          runStatus: "idle",
+          rowCount: ids.length,
+          recordIndexRevision: revision,
+          turns,
+          liveTurnIds: [],
+          tail: {
+            ...empty,
+            fromOrdinal: from,
+            messages: tail.map((id) =>
+              assistantWithBlocks(id, 4, id, [
+                {
+                  type: "text",
+                  blockId: id + "-text",
+                  timestamp: 4,
+                  text: id,
+                  status: "completed",
+                  providerNotice: null,
+                },
+              ]),
+            ),
+            recordTags: {
+              messages: Object.fromEntries(tail.map((id) => [id, "v"])),
+              events: {},
+            },
+          },
+        },
+      });
+    }
+    function check(ids: string[]) {
+      expect(window().skeletonComplete).toBe(true);
+      expect(rows()).toEqual(ids.map((id) => "assistant:" + id));
+      expect(store.getState().messages.map((m) => m.messageId)).toEqual(ids);
+    }
+    try {
+      attach(["x", "y"], 0, 90);
+      callbacks.onSkeletonChunk(indexPart(90, ["x", "y"]));
+      check(["x", "y"]);
+      attach(["x"], 0, 1);
+      expect(rows()).toContain("assistant:y");
+      callbacks.onSkeletonChunk(indexPart(1, ["x"]));
+      check(["x"]);
+      expect(window().turns?.frozen.size).toBe(0);
+      expect(
+        harness.turnRequests.some(
+          (f) => f.kind === "readTurn" && f.request.turnId === "t/y",
+        ),
+      ).toBe(false);
+      attach(["x", "y", "z", "w"], 0, 2);
+      callbacks.onSkeletonChunk(indexPart(2, ["x", "y", "z", "w"]));
+      attach(["x", "w"], 2, 1);
+      const part = indexPart(1, ["x"]);
+      callbacks.onSkeletonChunk({
+        ...part,
+        chunk: { ...part.chunk, isFinal: false },
+      });
+      expect(rows()).toHaveLength(4);
+      const end = indexPart(1, ["w"]);
+      callbacks.onSkeletonChunk({
+        ...end,
+        chunk: { ...end.chunk, fromOrdinal: 1 },
+      });
+      check(["x", "w"]);
+      attach([], 0, 1);
+      callbacks.onSkeletonChunk(indexPart(1, []));
+      check([]);
+      let seed = 4871;
+      function next() {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed;
+      }
+      const universe = ["a", "b", "c", "d", "e", "f", "g", "h"];
+      for (let i = 0; i < 32; i++) {
+        const ids = universe.filter(() => next() % 3 !== 0);
+        for (let j = ids.length - 1; j > 0; j--) {
+          const k = next() % (j + 1);
+          [ids[k], ids[j]] = [ids[j], ids[k]];
+        }
+        const revision = next() % 40;
+        attach(ids, 0, revision);
+        callbacks.onSkeletonChunk(indexPart(revision, ids));
+        check(ids);
+      }
+    } finally {
+      harness.handle.dispose();
+    }
+  },
+);
+it("keeps an unindexed append while the final chunk is ahead of index replay", () => {
+  const { deliver, callbacks, handle } = store();
+  try {
+    const extra = group("z");
+    extra.turnId = "t/next";
+    extra.order = [{ kind: "message", id: "z", tag: "z" }];
+    extra.placement = {
+      epoch: 1,
+      indexRevision: 2,
+      rows: [
+        { rowId: "assistant:next", ordinal: 1, hidden: false, context: {} },
+      ],
+    };
+    deliver({
+      ...manifest(extra),
+      bodies: {
+        messages: [assistantWithBlocks("z", 5, "next", [])],
+        events: [],
+        recordTags: { messages: { z: "z" }, events: {} },
+      },
+    });
+    callbacks.onSkeletonChunk(indexPart(2, ["turn-1"]));
+    const w = handle.store.getState().transcriptWindow;
+    expect(w.skeletonComplete).toBe(true);
+    expect(w.rowCount).toBe(1);
+    expect(w.records.messages.has("z")).toBe(true);
+  } finally {
+    handle.dispose();
+  }
+});
+
+it("retires only the missing slice of a retained owner", () => {
+  const { deliver, callbacks, handle } = store();
+  try {
+    const t = group("a");
+    t.placement.rows.push({
+      rowId: "assistant:turn-1:part:1",
+      ordinal: 1,
+      hidden: false,
+      context: {},
+    });
+    const first = opening();
+    deliver({
+      ...first,
+      snapshot: { ...first.snapshot, rowCount: 2, turns: [t] },
+    });
+    callbacks.onSkeletonChunk(indexPart(1, ["turn-1", "turn-1:part:1"]));
+    callbacks.onSubscribeAttempt?.();
+    deliver({
+      ...first,
+      snapshot: {
+        ...first.snapshot,
+        activeTurn: null,
+        runStatus: "idle",
+        turns: [],
+        liveTurnIds: [],
+        tail: { ...empty, fromOrdinal: 1 },
+      },
+    });
+    callbacks.onSkeletonChunk(indexPart(1, ["turn-1"]));
+    const window = handle.store.getState().transcriptWindow;
+    expect(window.turnLayout?.rows.map((r) => r.rowId)).toEqual([
+      "assistant:turn-1",
+    ]);
+    expect(window.records.messages.has("x")).toBe(true);
   } finally {
     handle.dispose();
   }

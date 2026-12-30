@@ -67,6 +67,12 @@ export type TurnInput =
   | { kind: "offer"; bodies: TurnBodies }
   | { kind: "offerPinned"; entries: readonly TaggedLedgerEntry[] }
   | { kind: "evict"; turnIds: readonly string[] }
+  | {
+      kind: "prune";
+      epoch: number;
+      indexRevision: number;
+      absent: ReadonlyMap<string, ReadonlySet<string>>;
+    }
   | { kind: "reconnect" };
 
 export interface TurnReduction {
