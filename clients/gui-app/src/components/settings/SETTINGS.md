@@ -1279,9 +1279,10 @@ not fold out.
 
 A row's actions are in the **⋯** menu (`panels/sandbox-row-menu.tsx`), the
 state's main one first and **Destroy** last. **Give it another {period}** leads
-on a resting row inside its warning lead, **Retry applying** (or **Repair
-setup** on an older host) after a failed setup, with **Choose another host**
-after **Stop**, and **Add credits** on a frozen row for whoever can add them,
+on a resting row inside its warning lead. After a failed setup, **Retry
+applying** (or **Repair setup** on an older host) leads. Where available,
+**Suspend** comes just before **Stop**, followed by **Choose another host**.
+A frozen row leads with **Add credits** for whoever can add them and
 **Resume** for everyone else. A row waiting for a machine offers only
 **Cancel**. While an action is in flight the row names it and **⋯** opens
 nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads

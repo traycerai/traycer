@@ -1,3 +1,5 @@
+import { useClaimPlacementRead } from "@/hooks/auth/use-team-computers";
+import { ClaimPlacementRow } from "@/components/settings/team/claim-placement-row";
 import { useHostSelectionKey } from "@/components/settings/environment/configuration-source";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { OwnSettingsLabel } from "@/components/settings/environment/host-value-source";
@@ -123,9 +125,15 @@ export function HostOverviewMainTab(
   props: HostOverviewMainTabProps,
 ): ReactNode {
   const serviceConfirms = useOsServiceConfirms(props.service);
+  const local = props.isLocalSettingsHost && props.sandbox === null;
+  const claim = useClaimPlacementRead(props.hostId, local);
   return (
     <HostOverviewTabSections>
-      {props.isLocalSettingsHost && props.sandbox === null ? (
+      {local &&
+      !claim.isLoading &&
+      (claim.data === undefined ||
+        claim.data === null ||
+        claim.data.state === "local") ? (
         <LocalUpgradeCard hostId={props.hostId} hostName={props.hostName} />
       ) : null}
       <HostOverviewAttention
@@ -484,6 +492,12 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
     }
   }
 
+  const content = (
+    <>
+      <span className="min-w-0 wrap-anywhere">{statusText}</span>
+      {control}
+    </>
+  );
   return (
     <div className="shrink-0" data-testid="host-settings-source">
       <HostOverviewRow
@@ -497,8 +511,11 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
           />
         }
       >
-        <span className="min-w-0 wrap-anywhere">{statusText}</span>
-        {control}
+        {props.isLocalSettingsHost && !props.isSandbox ? (
+          <ClaimPlacementRow hostId={props.hostId}>{content}</ClaimPlacementRow>
+        ) : (
+          content
+        )}
       </HostOverviewRow>
     </div>
   );
