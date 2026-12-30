@@ -12,6 +12,7 @@ import {
   boxOf,
   fixture,
   waitForFiniteAnimations,
+  waitForRepaint,
   wheelsDelivered,
   type Box,
 } from "./support/fixtures.ts";
@@ -1103,10 +1104,26 @@ test.describe("on a screen of two pixels for one", () => {
         );
       }),
     );
+    const sendButton = commentBox(page).getByRole("button", {
+      name: /^Send to/,
+    });
+    const { y: before } = await boxOf(sendButton);
     // Wholly off the place it was picked at.
     await section.evaluate((element) => {
       element.style.transform = "translateY(300px)";
     });
+    // The comment box follows its element a moment later, and a press aimed
+    // before it has lands beside the button and sends nothing.
+    const { height: moved } = await onScreen(page, "first", {
+      ...PROFILES,
+      height: 300,
+    });
+    await expect
+      .poll(async () => (await boxOf(sendButton)).y - before)
+      .toBeCloseTo(moved, 0);
+    // The box stands over the board's frame now, which takes a press aimed there
+    // until the window has drawn the box in front of it.
+    await waitForRepaint(page);
 
     await send(page);
 

@@ -934,6 +934,9 @@ const REFUSED_ALONE: Record<string, string> = {
   "a ground that the body takes from the root": `<style>body{background:inherit}</style>`,
   "a ground that the body's own style takes from the root": `<script>document.body.style.background="inherit"</script>`,
   "all that the body takes from the root": `<style>body{all:inherit}</style>`,
+  "a closed shadow written in capitals": `<div style="${BOX}"><template SHADOWROOTMODE="CLOSED">in</template></div>`,
+  "a closed shadow written with its mode spaced out": `<div style="${BOX}"><template shadowrootmode = "closed">in</template></div>`,
+  "a ground colour that the body takes from the root": `<style>body{background-color:inherit}</style>`,
   // In the image the page is in a drawing.
   "a drawing in brackets, in a rule for what is in none": `<style>:is(svg,.none) .card,.card{color:red}</style><div class="card">word</div>`,
   "a dialog open over the page, in a corner": `<dialog id="d" style="margin:auto 0 0 auto;width:60px;height:30px">Hi</dialog><script>d.showModal();d.blur()</script>`,
@@ -941,6 +944,9 @@ const REFUSED_ALONE: Record<string, string> = {
   "a ground picture blended with its colour": `<style>html{height:100%;background:linear-gradient(90deg,#fff,#f80) #37a!important;background-blend-mode:multiply!important}</style>`,
   // Shown twice as large, its shadow is as well: it reaches 140 px.
   "a preview shown larger, whose shadow reaches in": `<iframe srcdoc="Preview" style="position:absolute;left:390px;top:60px;width:25px;height:32px;transform:scale(2);transform-origin:0 0;border:0;box-shadow:-70px 0 0 #ed1837"></iframe>`,
+  "a preview shown wider, whose shadow reaches in": `<iframe srcdoc="Preview" style="position:absolute;left:390px;top:60px;width:25px;height:32px;transform:scale(2,1);transform-origin:0 0;border:0;box-shadow:-70px 0 0 #ed1837"></iframe>`,
+  "a preview shown taller, whose shadow reaches in": `<iframe srcdoc="Preview" style="position:absolute;left:100px;top:270px;width:25px;height:32px;transform:scale(1,2);transform-origin:0 0;border:0;box-shadow:0 -70px 0 #ed1837"></iframe>`,
+  "a hidden box that reflects what shows in it, into the picture": `<div style="position:absolute;top:0;left:60px;visibility:hidden;-webkit-box-reflect:below 30px"><b style="visibility:visible">x</b></div>`,
   "a picture reflected into the picture": `<img src="still.png" style="position:absolute;top:0;left:60px;width:40px;height:20px;-webkit-box-reflect:below 30px">`,
   "a canvas reflected into the picture": `<canvas id="k" width="40" height="20" style="position:absolute;top:0;left:60px;-webkit-box-reflect:below 30px"></canvas><script>k.getContext("2d").fillRect(0,0,40,20)</script>`,
 };
@@ -975,6 +981,10 @@ const DRAWN_ALONE: Record<string, string> = {
     "outline:3px dashed red;outline-offset:5px",
   ),
   "one set of styles with a title": `<style title="a">.c{background:#0a5}</style><div class="c" style="height:40px"></div>`,
+  "a variable of the body's that is named like a ground": `<style>body{--background:inherit}</style>`,
+  "two ground pictures, each blended as usual": `<style>html{height:100%;background:linear-gradient(#f80,#f80),linear-gradient(#07c,#07c)!important;background-blend-mode:normal,normal!important}</style>`,
+  "a part that takes its card's ground": `<style>i{display:block;height:20px;background:inherit}</style><i></i>`,
+  "two sheets with one title": `<style title="a">.c{color:red}</style><style title="a">.d{color:blue}</style>`,
   "a property registered in a sheet": `<style>@property --c{syntax:"<color>";inherits:false;initial-value:green}</style><div style="${BOX};background:var(--c)"></div>`,
   "an open shadow far from the picture": `<div id="h" style="position:absolute;top:800px">far</div><script>h.attachShadow({mode:"open"}).textContent="in"</script>`,
   "registrations that failed": `<script>try{CSS.registerProperty({name:"c"})}catch{}try{document.createElement("input").attachShadow({mode:"closed"})}catch{}</script>`,
@@ -2748,6 +2758,18 @@ test("an element that stands elsewhere in the copy than on the page gets no pict
       300,
       `${above}<pre data-tid="t" style="margin:0;background:#eee">${lines}</pre>`,
     ],
+    [
+      "a part narrower in the copy",
+      "div",
+      0,
+      `${copyHas("--width:40px")}<div data-tid="t" style="margin:40px;width:300px;background:#eee"><b style="display:block;margin:0 auto;width:var(--width,100px);height:40px;background:#ed1837"></b></div>`,
+    ],
+    [
+      "a part lower in the copy",
+      "div",
+      0,
+      `${copyHas("--height:30px")}<div data-tid="t" style="display:flex;align-items:center;margin:40px;width:300px;height:80px;background:#eee"><b style="width:60px;height:var(--height,60px);background:#ed1837"></b></div>`,
+    ],
     ["the box in its place", "div", 0, box("40px")],
     [
       "an element that fills the view",
@@ -2767,6 +2789,8 @@ test("an element that stands elsewhere in the copy than on the page gets no pict
     "a box wider to both sides": "refused",
     "a part wider to one side": "refused",
     "a bar of a chart that stands higher": "refused",
+    "a part narrower in the copy": "refused",
+    "a part lower in the copy": "refused",
     "code cut at both ends, higher": "refused",
     "the box in its place": "drawn",
     "an element that fills the view": "drawn",
@@ -2878,6 +2902,22 @@ test("a part that the copy does not show, or a picked shape that moved in its dr
       ),
     ],
     [
+      // A box in a line of text has no inside, so it cuts nothing off.
+      "a part moved in a line of text that says it cuts",
+      "div",
+      0,
+      `${copyHas("--off:37px")}${card('<span style="overflow:hidden"><b style="display:inline-block;margin-left:var(--off,0px);width:40px;height:20px;background:#ed1837"></b></span>')}`,
+    ],
+    [
+      // What shows of a list begins inside its borders.
+      "a list with a thick border, cut at its foot",
+      "div",
+      0,
+      card(
+        '<div style="overflow:auto;width:150px;height:80px;border:20px solid #bbb"><p style="height:100px;margin:0;background:#9cf">One</p></div>',
+      ),
+    ],
+    [
       "a wide line",
       "line",
       0,
@@ -2923,6 +2963,8 @@ test("a part that the copy does not show, or a picked shape that moved in its dr
     "a part wholly under another": "refused",
     "a picture that fills its box": "drawn",
     "parts cut by a box around them": "drawn",
+    "a part moved in a line of text that says it cuts": "refused",
+    "a list with a thick border, cut at its foot": "drawn",
     "a wide line": "drawn",
     "a shape used again": "drawn",
     "a shape in a drawing with round corners": "drawn",
@@ -3039,8 +3081,9 @@ test("a pick with parts gets no picture under an effect on it, in it or around i
       "words picked in a drawing, with no part of their own",
       "foreignobject",
       0,
+      // The label's own part is in the picture, and tells nothing of the words.
       drawing(
-        `<foreignObject data-tid="t" x="20" y="20" width="120" height="30">Paid</foreignObject>${label}`,
+        '<foreignObject data-tid="t" x="20" y="20" width="120" height="30">Paid</foreignObject><foreignObject x="80" y="50" width="40" height="30"><div>Sum</div></foreignObject>',
       ),
     ],
     [
@@ -3048,6 +3091,20 @@ test("a pick with parts gets no picture under an effect on it, in it or around i
       "rect",
       0,
       drawing(`${bar}${label}`),
+    ],
+    [
+      "a card in a section with a filter that changes nothing",
+      "div",
+      0,
+      section("filter:brightness(1)", card(orders, "")),
+    ],
+    [
+      "a bar of a chart that is faded itself",
+      "rect",
+      0,
+      drawing(
+        '<rect data-tid="t" x="60" y="30" width="40" height="60" fill="#07c" style="opacity:.5"/>',
+      ),
     ],
     [
       "words in a faded section",
@@ -3077,6 +3134,8 @@ test("a pick with parts gets no picture under an effect on it, in it or around i
     "a bar that a mask fades out in its chart": "refused",
     "a bar that its chart cuts by a clip around it": "refused",
     "a bar that its chart cuts by a clip in the copy alone": "refused",
+    "a card in a section with a filter that changes nothing": "refused",
+    "a bar of a chart that is faded itself": "refused",
     "words picked in a drawing, with no part of their own": "refused",
     "a bar of a chart with a label beside it": "drawn",
     "words in a faded section": "drawn",
@@ -3402,6 +3461,47 @@ test("a box that the copy cannot have gets no picture also where no element of i
       above(stuck("height:20px;outline:130px solid #0a5", "HEAD")),
     ],
     [
+      "the outline of a stuck head, set off from it",
+      "div",
+      5,
+      above(
+        stuck(
+          "height:20px;outline:2px solid #0a5;outline-offset:130px",
+          "HEAD",
+        ),
+      ),
+    ],
+    [
+      "words that hang below a stuck box shown larger",
+      "div",
+      5,
+      `<div style="transform:scale(2);transform-origin:0 0;width:100px">${stuck("height:5px;white-space:pre", "1\n2\n3\n4")}</div><div style="height:100px"></div>${card("<p>Body</p>")}<div style="height:600px"></div>`,
+    ],
+    [
+      // It has no size to tell how large it is shown, and what it is in has.
+      "the outline of a stuck box of no height, shown larger",
+      "div",
+      5,
+      `<div style="transform:scale(2);transform-origin:0 0;width:100px;height:5px">${stuck("height:0;outline:60px solid #0a5", "")}</div><div style="height:60px"></div>${card("<p>Body</p>")}<div style="height:600px"></div>`,
+    ],
+    [
+      "a stuck head with a drawing in it, far above",
+      "div",
+      5,
+      above(
+        stuck(
+          "height:20px",
+          '<svg width="16" height="16"><rect width="16" height="16"/></svg>',
+        ),
+      ),
+    ],
+    [
+      "a stuck head with an empty element in it, far above",
+      "div",
+      5,
+      above(stuck("height:20px", "Head<i></i>")),
+    ],
+    [
       "a closed shadow written in a page a person comments on",
       "div",
       0,
@@ -3464,6 +3564,11 @@ test("a box that the copy cannot have gets no picture also where no element of i
     "a part before a stuck foot that a transform moves up": "refused",
     "the shadow of a stuck head's words": "refused",
     "the outline of a stuck head": "refused",
+    "the outline of a stuck head, set off from it": "refused",
+    "words that hang below a stuck box shown larger": "refused",
+    "the outline of a stuck box of no height, shown larger": "refused",
+    "a stuck head with a drawing in it, far above": "drawn",
+    "a stuck head with an empty element in it, far above": "drawn",
     "a closed shadow written in a page a person comments on": "refused",
     "a plain card of an html page": "drawn",
     "the shadow of a stuck head, far above": "drawn",
