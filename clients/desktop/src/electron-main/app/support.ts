@@ -6,7 +6,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
-  stat,
+  lstat,
   readFile,
   rm,
   writeFile,
@@ -887,8 +887,8 @@ export class DesktopSupportService {
         .map(async (candidate) => {
           // A candidate we cannot stat is left alone: removing it would be
           // acting on an age nothing established.
-          const modifiedAt = await stat(candidate)
-            .then((stats) => stats.mtimeMs)
+          const modifiedAt = await lstat(candidate)
+            .then((stats) => (stats.isDirectory() ? stats.mtimeMs : null))
             .catch(() => null);
           if (modifiedAt === null || modifiedAt > cutoff) return;
           await rm(candidate, { recursive: true, force: true }).catch(

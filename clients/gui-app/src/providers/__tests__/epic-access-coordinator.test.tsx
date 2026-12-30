@@ -637,6 +637,45 @@ describe("EpicAccessCoordinator", () => {
     vi.restoreAllMocks();
   });
 
+  it("keeps another host's settings when the local session reports deletion before the broadcast", async () => {
+    signInTestUser();
+    const handle = registerSession("epic-1");
+    handleHostIds.set(handle, "host-local");
+    handle.store.setState({ durabilityStatus: "local" });
+    seedTabs([{ tabId: "tab-1", epicId: "epic-1", name: "Epic One" }], "tab-1");
+    const settings = useComposerRunSettingsStore.getState();
+    settings.setEpicRunSettings("epic-1", "host-local", TEST_SETTINGS, 1);
+    settings.setEpicRunSettings("epic-1", "host-sibling", TEST_SETTINGS, 1);
+    const { router } = renderCoordinatorAt("/epics/epic-1/tab-1");
+    await act(async () => router.load());
+
+    const closed = observeCoordinatorClose(router);
+    act(() => {
+      handle.store.setState({
+        epicDeleted: {
+          deletedByDisplayName: null,
+          deletedByTraycerUserId: null,
+        },
+      });
+    });
+    await closed.completed;
+    closed.dispose();
+    expect(settings.getEpicRunSettings("epic-1", "host-local")).toBeNull();
+    expect(settings.getEpicRunSettings("epic-1", "host-sibling")).toEqual(
+      TEST_SETTINGS,
+    );
+
+    dispatchScopedDeletedEpicStorageEvent({
+      hostId: "host-local",
+      epicIds: ["epic-1"],
+      hostScopedEpicIds: ["epic-1"],
+      sequence: 40,
+    });
+    expect(settings.getEpicRunSettings("epic-1", "host-sibling")).toEqual(
+      TEST_SETTINGS,
+    );
+  });
+
   it("force-closes the active tab and redirects to landing when the epic is deleted", async () => {
     const handle = registerSession("epic-1");
     handle.store.setState({ durabilityStatus: "cloud" });

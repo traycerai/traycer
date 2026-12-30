@@ -319,7 +319,7 @@ function renderDialog(
   summary: WorktreeWorkspaceSummaryV14,
 ) {
   const onOpenChange = vi.fn();
-  render(
+  const dialog = () => (
     <TooltipProvider>
       <WorktreeScriptsDialog
         open
@@ -327,9 +327,10 @@ function renderDialog(
         target={{ workspacePath: WORKSPACE, summary }}
         context={context}
       />
-    </TooltipProvider>,
+    </TooltipProvider>
   );
-  return { onOpenChange };
+  const { rerender } = render(dialog());
+  return { onOpenChange, rerender: () => rerender(dialog()) };
 }
 
 function applyRepoPrefixOverride(): void {
@@ -491,7 +492,7 @@ describe("<WorktreeScriptsDialog />", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
   });
 
-  it("prefills from the staged override for a new worktree", () => {
+  it("keeps edits to a staged override when the source branch read settles", () => {
     useWorktreeIntentStagingStore.getState().setIntent(
       STAGING_KEY,
       stagedWorktreeIntent({
@@ -500,9 +501,26 @@ describe("<WorktreeScriptsDialog />", () => {
       }),
     );
 
-    renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
-
+    mocks.readScriptsAtRef.mockReturnValue({
+      data: undefined,
+      isSuccess: false,
+      isError: false,
+    });
+    const { rerender } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
     expect(setupDefaultField().value).toBe("echo staged");
+    fireEvent.change(setupDefaultField(), { target: { value: "echo edited" } });
+    mocks.readScriptsAtRef.mockReturnValue({
+      data: { scripts: null },
+      isSuccess: true,
+      isError: false,
+    });
+    rerender();
+    fireEvent.click(saveScriptsButton());
+    const staged =
+      useWorktreeIntentStagingStore.getState().intentByKey[KEY_STRING];
+    expect(staged?.entries[0]).toMatchObject({
+      scripts: { setup: { default: "echo edited" } },
+    });
   });
 
   it("prefills from the SOURCE branch's committed scripts for a new worktree (not the primary checkout)", () => {

@@ -1,3 +1,5 @@
+import { ClaimJoining } from "@/components/settings/team/claim-placement-row";
+import { useClaimPlacementRead } from "@/hooks/auth/use-team-computers";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import {
@@ -91,6 +93,7 @@ import {
   type HostPageReturn,
 } from "@/stores/settings/hosts-page-store";
 import {
+  currentConfirmedMove,
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
@@ -224,6 +227,7 @@ interface HostsPageInventoryData {
   readonly stillLocalHosts: readonly HostListRowItem[];
   readonly latestVersion: string | null;
   readonly knownHostIds: readonly string[];
+  readonly accountAnswered: boolean;
   readonly knownNames: ReadonlyMap<string, string>;
   readonly localHost: SettingsHostScope["host"];
   readonly summaryByHostId: ReadonlyMap<
@@ -389,6 +393,7 @@ function useHostsPageInventory(
   });
   return {
     pick,
+    accountAnswered: !globalScope.isLoading && !globalScope.listsFailed,
     knownNames,
     localHost,
     isPersonalPick,
@@ -922,6 +927,32 @@ function shouldHideHostsDetail(input: {
   );
 }
 
+// The release answers before either the Local row or Personal membership
+// has to exist. The claim can describe the restart, never supply a live host.
+function useJoiningClaim(
+  inventory: HostsPageInventoryData,
+  selectedId: string | null,
+): string | null {
+  const move = useSettingsEnvironmentPickStore(currentConfirmedMove);
+  const joining = move?.joiningClaimName !== undefined;
+  const placement = useClaimPlacementRead(move?.hostId ?? "", joining).data;
+  if (
+    !joining ||
+    !inventory.isPersonalPick ||
+    (selectedId !== null && selectedId !== move.hostId) ||
+    placement?.state !== "wanted" ||
+    placement.generation !== move.commitGeneration ||
+    (inventory.accountAnswered &&
+      !inventory.knownHostIds.includes(move.hostId)) ||
+    inventory.envHosts.some((row) => row.hostId === move.hostId) ||
+    inventory.stillLocalHosts.some(
+      (row) => row.hostId === move.hostId && !row.isOnline,
+    )
+  )
+    return null;
+  return move.joiningClaimName ?? null;
+}
+
 function HostsPageDetailContent(props: {
   readonly hideDetail: boolean;
   readonly showListPane: boolean;
@@ -1137,16 +1168,20 @@ function HostsPageBody(props: {
   );
 
   const title = inventory.isLocalPick ? "Host" : "Hosts";
-  const subtitleText = resolveHostsSubtitleText({
-    isLocalPick: inventory.isLocalPick,
-    isPersonalPick: inventory.isPersonalPick,
-    isTeamPick: inventory.isTeamPick,
-    totalRows,
-    envName: inventory.envName,
-    envHosts: inventory.envHosts,
-    canEdit: inventory.canEdit,
-    detailHostName: detailScope.host?.name ?? null,
-  });
+  const joiningName = useJoiningClaim(inventory, selectedHostId);
+  const subtitleText =
+    joiningName !== null
+      ? "in Personal"
+      : resolveHostsSubtitleText({
+          isLocalPick: inventory.isLocalPick,
+          isPersonalPick: inventory.isPersonalPick,
+          isTeamPick: inventory.isTeamPick,
+          totalRows,
+          envName: inventory.envName,
+          envHosts: inventory.envHosts,
+          canEdit: inventory.canEdit,
+          detailHostName: detailScope.host?.name ?? null,
+        });
 
   const descriptionNode = (
     <HostsPageDescription
@@ -1170,7 +1205,16 @@ function HostsPageBody(props: {
     />
   );
 
-  const detailPane = (
+  const progress =
+    joiningName === null ? null : (
+      <div className="flex min-w-0 flex-col gap-4 p-4">
+        <h2 className="text-base font-semibold wrap-anywhere">{joiningName}</h2>
+        <div role="status" className="rounded-lg border p-3">
+          <ClaimJoining />
+        </div>
+      </div>
+    );
+  const detailPane = progress ?? (
     <HostsPageDetailContent
       hideDetail={hideDetail}
       showListPane={showListPane}
@@ -1243,7 +1287,9 @@ function HostsPageBody(props: {
         title={title}
         description={descriptionNode}
         headerAction={headerAction}
-        mobileListNotice={buildMobileListRecoveryNotice(props.scope)}
+        mobileListNotice={
+          progress ?? buildMobileListRecoveryNotice(props.scope)
+        }
         listPane={listPane}
         detailPane={detailPane}
         onCloseMobileDetail={closeMobileDetail}

@@ -6069,3 +6069,93 @@ it("offers the usual choice for empty provider strings on either side", () => {
     ),
   ).toBe(false);
 });
+
+it.each([
+  "local_to_personal",
+  "personal_to_team",
+  "team_to_personal",
+  "team_to_team",
+] as const)(
+  "separates OpenCode key consent from visibility on %s",
+  (direction) => {
+    const team = direction.endsWith("team");
+    const fromTeam = direction.startsWith("team");
+    const source = makeHostSnapshot(
+      {
+        providerEnabled: { opencode: true },
+        modelProviders: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "openai",
+            origin: "local_native",
+            sourceKind: "api_key",
+            hidden: false,
+          },
+        ],
+      },
+      { openCodeKeyWitness: "a".repeat(64) },
+      {
+        hostId: "host-1",
+        hostOs: "linux",
+        bindingKind: fromTeam
+          ? "team"
+          : direction.startsWith("personal")
+            ? "personal"
+            : "local",
+        environmentId: direction.startsWith("local") ? null : "env-old",
+        teamId: fromTeam ? "11111111-1111-4111-8111-111111111111" : null,
+        sharingGeneration: 1,
+      },
+    );
+    const dest = makeCloudSnapshot({
+      kind: team ? "team" : "personal",
+      label: team ? "Studio" : "Personal",
+      teamId: team ? "22222222-2222-4222-8222-222222222222" : null,
+      modelProviderKeys: [
+        {
+          harnessId: "opencode",
+          modelProviderId: "openai",
+          sourceKind: "api_key",
+        },
+      ],
+    });
+    const ctx = makeContext({
+      direction,
+      sourceEnvironmentId: source.environmentId,
+      sourceTeamId: source.teamId,
+    });
+    const review = parsePlan(computeMovePlan(source, dest, ctx));
+    expect(
+      review.rows.filter((r) => r.settingKind === "model_provider"),
+    ).toMatchObject([
+      {
+        category: "replaced",
+        label: "OpenAI key in OpenCode",
+        after: team ? "Studio's key" : "Personal's key",
+      },
+    ]);
+    expect(review.choosableRowIds).toEqual([
+      "replaced:model-key:opencode::openai",
+    ]);
+    const old = computeMovePlan(
+      { ...source, telemetry: makeTelemetry({}) },
+      dest,
+      ctx,
+    );
+    expect(old.choosableRowIds).toEqual([]);
+    expect(
+      old.rows.find((r) => r.settingKind === "model_provider")?.afterDetail,
+    ).toContain("Update this computer");
+    expect(review.operations).toEqual(old.operations);
+    const edited = computeMovePlan(
+      {
+        ...source,
+        telemetry: makeTelemetry({ openCodeKeyWitness: "b".repeat(64) }),
+      },
+      dest,
+      ctx,
+    );
+    expect(edited.planHash).not.toEqual(review.planHash);
+    expect(edited.sourceSnapshotHash).not.toEqual(review.sourceSnapshotHash);
+  },
+);

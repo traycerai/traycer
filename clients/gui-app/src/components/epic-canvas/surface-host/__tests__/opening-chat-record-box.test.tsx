@@ -5,11 +5,18 @@
  * task moved to new ids, reads. Setup: `chat-tile-startup-handoff-test-support`.
  */
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   installChatTileStartupHandoffHooks,
+  answers,
   queryClient,
   TILE,
   TooltipProvider,
@@ -36,7 +43,8 @@ async function pendingTask(text: string, caret: number) {
   const { registerInitialChatHandoff } =
     await import("@/stores/epics/initial-chat-handoff-store");
   const content = fixture.textDocument("hello");
-  const pending = new PendingTask(`draft-${crypto.randomUUID()}`, () => {
+  const draftId = `draft-${crypto.randomUUID()}`;
+  const pending = new PendingTask(draftId, () => {
     // The box is not given back in these cases.
   });
   const base = fixture.sendingBeginInput(content);
@@ -65,7 +73,8 @@ async function pendingTask(text: string, caret: number) {
   const reservation = (
     await import("@/stores/home/pending-task")
   ).taskReservationsSnapshot();
-  const ids = [...reservation.values()][0];
+  const ids = reservation.get(draftId);
+  if (ids === undefined) throw new Error("Expected this draft reservation");
   holdPendingTaskText(ids.epicId, fixture.textDocument(text));
   holdPendingTaskSelection(ids.epicId, { from: caret, to: caret });
   return {
@@ -127,4 +136,70 @@ describe("a new task's opening box", () => {
     );
     expect(pendingTaskSelection(task.ids.epicId)).toEqual({ from: 5, to: 5 });
   });
+});
+
+it("shows the connecting call on the reserved opening chat before create answers", async () => {
+  answers.showToolbar = true;
+  const task = await pendingTask("Fix the build", 4);
+  const { OpeningChatRecordDock } =
+    await import("@/components/epic-canvas/surface-host/opening-chat-record");
+  const { ThemeProvider } = await import("@/providers/theme-provider");
+  const { useVoiceSessionStore, DEFAULT_CALLED_BOT } =
+    await import("@/stores/voice/voice-session-store");
+  const end = vi.fn();
+  onTestFinished(() =>
+    useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true),
+  );
+  act(() => {
+    useVoiceSessionStore.setState({
+      availability: "live",
+      driver: {
+        start: vi.fn(),
+        startLanding: vi.fn(),
+        end,
+        setMuted: vi.fn(),
+      },
+    });
+    useVoiceSessionStore
+      .getState()
+      .sessionConnecting(task.ids.draftId, DEFAULT_CALLED_BOT);
+  });
+  expect(useVoiceSessionStore.getState().placedFrom).toBeNull();
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ThemeProvider>
+        <TooltipProvider delayDuration={0}>
+          <OpeningChatRecordDock
+            opening={{
+              chat: {
+                userId: task.userId,
+                hostId: task.hostId,
+                epicId: task.ids.epicId,
+                chatId: task.ids.chatId,
+              },
+              tile: {
+                ...TILE,
+                epicId: task.ids.epicId,
+                chatId: task.ids.chatId,
+              },
+            }}
+            environment={null}
+            presented
+            focused
+            composing={false}
+          >
+            {null}
+          </OpeningChatRecordDock>
+        </TooltipProvider>
+      </ThemeProvider>
+    </QueryClientProvider>,
+  );
+  expect(await screen.findByTestId("composer-call-bar")).toBeDefined();
+  const endButton = screen.getByTestId("composer-call-end");
+  await waitFor(() => expect(endButton.closest("[inert]")).toBeNull());
+  fireEvent.click(endButton);
+  expect(end).toHaveBeenCalledOnce();
+  expect(screen.getByTestId("composer-call-state").textContent).toBe(
+    "Calling…",
+  );
 });

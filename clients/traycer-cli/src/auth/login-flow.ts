@@ -52,6 +52,15 @@ export async function runDeviceAuthFlow(
   ctx: CommandContext,
 ): Promise<LoginSuccess> {
   if (isManagedSignIn()) throw managedSignInRefusal();
+  if (ctx.runtime.json && ctx.runtime.noProgress) {
+    throw cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message:
+        "Omit --no-progress so JSON sign-in can show the approval link and code.",
+      details: null,
+      exitCode: 1,
+    });
+  }
   const { authnBaseUrl } = config;
 
   const authorization = await startDeviceAuthorization(
