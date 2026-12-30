@@ -25,6 +25,7 @@ import { useOpenAfterMenu } from "@/components/chat/segments/use-open-after-menu
 import {
   CourierDotsMenuContext,
   useCourierActionPlacement,
+  useCourierActionPopup,
   useCourierDotsMenu,
 } from "@/components/courier/use-courier-action-room";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
@@ -367,13 +368,20 @@ function CourierCreateThreadButton(props: {
 export function CourierBubbleMore(props: {
   readonly entries: ReadonlyArray<CourierBubbleMoreEntry>;
 }): ReactNode {
-  const { size, tooltipBoundary } = useCourierActionLine();
   if (props.entries.length === 0) return null;
   const alone =
     props.entries.length === 1 ? soleEntryButton(props.entries[0]) : null;
   if (alone !== null) return alone;
+  return <MoreMenu entries={props.entries} />;
+}
+
+function MoreMenu(props: {
+  readonly entries: ReadonlyArray<CourierBubbleMoreEntry>;
+}): ReactNode {
+  const { size, tooltipBoundary } = useCourierActionLine();
+  const [open, setOpen] = useCourierActionPopup(size);
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <TooltipWrapper
         label="More"
         side="top"

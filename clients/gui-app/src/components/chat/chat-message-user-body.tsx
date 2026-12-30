@@ -2098,7 +2098,7 @@ interface UserMessageCourierInput {
   readonly author: string;
   /** The send time Message details names; differs from `at` only for an external message. */
   readonly shownSentAt: number;
-  /** The bubble's frame, beside which its actions stand. */
+  /** The bubble's frame anchors its actions. */
   readonly bubble: HTMLElement | null;
 }
 
