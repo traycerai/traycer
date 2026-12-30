@@ -8,7 +8,8 @@ import {
   transfer,
 } from "./chat-tile-transfer-scene";
 import { act, screen } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import * as openingRecord from "@/components/epic-canvas/surface-host/opening-record";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import {
@@ -20,6 +21,29 @@ import {
   setEvictedTileTabSelected,
   setEvictedTilePaneVisible,
 } from "./chat-tile-evicted-send-pane-visibility-state";
+import { emitPaged } from "./chat-tile-focused-jump-scene";
+import { connect, listRows, loadingState } from "./chat-tile-paged-scene";
+
+it("reveals an empty destination without waiting for a list to load", async () => {
+  const transcript = vi.spyOn(openingRecord, "useLiveTranscript");
+  onTestFinished(() => transcript.mockRestore());
+  renderChatTile();
+  const stream = await destination(2);
+  transfer(true);
+  connect(stream);
+  emitPaged(
+    stream,
+    { messages: [], skeleton: [], epoch: 0, focused: true },
+    0,
+    [],
+  );
+  transfer(false);
+  await settleLegendList();
+  expect(loadingState()).toBeNull();
+  expect(listRows()).toBe(0);
+  // The opening must not wait for a mounted list that can never call onLoad.
+  expect(transcript).toHaveLastReturnedWith(["none", expect.anything()]);
+});
 
 it.each(["pane", "tab", "prewarm"])(
   "releases the cover on reveal after a transfer measured out of sight (%s)",

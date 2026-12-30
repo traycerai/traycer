@@ -17,6 +17,15 @@ import {
   renderChatTile,
 } from "./chat-tile-queue-edit-harness";
 
+it("keeps every frame covered or drawn when the transfer ends before the list loads", async () => {
+  renderChatTile();
+  const stream = await destination(2);
+  transfer(true);
+  answer(stream, true, true);
+  transfer(false);
+  await checkFrames(false);
+});
+
 // Vary the handoff across the two views and wire formats. Once the list
 // has measured its rows, a longer delay takes the same path.
 it("keeps Detailed 1.83 visible when the transfer ends a second after layout", async () => {
