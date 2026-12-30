@@ -7,7 +7,7 @@ import {
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { ProvidersDeepLink } from "../providers-deep-link";
+import { HostSettingsEntry } from "../../environment/host-settings-entry";
 import {
   hostScopeFixture,
   hostScopeOptionFixture,
@@ -137,7 +137,7 @@ afterEach(() => {
   useSettingsHostScopeStore.getState().reset();
 });
 
-it("ends a Team link after a cached membership refusal is refused again", async () => {
+it("blocks the remembered editor when a Team membership refusal repeats", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -163,9 +163,9 @@ it("ends a Team link after a cached membership refusal is refused again", async 
   });
   render(
     <QueryClientProvider client={client}>
-      <ProvidersDeepLink shownHostId={null}>
+      <HostSettingsEntry>
         <div>Remembered page</div>
-      </ProvidersDeepLink>
+      </HostSettingsEntry>
     </QueryClientProvider>,
   );
   await waitFor(() => expect(fixture.reads).toEqual(["team-a"]));
@@ -174,8 +174,9 @@ it("ends a Team link after a cached membership refusal is refused again", async 
     pending.reject(refusal());
     await pending.promise.catch(() => undefined);
   });
-  expect(await screen.findByText("Remembered page")).toBeTruthy();
-  expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+  expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
+  expect(screen.queryByText("Remembered page")).toBeNull();
+  expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
 });
 
 it("keeps a Local link when a disabled membership observer has a cached refusal", async () => {
@@ -217,9 +218,9 @@ it("keeps a Local link when a disabled membership observer has a cached refusal"
   });
   render(
     <QueryClientProvider client={client}>
-      <ProvidersDeepLink shownHostId={null}>
+      <HostSettingsEntry>
         <div>Local page</div>
-      </ProvidersDeepLink>
+      </HostSettingsEntry>
     </QueryClientProvider>,
   );
   await waitFor(() =>
@@ -264,9 +265,9 @@ it("keeps waiting for the current membership read when the binding changes", asy
   });
   const page = () => (
     <QueryClientProvider client={client}>
-      <ProvidersDeepLink shownHostId={null}>
+      <HostSettingsEntry>
         <div>Remembered page</div>
-      </ProvidersDeepLink>
+      </HostSettingsEntry>
     </QueryClientProvider>
   );
   const control = render(page());
@@ -283,5 +284,6 @@ it("keeps waiting for the current membership read when the binding changes", asy
     pending.reject(refusal());
     await pending.promise.catch(() => undefined);
   });
-  expect(await screen.findByText("Remembered page")).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
+  expect(screen.queryByText("Remembered page")).toBeNull();
 });

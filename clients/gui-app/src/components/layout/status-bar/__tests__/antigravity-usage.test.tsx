@@ -481,7 +481,6 @@ describe("Antigravity GUI usage capability", () => {
     expect(events).toEqual(["close", "settings"]);
     expect(useProvidersFocusStore.getState()).toMatchObject({
       focusHarnessId: "antigravity",
-      focusHostId: "host-a",
       focusTargetHostId: "host-a",
       focusProfileId: "work",
       focusTab: "usage",

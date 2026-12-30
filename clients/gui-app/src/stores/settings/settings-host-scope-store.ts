@@ -5,6 +5,11 @@ import {
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 
+// A named link selects pendingHostId immediately. Placement supplies only
+// the environment key. Every section must wait on the same selection.
+export const PLACING_HOST = "placing";
+export const SHOWN_HOST = "shown";
+
 export interface SettingsHostSelection {
   readonly hostId: string;
   readonly name: string;
@@ -28,6 +33,8 @@ interface SettingsHostScopeState {
     pick: EnvironmentPick,
     host: SettingsHostSelection | null,
   ) => void;
+  readonly requestEditor: (hostId: string | null) => void;
+  readonly forget: (key: string, hostId: string) => void;
   readonly requestHost: (hostId: string) => void;
   readonly completeHostEntry: (
     host: SettingsHostSelection,
@@ -59,9 +66,9 @@ function retireSupersededEntries(): void {
 }
 
 export const useSettingsHostScopeStore = create<SettingsHostScopeState>(
-  (set) => ({
+  (set, get) => ({
     editing: null,
-    editEnvironment: () => set({ editing: null }),
+    editEnvironment: () => set({ editing: null, pendingHostId: null }),
     editHost: (key, host) =>
       set((state) => ({
         editing: key,
@@ -85,13 +92,31 @@ export const useSettingsHostScopeStore = create<SettingsHostScopeState>(
           pendingHostId: null,
         };
       }),
-    requestHost: (pendingHostId) => {
-      retireSupersededEntries();
-      set({
-        pendingHostId,
-        pendingAct: useSettingsEnvironmentPickStore.getState().startFollow(),
-      });
+    forget: (key, id) =>
+      set((state) => {
+        if (state.hostByEnvironment[key]?.hostId !== id) return state;
+        const hostByEnvironment = { ...state.hostByEnvironment };
+        delete hostByEnvironment[key];
+        return {
+          hostByEnvironment,
+          editing: state.editing === key ? null : state.editing,
+        };
+      }),
+    requestEditor: (id) => {
+      if (id !== null) {
+        beginPlacement(id, true);
+        return;
+      }
+      const picks = useSettingsEnvironmentPickStore.getState();
+      const pick = picks.pick ?? picks.defaultPick;
+      const key = environmentPickValue(pick);
+      const shown = get().hostByEnvironment[key];
+      if (pick.kind === "local")
+        get().editHost(key, { hostId: pick.hostId, name: pick.hostName });
+      else if (shown !== undefined) get().editHost(key, shown);
+      else set({ editing: SHOWN_HOST, pendingHostId: null });
     },
+    requestHost: (id) => beginPlacement(id, get().editing !== null),
     completeHostEntry: (host, pick) =>
       set((state) =>
         state.pendingHostId !== host.hostId
@@ -151,3 +176,13 @@ export const useSettingsHostScopeStore = create<SettingsHostScopeState>(
     },
   }),
 );
+
+function beginPlacement(hostId: string, edit: boolean): void {
+  retireSupersededEntries();
+  const pendingAct = useSettingsEnvironmentPickStore.getState().startFollow();
+  useSettingsHostScopeStore.setState({
+    pendingHostId: hostId,
+    pendingAct,
+    editing: edit ? PLACING_HOST : null,
+  });
+}

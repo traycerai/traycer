@@ -110,7 +110,6 @@ describe("useProfileUsagePresentation Antigravity sign-in", () => {
 
     expect(useProvidersFocusStore.getState()).toMatchObject({
       focusHarnessId: "antigravity",
-      focusHostId: RUN_HOST,
       focusTargetHostId: RUN_HOST,
       focusProfileId: "work",
       focusTab: "usage",

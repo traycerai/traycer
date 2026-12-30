@@ -1,6 +1,6 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { ProvidersDeepLink } from "../providers-deep-link";
+import { HostSettingsEntry } from "../../environment/host-settings-entry";
 import {
   hostScopeFixture,
   hostScopeOptionFixture,
@@ -97,7 +97,7 @@ afterEach(() => {
   useSettingsHostScopeStore.getState().reset();
 });
 
-it("ends a link whose computer moves to a refused Team while the session has no cloud verdict", async () => {
+it("blocks the remembered editor when the computer moves to a refused Team without a cloud verdict", async () => {
   const harness = mountTeamPage({ kind: "host" }, {});
   useAuthStore.setState({
     status: "signed-in",
@@ -124,9 +124,9 @@ it("ends a link whose computer moves to a refused Team while the session has no 
     startSignIn: true,
   });
   const page = () => (
-    <ProvidersDeepLink shownHostId={null}>
+    <HostSettingsEntry>
       <div>Remembered page</div>
-    </ProvidersDeepLink>
+    </HostSettingsEntry>
   );
   const control = render(page(), { wrapper: harness.Wrapper });
   await waitFor(() => expect(hostReads).toEqual(["team-b", "team-a"]));
@@ -137,7 +137,8 @@ it("ends a link whose computer moves to a refused Team while the session has no 
   control.rerender(page());
   // No read of team-b can be made, so its cached refusal ends the wait as a
   // failed read does.
-  expect(await screen.findByText("Remembered page")).toBeTruthy();
-  expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+  expect(await screen.findByRole("button", { name: "Try again" })).toBeTruthy();
+  expect(screen.queryByText("Remembered page")).toBeNull();
+  expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
   expect(hostReads).toEqual(["team-b", "team-a"]);
 });

@@ -534,7 +534,7 @@ function resolveSelectedHostId(input: {
   ) {
     const selected = input.activeStillLocalRow?.hostId ?? input.scopeHostId;
     const match = input.candidateRows.find((row) => row.hostId === selected);
-    return (match ?? input.candidateRows.at(0))?.hostId ?? null;
+    return match?.hostId ?? null;
   }
   if (input.activeStillLocalRow !== null) {
     return input.activeStillLocalRow.hostId;
@@ -678,6 +678,7 @@ function useHostsSelectionAndDetailScope(input: {
 
   useEffect(() => {
     if (
+      presentation.isFiltered ||
       inventory.isLocalPick ||
       activeStillLocalRow !== null ||
       useSettingsHostScopeStore.getState().editing !== null
@@ -699,7 +700,13 @@ function useHostsSelectionAndDetailScope(input: {
       const nextId = candidateRows[0].hostId;
       scope.setHostId(nextId);
     }
-  }, [activeStillLocalRow, candidateRows, inventory.isLocalPick, scope]);
+  }, [
+    activeStillLocalRow,
+    candidateRows,
+    inventory.isLocalPick,
+    scope,
+    presentation.isFiltered,
+  ]);
 
   useConsumeHostReveal({
     mobileDetailVisible: input.mobileDetailVisible,
@@ -1179,19 +1186,7 @@ function HostsPageBody(props: {
       ownOnly={ownOnly}
       listSegment={listSegment}
       reveal={reveal}
-      onQueryChange={(next) => {
-        // Clearing restores the unfiltered bucket containing the shown match,
-        // including one chosen automatically. No match keeps the saved host.
-        if (
-          next.trim() === "" &&
-          selectedRow !== null &&
-          !props.scope.waitingPersonalHost &&
-          props.scope.vanishedSelection === null
-        ) {
-          selectHostById(selectedRow.hostId);
-        }
-        setQuery(next);
-      }}
+      onQueryChange={setQuery}
       onOwnOnlyChange={setOwnOnly}
       onSelectListSegment={selectListSegment}
       onSelectHost={handleSelectListRow}

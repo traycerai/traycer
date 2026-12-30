@@ -4423,7 +4423,7 @@ describe("<HarnessModelPicker />", () => {
       },
     ];
 
-    renderPicker(undefined);
+    renderPicker({ createProfileHostId: "host-b" });
 
     await openPicker();
     fireEvent.click(screen.getByRole("tab", { name: "OpenRouter" }));
@@ -4438,7 +4438,7 @@ describe("<HarnessModelPicker />", () => {
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId: "host-b",
     });
   });
 
@@ -4465,7 +4465,6 @@ describe("<HarnessModelPicker />", () => {
 
     expect(useProvidersFocusStore.getState()).toMatchObject({
       focusHarnessId: "claude",
-      focusHostId: "host-b",
       focusTargetHostId: "host-b",
       focusProfileId: "work-profile",
       startSignIn: false,
@@ -4553,7 +4552,6 @@ describe("<HarnessModelPicker />", () => {
 
     expect(useProvidersFocusStore.getState()).toMatchObject({
       focusHarnessId: "claude",
-      focusHostId: "host-b",
       focusTargetHostId: "host-b",
       focusProfileId: "work-profile",
       startSignIn: true,
@@ -4754,7 +4752,6 @@ describe("<HarnessModelPicker />", () => {
 
     expect(useProvidersFocusStore.getState()).toMatchObject({
       focusHarnessId: "claude",
-      focusHostId: "host-b",
       focusTargetHostId: "host-b",
       focusProfileId: "work-profile",
       startSignIn: true,
@@ -4852,7 +4849,6 @@ describe("<HarnessModelPicker />", () => {
 
     expect(useProvidersFocusStore.getState()).toMatchObject({
       focusHarnessId: "claude",
-      focusHostId: "default-host-1",
       focusTargetHostId: "default-host-1",
       focusProfileId: "work-profile",
     });

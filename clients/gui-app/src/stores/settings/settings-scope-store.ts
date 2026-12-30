@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useLayoutEffect, useRef } from "react";
+import { useProvidersFocusStore } from "./providers-focus-store";
 import { useSettingsHostScopeStore } from "./settings-host-scope-store";
 import { create } from "zustand";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -18,10 +19,10 @@ export interface ScopedProviderLocation {
 /** Navigation is independent of the host selection. */
 interface SettingsScopeState {
   readonly location: {
-    readonly key: string;
+    readonly key: string | null;
     readonly provider: ScopedProviderLocation;
   } | null;
-  readonly save: (key: string, provider: ScopedProviderLocation) => void;
+  readonly save: (key: string | null, provider: ScopedProviderLocation) => void;
   readonly handoffPending: boolean;
   readonly opens: Readonly<Record<ScopedSettingsSection, number>>;
   readonly open: (section: ScopedSettingsSection) => void;
@@ -45,25 +46,46 @@ export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
   endHandoff: () => set({ handoffPending: false }),
   reset: () => {
     useSettingsHostScopeStore.getState().editEnvironment();
+    useProvidersFocusStore.getState().clearFocusHarnessId();
+    useProvidersFocusStore.getState().clearFocusTab();
     set({ location: null, handoffPending: false });
   },
 }));
 
-// A change of page (including the phone's section list) keeps the choice.
-// A tab being promoted from the modal may overlap the outgoing surface.
-let visits = 0;
-function startSettingsVisit(): () => void {
-  visits++;
-  useSettingsScopeStore.getState().endHandoff();
-  return () => {
-    visits--;
-    queueMicrotask(() => {
-      const store = useSettingsScopeStore.getState();
-      if (visits === 0 && !store.handoffPending) store.reset();
-    });
-  };
+/** Only the window knows when a visit ends. A retained pane can outlive
+ * a phone route, and an evicted pane can die before its desktop tab. */
+export function useSettingsVisit(
+  surface: "modal" | "tab" | "route" | null,
+): void {
+  const previous = useRef(surface);
+  useLayoutEffect(() => {
+    const store = useSettingsScopeStore.getState();
+    if (surface !== null) store.endHandoff();
+    else if (previous.current !== null && !store.handoffPending) store.reset();
+    previous.current = surface;
+  }, [surface]);
 }
 
-export function useSettingsVisit(): void {
-  useEffect(startSettingsVisit, []);
+export function hostSegmentOfTab(
+  tab: ProviderTabKey,
+): HostProviderSegment | null {
+  switch (tab) {
+    case "mcp":
+      return "connectors";
+    case "plugins":
+      return "plugins";
+    case "account":
+    case "usage":
+      return "sign-in";
+    case "general":
+      return "cli";
+    case "env":
+      return "env";
+    case "permissions":
+      return "permissions";
+    case "modelProviders":
+      return "model-providers";
+    default:
+      return null;
+  }
 }

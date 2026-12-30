@@ -239,7 +239,7 @@ describe("BotServiceLines", () => {
       stop: { ...SIGN_IN, providerId: "claude-code", profileId: "profile-1" },
       focus: {
         focusHarnessId: "claude",
-        focusHostId: HOST,
+        focusTargetHostId: HOST,
         focusProfileId: "profile-1",
         startSignIn: true,
       },
@@ -249,7 +249,7 @@ describe("BotServiceLines", () => {
       stop: { ...SIGN_IN, providerId: "claude-code" },
       focus: {
         focusHarnessId: "claude",
-        focusHostId: HOST,
+        focusTargetHostId: HOST,
         focusProfileId: null,
         startSignIn: false,
       },
@@ -259,7 +259,7 @@ describe("BotServiceLines", () => {
       stop: SIGN_IN,
       focus: {
         focusHarnessId: null,
-        focusHostId: null,
+        focusTargetHostId: null,
         focusProfileId: null,
         startSignIn: false,
       },

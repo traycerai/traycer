@@ -921,13 +921,17 @@ function useHostCliFocusEffect(args: {
       return;
     }
     if (envItemsReady) {
-      const firstControl =
+      const control =
         optionsContainerRef.current?.querySelector<HTMLElement>(
           focusKey === "provider_options"
-            ? "[data-provider-option]:not(:disabled)"
-            : `[data-provider-option="${CSS.escape(focusKey)}"]:not(:disabled)`,
+            ? "[data-provider-option]"
+            : `[data-provider-option="${CSS.escape(focusKey)}"]`,
         ) ?? null;
-      focusElementOnce(firstControl, signature, lastFocusedSignatureRef);
+      const target = control?.matches(":disabled")
+        ? control.closest<HTMLElement>("[data-settings-row]")
+        : control;
+      if (target !== null && target !== control) target.tabIndex = -1;
+      focusElementOnce(target, signature, lastFocusedSignatureRef);
     }
   }, [
     allPaths,

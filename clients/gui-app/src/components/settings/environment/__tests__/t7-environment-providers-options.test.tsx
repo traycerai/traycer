@@ -4,7 +4,7 @@ import {
 } from "./t7-environment-providers-test-support";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   PROVIDER_PACK_ID,
   harnessIdsForPack,
@@ -32,12 +32,16 @@ import {
   reachableHost,
 } from "./mcp-skills-test-support";
 import {
+  admitCurrentUserToTeamWindow,
   configurationItem,
   hostIdsOf,
+  mountSignedInTeamPage,
+  poolSource,
   registerBorrowableRemoteSession,
+  teamPageSignedIn,
   type TeamPageHarness,
 } from "./team-configuration-test-support";
-import { railButton } from "./team-providers-test-support";
+import { handlers, railButton } from "./team-providers-test-support";
 
 function packPutValues(harness: TeamPageHarness): Array<{
   readonly pinnedVersion: string | null;
@@ -181,6 +185,67 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       "cloud-provider-model-list-timeout-select",
     );
     await waitFor(() => expect(document.activeElement).toBe(timeout));
+  });
+
+  it("focuses and scrolls the model list timeout row for a viewer", async () => {
+    const items: EnvironmentConfigurationItem[] = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "claude",
+        value: { enabled: true },
+        revision: 1,
+      }),
+      configurationItem({
+        kind: "provider_options",
+        key: "claude",
+        value: { catalogProbeTimeoutSeconds: 120 },
+        revision: 2,
+      }),
+    ];
+    const harness = mountSignedInTeamPage(poolSource("viewer"), {
+      ...handlers(() => items),
+      "providers.list": () => {
+        throw new Error("providers.list must not be dialed in cloud mode");
+      },
+      "environment.host.list": () => ({
+        hosts: [{ ...reachableHost, hostId: "host-a", hostLabel: "Mac" }],
+      }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () =>
+        jsonEnvironmentAnswer({
+          overrides: [
+            override("host-a", {
+              catalogProbeTimeoutSeconds: 60,
+            }),
+          ],
+        }),
+    );
+    const scrollIntoView = vi.fn();
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(
+      scrollIntoView,
+    );
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await selectProvider("Claude Code");
+    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Model list timeout: 1 host has its own",
+      }),
+    );
+    await userEvent.click(await screen.findByRole("menuitem"));
+
+    const timeout = await screen.findByTestId(
+      "cloud-provider-model-list-timeout-select",
+    );
+    expect(timeout).toHaveProperty("disabled", true);
+    const row = timeout.closest("[data-settings-row]");
+    expect(row).not.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(row));
+    expect(scrollIntoView).toHaveBeenCalled();
   });
 
   it("names the hosts that differ beside the setting they differ on, and nowhere else", async () => {

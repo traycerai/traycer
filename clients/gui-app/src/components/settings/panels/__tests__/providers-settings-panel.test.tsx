@@ -3680,7 +3680,7 @@ describe("<ProvidersSettingsPanel />", () => {
     cleanup();
     useProvidersFocusStore.setState({
       focusHarnessId: null,
-      focusHostId: null,
+      focusTargetHostId: null,
       focusProfileId: null,
       startSignIn: false,
       focusTab: null,
@@ -3809,7 +3809,6 @@ describe("<ProvidersSettingsPanel />", () => {
     // there. The retained target is what makes the remainder refusable.
     useProvidersFocusStore.setState({
       focusHarnessId: "cursor",
-      focusHostId: null,
       focusTargetHostId: "host-that-needs-reauth",
       focusProfileId: "profile-1",
       startSignIn: true,
@@ -3885,7 +3884,6 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
     expect(useSettingsEnvironmentPickStore.getState().acts).toBe(acts);
-    expect(screen.queryByTestId("providers-deep-link-pending")).toBeNull();
   });
 
   it("moves Settings to a deep link's computer before any rail can take the rest of the link", () => {
@@ -3992,7 +3990,7 @@ describe("<ProvidersSettingsPanel />", () => {
       hostName: "host-b",
     });
     expect(currentProfileLabel()).toBe("Work");
-    expect(useProvidersFocusStore.getState().focusHostId).toBeNull();
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
   });
 
   /**
@@ -4202,7 +4200,7 @@ describe("<ProvidersSettingsPanel />", () => {
     });
   });
 
-  it("leaves Settings where it was when the read for a chat's Sign in fails", async () => {
+  it("keeps the requested computer blocked when a chat's Sign in fails", async () => {
     rememberTeamPage();
     providerMocks.listResult.data = {
       providers: [codePasteReauthProviderState()],
@@ -4224,9 +4222,10 @@ describe("<ProvidersSettingsPanel />", () => {
       </QueryClientProvider>,
     );
 
-    await screen.findByTestId("environment-providers-page");
+    await screen.findByRole("button", { name: "Try again" });
+    expect(screen.queryByTestId("environment-providers-page")).toBeNull();
     expect(status.reads()).toBe(2);
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "team",
       environmentId: "team-env",
@@ -13202,7 +13201,6 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
     });
     useProvidersFocusStore.setState({
       focusHarnessId: null,
-      focusHostId: null,
       focusTargetHostId: null,
       focusProfileId: null,
       startSignIn: false,
@@ -13244,7 +13242,6 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
     });
     useProvidersFocusStore.setState({
       focusHarnessId: null,
-      focusHostId: null,
       focusTargetHostId: null,
       focusProfileId: null,
       startSignIn: false,
@@ -13348,7 +13345,6 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
     act(() => {
       useProvidersFocusStore.setState({
         focusHarnessId: "codex",
-        focusHostId: null,
         focusTargetHostId: null,
         focusProfileId: null,
         startSignIn: false,

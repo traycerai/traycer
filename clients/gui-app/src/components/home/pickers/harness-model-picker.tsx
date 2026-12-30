@@ -1434,21 +1434,24 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
     const focusHostId = runTargetReadiness.hostId ?? runTargetHostId;
     closeOnly();
     const focus = useProvidersFocusStore.getState();
-    focus.setProfileFocus({
-      harnessId: resolvedActiveProviderId,
-      hostId: focusHostId,
-      // Settings takes the wire id for the local sign-in, which the picker
-      // stores as a null profile selection.
-      profileId: profileId ?? "ambient",
-      startSignIn,
-    });
+    if (focusTab === "general")
+      focus.setFocusHarnessId(resolvedActiveProviderId);
+    else
+      focus.setProfileFocus({
+        harnessId: resolvedActiveProviderId,
+        hostId: focusHostId,
+        // Settings takes the wire id for the local sign-in, which the picker
+        // stores as a null profile selection.
+        profileId: profileId ?? "ambient",
+        startSignIn,
+      });
     focus.setFocusTab(focusTab);
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId: focusTab === "general" ? focusHostId : null,
     });
   }
   function openHostUpdates(): void {

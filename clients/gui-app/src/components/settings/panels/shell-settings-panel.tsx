@@ -225,7 +225,7 @@ const SHELL_CONFIG_GATE_METHOD = "config.shell.get";
  */
 export function ShellSettingsPanel() {
   return (
-    <HostSettingsEntry section="shell">
+    <HostSettingsEntry>
       <ShellForSource />
     </HostSettingsEntry>
   );

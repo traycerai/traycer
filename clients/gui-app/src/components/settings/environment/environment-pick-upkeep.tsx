@@ -147,6 +147,9 @@ export function EnvironmentPickUpkeep(): ReactNode {
   const pick = useEnvironmentPick();
   const pickEnvironment = environmentPickValue(pick);
   const pickHostId = chosen[pickEnvironment]?.hostId ?? null;
+  // The directory can confirm Personal membership after the stale Local
+  // pick has already moved. Only the same computer may follow it.
+  const local = editing?.startsWith("local:") ? chosen[editing] : undefined;
   useEffect(() => {
     if (!listsResolved || listsFailed) return;
     const listed = new Set(hosts.map((host) => host.hostId));
@@ -176,6 +179,9 @@ export function EnvironmentPickUpkeep(): ReactNode {
   const configuration = configurationOf(pick);
   return (
     <>
+      {pick.kind === "personal" && local !== undefined ? (
+        <FollowLocalEditor host={local} />
+      ) : null}
       {moved === null ? null : (
         <MovedPickCarry key={moved.hostId} pick={moved} />
       )}
@@ -250,5 +256,29 @@ function LeftConfigurationUpkeep(props: {
     retry();
     return watching;
   }, [entryHash, queryClient, retry, userId, environment, hostId]);
+  return null;
+}
+
+function FollowLocalEditor({
+  host,
+}: {
+  readonly host: SettingsHostSelection;
+}): ReactNode {
+  const { membership, listed } = useHostsRunningConfigurationRead(
+    { kind: "personal" },
+    true,
+  );
+  const verified =
+    listed?.hosts.some((row) => row.hostId === host.hostId) === true &&
+    membership.hosts.some((row) => row.hostId === host.hostId);
+  useEffect(() => {
+    if (!verified) return;
+    const current = useSettingsHostScopeStore.getState();
+    if (
+      current.editing === `local:${host.hostId}` &&
+      current.pendingHostId === null
+    )
+      current.editHost(environmentPickValue(PERSONAL_PICK), host);
+  }, [host, verified]);
   return null;
 }

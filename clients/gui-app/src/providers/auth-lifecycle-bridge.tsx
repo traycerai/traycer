@@ -132,7 +132,7 @@ export function EpicSessionLifecycleBridge(
       // the machine that just connected.
       useAddHostDialogStore.getState().closeDialog();
       // The Providers deep-link intent is the third module-level store on this
-      // boundary, and the most dangerous of them: `focusHostId` names account
+      // boundary, and the most dangerous of them: `focusTargetHostId` names account
       // A's machine and `startSignIn` asks Providers to begin a sign-in flow
       // the moment it consumes the intent. Left armed, account B's Providers
       // could select A's host id and then run A's pending profile sign-in on

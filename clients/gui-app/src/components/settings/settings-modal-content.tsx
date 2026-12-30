@@ -1,4 +1,3 @@
-import { useSettingsVisit } from "@/stores/settings/settings-scope-store";
 import {
   SettingsDefaultHost,
   useOpenSettingsHost,
@@ -93,7 +92,6 @@ export function SettingsModalContent(
     : "general";
   useSkillReviewEndsWithSkills(section);
   useAdoptRetiredLayout(props.section, setSection);
-  useSettingsVisit();
   const held = useOpenSettingsHost();
   const paneRef = useRef<HTMLDivElement | null>(null);
   // A modal opened wide stays open when the window narrows. Use the same

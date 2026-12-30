@@ -445,7 +445,6 @@ afterEach(() => {
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useProvidersFocusStore.setState({
     focusHarnessId: null,
-    focusHostId: null,
     focusTargetHostId: null,
     focusProfileId: null,
     startSignIn: false,
@@ -914,7 +913,6 @@ async function mountInventoryConsumers(
   });
   useProvidersFocusStore.setState({
     focusHarnessId: "qwen",
-    focusHostId: null,
     focusTargetHostId: null,
     focusProfileId: "unreadable-profile",
     startSignIn: false,

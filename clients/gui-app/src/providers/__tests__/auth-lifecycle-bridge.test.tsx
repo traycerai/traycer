@@ -865,7 +865,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
 
   it("drops a pending Providers deep-link intent on user-switch", () => {
     // The most dangerous of the three module-level stores on this boundary:
-    // `focusHostId` names account A's machine and `startSignIn` asks Providers
+    // `focusTargetHostId` names account A's machine and `startSignIn` asks Providers
     // to begin a sign-in the moment it consumes the intent. Left armed,
     // account B's Providers could select A's host id and then run A's pending
     // profile sign-in against whichever host B lands on.
@@ -887,7 +887,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
     });
 
     const focus = useProvidersFocusStore.getState();
-    expect(focus.focusHostId).toBeNull();
+    expect(focus.focusTargetHostId).toBeNull();
     expect(focus.focusProfileId).toBeNull();
     expect(focus.focusHarnessId).toBeNull();
     expect(focus.startSignIn).toBe(false);
@@ -910,7 +910,7 @@ describe("<EpicSessionLifecycleBridge />", () => {
       </EpicSessionLifecycleBridge>,
     );
 
-    expect(useProvidersFocusStore.getState().focusHostId).toBe("host-a");
+    expect(useProvidersFocusStore.getState().focusTargetHostId).toBe("host-a");
     expect(useProvidersFocusStore.getState().startSignIn).toBe(true);
   });
 

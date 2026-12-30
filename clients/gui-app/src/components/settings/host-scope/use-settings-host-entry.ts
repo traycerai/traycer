@@ -59,8 +59,6 @@ type HostEntryOutcome =
 interface HostEntryReads {
   /** A read of the host's configuration, or of who runs it, failed. */
   readonly failed: boolean;
-  readonly refusalCount: number;
-  readonly refusalIdentity: string | null;
   /**
    * The host's own status read stands failed, and the account's answers do
    * not place the host without it: asks again, as `retry` does.
@@ -114,7 +112,7 @@ export function useSettingsHostEntry(): HostEntryReads & {
     const store = useSettingsHostScopeStore.getState();
     if (store.pendingAct !== targetAct) return;
     if (outcome.kind === "abandon") {
-      store.abandonHostEntry(outcome.hostId);
+      if (store.editing === null) store.abandonHostEntry(outcome.hostId);
       return;
     }
     if (store.pendingHostId !== outcome.host.hostId) return;
@@ -198,14 +196,12 @@ export function useHostEntryResolution(
     return rereadAccount(queryClient, targetHostId, place.listEntryHash);
   };
   const retry = (): void => {
-    if (refusal === "failed") options.retryLists();
+    if (refusal !== null) options.retryLists();
     void reread();
   };
   const unplaced = place.member === undefined && !place.awaited;
   return {
     retryStatus: own.state === "failed" && unplaced ? retry : null,
-    refusalCount: place.refusalCount,
-    refusalIdentity: place.refusalIdentity,
     failed: refusal === "failed" || (!own.unread && place.failed),
     retry,
     outcome,
@@ -284,8 +280,6 @@ interface TargetPlacement {
   readonly awaited: boolean;
   /** The binding, or the host list a confirmed one names, was not read. */
   readonly failed: boolean;
-  readonly refusalCount: number;
-  readonly refusalIdentity: string | null;
   readonly retryFailedBinding: () => void;
 }
 
@@ -320,8 +314,10 @@ function useTargetPlacement(
   const binding = confirmed ?? accountBinding ?? undefined;
   const candidate = configurationOf(binding);
   const placeable = asked && binding !== undefined;
-  const { membership, refusalCount, refusalIdentity, listEntryHash } =
-    useHostsRunningConfigurationRead(candidate, placeable);
+  const { membership, listEntryHash } = useHostsRunningConfigurationRead(
+    candidate,
+    placeable,
+  );
   return {
     candidate,
     member:
@@ -337,8 +333,6 @@ function useTargetPlacement(
     failed:
       bindings.failedHostIds.includes(hostId) ||
       (confirmed !== undefined && membership.state === "failed"),
-    refusalCount,
-    refusalIdentity,
     retryFailedBinding: bindings.retryFailed,
   };
 }

@@ -1,3 +1,4 @@
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { Profiler, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -240,11 +241,9 @@ describe("settings section is store-backed, not URL-backed", () => {
         expect(useSettingsSectionStore.getState().section).toBe(
           expectedSection,
         );
-        expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
-          section: expectedSection,
-          tab: "host-entry",
-          hostId,
-        });
+        expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+        expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(hostId);
+        expect(useSettingsHostScopeStore.getState().editing).not.toBeNull();
       });
       expect(modalProbe.current?.active).toMatchObject({
         kind: "settings",

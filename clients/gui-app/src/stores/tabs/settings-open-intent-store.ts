@@ -1,4 +1,4 @@
-import type { ScopedProviderLocation } from "@/stores/settings/settings-scope-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useEffect, useRef } from "react";
 import { create } from "zustand";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -32,7 +32,6 @@ import type {
  * outlived a reload would appear in a section the user did not just ask for.
  */
 export interface SettingsOpenIntent {
-  readonly hostField?: ScopedProviderLocation;
   readonly id: number;
   readonly section: SettingsSectionId;
   readonly tab: string | null;
@@ -42,7 +41,7 @@ export interface SettingsOpenIntent {
   /**
    * The open's act, counted by the Environment pick store when it names a
    * machine or a review: either steers the page only while no later act
-   * happened ({@link settingsOpenIntentHostId}, {@link useSkillReviewAsked}).
+   * happened ({@link useSkillReviewAsked}).
    */
   readonly act: number;
   /** A skill the Skills page opens: itself, its History at a version, or a waiting change's review ({@link armSkillReviewOpenIntent}). */
@@ -108,20 +107,26 @@ export function armSettingsOpenIntent(opts: OpenSettingsModalOpts): void {
   // An open names a computer or none. Traycer cloud is no computer: a tab it
   // serves opens Settings on the page alone, never on a Local row for it.
   const hostId = opts.hostId === POOL_HOST_ID ? null : opts.hostId;
+  if (
+    (section === "providers" || section === "shell") &&
+    (hostId !== null || tab === "host-entry")
+  ) {
+    useSettingsHostScopeStore.getState().requestEditor(hostId);
+    useSettingsOpenIntentStore.setState({ intent: null });
+    return;
+  }
   if (section === null || (tab === null && draft === null && hostId === null)) {
     useSettingsOpenIntentStore.setState({ intent: null });
     return;
   }
   const id = useSettingsOpenIntentStore.getState().lastId + 1;
-  const act =
-    hostId === null
-      ? 0
-      : useSettingsEnvironmentPickStore.getState().startFollow();
+  if (hostId !== null && (section === "host" || section === "permissions"))
+    useSettingsHostScopeStore.getState().requestHost(hostId);
+  const act = useSettingsEnvironmentPickStore.getState().acts;
   useSettingsOpenIntentStore.setState({
     intent: {
       id,
       section,
-      ...(opts.hostField === undefined ? {} : { hostField: opts.hostField }),
       tab,
       draft,
       hostId,
@@ -256,20 +261,6 @@ export function useSkillReviewEndsWithSkills(
     }
     previous.current = section;
   }, [section]);
-}
-
-/**
- * The machine the intent asked for, while the open is still the newest act:
- * a pick made since then is the person's later choice, and the open no
- * longer steers the page to another machine.
- */
-export function settingsOpenIntentHostId(
-  intent: SettingsOpenIntent,
-): string | null {
-  if (intent.hostId === null) return null;
-  return useSettingsEnvironmentPickStore.getState().acts === intent.act
-    ? intent.hostId
-    : null;
 }
 
 /** Clears the intent the page applied, and only that one. */

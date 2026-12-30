@@ -9,7 +9,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import {
   DEFAULT_HOST_OVERVIEW_TAB,
@@ -22,7 +21,6 @@ import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
   acknowledgeSettingsOpenIntent,
-  settingsOpenIntentHostId,
   useSettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
 
@@ -104,12 +102,8 @@ function useSyncHostTabSelection(
   }
   if (requested !== null) setTab(requested);
 
-  // The intent's machine becomes the Settings scope before paint, and the
-  // intent is spent. LAYOUT, so the page never paints a frame of the previous
-  // machine under an intent that named another.
   useLayoutEffect(() => {
     if (intent === null) return;
-    carryViewedHostIntoSettingsScope(settingsOpenIntentHostId(intent));
     acknowledgeSettingsOpenIntent(intent.id);
   }, [intent]);
 

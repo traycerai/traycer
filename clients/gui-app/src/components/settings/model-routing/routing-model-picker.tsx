@@ -390,19 +390,21 @@ function useOpenRoutingProviderSettings(
   return (focusTab) => {
     onClose();
     const focus = useProvidersFocusStore.getState();
-    focus.setProfileFocus({
-      harnessId,
-      hostId,
-      profileId: "ambient",
-      startSignIn: false,
-    });
+    if (focusTab === "general") focus.setFocusHarnessId(harnessId);
+    else
+      focus.setProfileFocus({
+        harnessId,
+        hostId,
+        profileId: "ambient",
+        startSignIn: false,
+      });
     focus.setFocusTab(focusTab);
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId: focusTab === "general" ? hostId : null,
     });
   };
 }

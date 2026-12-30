@@ -1,4 +1,3 @@
-import { useSettingsVisit } from "@/stores/settings/settings-scope-store";
 import {
   SettingsDefaultHost,
   useOpenSettingsHost,
@@ -67,7 +66,6 @@ export function SettingsSurface(props: { readonly lastPath: string | null }) {
   const isMobile = useIsMobileViewport();
   const mobileHeader = useMobileHeaderActive();
 
-  useSettingsVisit();
   const held = useOpenSettingsHost();
   const paneRef = useRef<HTMLDivElement | null>(null);
   const content = (

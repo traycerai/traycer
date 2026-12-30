@@ -58,7 +58,6 @@ afterEach(() => {
   cleanup();
   const focus = useProvidersFocusStore.getState();
   focus.clearFocusHarnessId();
-  focus.clearFocusHostId();
   focus.clearFocusTab();
 });
 
@@ -112,7 +111,6 @@ describe("Sign in instead from a chat Traycer cloud serves", () => {
     await renderSection("providers");
     await settle();
 
-    expect(screen.queryByTestId("providers-deep-link-pending")).toBeNull();
     expect(screen.getByTestId("host-scope-lists-failed")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
     expect(useSettingsEnvironmentPickStore.getState().pick).toBeNull();

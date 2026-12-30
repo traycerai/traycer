@@ -138,6 +138,10 @@ describe("Settings after the window's computer moved out of a team", () => {
   it("keeps a failed Local preview offline until Retry without replacing the saved Personal computer", async () => {
     refuseInitialStatusReads();
     await searchForLocalMac();
+    expect(screen.queryByTestId("host-overview-offline-retry")).toBeNull();
+    fireEvent.click(
+      await findSettingsElement(`hosts-list-row-${WINDOW_HOST_ID}`),
+    );
     const retry = await findSettingsElement("host-overview-offline-retry");
     expect(shownHostName()).toBe(MAC_NAME);
     expect(savedHost()).toMatchObject({ hostId: OTHER_HOST_ID });
@@ -149,6 +153,15 @@ describe("Settings after the window's computer moved out of a team", () => {
 
   it("previews a reachable Local computer without leaving Personal until Open", async () => {
     const acts = await searchForLocalMac();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "personal",
+    });
+    expect(
+      screen.queryByTestId("host-identity-open-local-settings"),
+    ).toBeNull();
+    fireEvent.click(
+      await findSettingsElement(`hosts-list-row-${WINDOW_HOST_ID}`),
+    );
     await showsMac("Still local preview");
     const open = await findSettingsElement("host-identity-open-local-settings");
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
@@ -776,13 +789,30 @@ describe("Settings after the window's computer moved out of a team", () => {
       members.set(PERSONAL_ENV, personalHosts);
       await refresh();
 
-      expect(await screen.findByText(/This host isn’t available/)).toBeTruthy();
-      expect(screen.queryByTestId("host-variables-tab")).toBeNull();
-      expect(
-        screen
-          .getByRole("button", { name: "Environment" })
-          .getAttribute("aria-pressed"),
-      ).toBe("false");
+      if (personalHosts.includes(WINDOW_HOST_ID)) {
+        await findSettingsElement("host-variables-tab");
+        expect(screen.getByTestId("settings-scope-host").textContent).toContain(
+          MAC_NAME,
+        );
+        expect(
+          await screen.findByRole("button", { name: "Add a variable" }),
+        ).toHaveProperty("disabled", false);
+        expect(
+          screen
+            .getByRole("button", { name: "Environment" })
+            .getAttribute("aria-pressed"),
+        ).toBe("false");
+      } else {
+        expect(
+          await screen.findByText(/This host isn’t available/),
+        ).toBeTruthy();
+        expect(screen.queryByTestId("host-variables-tab")).toBeNull();
+        expect(
+          screen
+            .getByRole("button", { name: "Environment" })
+            .getAttribute("aria-pressed"),
+        ).toBe("false");
+      }
     },
   );
 
@@ -908,6 +938,40 @@ describe("Settings after the window's computer moved out of a team", () => {
       ).toBe(Node.DOCUMENT_POSITION_FOLLOWING),
     );
     expect(savedHost()).toMatchObject({ hostId: OTHER_HOST_ID });
+  });
+
+  it("offers Forget after the host being edited disappears from Personal", async () => {
+    machine.place = { kind: "personal" };
+    const refresh = renderSavedPersonal(
+      SAVED_OTHER,
+      [WINDOW_HOST_ID, OTHER_HOST_ID],
+      false,
+    );
+    await findSettingsElement(`hosts-list-row-${OTHER_HOST_ID}`);
+    fireEvent.click(await findSettingsElement("host-settings-link-variables"));
+    await findSettingsElement("host-variables-tab");
+    expect(screen.getByTestId("settings-scope-host").textContent).toContain(
+      SAVED_OTHER.name,
+    );
+
+    members.set(PERSONAL_ENV, [WINDOW_HOST_ID]);
+    await refresh();
+
+    fireEvent.click(await findSettingsElement("settings-sidebar-item-host"));
+    const vanished = await findSettingsElement("host-scope-vanished");
+    expect(vanished.textContent).toContain(SAVED_OTHER.name);
+    await findSettingsElement("host-scope-forget-vanished");
+    expect(screen.queryByTestId("host-variables-tab")).toBeNull();
+    fireEvent.click(screen.getByTestId("host-scope-forget-vanished"));
+    await waitFor(() =>
+      expect(screen.queryByTestId("host-scope-vanished")).toBeNull(),
+    );
+    fireEvent.click(await findSettingsElement("settings-sidebar-item-shell"));
+    expect(
+      (await screen.findByRole("button", { name: "Environment" })).getAttribute(
+        "aria-pressed",
+      ),
+    ).toBe("true");
   });
 
   it("offers Forget when Personal no longer lists the saved Mac even before status returns", async () => {

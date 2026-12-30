@@ -145,7 +145,6 @@ export function useSystemTabModalActions(): SystemTabModalActions {
       // A fresh page link resets navigation, leaving the visit’s host choice intact.
       if (
         (opts.section === "providers" || opts.section === "shell") &&
-        opts.tab !== "host-overrides" &&
         opts.tab !== "host-entry"
       )
         useSettingsScopeStore.getState().open(opts.section);

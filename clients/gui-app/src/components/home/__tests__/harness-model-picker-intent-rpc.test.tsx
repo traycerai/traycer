@@ -1175,7 +1175,6 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
       hostId: null,
     });
     expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHostId: targetHostId,
       focusTargetHostId: targetHostId,
       startSignIn: true,
     });

@@ -1271,7 +1271,6 @@ it("routes the named account after refreshing an older Team host list", async ()
     startSignIn: true,
   });
   // The parent has placed the link on this environment's Providers page.
-  useProvidersFocusStore.getState().clearFocusHostId();
   render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
 
   // The real host-list observer refreshes the prior listing.

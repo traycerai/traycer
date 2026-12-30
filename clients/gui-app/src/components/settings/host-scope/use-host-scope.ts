@@ -415,7 +415,18 @@ export function useHostScope(): SettingsHostScope {
     activeHost: findHostOption(options.hosts, servingHostId),
     vanishedSelection:
       scope.vanishedHostId !== null && selection !== null
-        ? { name: selection.name, forget: () => chooseHost(pick, null) }
+        ? {
+            name: selection.name,
+            forget: () => {
+              useSettingsEnvironmentPickStore.getState().endFollows();
+              useSettingsHostScopeStore
+                .getState()
+                .forget(
+                  editing ?? environmentPickValue(pick),
+                  selection.hostId,
+                );
+            },
+          }
         : null,
     shownFromRow: fromRow !== null,
     waitingPersonalHost: waitingPersonalHost !== null,

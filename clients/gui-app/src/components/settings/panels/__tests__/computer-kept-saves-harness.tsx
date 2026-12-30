@@ -445,7 +445,6 @@ export async function open(surface: Surface): Promise<Harness> {
   };
   useProvidersFocusStore.setState({
     focusHarnessId: "claude",
-    focusHostId: null,
     focusTargetHostId: null,
     focusProfileId: null,
     startSignIn: false,

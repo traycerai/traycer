@@ -41,7 +41,7 @@ import {
 } from "./team-providers-test-support";
 
 function ProvidersVisit() {
-  useSettingsVisit();
+  useSettingsVisit("tab");
   return <EnvironmentProviderSource />;
 }
 

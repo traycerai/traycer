@@ -73,7 +73,7 @@ import {
 
 import type { HostOverrideSummaryHostRead } from "@traycer-clients/shared/environment/host-overrides";
 import { hostOverrideSummaryOf } from "@/hooks/environment/use-host-overrides-summary-query";
-import { useSettingsOpenIntentStore } from "@/stores/tabs/settings-open-intent-store";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostClient: () => requireTeamHostClient(),
@@ -2155,17 +2155,19 @@ describe("Hosts overview settings links", () => {
     expect(variables.textContent).toBe("Variables & shells");
 
     await userEvent.click(providers);
-    expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
-      section: "providers",
-      tab: "host-overrides",
-      hostId: OVERVIEW_HOST_ID,
-    });
+    expect(useSettingsSectionStore.getState().section).toBe("providers");
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment[
+        useSettingsHostScopeStore.getState().editing ?? ""
+      ]?.hostId,
+    ).toBe(OVERVIEW_HOST_ID);
     await userEvent.click(variables);
-    expect(useSettingsOpenIntentStore.getState().intent).toMatchObject({
-      section: "shell",
-      tab: "host-overrides",
-      hostId: OVERVIEW_HOST_ID,
-    });
+    expect(useSettingsSectionStore.getState().section).toBe("shell");
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment[
+        useSettingsHostScopeStore.getState().editing ?? ""
+      ]?.hostId,
+    ).toBe(OVERVIEW_HOST_ID);
   });
 
   it.each([

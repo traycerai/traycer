@@ -3462,7 +3462,7 @@ describe("<ProviderReauthBanner />", () => {
       expect(useProvidersFocusStore.getState()).toEqual(
         expect.objectContaining({
           focusHarnessId: "claude",
-          focusHostId: "host-1",
+          focusTargetHostId: "host-1",
           focusProfileId: "removed-profile",
           startSignIn: false,
         }),
@@ -3501,7 +3501,7 @@ describe("<ProviderReauthBanner />", () => {
       expect(useProvidersFocusStore.getState()).toEqual(
         expect.objectContaining({
           focusHarnessId: "claude",
-          focusHostId: "host-1",
+          focusTargetHostId: "host-1",
           focusProfileId: "work-profile",
           startSignIn: true,
         }),
@@ -3534,7 +3534,7 @@ describe("<ProviderReauthBanner />", () => {
       expect(useProvidersFocusStore.getState()).toEqual(
         expect.objectContaining({
           focusHarnessId: "codex",
-          focusHostId: "host-1",
+          focusTargetHostId: "host-1",
           focusProfileId: "codex-work-profile",
           startSignIn: true,
         }),

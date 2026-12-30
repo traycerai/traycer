@@ -11,7 +11,6 @@ import type {
   HostScopeSandbox,
 } from "@/components/settings/host-scope/host-scope-model";
 import { ConfigurationScopePanel } from "@/components/settings/environment/configuration-scope-panel";
-import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import {
@@ -131,18 +130,9 @@ async function mountVariablesOf(sandbox: HostScopeSandbox | null) {
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "team", environmentId: "env-a" },
   });
-  useSettingsHostScopeStore.setState({
-    hostByEnvironment: {
-      "team:env-a": { hostId: HOST_ID, name: "detail-box" },
-    },
-  });
-  armSettingsOpenIntent({
-    section: "shell",
-    tab: "host-overrides",
-    hostId: HOST_ID,
-    draft: null,
-    resetToGeneral: false,
-  });
+  useSettingsHostScopeStore
+    .getState()
+    .editHost("personal", { hostId: HOST_ID, name: "detail-box" });
   harness.cloudResponses.set(
     "GET /api/v3/environments/env-a/host-overrides/summary",
     () => jsonEnvironmentAnswer({ hosts: [] }),

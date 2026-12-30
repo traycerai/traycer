@@ -1344,7 +1344,6 @@ describe("Provider settings for an environment", () => {
     // selected here, so a later visit must find nothing left.
     useProvidersFocusStore.setState({
       focusHarnessId: "cursor",
-      focusHostId: null,
       focusTargetHostId: "host-chat",
       focusProfileId: "profile-work",
       startSignIn: true,
@@ -1360,7 +1359,6 @@ describe("Provider settings for an environment", () => {
     expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
     expect(useProvidersFocusStore.getState()).toMatchObject({
       focusHarnessId: null,
-      focusHostId: null,
       focusTargetHostId: null,
       focusProfileId: null,
       startSignIn: false,

@@ -1,5 +1,5 @@
 import { useHostReadRefusal } from "../host-scope/use-host-read-refusal";
-import { Fragment, useState, useLayoutEffect, type ReactNode } from "react";
+import { Fragment, useLayoutEffect, type ReactNode } from "react";
 import { Layers } from "lucide-react";
 import { providerIdOfHarness } from "@traycer/protocol/host/environment/item-identity";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
@@ -18,12 +18,10 @@ import {
   useSettingsScopeStore,
   type ScopedProviderLocation,
 } from "@/stores/settings/settings-scope-store";
-import {
-  acknowledgeSettingsOpenIntent,
-  settingsOpenIntentHostId,
-  useSettingsOpenIntent,
-  type SettingsOpenIntent,
-} from "@/stores/tabs/settings-open-intent-store";
+import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
+import { PROVIDER_TAB_ORDER } from "../panels/provider-settings-tabs";
+import { hostSegmentOfTab } from "@/stores/settings/settings-scope-store";
 import { OwnSandboxConfigurationSource } from "./own-sandbox-configuration-source";
 import { useCanEditConfiguration } from "./configuration-source";
 import {
@@ -140,15 +138,39 @@ export function ConfigurationScopePanel(props: Props): ReactNode {
   return <ScopedPage key={scopeKey} scopeKey={scopeKey} {...props} />;
 }
 
-// Only a link in this visit can keep an unavailable provider selected.
-// Opening a previously visited page restores an enabled provider.
-function useLinkedProvider(
-  requested: SettingsOpenIntent | null,
-): [boolean, () => void] {
-  const [linked, setLinked] = useState(requested?.hostField !== undefined);
-  if (requested !== null && linked !== (requested.hostField !== undefined))
-    setLinked(requested.hostField !== undefined);
-  return [linked, () => setLinked(false)];
+// Profile sign-in has its own authorization and host checks. A navigation
+// request is spent here, before either of the two provider rails mounts.
+function useProviderDestination(section: Section, key: string) {
+  const harness = useProvidersFocusStore((s) => s.focusHarnessId);
+  const tab = useProvidersFocusStore((s) => s.focusTab);
+  const login = useProvidersFocusStore((s) => s.startSignIn);
+  const stored = useSettingsScopeStore((s) => s.location);
+  const requested =
+    section === "providers" && !login && harness !== null
+      ? guiHarnessIdToProviderId(harness)
+      : null;
+  useLayoutEffect(() => {
+    const navigation = useSettingsScopeStore.getState();
+    if (requested !== null) {
+      const environmentTab =
+        PROVIDER_TAB_ORDER.find((value) => value === tab) ?? null;
+      navigation.save(key, {
+        providerId: requested,
+        environmentTab,
+        segment:
+          environmentTab === null ? null : hostSegmentOfTab(environmentTab),
+      });
+      const focus = useProvidersFocusStore.getState();
+      focus.clearFocusHarnessId();
+      focus.clearFocusTab();
+    } else if (stored?.key === null && section === "providers")
+      navigation.save(key, stored.provider);
+  }, [key, requested, section, stored, tab]);
+  return {
+    waiting: requested !== null,
+    provider:
+      stored?.key === key || stored?.key === null ? stored.provider : null,
+  };
 }
 
 function selectionFor(
@@ -174,17 +196,13 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
   const { hosts } = hostList;
 
   const name = useConfigurationName();
-  const intent = useSettingsOpenIntent(section);
-  const stored = useSettingsScopeStore((state) => state.location);
+  const { waiting, provider } = useProviderDestination(section, scopeKey);
   const opens = useSettingsScopeStore((state) => state.opens[section]);
   const editing = useSettingsHostScopeStore((s) => s.editing);
   const selected = useSettingsHostScopeStore((s) =>
     s.editing === null ? undefined : s.hostByEnvironment[s.editing],
   );
   const hostId = selected?.hostId;
-  const requested = intent?.tab === "host-overrides" ? intent : null;
-  const provider = stored?.key === scopeKey ? stored.provider : null;
-  const [linked, forgetLink] = useLinkedProvider(requested);
   const setProvider = (location: ProviderLocation): void =>
     useSettingsScopeStore.getState().save(scopeKey, location);
   const choose = (
@@ -196,21 +214,7 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
     else store.editHost(hostList.scopeKey, selectionFor(id, hosts));
     if (location !== null) setProvider(location);
   };
-  useLayoutEffect(() => {
-    if (requested === null) return;
-    const id = settingsOpenIntentHostId(requested);
-    if (id === null) {
-      acknowledgeSettingsOpenIntent(requested.id);
-      return;
-    }
-    useSettingsHostScopeStore
-      .getState()
-      .editHost(hostList.scopeKey, selectionFor(id, hosts));
-    if (requested.hostField !== undefined)
-      useSettingsScopeStore.getState().save(scopeKey, requested.hostField);
-    acknowledgeSettingsOpenIntent(requested.id);
-  }, [requested, hostList.scopeKey, hosts, scopeKey]);
-  if (requested !== null) return null;
+  if (waiting) return null;
   // A missing target must never turn a one-host edit into an environment edit.
   // A listed host whose own status is unread is still loading, not missing.
   const targetState =
@@ -244,13 +248,11 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
       targetState={targetState}
       unreadHostId={hostList.pendingHostId}
       provider={provider}
-      remembered={!linked && !provider?.focusKey}
+      remembered={!provider?.focusKey && !provider?.environmentTab}
       onChooseHost={(id) => {
-        forgetLink();
         choose(id, provider === null ? null : { ...provider, focusKey: null });
       }}
       onProviderChange={(location) => {
-        forgetLink();
         setProvider(location);
       }}
     />
@@ -378,7 +380,10 @@ function ScopedHostBody(props: {
   }
   return (
     <p role="status" className="text-ui-sm text-muted-foreground">
-      This host isn’t available. Choose another host.
+      This host isn’t available. Choose another host.{" "}
+      <Button type="button" variant="outline" size="sm" onClick={props.retry}>
+        Try again
+      </Button>
     </p>
   );
 }

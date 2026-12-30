@@ -1,8 +1,9 @@
 import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
-import type {
-  ScopedProviderLocation,
-  ScopedSettingsSection,
+import {
+  useSettingsScopeStore,
+  type ScopedProviderLocation,
+  type ScopedSettingsSection,
 } from "@/stores/settings/settings-scope-store";
 import { create } from "zustand";
 import type { ConfigurationPick } from "@/lib/settings-environment-pages";
@@ -130,23 +131,33 @@ export const useHostsPageStore = create<HostsPageState>((set) => ({
 }));
 
 export function openHostSettings(input: {
+  readonly scopeKey: string;
+  readonly hostName: string;
   readonly section: ScopedSettingsSection;
   readonly hostId: string;
   readonly hostField?: ScopedProviderLocation;
 }): void {
+  const scope = useSettingsHostScopeStore.getState();
+  scope.editHost(input.scopeKey, {
+    hostId: input.hostId,
+    name: input.hostName,
+  });
   const opts = {
-    ...input,
-    tab: "host-overrides",
+    section: input.section,
+    hostId: null,
+    tab: null,
     draft: null,
     resetToGeneral: false,
   };
   const api = getSystemTabModalApi();
   if (api !== null) {
     api.openSettings(opts);
-    return;
+  } else {
+    armSettingsOpenIntent(opts);
+    useSettingsSectionStore.getState().setSection(input.section);
   }
-  armSettingsOpenIntent(opts);
-  useSettingsSectionStore.getState().setSection(input.section);
+  if (input.hostField !== undefined)
+    useSettingsScopeStore.getState().save(null, input.hostField);
 }
 
 /** Opens Settings ▸ Hosts (section id "host") on this target. */

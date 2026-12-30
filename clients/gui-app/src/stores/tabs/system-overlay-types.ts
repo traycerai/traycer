@@ -1,4 +1,3 @@
-import type { ScopedProviderLocation } from "@/stores/settings/settings-scope-store";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 
 export type SystemOverlayKind = "history" | "settings";
@@ -31,7 +30,6 @@ export interface SettingsRuleDraft {
 }
 
 export interface OpenSettingsModalOpts {
-  readonly hostField?: ScopedProviderLocation;
   readonly section: SettingsSectionId | null;
   readonly resetToGeneral: boolean;
   /**

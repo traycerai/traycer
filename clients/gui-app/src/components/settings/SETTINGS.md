@@ -942,10 +942,11 @@ still open the version menu read-only with write controls disabled. The header
 does not link to Secrets.
 In the Environment view, Providers and Variables and shells have a **Choose
 host** picker. It lists members for the selected OS; picking one opens that
-host on the same provider and its corresponding tab. A provider link clears a
-previous host choice so the link opens the Environment view. The host and
-provider selection survives the modal-to-tab handoff for the same viewer,
-environment and section, and clears when that Settings view unmounts.
+host on the same provider and its corresponding tab. A link naming a host selects it
+before placement. A provider or tab alone stays on the chosen scope. Overview
+and both editors share that selection until the Settings modal or tab closes
+or the phone leaves Settings. Promoting the modal, evicting a hidden tab body
+and returning to the phone’s section list keep the same visit.
 If a remembered host is awaiting or missing from the list, the page withholds
 its editor. It shows a loading indicator while the list is pending, the host
 load error if the list failed, and an unavailable message once the list is

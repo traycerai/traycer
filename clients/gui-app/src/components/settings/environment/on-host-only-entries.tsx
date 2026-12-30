@@ -1,3 +1,4 @@
+import { useHostSelectionKey } from "@/components/settings/environment/configuration-source";
 import type { ReactNode } from "react";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderNativeScope } from "@traycer/protocol/host/provider-native-schemas";
@@ -176,6 +177,7 @@ export function OnHostOnlyServersLine(props: {
   readonly providers: readonly ProviderId[];
   readonly environmentNames: readonly string[];
 }): ReactNode {
+  const scopeKey = useHostSelectionKey();
   const scope = useTeamViewingHost();
   const windowHostId = usePersonalHostScope().hostId;
   const name = useConfigurationName();
@@ -235,6 +237,8 @@ export function OnHostOnlyServersLine(props: {
         size="inline-xs"
         onClick={() => {
           openHostSettings({
+            scopeKey,
+            hostName: hostNameFromLabel(host.hostLabel, host.hostId),
             section: "providers",
             hostId: host.hostId,
             hostField: {

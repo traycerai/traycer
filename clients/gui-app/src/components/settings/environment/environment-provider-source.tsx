@@ -1,3 +1,4 @@
+import { hostSegmentOfTab } from "@/stores/settings/settings-scope-store";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import {
   useCallback,
@@ -84,7 +85,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { Button } from "@/components/ui/button";
 import { ChevronDown } from "lucide-react";
 import { configurationProfileValueSchema } from "@/hooks/environment/team/configuration-item-values";
-import type { HostProviderSegment } from "@/stores/settings/hosts-page-store";
+
 import { ConfigurationOsPicker } from "./configuration-os-picker";
 import { TeamProviderWriteFeedback } from "./configuration-write-feedback";
 import {
@@ -254,6 +255,10 @@ function restoredProviderTab(
   provider: SharedScope["provider"],
 ): ProviderTabKey | null {
   switch (provider?.segment) {
+    case "connectors":
+      return "mcp";
+    case "plugins":
+      return "plugins";
     case "sign-in":
       return "usage";
     case "cli":
@@ -1007,24 +1012,6 @@ interface ProviderScopeProps {
   readonly selectedEnabled: boolean;
   readonly os: EnvironmentOs;
   readonly chooseHost: SharedScope["chooseHost"];
-}
-
-/** The host view's tab for an Environment view tab; null where the host has none. */
-function hostSegmentOfTab(tab: ProviderTabKey): HostProviderSegment | null {
-  switch (tab) {
-    case "usage":
-      return "sign-in";
-    case "general":
-      return "cli";
-    case "env":
-      return "env";
-    case "permissions":
-      return "permissions";
-    case "modelProviders":
-      return "model-providers";
-    default:
-      return null;
-  }
 }
 
 function ProviderScopeControl(props: ProviderScopeProps): ReactNode {

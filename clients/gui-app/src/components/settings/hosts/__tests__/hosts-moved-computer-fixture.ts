@@ -1,3 +1,4 @@
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 // Import this fixture first so Vitest registers the host boundary mocks
@@ -106,6 +107,7 @@ import {
   PERSONAL_ENV,
   PERSONAL_ENVIRONMENT,
   personalStatusHandler,
+  AWAY_HOST_ID,
   recordNameOf,
   recordRegionManifests,
   resetAwayFixture,
@@ -643,4 +645,22 @@ export function reload(tree: () => ReactNode, freshCache: () => void): void {
   resetSettingsOpenIntentForTests();
   useHostsPageStore.getState().reset();
   render(tree());
+}
+
+export function preparePersonalHosts(): void {
+  setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+  members.set(TEAM_ID, []);
+  members.set(PERSONAL_ENV, [WINDOW_HOST_ID, OTHER_HOST_ID, AWAY_HOST_ID]);
+  machine.place = { kind: "personal" };
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-me", username: "user-me" },
+  });
+  window.localStorage.setItem(
+    recordNameOf(browserTabId()),
+    JSON.stringify({
+      state: { pick: { kind: "personal" }, host: null },
+      version: 1,
+    }),
+  );
 }

@@ -1,3 +1,4 @@
+import { useHostSelectionKey } from "@/components/settings/environment/configuration-source";
 import { OwnSettingsLabel } from "@/components/settings/environment/host-value-source";
 import { ChevronDown } from "lucide-react";
 import { openHostSettings } from "@/stores/settings/hosts-page-store";
@@ -100,6 +101,7 @@ export function ConnectorHostsMenu(props: {
   readonly targets: ReadonlyMap<string, ResolvedOverrideLandingTarget>;
   readonly name: string;
 }): ReactNode {
+  const scopeKey = useHostSelectionKey();
   const differing = [...props.targets.keys()].flatMap((id) => {
     const host = props.hosts.get(id);
     return host === undefined ? [] : [{ host, value: "" }];
@@ -112,8 +114,16 @@ export function ConnectorHostsMenu(props: {
       differing={differing}
       onOpenHost={(hostId) => {
         const target = props.targets.get(hostId);
-        if (target === undefined || target.providerId === null) return;
+        const host = props.hosts.get(hostId);
+        if (
+          host === undefined ||
+          target === undefined ||
+          target.providerId === null
+        )
+          return;
         openHostSettings({
+          scopeKey,
+          hostName: host.displayName,
           section: "providers",
           hostId,
           hostField: {

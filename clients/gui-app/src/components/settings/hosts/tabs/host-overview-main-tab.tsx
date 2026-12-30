@@ -1,3 +1,4 @@
+import { useHostSelectionKey } from "@/components/settings/environment/configuration-source";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { OwnSettingsLabel } from "@/components/settings/environment/host-value-source";
 import type { ComponentProps, ReactNode } from "react";
@@ -192,9 +193,12 @@ export function HostOverviewUpdatesTab(
 
 /** The pages that hold this host's own settings and its worktrees. */
 function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
+  const scopeKey = useHostSelectionKey();
   const phone = useIsMobileViewport();
   const openOverrides = (tab: "providers" | "variables") =>
     openHostSettings({
+      scopeKey,
+      hostName: props.hostName,
       hostId: props.hostId,
       section: tab === "providers" ? "providers" : "shell",
     });
