@@ -266,6 +266,53 @@ describe("Settings after the window's computer moved out of a team", () => {
     });
   });
 
+  it.each(["removed-host", WINDOW_HOST_ID])(
+    "shows only the computer list when Updates cannot place %s",
+    async (hostId) => {
+      // The Mac reports Team T, whose membership list is empty.
+      renderSavedPersonal(SAVED_OTHER, [OTHER_HOST_ID], false);
+      await waitFor(() => expect(shownHostName()).toBe(SAVED_OTHER.name));
+      act(() => {
+        armSettingsOpenIntent({
+          section: "host",
+          resetToGeneral: false,
+          tab: "updates",
+          draft: null,
+          hostId,
+        });
+      });
+      await waitFor(() =>
+        expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull(),
+      );
+      expect(screen.queryByTestId("hosts-detail-pane")).toBeNull();
+      const row = await findSettingsElement(`hosts-list-row-${OTHER_HOST_ID}`);
+      expect(row.hasAttribute("aria-current")).toBe(false);
+      fireEvent.click(row);
+      await waitFor(() => expect(shownHostName()).toBe(SAVED_OTHER.name));
+      expect(useHostsPageStore.getState().tab).toBe("overview");
+    },
+  );
+
+  it("opens Updates on the requested computer after its placement resolves", async () => {
+    machine.place = { kind: "personal" };
+    renderSavedPersonal(SAVED_OTHER, [OTHER_HOST_ID, WINDOW_HOST_ID], true);
+    await findSettingsElement(`hosts-list-row-${OTHER_HOST_ID}`);
+    act(() => {
+      armSettingsOpenIntent({
+        section: "host",
+        resetToGeneral: false,
+        tab: "updates",
+        draft: null,
+        hostId: WINDOW_HOST_ID,
+      });
+    });
+    expect(useHostsPageStore.getState().tab).toBe("overview");
+    machine.restart?.resolve();
+    await waitFor(() => expect(shownHostName()).toBe(MAC_NAME));
+    const panel = await findSettingsElement("host-overview-tab-panel-updates");
+    expect(panel.getAttribute("data-state")).toBe("active");
+  });
+
   it("opens a requested host tab from the phone list and lets Back return to both computers", async () => {
     setPhoneLayoutOnly(true);
     machine.place = { kind: "personal" };

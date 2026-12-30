@@ -9,6 +9,7 @@ import {
   readFile,
   realpath,
   rm,
+  rmdir,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -79,6 +80,7 @@ import {
 } from "../engine-types";
 import { underRoot } from "../content-inventory";
 import type { MaintenanceClient } from "../maintenance-client";
+import { discardRolledBackDestination } from "../source-cleanup";
 import { startMigration } from "../migration-engine";
 import { readMoveReason } from "../move-reason";
 import type { RootUserCensus, RootUserCensusResult } from "../root-user-census";
@@ -123,6 +125,21 @@ export function assertDone(result: EngineResult): MigrationJournal {
     );
   }
   return result.journal;
+}
+
+/** Model a person removing only the reported empty folders before continuing. */
+export async function removeRetainedFolders(
+  harness: EngineHarness,
+  migrationId: MigrationId,
+): Promise<void> {
+  const result = assertStopped(
+    await discardRolledBackDestination(harness.makeDeps({}), { migrationId }),
+  );
+  for (const blocker of result.blockers) {
+    if (blocker.code !== "discard-unknown" || blocker.object === null)
+      throw new Error(`Unexpected retained entry: ${blocker.code}`);
+    await rmdir(underRoot(harness.destinationRoot, blocker.object));
+  }
 }
 
 export function blockerCodes(result: StoppedResult): string[] {

@@ -1,5 +1,6 @@
 import {
   appendFile,
+  lstat,
   mkdir,
   readdir,
   readFile,
@@ -49,6 +50,7 @@ import {
   readActiveJournal,
   readLocation,
   receiptStoreKey,
+  removeRetainedFolders,
   runToCompletion,
   type EngineHarness,
   type StoppedResult,
@@ -567,10 +569,29 @@ describe.skipIf(process.platform === "win32")(
         );
       }
 
-      it("rolled back from copying: removes the copied files, the evidence and the empty destination folder", async () => {
+      async function fileBlockers(
+        harness: EngineHarness,
+        result: StoppedResult,
+      ) {
+        const files = [];
+        for (const blocker of result.blockers) {
+          if (blocker.object === null) throw new Error("missing retained path");
+          const path = underRoot(harness.destinationRoot, blocker.object);
+          if ((await lstat(path)).isDirectory()) {
+            expect(blocker.code).toBe("discard-unknown");
+          } else {
+            files.push(blocker);
+          }
+        }
+        return files;
+      }
+
+      it("removes proved copies and finishes once the person removes the retained folders", async () => {
         const { harness, journal } = await rolledBackFromCopying();
         expect((await copiedPaths(harness)).length).toBeGreaterThan(0);
 
+        await removeRetainedFolders(harness, journal.id);
+        expect(await copiedPaths(harness)).toEqual([]);
         const done = assertDone(
           await discardRolledBackDestination(harness.makeDeps({}), {
             migrationId: journal.id,
@@ -588,6 +609,7 @@ describe.skipIf(process.platform === "win32")(
 
       it("retains an inventory file replaced by a link to the original bytes before discard", async () => {
         const { harness, journal } = await rolledBackFromCopying();
+        await removeRetainedFolders(harness, journal.id);
         const inventory = contentInventoryPath(
           harness.destinationRoot,
           journal.id,
@@ -633,7 +655,7 @@ describe.skipIf(process.platform === "win32")(
         await symlink("different-target", changedCopy);
 
         const result = await discard(harness, journal);
-        expect(result.blockers).toMatchObject([
+        expect(await fileBlockers(harness, result)).toMatchObject([
           { code: "discard-modified", object: changed },
         ]);
         expect(await pathExists(join(harness.destinationRoot, proved))).toBe(
@@ -659,8 +681,12 @@ describe.skipIf(process.platform === "win32")(
         const result = await discard(harness, journal);
 
         expect(result.reason).toBe("blocked");
-        expect(blockerCodes(result)).toEqual(["discard-repaired-store"]);
-        expect(result.blockers[0]?.object).toBe(receiptStoreKey(journal.id));
+        expect(await fileBlockers(harness, result)).toMatchObject([
+          {
+            code: "discard-repaired-store",
+            object: receiptStoreKey(journal.id),
+          },
+        ]);
         expect(await pathExists(repaired)).toBe(true);
         // The plain copies are gone; the evidence stays while anything is retained.
         expect(
@@ -668,7 +694,7 @@ describe.skipIf(process.platform === "win32")(
         ).toBe(false);
         expect(
           await pathExists(underRoot(harness.destinationRoot, "deep")),
-        ).toBe(false);
+        ).toBe(true);
         expect(
           await pathExists(
             join(harness.destinationRoot, ".traycer-relocation"),
@@ -677,12 +703,13 @@ describe.skipIf(process.platform === "win32")(
         expect(await pathExists(harness.destinationRoot)).toBe(true);
       });
 
-      it("once the person removes a retained store, the next discard finishes (idempotent convergence)", async () => {
+      it("finishes after the person removes a retained store and the remaining folders", async () => {
         const { harness, journal } = await rolledBackFromRepairing();
         await discard(harness, journal);
         await unlink(
           underRoot(harness.destinationRoot, receiptStoreKey(journal.id)),
         );
+        await removeRetainedFolders(harness, journal.id);
         assertDone(
           await discardRolledBackDestination(harness.makeDeps({}), {
             migrationId: journal.id,
@@ -707,7 +734,9 @@ describe.skipIf(process.platform === "win32")(
         const longAgo = new Date("2000-01-01T00:00:00.000Z");
         await utimes(repaired, longAgo, longAgo);
         const result = await discard(harness, journal);
-        expect(blockerCodes(result)).toEqual(["discard-repaired-store"]);
+        expect(await fileBlockers(harness, result)).toMatchObject([
+          { code: "discard-repaired-store" },
+        ]);
         expect(await readFile(repaired, "utf8")).toContain(
           "edited by a person",
         );
@@ -729,8 +758,9 @@ describe.skipIf(process.platform === "win32")(
         const result = await discard(harness, journal);
 
         expect(result.reason).toBe("blocked");
-        expect(blockerCodes(result)).toEqual(["discard-modified"]);
-        expect(result.blockers[0]?.object).toBe(first);
+        expect(await fileBlockers(harness, result)).toMatchObject([
+          { code: "discard-modified", object: first },
+        ]);
         expect(await readFile(path)).toEqual(changed);
       });
 
@@ -742,8 +772,9 @@ describe.skipIf(process.platform === "win32")(
         const result = await discard(harness, journal);
 
         expect(result.reason).toBe("blocked");
-        expect(blockerCodes(result)).toEqual(["discard-unknown"]);
-        expect(result.blockers[0]?.object).toBe("third-party.txt");
+        expect(await fileBlockers(harness, result)).toMatchObject([
+          { code: "discard-unknown", object: "third-party.txt" },
+        ]);
         expect(await readFile(theirs, "utf8")).toBe("not the migration's");
         expect(await copiedPaths(harness)).toEqual([]);
         expect(
@@ -753,6 +784,7 @@ describe.skipIf(process.platform === "win32")(
         ).toBe(true);
 
         await unlink(theirs);
+        await removeRetainedFolders(harness, journal.id);
         assertDone(
           await discardRolledBackDestination(harness.makeDeps({}), {
             migrationId: journal.id,
@@ -761,7 +793,51 @@ describe.skipIf(process.platform === "win32")(
         expect(await pathExists(harness.destinationRoot)).toBe(false);
       });
 
-      it("keeps an added empty folder but removes the one copied by the migration", async () => {
+      it("keeps a folder at a source path that the interrupted copy never reached", async () => {
+        const { harness, journal } = await rolledBackFromCopying();
+        const folder = underRoot(harness.destinationRoot, "worktrees/g");
+        expect(await pathExists(folder)).toBe(false);
+        await mkdir(folder, { recursive: true });
+
+        const result = await discardRolledBackDestination(
+          harness.makeDeps({}),
+          {
+            migrationId: journal.id,
+          },
+        );
+        expect(await pathExists(folder)).toBe(true);
+        expect(assertStopped(result).blockers).toContainEqual(
+          expect.objectContaining({
+            code: "discard-unknown",
+            object: "worktrees/g",
+          }),
+        );
+      });
+
+      it("keeps a replacement folder on a second discard", async () => {
+        const { harness, journal } = await rolledBackFromCopying();
+        const deep = join(harness.destinationRoot, "deep");
+        const blocker = join(harness.destinationRoot, "Sketches");
+        await mkdir(blocker);
+        await discard(harness, journal);
+        if (await pathExists(deep))
+          await rename(deep, join(harness.externalDir, "original"));
+        await mkdir(deep);
+        await rmdir(blocker);
+
+        const result = await discardRolledBackDestination(
+          harness.makeDeps({}),
+          {
+            migrationId: journal.id,
+          },
+        );
+        expect(await pathExists(deep)).toBe(true);
+        expect(assertStopped(result).blockers).toContainEqual(
+          expect.objectContaining({ code: "discard-unknown", object: "deep" }),
+        );
+      });
+
+      it("reports both an added folder and a copied empty folder whose identity cannot be verified", async () => {
         const { harness, journal } = await rolledBackFromRepairing();
         const root = harness.destinationRoot;
         const copied = underRoot(root, "empty-dir");
@@ -778,7 +854,13 @@ describe.skipIf(process.platform === "win32")(
           }),
         );
         expect(await pathExists(added)).toBe(true);
-        expect(await pathExists(copied)).toBe(false);
+        expect(await pathExists(copied)).toBe(true);
+        expect(result.blockers).toContainEqual(
+          expect.objectContaining({
+            code: "discard-unknown",
+            object: "empty-dir",
+          }),
+        );
         expect(await pathExists(contentInventoryPath(root, journal.id))).toBe(
           true,
         );
@@ -805,7 +887,9 @@ describe.skipIf(process.platform === "win32")(
         const result = await discard(harness, journal);
 
         expect(result.reason).toBe("blocked");
-        expect(blockerCodes(result)).toEqual(["discard-temp-unproven"]);
+        expect(await fileBlockers(harness, result)).toMatchObject([
+          { code: "discard-temp-unproven" },
+        ]);
         expect(await pathExists(temp)).toBe(true);
       });
 
@@ -835,6 +919,7 @@ describe.skipIf(process.platform === "win32")(
           source.subarray(0, Math.max(1, Math.floor(source.length / 2))),
         );
 
+        await removeRetainedFolders(harness, journal.id);
         assertDone(
           await discardRolledBackDestination(harness.makeDeps({}), {
             migrationId: journal.id,
@@ -863,6 +948,7 @@ describe.skipIf(process.platform === "win32")(
         );
         await symlink(harness.externalDir, sourceParent, "dir");
 
+        await removeRetainedFolders(harness, journal.id);
         assertDone(
           await discardRolledBackDestination(harness.makeDeps({}), {
             migrationId: journal.id,
@@ -889,7 +975,9 @@ describe.skipIf(process.platform === "win32")(
         await mkdir(join(wrong, ".."), { recursive: true });
         await writeFile(wrong, "definitely not the source bytes");
         const first = await discard(harness, journal);
-        expect(blockerCodes(first)).toEqual(["discard-temp-unproven"]);
+        expect(await fileBlockers(harness, first)).toMatchObject([
+          { code: "discard-temp-unproven" },
+        ]);
         expect(await pathExists(wrong)).toBe(true);
 
         // A second temp with the same nonce makes BOTH unprovable, even with prefix bytes.
@@ -902,9 +990,9 @@ describe.skipIf(process.platform === "win32")(
         await writeFile(second, "");
         await writeFile(wrong, "");
         const both = await discard(harness, journal);
-        expect(blockerCodes(both)).toEqual([
-          "discard-temp-unproven",
-          "discard-temp-unproven",
+        expect(await fileBlockers(harness, both)).toMatchObject([
+          { code: "discard-temp-unproven" },
+          { code: "discard-temp-unproven" },
         ]);
         expect(await pathExists(wrong)).toBe(true);
         expect(await pathExists(second)).toBe(true);
@@ -915,6 +1003,7 @@ describe.skipIf(process.platform === "win32")(
         const copied = await copiedPaths(harness);
         for (const path of copied.slice(0, 1))
           await unlink(underRoot(harness.destinationRoot, path));
+        await removeRetainedFolders(harness, journal.id);
         assertDone(
           await discardRolledBackDestination(harness.makeDeps({}), {
             migrationId: journal.id,
@@ -935,6 +1024,7 @@ describe.skipIf(process.platform === "win32")(
         await discard(harness, journal);
         await discard(harness, journal);
         await unlink(theirs);
+        await removeRetainedFolders(harness, journal.id);
         assertDone(
           await discardRolledBackDestination(harness.makeDeps({}), {
             migrationId: journal.id,
@@ -983,6 +1073,7 @@ describe.skipIf(process.platform === "win32")(
 
       it("an unknown file in the evidence folder is retained (discard-evidence-unknown)", async () => {
         const { harness, journal } = await rolledBackFromCopying();
+        await removeRetainedFolders(harness, journal.id);
         const stray = join(
           migrationEvidenceDir(harness.destinationRoot, journal.id),
           "notes-from-a-person.txt",
@@ -1011,6 +1102,7 @@ describe.skipIf(process.platform === "win32")(
           createdAt: "2026-01-01T00:00:00.000Z",
           platform: process.platform,
         });
+        await removeRetainedFolders(harness, journal.id);
         assertDone(
           await discardRolledBackDestination(harness.makeDeps({}), {
             migrationId: journal.id,
@@ -1021,6 +1113,7 @@ describe.skipIf(process.platform === "win32")(
 
       it("treats a destination that is already gone as discarded", async () => {
         const { harness, journal } = await rolledBackFromCopying();
+        await removeRetainedFolders(harness, journal.id);
         assertDone(
           await discardRolledBackDestination(harness.makeDeps({}), {
             migrationId: journal.id,
