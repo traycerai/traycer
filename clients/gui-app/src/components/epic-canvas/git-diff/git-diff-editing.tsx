@@ -171,6 +171,25 @@ interface UseGitDiffEditingArgs {
   readonly resumeDetachedDraft: boolean;
 }
 
+function useContextRevision(args: UseGitDiffEditingArgs) {
+  // Keep the loader stable so holding a selection doesn't rebuild the rows.
+  // Full contents always describe the latest revision, never a held patch.
+  const contextRevision = useRef<symbol | null>(null);
+  const patch = args.currentDiff?.patch;
+  useLayoutEffect(() => {
+    contextRevision.current = patch === undefined ? null : Symbol();
+    return () => {
+      contextRevision.current = null;
+    };
+  }, [
+    args.currentComparisonIdentity,
+    args.hostId,
+    args.currentDiff?.worktreeOid,
+    patch,
+  ]);
+  return contextRevision;
+}
+
 export function useGitDiffEditing(
   args: UseGitDiffEditingArgs,
 ): GitDiffEditingModel {
@@ -214,9 +233,13 @@ export function useGitDiffEditing(
   );
   const identityKey = useMemo(() => fileEditIdentityKey(identity), [identity]);
   const refetchContents = contentsQuery.refetch;
+  const contextRevision = useContextRevision(args);
   const loadDiffFiles = useCallback<FileDiffContentsLoader>(
     async (fileDiff) => {
+      const revision = contextRevision.current;
+      if (revision === null) throw new Error("Diff changed");
       const result = await refetchContents();
+      if (revision !== contextRevision.current) throw new Error("Diff changed");
       if (result.error !== null) throw result.error;
       const contents = result.data;
       if (contents === undefined) {
@@ -234,7 +257,7 @@ export function useGitDiffEditing(
       }
       return { oldFile: contents.oldFile, newFile: contents.newFile };
     },
-    [refetchContents],
+    [refetchContents, contextRevision],
   );
   const fileSession = useFileEditSession({
     client: args.client,
@@ -737,7 +760,54 @@ function useGitDiffDriftRetry(args: {
   }, []);
 }
 
+interface ReadingPosition {
+  readonly key: string;
+  readonly hold: boolean;
+}
+
+interface ReadingPatch {
+  readonly key: string;
+  readonly file: GitChangedFile;
+  readonly diff: GitGetFileDiffResponse;
+}
+
+function samePatch(
+  a: GitGetFileDiffResponse | undefined,
+  b: GitGetFileDiffResponse | undefined,
+): boolean {
+  return (
+    a?.worktreeOid === b?.worktreeOid &&
+    a?.patch === b?.patch &&
+    a?.isTruncated === b?.isTruncated
+  );
+}
+
+// Replacing either the patch or the interaction options rebuilds all rows,
+// losing a native selection and the current Find highlight.
+function useReadingPatch(
+  reading: ReadingPosition | null,
+  file: GitChangedFile,
+  query: UseQueryResult<GitGetFileDiffResponse, HostRpcError>,
+): ReadingPatch | null {
+  const [last, setLast] = useState<ReadingPatch | null>(null);
+  const { data } = query;
+  if (reading === null || query.error !== null || data?.isBinary) {
+    if (last !== null) setLast(null);
+    return null;
+  }
+  const same = last?.key === reading.key;
+  const changed = !samePatch(last?.diff, data);
+  if (same && changed && (query.isPending || reading.hold)) return last;
+  if (!same || changed) {
+    if (data !== undefined) setLast({ key: reading.key, file, diff: data });
+    else if (last !== null) setLast(null);
+  }
+  return null;
+}
+
 export interface EditableGitDiffSurfaceModel {
+  readonly previousFile: GitChangedFile | undefined;
+  readonly refresh: "loading" | "held" | null;
   readonly editing: GitDiffEditingModel;
   readonly displayedDiff: GitGetFileDiffResponse | undefined;
   readonly displayedDiffPending: boolean;
@@ -756,6 +826,7 @@ export function useEditableGitDiffSurface(args: {
   readonly surfaceId: string;
   readonly isActive: boolean;
   readonly queryEnabled: boolean;
+  readonly reading: ReadingPosition | null;
   readonly resumeDetachedDraft: boolean;
 }): EditableGitDiffSurfaceModel {
   const diffIdentity = fileDiffLoadFullIdentity({
@@ -789,6 +860,12 @@ export function useEditableGitDiffSurface(args: {
         : DEFAULT_GIT_FILE_DIFF_BYTE_BUDGET,
     enabled: args.queryEnabled,
   });
+  const previous = useReadingPatch(
+    args.queryEnabled ? args.reading : null,
+    args.file,
+    diffQuery,
+  );
+  const visible = previous?.diff ?? diffQuery.data;
   const editing = useGitDiffEditing({
     client: args.client,
     hostId: args.hostId,
@@ -799,26 +876,30 @@ export function useEditableGitDiffSurface(args: {
     interactionEnabled: isGitDiffInteractionEnabled({
       isActive: args.isActive,
       fileIsBinary: args.file.isBinary,
-      hasDiff: diffQuery.data !== undefined,
+      hasDiff: visible !== undefined,
       hasError: diffQuery.error !== null,
       diffIsBinary: diffQuery.data?.isBinary === true,
-      diffIsTruncated: diffQuery.data?.isTruncated === true,
+      diffIsTruncated: visible?.isTruncated === true,
     }),
-    currentDiff: diffQuery.data ?? null,
+    // begin() rejects a null comparison before it reads any editable contents.
+    currentDiff: previous ? null : (diffQuery.data ?? null),
     currentComparisonIdentity: diffIdentity,
     resumeDetachedDraft: args.resumeDetachedDraft,
   });
   const displayedDiff = displayedGitDiff(
     editing.active,
     editing.pinnedDiff,
-    diffQuery.data,
+    visible,
   );
   const loadFull = useCallback((): void => {
     setFullDiffIdentity(diffIdentity);
   }, [diffIdentity]);
 
+  const refresh = diffQuery.isPending ? "loading" : "held";
   return {
     editing,
+    previousFile: previous?.file,
+    refresh: previous && !editing.active ? refresh : null,
     displayedDiff,
     displayedDiffPending: displayedDiff === undefined && diffQuery.isPending,
     displayedDiffError: displayedDiff === undefined ? diffQuery.error : null,

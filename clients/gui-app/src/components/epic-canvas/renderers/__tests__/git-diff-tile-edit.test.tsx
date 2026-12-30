@@ -19,7 +19,11 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { FileContents } from "@pierre/diffs";
+import {
+  parsePatchFiles,
+  type FileDiffContentsLoader,
+  type FileContents,
+} from "@pierre/diffs";
 import type { EditorOptions } from "@pierre/diffs/edit";
 import type { GitChangedFile, GitStage } from "@traycer/protocol/host";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -40,11 +44,13 @@ interface EditTestState {
   readonly writeFile: Mock;
   stage: GitStage;
   supportsEditing: boolean;
+  branch: string;
   diffPending: boolean;
   worktreeOid: string;
   worktreeContent: string;
   nextDraftContent: string;
   nextDraftCaret: number;
+  patch: string | null;
   sizeBytes: number;
 }
 
@@ -53,15 +59,18 @@ const state = vi.hoisted((): EditTestState => ({
   writeFile: vi.fn(),
   stage: "unstaged",
   supportsEditing: true,
+  branch: "main",
   diffPending: false,
   worktreeOid: "worktree-1",
   worktreeContent: "const value = 1;\n",
   nextDraftContent: "const value = 2;\n",
   nextDraftCaret: 16,
+  patch: null,
   sizeBytes: 17,
 }));
 
 interface DiffSurfaceTestState {
+  load: FileDiffContentsLoader | undefined;
   mountCount: number;
   unmountCount: number;
   readonly editableNewFiles: FileContents[];
@@ -69,6 +78,7 @@ interface DiffSurfaceTestState {
 }
 
 const diffSurfaceState = vi.hoisted((): DiffSurfaceTestState => ({
+  load: undefined,
   mountCount: 0,
   unmountCount: 0,
   editableNewFiles: [],
@@ -142,7 +152,7 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
 vi.mock("@/hooks/git/use-git-list-changed-files-subscription", () => ({
   useGitListChangedFilesSubscription: () => ({
     data: {
-      branch: "main",
+      branch: state.branch,
       headSha: "head-1",
       files: [changedFile(state.stage)],
     },
@@ -164,7 +174,9 @@ vi.mock("@/hooks/git/use-git-get-file-diff-query", () => ({
           headSha: "head-1",
           stagedOid: "index-1",
           worktreeOid: state.worktreeOid,
-          patch: "diff --git a/src/app.ts b/src/app.ts\n",
+          patch:
+            state.patch ??
+            "diff --git a/src/app.ts b/src/app.ts\n+" + state.worktreeContent,
           isTruncated: false,
           truncatedAfterBytes: null,
           isBinary: false,
@@ -215,6 +227,9 @@ vi.mock("@/components/diff/diff-find-navigation", () => ({
 
 vi.mock("@/components/epic-canvas/git-diff/file-diff-content", () => ({
   FileDiffContent: function FileDiffContentMock(props: {
+    readonly loadDiffFiles?: FileDiffContentsLoader;
+    readonly diff: { readonly patch: string };
+    readonly scrollContainerRef: (element: HTMLDivElement | null) => void;
     readonly editStatus?: ReactNode;
     readonly editAdapter?: DiffClickToEditAdapter;
     readonly isEmptyFile?: boolean;
@@ -224,6 +239,9 @@ vi.mock("@/components/epic-canvas/git-diff/file-diff-content", () => ({
       readonly newFile: FileContents;
     };
   }): ReactNode {
+    useEffect(() => {
+      diffSurfaceState.load = props.loadDiffFiles;
+    }, [props.loadDiffFiles]);
     const [editorDocument, setEditorDocument] = useState(
       () => state.worktreeContent,
     );
@@ -269,9 +287,11 @@ vi.mock("@/components/epic-canvas/git-diff/file-diff-content", () => ({
     return (
       <div
         data-testid="git-diff-editor-surface"
+        ref={props.scrollContainerRef}
         data-editor-document={editorDocument}
         data-editor-caret={editorCaret}
       >
+        <pre>{props.diff.patch}</pre>
         {props.editStatus}
         <button
           type="button"
@@ -385,6 +405,8 @@ describe("<GitDiffTile /> editing", () => {
     preloadState.preload.mockImplementation(() => Promise.resolve());
     state.stage = "unstaged";
     state.supportsEditing = true;
+    state.patch = null;
+    state.branch = "main";
     state.diffPending = false;
     state.worktreeOid = "worktree-1";
     state.worktreeContent = "const value = 1;\n";
@@ -681,6 +703,109 @@ describe("<GitDiffTile /> editing", () => {
 
     const staleStatus = await screen.findByText("Worktree changed");
     expect(staleStatus).toBeTruthy();
+  });
+
+  it("keeps the reader at the same scroll position when a line is appended", () => {
+    const rendered = renderTile(NODE, true);
+    const surface = () => screen.getByTestId("git-diff-editor-surface");
+    surface().scrollTop = 620;
+    state.worktreeOid = "worktree-2";
+    state.diffPending = true;
+    rendered.rerender(tileElement(NODE, true));
+    expect(surface().scrollTop).toBe(620);
+    fireEvent.click(screen.getByRole("button", { name: "Click code" }));
+    expect(state.refetchContents).not.toHaveBeenCalled();
+
+    state.worktreeContent += "const appended = 2;\n";
+    state.diffPending = false;
+    rendered.rerender(tileElement(NODE, true));
+    expect(surface().textContent).toContain("const appended");
+    expect(surface().scrollTop).toBe(620);
+  });
+
+  it("holds a selected patch read-only until the reader releases it", () => {
+    const rendered = renderTile(NODE, true);
+    const selection = document.getSelection();
+    if (selection === null) throw new Error("Selection unavailable");
+    selection.selectAllChildren(screen.getByText(/diff --git/));
+    fireEvent(document, new Event("selectionchange"));
+
+    state.worktreeOid = "worktree-2";
+    state.worktreeContent = "const replacement = 2;\n";
+    rendered.rerender(tileElement(NODE, true));
+    expect(screen.getByText(/diff --git/).textContent).toContain("const value");
+    fireEvent.click(screen.getByRole("button", { name: "Click code" }));
+    expect(state.refetchContents).not.toHaveBeenCalled();
+
+    selection.removeAllRanges();
+    fireEvent(document, new Event("selectionchange"));
+    expect(screen.getByText(/diff --git/).textContent).toContain(
+      "const replacement",
+    );
+  });
+
+  it.each(["held", "in flight"])(
+    "refuses new context for an old hunk (%s)",
+    async (when) => {
+      const patch = (line: number) =>
+        `diff --git a/src/app.ts b/src/app.ts
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -${line} +${line} @@
+-original ${line}
++changed ${line}
+`;
+      state.patch = patch(15);
+      const rendered = renderTile(NODE, true);
+      const selected = screen.getByText(/diff --git/);
+      const selection = document.getSelection();
+      if (!selection) throw new Error("Selection unavailable");
+      selection.selectAllChildren(selected);
+      fireEvent(document, new Event("selectionchange"));
+      const old = parsePatchFiles(state.patch).flatMap(
+        (group) => group.files,
+      )[0];
+      const expand = () => {
+        if (!diffSurfaceState.load) throw new Error("Missing context loader");
+        return diffSurfaceState.load(old);
+      };
+      const original = Array.from(
+        { length: 30 },
+        (_, i) => `original ${i + 1}\n`,
+      ).join("");
+      state.refetchContents.mockResolvedValue({
+        error: null,
+        data: {
+          error: null,
+          oldFile: { name: old.name, contents: original },
+          newFile: {
+            name: old.name,
+            contents: original.replace("original 25", "changed 25"),
+          },
+        },
+      });
+      const pending = when === "in flight" ? expand() : null;
+      state.worktreeOid = "worktree-2";
+      state.patch = patch(25);
+      rendered.rerender(tileElement(NODE, true));
+      expect(selected.textContent).toContain("+changed 15");
+      await expect(pending ?? expand()).rejects.toThrow("Diff changed");
+      expect(state.refetchContents).toHaveBeenCalledTimes(pending ? 1 : 0);
+      selection.removeAllRanges();
+      fireEvent(document, new Event("selectionchange"));
+      expect(screen.getByText(/diff --git/).textContent).toContain(
+        "+changed 25",
+      );
+    },
+  );
+
+  it("drops the last patch when switching branches even at the same HEAD", () => {
+    const rendered = renderTile(NODE, true);
+    state.branch = "topic";
+    state.worktreeOid = "worktree-2";
+    state.diffPending = true;
+    rendered.rerender(tileElement(NODE, true));
+    expect(screen.queryByTestId("git-diff-editor-surface")).toBeNull();
   });
 
   it("keeps the editor document, caret, runtime draft, and editSession identity stable through a pending OID rollover", async () => {
