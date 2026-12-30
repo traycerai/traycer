@@ -147,6 +147,19 @@ export async function nextFrames(page: Page, count: number): Promise<void> {
 }
 
 /**
+ * Has Chrome repaint the page as it is now, by taking a picture of it. Chrome
+ * aims a press by a frame it drew, which on a loaded runner can lag animation
+ * frames by 200ms. After something moved over a board's or page's frame, a
+ * press sent at once can still land in that frame.
+ */
+export async function waitForRepaint(page: Page): Promise<void> {
+  await page.screenshot({
+    clip: { x: 0, y: 0, width: 1, height: 1 },
+    caret: "initial",
+  });
+}
+
+/**
  * Bound for a page-side condition wait, matching `expect.timeout` in
  * `playwright.config.ts` so a stuck wait fails naming its condition instead of
  * running out the test's 180-second timeout.
