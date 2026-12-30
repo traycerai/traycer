@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { QUEUE_CHIP } from "./support/message-queue.ts";
 
 // A message another agent sends a chat is held by the host as a queue item
 // for a moment before it runs. A bot's chat shown as its conversation draws
@@ -8,7 +9,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // frame. What the rows say in each view is the tile's Vitest cases; only the
 // frames between the host's two queue frames are Chrome's to show.
 
-const QUEUE_PARTS = '[data-testid^="queued-message"]';
+const QUEUE_PARTS = `[data-testid^="queued-message"], ${QUEUE_CHIP}`;
 
 declare global {
   interface Window {

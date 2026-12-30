@@ -5601,8 +5601,13 @@ export class RemoteSession<
       )
         return;
     }
-    for (const stream of this.subscriptions.values()) {
+    const streams = this.streamsForOpen();
+    if (!this.isCurrent(generation) || this.connection !== connection) return;
+    for (const stream of streams) {
+      // A view can disappear while reading visibility or reopening a peer.
+      if (this.subscriptions.get(stream.streamId) !== stream) continue;
       this.openSubscription(connection, stream);
+      if (!this.isCurrent(generation) || this.connection !== connection) return;
     }
     this.startReauthLoop();
     this.maybeReachReadyBoundary();
@@ -5610,6 +5615,21 @@ export class RemoteSession<
     // The session can carry frames from here: release every `sendUnary`
     // caller parked through this attach.
     this.settleReadyWaiters(true, null);
+  }
+
+  private streamsForOpen(): Iterable<LogicalStream> {
+    if (!this.hasReachedReadyOnce || this.dial.kind !== "relay")
+      return this.subscriptions.values();
+
+    // Fresh relay sessions replay snapshots in request order. Read each view
+    // once, keeping both groups stable and the entire fan-out in this turn.
+    const visible: LogicalStream[] = [];
+    const rest: LogicalStream[] = [];
+    for (const stream of Array.from(this.subscriptions.values())) {
+      if (stream.isVisibleChat()) visible.push(stream);
+      else rest.push(stream);
+    }
+    return visible.concat(rest);
   }
 
   /**

@@ -33,7 +33,7 @@
  * and replayed on subscribe.
  */
 import type { PluginListenerHandle } from "@capacitor/core";
-import { captureMessage, withScope } from "@sentry/browser";
+import { captureMessage, getClient, Scope, withScope } from "@sentry/browser";
 import { hostNotificationSeveritySchema } from "@traycer/protocol/host/notifications/host-notifications";
 import type {
   PushPermissionState,
@@ -1890,24 +1890,25 @@ function reportPushRegistrationFailure(reason: PushRegistrationFailure): void {
   // vocabulary leaves the process, without inherited user data or breadcrumbs,
   // plus which build and phone sent it - taken from the shell's own approved
   // copies, never from the processed event's tags or contexts.
-  withScope((scope) => {
-    scope.clear();
-    scope.addEventProcessor((event) => {
-      const details = approvedBuildAndPhoneDetails();
-      return {
-        event_id: event.event_id,
-        timestamp: event.timestamp,
-        platform: event.platform,
-        release: event.release,
-        environment: event.environment,
-        level: "error",
-        message: "Mobile push registration failed",
-        contexts: details.contexts,
-        tags: { ...details.tags, "push.failure": reason },
-      };
-    });
-    captureMessage("Mobile push registration failed", "error");
+  const scope = new Scope();
+  scope.setClient(getClient());
+  scope.addEventProcessor((event) => {
+    const details = approvedBuildAndPhoneDetails();
+    return {
+      event_id: event.event_id,
+      timestamp: event.timestamp,
+      platform: event.platform,
+      release: event.release,
+      environment: event.environment,
+      level: "error",
+      message: "Mobile push registration failed",
+      contexts: details.contexts,
+      tags: { ...details.tags, "push.failure": reason },
+    };
   });
+  withScope(scope, () =>
+    captureMessage("Mobile push registration failed", "error"),
+  );
 }
 
 function logPushFailure(context: string): (error: unknown) => void {

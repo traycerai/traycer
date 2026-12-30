@@ -1048,6 +1048,7 @@ describe("<WindowsBridgeProvider />", () => {
   });
 
   it("flushes file-edit recovery on pagehide/beforeunload without a desktop bridge (web path)", async () => {
+    const close = vi.spyOn(fileEditRuntimeRegistry, "flushForWindowClose");
     const flushRecoverySpy = vi
       .spyOn(fileEditRuntimeRegistry, "flushRecovery")
       .mockResolvedValue(undefined);
@@ -1074,6 +1075,8 @@ describe("<WindowsBridgeProvider />", () => {
     });
     expect(flushRecoverySpy).toHaveBeenCalledTimes(2);
 
+    expect(close).not.toHaveBeenCalled();
+    close.mockRestore();
     flushRecoverySpy.mockRestore();
   });
 

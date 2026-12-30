@@ -85,6 +85,7 @@ import { CanvasCommentedSpotContext } from "./canvas-commented-spot-context";
 import {
   adoptedFrameText,
   boardPinsShown,
+  isBoardOnShow,
   type CanvasCommentView,
   type CanvasFrameRegistry,
 } from "./canvas-frame-registry";
@@ -146,7 +147,9 @@ export function CanvasCommentAction(
             queryClient,
             isCurrent: () =>
               props.registry.get(props.selection.boardPath).bridge ===
-                entry.bridge && isSelectedOnCanvas(props.selection),
+                entry.bridge &&
+              isBoardOnShow(props.registry, props.selection.boardPath) &&
+              isSelectedOnCanvas(props.selection),
           })
             .then(setMessage)
             .catch(() =>
