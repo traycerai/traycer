@@ -253,16 +253,21 @@ function createTranscriptViewStore(
     const nextSession = session.getState();
     const nextWindow = readWindow();
     if (nextSession !== fromSession || nextWindow !== fromWindow) {
-      fromSession = nextSession;
-      fromWindow = nextWindow;
       const next = sessionWithWindow(nextSession, nextWindow);
       state =
         nextWindow?.transcriptWindow.turns && !next.fatalClose
           ? {
               ...next,
-              ...drainingPromptsForWindow(state, next, nextSession),
+              ...drainingPromptsForWindow(
+                state,
+                next,
+                nextSession,
+                fromSession,
+              ),
             }
           : next;
+      fromSession = nextSession;
+      fromWindow = nextWindow;
     }
     return state;
   };

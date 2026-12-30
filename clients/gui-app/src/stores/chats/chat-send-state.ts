@@ -180,7 +180,7 @@ export function reconcileSendState(
       queueTurnContinuity: false,
     };
   }
-  return new SendStateReconciler(previous, next, userId).reconcile();
+  return new SendStateReconciler(previous, next, userId, previous).reconcile();
 }
 
 /** The session keeps custody. Its window and the other view can publish
@@ -189,6 +189,7 @@ export function drainingPromptsForWindow(
   previous: ChatSessionState,
   next: ChatSessionState,
   session: ChatSessionState,
+  previousSession: ChatSessionState | null,
 ) {
   if (
     !previous.queue.items.length &&
@@ -199,12 +200,18 @@ export function drainingPromptsForWindow(
     !next.drainingUserMessages?.length
   )
     return {};
-  return new SendStateReconciler(previous, next, null).windowDrain(session);
+  return new SendStateReconciler(
+    previous,
+    next,
+    null,
+    previousSession,
+  ).windowDrain(session);
 }
 
 class SendStateReconciler {
   private readonly userId: string | null;
   private readonly previous: ChatSessionState;
+  private readonly previousSession: ChatSessionState | null;
   private readonly next: ChatSessionState;
   private readonly patch: Partial<ChatSessionState> = {};
   private readonly revision: number;
@@ -218,8 +225,10 @@ class SendStateReconciler {
     previous: ChatSessionState,
     next: ChatSessionState,
     userId: string | null,
+    previousSession: ChatSessionState | null,
   ) {
     this.userId = userId;
+    this.previousSession = previousSession;
     this.previous = previous;
     this.next = next;
     this.revision = next.sendHostFrameRevision ?? 0;
@@ -484,17 +493,18 @@ class SendStateReconciler {
   }
 
   private newSendIndex(session: ChatSessionState) {
-    // An accepted echo can outlive custody. A later authoritative index
-    // that no longer names it retires the echo without recovering a draft.
+    // A second view has its own skeleton. Only a change to the session's
+    // own index can retire an accepted echo before that view draws it.
+    const before = this.previousSession;
     return (
+      before !== null &&
       session.transcriptBaselineEpoch === session.connectionEpoch &&
       completeSendIndex(session.transcriptWindow) &&
-      (session.lastSendSnapshotRevision !==
-        this.previous.lastSendSnapshotRevision ||
+      (session.lastSendSnapshotRevision !== before.lastSendSnapshotRevision ||
         session.transcriptWindow.skeleton !==
-          this.previous.transcriptWindow.skeleton ||
+          before.transcriptWindow.skeleton ||
         session.transcriptWindow.skeletonComplete !==
-          this.previous.transcriptWindow.skeletonComplete)
+          before.transcriptWindow.skeletonComplete)
     );
   }
 
