@@ -13,6 +13,7 @@ import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import {
   createKeyedLostAnswerHost,
   type AnswerFate,
+  type KeyedLostAnswerHost,
 } from "@/lib/host/test-support/keyed-lost-answer-host";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -41,7 +42,10 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { createHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  MockHostMessenger,
+  type MockHandlerMap,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
   HostRpcError,
   HostTransportFailureError,
@@ -58,6 +62,7 @@ import {
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
 import { epicCreateCommentThreadV12 } from "@traycer/protocol/host/epic/contracts";
+import type { CreateCommentThreadResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import type { RpcErrorCode } from "@traycer/protocol/framework/versioned-rpc-types";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
@@ -1091,8 +1096,14 @@ const signInUnchecked = refusedAs("UNAUTHORIZED", {
   retryable: true,
 });
 
+const SAVED = { threadId: "thread-1", commentId: "comment-1" };
+
 /** What the cloud does with every save from here on. */
-function cloudMeetsASaveWith(save: () => never): void {
+function cloudMeetsASaveWith(
+  save: NonNullable<
+    MockHandlerMap<HostRpcRegistry>["epic.createCommentThread"]
+  >,
+): void {
   messenger.setHandlers({
     "epic.listCollaborators": () => ({
       collaborators: [],
@@ -1102,24 +1113,16 @@ function cloudMeetsASaveWith(save: () => never): void {
   });
 }
 
-/** Moves the task to a computer that answers no save in time. */
-function useAComputerThatTimesOut(): void {
-  const computer = createKeyedLostAnswerHost("local", () => ({
+/** Moves the task to a computer that meets each save with `save`. */
+function moveTheTaskToAComputer(
+  save: () => CreateCommentThreadResponse,
+): KeyedLostAnswerHost {
+  const computer = createKeyedLostAnswerHost("local", (keyed) => ({
     "epic.listCollaborators": () => ({
       collaborators: [],
       collaboratorsAvailable: true,
     }),
-    "epic.createCommentThread": () => {
-      const error = new HostTransportFailureError({
-        code: "RPC_ERROR",
-        message: responseTimeoutMessage(30_000),
-        requestId: "timed-out",
-        method: "epic.createCommentThread",
-        fatalDetails: null,
-      });
-      markMayHaveReachedHost(error);
-      throw error;
-    },
+    "epic.createCommentThread": keyed("epic.createCommentThread", save),
   }));
   onTestFinished(() => computer.dispose());
   recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
@@ -1127,6 +1130,36 @@ function useAComputerThatTimesOut(): void {
   });
   boxClient = computer.requester;
   mocks.taskClient = computer.requester;
+  return computer;
+}
+
+/** A save a computer did not answer in time. */
+function timesOut(): never {
+  const error = new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: responseTimeoutMessage(30_000),
+    requestId: "timed-out",
+    method: "epic.createCommentThread",
+    fatalDetails: null,
+  });
+  markMayHaveReachedHost(error);
+  throw error;
+}
+
+/** The connection closed over the access, with the save not answered. */
+function closedOverTheAccess(): never {
+  throw new HostRpcError({
+    code: "FORBIDDEN",
+    message: "Access to this task was removed.",
+    requestId: "closed",
+    method: "epic.createCommentThread",
+    fatalDetails: {
+      code: "FORBIDDEN",
+      reason: "Access to this task was removed.",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+  });
 }
 
 describe("a comment whose send failed", () => {
@@ -1152,6 +1185,8 @@ describe("a comment whose send failed", () => {
 
   const box = () => screen.queryByRole("dialog", { name: "New comment" });
 
+  // Only a send that never left, or a refusal from the host, proves that
+  // nothing was saved.
   it.each([
     {
       failed: "the cloud refused",
@@ -1159,8 +1194,18 @@ describe("a comment whose send failed", () => {
       asked: [],
     },
     {
+      failed: "it never left",
+      arrange: () => boxClient.getRequestContext()?.credentials.release(),
+      asked: [],
+    },
+    {
       failed: "a computer did not answer in time",
-      arrange: useAComputerThatTimesOut,
+      arrange: () => moveTheTaskToAComputer(timesOut),
+      asked: [[UNANSWERED_SAVE_QUESTION]],
+    },
+    {
+      failed: "a computer closed the connection over the access",
+      arrange: () => moveTheTaskToAComputer(closedOverTheAccess),
       asked: [[UNANSWERED_SAVE_QUESTION]],
     },
   ])(
@@ -1180,6 +1225,27 @@ describe("a comment whose send failed", () => {
     },
   );
 
+  // A computer can answer with a plain error after passing the write on.
+  it.each(["RPC_ERROR", "E_HOST_REQUEST_OUTCOME_UNKNOWN"] as const)(
+    "sends the same words under the same key after a computer answered %s",
+    async (code) => {
+      const save = vi
+        .fn<() => CreateCommentThreadResponse>(() => SAVED)
+        .mockImplementationOnce(refusedAs(code, null));
+      const computer = moveTheTaskToAComputer(save);
+      sendFromBesideThePage();
+      await screen.findByRole("alert");
+      await pressSettled();
+
+      pressComment();
+      await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+
+      const [first, second] = computer.arrivals;
+      expect(first.key).not.toBeNull();
+      expect(second.key).toBe(first.key);
+    },
+  );
+
   /** A send the cloud never answers, the same words sent again, the box emptied. */
   async function loseASendAndTryAgain(arrange: () => void): Promise<void> {
     cloudMeetsASaveWith(neverAnswered);
@@ -1193,64 +1259,73 @@ describe("a comment whose send failed", () => {
     emptyTheBox();
   }
 
-  // Only an answer from the host that has the key settles that key.
+  // A later send of the same words does not speak for the first one, whatever
+  // it meets.
   it.each([
     {
       again: "refused",
       arrange: () => cloudMeetsASaveWith(refused),
-      asked: [],
     },
     {
       again: "not sent",
       // The client itself refuses it, before anything leaves.
       arrange: () => boxClient.getRequestContext()?.credentials.release(),
-      asked: [[UNANSWERED_SAVE_QUESTION]],
     },
     {
       again: "refused the access",
       arrange: () => cloudMeetsASaveWith(refusedAs("FORBIDDEN", null)),
-      asked: [[UNANSWERED_SAVE_QUESTION]],
     },
     {
       again: "answered that this write had not started",
       arrange: () =>
         cloudMeetsASaveWith(refusedAs("E_WRITE_NOT_STARTED", null)),
-      asked: [[UNANSWERED_SAVE_QUESTION]],
     },
     {
       again: "turned away with the sign-in unchecked",
       arrange: () => cloudMeetsASaveWith(signInUnchecked),
-      asked: [[UNANSWERED_SAVE_QUESTION]],
     },
   ])(
-    "asks $asked.length times with the box emptied, after a send with no answer was tried again and $again",
-    async ({ arrange, asked }) => {
+    "asks with the box emptied, after a send with no answer was tried again and $again",
+    async ({ arrange }) => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       onTestFinished(() => confirm.mockRestore());
       await loseASendAndTryAgain(arrange);
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submissions,
+      ).toHaveLength(1);
 
       await userEvent.click(screen.getByText("Page words"));
 
-      expect(confirm.mock.calls).toEqual(asked);
-      expect(box() !== null).toBe(asked.length > 0);
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(UNANSWERED_SAVE_QUESTION);
+      expect(box()).not.toBeNull();
     },
   );
 
-  // An ended sign-in is answered before the key is looked at.
-  it("asks before a pick elsewhere takes the emptied box, after a send with no answer was tried again with the sign-in ended", async () => {
-    onTestFinished(disposeBridges);
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    onTestFinished(() => confirm.mockRestore());
-    await loseASendAndTryAgain(() =>
-      cloudMeetsASaveWith(refusedAs("UNAUTHORIZED", null)),
-    );
+  it.each([
+    { again: "with the sign-in ended", code: "UNAUTHORIZED" },
+    { again: "with the task read-only", code: "E_EPIC_READ_ONLY" },
+  ] as const)(
+    "asks before a pick elsewhere takes the emptied box, and saves the words typed again under the first key, after a resend $again",
+    async ({ code }) => {
+      onTestFinished(disposeBridges);
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      onTestFinished(() => confirm.mockRestore());
+      await loseASendAndTryAgain(() =>
+        cloudMeetsASaveWith(refusedAs(code, null)),
+      );
 
-    await pick(40, "other");
+      await pick(40, "other");
 
-    expect(confirm).toHaveBeenCalledExactlyOnceWith(UNANSWERED_SAVE_QUESTION);
-    expect(
-      useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selection?.element
-        .tid,
-    ).toBe("t");
-  });
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(UNANSWERED_SAVE_QUESTION);
+      cloudMeetsASaveWith(() => SAVED);
+      typeIntoEditor(composerEditorAt(0), "Needs attention");
+      pressComment();
+      await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+      const [first, ...later] = messenger.calls
+        .filter((call) => call.method === "epic.createCommentThread")
+        .map((call) => call.idempotencyKey);
+      expect(first).not.toBeNull();
+      expect(later).toEqual([first, first]);
+    },
+  );
 });

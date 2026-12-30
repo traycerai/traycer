@@ -15,7 +15,6 @@ import {
 } from "@/lib/comments/pending-comment-text";
 import { useSignOutConfirmStore } from "@/stores/auth/sign-out-confirm-store";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
-import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
 import { PENDING_COMMENT_REFUSALS } from "@/stores/comments/pending-comment-store";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { allowsHostUpdateGuidance } from "@/lib/host/version-skew-copy";
@@ -52,10 +51,7 @@ import {
   usePanePortalContainer,
 } from "@/components/epic-tabs/pane-visibility-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
-import {
-  useCreateCommentThreadForClient,
-  type CreateCommentThreadVariables,
-} from "@/hooks/comments/use-comment-thread-mutations";
+import { useCreateCommentThreadForClient } from "@/hooks/comments/use-comment-thread-mutations";
 import {
   commentTargetStands,
   useCommentTargetStands,
@@ -186,26 +182,16 @@ function captureMarkerFrame(
     : undefined;
 }
 
-/** The sends still unanswered once this one of them has failed. */
-function unansweredAfter(
-  sent: readonly CreateCommentThreadVariables[],
-  failed: CreateCommentThreadVariables,
-  error: HostRpcError,
-  hostId: string | null,
-): readonly CreateCommentThreadVariables[] | undefined {
+/**
+ * Whether a send that failed can have saved its comment all the same. Two
+ * things prove that it did not: it never left, or the host refused the comment.
+ */
+function mayBeSaved(error: HostRpcError, hostId: string | null): boolean {
   const outcome = hostWriteFailureOutcome(error, hostId);
-  // Only these prove that nothing is saved, and of them one over the access can
-  // come before the key is looked at. Any other says nothing of an earlier try.
-  const isAnswered =
+  const isRefused =
     outcome === "refused" &&
-    lastingHostRefusal(error) === null &&
     PENDING_COMMENT_REFUSALS.some((code) => code === error.code);
-  const others =
-    isAnswered || outcome === "unknown"
-      ? sent.filter((send) => send !== failed)
-      : sent;
-  const unanswered = outcome === "unknown" ? [...others, failed] : others;
-  return unanswered.length === 0 ? undefined : unanswered;
+  return outcome !== "not-sent" && !isRefused;
 }
 
 /**
@@ -693,11 +679,17 @@ export function AnchoredDraftPopover(
         const result = await createThread
           .mutateAsync(request)
           .catch((error: unknown) => {
-            if (error instanceof HostRpcError)
+            // On record for good: a later refusal of the same words does not
+            // speak for this send, as it carries no ids for the host to look up.
+            if (
+              again === undefined &&
+              error instanceof HostRpcError &&
+              mayBeSaved(error, hostId)
+            )
               useAnchoredDraftStore
                 .getState()
                 .updateDraft(epicId, draft.draftId, {
-                  submissions: unansweredAfter(sent, submission, error, hostId),
+                  submissions: [...sent, submission],
                 });
             throw error;
           });

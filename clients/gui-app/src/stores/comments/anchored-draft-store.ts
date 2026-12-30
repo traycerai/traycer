@@ -52,7 +52,7 @@ export interface AnchoredCommentDraft extends AnchoredDraftOwner {
   readonly retargeted: boolean;
   readonly generatedText?: boolean;
   readonly submitting?: boolean;
-  /** Each wording sent whose answer never came, so that it may be saved. */
+  /** Each wording sent that may be saved, with no proof that it is not. */
   readonly submissions?: readonly CreateCommentThreadVariables[];
   /** The id written into the page for this comment, not yet its anchor. */
   readonly insertedId?: string;
