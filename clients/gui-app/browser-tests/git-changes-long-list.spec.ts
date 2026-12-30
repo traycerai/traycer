@@ -127,8 +127,9 @@ async function jumpToRow(
 
 /**
  * Jumps through `indexes` and waits until `gone` is not drawn: what is left of
- * the rows around it is left for another reason. Three jumps or more, because
- * the list keeps the rows of its last two draws and a jump is sure of only one.
+ * the rows around it is left for another reason. Three jumps or more, each one
+ * drawn before the next, because the list keeps the rows of its last two draws
+ * and a jump is sure of only one.
  */
 async function scrollFar(
   scroller: Locator,
@@ -138,6 +139,7 @@ async function scrollFar(
 ): Promise<void> {
   for (const index of indexes) {
     await jumpToRow(scroller.page(), scroller, list, index);
+    await expect(list.locator(`[data-index="${index}"]`)).toBeAttached();
   }
   await expect(gone).toHaveCount(0);
 }

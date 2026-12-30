@@ -377,7 +377,7 @@ test("keeps the held order when Bots search replaces and restores the list", asy
   await expect.poll(() => orderRowIds(page)).toEqual(reordered);
 
   // dnd-kit clears every text selection until 50 ms after a drop, and the
-  // caret with it, so text typed before then is lost. A timer as long, set
+  // caret with it, so text typed before then can be lost. A timer as long, set
   // after the drop, ends after dnd-kit's own.
   await page.evaluate(
     () =>
