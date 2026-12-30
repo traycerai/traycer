@@ -143,13 +143,22 @@ function stagedScopeHash(
 function passiveHostCopy(row: PerWindowLandingDraft): boolean {
   return (
     row.mirrorHostId !== undefined &&
-    row.closedOnThisDevice === true &&
+    (row.closed === true || row.closedOnThisDevice === true) &&
     row.ownershipEpoch === undefined &&
     row.localContentEdit !== true &&
     row.localContentEditId === undefined &&
     row.retainedEdit !== true &&
     row.deviceOnly === undefined
   );
+}
+
+// The renderer cannot echo main's record of the superseded host row.
+// All fields that the renderer does project must still match exactly.
+function projectedSource({
+  returnedMirror: _marker,
+  ...source
+}: PerWindowLandingDraft) {
+  return source;
 }
 
 // Compare what the person would reopen, independent of window and mirror state.
@@ -560,19 +569,27 @@ export class PerWindowState {
   // The pending record goes away when main returns a refused create to
   // Drafts. Its replacement still covers the old passive host listing.
   private returnedMirrors() {
-    const sources = new Map<
-      string,
-      NonNullable<PerWindowLandingDraft["returnedMirror"]>
-    >();
+    const sources = new Map<string, PerWindowLandingDraft>();
     for (const snapshot of this.savedLandingSnapshots().values()) {
-      for (const { returnedMirror: source } of snapshot.landingDrafts) {
-        if (source) sources.set(source.draftId, source);
+      for (const draft of snapshot.landingDrafts) {
+        if (draft.returnedMirror)
+          sources.set(draft.returnedMirror.draftId, draft);
       }
     }
     return (row: PerWindowLandingDraft) => {
-      const source = sources.get(row.id);
-      if (!source || source.hostId !== row.mirrorHostId) return false;
-      if (!row.mirrorBase) return row.lastTouchedAt <= source.submittedAt;
+      const returned = sources.get(row.id);
+      const source = returned?.returnedMirror;
+      if (!returned || !source || source.hostId !== row.mirrorHostId)
+        return false;
+      // Different computers' clocks cannot order two edits. Without a
+      // revision, suppress only a copy of the content we still have.
+      if (!row.mirrorBase) {
+        return (
+          isDeepStrictEqual(row.content, returned.content) &&
+          isDeepStrictEqual(row.workspace, returned.workspace) &&
+          isDeepStrictEqual(row.settings, returned.settings)
+        );
+      }
       return (
         row.mirrorBase.storeId === source.storeId &&
         row.mirrorBase.revision <= source.revision
@@ -2044,13 +2061,15 @@ export class PerWindowState {
       (passiveHostCopy(row) ||
         (expected.ownershipEpoch === undefined &&
           row.ownershipEpoch === undefined));
+    const projected = projectedSource(expected);
     const source = this.checkLandingSource(
       windowId,
       accountId,
       clearRevision,
       expected.id,
       (saved, live) =>
-        isDeepStrictEqual(saved, expected) && isDeepStrictEqual(live, expected),
+        isDeepStrictEqual(projectedSource(saved), projected) &&
+        isDeepStrictEqual(projectedSource(live), projected),
       mirror,
     );
     if (source.kind !== "match" || source.windowId !== windowId) return false;
