@@ -1,3 +1,5 @@
+import { artifactCopyPublication } from "@/stores/epics/artifact-index/artifact-page-cache";
+import { publishedChildDelta } from "@/stores/epics/artifact-index/index-write-overlay";
 import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
 import { useHostNeedsSignIn } from "@/hooks/host/use-host-credential-status";
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
@@ -696,8 +698,19 @@ function useArtifactHasChildren(artifactId: string): boolean {
     }
     const answer = view.state === "pending" ? view.previous : view;
     if (answer?.state !== "live") return false;
-    const movedIn = state.indexWrites.childDeltas.get(artifactId) ?? 0;
-    return answer.row.childCount > 0 || movedIn > 0;
+    const { artifact, childCount } = answer.row;
+    const { indexWrites } = state;
+    const movedIn = Math.max(0, indexWrites.childDeltas.get(artifactId) ?? 0);
+    return (
+      childCount +
+        movedIn +
+        publishedChildDelta(
+          artifactId,
+          artifactCopyPublication(artifact),
+          indexWrites,
+        ) >
+      0
+    );
   });
 }
 
