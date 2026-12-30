@@ -1054,6 +1054,9 @@ export class DesktopRunnerHost implements IRunnerHost {
   // The renderer's own clipboard takes images, and where a MIME type defeats
   // it the main-process nativeImage bridge picks the write up.
   readonly canCopyImages: boolean = true;
+  // The main process grants the app's own frame `clipboard-read`
+  // (`ALLOWED_PERMISSIONS` in `electron-main/app/security.ts`).
+  readonly readsClipboardQuietly: boolean = true;
 
   readonly secureStorage: ISecureStorage;
   readonly tokenStore: ITokenStore;
