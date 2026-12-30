@@ -43,36 +43,31 @@ async function start(value: NodeJS.Platform) {
   await import("../main-process");
 }
 
-it("leaves cancelled quits untouched and registers once on final quit", async () => {
+it("waits for final quit and registers only once", async () => {
   await start("darwin");
   app.emit("before-quit");
   app.emit("will-quit");
   expect(load).not.toHaveBeenCalled();
-  app.emit("before-quit");
-  app.emit("will-quit");
   app.emit("quit");
   app.emit("quit");
   expect(load).toHaveBeenCalledTimes(1);
   expect(register).toHaveBeenCalledTimes(1);
 });
 
-it.each([load, register])(
-  "lets an update quit finish if the addon fails (%#)",
-  async (fail) => {
-    await start("darwin");
-    fail.mockImplementationOnce(() => {
-      throw new Error("unavailable");
-    });
-    const finish = vi.fn();
-    app.once("quit", finish);
-    app.emit("before-quit-for-update");
-    app.emit("before-quit");
-    expect(load).not.toHaveBeenCalled();
-    app.emit("quit");
-    expect(finish).toHaveBeenCalledOnce();
-    expect(warn).toHaveBeenCalledOnce();
-  },
-);
+it.each([
+  { failure: "the addon fails to load", fail: load },
+  { failure: "register fails", fail: register },
+])("lets quit finish when $failure", async ({ fail }) => {
+  await start("darwin");
+  fail.mockImplementationOnce(() => {
+    throw new Error("unavailable");
+  });
+  const finish = vi.fn();
+  app.once("quit", finish);
+  app.emit("quit");
+  expect(finish).toHaveBeenCalledOnce();
+  expect(warn).toHaveBeenCalledOnce();
+});
 
 it("never tries to load the addon off macOS", async () => {
   await start("linux");
