@@ -1,0 +1,192 @@
+import { cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import {
+  markEpicCreatedThisSession,
+  clearSessionCreatedEpics,
+} from "@/lib/epics/session-created-epics";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { usePendingTaskStatus } from "@/hooks/host/use-pending-task-status";
+
+const fixture = vi.hoisted(() => {
+  const changes = new Set<() => void>();
+  const subscribe = (fn: () => void) => {
+    changes.add(fn);
+    return () => changes.delete(fn);
+  };
+  const task = {
+    snapshotLoaded: true,
+    hostTransportStatus: "open",
+    cloudSyncStatus: "connected",
+    permissionRole: "owner",
+    permissionRevision: 1,
+    statusAuthorityEpoch: "a",
+    durabilityStatus: "cloud",
+    chats: { allIds: new Array<string>() },
+    accessLost: false,
+    epicDeleted: null,
+  };
+  const handle = {
+    userId: "owner",
+    store: { getState: () => task, subscribe },
+  };
+  const binding = {
+    auth: {
+      chosenSignIn: () => ({ userId: "owner", sessionFamily: "first" }),
+      getRequestContextProvider: () => ({
+        onChange: subscribe,
+        onBearerRotated: subscribe,
+        onSessionVerified: subscribe,
+      }),
+    },
+  };
+  return {
+    changes,
+    subscribe,
+    task,
+    handle,
+    binding,
+    open: vi.fn(),
+    ready: true,
+    serving: "origin",
+    team: false,
+    supported: true,
+  };
+});
+vi.mock("@/lib/host", () => ({ useHostBinding: () => fixture.binding }));
+vi.mock("@/lib/host/host-owner", () => ({
+  readHostOwner: () => ({ kind: fixture.team ? "team" : "user", id: "owner" }),
+}));
+vi.mock("@/lib/registries/epic-session-registry", () => ({
+  getEpicSessionHostId: () => fixture.serving,
+  getOpenEpicRegistry: () => ({
+    peek: () => fixture.handle,
+    subscribe: fixture.subscribe,
+  }),
+}));
+vi.mock("@/lib/registries/epic-session-controller", () => ({
+  getEpicSessionController: () => ({ openStatusTransport: fixture.open }),
+}));
+vi.mock("@traycer-clients/shared/host-transport/remote/index", () => ({
+  hasReadyRemoteSession: () => fixture.ready,
+  subscribeRemoteSessionReadiness: fixture.subscribe,
+}));
+vi.mock(
+  "@traycer-clients/shared/host-transport/negotiated-stream-version-registry",
+  () => ({
+    getNegotiatedStreamMethodVersion: () =>
+      fixture.supported ? { major: 1, minor: 3 } : null,
+  }),
+);
+
+const send = {
+  epicId: "task",
+  userId: "owner",
+  hostId: "destination",
+  waiting: true,
+  admission: 1,
+};
+function notify() {
+  for (const listener of fixture.changes) listener();
+}
+beforeEach(() => {
+  useAuthStore
+    .getState()
+    .setSignedIn(
+      { userId: "owner", userName: "test", email: "test@example.com" },
+      { userId: "owner", username: "test" },
+      [],
+    );
+  markEpicCreatedThisSession("task", "origin");
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  fixture.open.mockReset();
+  fixture.task.durabilityStatus = "cloud";
+  fixture.task.permissionRole = "owner";
+  fixture.task.chats.allIds = [];
+  fixture.serving = "origin";
+  fixture.ready = true;
+  fixture.team = false;
+  fixture.supported = true;
+  clearSessionCreatedEpics();
+  useAuthStore.setState(useAuthStore.getInitialState(), true);
+});
+
+async function openTask() {
+  const socket = new FakeStreamClient(true);
+  const close = vi.fn();
+  const subscribe = vi.spyOn(socket, "subscribe");
+  fixture.open.mockReturnValue({ wsStreamClient: socket, close });
+  fixture.ready = false;
+  const mounted = renderHook(usePendingTaskStatus, { initialProps: send });
+  expect(fixture.open).not.toHaveBeenCalled();
+  fixture.ready = true;
+  notify();
+  await vi.dynamicImportSettled();
+  expect(fixture.open).toHaveBeenCalledWith("destination");
+  expect(subscribe).toHaveBeenCalledWith("epic.status.subscribe", {
+    epicId: "task",
+  });
+  return { mounted, socket, close };
+}
+
+it("keeps a single status subscription through the create and drops it on settlement", async () => {
+  const { mounted, socket, close } = await openTask();
+  mounted.rerender({ ...send, waiting: false });
+  notify();
+  expect(socket.sessions).toHaveLength(1);
+  expect(socket.sessions[0]?.closed).toBe(false);
+  mounted.unmount();
+  expect(socket.sessions[0]?.closed).toBe(true);
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it.each(["publication", "role", "session", "sign-out", "target", "transport"])(
+  "ends demand on loss of %s",
+  async (loss) => {
+    const { mounted, socket, close } = await openTask();
+    if (loss === "publication") fixture.task.durabilityStatus = "local";
+    if (loss === "role") fixture.task.permissionRole = "editor";
+    if (loss === "session") socket.sessions[0]?.emitStatus("reconnecting");
+    if (loss === "sign-out") useAuthStore.setState({ status: "signed-out" });
+    if (loss === "target")
+      mounted.rerender({ ...send, hostId: "other", waiting: false });
+    if (loss === "transport") socket.sessions[0]?.emitStatus("closed");
+    notify();
+    expect(socket.sessions[0]?.closed).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+    expect(fixture.open).toHaveBeenCalledOnce();
+  },
+);
+
+it.each([
+  "unpublished",
+  "team",
+  "history",
+  "served",
+  "unsupported",
+  "immediate",
+  "old",
+])("skips a task that is %s", async (reason) => {
+  if (reason === "unpublished") fixture.task.durabilityStatus = "local";
+  if (reason === "team") fixture.team = true;
+  if (reason === "history") fixture.task.chats.allIds = ["previous"];
+  if (reason === "served") fixture.serving = "destination";
+  if (reason === "unsupported") fixture.supported = false;
+  if (reason === "old") clearSessionCreatedEpics();
+  renderHook(() =>
+    usePendingTaskStatus({ ...send, waiting: reason !== "immediate" }),
+  );
+  await vi.dynamicImportSettled();
+  expect(fixture.open).not.toHaveBeenCalled();
+});
+
+it("releases the stream even if the create never settles", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { socket, close } = await openTask();
+  vi.advanceTimersByTime(30_000);
+  expect(socket.sessions[0]?.closed).toBe(true);
+  expect(close).toHaveBeenCalledOnce();
+});

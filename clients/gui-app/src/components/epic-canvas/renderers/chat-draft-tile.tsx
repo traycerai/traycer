@@ -1,3 +1,4 @@
+import { usePendingTaskStatus } from "@/hooks/host/use-pending-task-status";
 import { useSendInterest } from "@/hooks/host/use-send-interest";
 import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
@@ -2289,9 +2290,17 @@ function canSendFromBox(
   return sent ? !held && contentIsSubmittable(content) : canSendOpening;
 }
 
-function useDraftSendInterest(userId: string, activeHostId: string) {
+function useDraftSendInterest(draft: ChatDraft, activeHostId: string) {
+  const { userId, epicId } = draft;
   const [sendingTo, setSendingTo] = useState<string | null>(null);
   useSendInterest(sendingTo === activeHostId ? sendingTo : null, userId, false);
+  usePendingTaskStatus({
+    epicId,
+    userId,
+    hostId: sendingTo === activeHostId ? sendingTo : null,
+    waiting: draft.files.length > 0 && draft.submission === null,
+    admission: null,
+  });
   return setSendingTo;
 }
 
@@ -2335,7 +2344,7 @@ function DraftEditor(props: {
   const steerFollowUps = useDraftSteering(sentTo, draft.chatId);
   const slot = useWriteSlot<"send">();
   const pending = slot.holder !== null;
-  const setSendingTo = useDraftSendInterest(userId, activeHostId);
+  const setSendingTo = useDraftSendInterest(draft, activeHostId);
   useFollowNewBotHost({
     draft,
     content: local.content,
