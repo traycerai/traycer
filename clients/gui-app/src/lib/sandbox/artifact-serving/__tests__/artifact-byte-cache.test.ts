@@ -69,6 +69,22 @@ describe("createArtifactByteCache", () => {
     expect(second).toBe(first);
   });
 
+  it("drops retired spans, including one that finishes after the listing changes", async () => {
+    const port = deferredRead();
+    const cache = createArtifactByteCache(port.read);
+    const read = (hash: string) =>
+      cache.readSpan(hash, 0, 10, new AbortController().signal);
+    const pending = read("old");
+    cache.retain(new Set(["new"]));
+    port.resolve(bytesResult(10, 10));
+    await pending;
+    cache.retain(new Set(["old"]));
+    const again = read("old");
+    expect(port.calls).toHaveLength(2);
+    port.resolve(bytesResult(10, 10));
+    await again;
+  });
+
   it("keys the cache by hash, offset and length together", async () => {
     // One 20-byte file throughout, so every call is a realistic response
     // (bytes never exceeds totalBytes) while hash, offset and length each
