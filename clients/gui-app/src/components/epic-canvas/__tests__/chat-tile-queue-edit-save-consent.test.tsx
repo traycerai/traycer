@@ -46,6 +46,9 @@ import {
   CHAT_ARTIFACT,
   EPIC_ID,
 } from "./chat-tile-queue-edit-harness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   resetQueueEditTileTest();

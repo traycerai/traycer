@@ -232,7 +232,7 @@ const QUERY_SPAN_ATTRIBUTE = "url.query";
 /**
  * `beforeSendTransaction`. Where tracing is on, the http / undici
  * instrumentations stamp the full request URL - query string and all - onto
- * every span with no `sendDefaultPii` gate, so the tracing envelope needs its
+ * every span with no data collection gate, so the tracing envelope needs its
  * own hooks: `beforeSend` never sees a transaction. Registered even where no
  * tracing integration is installed yet, so that adding one cannot reopen
  * `url.full`.
@@ -282,3 +282,24 @@ function reduceSpanAttributesInPlace(data: unknown): void {
     }
   }
 }
+
+export const clientSentryPrivacy = {
+  // SDK 11 collects request and instrumentation payloads by default. Keep
+  // them out of every transport, including logs which bypass beforeSend.
+  dataCollection: {
+    userInfo: false,
+    cookies: false,
+    httpHeaders: false,
+    httpBodies: [],
+    urlQueryParams: false,
+    graphQL: { document: false, variables: false },
+    genAI: { inputs: false, outputs: false },
+    mcp: { inputs: false, outputs: false },
+    databaseQueryData: false,
+    queues: false,
+    stackFrameVariables: false,
+  },
+  beforeSendLog: () => null,
+  // Streaming bypasses the transaction scrubber.
+  traceLifecycle: "static" as const,
+};

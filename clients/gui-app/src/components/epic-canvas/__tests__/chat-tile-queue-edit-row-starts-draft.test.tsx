@@ -31,9 +31,12 @@ import {
   startQueuedRow,
   typeAtEnd,
 } from "./chat-tile-queue-edit-row-test-support";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 // What the edit, the composer and its draft hold when the queued row being
 // edited begins.
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(resetQueueEditRowTile);
 afterEach(cleanUpQueueEditTileTest);

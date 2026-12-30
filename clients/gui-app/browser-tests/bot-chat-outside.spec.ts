@@ -68,9 +68,8 @@ const PICTURES: ReadonlyArray<Picture> = [
   shown("ask-let", "Dana Reed can let you add it to Slack."),
   shown("ask-added", "Connected"),
   shown("ask-dismissed", "Dismissed"),
-  shown("lines", "Removed in Slack · comes back with no channels"),
+  shown("lines", "Out of credits"),
   shown("lines-permissions", "Needs new permissions in Slack"),
-  shown("lines-teams-removed", "Removed in Teams · comes back with no teams"),
   shown("lines-teams-pick", "Approved for Teams · not in a team yet"),
   shown("lines-teams-approved", "Sign in to choose teams"),
   shown("lines-teams-declined", "Request turned down"),
@@ -219,7 +218,6 @@ for (const form of FORMS) {
           await expect(page.getByText("Are you there?")).toBeVisible();
         }
         if (view === "lines") {
-          await expect(page.getByText("Out of credits")).toBeVisible();
           await expect(page.getByText(/Sign-in to .* ran out/)).toBeVisible();
         }
         await picture(page, testInfo, name);

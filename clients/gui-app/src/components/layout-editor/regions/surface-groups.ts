@@ -39,9 +39,9 @@ export const ORDER_GROUPS: Readonly<Record<OrderGroupId, OrderGroupFacts>> = {
   dock: {
     label: "Above the message box",
     description: "Drag to reorder, here or on the canvas.",
-    // The Message queue is fixed and has no setting (G1-G2), so the list it
-    // sits under says where it is.
-    note: "The message queue stays next to the message box.",
+    // The Message queue has a row of its own and no place in this list, so
+    // the list says why it cannot be dragged.
+    note: "The message queue keeps its own place.",
     dividers: false,
   },
   toolbarLeft: {

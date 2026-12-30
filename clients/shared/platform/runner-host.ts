@@ -1,3 +1,4 @@
+import { type ListRead } from "@traycer/protocol/common/list-read";
 import type {
   RemoteMcpLoginRequest,
   RemoteMcpLoginResult,
@@ -78,6 +79,7 @@ import type {
   SandboxCreateFetchResult,
   SandboxDestroyGuard,
   SandboxListFetchResult,
+  SandboxListTransport,
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
@@ -386,7 +388,10 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * shells may call the shared `fetchRegisteredHostsViaHttp` helper directly.
    * Never throws: transport failures collapse into the discriminated result.
    */
-  listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult>;
+  listRegisteredHosts(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<HostListFetchResult>;
   /** Desktop verifies against its own session and confirms in a native prompt. */
   verifyHostKey?(hostId: string, code: string): Promise<boolean>;
 
@@ -583,6 +588,9 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
     hostId: string,
   ): Promise<DeregisterHostFetchResult>;
 
+  /** Desktop's account query can adopt verified observations across IPC. */
+  readonly sandboxListTransport?: SandboxListTransport;
+
   /**
    * The sandbox control plane (traycer-server `/api/sandboxes`) with the user
    * bearer: the user's sandboxes, their cost and the user's awake burn, the
@@ -596,7 +604,10 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
    * helpers in `host-client/sandbox-control.ts` directly. Never throw:
    * failures collapse into the discriminated results.
    */
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult>;
   /** Read from traycer-server so the list needs no computer awake. Never throws. */
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   /** Never throws. */

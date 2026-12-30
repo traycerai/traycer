@@ -11,7 +11,7 @@ export const PIERRE_FILE_TREE_THEME_STYLE = {
   "--trees-padding-inline-override": "0px",
   "--trees-border-radius-override": "0.375rem",
   "--trees-icon-width-override": "14px",
-  "--trees-scrollbar-gutter-override": "0px",
+  "--trees-scrollbar-gutter-override": "2px",
   // Pierre paints this on the list container, on every row, and on the sticky
   // overlay - so it must be the surface the tree is actually sitting on, not a
   // fixed token. The desktop sidebar is `bg-background`, which is why the
@@ -43,7 +43,21 @@ export const GIT_PANEL_PIERRE_FILE_TREE_THEME_STYLE = {
   "--trees-selected-fg-override": "var(--accent-foreground)",
 } as CSSProperties;
 
-export const PIERRE_FILE_TREE_REVEAL_HIGHLIGHT_CSS = `
+export const PIERRE_FILE_TREE_UNSAFE_CSS = `
+/* Inherited scrollbar-color makes Chromium ignore Pierre's scrollbar
+   width. The hidden probe must reserve the same space as the list. */
+@supports selector(::-webkit-scrollbar) {
+  [data-file-tree-virtualized-scroll],
+  [data-file-tree-scrollbar-measure] {
+    scrollbar-color: auto;
+  }
+
+  /* Two transparent 1px borders would consume the whole thumb. */
+  [data-file-tree-virtualized-scroll]::-webkit-scrollbar-thumb {
+    border: 0;
+  }
+}
+
 :host([data-sidebar-reveal-highlighted="true"]) [data-item-selected="true"] {
   background: color-mix(in oklab, var(--primary) 15%, transparent) !important;
   box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--primary) 80%, transparent);
@@ -62,7 +76,7 @@ export const PIERRE_FILE_TREE_REVEAL_HIGHLIGHT_CSS = `
 `;
 
 export const GIT_PANEL_PIERRE_FILE_TREE_UNSAFE_CSS = `
-${PIERRE_FILE_TREE_REVEAL_HIGHLIGHT_CSS}
+${PIERRE_FILE_TREE_UNSAFE_CSS}
 
 [data-item-type="file"] [data-item-section="icon"] {
   opacity: 0.9;
@@ -73,12 +87,12 @@ ${PIERRE_FILE_TREE_REVEAL_HIGHLIGHT_CSS}
   font-weight: 400;
 }
 
-[data-item-type="directory"] [data-item-section="icon"] {
+[data-item-type="folder"] [data-item-section="icon"] {
   opacity: 0.55;
 }
 
-[data-item-type="directory"] [data-item-section="content"] {
-  color: color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+[data-item-type="folder"] [data-item-section="content"] {
+  color: var(--muted-foreground);
   font-size: var(--text-ui-xs);
   font-weight: 400;
 }
