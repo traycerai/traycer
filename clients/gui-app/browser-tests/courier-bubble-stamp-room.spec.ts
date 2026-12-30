@@ -1,6 +1,9 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import {
+  expectFixtureMessageButtonsPosition,
+  fixture,
+} from "./support/fixtures.ts";
 
 // The room a person's bubble keeps for its time is the same before and after
 // the app's typeface arrives, and the same when the minute changes. Both are
@@ -160,6 +163,7 @@ async function openHeld(page: Page, query: string): Promise<void> {
     },
   );
   await page.waitForFunction(() => window.__bubbleTime?.ready === true);
+  await expectFixtureMessageButtonsPosition(page, "beside");
   await page.evaluate(() => {
     document.documentElement.classList.add("dark");
   });

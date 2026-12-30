@@ -1,5 +1,9 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  expectFixtureMessageButtonsPosition,
+  fixture,
+  nextFrames,
+} from "./support/fixtures.ts";
 import { boxOf, groupOf } from "./support/courier-bubble-line.ts";
 
 async function open(page: Page, width: number): Promise<void> {
@@ -9,6 +13,7 @@ async function open(page: Page, width: number): Promise<void> {
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
+  await expectFixtureMessageButtonsPosition(page, "beside");
   await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
 }
 
@@ -1240,8 +1245,9 @@ test.describe("message actions at the right", () => {
     }) => {
       await page.setViewportSize({ width: 1000, height: 768 });
       await page.goto(
-        `${fixture("chat-scroll-model")}?line=windowed&view=bots&question=${question}`,
+        `${fixture("chat-scroll-model")}?line=windowed&view=bots&question=${question}&messageButtons=beside`,
       );
+      await expectFixtureMessageButtonsPosition(page, "beside");
       await expect(page.getByTestId("chat-messages-scroll")).toBeVisible();
       await page.evaluate(() => window.__chatScrollProbe.askQuestion("q1"));
       const card = page.locator("[data-request-card]");

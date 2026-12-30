@@ -10,7 +10,11 @@ import {
   tabUntilFocused,
   type Box,
 } from "./support/courier-bubble-line.ts";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  expectFixtureMessageButtonsPosition,
+  fixture,
+  nextFrames,
+} from "./support/fixtures.ts";
 
 // On a computer a message's actions stand at the bubble's right edge.
 // Showing and hiding them moves nothing, and a click on a message leaves
@@ -68,6 +72,7 @@ async function openSide(page: Page, query: string): Promise<void> {
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
+  await expectFixtureMessageButtonsPosition(page, "beside");
   await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
   await nextFrames(page, 10);
 }
