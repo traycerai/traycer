@@ -113,34 +113,6 @@ export function canvasBootstrap(
     // Inherited, so what an element with no box contains goes by its own.
     getComputedStyle(element).visibility === "visible" &&
     isVisible(element, { opacityProperty: true });
-  // The element the app wants to know the sight of, and whether the panels around
-  // it, or the page's own edge, leave none of it to see, whatever lies on top of
-  // it. The browser says so with the next picture it draws, and a page that is
-  // not drawn has to wait for that. Until then it is not cut off: what a reader
-  // can see must not be called out of view.
-  let sightTarget: Element | null = null;
-  let isTargetCutOff = false;
-  const sightObserver = new IntersectionObserver(
-    (entries) => {
-      // One that a script has replaced is not in the page to be seen or missed.
-      if (sightTarget?.isConnected !== true) return;
-      const isCutOffNow = entries.at(-1)?.intersectionRatio === 0;
-      if (isCutOffNow === isTargetCutOff) return;
-      isTargetCutOff = isCutOffNow;
-      layoutMoved();
-    },
-    // The second threshold tells an element that only touches the edge from one
-    // with some of it in view.
-    { root: document, threshold: [0, Number.EPSILON] },
-  );
-  const watchSightOf = (element: Element): void => {
-    // What was seen of the one before, or before a scroll, can still be on its way.
-    sightObserver.disconnect();
-    sightObserver.takeRecords();
-    sightTarget = element;
-    isTargetCutOff = false;
-    sightObserver.observe(element);
-  };
   const clipsItsContent = (drawing: SVGElement): boolean => {
     const style = getComputedStyle(drawing);
     return (
@@ -149,17 +121,87 @@ export function canvasBootstrap(
       !/[1-9]/.test(style.getPropertyValue("overflow-clip-margin"))
     );
   };
-  const isCutOff = (element: Element): boolean => {
-    // What one with no box or size of its own shows can stand anywhere.
-    if (!hasOwnBox(element) || !hasSize(rectOf(element))) return false;
+  // What to look at for whether any of the element is to be seen. None where
+  // that says nothing of what the element shows, which can stand anywhere: one
+  // with no box or size of its own, or in a drawing that does not clip.
+  const sightBoxOf = (element: Element): Element | null => {
+    if (!hasOwnBox(element) || !hasSize(rectOf(element))) return null;
     // A shape goes by its whole drawing, as WebKit 17 mistakes the shape.
     let boxed = element;
     while (boxed instanceof SVGElement && boxed.ownerSVGElement !== null)
       boxed = boxed.ownerSVGElement;
-    // So can what a drawing shows that does not end at its own box.
-    if (boxed instanceof SVGElement && !clipsItsContent(boxed)) return false;
-    if (boxed !== sightTarget) watchSightOf(boxed);
-    return isTargetCutOff;
+    return boxed instanceof SVGElement && !clipsItsContent(boxed)
+      ? null
+      : boxed;
+  };
+  // The one element whose sight is watched, for the line of the comment being
+  // written on it: what the app asked by, what that named then, and the answer
+  // the app has. It is cut off if the panels around it, or the page's own edge,
+  // leave none of it to see, whatever lies on top of it. The browser says so with
+  // the next picture it draws, and a page that is not drawn has to wait for that.
+  // Until then it is not cut off: what a reader can see must not be called out of
+  // view.
+  interface WatchedSight {
+    readonly locator: Record<string, unknown>;
+    readonly element: Element;
+    /** What the browser looks at. */
+    readonly boxed: Element;
+    readonly isCutOff: boolean;
+  }
+  let sight: WatchedSight | null = null;
+  const watchSight = (next: WatchedSight | null): WatchedSight | null => {
+    // What was seen before can still be on its way.
+    sightObserver.disconnect();
+    sightObserver.takeRecords();
+    sight = next;
+    if (next !== null) sightObserver.observe(next.boxed);
+    return next;
+  };
+  const sightObserver = new IntersectionObserver(
+    (entries) => {
+      if (sight === null) return;
+      // A script can have put another element there since, also by giving this
+      // one another id. What was seen is not of that one, which is watched now.
+      const { boxed, locator } = sight;
+      const named = watchNamed(locate(locator), locator);
+      if (named?.boxed !== boxed) return;
+      const isCutOff = entries.at(-1)?.intersectionRatio === 0;
+      if (isCutOff === named.isCutOff) return;
+      sight = { ...named, isCutOff };
+      notify("traycer/canvas/sight", {});
+    },
+    // The second threshold tells an element that only touches the edge from one
+    // with some of it in view.
+    { root: document, threshold: [0, Number.EPSILON] },
+  );
+  // An element that a script has written anew under its id, or that has been
+  // given one, is the same to the reader.
+  const watchedSightOf = (
+    element: Element,
+    { tid, marker }: Record<string, unknown>,
+  ): WatchedSight | null =>
+    sight !== null &&
+    (sight.element === element ||
+      (sight.locator.tid === tid && sight.locator.marker === marker))
+      ? sight
+      : null;
+  const watchNamed = (
+    element: Element | null,
+    params: Record<string, unknown>,
+  ): WatchedSight | null => {
+    const boxed = element === null ? null : sightBoxOf(element);
+    if (element === null || boxed === null) return watchSight(null);
+    const before = watchedSightOf(element, params);
+    const now = {
+      locator: { tid: params.tid, marker: params.marker },
+      element,
+      boxed,
+      // The answer stands until the browser has seen a new one.
+      isCutOff: before?.isCutOff === true,
+    };
+    if (before?.boxed !== boxed) return watchSight(now);
+    sight = now;
+    return now;
   };
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
@@ -663,14 +705,18 @@ export function canvasBootstrap(
           (inside) => inside.getClientRects().length > 0,
         );
   // Scrolled into view, an element is not what the browser last saw of it.
-  const forgetSightOf = (element: Element): void => {
-    if (sightTarget?.contains(element) === true) watchSightOf(sightTarget);
+  const forgetSightOf = (
+    element: Element,
+    params: Record<string, unknown>,
+  ): void => {
+    const watched = watchedSightOf(element, params);
+    if (watched !== null) watchSight({ ...watched, isCutOff: false });
   };
   const revealElement = (params: Record<string, unknown>) => {
     const element = locate(params);
     if (element === null) return { revealed: false };
     boxedIn(element)?.scrollIntoView({ block: "center", inline: "nearest" });
-    forgetSightOf(element);
+    forgetSightOf(element, params);
     return { revealed: true };
   };
   // Where what scrolls the element starts: a panel around it, or the page.
@@ -721,11 +767,12 @@ export function canvasBootstrap(
   };
   const placeOf = (params: Record<string, unknown>) => {
     const element = locate(params);
+    const watched =
+      params.watchesSight === true ? watchNamed(element, params) : null;
     return {
       box: element === null ? null : boxOf(rectOf(element)),
       drawn: element !== null && isDrawn(element),
-      cutOff:
-        params.watchesSight === true && element !== null && isCutOff(element),
+      cutOff: watched?.isCutOff === true,
     };
   };
   /** Answers with the element's place as that has left it. */
@@ -736,7 +783,7 @@ export function canvasBootstrap(
       scrollIntoClearView(element);
       // That scroll can itself bring a sticky bar to the top.
       scrollIntoClearView(element);
-      forgetSightOf(element);
+      forgetSightOf(element, params);
     }
     return placeOf(params);
   };
@@ -1264,6 +1311,10 @@ export function canvasBootstrap(
     "traycer/canvas/text-range-rect": textRangeRect,
     "traycer/canvas/passage-box": passageBox,
     "traycer/canvas/element-box": placeOf,
+    "traycer/canvas/stop-watching-sight": () => {
+      watchSight(null);
+      return {};
+    },
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/keep-element-in-view": keepElementInView,
     "traycer/canvas/stamp-tid": stampTid,

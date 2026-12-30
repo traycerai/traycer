@@ -1,7 +1,7 @@
 import type { FrameLocator, Page } from "@playwright/test";
 
 // What a framed page answers to the app's questions about where one of its
-// elements is, as the app's window hears it.
+// elements is, and what it says of them unasked, as the app's window hears it.
 
 export interface PlaceAnswer {
   readonly method: string;
@@ -92,4 +92,48 @@ export async function recordPlaceAnswers(
   });
   return () =>
     page.evaluate(() => (window as AnswerWindow).__placeAnswers ?? []);
+}
+
+export interface PageReport {
+  /**
+   * `mark` is a test's own, sent from the page by posting `{ mark: true }`, to
+   * tell what the page said before something it did there from what it said
+   * after.
+   */
+  readonly kind: "sight" | "layout" | "mark";
+  /** When it arrived, by the window's `performance.now()`. */
+  readonly at: number;
+}
+
+interface ReportWindow extends Window {
+  __pageReports?: PageReport[];
+}
+
+/** Records what pages say from now on, to be read with the function answered. */
+export async function recordPageReports(
+  page: Page,
+): Promise<() => Promise<readonly PageReport[]>> {
+  await page.evaluate(() => {
+    const reports: PageReport[] = [];
+    const kinds = new Map<unknown, PageReport["kind"]>([
+      ["traycer/canvas/sight", "sight"],
+      ["traycer/canvas/layout", "layout"],
+    ]);
+    Object.assign(window, { __pageReports: reports });
+    window.addEventListener(
+      "message",
+      (
+        event: MessageEvent<{
+          readonly method?: unknown;
+          readonly mark?: boolean;
+        } | null>,
+      ) => {
+        const { method, mark } = event.data ?? {};
+        const kind = mark === true ? "mark" : kinds.get(method);
+        if (kind !== undefined) reports.push({ kind, at: performance.now() });
+      },
+    );
+  });
+  return () =>
+    page.evaluate(() => (window as ReportWindow).__pageReports ?? []);
 }

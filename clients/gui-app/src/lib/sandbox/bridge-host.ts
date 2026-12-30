@@ -624,8 +624,8 @@ export class SandboxBridgeHost {
   }
 
   /**
-   * Hears what a commentable html page reports while the app has it in Edit;
-   * returns the way to stop listening.
+   * Hears what a commentable html page reports while the app has it in Edit, and
+   * a change of sight from any page; returns the way to stop listening.
    */
   onPageActivity(listener: (activity: CanvasPageActivity) => void): () => void {
     this.pageActivityListeners.add(listener);
@@ -726,7 +726,8 @@ export class SandboxBridgeHost {
   /**
    * `null` where the page gives no answer, which says nothing of the element.
    * With `watchesSight` the page also watches, of the one element last asked
-   * about that way, whether any of it is to be seen.
+   * about that way, whether any of it is to be seen, and reports a change of that
+   * as `sight`.
    */
   elementPlace(
     locator: CanvasElementLocator,
@@ -735,6 +736,10 @@ export class SandboxBridgeHost {
     return this.canvasRequest("element-box", { ...locator, watchesSight }).then(
       parseElementPlace,
     );
+  }
+
+  stopWatchingSight(): Promise<void> {
+    return this.canvasRequest("stop-watching-sight", {}).then(() => undefined);
   }
 
   revealElement(locator: CanvasElementLocator): Promise<boolean> {
@@ -911,7 +916,12 @@ export class SandboxBridgeHost {
    * parsing is not rate-limited.
    */
   private receivePageActivity(activity: CanvasPageActivity): void {
-    if (this.isCanvasBoard() || this.requestedMode !== "edit") return;
+    // A change of sight only has the app ask again, whatever page says so.
+    if (
+      activity.kind !== "sight" &&
+      (this.isCanvasBoard() || this.requestedMode !== "edit")
+    )
+      return;
     this.pendingPageActivity.set(activity.kind, activity);
     if (this.pageActivityFrame !== null) return;
     this.pageActivityFrame = window.requestAnimationFrame(() => {

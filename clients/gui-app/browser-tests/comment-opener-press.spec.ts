@@ -28,6 +28,12 @@ import {
   releaseAnswers,
   waitForHeldAnswer,
 } from "./support/held-page-answers.ts";
+import { holdPolls, installPollHold } from "./support/held-polls.ts";
+import {
+  type PlaceAnswer,
+  recordPageReports,
+  recordPlaceAnswers,
+} from "./support/place-answers.ts";
 import {
   edgeApart,
   hoverOutline,
@@ -1499,6 +1505,222 @@ test("has a page say nothing of its layout as the element of an open comment is 
   expect(layouts).toBe(0);
   expect(askedByLine).toBeGreaterThanOrEqual(REWRITES);
   expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
+});
+
+/** A comment on `#top`, then put in a list that is scrolled past it. */
+async function commentOutOfList(page: Page): Promise<void> {
+  await commentOn(page, "#top");
+  await stand(page, "#top", {
+    around: `<div style="height:100px"></div>${LIST}`,
+    style: "",
+  });
+  await scrollList(page, 60);
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(NOT_SHOWN);
+}
+
+/** The page's answers to the questions of the comment's line, in order. */
+async function answersToLine(
+  answers: () => Promise<readonly PlaceAnswer[]>,
+): Promise<readonly PlaceAnswer[]> {
+  return (await answers()).filter(({ watchesSight }) => watchesSight === true);
+}
+
+// A list can write its rows anew again and again, where they were. Each new one
+// is as out of view as the one before, to the reader and to the page.
+test("goes on saying out of view of a row written anew where it was, and its page says nothing", async ({
+  page,
+}) => {
+  await commentOutOfList(page);
+  const reports = await recordPageReports(page);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  const notices = await recordNotices(page);
+
+  await rewriteElement(page, "top", 12);
+
+  expect(await reports()).toEqual([]);
+  const answered = await answersToLine(answers);
+  expect(answered.length).toBeGreaterThanOrEqual(12);
+  expect(answered.filter(({ cutOff }) => !cutOff)).toEqual([]);
+  expect([...new Set(await notices())]).toEqual(["Out of view"]);
+});
+
+test("drops the notice of a row written anew where it is seen, told so once by its page", async ({
+  page,
+}) => {
+  await commentOutOfList(page);
+  const reports = await recordPageReports(page);
+
+  await pageFrame(page)
+    .locator("[data-list]")
+    .evaluate((list: HTMLElement) => {
+      // Or the list would scroll to keep what it shows where it is.
+      list.style.overflowAnchor = "none";
+      const row = list.querySelector("#top");
+      row?.replaceWith(row.cloneNode(true));
+      const seen = list.querySelector<HTMLElement>("#top");
+      if (seen !== null) seen.style.marginTop = "60px";
+    });
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  await expect
+    .poll(async () => (await answersToLine(answers)).length)
+    .toBeGreaterThanOrEqual(2);
+  expect((await reports()).map(({ kind }) => kind)).toEqual(["sight"]);
+});
+
+/** A comment on `#top`, then made the second row of a list that shows both. */
+async function commentInRows(page: Page): Promise<void> {
+  await commentOn(page, "#top");
+  await stand(page, "#top", {
+    around: `<div data-list style="height:200px;overflow:hidden"><div data-other style="height:60px">Another row.</div><div data-here></div></div>`,
+    style: "",
+  });
+}
+
+/** Cuts the list off at `height`, which no scroll tells the app of. */
+async function setListHeight(page: Page, height: number): Promise<void> {
+  await pageFrame(page)
+    .locator("[data-list]")
+    .evaluate((list: HTMLElement, to) => {
+      list.style.height = `${String(to)}px`;
+    }, height);
+}
+
+/**
+ * Has the list, `height` high from then on, give the commented row's id to its
+ * other row, as a list that reuses its rows does.
+ */
+async function handIdOver(page: Page, height: number): Promise<void> {
+  await pageFrame(page)
+    .locator("[data-list]")
+    .evaluate((list: HTMLElement, to) => {
+      const held = list.querySelector<HTMLElement>('[data-tid="top"]');
+      const other = list.querySelector<HTMLElement>("[data-other]");
+      if (held === null || other === null) throw new Error("no two rows");
+      list.style.height = `${String(to)}px`;
+      held.dataset.tid = "gone";
+      other.dataset.tid = "top";
+      window.parent.postMessage({ mark: true }, "*");
+    }, height);
+}
+
+test("says nothing of the row its list gives the id to, from what the page saw of the one that had it", async ({
+  page,
+}) => {
+  await installPollHold(page);
+  await commentInRows(page);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  await expect
+    .poll(async () => (await answersToLine(answers)).at(-1))
+    .toMatchObject({ cutOff: false });
+  await holdPolls(page, true);
+  const reports = await recordPageReports(page);
+  const notices = await recordNotices(page);
+
+  // The row that had the id goes out of view as the other takes it.
+  await handIdOver(page, 40);
+  await painted(page);
+  await painted(page);
+
+  expect((await reports()).map(({ kind }) => kind)).toEqual(["mark"]);
+  const [mark] = await reports();
+  await holdPolls(page, false);
+  const since = async (): Promise<readonly PlaceAnswer[]> =>
+    (await answersToLine(answers)).filter(({ at }) => at > mark.at);
+  await expect
+    .poll(async () => (await since()).length)
+    .toBeGreaterThanOrEqual(2);
+  expect((await since()).filter(({ cutOff }) => cutOff)).toEqual([]);
+  expect((await notices()).filter((notice) => notice !== "")).toEqual([]);
+});
+
+test("drops the notice as a row in view takes the id of one that was cut off, told by the page before the line asks", async ({
+  page,
+}) => {
+  await installPollHold(page);
+  await commentInRows(page);
+  await setListHeight(page, 40);
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(NOT_SHOWN);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  await expect
+    .poll(async () => (await answersToLine(answers)).at(-1))
+    .toMatchObject({ cutOff: true });
+  await holdPolls(page, true);
+  const reports = await recordPageReports(page);
+
+  // The row that had the id comes into view as the other takes it.
+  await handIdOver(page, 200);
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+  const said = await reports();
+  expect(said.map(({ kind }) => kind)).toEqual(["mark", "sight"]);
+  const [mark, sight] = said;
+  expect(
+    (await answersToLine(answers)).filter(
+      ({ at }) => at > mark.at && at < sight.at,
+    ),
+  ).toEqual([]);
+  await holdPolls(page, false);
+  await expect
+    .poll(
+      async () =>
+        (await answersToLine(answers)).filter(({ at }) => at > sight.at).length,
+    )
+    .toBeGreaterThanOrEqual(2);
+  expect((await reports()).map(({ kind }) => kind)).toEqual(["mark", "sight"]);
+});
+
+test("has a page watch nothing once its comment is cancelled, and watch afresh for the next one there", async ({
+  page,
+}) => {
+  answerConfirms(page).accept = true;
+  await commentOn(page, "#top");
+  await stand(page, "#top", {
+    around: `<div data-list style="height:200px;overflow:hidden"><div style="height:60px"></div><div data-here></div></div>`,
+    style: "",
+  });
+  await setListHeight(page, 40);
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(NOT_SHOWN);
+  const document = pageFrame(page).locator("html");
+  await document.evaluate(() => {
+    window.addEventListener(
+      "message",
+      (event: MessageEvent<{ readonly method?: unknown } | null>) => {
+        if (event.data?.method === "traycer/canvas/stop-watching-sight")
+          window.document.documentElement.dataset.stopped = "";
+      },
+    );
+  });
+
+  await draftBox(page).getByRole("button", { name: "Cancel" }).click();
+
+  await expect(draftBox(page)).toHaveCount(0);
+  await expect(document).toHaveAttribute("data-stopped");
+  const reports = await recordPageReports(page);
+  for (let crossing = 0; crossing < 10; crossing += 1) {
+    await setListHeight(page, crossing % 2 === 0 ? 200 : 40);
+    await painted(page);
+    await painted(page);
+  }
+  expect(await reports()).toEqual([]);
+
+  // The last the page said of it was that it is cut off, which it is not now.
+  await setListHeight(page, 200);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  await mousePick(page, "#top");
+  await expect(newComment(page)).toBeVisible();
+  await expect
+    .poll(async () => (await answersToLine(answers)).length)
+    .toBeGreaterThanOrEqual(2);
+  expect((await answersToLine(answers)).filter(({ cutOff }) => cutOff)).toEqual(
+    [],
+  );
+  expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
+
+  await setListHeight(page, 40);
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(NOT_SHOWN);
 });
 
 // What an element with no box, or no size, of its own shows can stand anywhere,

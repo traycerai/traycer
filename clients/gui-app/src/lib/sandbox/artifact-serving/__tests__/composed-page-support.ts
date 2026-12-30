@@ -62,6 +62,8 @@ export interface Page {
   readonly see: (target: Element, intersectionRatio: number) => void;
   /** The same, not said until the answer is called. */
   readonly queueSight: QueueSight;
+  /** The elements it is now asked to watch. */
+  readonly watched: () => Element[];
 }
 
 type QueueSight = (target: Element, intersectionRatio: number) => () => void;
@@ -101,7 +103,9 @@ export function installPaintObserver(window: DOMWindow): () => void {
  * queues how much of an element is in view when asked to, and reports what is
  * still queued when the answer is called, as a browser does in a later task.
  */
-export function installSightObserver(window: DOMWindow): QueueSight {
+export function installSightObserver(
+  window: DOMWindow,
+): Pick<Page, "queueSight" | "watched"> {
   type Entry = {
     readonly target: Element;
     readonly intersectionRatio: number;
@@ -130,16 +134,19 @@ export function installSightObserver(window: DOMWindow): QueueSight {
       }
     },
   });
-  return (target, intersectionRatio) => {
-    const watching = observers.filter(({ targets }) => targets.has(target));
-    for (const { queued } of watching)
-      queued.push({ target, intersectionRatio });
-    return () => {
-      for (const { report, queued } of watching) {
-        const entries = queued.splice(0);
-        if (entries.length > 0) report(entries);
-      }
-    };
+  return {
+    queueSight: (target, intersectionRatio) => {
+      const watching = observers.filter(({ targets }) => targets.has(target));
+      for (const { queued } of watching)
+        queued.push({ target, intersectionRatio });
+      return () => {
+        for (const { report, queued } of watching) {
+          const entries = queued.splice(0);
+          if (entries.length > 0) report(entries);
+        }
+      };
+    },
+    watched: () => observers.flatMap(({ targets }) => [...targets]),
   };
 }
 
@@ -173,7 +180,7 @@ export function runComposedPage(composed: string): Page {
       this.record.observed.delete(target);
     }
   };
-  const queueSight = installSightObserver(window);
+  const { queueSight, watched } = installSightObserver(window);
   const paint = installPaintObserver(window);
   // The page's frames are driven by the test, not a clock.
   const frames: FrameRequestCallback[] = [];
@@ -216,6 +223,7 @@ export function runComposedPage(composed: string): Page {
     paint,
     see: (target, intersectionRatio) => queueSight(target, intersectionRatio)(),
     queueSight,
+    watched,
     flushFrames: () => {
       for (const frame of frames.splice(0)) frame(0);
     },

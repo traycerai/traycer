@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { shallow } from "zustand/shallow";
 import { followInsertedIds } from "@/lib/comments/board-file-order";
+import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { CanvasElementPlace } from "@/lib/sandbox/canvas-bridge";
 import {
   useAnchoredDraftStore,
@@ -138,6 +139,13 @@ export function useCommentedInPage({
       stopAsking = () => undefined;
       revealing.current = NO_COMMENTED_PAGES.reveal;
     };
+    let watching: SandboxBridgeHost | null = null;
+    // Asked again, the same page goes on from the answer it gave last. So this is
+    // only for a page that is asked no more.
+    const releasePage = (): void => {
+      void watching?.stopWatchingSight();
+      watching = null;
+    };
     const askPage = (): void => {
       const draft = readNow();
       if (draft?.selection !== selection) return;
@@ -149,6 +157,7 @@ export function useCommentedInPage({
       if (asked !== null && shallow(asked, now)) return;
       stop();
       asked = now;
+      if (bridge !== watching) releasePage();
       // A message stands in for the page.
       if (crashed) {
         say("not-drawn");
@@ -163,6 +172,7 @@ export function useCommentedInPage({
         // Saving writes the element's id into the page, which is told only once
         // that has succeeded.
         if (isSaving) return;
+        releasePage();
         say("page-changed");
         return;
       }
@@ -191,12 +201,20 @@ export function useCommentedInPage({
         isNew = false;
         if (!hasActed()) shown();
       };
-      stopAsking = measureOnLayout(bridge, (isWanted) =>
+      watching = bridge;
+      const askPlace = (isWanted: () => boolean): Promise<void> =>
         measure(
           () => bridge.elementPlace(locator, { watchesSight: true }),
           isWanted,
-        ),
-      );
+        );
+      const stopMeasuring = measureOnLayout(bridge, askPlace);
+      const stopHearing = bridge.onPageActivity((activity) => {
+        if (activity.kind === "sight") void askPlace(() => asked === now);
+      });
+      stopAsking = () => {
+        stopMeasuring();
+        stopHearing();
+      };
       revealing.current = async () => {
         await measure(
           () => bridge.keepElementInView(locator),
@@ -212,6 +230,7 @@ export function useCommentedInPage({
       stopPages();
       stopDrafts();
       stop();
+      releasePage();
     };
   }, [registry, watchReader, selection, listeners]);
   return useMemo(

@@ -628,9 +628,6 @@ describe("the canvas bootstrap in a running page", () => {
       value: () => new DOMRect(0, 0, 100, 20),
     });
     const watched = { tid: "hero", watchesSight: true };
-    page.deliver(request(1, "set-mode", { mode: "edit" }));
-    page.flushFrames();
-
     page.deliver(request(2, "element-box", watched));
     expect(page.canvasPosts().at(-1)).toMatchObject({
       id: 2,
@@ -638,9 +635,8 @@ describe("the canvas bootstrap in a running page", () => {
     });
 
     page.see(element, 0);
-    page.flushFrames();
     expect(page.canvasPosts().at(-1)).toMatchObject({
-      method: "traycer/canvas/layout",
+      method: "traycer/canvas/sight",
     });
 
     page.deliver(request(3, "element-box", watched));
@@ -680,6 +676,120 @@ describe("the canvas bootstrap in a running page", () => {
       });
     },
   );
+
+  describe("the one element whose sight it watches", () => {
+    /** Two paragraphs, each of a size; the line asks after the one named `hero`. */
+    function twoParagraphs() {
+      const page = runCanvasPage(`<p data-tid="hero">one</p><p>two</p>`);
+      loaded(page);
+      page.window.Element.prototype.getBoundingClientRect = () =>
+        new DOMRect(0, 0, 100, 20);
+      const [first, second] = page.window.document.querySelectorAll("p");
+      return { page, first, second };
+    }
+
+    const watched = { tid: "hero", watchesSight: true };
+
+    function sights(page: Page): number {
+      return page
+        .canvasPosts()
+        .filter(({ method }) => method === "traycer/canvas/sight").length;
+    }
+
+    function answer(page: Page, params: Record<string, unknown>): unknown {
+      page.deliver(request(1, "element-box", params));
+      return page.canvasPosts().at(-1)?.result?.cutOff;
+    }
+
+    it("watches the element its id has passed to from then on, unasked", () => {
+      const { page, first, second } = twoParagraphs();
+      answer(page, watched);
+      page.see(first, 1);
+
+      first.removeAttribute("data-tid");
+      second.setAttribute("data-tid", "hero");
+      page.see(first, 0);
+      expect({ sights: sights(page), watched: page.watched() }).toEqual({
+        sights: 0,
+        watched: [second],
+      });
+
+      page.see(second, 0);
+      expect(sights(page)).toBe(1);
+      expect(answer(page, watched)).toBe(true);
+    });
+
+    it("forgets a cut-off answer it carried to another element once that is scrolled to", () => {
+      const { page, first, second } = twoParagraphs();
+      // jsdom neither scrolls nor says what is at a point.
+      second.scrollIntoView = () => undefined;
+      page.window.document.elementFromPoint = () => null;
+      answer(page, watched);
+      page.see(first, 0);
+      first.removeAttribute("data-tid");
+      second.setAttribute("data-tid", "hero");
+      page.see(first, 1);
+
+      page.deliver(request(2, "keep-element-in-view", { tid: "hero" }));
+
+      expect(answer(page, watched)).toBe(false);
+    });
+
+    it.each(
+      ["nothing", "two elements"].flatMap((names) =>
+        ["sample", "question"].map((by) => ({ names, by })),
+      ),
+    )(
+      "watches nothing once its locator names $names, found out at a $by",
+      ({ names, by }) => {
+        const { page, first, second } = twoParagraphs();
+        answer(page, watched);
+        page.see(first, 0);
+
+        if (names === "nothing") first.removeAttribute("data-tid");
+        else second.setAttribute("data-tid", "hero");
+        if (by === "sample") page.see(first, 1);
+        else expect(answer(page, watched)).toBe(false);
+
+        expect({ sights: sights(page), watched: page.watched() }).toEqual({
+          sights: 1,
+          watched: [],
+        });
+        expect(answer(page, watched)).toBe(false);
+      },
+    );
+
+    it("keeps its answer for the same element asked after by its id once it has one", () => {
+      const page = runCanvasPage(`<p>one</p>`);
+      loaded(page);
+      const element = page.window.document.querySelector("p");
+      if (element === null) throw new Error("the page has no paragraph");
+      element.getBoundingClientRect = () => new DOMRect(0, 0, 100, 20);
+      const byPlace = {
+        marker: Number(element.getAttribute(STAMP)),
+        watchesSight: true,
+      };
+      answer(page, byPlace);
+      page.see(element, 0);
+
+      element.setAttribute("data-tid", "hero");
+
+      expect(answer(page, watched)).toBe(true);
+    });
+
+    // A script can write an element anew, under its id, again and again.
+    it("keeps its answer for an element written anew under its id, and says nothing of the new one", () => {
+      const { page, first } = twoParagraphs();
+      answer(page, watched);
+      page.see(first, 0);
+      const anew = first.cloneNode(true) as Element;
+      first.replaceWith(anew);
+
+      expect(answer(page, watched)).toBe(true);
+      page.see(anew, 0);
+      expect(sights(page)).toBe(1);
+    });
+  });
 
   // What a drawing shows beyond its own box can be in view while the box is not.
   it.each([

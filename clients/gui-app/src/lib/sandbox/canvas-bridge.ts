@@ -56,7 +56,9 @@ export type CanvasMode = "edit" | "play";
 export type CanvasPageActivity =
   | { readonly kind: "hover"; readonly element: CanvasElement | null }
   | { readonly kind: "pick"; readonly x: number; readonly y: number }
-  | { readonly kind: "layout" };
+  | { readonly kind: "layout" }
+  /** Whether any of the element whose sight it watches is to be seen. */
+  | { readonly kind: "sight" };
 
 /** The browser annotation's curated set plus border, padding and margin shorthand (cap 48). */
 export const CANVAS_STYLE_PROPERTIES = [
@@ -340,6 +342,7 @@ export function parseCanvasPageActivity(
   params: Record<string, unknown>,
 ): CanvasPageActivity | null {
   if (method === "traycer/canvas/layout") return { kind: "layout" };
+  if (method === "traycer/canvas/sight") return { kind: "sight" };
   if (method === "traycer/canvas/pick")
     return coordinate(params.x) && coordinate(params.y)
       ? { kind: "pick", x: params.x, y: params.y }

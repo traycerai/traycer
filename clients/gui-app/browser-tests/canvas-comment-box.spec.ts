@@ -51,7 +51,11 @@ import {
   releaseAnswers,
   waitForHeldAnswer,
 } from "./support/held-page-answers.ts";
-import { recordPlaceAnswers } from "./support/place-answers.ts";
+import { holdPolls, installPollHold } from "./support/held-polls.ts";
+import {
+  recordPageReports,
+  recordPlaceAnswers,
+} from "./support/place-answers.ts";
 import { hoverUntilOutlined } from "./support/selection-outline.ts";
 
 // Where the box of a comment being written on a canvas stands: beside what the
@@ -1239,6 +1243,71 @@ test.describe("the box's label", () => {
     await scrollNameList(page, 100);
 
     await expect.poll(toLine).toMatchObject({ cutOff: false });
+  });
+
+  // The page says when what it sees of the element changes, and the line asks
+  // then rather than at its next poll.
+  test("says what its board's page sees of the element as the page tells of it", async ({
+    page,
+  }) => {
+    await installPollHold(page);
+    await commentOnName(page, "");
+    await listName(page, 100);
+    const answers = await recordPlaceAnswers(page, board(page, "A"));
+    await expect
+      .poll(async () =>
+        (await answers()).some(({ watchesSight }) => watchesSight === true),
+      )
+      .toBe(true);
+    await holdPolls(page, true);
+    const reports = await recordPageReports(page);
+    const kinds = async () => (await reports()).map(({ kind }) => kind);
+
+    await scrollNameList(page, 0);
+
+    await expect.poll(kinds).toEqual(["sight"]);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_SHOWN);
+
+    await scrollNameList(page, 100);
+
+    await expect.poll(kinds).toEqual(["sight", "sight"]);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+  });
+
+  test("keeps its board's page watching as the board goes off show and back", async ({
+    page,
+  }) => {
+    await commentOnName(page, "");
+    await listName(page, 100);
+    await scrollNameList(page, 0);
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_SHOWN);
+    const answers = await recordPlaceAnswers(page, board(page, "A"));
+    const toLine = async () =>
+      (await answers()).filter(({ watchesSight }) => watchesSight === true);
+    const document = board(page, "A").locator("html");
+    await document.evaluate(() => {
+      window.addEventListener(
+        "message",
+        (event: MessageEvent<{ readonly method?: unknown } | null>) => {
+          if (event.data?.method === "traycer/canvas/stop-watching-sight")
+            window.document.documentElement.dataset.stopped = "";
+        },
+      );
+    });
+    const shown = page.getByRole("button", { name: "Choose board" });
+    await page.getByRole("button", { name: "Play B fullscreen" }).click();
+    await expect(shown).toHaveText("B");
+
+    await page.getByRole("button", { name: "Previous board" }).click();
+
+    await expect(shown).toHaveText("A");
+    const onShow = (await toLine()).length;
+    await expect
+      .poll(async () => (await toLine()).length)
+      .toBeGreaterThan(onShow + 1);
+    expect((await toLine()).filter(({ cutOff }) => !cutOff)).toEqual([]);
+    await expect(document).not.toHaveAttribute("data-stopped");
+    expect(await lineSays(commentBox(page))).toEqual(NOT_SHOWN);
   });
 
   test("brings the element back from another board's full view", async ({

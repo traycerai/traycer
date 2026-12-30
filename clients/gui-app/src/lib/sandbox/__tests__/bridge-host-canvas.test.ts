@@ -1432,6 +1432,27 @@ describe("page activity from a commentable html page", () => {
     expect(heard[2]).toEqual({ kind: "layout" });
   });
 
+  it.each([
+    {
+      page: "a canvas board",
+      make: () => createHarness({ canvas: true, ready: true }),
+    },
+    { page: "a page the app has for reading", make: () => commentable(true) },
+  ])("hears of a change of sight from $page, and of no layout", ({ make }) => {
+    const harness = make();
+    const heard = listen(harness);
+
+    harness.host.receive(
+      notification("traycer/canvas/sight", { nonce: NONCE }),
+    );
+    harness.host.receive(
+      notification("traycer/canvas/layout", { nonce: NONCE }),
+    );
+    vi.advanceTimersToNextFrame();
+
+    expect(heard).toEqual([{ kind: "sight" }]);
+  });
+
   it("drops a board's reports even after the app asked it to edit", () => {
     const harness = createHarness({ canvas: true, ready: true });
     edit(harness);

@@ -237,6 +237,7 @@ async function writingOnElement(
   typeIntoEditor(composerEditorAt(0), "Needs attention");
 
   return {
+    events,
     frame,
     loaded: first,
     pick,
@@ -481,4 +482,90 @@ describe("an answer from a frame that has begun its next document", () => {
       expect(box().dataset.subject).toBe(subject);
     },
   );
+});
+
+// The page watches the sight of the element the line asks after until it is told
+// to stop, and goes on from its last answer when asked again.
+describe("the page a comment's line asks", () => {
+  /** An element with an id of its own, which every page of it can be asked by. */
+  const kept = () => canvasElement({ tid: "kept", box: element(1).box });
+
+  async function writing(picked: CanvasElement) {
+    cloudHost();
+    const view = await writingOnElement("canvas", picked);
+    const stop = vi.spyOn(view.loaded.bridge, "stopWatchingSight");
+    return { view, stop };
+  }
+
+  it("is told to stop as the comment is cancelled", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { stop } = await writing(kept());
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(draft()).toBeUndefined());
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("is told to stop once the line says its page changed", async () => {
+    const { view, stop } = await writing(element(1));
+
+    act(() => {
+      view.events().onServedSource?.(BOARD_PATH, "f".repeat(64));
+    });
+
+    await waitFor(() => expect(box().dataset.subject).toBe("page-changed"));
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("is told to stop as the view shows another page document in its place", async () => {
+    const { view, stop } = await writing(kept());
+
+    act(() => {
+      view.reportPage(kept());
+    });
+
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes on watching as the comment starts being saved", async () => {
+    const { view, stop } = await writing(kept());
+    const asked = view.loaded.elementPlace.mock.calls.length;
+    let asSaving = { stops: -1, asks: -1 };
+    asSavingStarts(() => {
+      asSaving = {
+        stops: stop.mock.calls.length,
+        asks: view.loaded.elementPlace.mock.calls.length,
+      };
+    });
+
+    pressComment();
+    await waitFor(() => expect(draft()).toBeUndefined());
+
+    expect(asSaving.stops).toBe(0);
+    expect(asSaving.asks).toBeGreaterThan(asked);
+  });
+
+  it("goes on watching as its board goes off show and back", async () => {
+    const { view, stop } = await writing(kept());
+    const asks = () => view.loaded.elementPlace.mock.calls.length;
+    const onShow = canvasCommentView(true, () => undefined, [BOARD_PATH]);
+    const before = asks();
+
+    act(() => {
+      view.events().onCanvasView?.({
+        ...onShow,
+        play: true,
+        playedBoard: "boards/other.html",
+      });
+    });
+    const offShow = asks();
+    act(() => {
+      view.events().onCanvasView?.(onShow);
+    });
+
+    expect(offShow).toBeGreaterThan(before);
+    expect(asks()).toBeGreaterThan(offShow);
+    expect(stop).not.toHaveBeenCalled();
+  });
 });
