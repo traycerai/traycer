@@ -640,7 +640,7 @@ function resolveScriptSeed(input: {
     return {
       scriptSeed: input.listingPending
         ? undefined
-        : (worktreeOwnScripts ?? summary.scripts),
+        : (worktreeOwnScripts ?? { fallback: summary.scripts }),
       errorNote:
         input.listingError === null
           ? null
@@ -665,7 +665,10 @@ function resolveScriptSeed(input: {
     // Otherwise preview the SOURCE branch's committed scripts - the file the new
     // worktree actually inherits - falling back to the primary checkout only
     // when the ref carries none.
-    return { scriptSeed: branchScripts ?? summary.scripts, errorNote: null };
+    return {
+      scriptSeed: branchScripts ?? { fallback: summary.scripts },
+      errorNote: null,
+    };
   }
   return { scriptSeed: summary.scripts, errorNote: null };
 }

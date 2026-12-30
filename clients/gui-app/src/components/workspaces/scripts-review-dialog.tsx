@@ -32,26 +32,46 @@ type ScriptReviewSaveState = "idle" | "saving" | "saved";
 
 const SCRIPT_REVIEW_SAVED_CLOSE_MS = 650;
 
+type ScriptSeed =
+  | RepoScriptsSeed
+  | { readonly fallback: RepoScriptsSeed | null }
+  | null
+  | undefined;
+
 function useScriptsBaseline(
-  scriptSeed: RepoScriptsSeed | null | undefined,
+  scriptSeed: ScriptSeed,
   errorNote: string | null,
   saveState: ScriptReviewSaveState,
 ) {
-  // Keep an error fallback editable through retries. Only the first success
-  // (including an empty file) fixes the displayed values and dirty check.
+  // The primary checkout can seed the form, but a missing or unreadable
+  // file must not replace scripts we already read from the target.
+  const fallback =
+    scriptSeed !== undefined && scriptSeed !== null && "fallback" in scriptSeed;
   const answer =
     scriptSeed === undefined
       ? null
       : {
-          scripts: scriptSeed,
+          scripts: repoScriptsValueFromScripts(
+            fallback ? scriptSeed.fallback : scriptSeed,
+          ),
           errorNote,
         };
   const [baseline, setBaseline] = useState(answer);
+  if (saveState !== "idle" || answer === null) return baseline;
+
+  // Refresh untouched fields and the Save comparison together. A new
+  // object with the same commands must not trigger another render.
+  const changed =
+    baseline !== null &&
+    scriptSeed !== null &&
+    !fallback &&
+    !worktreeScriptsEqual(
+      repoScriptsRequestPayload(answer.scripts),
+      repoScriptsRequestPayload(baseline.scripts),
+    );
   if (
-    saveState === "idle" &&
-    answer !== null &&
-    (baseline === null ||
-      (baseline.errorNote !== null && answer.errorNote === null))
+    baseline === null ||
+    (errorNote === null && (baseline.errorNote !== null || changed))
   )
     setBaseline(answer);
   return baseline;
@@ -78,9 +98,9 @@ export function ScriptsReviewDialog(props: {
    * two were never set or omitted independently, so the type says so.
    */
   readonly path: { readonly label: string; readonly value: string } | null;
-  // An empty answer (null) is final. An outstanding read (undefined)
-  // can still supply untouched fields, so Save must wait.
-  readonly scriptSeed: RepoScriptsSeed | null | undefined;
+  // Save waits for an outstanding read (undefined). A null answer lets
+  // the editor open blank but cannot clear a previous successful read.
+  readonly scriptSeed: ScriptSeed;
   // `true` while the seed is still being fetched (e.g. reading a source branch's
   // committed scripts). The fields are replaced by a spinner so the editor never
   // flashes a stale seed before the real one resolves.
@@ -130,7 +150,7 @@ export function ScriptsReviewDialog(props: {
     props.errorNote,
     saveState,
   );
-  const initialScripts = repoScriptsValueFromScripts(baseline?.scripts ?? null);
+  const initialScripts = baseline?.scripts ?? repoScriptsValueFromScripts(null);
   const scripts = {
     setup: { ...initialScripts.setup, ...edits.setup },
     teardown: { ...initialScripts.teardown, ...edits.teardown },

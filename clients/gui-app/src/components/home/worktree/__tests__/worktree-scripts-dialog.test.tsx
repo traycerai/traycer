@@ -532,24 +532,45 @@ describe("<WorktreeScriptsDialog />", () => {
     });
   });
 
-  it.each([
-    { name: "a temporarily unreadable file", scripts: null },
-    {
-      name: "another window's changes",
-      scripts: { setup: osScript("new"), teardown: osScript("new teardown") },
-    },
-  ])("keeps the first listing when a refresh returns $name", ({ scripts }) => {
+  it("keeps the last listing when the worktree file becomes unreadable", () => {
     answerListing(initialWorktreeScripts);
-    const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    const { rerender } = renderDialog(
+      IN_EPIC_CONTEXT,
+      summaryWith({
+        setup: osScript("primary"),
+        teardown: osScript("primary teardown"),
+        updatedAt: 0,
+      }),
+    );
     fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
 
-    answerListing(scripts);
+    answerListing(null);
     rerender();
     fireEvent.click(saveScriptsButton());
 
     expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
       setup: { default: "make build", linux: "linux only" },
       teardown: { default: "make clean" },
+    });
+  });
+
+  it("saves another window's refreshed commands alongside the edited Setup", () => {
+    answerListing(initialWorktreeScripts);
+    const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
+
+    answerListing({
+      setup: { ...osScript("new"), linux: "new linux" },
+      teardown: osScript("new teardown"),
+    });
+    rerender();
+    expect(setupDefaultField().value).toBe("make build");
+    expect(screen.getByDisplayValue("new teardown")).toBeTruthy();
+    fireEvent.click(saveScriptsButton());
+
+    expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+      setup: { default: "make build", linux: "new linux" },
+      teardown: { default: "new teardown" },
     });
   });
 
@@ -631,13 +652,53 @@ describe("<WorktreeScriptsDialog />", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("compares with the opening scripts even when the first listing was empty", () => {
+  it("enables Save only for edits that differ from the refreshed listing", () => {
     const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
-    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
     answerListing(initialWorktreeScripts);
     rerender();
-    fireEvent.change(setupDefaultField(), { target: { value: "" } });
+    expect(setupDefaultField().value).toBe("other");
     expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+
+    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
+    expect(saveScriptsButton().hasAttribute("disabled")).toBe(false);
+    answerListing({
+      setup: osScript("make build"),
+      teardown: osScript("latest"),
+    });
+    rerender();
+    expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("stages refreshed source branch commands without replacing an edited Setup", () => {
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(STAGING_KEY, stagedWorktreeIntent(null));
+    mocks.readScriptsAtRef.mockReturnValue({
+      data: { scripts: initialWorktreeScripts },
+      isSuccess: true,
+      isError: false,
+    });
+    const { rerender } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
+    mocks.readScriptsAtRef.mockReturnValue({
+      data: {
+        scripts: { setup: osScript("new"), teardown: osScript("new teardown") },
+      },
+      isSuccess: true,
+      isError: false,
+    });
+    rerender();
+    expect(screen.getByDisplayValue("new teardown")).toBeTruthy();
+    fireEvent.click(saveScriptsButton());
+    expect(
+      useWorktreeIntentStagingStore.getState().intentByKey[KEY_STRING]
+        ?.entries[0],
+    ).toMatchObject({
+      scripts: {
+        setup: { default: "make build", linux: null },
+        teardown: { default: "new teardown" },
+      },
+    });
   });
 
   it("opens with cached source scripts after a failed refresh", () => {
