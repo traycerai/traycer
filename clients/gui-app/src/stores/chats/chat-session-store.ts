@@ -13109,6 +13109,34 @@ function buildChatSessionStore(
       markHydrationRangesSuperseded({ epoch: input.epoch, invalidated });
     };
 
+    function observeIndexRewrite(
+      frame: Parameters<ChatStreamCallbacks["onIndexChanged"]>[0],
+      before: TranscriptWindow,
+      after: TranscriptWindow,
+      activeTurnId: string | null,
+    ): RewrittenRows | null {
+      if (before === after) return null;
+      if (session) {
+        if (recovery.hasOpenRanges())
+          recovery.markRangesSuperseded({
+            epoch: frame.epoch,
+            invalidated: bodyInvalidatingOrdinals(frame.changes),
+          });
+        return null;
+      }
+      const rewritten =
+        bodyInvalidatingOrdinals(frame.changes) === "all"
+          ? null
+          : classifyRewrittenRows(
+              after,
+              withoutClassedOnlyRows(before, frame.changes),
+              activeTurnId,
+            );
+      heldTurns.invalidate(frame.changes);
+      supersedeRewrittenRows(frame.epoch, rewritten, after);
+      return rewritten;
+    }
+
     /** Tell the open requests what one accepted index frame rewrote. */
     const supersedeRewrittenRows = (
       epoch: number,
@@ -17622,6 +17650,25 @@ function buildChatSessionStore(
       return session ? frame.range : admitRangeAnswer(frame.range);
     }
 
+    // A range can still offer exact tagged bodies after an index rewrite.
+    // Its refusal, however, refers only to the version originally requested.
+    function currentDenials(
+      range: OpenChatRangeResponse,
+      { superseded }: RecoveryRangeEntry,
+    ): OpenChatRangeResponse {
+      if (!range.incompleteRowIds?.length) return range;
+      if (superseded === "all") return { ...range, incompleteRowIds: [] };
+      if (!superseded.size) return range;
+      const missing = new Set(range.incompleteRowIds);
+      return {
+        ...range,
+        incompleteRowIds: range.rowIds.filter(
+          (id, offset) =>
+            missing.has(id) && !superseded.has(range.fromOrdinal + offset),
+        ),
+      };
+    }
+
     function offerTurnRange(
       records: TurnSession,
       range: OpenChatRangeResponse,
@@ -17638,7 +17685,7 @@ function buildChatSessionStore(
       ) {
         const next = records.range(
           get().transcriptWindow,
-          range,
+          currentDenials(range, answered),
           answered.declaration ?? null,
         );
         if (!next) return recheckRecords();
@@ -18372,19 +18419,12 @@ function buildChatSessionStore(
           changes: frame.changes,
           activeTurnId,
         });
-        const legacyWrite = !session && window !== beforeFold;
-        const rewritten =
-          !legacyWrite || bodyInvalidatingOrdinals(frame.changes) === "all"
-            ? null
-            : classifyRewrittenRows(
-                window,
-                withoutClassedOnlyRows(beforeFold, frame.changes),
-                activeTurnId,
-              );
-        if (legacyWrite) {
-          heldTurns.invalidate(frame.changes);
-          supersedeRewrittenRows(frame.epoch, rewritten, window);
-        }
+        const rewritten = observeIndexRewrite(
+          frame,
+          beforeFold,
+          window,
+          activeTurnId,
+        );
         if (
           activeTurnId !== null &&
           rewritten !== null &&

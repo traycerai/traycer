@@ -904,3 +904,90 @@ it("publishes each split atomically across randomized reconnects, steers and int
   for (let i = 0; i < 16; i++)
     reconnectDuringSteer(next() % 2 === 0, 2 + (next() % 4), 1 + (next() % 5));
 });
+
+it.each(["range", "turn"])(
+  "does not let an old %s denial mark a newer missing version",
+  (kind) => {
+    const h = createWindowedHarness();
+    try {
+      const callbacks = h.callbacks();
+      const deliver = callbacks.onRecordFrame;
+      if (!deliver) throw new Error("Missing record stream");
+      const first = opening();
+      const orig = group("a");
+      deliver({
+        ...first,
+        snapshot: {
+          ...first.snapshot,
+          turns: [orig],
+          tail: { ...empty, fromOrdinal: 1 },
+        },
+      });
+      callbacks.onSkeletonChunk(indexPart(1, ["turn-1"]));
+      const read = h.turnRequests.find((f) => f.kind === "readTurn");
+      if (!read) throw new Error("Expected turn request");
+      const id = "assistant:turn-1";
+      const older = openChatSubscribeWindowedServerFrameSchemaV183.parse(
+        kind === "range"
+          ? {
+              ...base,
+              kind: "range",
+              range: {
+                requestId: h.lastRangeRequestId(),
+                epoch: 1,
+                fromOrdinal: 0,
+                rowIds: [id],
+                incompleteRowIds: [id],
+                ...empty,
+                rowContext: {},
+                reachedStart: true,
+                reachedEnd: true,
+              },
+            }
+          : {
+              ...manifest(orig),
+              answer: {
+                requestId: read.request.requestId,
+                turnId,
+                status: "unavailable",
+                unchanged: [],
+                unavailable: [{ kind: "message", id: "x" }],
+              },
+            },
+      );
+      if (older.kind !== "range" && older.kind !== "turn")
+        throw new Error("Expected read answer");
+      callbacks.onIndexChanged({
+        ...base,
+        kind: "indexChanged",
+        epoch: 1,
+        rowCount: 1,
+        indexRevision: 2,
+        changes: [
+          {
+            type: "updated",
+            entries: [
+              {
+                ordinal: 0,
+                entry: {
+                  ...indexPart(2, ["turn-1"]).chunk.entries[0],
+                  bodyDigest: "newer",
+                },
+              },
+            ],
+          },
+        ],
+      });
+      const newer = group("b");
+      newer.placement.indexRevision = 2;
+      deliver(manifest(newer));
+      deliver(older);
+      const window = h.handle.store.getState().transcriptWindow;
+      expect(window.turns?.targets?.get(turnId)?.missing).toEqual(newer.order);
+      expect(window.unavailableRowIds).toEqual([]);
+      expect(window.unavailableRowOrdinals).toEqual([]);
+    } finally {
+      h.handle.dispose();
+    }
+  },
+);
