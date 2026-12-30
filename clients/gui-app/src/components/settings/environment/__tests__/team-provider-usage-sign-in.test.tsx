@@ -10,7 +10,14 @@ import type {
   ProviderProfile,
   ProvidersListResponse,
 } from "@traycer/protocol/host/provider-schemas";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentHostListResponseV12 } from "@traycer/protocol/host/environment/contracts";
@@ -22,6 +29,7 @@ import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-ho
 import { RetryableTransportError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 import {
   admitCurrentUserToTeamWindow,
@@ -52,6 +60,11 @@ import {
   handlers,
   teamProviderProfile,
 } from "./team-providers-test-support";
+
+vi.mock("@tanstack/react-router", async (load) => ({
+  ...(await load<typeof import("@tanstack/react-router")>()),
+  useRouter: () => ({ navigate: async () => {} }),
+}));
 
 // The real dialog, with the host it was asked to sign in on recorded.
 const loginRequests = vi.hoisted((): { hostIds: Array<string | null> } => ({
@@ -1118,6 +1131,57 @@ describe("team Providers usage sign-in", () => {
 
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(harness.paramsOf("providers.startLogin")).toEqual([]);
+  });
+
+  it("starts the held host sign-in once when the named team's account record settles without navigation", async () => {
+    const other: EnvironmentHostRecordV12 = {
+      ...reachableHost,
+      hostId: "host-b",
+      hostLabel: "Studio",
+    };
+    const harness = await mountTeamAntigravity(
+      "editor",
+      [reachableHost, other],
+      {},
+    );
+    const heldRecords = deferTeamProfileRecordAnswer();
+    teamProfileRecordHttpBoundary.nextListAnswer = heldRecords;
+    const { result } = renderHook(useSystemTabModalActions);
+    act(() => {
+      result.current.openSettings({
+        section: "providers",
+        resetToGeneral: false,
+        tab: null,
+        draft: null,
+        hostId: other.hostId,
+        provider: {
+          harnessId: "antigravity",
+          profileId: TEAM_PROFILE_ID,
+          startSignIn: true,
+        },
+        placement: { scopeKey: "team:env-a", hostName: "Studio" },
+      });
+    });
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await screen.findByRole("tab", { name: "Profiles", selected: true });
+    expect(teamProfileRecordHttpBoundary.nextListAnswer).toBeNull();
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
+    heldRecords.resolve({
+      status: 200,
+      body: teamProfileRecordsBody([TEAM_RECORD]),
+    });
+
+    await screen.findByRole("dialog", { name: /^Sign in to / });
+    await waitFor(() => {
+      expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+    });
+    expect(hostIdsOf(harness, "providers.startLogin")).toEqual([other.hostId]);
+    expect(harness.paramsOf("providers.startLogin")).toMatchObject([
+      {
+        providerId: "antigravity",
+        target: { profileId: TEAM_PROFILE_ID },
+      },
+    ]);
   });
 
   it("gives a viewer a disabled quota line and no dialog, for the line and for a focus request", async () => {

@@ -26,6 +26,17 @@ import { cloudProviderKeyKeys } from "@/lib/query-keys/cloud-provider-key-keys";
 import type { EnvironmentProfileRecords } from "@traycer-clients/shared/host-client/profile-record-actions";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
+import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
+import { BotServiceLines } from "@/components/chat/bot-service-lines";
+import { useHostNotificationsStore } from "@/stores/notifications/host-notifications-store";
+import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
+import { seedRows } from "@/components/chat/__tests__/child-request-support";
+import {
+  BOT,
+  EPIC_ID,
+} from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import {
   teamPageSignedIn,
   TEAM_TEST_VIEWER,
@@ -35,14 +46,36 @@ import {
   type TeamPageHarness,
 } from "../../environment/__tests__/team-configuration-test-support";
 import {
+  claudeLoginProviderRow,
   personalClaudeSignInHandlers,
   teamProviderProfile,
   profile,
 } from "../../environment/__tests__/team-providers-test-support";
 
-async function openVisit(): Promise<TeamPageHarness> {
+async function openVisit(
+  providerState: "signed-out" | "managed",
+): Promise<TeamPageHarness> {
   const shell = mountShell({
     providers: personalClaudeSignInHandlers([], {
+      ...(providerState === "signed-out"
+        ? {
+            "providers.list": () => ({
+              native: null,
+              offersSignIns: true,
+              providers: [
+                {
+                  ...claudeLoginProviderRow(),
+                  cliBinaryResolved: true,
+                  profiles: [],
+                  localSignIn: {
+                    status: "signed-out" as const,
+                    needsSignIn: true,
+                  },
+                },
+              ],
+            }),
+          }
+        : {}),
       "providers.startLogin": () => teamLoginStartedAnswer(),
       "providers.awaitLogin": () =>
         new Promise<TeamAwaitLoginWireAnswer>(() => {}),
@@ -80,7 +113,9 @@ async function openVisit(): Promise<TeamPageHarness> {
         ],
       },
     ],
-    removedProfiles: [],
+    removedProfiles: [
+      { providerId: "claude-code", profileId: "removed-profile", aliases: [] },
+    ],
     providerKeys: [],
     accountAliases: [],
   });
@@ -117,12 +152,13 @@ async function openVisit(): Promise<TeamPageHarness> {
 
 afterEach(() => {
   cleanup();
+  useHostNotificationsStore.getState().reset();
   useTabsStore.setState({ systemTabs: { history: null, settings: null } });
 });
 
 describe("host account links open on their named computer", () => {
   it("opens OpenRouter's API key control for B and drops the account intent after switching to CLI", async () => {
-    await openVisit();
+    await openVisit("managed");
 
     openProviderLink(WINDOW_HOST_ID, {
       harnessId: "openrouter",
@@ -148,7 +184,7 @@ describe("host account links open on their named computer", () => {
     expect(screen.queryByLabelText(/API key/i)).toBeNull();
   });
   it("delivers the sign-in on B once and leaves no sign-in for a later selection", async () => {
-    const harness = await openVisit();
+    const harness = await openVisit("managed");
     openProviderLink(WINDOW_HOST_ID, {
       harnessId: "claude",
       profileId: "prof-1",
@@ -181,5 +217,70 @@ describe("host account links open on their named computer", () => {
     });
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+  });
+
+  it("keeps Profiles open for a removed account until the person chooses Env", async () => {
+    const harness = await openVisit("managed");
+    openProviderLink(WINDOW_HOST_ID, {
+      harnessId: "claude",
+      profileId: "removed-profile",
+      startSignIn: false,
+    });
+
+    await screen.findByText("ada@example.com");
+    expect(
+      screen.getByRole("tab", { name: /^Profiles/, selected: true }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: "Env" }));
+    await findSettingsElement("host-providers-tab");
+    expect(screen.getByTestId("settings-scope-host").textContent).toContain(
+      "window-box",
+    );
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
+  });
+
+  it("opens Providers from a bot service sign-in line on its computer when Claude is signed out", async () => {
+    const harness = await openVisit("signed-out");
+    seedRows([
+      botServiceEntry({
+        epicId: EPIC_ID,
+        chatId: BOT,
+        updatedAt: 10,
+        stop: {
+          cause: "sign_in",
+          account: "Claude",
+          providerId: "claude-code",
+        },
+      }),
+    ]);
+    render(
+      <harness.Wrapper>
+        <RunnerHostProvider runnerHost={harness.runnerHost}>
+          <TabHostProvider hostId={WINDOW_HOST_ID}>
+            <ChatTileSessionContext
+              value={{ epicId: EPIC_ID, address: BOT, hostId: WINDOW_HOST_ID }}
+            >
+              <BotServiceLines />
+            </ChatTileSessionContext>
+          </TabHostProvider>
+        </RunnerHostProvider>
+      </harness.Wrapper>,
+    );
+    await waitFor(() =>
+      expect(hostIdsOf(harness, "providers.list")).toContain(WINDOW_HOST_ID),
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Sign in again" }),
+    );
+    await waitFor(() =>
+      expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1),
+    );
+    expect(harness.paramsOf("providers.startLogin")).toMatchObject([
+      { providerId: "claude-code", profileId: null, target: null },
+    ]);
+    expect(hostIdsOf(harness, "providers.startLogin")).toEqual([
+      WINDOW_HOST_ID,
+    ]);
   });
 });

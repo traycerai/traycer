@@ -310,7 +310,8 @@ describe("BotServiceLines", () => {
       {
         providerId: "claude-code",
         enabled: true,
-        profiles: [{ kind: "ambient", profileId: "ambient", enabled: true }],
+        profiles: [],
+        localSignIn: { status: "signed-out", needsSignIn: true },
       },
     ];
     file(BOT, { ...SIGN_IN, providerId: "claude-code" }, 10);
@@ -319,6 +320,9 @@ describe("BotServiceLines", () => {
     expect(openSettings).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         section: "providers",
+        resetToGeneral: false,
+        tab: null,
+        draft: null,
         hostId: HOST,
         provider: {
           harnessId: "claude",
@@ -332,7 +336,12 @@ describe("BotServiceLines", () => {
 
   it("opens usage for an unknown account without starting sign-in", () => {
     listed.providers = [
-      { providerId: "claude-code", enabled: true, profiles: [] },
+      {
+        providerId: "claude-code",
+        enabled: true,
+        profiles: [],
+        localSignIn: { status: "signed-out", needsSignIn: true },
+      },
     ];
     file(
       BOT,

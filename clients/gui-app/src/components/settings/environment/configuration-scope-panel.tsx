@@ -151,7 +151,8 @@ function providerLocation(request: ProviderRequest): ProviderLocation | null {
   if (providerId === null) return null;
   const environmentTab = request.startSignIn
     ? "usage"
-    : (PROVIDER_TAB_ORDER.find((value) => value === request.tab) ?? null);
+    : (PROVIDER_TAB_ORDER.find((value) => value === request.tab) ??
+      (request.profileId ? "usage" : null));
   return {
     providerId,
     environmentTab,

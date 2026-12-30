@@ -402,7 +402,7 @@ function accountStopOf(
   if (pin.kind === "removed") return { stop: "removed", profileId: null };
   const row = pin.kind === "row" ? pin.profile : null;
   const profileId =
-    row?.kind === "ambient"
+    pin.kind === "terminal" && provider.localSignIn?.needsSignIn
       ? AMBIENT_PROFILE_ID_SENTINEL
       : (row?.profileId ?? pinned);
   if (!provider.enabled || row?.enabled === false)
