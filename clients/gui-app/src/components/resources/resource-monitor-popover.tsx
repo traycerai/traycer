@@ -1331,16 +1331,6 @@ function ResourceMonitorPanel(props: {
     () => buildRecordByOwner(canvas, liveAgentByOwner),
     [canvas, liveAgentByOwner],
   );
-  const titleKindByOwner = useMemo(
-    () =>
-      new Map(
-        [...liveAgentByOwner].map(([key, live]): [string, ChatTitleKind] => [
-          key,
-          live.agent.titleKind,
-        ]),
-      ),
-    [liveAgentByOwner],
-  );
   const epicTitleById = useMemo(() => buildEpicTitleById(tasks), [tasks]);
   const taskRows = useMemo(
     () =>
@@ -1349,7 +1339,7 @@ function ResourceMonitorPanel(props: {
         canvas,
         canvasIndex,
         recordByOwner,
-        titleKindByOwner,
+        liveAgentByOwner,
         epicTitleById,
         sortOption,
         memoryMetric,
@@ -1360,7 +1350,7 @@ function ResourceMonitorPanel(props: {
       epicTitleById,
       projection.entries,
       recordByOwner,
-      titleKindByOwner,
+      liveAgentByOwner,
       sortOption,
       memoryMetric,
     ],
@@ -2450,6 +2440,7 @@ function ConfirmableRowAction(props: {
   const [armed, setArmed] = useState(false);
   const confirmRef = useRef<HTMLButtonElement | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
+  const triggerRef = useRef<HTMLSpanElement | null>(null);
   const verb = isStopTarget(props.target) ? "stop" : "kill";
   const arm = (): void => {
     returnFocusRef.current =
@@ -2460,7 +2451,11 @@ function ConfirmableRowAction(props: {
   };
   const disarm = (): void => {
     setArmed(false);
-    window.requestAnimationFrame(() => returnFocusRef.current?.focus());
+    window.requestAnimationFrame(() => {
+      const previous = returnFocusRef.current;
+      if (previous?.isConnected) previous.focus();
+      else triggerRef.current?.querySelector("button")?.focus();
+    });
   };
   useLayoutEffect(() => {
     if (armed) confirmRef.current?.focus();
@@ -2549,7 +2544,10 @@ function ConfirmableRowAction(props: {
     );
   }
   return (
-    <span {...{ [RESOURCE_ACTION_KEY_ATTRIBUTE]: props.target.key }}>
+    <span
+      ref={triggerRef}
+      {...{ [RESOURCE_ACTION_KEY_ATTRIBUTE]: props.target.key }}
+    >
       <RowActionTrigger
         target={props.target}
         label={props.label}
@@ -3516,8 +3514,8 @@ interface TaskRowBuildInput {
   readonly canvas: CanvasResourceSnapshot;
   readonly canvasIndex: CanvasResourceIndex;
   readonly recordByOwner: ReadonlyMap<string, EpicNodeRecord>;
-  /** A live chat's kind, only where its projection names the row's host. */
-  readonly titleKindByOwner: ReadonlyMap<string, ChatTitleKind>;
+  /** Use the live title only when its projection names the row's host. */
+  readonly liveAgentByOwner: ReadonlyMap<string, LiveOwnerAgent>;
   readonly epicTitleById: ReadonlyMap<string, string>;
   readonly sortOption: ResourceSortOption;
   readonly memoryMetric: ResourceMemoryMetric;
@@ -3580,7 +3578,8 @@ function buildOwnerRow(
   const location = input.canvasIndex.locationByOwner.get(key) ?? null;
   const closedTile = input.canvasIndex.closedTileByOwner.get(key) ?? null;
   const record = input.recordByOwner.get(key) ?? null;
-  const titleKind = input.titleKindByOwner.get(key) ?? "chat";
+  const agent = input.liveAgentByOwner.get(key)?.agent;
+  const titleKind = agent?.titleKind ?? "chat";
   const processRows = buildProcessRows({
     processes: snapshot.processes,
     expandedKeys: NO_EXPANDED_PROCESSES,
@@ -3595,7 +3594,7 @@ function buildOwnerRow(
       ref: ownerTileRef(location, closedTile),
       record,
       titleKind,
-      liveArtifactTitle: null,
+      liveArtifactTitle: agent?.title ?? null,
     }),
     canOpen: canOpenOwner(snapshot, location, closedTile, record),
     tabOrder:
@@ -3704,7 +3703,8 @@ function buildSyntheticAgentRow(
     const closedTile = input.canvasIndex.closedTileByOwner.get(key) ?? null;
     const record = input.recordByOwner.get(key) ?? null;
     if (location === null && closedTile === null && record === null) continue;
-    const titleKind = input.titleKindByOwner.get(key) ?? "chat";
+    const agent = input.liveAgentByOwner.get(key)?.agent;
+    const titleKind = agent?.titleKind ?? "chat";
     const snapshot: OwnerResourceSnapshotWireV15 = {
       owner: {
         kind,
@@ -3731,7 +3731,7 @@ function buildSyntheticAgentRow(
         ref: ownerTileRef(location, closedTile),
         record,
         titleKind,
-        liveArtifactTitle: null,
+        liveArtifactTitle: agent?.title ?? null,
       }),
       canOpen: canOpenOwner(snapshot, location, closedTile, record),
       tabOrder:

@@ -1,3 +1,4 @@
+import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useState, type ReactNode } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ArrowDownToLine, X } from "lucide-react";
@@ -45,7 +46,6 @@ import { useRunnerRegisterService } from "@/hooks/runner/use-runner-register-ser
 import { useLocalHostForegroundUpdateLine } from "@/hooks/host/use-local-host-foreground-update-line";
 import {
   HOST_UPDATE_BANNER_SNOOZE_MS,
-  isHostUpdateBannerSnoozed,
   useHostUpdateBannerStore,
 } from "@/stores/settings/host-update-banner-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
@@ -300,9 +300,6 @@ function ForceOutcome(props: {
 
 function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   const { className } = props;
-  const snoozeUntilByVersion = useHostUpdateBannerStore(
-    (state) => state.snoozeUntilByVersion,
-  );
   const snooze = useHostUpdateBannerStore((state) => state.snooze);
 
   const statusQuery = useRunnerHostControllerStatusQuery();
@@ -414,8 +411,6 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
     );
   };
 
-  const nowMs = useHostUpdateNowMs();
-
   // Update-over-debt priority: a ready update supersedes
   // activation debt outright, since applying the new bytes activates them.
   const {
@@ -448,10 +443,14 @@ function HostUpdateBannerInner(props: HostUpdateBannerInnerProps) {
   });
   const updateDeferral = readyUpdateDeferral(showUpdate, status);
   const showBannerUpdate = handoff === null && showUpdate;
-  const snoozed =
-    terminalOutcome === null &&
+  const deadline = useHostUpdateBannerStore(({ snoozeUntilByVersion }) =>
     offeredVersion !== null &&
-    isHostUpdateBannerSnoozed(snoozeUntilByVersion, offeredVersion, nowMs);
+    Object.hasOwn(snoozeUntilByVersion, offeredVersion)
+      ? snoozeUntilByVersion[offeredVersion]
+      : null,
+  );
+  const reached = useDeadlineReached(deadline);
+  const snoozed = terminalOutcome === null && deadline !== null && !reached;
 
   // An attempt that is doing something is NOT snoozable and does not wait for
   // the controller lane to agree — "active, parked, or reconnecting operations
@@ -1737,11 +1736,6 @@ function SnoozeButton(props: { readonly onSnooze: () => void }) {
       <X className="size-3" aria-hidden />
     </Button>
   );
-}
-
-function useHostUpdateNowMs(): number {
-  const [nowMs] = useState(() => Date.now());
-  return nowMs;
 }
 
 function getHostUpdateSnoozeUntilMs(): number {

@@ -1010,6 +1010,57 @@ describe("cloud notification indicator derivation", () => {
     });
   });
 
+  it("never revives a previous Done when the later failure recovers, in any feed order", () => {
+    const done = stoppedAt({
+      entryId: "done",
+      severity: "done",
+      readAt: null,
+      updatedAt: 1,
+      chatId: "chat-1",
+    });
+    const failure = stoppedAt({
+      entryId: "failure",
+      severity: "failure",
+      readAt: null,
+      updatedAt: 2,
+      chatId: "chat-1",
+    });
+    const recovered = stoppedAt({
+      entryId: "recovered",
+      severity: "done",
+      readAt: 3,
+      updatedAt: 3,
+      chatId: "chat-1",
+    });
+    const recovery = {
+      ...recovered,
+      entry: {
+        ...recovered.entry,
+        payload: { outcome: "completed", automaticRecovery: true } as const,
+      },
+    };
+    const expected = {
+      epics: { "epic-1": counted(2) },
+      chats: { "chat-1": counted(2) },
+    };
+    for (const rows of [
+      [done, failure, recovery],
+      [done, recovery, failure],
+      [failure, done, recovery],
+      [failure, recovery, done],
+      [recovery, done, failure],
+      [recovery, failure, done],
+    ]) {
+      const projection = selectCloudNotificationIndicatorProjection(
+        rowsById(rows),
+        ["epic-1"],
+        ["chat-1"],
+      );
+      expect(projection.aggregate).toEqual(expected);
+      expect(projection.byOriginHostId[done.originHostId]).toEqual(expected);
+    }
+  });
+
   it("does not let automatic recovery erase an unread Done", () => {
     const done = stoppedAt({
       entryId: "0001-agent-done",

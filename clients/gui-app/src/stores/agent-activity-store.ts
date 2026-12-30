@@ -546,6 +546,7 @@ export function openAgentActivityStream(
     const client = currentClient;
     currentClient = null;
     client?.close();
+    retireHostEpochHealthClaim(hostId);
     openClient();
   };
   liveStreamRereads.add(reread);

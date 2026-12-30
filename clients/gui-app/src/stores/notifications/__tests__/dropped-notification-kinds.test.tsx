@@ -335,11 +335,13 @@ describe("sandbox, environment-apply and secret-grant notices stay out of the no
       onToastClick: vi.fn(),
       notifies: () => true,
     });
-    useCloudNotificationsStore.getState().applySnapshot({
+    const snapshot = {
       rows: cloudRows,
       summary: { totalCount: 3, unreadCount: 3, attentionCount: 0 },
       version: 3,
-    });
+    };
+    const store = useCloudNotificationsStore.getState();
+    store.applySnapshot(snapshot);
 
     expect(shownTitles).toEqual([
       "Incident triage found a cause",
@@ -348,6 +350,15 @@ describe("sandbox, environment-apply and secret-grant notices stay out of the no
     expect(readCenter()).toMatchObject({
       bell: { kind: "quietDot" },
       unread: 2,
+    });
+
+    store.markReadLocally(botTold.id, 10);
+    store.markReadLocally(connectorApproved.id, 11);
+    store.applySnapshot(snapshot);
+    expect(useCloudNotificationsStore.getState().summary).toEqual({
+      totalCount: 3,
+      unreadCount: 0,
+      attentionCount: 0,
     });
   });
 });

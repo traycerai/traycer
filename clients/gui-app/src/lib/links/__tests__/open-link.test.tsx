@@ -106,7 +106,11 @@ vi.mock("@/lib/host/local-host-id-snapshot", () => ({
   readLocalHostIdSnapshot: () => harness.localHostId,
 }));
 vi.mock("@/components/epic-canvas/renderers/browser-sessions-context", () => ({
-  useMaybeBrowserSessionsSnapshot: () => ({ current: harness.sessions }),
+  useMaybeBrowserSessionsSnapshot: () => ({
+    get current() {
+      return harness.sessions;
+    },
+  }),
   useMaybeBrowserOpenSessionsSnapshot: () => ({
     current: harness.openSessions,
   }),
@@ -654,6 +658,128 @@ describe("useOpenLink", () => {
         "https://example.test/docs#section",
       ),
     );
+    expect(harness.navigated).toEqual([]);
+  });
+
+  function startPendingOpen(placement: string, url: string) {
+    if (placement === "pip") {
+      useSettingsStore.setState({
+        tilePlacement: {
+          ...DEFAULT_TILE_PLACEMENT_SETTINGS,
+          default: "per-category",
+          browser: "pip",
+        },
+      });
+    }
+    const pending = Promise.withResolvers<BrowserOpenedTab>();
+    openTab.mockReturnValueOnce(pending.promise);
+    const { current: openLink } = renderOpenLink();
+    const visit = (target: string) => {
+      void openLink(target, "markdown", null);
+    };
+    visit(url);
+    const resolve = () =>
+      pending.resolve({
+        sessionId: "session-1",
+        tabId: "tab-joined",
+        handoffToken: null,
+      });
+    return { visit, resolve };
+  }
+
+  it.each(["tile", "pip"])(
+    "navigates one pending %s tab to the last clicked section without downgrading HTTPS",
+    async (placement) => {
+      const { visit, resolve } = startPendingOpen(placement, DOCS_URL + "#a");
+      visit(DOCS_URL + "#b");
+      visit("http://example.test/docs#c");
+      visit("http://example.test/docs#c");
+      expect(openTab).toHaveBeenCalledTimes(1);
+      harness.boundTabIds = ["tab-joined"];
+      resolve();
+      await waitFor(() => expect(harness.navigated).toEqual([DOCS_URL + "#c"]));
+      if (placement === "tile") {
+        expect(browserTilesInTab(VIEW_TAB_ID)).toMatchObject([
+          { tabId: "tab-joined" },
+        ]);
+      } else {
+        expect(harness.intents.at(-1)?.node).toMatchObject({
+          tabId: "tab-joined",
+        });
+      }
+    },
+  );
+
+  it.each(["tile", "pip"])(
+    "rejoins the pending %s open after revisiting a live unbound tab",
+    async (placement) => {
+      harness.sessions = liveSessions([
+        session([tab({ tabId: "tab-open", url: DOCS_URL + "#a" })]),
+      ]);
+      const { visit, resolve } = startPendingOpen(placement, DOCS_URL + "#b");
+      visit(DOCS_URL + "#a");
+      expect(harness.intents.at(-1)?.node).toMatchObject({ tabId: "tab-open" });
+      visit(DOCS_URL + "#b");
+      resolve();
+      if (placement === "pip") {
+        await waitFor(() => expect(harness.intents).toHaveLength(3));
+      }
+      expect(openTab.mock.calls).toEqual([[null, DOCS_URL + "#b"]]);
+    },
+  );
+
+  it("keeps an HTTPS upgrade through a later insecure join", async () => {
+    const { visit, resolve } = startPendingOpen(
+      "tile",
+      "http://example.test/docs#a",
+    );
+    visit(DOCS_URL + "#b");
+    visit("http://example.test/docs#c");
+    harness.boundTabIds = ["tab-joined"];
+    resolve();
+    await waitFor(() => expect(harness.navigated).toEqual([DOCS_URL + "#c"]));
+    expect(openTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a live PiP click ahead of an earlier pending section", async () => {
+    const { visit, resolve } = startPendingOpen("pip", DOCS_URL + "#a");
+    visit(DOCS_URL + "#b");
+    harness.boundTabIds = ["tab-joined"];
+    harness.sessions = liveSessions([
+      session([tab({ tabId: "tab-joined", url: DOCS_URL + "#a" })]),
+    ]);
+    visit("http://example.test/docs#c");
+    expect(harness.navigated).toEqual([DOCS_URL + "#c"]);
+    resolve();
+    await waitFor(() => expect(harness.intents).toHaveLength(3));
+    expect(harness.navigated).toEqual([DOCS_URL + "#c"]);
+    expect(openTab).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves an already navigated PiP tab on its new page", async () => {
+    const { visit, resolve } = startPendingOpen("pip", DOCS_URL + "#a");
+    visit(DOCS_URL + "#b");
+    harness.boundTabIds = ["tab-joined"];
+    harness.sessions = liveSessions([
+      session([
+        tab({ tabId: "tab-joined", url: "https://example.test/other" }),
+      ]),
+    ]);
+    resolve();
+    await waitFor(() => expect(harness.intents).toHaveLength(2));
+    expect(harness.navigated).toEqual([]);
+  });
+
+  it("keeps one pending headless tab when the joined section has no navigation binding", async () => {
+    const { visit, resolve } = startPendingOpen("tile", DOCS_URL + "#a");
+    visit(DOCS_URL + "#b");
+    resolve();
+    await waitFor(() =>
+      expect(browserTilesInTab(VIEW_TAB_ID)).toMatchObject([
+        { tabId: "tab-joined" },
+      ]),
+    );
+    expect(openTab).toHaveBeenCalledTimes(1);
     expect(harness.navigated).toEqual([]);
   });
 

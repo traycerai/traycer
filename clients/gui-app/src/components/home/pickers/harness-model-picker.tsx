@@ -158,6 +158,8 @@ import type {
   ServiceTierFooterConfig,
 } from "@/components/home/pickers/harness-model-picker-footers";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { chatModelPickerSurfaceKey } from "@/lib/commands/active-model-picker-registry";
+import { ComposerCallContext } from "@/components/layout/voice/composer-call-context";
 import { useRegisterActiveModelPicker } from "@/hooks/command-palette/use-register-active-model-picker";
 import { useShownChord } from "@/stores/settings/keybinding-store";
 import {
@@ -737,6 +739,12 @@ function accountRead(input: {
 
 function previousSignIn(open: boolean, look: SavedModelLook | null) {
   return open ? null : (look?.lastSignIn ?? null);
+}
+
+function usePickerSurfaceKey(): string | null {
+  const staged = use(ComposerStagedSurfaceKeyContext);
+  const chat = use(ComposerCallContext);
+  return staged ?? (chat === null ? null : chatModelPickerSurfaceKey(chat));
 }
 
 function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
@@ -1769,11 +1777,11 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
   // registration hook ref-parks the controller, so per-render identity churn is
   // harmless.
   const modelPickerChord = useShownChord("composer.model-picker.toggle");
-  const stagedSurfaceKey = use(ComposerStagedSurfaceKeyContext);
+  const pickerSurfaceKey = usePickerSurfaceKey();
   const activationController = useMemo(
     () => ({
       toggle: () => handleOpenChange(!visibleOpen),
-      getSurfaceKey: () => stagedSurfaceKey,
+      getSurfaceKey: () => pickerSurfaceKey,
       openForHarness,
       getSelectionSummary: () =>
         modelPickerSelectionSummary(
@@ -1786,7 +1794,7 @@ function HarnessModelPickerImpl(props: HarnessModelPickerProps) {
       visibleOpen,
       presentation,
       openForHarness,
-      stagedSurfaceKey,
+      pickerSurfaceKey,
     ],
   );
   // Both shortcuts and the layout hotspot belong to an active composer.

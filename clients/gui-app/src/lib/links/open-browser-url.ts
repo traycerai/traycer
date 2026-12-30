@@ -5,10 +5,7 @@ import {
 } from "@traycer/protocol/host/browser/connector-guest-policy";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { toast } from "sonner";
-import type {
-  BrowserOpenedTab,
-  BrowserSessionInfo,
-} from "@traycer/protocol/host/browser/contracts";
+import type { BrowserSessionInfo } from "@traycer/protocol/host/browser/contracts";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { browserSessionsRefusal } from "@traycer-clients/shared/platform/browser-view";
 import {
@@ -110,9 +107,11 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
         return;
       }
       const loopback = isLoopbackUrl(input.url);
-      const sessions = loopback
-        ? sessionsOf(snapshot)
-        : (sessionsOf(openSnapshot) ?? sessionsOf(snapshot));
+      const source =
+        !loopback && sessionsOf(openSnapshot) !== null
+          ? openSnapshot
+          : snapshot;
+      const sessions = sessionsOf(source);
       const failed = (reason: string): void => {
         if (isRemoteLoopback(input.url)) {
           toast.error(reason);
@@ -153,25 +152,26 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
         );
       };
 
-      const match = input.modifiers.middle
-        ? null
-        : findSamePageTab(hostId, sessions.items, input.url);
+      // Middle-click always asks for another tab, even during a pending open.
+      const page = input.modifiers.middle ? null : samePageKey(input.url);
+      const key = page === null ? null : `${hostId}\u0000${page}`;
+      const match =
+        page === null
+          ? null
+          : findSamePageTab(hostId, sessions.items, input.url);
       if (match !== null) {
+        // A live click supersedes the queued navigation, but another section
+        // may still need to join the outstanding open.
+        const pending = key === null ? undefined : openTabsInFlight.get(key);
+        if (pending !== undefined) pending.latestUrl = null;
         open(match);
-        // Move the reused tab when the requested page differs by fragment, or
-        // when it is the secure upgrade of an insecure tab {@link samePageKey}
-        // matched across schemes - otherwise focusing an open `http://` tab
-        // would strand a `https://` request on the insecure page.
-        if (
-          hashOf(match.url) !== hashOf(input.url) ||
-          isSecurityUpgrade(match.url, input.url)
-        ) {
-          navigateTab(hostId, match, input.url);
-        }
+        navigateTab(hostId, match, input.url);
         return;
       }
 
       openFreshBrowserTab({
+        key,
+        source,
         sessions,
         hostId,
         input,
@@ -185,6 +185,8 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
 }
 
 function openFreshBrowserTab(args: {
+  readonly key: string | null;
+  readonly source: BrowserSessionsSnapshot | null;
   readonly sessions: BrowserSessionsState;
   readonly hostId: string;
   readonly input: OpenBrowserUrlInput;
@@ -192,15 +194,31 @@ function openFreshBrowserTab(args: {
   readonly open: (tab: { sessionId: string; tabId: string }) => void;
   readonly failed: (reason: string) => void;
 }): void {
-  const { sessions, hostId, input, openTile, open, failed } = args;
+  const { sessions, hostId, key, source, input, openTile, open, failed } = args;
   const reportFailure = (cause: unknown): void => {
     failed(
       cause instanceof Error ? cause.message : "Couldn't open a browser tab.",
     );
   };
-  const initialTarget = currentTarget(input);
-  if (!canPlacePendingTile(initialTarget, input.modifiers)) {
-    openTabOnce(sessions, hostId, input)
+  const joined = key === null ? undefined : openTabsInFlight.get(key);
+  if (joined !== undefined) {
+    joined.latestUrl = samePageTarget(
+      joined.latestUrl ?? joined.url,
+      input.url,
+    );
+  }
+  if (!canPlacePendingTile(currentTarget(input), input.modifiers)) {
+    const promise =
+      joined?.promise ?? openBrowserTabFromSessions(sessions, null, input.url);
+    if (key !== null && joined === undefined) {
+      registerInFlightOpen(key, hostId, source, {
+        url: input.url,
+        latestUrl: null,
+        pendingNode: null,
+        promise,
+      });
+    }
+    void promise
       .then((opened) => {
         if (opened !== null) open(opened);
       })
@@ -208,12 +226,6 @@ function openFreshBrowserTab(args: {
     return;
   }
 
-  const pageKey = samePageKey(input.url);
-  const key =
-    input.modifiers.middle || pageKey === null
-      ? null
-      : `${hostId}\u0000${pageKey}`;
-  const joined = key === null ? undefined : openTabsInFlight.get(key);
   if (joined !== undefined) {
     joinInFlightBrowserOpen({ joined, input, openTile, open });
     return;
@@ -232,7 +244,9 @@ function openFreshBrowserTab(args: {
 
   const request = pending.request.send();
   if (key !== null) {
-    registerInFlightOpen(key, {
+    registerInFlightOpen(key, hostId, source, {
+      url: input.url,
+      latestUrl: null,
       pendingNode: pending.node,
       promise: request,
     });
@@ -270,6 +284,8 @@ function joinInFlightBrowserOpen(args: {
 }
 
 interface InFlightBrowserOpen {
+  readonly url: string;
+  latestUrl: string | null;
   readonly pendingNode: PendingBrowserSessionTileRef | null;
   readonly promise: Promise<{
     readonly sessionId: string;
@@ -288,35 +304,40 @@ interface InFlightBrowserOpen {
  */
 const openTabsInFlight = new Map<string, InFlightBrowserOpen>();
 
-function registerInFlightOpen(key: string, entry: InFlightBrowserOpen): void {
+function registerInFlightOpen(
+  key: string,
+  hostId: string,
+  source: BrowserSessionsSnapshot | null,
+  entry: InFlightBrowserOpen,
+): void {
   openTabsInFlight.set(key, entry);
   const forget = (): void => {
     if (openTabsInFlight.get(key) === entry) openTabsInFlight.delete(key);
   };
-  // `then(forget, forget)`, not `finally`: this arm HANDLES the rejection, so
-  // the cleanup does not float a second unhandled copy of the caller's error.
-  void entry.promise.then(forget, forget);
+  // Navigate once, even when several clicks joined before the tab opened.
+  void entry.promise.then((opened) => {
+    forget();
+    const { url, latestUrl } = entry;
+    if (opened === null || latestUrl === null || latestUrl === url) return;
+    const current = sessionsOf(source);
+    if (current?.hostId !== hostId) return;
+    const tab = current.items
+      .find((item) => item.sessionId === opened.sessionId)
+      ?.tabs.find((item) => item.tabId === opened.tabId);
+    // The session can publish a navigation before acknowledging the open.
+    if (
+      tab !== undefined &&
+      (samePageKey(tab.url) !== samePageKey(url) ||
+        hashOf(tab.url) !== hashOf(url))
+    )
+      return;
+    navigateTab(hostId, { ...opened, url: tab?.url ?? url }, latestUrl);
+  }, forget);
 }
 
-function openTabOnce(
-  sessions: BrowserSessionsState,
-  hostId: string,
-  input: OpenBrowserUrlInput,
-): Promise<{ readonly sessionId: string; readonly tabId: string } | null> {
-  const send = (): Promise<BrowserOpenedTab> =>
-    openBrowserTabFromSessions(sessions, null, input.url);
-  const pageKey = samePageKey(input.url);
-  // Middle-click means "another one" (B4), so it never joins and never
-  // registers - the next plain click must not be answered with its tab.
-  if (input.modifiers.middle || pageKey === null) {
-    return send();
-  }
-  const key = `${hostId}\u0000${pageKey}`;
-  const joined = openTabsInFlight.get(key);
-  if (joined !== undefined) return joined.promise;
-  const promise = send();
-  registerInFlightOpen(key, { pendingNode: null, promise });
-  return promise;
+// A click may change the fragment of a secure page, but never downgrade it.
+function samePageTarget(from: string, to: string): string {
+  return isSecurityUpgrade(to, from) ? from.split("#", 1)[0] + hashOf(to) : to;
 }
 
 function canPlacePendingTile(
@@ -505,7 +526,11 @@ function findSamePageTab(
  * that tab can be reused like an Electron one.
  */
 function navigateTab(hostId: string, tab: MatchedTab, url: string): void {
+  if (hashOf(tab.url) === hashOf(url) && !isSecurityUpgrade(tab.url, url))
+    return;
   const binding = electronTabBinding(hostId, tab.sessionId, tab.tabId);
   if (binding === null) return;
-  void binding.control({ kind: "navigate", url }, "app").catch(ignoreError);
+  void binding
+    .control({ kind: "navigate", url: samePageTarget(tab.url, url) }, "app")
+    .catch(ignoreError);
 }

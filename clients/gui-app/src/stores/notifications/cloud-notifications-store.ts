@@ -952,10 +952,7 @@ function applyBulkClearWithoutRawSnapshot(
   let remainingVisibleAttention = 0;
   for (const [key, row] of Object.entries(currentRows)) {
     if (row === undefined) continue;
-    const counted = notificationSummaryContribution(
-      row.entry,
-      EVERY_SEVERITY_COUNTED,
-    );
+    const counted = countedOnRead(row);
     if (scope.coveredEntryIds.has(row.entryId)) {
       removedTotal += 1;
       removedUnread += counted.unread;
@@ -1262,10 +1259,7 @@ function projectSnapshotWithOverlay(
 
   for (const row of keptRows) {
     const cleared = isCloudEntryClearedInOverlay(row.entryId, overlay);
-    const rawContribution = notificationSummaryContribution(
-      row.entry,
-      EVERY_SEVERITY_COUNTED,
-    );
+    const rawContribution = countedOnRead(row);
     if (cleared) {
       totalCount -= 1;
       unreadCount -= rawContribution.unread;
@@ -1286,10 +1280,7 @@ function projectSnapshotWithOverlay(
     }
     projectedRows.push(projectedRow);
     remainingVisibleTotal += 1;
-    const finalContribution = notificationSummaryContribution(
-      projectedRow.entry,
-      EVERY_SEVERITY_COUNTED,
-    );
+    const finalContribution = countedOnRead(projectedRow);
     remainingVisibleUnread += finalContribution.unread;
     remainingVisibleAttention += finalContribution.attention;
   }
@@ -1897,10 +1888,7 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         if (row === undefined) return { mutationOverlay: nextOverlay };
         const rows = { ...state.rows };
         delete rows[key];
-        const counted = notificationSummaryContribution(
-          row.entry,
-          EVERY_SEVERITY_COUNTED,
-        );
+        const counted = countedOnRead(row);
         return {
           rows,
           mutationOverlay: nextOverlay,

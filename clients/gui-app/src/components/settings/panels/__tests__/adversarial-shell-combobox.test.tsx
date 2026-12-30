@@ -5,7 +5,8 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createAppQueryClient } from "@/lib/query-client";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   IRunnerHost,
@@ -64,9 +65,7 @@ function renderCombobox(props: {
   readonly configure: ((cli: MockTraycerCli) => void) | undefined;
 }) {
   const { host, cli } = makeHost(props.configure);
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false, gcTime: 0 } },
-  });
+  const queryClient = createAppQueryClient();
   render(
     <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={host}>
@@ -86,6 +85,7 @@ function renderCombobox(props: {
       </RunnerHostProvider>
     </QueryClientProvider>,
   );
+  return cli;
 }
 
 function openPopover(): void {
@@ -133,7 +133,7 @@ describe("adversarial: Add-a-shell race conditions", () => {
     await screen.findByText("✓ found · executable");
 
     // Quickly switch to B and press Enter before B's probe resolves. The guard
-    // `debounced === trimmedInput` makes `probe` undefined for the new value, so
+    // The old probe cannot authorize the new value, so
     // neither A (no longer in the input) nor B (unproven) may be added.
     fireEvent.change(input, { target: { value: "/etc/hosts" } });
     fireEvent.keyDown(input, { key: "Enter" });
@@ -189,6 +189,50 @@ describe("adversarial: Add-a-shell race conditions", () => {
     await waitFor(() =>
       expect(onAdd).toHaveBeenCalledWith("/usr/local/bin/nu"),
     );
+  });
+
+  it("re-probes a path that became executable after its first Browse", async () => {
+    const onAdd = vi.fn();
+    const files = new Map<string, boolean>();
+    const cli = renderCombobox({
+      onAdd,
+      configure: (instance) => {
+        instance.pickedProgramFile = "/opt/new-shell";
+        instance.probeFs = files;
+      },
+    });
+    const probe = vi.spyOn(cli, "shellProbe");
+    openPopover();
+    fireEvent.click(await screen.findByText("Browse…"));
+    await screen.findByText("not found on this computer");
+    expect(probe).toHaveBeenCalledTimes(1);
+
+    files.set("/opt/new-shell", true);
+    fireEvent.click(screen.getByText("Browse…"));
+
+    await waitFor(() => expect(onAdd).toHaveBeenCalledWith("/opt/new-shell"));
+  });
+
+  it("checks a newly installed shell after clearing and immediately pasting the same path", async () => {
+    const files = new Map<string, boolean>();
+    const onAdd = vi.fn();
+    renderCombobox({
+      onAdd,
+      configure: (cli) => {
+        cli.probeFs = files;
+      },
+    });
+    openPopover();
+    const input = screen.getByRole("textbox", { name: "Add a shell by path" });
+    const path = "/opt/new-shell";
+    fireEvent.change(input, { target: { value: path } });
+    await screen.findByText("not found on this computer");
+    files.set(path, true);
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.change(input, { target: { value: path } });
+    await screen.findByText("✓ found · executable");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onAdd).toHaveBeenCalledWith(path);
   });
 
   it("does not add when the probe reports the path is missing entirely", async () => {
