@@ -279,7 +279,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
             ? null
             : credentialProvision;
         let human = buildHuman(
-          result,
+          { ...result, running },
           responsiveness,
           authPreflight,
           shownProvision,

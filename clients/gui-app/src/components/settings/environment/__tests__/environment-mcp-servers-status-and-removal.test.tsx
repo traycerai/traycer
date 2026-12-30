@@ -722,6 +722,7 @@ describe("The MCP servers page", () => {
       await settled(harness);
       screen.getByRole("heading", { name: "Connectors", level: 1 });
       expect(screen.getByRole("button", { name: "Add custom" })).toBeTruthy();
+      expect(screen.queryByText("local-only")).toBeNull();
       expect(screen.queryByText(/on this computer only/)).toBeNull();
       expect(
         screen.queryByRole("button", { name: /See .* on Codex ▸ MCP/ }),

@@ -505,6 +505,7 @@ describe("custom provider form submitted inputs", () => {
     { result: "declared", change: "cancel during refresh" },
     { result: "declared", change: "reordered rows" },
     { result: "declared", change: "check initial values" },
+    { result: "declared", change: "stored environment names" },
     { result: "collision", change: "different endpoint" },
     { result: "unavailable", change: "offline" },
   ])(
@@ -532,7 +533,7 @@ describe("custom provider form submitted inputs", () => {
             ...(reordered ? [{ key: "123", value: "second" }] : []),
             { key: "Authorization", value: "test-header" },
           ],
-          env: [],
+          env: change === "stored environment names" ? ["GATEWAY_KEY"] : [],
         },
       });
       const pause =
@@ -589,7 +590,10 @@ describe("custom provider form submitted inputs", () => {
       });
       renderProviderTabWith(queryClient, ["createCustom", "updateCustom"]);
       await screen.findByRole("button", { name: "Add custom provider" });
-      fillCustomProviderForm("test-key", "test-header");
+      fillCustomProviderForm(
+        change === "stored environment names" ? "" : "test-key",
+        "test-header",
+      );
       if (reordered) {
         fireEvent.click(screen.getByRole("button", { name: "Add model" }));
         fireEvent.change(screen.getAllByLabelText("ID")[1], {

@@ -575,7 +575,11 @@ describe("buildHostEnsureCommand", () => {
   it("waits for a registered computer to start before giving it to the team", async () => {
     registerHostOnMachine();
     mocks.ensureHostMock.mockResolvedValue(
-      baseEnsureResult({ running: false, serviceLifecycle: lifecycle({}) }),
+      baseEnsureResult({
+        action: "installed",
+        running: false,
+        serviceLifecycle: lifecycle({}),
+      }),
     );
     mocks.probeHostHealth.mockResolvedValue({ healthy: true, detail: "ready" });
 
@@ -589,6 +593,7 @@ describe("buildHostEnsureCommand", () => {
     expect(result).toMatchObject({
       exitCode: 0,
       data: { running: true, teamBinding: teamBindingFixture },
+      human: expect.stringMatching(/^installed and started host 1\.2\.3/),
     });
   });
 

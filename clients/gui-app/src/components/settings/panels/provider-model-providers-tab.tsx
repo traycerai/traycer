@@ -399,8 +399,7 @@ function useConfigWriteOwner(): ConfigWriteOwner {
 }
 
 // The host reads models and headers back from objects, which can reorder numeric keys.
-function customDeclaration(values: CustomProviderValues | null) {
-  if (values === null) return null;
+function customDeclaration(values: CustomProviderValues) {
   return {
     name: values.name,
     baseUrl: values.baseUrl,
@@ -632,15 +631,20 @@ export function ProviderModelProvidersTab(props: {
         !refreshed.data.result.ok
       )
         return false;
-      return refreshed.data.result.providers.some(
-        (entry) =>
-          entry.configDeclaredCustom &&
-          entry.id === submitted.modelProviderId &&
-          jsonValuesEqual(
-            customDeclaration(customProviderValuesOf(entry)),
-            customDeclaration(submitted),
-          ),
-      );
+      return refreshed.data.result.providers.some((entry) => {
+        if (
+          !entry.configDeclaredCustom ||
+          entry.id !== submitted.modelProviderId
+        )
+          return false;
+        const stored = customProviderValuesOf(entry);
+        if (stored === null) return false;
+        // A submitted `env` of null keeps whatever is stored.
+        return jsonValuesEqual(
+          customDeclaration({ ...submitted, env: submitted.env ?? stored.env }),
+          customDeclaration(stored),
+        );
+      });
     },
   );
   const pendingAuthEntries = useModelProviderPendingAuthStore((s) => s.entries);
