@@ -452,58 +452,84 @@ function coldCommand() {
   return { command, cold, ready };
 }
 
-it("starts native Codex discovery from Tools when the provider catalog fails", async () => {
-  negotiateMethods(methods);
-  const { command, cold, ready } = coldCommand();
-  const ticks = capturePolls();
-  const hostServers = [cold];
-  const item = {
-    key: "docs",
-    revision: 1,
-    toolToggles: {},
-    offFor: offFor(
-      ORDERED_PROVIDERS.map((p) => p.providerId).filter((id) => id !== "codex"),
-    ),
-  };
-  const requests = handlers({
-    servers: () => [{ ...command, item }],
-    hostServers,
-  });
-  const list = requests["providers.list"];
-  if (!list) throw new Error("missing list");
-  const reads: string[] = [];
-  const harness = mountSignedInTeamPage(poolSource("editor"), {
-    ...requests,
-    "providers.list": (request) => {
-      const native = request.native;
-      if (!native) throw new Error("catalog unavailable");
-      reads.push(native.kind);
-      if (
-        native.kind === "mcp" &&
-        native.providerId === "codex" &&
-        !("account" in native) &&
-        hostServers[0] === cold
-      ) {
-        hostServers[0] = { ...cold, discoveryPending: true };
-      }
-      return list(request);
-    },
-  });
-  render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
-  await settled(harness);
-  expect(reads).toEqual([]);
-  await press("docs", "Tools");
-  await settled(harness);
-  expect(reads).toEqual(["mcp"]);
-  expect(screen.getByText("Connecting…")).toBeTruthy();
-  hostServers[0] = ready;
-  act(() => {
-    for (const tick of [...ticks]) tick();
-  });
-  expect(await screen.findByText("Fetch")).toBeTruthy();
-  expect(reads).toEqual(["mcp", "mcp"]);
-  expect(ticks.size).toBe(0);
-});
+it.each(["codex", "antigravity"])(
+  "starts native %s discovery from Tools when the provider catalog fails",
+  async (provider) => {
+    negotiateMethods(methods);
+    const { command, cold, ready } = coldCommand();
+    const ticks = capturePolls();
+    const hostServers: ProviderMcpServer[] = [{ ...cold, discoveryId: "cmd" }];
+    const item = {
+      key: "docs",
+      revision: 1,
+      toolToggles: {},
+      offFor: offFor(
+        ORDERED_PROVIDERS.map((p) => p.providerId).filter(
+          (id) => id !== provider,
+        ),
+      ),
+    };
+    const requests = handlers({
+      servers: () => [{ ...command, item }],
+      hostServers,
+    });
+    const list = requests["providers.list"];
+    if (!list) throw new Error("missing list");
+    const reads: string[] = [];
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...requests,
+      "providers.list": (request) => {
+        const native = request.native;
+        if (!native) throw new Error("catalog unavailable");
+        reads.push(native.kind);
+        if (native.kind !== "mcp" && native.kind !== "mcpDiscover")
+          throw new Error("unexpected action");
+        if (native.providerId !== provider)
+          throw new Error("unexpected provider");
+        if (provider === "antigravity") {
+          if (native.account !== null)
+            throw new Error("expected accountless read");
+          if (native.kind === "mcpDiscover" && native.forceRefresh)
+            hostServers[0] = { ...ready, discoveryId: "cmd" };
+        } else if (
+          native.kind === "mcp" &&
+          !("account" in native) &&
+          hostServers[0].status === "config_only"
+        ) {
+          hostServers[0] = { ...cold, discoveryPending: true };
+        }
+        return list(request);
+      },
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    await settled(harness);
+    expect(reads).toEqual([]);
+    await press("docs", "Tools");
+    await settled(harness);
+    if (provider === "codex") {
+      expect(reads).toEqual(["mcp"]);
+      expect(screen.getByText("Connecting…")).toBeTruthy();
+      hostServers[0] = ready;
+      act(() => {
+        for (const tick of [...ticks]) tick();
+      });
+    }
+    expect(await screen.findByText("Fetch")).toBeTruthy();
+    expect(reads).toEqual(
+      provider === "codex" ? ["mcp", "mcp"] : ["mcp", "mcpDiscover", "mcp"],
+    );
+    if (provider === "antigravity") {
+      await setupConnectorUser().click(
+        screen.getByRole("button", { name: "Close" }),
+      );
+      await press("docs", "Tools");
+      expect(await screen.findByText("Fetch")).toBeTruthy();
+      await settled(harness);
+      expect(reads.filter((kind) => kind === "mcpDiscover")).toHaveLength(1);
+    }
+    expect(ticks.size).toBe(0);
+  },
+);
 
 async function openColdCommand(start: "cold" | "failed" | "running") {
   negotiateMethods(methods);

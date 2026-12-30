@@ -933,7 +933,6 @@ function SettledRowPanel(
           server={toolsServer}
           pageCurrent={page.pageCurrent}
           providers={page.providers}
-          fallbackProviders={page.reachProviders.length === 0}
           canEdit={editable}
           onIssue={(issue) => page.onToolIssue(toolsServer.serverId, issue)}
           onClose={props.onClose}

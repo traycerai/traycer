@@ -1,4 +1,13 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+  type ReactNode,
+} from "react";
 import type { ProviderMcpServer } from "@traycer/protocol/host/provider-native-schemas";
 import {
   useConnectorArrival,
@@ -16,8 +25,13 @@ import { useHostClient } from "@/lib/host";
 import { isServer, reachedServer, type ToolListQuery } from "./connector-reach";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 
+// The open panel can start native discovery if the catalog has no answer.
+// Antigravity instead needs the page's shared, accountless force.
+const FallbackPanels = createContext<Dispatch<SetStateAction<string[]>> | null>(
+  null,
+);
+
 interface ToolReadProps {
-  readonly fallbackProviders: boolean;
   readonly providerId: ProviderId;
   readonly polls: false | readonly string[];
   readonly onList?: (list: ToolListQuery) => void;
@@ -27,14 +41,19 @@ interface ToolReadProps {
 function ProviderToolRead(props: ToolReadProps): ReactNode {
   const arrival = useSupportsConnectorArrival();
   const { providerId, onList } = props;
+  const fallback = useContext(FallbackPanels);
+  const name = props.polls ? props.polls[0] : undefined;
+  useEffect(() => {
+    if (!arrival || !fallback || providerId !== "antigravity" || !name) return;
+    fallback((names) => [...names, name]);
+    return () => fallback((names) => names.filter((key) => key !== name));
+  }, [arrival, fallback, providerId, name]);
   const list = useProvidersMcpList({
     providerId,
     scope: "global",
     workspaceRoot: null,
-    // Without a catalog the page has no discovery reader. Let the open
-    // panel start discovery through the ordinary native list in that case.
     account:
-      (arrival && !props.fallbackProviders) || providerId === "antigravity"
+      (arrival && !fallback) || providerId === "antigravity"
         ? "environment"
         : null,
     enabled: true,
@@ -73,7 +92,6 @@ function ToolRead(props: ToolReadProps): ReactNode {
 
 /** Each provider retains its own cached read. */
 export function McpToolReads(props: {
-  readonly fallbackProviders?: boolean;
   readonly providers: readonly ProviderId[];
   readonly lists: readonly ToolListQuery[];
   /** Asks again while a server is still discovered. */
@@ -83,15 +101,10 @@ export function McpToolReads(props: {
   const providerId = props.providers.at(0);
   if (providerId === undefined) return props.children(props.lists);
   return (
-    <ToolRead
-      providerId={providerId}
-      polls={props.polls}
-      fallbackProviders={props.fallbackProviders ?? false}
-    >
+    <ToolRead providerId={providerId} polls={props.polls}>
       {(list) => (
         <McpToolReads
           providers={props.providers.slice(1)}
-          fallbackProviders={props.fallbackProviders}
           lists={list === null ? props.lists : [...props.lists, list]}
           polls={props.polls}
         >
@@ -131,11 +144,33 @@ interface PageTools {
   readonly listings: readonly ConnectorListing[];
 }
 
-export function McpToolPolling(props: PageTools): ReactNode {
+export function McpToolPolling({
+  providers,
+  listings,
+  children,
+}: PageTools & { readonly children: ReactNode }): ReactNode {
+  const [open, setOpen] = useState<string[]>([]);
+  const fallback = providers.length === 0;
+  const openNames = new Set(open);
   return (
-    <TeamViewingHostBinding unavailable={null}>
-      <ViewingHostTools {...props} />
-    </TeamViewingHostBinding>
+    <>
+      <TeamViewingHostBinding unavailable={null}>
+        <ViewingHostTools
+          providers={fallback ? ["antigravity"] : providers}
+          listings={
+            fallback
+              ? listings.filter(
+                  ({ server }) =>
+                    server?.item && openNames.has(server.item.key),
+                )
+              : listings
+          }
+        />
+      </TeamViewingHostBinding>
+      <FallbackPanels.Provider value={fallback ? setOpen : null}>
+        {children}
+      </FallbackPanels.Provider>
+    </>
   );
 }
 
@@ -249,7 +284,6 @@ function PageReads({
     return (
       <ToolRead
         key={providerId}
-        fallbackProviders={false}
         providerId={providerId}
         polls={eligible.flatMap(({ plain, serverName }) =>
           plain ? [serverName] : [],

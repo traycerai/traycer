@@ -84,7 +84,6 @@ function NoTools(): ReactNode {
 }
 
 interface ConnectorToolsPanelProps {
-  readonly fallbackProviders: boolean;
   readonly name: string;
   readonly server: EnvironmentMcpServer;
   readonly providers: readonly ProviderId[];
@@ -119,7 +118,6 @@ export function ConnectorToolsPanel(
     <TeamViewingHostBinding unavailable={unlisted}>
       <McpToolReads
         providers={using}
-        fallbackProviders={props.fallbackProviders}
         lists={[]}
         polls={server.item ? [server.item.key] : false}
       >
