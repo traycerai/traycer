@@ -29,7 +29,7 @@ interface CapturedInitOptions {
   ) => ClientSentryEvent | null;
   transport?: NodeOptions["transport"];
   tracesSampleRate?: number;
-  profilesSampleRate?: number;
+  profileSessionSampleRate?: number;
 }
 
 const captured: CapturedInitOptions[] = [];
@@ -273,7 +273,7 @@ describe("CLI Sentry init", () => {
 
       expect(captured).toHaveLength(1);
       expect(captured[0]?.tracesSampleRate).toBe(0);
-      expect(captured[0]?.profilesSampleRate).toBe(0);
+      expect(captured[0]?.profileSessionSampleRate).toBeUndefined();
       const spool = await import("@traycer/protocol/config/crash-report-spool");
       sentry.selectSandboxReportSpool(config.environment);
       await sendThroughCapturedTransport();
@@ -367,8 +367,15 @@ describe("CLI Sentry init", () => {
     const repeated = "a".repeat(32);
 
     try {
-      client.captureEvent({ event_id: repeated, message: "first" });
-      client.captureEvent({ event_id: repeated, message: "second" });
+      expect(
+        client.getClient()?.getIntegrationByName("Modules"),
+      ).toBeUndefined();
+      expect(
+        client.getClient()?.getIntegrationByName("Dedupe"),
+      ).toBeUndefined();
+      for (let i = 0; i < 2; i++) {
+        client.captureEvent({ event_id: repeated, message: "same failure" });
+      }
       await client.flush(5_000);
     } finally {
       await client.close(2_000);
