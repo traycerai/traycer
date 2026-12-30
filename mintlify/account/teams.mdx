@@ -38,11 +38,25 @@ To subscribe or change the plan, open **Billing** with the team selected. You pa
 
 ## Team credits
 
-The team's pool pays for its sandboxes and for models used through Traycer Inference. An admin can buy credits with **Purchase Credits** on the team's **Billing** page. See [Pricing](/account/pricing#inference-credits).
+The team's pool pays for its sandboxes and for models used through Traycer Inference.
 
-Each member has a monthly limit on the bought credits they can spend on models. It starts at 0, for admins too, so set it before they use Traycer Inference with the team: open **Members** in the dashboard on a computer, enter the number of credits under **Bundle Allocation** and click **Save Changes**.
+<Steps>
+  <Step title="Buy credits">
+    An admin clicks **Purchase Credits** on the team's **Billing** page. See [Pricing](/account/pricing#inference-credits).
+  </Step>
+  <Step title="Set each member's limit">
+    Once the first purchase is paid, **Configure Bundle Limits** usually opens with the credits split evenly. Change the amounts if you like, then click **Confirm**. **Skip** leaves the limits as they are.
 
-[Sandbox charges](/sandboxes-and-cloud/sandboxes#what-costs-credits) come straight from the pool and don't count toward this limit.
+    To set limits later, open **Members** in the dashboard on a computer, enter the number of credits under **Bundle Allocation** and click **Save Changes**.
+  </Step>
+  <Step title="Choose the team as payer">
+    Each member opens **Usage limits › Traycer Inference** in Traycer and clicks the team. Until then, their own account pays.
+  </Step>
+</Steps>
+
+The limit is how many of the team's bought credits a member can spend on models each month from their own computers. It starts at 0, for admins and for people who join later. Someone who rejoins the team gets their old limit back.
+
+Models used on the team's computers and sandboxes are paid straight from the pool, even if a member's limit is 0. So are [sandbox charges](/sandboxes-and-cloud/sandboxes#what-costs-credits).
 
 ## Share Tasks with a team
 
