@@ -12,14 +12,14 @@ A **work item** is a result an agent records for the Task: a pull request, a rev
     Click **More** (…) beside the Task title and choose **Dashboard**.
   </Step>
   <Step title="Find the work">
-    Open **Work** and check the time period. If **Recent work** has more than it can list, click **Show all** to open **All work**, where you can use **Search work** or filter by agent.
+    Open **Work** and check the time period, which starts at **Last 7 days**. If **Recent work** has more than it can list, click **Show all** to open **All work**, where you can use **Search work** or filter by agent.
   </Step>
   <Step title="Open it">
     Click an item to see its history. Use its action, such as **Open pull request** or **Open artifact**, to go to the work itself.
   </Step>
 </Steps>
 
-If you see **Nothing delivered yet**, open the [bot or worker](/bots/threads-and-workers) to check its progress. A draft pull request counts once it's ready for review.
+If a result is missing, choose a longer period, such as **Whole task**. If the dashboard says **Nothing delivered yet**, open the [bot or worker](/bots/threads-and-workers) to check its progress. A draft pull request counts once it's ready for review.
 
 ## See what changed
 
@@ -31,8 +31,14 @@ In **All work**, use these filters:
 | **Open defects** | Confirmed problems that still need a fix, including older ones. |
 | **Fixed defects** | Work from this period whose confirmed defects are all resolved. |
 
+If you find a problem in a delivered result, tell the bot that delivered it and ask it to record the fix. Defects themselves are reported by agents, and count once the Task that delivered the work confirms them.
+
 ## Change the dashboard
 
-Choose **Change dashboard** and describe what you want to see. An agent makes a preview, and nothing is saved until you choose **Keep**. Agent usage applies.
+1. Choose **Change dashboard**, describe what you want to see and pick the agent that should do it.
+2. Click **Continue in chat**, then send the message.
+3. Look at the preview the agent makes. Nothing is saved until you choose **Keep**.
+
+The agent's work uses your plan or credits. You need edit access to the Task. To go back to the original layout, open the dashboard's menu (…) and choose **Reset all tabs to default**.
 
 To use the same layout elsewhere, open the dashboard's menu and choose **Copy layout to other tasks**.
