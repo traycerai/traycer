@@ -52,17 +52,12 @@ async function openEye(
   );
   await page.waitForFunction(() => window.__eyeProbe?.ready === true);
   // The probe is there before the page has drawn the chat.
-  await expect(
-    page.locator(SCROLLER).locator("[data-row-key]").first(),
-  ).toBeVisible();
-  await page.evaluate((input) => {
+  const scroller = page.locator(SCROLLER);
+  await expect(scroller.locator("[data-row-key]").first()).toBeVisible();
+  await scroller.evaluate((element, input) => {
     window.__eyeProbe?.setMinimapSide(input.minimapSide);
     if (input.find) window.__eyeProbe?.openFind();
-    const scroller = document.querySelector<HTMLElement>(
-      '[data-testid="chat-messages-scroll"]',
-    );
-    if (scroller === null) throw new Error("chat scroller is missing");
-    scroller.scrollTop = input.listTop;
+    element.scrollTop = input.listTop;
   }, options);
   await nextFrames(page, 4);
   const question = page
