@@ -53,6 +53,7 @@ describe("cli/commands.mdx: traycer task create", () => {
       missing,
       `undocumented task create options: ${missing.join(", ")}`,
     ).toEqual([]);
+    expect(documented).toContain("\n| `--model <id>` |");
   });
 
   it("documents that task create is refused inside an agent session", () => {
