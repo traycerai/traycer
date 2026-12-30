@@ -707,6 +707,40 @@ it.each(["load", "export"])(
   },
 );
 
+it("keeps the replacement alive after the last observer leaves when rotation follows validation", async () => {
+  const { service, client, options, start, read, rotate, send, finish } =
+    await reader();
+  await start();
+  const stop = new QueryObserver(client, options).subscribe(() => undefined);
+  onTestFinished(stop);
+  const session = service.beginSandboxListQuery(DEFAULT_IDENTITY.id);
+  if (!session) throw new Error("Missing desktop transport");
+  const validate = session.reader.read.bind(session.reader);
+  vi.spyOn(session.reader, "read").mockImplementationOnce(async (input) => {
+    const candidate = await validate(input);
+    await rotate();
+    return candidate;
+  });
+  const started = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<SandboxListExchange>();
+  send
+    .mockResolvedValueOnce(response(unchanged, null))
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return held.promise;
+    });
+  const pending = read();
+  await started.promise;
+  stop();
+  held.resolve(response({ sandboxes: [] }, null));
+  await expect(pending).resolves.toEqual({ sandboxes: [] });
+  expect(finish.mock.calls).toEqual([
+    [1, "accept"],
+    [2, "discard"],
+    [3, "accept"],
+  ]);
+});
+
 it("keeps a shared chat lifecycle read pending through its own credential replacement", async () => {
   const { client, options, start, read, rotate, send } = await reader();
   await start();

@@ -391,9 +391,6 @@ export function sandboxListQueryOptions(
       });
       function deliver() {
         if (!result) return retire();
-        // Consume the signal only after the shared request so the last
-        // observer can unmount without cancelling the transport.
-        const aborted = context.signal.aborted;
         const discard = () => {
           if ("discard" in result) result.discard();
           if (result.kind === "ok")
@@ -409,7 +406,9 @@ export function sandboxListQueryOptions(
             sequence: read.sequence,
           });
         }
-        if (aborted || !current()) return discard();
+        // A stale candidate can still start a replacement. Reading the signal
+        // before that decision would let unmount cancel the shared request.
+        if (!current() || context.signal.aborted) return discard();
         if (result.kind === "ok") {
           if ("commit" in result) result.commit();
           observeSandboxList(userId, result.response, read.sequence, current);
