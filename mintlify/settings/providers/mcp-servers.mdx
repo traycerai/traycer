@@ -36,9 +36,9 @@ Each provider keeps its own servers, in its own configuration files. Some provid
    - **Local (stdio):** a name, the **Command**, its **Args**, and any **Env vars**.
 4. Click **Add server** and check its status.
 
-The options depend on the provider. You can't edit a server after adding it. To change one, remove it and add it again.
+The options depend on the provider. You can't edit a server after adding it. To change one, delete it and add it again. If it has no delete button, edit it in the provider's or project's own configuration.
 
-To sign in to a server that needs it, click **Sign in** on its row. Claude Code, Codex, Cursor, OpenCode, Traycer Inference, OpenRouter, Hugging Face, Kilo Code and Amp have this button. For the others, sign in from the provider itself.
+To sign in to a server that needs it, click **Sign in** on its row. Claude Code, Codex, Cursor, OpenCode, Traycer Inference, OpenRouter, Hugging Face, Kilo Code (1.0 or later) and Amp have this button. If it's missing, sign in from the provider itself.
 
 ### Server status
 
@@ -58,5 +58,5 @@ To sign in to a server that needs it, click **Sign in** on its row. Claude Code,
 
 Expand a server to see its tools. If it needs a sign-in, sign in first.
 
-- **One server:** use its switch. Claude Code, Codex, Copilot, Qwen Code and Amp have no server switch, so remove the server instead. Cursor has one for project servers only.
+- **One server:** use its switch. Claude Code, Codex, Copilot, Qwen Code and Amp have no server switch, so delete the server instead. Cursor has one for project servers only.
 - **One tool:** Claude Code, Codex, OpenCode, Traycer Inference, OpenRouter, Hugging Face, Kiro, Droid, Copilot, Kilo Code, Qwen Code and Amp have a switch for each tool. For Codex and Amp, it applies only to agents Traycer runs.
