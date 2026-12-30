@@ -1254,6 +1254,61 @@ describe("Move review", () => {
     ]);
   });
 
+  it("names a retained model without claiming an environment connection after its provider switches off", () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      teamId: null,
+      detectedPathVersions: {},
+      declarative: {
+        providerEnabled: { opencode: true },
+        providerEnvOverrides: { opencode: { OPENAI_API_KEY: "local-key" } },
+        modelProviders: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "openai",
+            origin: "local_native",
+            sourceKind: "env",
+            hidden: false,
+          },
+        ],
+      },
+    });
+    const review = buildMoveReview({
+      snapshot,
+      hostName: TEST_HOST_NAME,
+      sourceLabel: "Personal",
+      destination: { kind: "team", label: "Acme" },
+      plan: planOfRows("local_to_team", [
+        {
+          ...replacedRow("provider_enabled", "OpenCode"),
+          harnessId: "opencode",
+          after: "Off",
+        },
+        {
+          ...makeMoveRow({
+            id: "xmprov:opencode::openai",
+            category: "stay",
+            settingKind: "machine_model_provider",
+            harnessId: "opencode",
+            label: "openai",
+            before: "Shown",
+          }),
+          after: "Shown",
+        },
+      ]),
+    });
+    expect(review.sections).toMatchObject([
+      {
+        kind: "replaced",
+        rows: [{ label: "OpenCode", before: "On", after: "Off" }],
+      },
+      { kind: "stay", groups: [{ title: "OpenCode", models: ["OpenAI"] }] },
+    ]);
+  });
+
   it("keeps accounts, variables and connector states separate for each provider", () => {
     const baseSummary = {
       replacedCount: 0,

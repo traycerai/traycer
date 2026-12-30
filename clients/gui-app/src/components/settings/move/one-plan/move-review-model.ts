@@ -139,7 +139,6 @@ function clearedOnHost(
 function comparison(
   row: MoveRow,
   snapshot: HostEffectiveSettingsSnapshot | null,
-  absence: string | null,
 ): MoveReviewReplacedRow {
   const shown = (value: string | null) => {
     if (value === null) return "";
@@ -152,14 +151,17 @@ function comparison(
     id: row.id,
     label: row.label,
     before: clearedOnHost(row, snapshot) ? MOVE_UNSET_TEXT : shown(row.before),
-    after:
-      absence !== null && row.after === absence ? absence : shown(row.after),
+    // The directory can still have the team's old name when the plan arrives.
+    after: row.after?.startsWith(moveNotInDestinationText(""))
+      ? row.after
+      : shown(row.after),
     beforeDetail: row.beforeDetail,
     afterDetail: row.afterDetail,
   };
 }
 
 interface ReviewContext {
+  readonly enabledAfter: ReadonlyMap<string, boolean>;
   readonly changingVariables: readonly MoveRow[];
   readonly snapshot: HostEffectiveSettingsSnapshot | null;
   readonly computer: string;
@@ -192,6 +194,26 @@ function cliLine(
   return value === null ? row.label : `Uses ${value}`;
 }
 
+function providerStatesAfterMove(
+  snapshot: HostEffectiveSettingsSnapshot | null,
+  rows: readonly MoveRow[],
+): ReadonlyMap<string, boolean> {
+  const states = new Map(
+    snapshot === null
+      ? []
+      : Object.entries(snapshot.declarative.providerEnabled),
+  );
+  for (const row of rows) {
+    if (
+      row.settingKind === "provider_enabled" &&
+      row.harnessId !== null &&
+      row.after !== null
+    )
+      states.set(row.harnessId, row.after === "On");
+  }
+  return states;
+}
+
 // The snapshot names the source of a connection, but not the name of the
 // variable. Only claim continuity when the move preserves that source.
 function keepsEnvironmentConnection(
@@ -199,6 +221,7 @@ function keepsEnvironmentConnection(
   model: string,
   context: ReviewContext,
 ): boolean {
+  if (context.enabledAfter.get(harnessId) === false) return false;
   const local = context.snapshot?.declarative.providerEnvOverrides[harnessId];
   return !context.changingVariables.some((change) => {
     if (change.harnessId !== null && change.harnessId !== harnessId)
@@ -438,7 +461,7 @@ export function buildMoveReview(input: {
     sections.push({
       kind: "choices",
       computer,
-      rows: choices.map((row) => comparison(row, snapshot, null)),
+      rows: choices.map((row) => comparison(row, snapshot)),
     });
   const choiceIds = new Set(choices.map((row) => row.id));
   const changes = rowsIn("replaced").filter(
@@ -448,9 +471,7 @@ export function buildMoveReview(input: {
     sections.push({
       kind: "replaced",
       heading: `Changes to ${dn}'s settings`,
-      rows: changes.map((row) =>
-        comparison(row, snapshot, moveNotInDestinationText(dn)),
-      ),
+      rows: changes.map((row) => comparison(row, snapshot)),
     });
 
   const skills = (category: MoveRow["category"]) =>
@@ -468,6 +489,7 @@ export function buildMoveReview(input: {
       names: lost,
     });
 
+  const enabledAfter = providerStatesAfterMove(snapshot, plan.rows);
   const changingVariables = plan.rows.filter(
     (row) =>
       isVariable(row) &&
@@ -480,7 +502,12 @@ export function buildMoveReview(input: {
     heading: string,
     rows: MoveRow[],
   ) => {
-    const groups = groupsOf(rows, { snapshot, computer, changingVariables });
+    const groups = groupsOf(rows, {
+      snapshot,
+      computer,
+      changingVariables,
+      enabledAfter,
+    });
     const note =
       kind === "depart" && plan.summary.offlineWipePending
         ? `Cleared when ${hostName} is next online`

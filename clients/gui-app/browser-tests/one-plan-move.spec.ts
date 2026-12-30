@@ -1,18 +1,30 @@
 import { expect, test } from "@playwright/test";
 import { boxOf, fixture, waitForFiniteAnimations } from "./support/fixtures.ts";
 
-test("long move reviews scroll between fixed controls within the safe viewport", async ({
+test("a long team comparison table scrolls between fixed controls within the safe viewport", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto(fixture("one-plan-move"));
-  const dialog = page.getByRole("dialog", { name: "Move Studio to Personal" });
+  const dialog = page.getByRole("dialog", { name: "Move Studio to Acme" });
   const body = dialog.getByTestId("one-plan-move-review-body");
   const title = dialog.getByRole("heading", {
-    name: "Move Studio to Personal",
+    name: "Move Studio to Acme",
   });
-  const confirm = dialog.getByRole("button", { name: "Move to Personal" });
-  const last = body.getByText("Tool 24", { exact: true });
+  const confirm = dialog.getByRole("button", { name: "Move to Acme" });
+  const table = body.getByRole("table");
+  const last = table.getByRole("rowheader", { name: "Tool 24", exact: true });
+  await expect(table.getByRole("columnheader")).toHaveText([
+    "Setting",
+    "Now",
+    "After the move",
+  ]);
+  await expect(table.getByRole("rowheader")).toHaveText(
+    Array.from(
+      { length: 24 },
+      (_, index) => `Tool ${String(index + 1).padStart(2, "0")}`,
+    ),
+  );
   await expect(confirm).toBeVisible();
   const waitForLayout = async (): Promise<void> => {
     await dialog.evaluate(async (node) => {

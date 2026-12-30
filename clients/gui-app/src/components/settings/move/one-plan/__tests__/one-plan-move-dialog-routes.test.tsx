@@ -611,7 +611,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
           makeEnvironmentDescriptor({
             environmentId: TEST_TEAM_A_ENV_ID,
             ownerId: TEST_TEAM_A_ID,
-            label: "Alpha",
+            label: destinationValue === null ? "Old team name" : "Alpha",
           }),
         ],
         registeredOwner: undefined,
@@ -2548,7 +2548,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     ).toBeTruthy();
   });
 
-  it("keeps mixed connector states with each gained and unchanged name on a team move", async () => {
+  it("keeps mixed connector states and shows only the toggle for an OpenCode connection switched off by a team", async () => {
     const snapshot = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,
       hostOs: "macos",
@@ -2565,8 +2565,21 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
           codex: true,
           antigravity: true,
           cursor: false,
+          opencode: true,
         },
-        providerEnvOverrides: { cursor: { REGION: "local" } },
+        providerEnvOverrides: {
+          cursor: { REGION: "local" },
+          opencode: { OPENAI_API_KEY: "local-key" },
+        },
+        modelProviders: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "openai",
+            origin: "local_native",
+            sourceKind: "env",
+            hidden: false,
+          },
+        ],
         variables: {
           TEAM_REPLACED_ONE: "local-1",
           TEAM_REPLACED_TWO: "local-2",
@@ -2598,6 +2611,12 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       label: "Alpha",
       teamId: TEST_TEAM_A_ID,
       items: [
+        {
+          kind: "provider_enabled",
+          key: "opencode",
+          os: "any",
+          value: { enabled: false },
+        },
         {
           kind: "provider_enabled",
           key: "cursor",
@@ -2687,6 +2706,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       [
         "Changes to Alpha's settings",
         ["Setting", "Now", "After the move"],
+        ["OpenCode", "On", "Off"],
         ["Cursor", "Off", "On"],
         ["TEAM_REPLACED_ONE", "local-1", "team-1"],
         ["TEAM_REPLACED_TWO", "local-2", "team-2"],

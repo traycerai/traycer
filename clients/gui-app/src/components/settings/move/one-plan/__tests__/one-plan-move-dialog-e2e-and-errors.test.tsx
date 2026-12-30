@@ -30,7 +30,7 @@ import {
 import {
   type MoveCloudEnvironmentSnapshot,
   type MoveDirection,
-  type MoveOperation,
+  moveOperationSchema,
   type MoveRow,
   type MoveStoredTeamSource,
   type MoveSkills,
@@ -107,6 +107,7 @@ import {
   TEST_USER_ID,
 } from "./one-plan-move-test-fixtures";
 import { reviewCells } from "./move-review-cells";
+import olderPlan from "./move-plan-before-choices.json";
 
 const OTHER_HOST_ID = "9f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a61";
 const OTHER_ACCEPTANCE_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -260,7 +261,6 @@ interface ServedPlan {
   readonly planHash: string;
   readonly sharingGeneration: number;
   readonly rows: readonly MoveRow[];
-  readonly operations: readonly MoveOperation[];
 }
 
 interface E2eHarness {
@@ -321,7 +321,6 @@ function handleE2eMovePlan(
     readonly destSnapshot: MoveCloudEnvironmentSnapshot | null;
     readonly storedSourceTeamSnapshot: MoveStoredTeamSource | null;
     readonly plansServed: ServedPlan[];
-    readonly olderServer: boolean;
     readonly skills: MoveSkills;
   },
 ) {
@@ -360,13 +359,8 @@ function handleE2eMovePlan(
     planHash: built.response.planHash,
     sharingGeneration: built.response.sharingGeneration,
     rows: built.response.rows,
-    operations: built.operations,
   });
-  return jsonEnvironmentAnswer(
-    ctx.olderServer
-      ? { ...built.response, choosableRowIds: undefined }
-      : built.response,
-  );
+  return jsonEnvironmentAnswer(built.response);
 }
 
 function handleE2eMoveAcceptance(
@@ -411,7 +405,6 @@ function handleE2eMoveAcceptance(
 
 function mountE2eDialog(input: {
   readonly strictMode?: boolean;
-  readonly olderServer?: boolean;
   readonly skills?: MoveSkills | undefined;
   readonly initialSnapshot: HostEffectiveSettingsSnapshot;
   readonly destSnapshot: MoveCloudEnvironmentSnapshot | null;
@@ -541,7 +534,6 @@ function mountE2eDialog(input: {
             destSnapshot: input.destSnapshot,
             storedSourceTeamSnapshot: input.storedSourceTeamSnapshot,
             plansServed,
-            olderServer: input.olderServer === true,
             skills: input.skills ?? { before: [], after: [] },
           });
         }
@@ -946,7 +938,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(harness.planCalls).toEqual([]);
   });
 
-  it("One-Plan Invariant E2E: renders only server plan rows, sends planHash (no operations) to accept+execute, and post-move snapshot matches every after row with zero drift", async () => {
+  it("reviews an older server response, sends its hash without operations and matches every after row", async () => {
     const initialSnapshot = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,
       hostOs: "macos",
@@ -1019,8 +1011,11 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       ],
     });
 
+    // The response and private operations were captured together from the
+    // pre-choice planner (e0cd6a6f08). Only the response crosses the wire.
+    const served = olderPlan.response;
     const harness = mountE2eDialog({
-      olderServer: true,
+      planResponder: () => ({ status: 200, body: served }),
       initialSnapshot,
       destSnapshot,
       storedSourceTeamSnapshot: null,
@@ -1044,9 +1039,9 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     });
 
     const body = await screen.findByTestId("one-plan-move-review-body");
-    expect(harness.plansServed).toHaveLength(1);
-    const served = harness.plansServed.at(0);
-    if (served === undefined) throw new Error("Expected a served plan");
+    expect(harness.planCalls).toEqual([
+      { direction: "local_to_personal", sourceEnvironmentId: null },
+    ]);
 
     expect(reviewCells(body)).toEqual([
       [
@@ -1111,16 +1106,20 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     const postMove = applyPlanOperationsToEffectiveSnapshot({
       sourceDeclarative: initialSnapshot.declarative,
       destSnapshot,
-      operations: served.operations,
+      operations: olderPlan.operations.map((op) =>
+        moveOperationSchema.parse(op),
+      ),
       hostOs: "macos",
     });
     expect(postMove.boundTargetKind).toBe("personal");
     expect(postMove.boundEnvironmentId).toBe(TEST_PERSONAL_ENV_ID);
-    expect(postMove.declarative.cliSelections.codex).toEqual({
-      selection: "bundled",
-      path: null,
-      pinnedVersion: "1.2.0",
+    expect(postMove.declarative.cliSelections).toEqual({
+      claude: { selection: "bundled", path: null, pinnedVersion: null },
+      codex: { selection: "bundled", path: null, pinnedVersion: "1.2.0" },
     });
+    // No provider overrides means Traycer's judge and default CLI options.
+    expect(postMove.declarative.autoJudge).toEqual({});
+    expect(postMove.declarative.providerOptions).toEqual({});
     expect(postMove.declarative.variables).toEqual({
       SHARED_KEEP: "same-value",
       OVERRIDDEN_VAR: "personal-authoritative",

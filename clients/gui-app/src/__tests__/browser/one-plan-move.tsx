@@ -72,7 +72,8 @@ const CONNECTOR_HOLDERS = ["claude", "codex", "copilot", "cursor", "opencode"];
 
 const query = new URLSearchParams(window.location.search);
 const screen = query.get("screen");
-const team = screen === "15";
+const longTable = screen === null && !query.has("connectors");
+const team = screen === "15" || longTable;
 const local = screen === "16";
 
 function machineConnector(
@@ -144,6 +145,18 @@ function variableItems(
   }));
 }
 
+function teamSnapshot(
+  variables: Record<string, string>,
+): MoveCloudEnvironmentSnapshot {
+  return makeCloudSnapshot({
+    kind: "team",
+    label: "Acme",
+    teamId: TEST_TEAM_A_ID,
+    environmentId: TEST_TEAM_A_ENV_ID,
+    items: variableItems(variables),
+  });
+}
+
 function fixtureReview(): MoveReview {
   if (query.has("connectors")) {
     return example(
@@ -159,7 +172,7 @@ function fixtureReview(): MoveReview {
       makeCloudSnapshot({ hostCount: 1 }),
     );
   }
-  if (screen === null) {
+  if (longTable) {
     const keys = Array.from(
       { length: 24 },
       (_, index) => `Tool ${String(index + 1).padStart(2, "0")}`,
@@ -173,11 +186,7 @@ function fixtureReview(): MoveReview {
     return example(
       "Studio",
       { variables },
-      makeCloudSnapshot({
-        items: variableItems(
-          Object.fromEntries(keys.map((key) => [key, "Managed"])),
-        ),
-      }),
+      teamSnapshot(Object.fromEntries(keys.map((key) => [key, "Managed"]))),
     );
   }
   if (screen === "4") {
@@ -277,13 +286,7 @@ function fixtureReview(): MoveReview {
   };
   if (local) return example("Studio-MacBook-Pro", settings, null);
   const target = team
-    ? makeCloudSnapshot({
-        kind: "team",
-        label: "Acme",
-        teamId: TEST_TEAM_A_ID,
-        environmentId: TEST_TEAM_A_ENV_ID,
-        items: variableItems({ NODE_OPTIONS: "…=8192" }),
-      })
+    ? teamSnapshot({ NODE_OPTIONS: "…=8192" })
     : makeCloudSnapshot({});
   return example("Studio-MacBook-Pro", settings, target);
 }
