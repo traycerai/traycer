@@ -8575,10 +8575,21 @@ function buildChatSessionStore(
 
         if (action.kind === "retry") {
           if (saved?.editing) return false;
-          return action.prepare(
-            (content) => current() && sendUnsent(messageId, content, true),
-            offer,
-          );
+          return action.prepare((content) => {
+            if (!current()) return false;
+            // A refused send gets a fresh wire ID. Save it under the recovery
+            // grant before dispatch so a restart can check this attempt.
+            if (
+              !pending &&
+              saved &&
+              !saved.spoken &&
+              !saved.unconfirmedActionId
+            ) {
+              saved = { ...saved, reason: null, unconfirmedActionId: uuidv4() };
+              if (!keepUnsentMessage(saved) || !current()) return false;
+            }
+            return sendUnsent(messageId, content, true);
+          }, offer);
         }
 
         const withdrawPending = () => {
