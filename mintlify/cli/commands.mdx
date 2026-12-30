@@ -314,7 +314,7 @@ With `--json`, the result has `taskId`, `agentId` and `alreadyCreated`. If a run
 | `--label <key=value>` | A label for one of the metric's dimensions. Repeatable. |
 | `--stdin` | Read up to 100 values as JSON instead. |
 
-Everything except `--denominator` and `--label` is required unless you use `--stdin`. A key counts once per metric version, so it is safe to publish the same value again. A different value under a used key is refused.
+Everything except `--denominator` and `--label` is required unless you use `--stdin`. A key counts once per metric version, so it is safe to repeat a publish with nothing changed, including the time, denominator and labels. Anything different under a used key is refused.
 
 ```bash
 traycer metrics publish --stdin <<'EOF'

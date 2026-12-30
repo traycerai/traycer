@@ -26,7 +26,7 @@ All releases are published on [GitHub](https://github.com/traycerai/traycer/rele
 
 ## Mobile app
 
-The Traycer mobile app lets you follow and steer your Tasks from your phone. It connects to your computers, so install Traycer Desktop first.
+The Traycer mobile app lets you follow and steer your Tasks from your phone. It connects to your computers, so set one up first with Traycer Desktop or the [CLI](/account/mobile-app#link-from-a-terminal).
 
 | Platform            | Download                                                                                      | Notes               |
 | ------------------- | --------------------------------------------------------------------------------------------- | ------------------- |
@@ -176,7 +176,7 @@ Before removing the app or CLI, run `traycer data status` and record the data-fo
 
 <Steps>
   <Step title="Remove Traycer's background host">
-    In Traycer, open **Settings › Hosts**, select this computer, and click **Remove Traycer** in the **Danger zone** at the end of its **Overview** tab. This stops and removes the host and its service so it no longer starts at login. Your agents, history and credentials stay on this computer. When it finishes, click **Quit Traycer**.
+    In Traycer, open **Settings › Hosts**, select this computer, and choose **Remove Traycer from** its name in the **⋯** menu. Then click **Remove Traycer** to confirm. This stops and removes the host and its service so it no longer starts at login. Your agents, history and credentials stay on this computer. When it finishes, click **Quit Traycer**.
   </Step>
   <Step title="Remove the app">
     - **macOS:** drag Traycer from Applications to the Trash. If you installed it with Homebrew, run `brew uninstall --cask traycer-desktop`.
@@ -190,4 +190,4 @@ Before removing the app or CLI, run `traycer data status` and record the data-fo
 
 Your local data stays in the selected data folder, by default `~/.traycer` (`%USERPROFILE%\.traycer` on Windows). If you already removed the CLI, read the retained `~/.traycer-bootstrap/location.json` (`%USERPROFILE%\.traycer-bootstrap\location.json` on Windows) to find a folder you moved. Delete the data folder only if you also want to remove local conversations, settings and credentials from this computer.
 
-**A host on another machine:** **Remove from account** on that host's Overview only takes it off your account; nothing on that machine is uninstalled. To uninstall there, run `traycer host uninstall --all` on that machine, which stops the host, removes its service registration and removes the install.
+**A host on another machine:** **Remove from account** in that host's **⋯** menu only takes it off your account; nothing on that machine is uninstalled. To uninstall there, run `traycer host uninstall --all` on that machine, which stops the host, removes its service registration and removes the install.
