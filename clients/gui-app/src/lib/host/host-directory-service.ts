@@ -743,7 +743,7 @@ export class HostDirectoryService implements IHostDirectoryService {
         this.refreshInFlight === null &&
         missing()
       )
-        void this.refresh();
+        void this.refresh("registry-directory:mismatch");
     });
   }
 
