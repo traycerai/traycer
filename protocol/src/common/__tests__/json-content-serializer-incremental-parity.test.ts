@@ -115,6 +115,65 @@ function incremental(blocks: JsonContent[]): string {
 }
 
 describe("incremental artifact serializer parity", () => {
+  it.each([false, true])(
+    "keeps a table picture with inline code (quoted %s)",
+    (quoted) => {
+      const table: JsonContent = {
+        type: "table",
+        content: [
+          {
+            type: "tableRow",
+            content: ["h", "i"].map((text) => ({
+              type: "tableHeader",
+              content: [
+                { type: "paragraph", content: [{ type: "text", text }] },
+              ],
+            })),
+          },
+          {
+            type: "tableRow",
+            content: [
+              {
+                type: "tableCell",
+                content: [
+                  { type: "image", attrs: { src: "x`|y", alt: "[a]\\\\`" } },
+                ],
+              },
+              {
+                type: "tableCell",
+                content: [
+                  {
+                    type: "paragraph",
+                    content: [
+                      { type: "text", text: "LAST", marks: [{ type: "code" }] },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      const blocks = quoted
+        ? [{ type: "blockquote", content: [table] }]
+        : [table];
+      const expected = [
+        "| h | i |",
+        "| --- | --- |",
+        "| ![\\[a\\]\\\\\\`](x\\`\\|y) | `LAST` |",
+      ]
+        .map((line) => (quoted ? "> " + line : line))
+        .join("\n");
+      expect(incremental(blocks)).toBe(expected);
+      expect(
+        jsonContentToArtifactMarkdown(
+          { type: "doc", content: blocks },
+          PARITY_OPTIONS,
+        ),
+      ).toBe(expected);
+    },
+  );
+
   it.each(
     RANDOM_WINDOW_DIGESTS.map((expected, index) => [index + 1, expected]),
   )(

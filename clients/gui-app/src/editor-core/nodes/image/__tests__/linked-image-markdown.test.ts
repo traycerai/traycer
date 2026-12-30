@@ -197,11 +197,11 @@ it("keeps inline code in the next cell after a plain picture with backticks", ()
     true,
   );
   picture.attrs = { src: "x", alt: "\\`|a`b``" };
-  // This plain label already grows on every write, so check the neighboring cell on both reads.
   let current = document;
   for (let pass = 0; pass < 2; pass++) {
     const saved = jsonContentToArtifactMarkdown(current, output);
     current = reader.parse(saved);
+    expect(jsonContentToArtifactMarkdown(current, output)).toBe(saved);
     const last = current.content?.[0].content?.[1].content?.[1];
     expect(last?.content?.[0].content, saved).toEqual([
       { type: "text", text: "LAST", marks: [{ type: "code" }] },
