@@ -582,7 +582,8 @@ export function AssistantMessageBody({
               return (
                 <PromotedSubagentItem
                   key={key}
-                  id={item.id}
+                  id={item.renderId}
+                  savedId={item.id}
                   segment={item.segment}
                 />
               );
@@ -2218,6 +2219,7 @@ function ApprovalSegmentCard({
  */
 function PromotedSubagentItem(props: {
   readonly id: string;
+  readonly savedId: string;
   readonly segment: Extract<MessageSegment, { kind: "subagent" }>;
 }) {
   const { id, segment } = props;
@@ -2225,6 +2227,7 @@ function PromotedSubagentItem(props: {
     <ChatBlockNavigationAnchor blockId={sourceId(segment)} segment={segment}>
       <SubagentSegment
         id={id}
+        savedId={props.savedId}
         cardId={segmentKey(segment)}
         toolImageResults={segment.toolImageResults}
         name={segment.name}
@@ -2534,7 +2537,8 @@ export function AssistantSegment({
     case "subagent":
       return (
         <SubagentSegment
-          id={id}
+          id={segmentKey(segment)}
+          savedId={id}
           cardId={segmentKey(segment)}
           toolImageResults={segment.toolImageResults}
           name={segment.name}

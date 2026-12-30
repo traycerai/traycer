@@ -1,4 +1,3 @@
-import { subagentOpenId } from "@/stores/chats/subagent-rows";
 import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { useMemo } from "react";
 import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
@@ -129,7 +128,8 @@ function NestedSubagentCard(props: { readonly segment: SubagentSegmentModel }) {
   return (
     <div className="border-l border-border/40 pl-3">
       <SubagentSegment
-        id={subagentOpenId(segment)}
+        id={segmentKey(segment)}
+        savedId={segment.id}
         cardId={segmentKey(segment)}
         toolImageResults={segment.toolImageResults}
         name={segment.name}

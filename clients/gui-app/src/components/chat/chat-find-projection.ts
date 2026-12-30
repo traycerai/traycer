@@ -1,4 +1,3 @@
-import { subagentOpenId } from "@/stores/chats/subagent-rows";
 import { isReplyBubble } from "@traycer/protocol/persistence/chat-transcript/reply-bubble";
 import { dashboardPreviewCall } from "@traycer/protocol/persistence/chat-transcript/dashboard-preview-call";
 import { personMessageOf } from "@traycer/protocol/persistence/chat-transcript/person-message";
@@ -1299,7 +1298,7 @@ function timelineItemSearchUnits(
   if (item.kind === "worker_skills")
     return skillsLineUnits(item.id, workerSkillChanges(item.segments), reading);
   if (item.kind === "promoted_subagent") {
-    const renderId = item.id;
+    const renderId = item.renderId;
     return subagentSegmentSearchUnits({
       segment: item.segment,
       renderId,
@@ -1348,7 +1347,7 @@ function activityGroupChildSearchUnits(
 ): ReadonlyArray<ChatFindUnit> {
   const { segment, groupId, groupChain, reading } = args;
   if (segment.kind === "subagent") {
-    const renderId = subagentOpenId(segment);
+    const renderId = segmentKey(segment);
     return subagentSegmentSearchUnits({
       segment,
       renderId,
@@ -1425,7 +1424,7 @@ function segmentSearchUnits(
     return goalUnits(segment, parentChain);
   }
   if (segment.kind === "subagent") {
-    const renderId = subagentOpenId(segment);
+    const renderId = segmentKey(segment);
     return subagentSegmentSearchUnits({
       segment,
       renderId,
@@ -1939,7 +1938,7 @@ function subagentConversationSearchUnits(
     if (item.kind === "sandbox_group" || item.kind === "worker_skills")
       return [];
     if (item.kind === "promoted_subagent") {
-      const renderId = subagentOpenId(item.segment);
+      const renderId = segmentKey(item.segment);
       return subagentSegmentSearchUnits({
         segment: item.segment,
         renderId,

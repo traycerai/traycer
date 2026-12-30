@@ -1,4 +1,3 @@
-import { scopeRepeatedWorkers } from "./subagent-rows";
 import {
   isKnownInterviewDisplayToolName,
   toolUseIdFromInterviewBlockId,
@@ -2176,9 +2175,8 @@ export function useRenderedMessages(
 
   const persisted = useMemo(() => {
     const rows = renderHead(drafts);
-    if (records) return scopeRepeatedWorkers(rows);
     return tail.length ? [...rows, ...tail] : rows;
-  }, [records, renderHead, drafts, tail]);
+  }, [renderHead, drafts, tail]);
 
   const turnRunning = input.activeTurn !== null;
   const waiting = useMemo(

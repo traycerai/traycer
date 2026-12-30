@@ -571,6 +571,62 @@ describe("useRenderedMessages assistant image echo dedup", () => {
           cleanUpOldHistoryEnvironment();
           vi.restoreAllMocks();
         });
+        if (recordView === "detailed") {
+          it("keeps only the expanded worker open when a sibling enters and leaves the window", async () => {
+            const records = ["Alpha", "Bravo"].map((id, i) => {
+              const at = 100 + i * 10;
+              return {
+                ...assistantMessage(id, at),
+                blocks: [
+                  workerBlock("repeat", id, at),
+                  answer(id, "repeat", at + 1),
+                ],
+              };
+            });
+            const rows = (messages: Message[]) =>
+              renderRenderedMessages({ recordView, messages }).result.current;
+            const first = rows(records.slice(0, 1));
+            const both = rows(records);
+            const second = rows(records.slice(1));
+            const chat = mountChat(
+              { ...scene(null, first), courierSkin: false },
+              "agent",
+            );
+            const advance = async () => {
+              await settle();
+              await act(async () => advanceLegendListTime(300));
+              await settle();
+            };
+            await advance();
+            const toggle = (name: string) =>
+              Array.from(
+                document.querySelectorAll<HTMLElement>("[aria-expanded]"),
+              ).find((el) => el.textContent.includes(name));
+            const alpha = toggle("Alpha");
+            if (!alpha) throw new Error("Missing Alpha");
+            fireEvent.click(alpha);
+            await advance();
+            expect(document.body.textContent).toContain("answer Alpha");
+            chat.update({ messages: both });
+            await advance();
+            expect(toggle("Alpha")?.getAttribute("aria-expanded")).toBe("true");
+            expect(document.body.textContent).toContain("answer Alpha");
+            expect(toggle("Bravo")?.getAttribute("aria-expanded")).toBe(
+              "false",
+            );
+            chat.update({ messages: second });
+            await advance();
+            expect(toggle("Bravo")?.getAttribute("aria-expanded")).toBe(
+              "false",
+            );
+            expect(document.body.textContent).not.toContain("answer Bravo");
+            chat.update({ messages: first });
+            await advance();
+            expect(toggle("Alpha")?.getAttribute("aria-expanded")).toBe("true");
+            fireEvent.click(toggle("Alpha") ?? alpha);
+          });
+        }
+
         it("highlights the reply alone when it also draws a connector caption", async () => {
           const id = "traycer_reply:00000000-0000-4000-8000-000000000002";
           const source = record("b", [

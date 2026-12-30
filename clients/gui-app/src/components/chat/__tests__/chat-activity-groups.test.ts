@@ -1,9 +1,3 @@
-import { makeMessage } from "./chat-message-fixtures";
-import { setSegmentSource } from "@/stores/chats/segment-block-ids";
-import {
-  scopeRepeatedWorkers,
-  subagentOpenId,
-} from "@/stores/chats/subagent-rows";
 import { describe, expect, it } from "vitest";
 import {
   activityGroupSummary,
@@ -1267,43 +1261,6 @@ describe("chat activity grouping", () => {
       "tool-1",
       "tool-2",
     ]);
-  });
-
-  it("keeps the tab's expansion id until another worker shares it", () => {
-    const rows = ["alpha", "bravo"].map((source, index) => {
-      const nested = subagentSegment("nested", false);
-      const parent = {
-        ...subagentSegment("worker", false),
-        children: [nested],
-      };
-      setSegmentSource(parent, source);
-      setSegmentSource(nested, source);
-      return { ...makeMessage(index, "assistant"), segments: [parent] };
-    });
-    const single = scopeRepeatedWorkers([rows[0]]);
-    expect(buildCompleteTimeline(single[0].segments)[0].id).toBe(
-      "promoted:worker",
-    );
-    const both = scopeRepeatedWorkers(rows);
-    const ids = both.map((row) => {
-      const [item] = buildCompleteTimeline(row.segments);
-      if (item.kind !== "promoted_subagent") throw new Error("Expected worker");
-      const [nested] = item.segment.children;
-      if (nested.kind !== "subagent") throw new Error("Expected nested worker");
-      return [item.id, subagentOpenId(nested)];
-    });
-    expect(ids).toEqual([
-      [
-        'promoted:part:["alpha","subagent","worker"]',
-        'part:["alpha","subagent","nested"]',
-      ],
-      [
-        'promoted:part:["bravo","subagent","worker"]',
-        'part:["bravo","subagent","nested"]',
-      ],
-    ]);
-    expect(scopeRepeatedWorkers([rows[0], { ...rows[1] }])[0]).toBe(both[0]);
-    expect(scopeRepeatedWorkers([rows[0]])[0]).toBe(single[0]);
   });
 
   it("keeps completed subagents as promoted standalone items", () => {

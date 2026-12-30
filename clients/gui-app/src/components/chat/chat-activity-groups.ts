@@ -1,4 +1,3 @@
-import { subagentOpenId } from "@/stores/chats/subagent-rows";
 import {
   blockKey,
   segmentBlockKey,
@@ -128,7 +127,9 @@ export type ChatActivityTimelineItem =
     }
   | {
       readonly kind: "promoted_subagent";
+      /** Bare tab preference and record-local expansion, respectively. */
       readonly id: string;
+      readonly renderId: string;
       readonly segment: SubagentSegment;
     };
 
@@ -317,7 +318,8 @@ function buildChatActivityTimelineImpl(
       flushRun();
       out.push({
         kind: "promoted_subagent",
-        id: derivePromotedSubagentRenderId(subagentOpenId(segment)),
+        id: derivePromotedSubagentRenderId(segment.id),
+        renderId: derivePromotedSubagentRenderId(segmentKey(segment)),
         segment,
       });
       continue;
