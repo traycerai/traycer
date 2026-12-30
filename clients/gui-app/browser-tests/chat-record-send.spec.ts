@@ -121,18 +121,16 @@ function visible(
       (r) => r.pane === pane && r.id !== "assistant:live",
     );
     // A waiting item is in the Message queue until it has a transcript row.
-    if (queued && !published.has(pane))
-      return (
-        rows.length === 1 &&
-        rows[0].id === "first" &&
-        rows[0].text.includes("Start here") &&
-        !rows[0].text.includes("Next prompt")
-      );
+    const waiting = queued && !published.has(pane);
+    const expected = waiting ? ["Start here"] : ["Start here", "Next prompt"];
     return (
-      rows.length === 2 &&
-      rows[0].text.includes("Start here") &&
-      rows[1].text.split("Next prompt").length === 2 &&
-      rows[1].top >= rows[0].bottom - 1
+      rows.length === expected.length &&
+      rows[0].id === "first" &&
+      rows.every(
+        (row, index) =>
+          row.text === expected[index] &&
+          (index === 0 || row.top >= rows[index - 1].bottom - 1),
+      )
     );
   });
 }
