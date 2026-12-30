@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import { cn } from "@/lib/utils";
@@ -26,23 +26,54 @@ export function fittedTitleSize(
  * measured once.
  */
 const lineWidths = new WeakMap<CanvasNote, number>();
-let lineWidthChanges = 0;
+let lineWidthRevision = 0;
 const lineWidthListeners = new Set<() => void>();
 export function setTitleLineWidth(note: CanvasNote, width: number): void {
   const known = lineWidths.get(note);
+  if (known === width) return;
   lineWidths.set(note, width);
-  if (known === undefined || known === width) return;
-  lineWidthChanges += 1;
+  lineWidthRevision += 1;
+  if (known === undefined) return;
   lineWidthListeners.forEach((listener) => listener());
 }
 function onLineWidthChange(listener: () => void): () => void {
   lineWidthListeners.add(listener);
   return () => lineWidthListeners.delete(listener);
 }
-/** Changes when a width that `titleWords` has used does, as a font loads. */
-export function useTitleWidthVersion(): number {
-  return useSyncExternalStore(onLineWidthChange, () => lineWidthChanges);
+export function useTitleWidth(note: CanvasNote | null): number | undefined {
+  return useSyncExternalStore(onLineWidthChange, () =>
+    note === null ? undefined : lineWidths.get(note),
+  );
 }
+
+export type TitleWidths = ReadonlyMap<CanvasNote, number | undefined>;
+
+// Keep only the titles with a visible pin. Missing measurements are filled
+// by titleWords during layout, never by a store notification.
+function widthReader(titles: readonly CanvasNote[]) {
+  let previous: TitleWidths | undefined;
+  let checked = -1;
+  return () => {
+    // A pan changes the viewport, never the measured widths. Compare once
+    // per snapshot read and visit titles only after a measurement changed.
+    if (previous !== undefined && checked === lineWidthRevision)
+      return previous;
+    if (
+      previous === undefined ||
+      titles.some((note) => previous?.get(note) !== lineWidths.get(note))
+    ) {
+      previous = new Map(titles.map((note) => [note, lineWidths.get(note)]));
+    }
+    checked = lineWidthRevision;
+    return previous;
+  };
+}
+
+export function useTitleWidths(titles: readonly CanvasNote[]): TitleWidths {
+  const read = useMemo(() => widthReader(titles), [titles]);
+  return useSyncExternalStore(onLineWidthChange, read);
+}
+
 function titleLineWidth(note: CanvasNote): number {
   const known = lineWidths.get(note);
   if (known !== undefined) return known;
@@ -53,13 +84,17 @@ function titleLineWidth(note: CanvasNote): number {
   document.body.append(line);
   const width = line.offsetWidth;
   line.remove();
-  lineWidths.set(note, width);
+  setTitleLineWidth(note, width);
   return width;
 }
 
 /** Where a Text's words are drawn in its box, which can be far wider. */
-export function titleWords(note: CanvasNote, boxWidth: number): CanvasBox {
-  const lineWidth = titleLineWidth(note);
+export function titleWords(
+  note: CanvasNote,
+  boxWidth: number,
+  measuredWidth: number | undefined,
+): CanvasBox {
+  const lineWidth = measuredWidth ?? titleLineWidth(note);
   const room = boxWidth - 2 * TITLE_PADDING;
   return {
     x: TITLE_PADDING,

@@ -36,10 +36,10 @@
  *
  * `unavailable / staleAuthorityEpoch` is the one code that is a statement about
  * the EPIC rather than about this body: the client's whole epic view is void.
- * So the adapter both emits the doc event (the tile has to stop claiming to
- * show a live body) and asks the runtime to replace the replica. Rendering it
- * as a merely-unavailable body would leave the epic silently stale, which is
- * the failure the seam's own doc on that code calls out.
+ * The adapter emits the doc event (the tile has to stop claiming to show a
+ * live body), and its consumer asks the runtime to replace the replica.
+ * Rendering it as a merely-unavailable body would leave the epic silently
+ * stale, which is the failure the seam's own doc on that code calls out.
  *
  * The adapter never re-attaches itself under a new epoch. An attach is bound to
  * one `authorityEpoch` for life - that is the open request's contract - so the
@@ -61,10 +61,7 @@ import type {
   ResumeOffer,
   SendOutcome,
 } from "@traycer-clients/shared/replica-runtime";
-import {
-  authorityEpochTransition,
-  createGenerationGuard,
-} from "@traycer-clients/shared/replica-runtime";
+import { createGenerationGuard } from "@traycer-clients/shared/replica-runtime";
 import type {
   ArtifactAwarenessFrame,
   ArtifactBodySyncFrame,
@@ -375,16 +372,6 @@ export function createArtifactLaneAdapter(
           terminal: frame.terminal,
           reason: frame.reason,
         });
-        if (frame.code === "staleAuthorityEpoch") {
-          // The epoch on the refusal, which is the one the host IS serving -
-          // the same string the state and status lanes fold for this
-          // transition, so a body discovering it collapses with them instead
-          // of asking for a second rebuild of the replica they just rebuilt.
-          host?.requestReplacement(
-            "authority-epoch-changed",
-            authorityEpochTransition(frame.authorityEpoch),
-          );
-        }
       },
       onBodySync: (frame: ArtifactBodySyncFrame) => {
         // Forwarded as the wire states it. Pairing it with the body it

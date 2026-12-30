@@ -1,3 +1,4 @@
+import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import { useSyncExternalStore } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render } from "@testing-library/react";
@@ -7,6 +8,8 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import {
   BOT_ID,
   OWN_LOOK,
+  PLAIN_LOOK,
+  signInFor,
   markChats,
   mascotMarkup,
   warmTask,
@@ -126,4 +129,30 @@ describe("a bot whose look names a sheet icon", () => {
     );
     drawsMascot(getByTestId(`bot-mascot-${BOT_ID}`));
   });
+});
+
+const ASSISTANT = assistantTaskIdFor("user-1");
+const BLUE = { mark: null, color: "#6aa7f5" };
+
+it.each([
+  ["plain for the task its caller names", ASSISTANT, null, PLAIN_LOOK],
+  ["plain in the open assistant task", null, null, PLAIN_LOOK],
+  ["its own look in another task", "other-task", null, null],
+  ["plain in a saved colour", null, BLUE, { ...PLAIN_LOOK, color: BLUE.color }],
+])("draws a bot %s", (_name, taskId, saved, drawn) => {
+  signInFor("user-1");
+  expect(mascotMarkup(BOT_ID, null, "sm")).not.toBe(
+    mascotMarkup(BOT_ID, PLAIN_LOOK, "sm"),
+  );
+
+  const { getByTestId } = render(
+    <MarkTask handle={warmTask(ASSISTANT, markChats(null))}>
+      <BotMascot chatId={BOT_ID} appearance={saved} taskId={taskId} size="sm" />
+    </MarkTask>,
+  );
+
+  const box = getByTestId(`bot-mascot-${BOT_ID}`);
+  expect(box.querySelector('svg[data-slot="bot-mascot"]')?.innerHTML).toBe(
+    mascotMarkup(BOT_ID, drawn, "sm"),
+  );
 });

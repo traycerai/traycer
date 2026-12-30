@@ -21,15 +21,46 @@ export type CommGraphEvent = EpicCommunicationGraphEvent & {
    * People see the rows by capture time.
    */
   readonly ingestVersion?: number;
+  /**
+   * The team environment whose feed the row is from, `null` for the person's
+   * own. Each feed counts its versions by itself. Absent where nobody compares
+   * the rows of two feeds.
+   */
+  readonly environmentId?: string | null;
   /** Backlog rows render normally but never drive a live arrival pulse. */
   readonly historicalUpload?: boolean;
+  /** The page omitted text and origin. An opened panel can ask for them. */
+  readonly detailsMissing?: boolean;
 };
+
+let arrivalOrder = 0;
+
+export interface CommGraphArrival {
+  readonly event: CommGraphEvent;
+  /** When the reader received the row, independent of its capture time. */
+  readonly receivedAt: number;
+  readonly order: number;
+}
+
+export function commGraphArrival(event: CommGraphEvent): CommGraphArrival {
+  return { event, receivedAt: Date.now(), order: ++arrivalOrder };
+}
 
 /** The two ends of a row, by the log's own sender and receiver. */
 export type CommGraphEventEnds = Pick<
   CommGraphEvent,
   "senderAgentId" | "receiverAgentId"
 >;
+
+export type CommGraphEnd = "sender" | "receiver";
+
+/** The agent at one end of a row, or `null` without one. */
+export function commGraphAgentAt(
+  ends: CommGraphEventEnds,
+  end: CommGraphEnd,
+): string | null {
+  return end === "sender" ? ends.senderAgentId : ends.receiverAgentId;
+}
 
 export interface CommGraphEventDirection {
   readonly fromAgentId: string | null;
@@ -45,19 +76,24 @@ export interface CommGraphEventDirection {
  * awaiting the reply, so their visible direction is the reverse of the raw log
  * ownership fields.
  */
+export function commGraphDirectionEnds(kind: CommGraphEvent["kind"]): {
+  readonly from: CommGraphEnd;
+  readonly to: CommGraphEnd;
+} {
+  return kind === "a2a_notice"
+    ? { from: "receiver", to: "sender" }
+    : { from: "sender", to: "receiver" };
+}
+
+/** `ends` in the direction of `commGraphDirectionEnds`. */
 export function commGraphEventDirection(
   kind: CommGraphEvent["kind"],
   ends: CommGraphEventEnds,
 ): CommGraphEventDirection {
-  if (kind === "a2a_notice") {
-    return {
-      fromAgentId: ends.receiverAgentId,
-      toAgentId: ends.senderAgentId,
-    };
-  }
+  const { from, to } = commGraphDirectionEnds(kind);
   return {
-    fromAgentId: ends.senderAgentId,
-    toAgentId: ends.receiverAgentId,
+    fromAgentId: commGraphAgentAt(ends, from),
+    toAgentId: commGraphAgentAt(ends, to),
   };
 }
 
@@ -215,12 +251,12 @@ export interface CommGraphSortKey {
  * By capture time. Within one millisecond:
  *
  * - Cloud rows go by event id and by nothing else. The cloud's pages by time
- *   (`GET /api/communication-graph/timeline/:epicId`) are cut in this order, so
- *   a tie across two of them has to be drawn in it too. The live feed and
- *   `host.communicationGraph.readPairPage@1.0` are cut by arrival and say
- *   nothing about it. Neither do the host and its row id: the receiving
- *   computer's copy of a message carries the sender's host with a row id of its
- *   own.
+ *   (`GET /api/communication-graph/timeline/:epicId` and
+ *   `host.communicationGraph.readPairPage`) are cut in this order, so a tie
+ *   across two of them has to be drawn in it too. The live feed is cut by
+ *   arrival and says nothing about it. Neither do the host and its row id: the
+ *   receiving computer's copy of a message carries the sender's host with a row
+ *   id of its own.
  * - Rows that never went through the cloud go by host, then by that host's row
  *   id. Two hosts' rows are unrelated there.
  * - A row without an event id comes before every cloud row, which keeps the order

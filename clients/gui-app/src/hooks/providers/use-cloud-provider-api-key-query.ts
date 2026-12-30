@@ -1,3 +1,4 @@
+import { useIdentityGeneration } from "./use-identity-generation";
 import {
   queryOptions,
   useQuery,
@@ -35,7 +36,7 @@ export function useCloudProviderKeyScope(): CloudProviderKeyScope {
   );
   return {
     viewerId,
-    identityGeneration: auth.getIdentityGeneration(),
+    identityGeneration: useIdentityGeneration(auth),
     environmentId: source.kind === "pool" ? source.environmentId : "",
     canEdit: authorized && source.kind === "pool" && canEdit,
   };

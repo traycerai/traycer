@@ -62,6 +62,10 @@ export function slackDisconnectReach(names: readonly string[]): string {
     : `${botNames.format(names)} leave Slack. Added again, they start with no channels.`;
 }
 
+function jiraSiteNames(siteUrls: readonly string[]): string | null {
+  return siteUrls.map(jiraSiteName).join(", ") || null;
+}
+
 export const CONNECTOR_LIST_COPY = {
   title: "Connectors",
   search: "Search connectors",
@@ -82,7 +86,10 @@ export const CONNECTOR_LIST_COPY = {
   connected: (place: string | null) => withPlace("Connected", place),
   /** With bots in Jira under their own names. The row's button counts them. */
   jiraConnected: (siteUrls: readonly string[]) =>
-    withPlace("Jira connected", siteUrls.map(jiraSiteName).join(", ") || null),
+    withPlace("Jira connected", jiraSiteNames(siteUrls)),
+  /** The same, with the tools for Jira and Confluence connected too. */
+  jiraAndToolsConnected: (siteUrls: readonly string[]) =>
+    withPlace("Jira and tools connected", jiraSiteNames(siteUrls)),
   openJira: "Open Jira",
   notConnected: "Not connected",
   noBrowserLogin: "This connector doesn’t offer a browser login",
@@ -103,8 +110,6 @@ export const CONNECTOR_LIST_COPY = {
   noLinearTeams: (place: string | null) =>
     `${withPlace("Connected", place)} · No Linear teams yet`,
   openLinear: "Open Linear",
-  unnamedBot: "When no bot is named",
-  nobody: "Nobody",
   /** Its sign-in ended there. Only a Reconnect brings it back. */
   accessEnded: (name: string, place: string | null) =>
     withPlace(`${name} ended the access`, place),
@@ -358,6 +363,8 @@ const OWN_OPTIONS_AFTER: Readonly<Record<string, string>> = {
   docker: "compose",
 };
 
+const POWERSHELL = /^(?:powershell|pwsh)$/i;
+
 function programName(word: string): string {
   return (word.split(/[\\/]/).at(-1) ?? "").replace(/\.(?:cmd|exe)$/i, "");
 }
@@ -374,6 +381,7 @@ function shownWords(
   const shown: string[] = [];
   let previous = before.at(-1) ?? "";
   let ownOptions = startsOwnOptions(before.at(-2) ?? "", previous);
+  let inPowerShell = POWERSHELL.test(programName(previous));
   for (const word of args) {
     const kept =
       ownOptions &&
@@ -384,7 +392,9 @@ function shownWords(
     shown.push(kept || afterOwn ? word : shownWord(previous, word, hide));
     ownOptions =
       startsOwnOptions(previous, word) || (ownOptions && (kept || afterOwn));
-    previous = word;
+    inPowerShell ||= POWERSHELL.test(programName(word));
+    // PowerShell takes `-C` for `-c`. Elsewhere, as in git, it is a folder.
+    previous = inPowerShell && word === "-C" ? "-c" : word;
   }
   return shown;
 }

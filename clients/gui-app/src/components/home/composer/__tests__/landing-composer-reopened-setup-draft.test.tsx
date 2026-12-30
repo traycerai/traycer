@@ -124,6 +124,7 @@ async function installAccount(
   const directory = {
     findById: () => hostEntry,
     refresh: () => Promise.resolve([]),
+    refreshAfterJoinedMiss: () => undefined,
     getLocalHostId: () => HOST_ID,
     onChange: () => ({ dispose: () => undefined }),
   };

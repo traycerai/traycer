@@ -1,3 +1,7 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { collectImageAtoms } from "@/lib/composer/image-atoms";
+import { base64ToBytes } from "@/lib/composer/image-base64";
+import { sha256Hex } from "@/lib/composer/landing-image-store";
 import { enableTestCalls, measuredReply } from "./first-send-calls";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -29,7 +33,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
-import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 /**
  * What a fixture of a NEW BOT's first send, in real Chrome, shares: a task
@@ -43,6 +47,7 @@ interface NewBotProbe {
   readonly listBot: () => void;
   readonly finish: () => void;
   readonly createRequested: () => boolean;
+  readonly createDelivered: () => boolean;
   /** The create request's permission mode, once it is asked for. */
   readonly createdWithPermission: () => string | null;
   /** The text of the message the create request sends first. */
@@ -53,6 +58,7 @@ interface NewBotProbe {
   readonly streamSendCount: () => number;
   readonly streamSentText: (text: string) => boolean;
   readonly streamSentAt: (index: number, text: string) => boolean;
+  readonly deliverPictureSnapshot: () => Promise<void>;
   readonly deliverFirstSnapshot: () => void;
   /** The same chat, longer by one message for each text. */
   readonly deliverMoreMessages: (texts: ReadonlyArray<string>) => void;
@@ -146,12 +152,15 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   return stubChatStreamClient;
 });
 
-export const OPEN_SESSION = openStoreForTest({
-  epicId: EPIC_ID,
-  userId: OWNER_ID,
-  factories: silentLaneFactories(),
-  writeCommand: null,
-});
+export const OPEN_SESSION = openStoreForTestAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: OWNER_ID,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  },
+  HOST_ID,
+);
 handleHostIds.set(OPEN_SESSION, HOST_ID);
 OPEN_SESSION.store.setState({
   permissionRole: "owner",
@@ -163,7 +172,22 @@ getOpenEpicRegistry().acquire(EPIC_ID, () => OPEN_SESSION);
 let createRequest: CreateChatRequestV18 | null = null;
 let createAnswer = Promise.withResolvers<CreateChatResponseV18>();
 
-function firstMessage(request: CreateChatRequestV18): Chat["messages"] {
+function persistedPicture(node: JsonContent, hash: string): JsonContent {
+  if (node.type === "imageAttachment") {
+    return { ...node, attrs: { ...node.attrs, hash, b64content: null } };
+  }
+  return node.content
+    ? {
+        ...node,
+        content: node.content.map((child) => persistedPicture(child, hash)),
+      }
+    : node;
+}
+
+function firstMessage(
+  request: CreateChatRequestV18,
+  pictureHash: string | null,
+): Chat["messages"] {
   const { initialMessage } = request;
   if (initialMessage === null || initialMessage === undefined) return [];
   return [
@@ -173,7 +197,10 @@ function firstMessage(request: CreateChatRequestV18): Chat["messages"] {
       sender: { type: "user", userId: OWNER_ID },
       message: {
         kind: "user",
-        content: initialMessage.content,
+        content:
+          pictureHash === null
+            ? initialMessage.content
+            : persistedPicture(initialMessage.content, pictureHash),
         browserAnnotations: [],
       },
       timestamp: Date.now(),
@@ -261,6 +288,7 @@ export function deliverChatSnapshot(
 function deliverSnapshot(
   moreTexts: ReadonlyArray<string>,
   finished: boolean,
+  pictureHash: string | null,
 ): void {
   if (createRequest === null || liveCallbacks === null)
     throw new Error("the new bot's chat is not open yet");
@@ -269,7 +297,7 @@ function deliverSnapshot(
     title: createRequest.title,
     finished,
     messages: [
-      ...firstMessage(createRequest),
+      ...firstMessage(createRequest, pictureHash),
       ...moreMessages(moreTexts),
       ...(finished
         ? [measuredReply("reply", "The login test passes.", Date.now())]
@@ -279,6 +307,7 @@ function deliverSnapshot(
 }
 
 recordNegotiatedHostManifest(HOST_ID, {
+  "epic.readChatAttachment": { major: 1, minor: 1, supportedMajors: [1] },
   "epic.createChat": { major: 1, minor: 9, supportedMajors: [1] },
   "drafts.putBlob": { major: 1, minor: 2, supportedMajors: [1] },
 });
@@ -322,6 +351,7 @@ export function newBotMessengerFactory(
           rows: [],
           folderlessCwd: null,
         }),
+        "epic.readChatAttachment": () => ({ ok: false, reason: "missing" }),
         "epic.createChat": (request) => {
           createRequest = request;
           return createAnswer.promise;
@@ -333,6 +363,10 @@ export function newBotMessengerFactory(
 
 export const newBotProbe: NewBotProbe = {
   createRequested: () => createRequest !== null,
+  createDelivered: () =>
+    Array.from(useInitialChatHandoffStore.getState().sentDrafts.values()).some(
+      (draft) => draft.status === "sending",
+    ),
   createdWithPermission: () => createRequest?.settings?.permissionMode ?? null,
   createdWithText: () => {
     const initial = createRequest?.initialMessage;
@@ -401,9 +435,16 @@ export const newBotProbe: NewBotProbe = {
   streamSentAt: (index, text) =>
     JSON.stringify(streamActions[index] ?? null).includes(text),
   streamSentText: (text) => JSON.stringify(streamActions).includes(text),
-  finish: () => deliverSnapshot([], true),
-  deliverFirstSnapshot: () => deliverSnapshot([], false),
-  deliverMoreMessages: (texts) => deliverSnapshot(texts, false),
+  finish: () => deliverSnapshot([], true, null),
+  deliverPictureSnapshot: async () => {
+    const content = createRequest?.initialMessage?.content;
+    const inline = content && collectImageAtoms(content)[0]?.b64content;
+    const bytes = inline && base64ToBytes(inline);
+    if (!bytes) throw new Error("Expected an inline image");
+    deliverSnapshot([], false, await sha256Hex(bytes));
+  },
+  deliverFirstSnapshot: () => deliverSnapshot([], false, null),
+  deliverMoreMessages: (texts) => deliverSnapshot(texts, false, null),
   openingRetired: () =>
     useInitialChatHandoffStore.getState().sentDrafts.size === 0,
 };

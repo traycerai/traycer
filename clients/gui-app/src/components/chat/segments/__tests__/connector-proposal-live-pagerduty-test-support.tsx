@@ -1,6 +1,7 @@
 import type { ComponentProps } from "react";
 import { screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, vi } from "vitest";
+import { offerPagerDuty } from "@/components/settings/environment/__tests__/connector-return-runtime-test-support";
 import {
   CONNECTOR_ACCESS_ENDED,
   type EnvironmentConnectorsResponse,
@@ -89,6 +90,7 @@ vi.mock(
 
 export function installPagerDutyStage(): void {
   beforeEach(() => {
+    offerPagerDuty();
     const task = openStoreForTest({
       epicId: EPIC_ID,
       userId: null,
@@ -240,6 +242,7 @@ export interface Member {
 
 export interface PagerDutyCard {
   readonly live: LiveRender;
+  readonly usageParts: () => readonly string[];
   /** Every read the card started has answered, the one of who connected too. */
   readonly settled: () => Promise<void>;
 }
@@ -289,24 +292,28 @@ export function mountMemberCard(input: {
   harness.servicesRoute = servicesOf(input.row);
   const usage = vi
     .spyOn(runtime.runnerHost, "botConnectorSettings")
-    .mockResolvedValue({
-      kind: "ok",
-      answer: {
-        op: "usage.list",
-        usage: {
-          environmentId: ENVIRONMENT_ID,
-          installs: [
-            {
-              provider: "pagerduty",
-              installKey: INSTALL_KEY,
-              connectedBy: input.connectedBy,
-              complete: true,
-              bots: [],
-              total: 0,
-            },
-          ],
+    .mockImplementation((_token, request) => {
+      if (request.op !== "usage.list" || request.part !== "others")
+        return Promise.resolve({ kind: "not_found" });
+      return Promise.resolve({
+        kind: "ok",
+        answer: {
+          op: "usage.list",
+          usage: {
+            environmentId: ENVIRONMENT_ID,
+            installs: [
+              {
+                provider: "pagerduty",
+                installKey: INSTALL_KEY,
+                connectedBy: input.connectedBy,
+                complete: true,
+                bots: [],
+                total: 0,
+              },
+            ],
+          },
         },
-      },
+      });
     });
   const live = renderLive({
     environmentResolver: environmentAnswer(ENVIRONMENT_ID),
@@ -318,6 +325,10 @@ export function mountMemberCard(input: {
   });
   return {
     live,
+    usageParts: () =>
+      usage.mock.calls.flatMap(([, request]) =>
+        request.op === "usage.list" ? [request.part] : [],
+      ),
     settled: async () => {
       await screen.findByRole("status");
       await waitFor(() => {

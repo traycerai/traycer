@@ -1,4 +1,3 @@
-import type { QueryKey } from "@tanstack/react-query";
 import { useHostOverviewPageContext } from "@/components/settings/hosts/host-overview-page-context";
 import { useCanEditConfiguration } from "@/components/settings/environment/configuration-source";
 import {
@@ -73,11 +72,8 @@ import {
   type EnvironmentHostRead,
   useEnvironmentHostReadQuery,
 } from "@/hooks/environment/use-environment-host-read-query";
-import { useInventoryAnswer } from "@/components/settings/panels/use-overview-inventory";
-import {
-  hostEnvironmentBindingQueryKey,
-  readsHostBindingsFromPool,
-} from "@/hooks/environment/use-host-environment-bindings-query";
+import { useBindingAnswer } from "@/components/settings/panels/use-overview-inventory";
+import { readsHostBindingsFromPool } from "@/hooks/environment/use-host-environment-bindings-query";
 import { useEnvironmentStatusRead } from "@/hooks/environment/use-environment-reads";
 import {
   useHostNegotiatedMethodVersions,
@@ -93,6 +89,8 @@ import {
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 import {
   type ConfirmedMove,
+  currentConfirmedMove,
+  reconcileHostPlacement,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
 
@@ -568,20 +566,6 @@ function railFollowKey(pick: EnvironmentPick): string {
   return environmentPickValue(pick);
 }
 
-// CloudPageFrame remounts the Overview on a configuration change. The
-// destination and press survive that boundary. A different host, a newer act
-// or the account transition that ends the press must never inherit it.
-function confirmedOverviewMove(hostId: string): ConfirmedMove | null {
-  const { confirmedMove, pick, acts, moveActs } =
-    useSettingsEnvironmentPickStore.getState();
-  return confirmedMove?.hostId === hostId &&
-    confirmedMove.configuration === pick &&
-    confirmedMove.act === acts &&
-    moveActs.get(hostId) === acts
-    ? confirmedMove
-    : null;
-}
-
 function railFollowOwner(
   railFollowRef: RefObject<RailFollowOwner | null>,
   hostId: string,
@@ -604,46 +588,12 @@ function railFollowOwner(
     hostId,
     isLocalMachine,
     act:
-      waiting || confirmedOverviewMove(hostId) !== null
+      waiting || currentConfirmedMove(picks)?.hostId === hostId
         ? picks.acts
         : picks.startFollow(),
   };
   railFollowRef.current = opened;
   return opened;
-}
-
-// The owner label can change before the binding. At the committed
-// generation the binding must identify the exact destination. A later
-// generation belongs to another move and can follow normally.
-function holdConfirmedMove(
-  owner: RailFollowOwner,
-  pick: EnvironmentPick,
-  status: EnvironmentStatusResponseV14 | null,
-  bindingCurrent: (() => boolean) | undefined,
-): boolean {
-  const confirmed = confirmedOverviewMove(owner.hostId);
-  if (confirmed === null) return false;
-  if (
-    owner.act !== confirmed.act ||
-    status === null ||
-    status.moveDestination !== null
-  )
-    return true;
-  const generation = status.sharingGeneration;
-  if (generation === null || generation < confirmed.commitGeneration)
-    return true;
-  if (
-    pick.kind !== "local" &&
-    (status.principal?.kind !== pick.kind || !bindingCurrent?.())
-  )
-    return true;
-  if (
-    generation === confirmed.commitGeneration &&
-    environmentPickValue(pick) !== environmentPickValue(confirmed.configuration)
-  )
-    return true;
-  useSettingsEnvironmentPickStore.setState({ confirmedMove: null });
-  return false;
 }
 
 function useMatchEnvironmentRail(input: {
@@ -686,7 +636,7 @@ function useMatchEnvironmentRail(input: {
         )
     )
       return;
-    if (holdConfirmedMove(owner, pick, status, bindingCurrent)) return;
+    if (!reconcileHostPlacement(owner, pick, status, bindingCurrent)) return;
     if (pick.kind === "personal" && onOwnLocalPick) return;
     if (held.current === nextKey) return;
     held.current = nextKey;
@@ -760,7 +710,6 @@ function confirmedRailBindingSubject(
   userId: string | null,
   status: EnvironmentStatusResponseV14 | null,
 ): {
-  readonly key: QueryKey;
   readonly subject: string | null;
   readonly generation: number | null;
 } {
@@ -775,10 +724,9 @@ function confirmedRailBindingSubject(
     status.sharingGeneration < confirmed.commitGeneration ||
     status.moveDestination !== null
   ) {
-    return { key: [], subject: null, generation };
+    return { subject: null, generation };
   }
   return {
-    key: hostEnvironmentBindingQueryKey(hostId, userId),
     subject: JSON.stringify([userId, confirmed.act, status.sharingGeneration]),
     generation: status.sharingGeneration,
   };
@@ -792,19 +740,18 @@ function useConfirmedRailBinding(
   status: EnvironmentStatusResponseV14 | null,
   placement: EnvironmentHostRead,
 ): (() => boolean) | undefined {
-  const confirmed = useSettingsEnvironmentPickStore(
-    (state) => state.confirmedMove,
-  );
-  const { key, subject, generation } = confirmedRailBindingSubject(
+  const confirmed = useSettingsEnvironmentPickStore(currentConfirmedMove);
+  const { subject, generation } = confirmedRailBindingSubject(
     confirmed,
     hostId,
     userId,
     status,
   );
-  const answer = useInventoryAnswer(
-    key,
+  const answer = useBindingAnswer(
     placement.kind === "binding" ? placement.query : null,
     subject,
+    hostId,
+    userId,
   );
   if (answer === null || answer.data.hostId !== hostId) return undefined;
   const binding = answer.data;

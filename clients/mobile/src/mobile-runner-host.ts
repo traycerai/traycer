@@ -83,11 +83,12 @@ import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/
 import {
   createHostTokenSource,
   type HostTokenSource,
+  type IdentifyingHostTokenSource,
 } from "@traycer-clients/shared/auth/host-token-source";
 import { createSecureStorageHostTokenPersistence } from "@traycer-clients/shared/auth/host-token-secure-storage";
-import { forgetHostTokensOnSignOut } from "@traycer-clients/shared/auth/host-token-sign-out";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
 import {
+  type AuthTokenRefreshResult,
   credentialsIdentityFromAuthenticatedUser,
   refreshOnceAbortable,
   validateAuthTokenIdentityAccessOnceAbortable,
@@ -568,6 +569,7 @@ export class MobileRunnerHost implements IRunnerHost {
   };
   readonly fileSave: IFileSaveHost | null;
   readonly canCopyImages: boolean;
+  readonly readsClipboardQuietly = false;
   readonly zoom = null;
   readonly service = null;
   readonly traycerCli = null;
@@ -718,29 +720,7 @@ export class MobileRunnerHost implements IRunnerHost {
         );
       }
     });
-    this.hostTokens = createHostTokenSource({
-      persistence: createSecureStorageHostTokenPersistence(
-        this.secureStorage,
-        MOBILE_HOST_TOKENS_KEY,
-      ),
-      mint: (hostId, signInToken, signal) =>
-        mintHostTokenViaHttp(options.authnBaseUrl, hostId, signInToken, signal),
-      signIn: null,
-      now: Date.now,
-    });
-    const tokenStore = this.tokenStore;
-    forgetHostTokensOnSignOut(
-      {
-        current: async () => (await tokenStore.get())?.user.id ?? null,
-        onChange: (listener) => {
-          const subscription = tokenStore.subscribe((change) => {
-            listener(change.present ? change.userId : null);
-          });
-          return () => subscription.dispose();
-        },
-      },
-      this.hostTokens,
-    );
+    this.hostTokens = this.mobileTokenStore.hostTokens;
     this.pushPermission = buildPushPermission(
       options.pushRegistration,
       options.openPushSettings,
@@ -1527,7 +1507,10 @@ export class MobileRunnerHost implements IRunnerHost {
     );
   }
 
-  async getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {
+  async getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult> {
     const stored = await this.tokenStore.get();
     if (stored === null || stored.token !== bearerToken)
       return { kind: "unauthorized" };
@@ -1545,19 +1528,26 @@ export class MobileRunnerHost implements IRunnerHost {
           this.serverBaseUrl,
           await this.iapProxyToken(),
           principal,
+          timezone,
         )
-      : readBrowserSandboxCostsForAccount(this.serverBaseUrl, principal);
+      : readBrowserSandboxCostsForAccount(
+          this.serverBaseUrl,
+          principal,
+          timezone,
+        );
   }
 
   async getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult> {
     return fetchSandboxCostViaHttp(
       this.serverBaseUrl,
       bearerToken,
       await this.iapProxyToken(),
       sandboxId,
+      timezone,
     );
   }
 
@@ -2264,6 +2254,7 @@ function isMissingStorageItem(error: unknown): boolean {
  * in one tab is not seen by another until that tab reloads.
  */
 class MobileTokenStore implements ITokenStore {
+  readonly hostTokens: IdentifyingHostTokenSource;
   readonly connectorReturnStore: MobileConnectorReturnStore;
   private readonly listeners = new Set<(change: TokenStoreChange) => void>();
   private readonly commitListeners = new Set<
@@ -2297,6 +2288,17 @@ class MobileTokenStore implements ITokenStore {
     private readonly authnBaseUrl: string,
     private readonly onSignInEnded: (() => void) | null,
   ) {
+    this.hostTokens = createHostTokenSource({
+      persistence: createSecureStorageHostTokenPersistence(
+        secureStorage,
+        MOBILE_HOST_TOKENS_KEY,
+        (run) => this.serialize(async () => run(await this.get())),
+      ),
+      mint: (hostId, signInToken, signal) =>
+        mintHostTokenViaHttp(authnBaseUrl, hostId, signInToken, signal),
+      signIn: null,
+      now: Date.now,
+    });
     this.connectorReturnStore = new MobileConnectorReturnStore(
       authnBaseUrl,
       (run) => this.serialize(async () => run(await this.get())),
@@ -2378,19 +2380,8 @@ class MobileTokenStore implements ITokenStore {
       current !== null &&
       current.user.id === stored.user.id &&
       current.token === stored.token;
-    const rotationCode = await this.prepareSpend(
-      stored.refreshToken,
-      stillStored,
-    );
-    if (rotationCode === null) return this.overtakenRotation(expected.userId);
-    const refreshed = await refreshOnceAbortable({
-      authnBaseUrl: this.authnBaseUrl,
-      token: stored.token,
-      refreshToken: stored.refreshToken,
-      rotationCode,
-      clientKind: null,
-      signal: null,
-    });
+    const refreshed = await this.refreshUnlessRefused(stored, stillStored);
+    if (refreshed === null) return this.overtakenRotation(expected.userId);
     if (refreshed.kind === "network-error") {
       return {
         outcome: "refresh-network",
@@ -2458,20 +2449,43 @@ class MobileTokenStore implements ITokenStore {
     };
   }
 
-  /**
-   * The rotation code for a spend of `refreshToken`, saved before the request
-   * leaves; `null` when `guard` rejects the stored value. On the chain, so that
-   * two refreshes of one token send one code, and so that a login already
-   * replaced is not spent and its successor's code is not overwritten.
-   */
-  private prepareSpend(
-    refreshToken: string,
+  // Keep network I/O outside the storage chain. An explicit refusal belongs
+  // only to the attempted credential, even if sign-in won during the request.
+  private async refreshUnlessRefused(
+    pair: StoredAuthTokens,
     guard: (current: StoredCredentials | null) => boolean,
-  ): Promise<string | null> {
-    return this.serialize(async () => {
+  ): Promise<AuthTokenRefreshResult | null> {
+    const intent = await this.serialize(async () => {
       if (!guard(await this.get())) return null;
-      return this.rotationCodes.loadOrCreate(refreshToken);
+      return this.rotationCodes.loadOrCreate(pair.refreshToken);
     });
+    if (intent === null) return null;
+    if (intent.refused !== undefined) {
+      return {
+        kind: "rejected",
+        rejection: { kind: "credential", revocation: intent.refused },
+      };
+    }
+    const result = await refreshOnceAbortable({
+      authnBaseUrl: this.authnBaseUrl,
+      token: pair.token,
+      refreshToken: pair.refreshToken,
+      rotationCode: intent.rotationCode,
+      clientKind: null,
+      signal: null,
+    });
+    if (
+      result.kind === "rejected" &&
+      result.needsReauth &&
+      result.rejection.kind === "credential"
+    ) {
+      const { revocation } = result.rejection;
+      await this.serialize(async () => {
+        if (guard(await this.get()))
+          await this.rotationCodes.refuse(intent.rotationCode, revocation);
+      });
+    }
+    return result;
   }
 
   delete(expectedToken: string | null | undefined): Promise<"kept" | void> {
@@ -2537,6 +2551,7 @@ class MobileTokenStore implements ITokenStore {
     this.cachedCredential = Promise.resolve(null);
     this.onSignInEnded?.();
     this.commit(null, true);
+    if (current !== null) await this.retireHostTokens(current);
     await this.rotationCodes.forget();
     await this.connectorReturnStore.endSession();
   }
@@ -2612,19 +2627,8 @@ class MobileTokenStore implements ITokenStore {
     // store empty.
     const stillEmpty = (current: StoredCredentials | null): boolean =>
       current === null && this.commitSeq === start.seq;
-    const rotationCode = await this.prepareSpend(
-      legacy.refreshToken,
-      stillEmpty,
-    );
-    if (rotationCode === null) return "file-wins";
-    const refreshed = await refreshOnceAbortable({
-      authnBaseUrl: this.authnBaseUrl,
-      token: legacy.token,
-      refreshToken: legacy.refreshToken,
-      rotationCode,
-      clientKind: null,
-      signal: null,
-    });
+    const refreshed = await this.refreshUnlessRefused(legacy, stillEmpty);
+    if (refreshed === null) return "file-wins";
     if (refreshed.kind === "network-error") return "retryable";
     if (refreshed.kind === "rejected") return "terminal-dead";
     const written = await this.write(
@@ -2670,12 +2674,23 @@ class MobileTokenStore implements ITokenStore {
         this.onSignInEnded?.();
       }
       this.commit(credentials, true);
+      if (replaced) await this.retireHostTokens(current);
       // Only a sign-in writes unguarded. A rotated pair keeps its code: if the
       // write stored nothing (Android), the old token still needs it.
       if (guard === null) await this.rotationCodes.forget();
       if (replaced) await this.connectorReturnStore.endSession();
       return true;
     });
+  }
+
+  private async retireHostTokens(departing: StoredCredentials): Promise<void> {
+    // A failed cache cleanup cannot undo a committed credential change.
+    await this.hostTokens
+      .forgetSession(
+        departing.user.id,
+        readAccessTokenFamilyId(departing.token),
+      )
+      .catch(() => undefined);
   }
 
   private async prepareDestructiveChange(

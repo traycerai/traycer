@@ -4,6 +4,7 @@ import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import { CHAT_SETTINGS_OVERRIDE_MASK_KEYS } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   showsAnotherPick,
+  pickMemoryHost,
   type ComposerToolbarState,
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
@@ -56,7 +57,11 @@ export function commitSelection(
     !state.catalog.defaultsSignedOutAccount ||
     store.getState().accountChosen
   ) {
-    memory.recordProfileSelection(hostId, harnessId, committedProfileId);
+    memory.recordProfileSelection(
+      pickMemoryHost(state),
+      harnessId,
+      committedProfileId,
+    );
   }
   const resolved =
     modelSlug === null
@@ -156,7 +161,7 @@ export function commitProfileSelection(
     profileId,
   });
   store.getState().recordAccountPick();
-  if (state.catalog.hostId !== null) {
+  if (pickMemoryHost(state) !== null) {
     useComposerHarnessMemoryStore
       .getState()
       .recordExplicitProfilePick(state.selection.harnessId, profileId);
@@ -174,7 +179,7 @@ function applyProfileSelection(
   useComposerHarnessMemoryStore
     .getState()
     .recordProfileSelection(
-      state.catalog.hostId,
+      pickMemoryHost(state),
       selection.harnessId,
       profileId,
     );

@@ -20,6 +20,18 @@ export interface SavedChatTabScrollState {
   readonly anchorMessageId: string | null;
   /** Owning unsplit row key. Absent in saved states from older clients. */
   readonly anchorRowKey?: string | null;
+  /** A synthetic line is absent from the index. Load its source row and
+   * follow the precise part when that row straddles two lines. */
+  readonly activityAnchor?: {
+    readonly rowId: string;
+    readonly part: string;
+    readonly cards: boolean;
+  };
+  /** Only conversation tabs page by graph position. */
+  readonly conversationPosition?: {
+    readonly capturedAt: number;
+    readonly eventId: string;
+  };
   readonly anchorIndex: number | null;
   readonly offset: number;
   /** Other rows visible in the same detached view at save time. */
@@ -84,8 +96,13 @@ function validReaderAnchorFallbacks(value: unknown): boolean {
 
 /** The rows that can serve the place where the anchor's row does not. */
 function validOtherRows(value: Record<string, unknown>): boolean {
-  const { readerAnchorFallbacks, standIns } = value;
+  const { readerAnchorFallbacks, standIns, activityAnchor } = value;
   return (
+    (activityAnchor === undefined ||
+      (isRecord(activityAnchor) &&
+        typeof activityAnchor.rowId === "string" &&
+        typeof activityAnchor.part === "string" &&
+        typeof activityAnchor.cards === "boolean")) &&
     validReaderAnchorFallbacks(readerAnchorFallbacks) &&
     (standIns === undefined ||
       (Array.isArray(standIns) &&
@@ -111,6 +128,30 @@ function validReaderAnchorReading(value: unknown): boolean {
   );
 }
 
+function validConversationPosition(value: unknown): boolean {
+  if (value === undefined) return true;
+  return (
+    isRecord(value) &&
+    typeof value.capturedAt === "number" &&
+    Number.isSafeInteger(value.capturedAt) &&
+    value.capturedAt >= 0 &&
+    typeof value.eventId === "string"
+  );
+}
+
+function validSavedRowCoordinates(value: Record<string, unknown>): boolean {
+  const { anchorRowKey, anchorIndex, offset } = value;
+  return (
+    (anchorRowKey === undefined ||
+      anchorRowKey === null ||
+      typeof anchorRowKey === "string") &&
+    (anchorIndex === null ||
+      (typeof anchorIndex === "number" && Number.isFinite(anchorIndex))) &&
+    typeof offset === "number" &&
+    Number.isFinite(offset)
+  );
+}
+
 function isSavedChatTabScrollState(
   value: unknown,
 ): value is SavedChatTabScrollState {
@@ -119,13 +160,8 @@ function isSavedChatTabScrollState(
     (value.mode === "following-end" || value.mode === "free-scrolling") &&
     (typeof value.anchorMessageId === "string" ||
       value.anchorMessageId === null) &&
-    (value.anchorRowKey === undefined ||
-      value.anchorRowKey === null ||
-      typeof value.anchorRowKey === "string") &&
-    (typeof value.anchorIndex === "number" || value.anchorIndex === null) &&
-    (value.anchorIndex === null || Number.isFinite(value.anchorIndex)) &&
-    typeof value.offset === "number" &&
-    Number.isFinite(value.offset) &&
+    validSavedRowCoordinates(value) &&
+    validConversationPosition(value.conversationPosition) &&
     validOtherRows(value) &&
     validReaderAnchorReading(value.readerAnchorReading)
   );
@@ -294,6 +330,7 @@ export function savedAnchorIsInRow(
   saved: SavedChatTabScrollState,
   rowId: string,
 ): boolean {
+  if (saved.activityAnchor?.rowId === rowId) return true;
   const keys = [rowId];
   return (
     savedChatTabAnchorRowKey(saved, keys) === rowId ||
@@ -475,6 +512,7 @@ export function restoreNeighboringChatAnchor(
   return {
     ...saved,
     anchorMessageId: fallback.key,
+    activityAnchor: undefined,
     anchorRowKey: null,
     anchorIndex: rowKeys.indexOf(fallback.key),
     offset: fallback.offset,

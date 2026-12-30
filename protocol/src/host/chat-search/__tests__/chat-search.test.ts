@@ -12,6 +12,8 @@ import {
   chatSearchUpgradeV12ToV13,
   chatSearchV12,
   chatSearchV13,
+  chatSearchV14,
+  chatSearchV15,
 } from "@traycer/protocol/host/chat-search/contracts";
 import {
   CHAT_SEARCH_MAX_PAGE_SIZE,
@@ -39,13 +41,19 @@ const baseRequest = {
 };
 
 describe("chat.search is optional, not floor", () => {
-  it("is registered at 1.3, keeps the 1.0, 1.1 and 1.2 contracts, and has an unsupported degrade", () => {
+  it("is registered at 1.5, keeps the earlier contracts, and has an unsupported degrade", () => {
     expect(chatSearchV10.method).toBe(METHOD);
     expect(chatSearchV10.schemaVersion).toEqual({ major: 1, minor: 0 });
     expect(Object.hasOwn(hostRpcRegistry, METHOD)).toBe(true);
     expect(hostRpcRegistry[METHOD].degrade).toEqual({ kind: "unsupported" });
     expect(chatSearchV11.schemaVersion).toEqual({ major: 1, minor: 1 });
-    expect(hostRpcRegistry[METHOD][1].latestMinor).toBe(3);
+    expect(hostRpcRegistry[METHOD][1].latestMinor).toBe(5);
+    expect(hostRpcRegistry[METHOD][1].versions[5]?.contract).toBe(
+      chatSearchV15,
+    );
+    expect(hostRpcRegistry[METHOD][1].versions[4]?.contract).toBe(
+      chatSearchV14,
+    );
     expect(hostRpcRegistry[METHOD][1].versions[0]?.contract).toBe(
       chatSearchV10,
     );
@@ -75,7 +83,7 @@ describe("chat.search is optional, not floor", () => {
     );
     expect(split.optionalManifest[METHOD]).toEqual({
       major: 1,
-      minor: 3,
+      minor: 5,
     });
     expect(split.manifest[METHOD]).toBeUndefined();
   });
@@ -113,6 +121,19 @@ describe("chatSearchRequestSchema", () => {
         messageCursor: null,
       }).success,
     ).toBe(true);
+  });
+
+  it("takes the event filter from 1.5 on", () => {
+    const request = { ...baseRequest, roleFilter: "event" as const };
+    expect(chatSearchV15.requestSchema.safeParse(request).success).toBe(true);
+    for (const { requestSchema } of [
+      chatSearchV11,
+      chatSearchV12,
+      chatSearchV13,
+      chatSearchV14,
+    ]) {
+      expect(requestSchema.safeParse(request).success).toBe(false);
+    }
   });
 
   it("rejects a query longer than CHAT_SEARCH_MAX_QUERY_CHARS", () => {
@@ -220,6 +241,32 @@ describe("chatSearchResponseSchema", () => {
     messages: [messageHit],
     mark: null,
   };
+
+  it("carries writers on both lists of hits only from 1.4", () => {
+    const writer = {
+      kind: "external",
+      provider: "slack",
+      displayName: "Mia Chen",
+      place: {
+        name: "#support",
+        kind: "public",
+        thread: null,
+        threadTitle: null,
+      },
+    };
+    const hit = { ...messageHit, writer };
+    const response = {
+      chatMatches: [],
+      chatNextCursor: null,
+      messageMatches: [{ ...messageMatch, best: hit, messages: [hit] }],
+      messageNextCursor: null,
+      indexState: "complete",
+    };
+    expect(chatSearchResponseSchema.parse(response)).toEqual(response);
+    expect(chatSearchV13.responseSchema.parse(response).messageMatches).toEqual(
+      [messageMatch],
+    );
+  });
 
   it("accepts an empty page", () => {
     expect(

@@ -36,7 +36,6 @@ export const ITEM_ROUTE_KINDS = [
   "provider_auto_judge",
   "provider_options",
   "model_provider_config",
-  "skill_provider_toggle",
 ] as const;
 const revisionSchema = lazySchema(() => z.number().int().nonnegative());
 const epochMsSchema = lazySchema(() => z.number().int().nonnegative());

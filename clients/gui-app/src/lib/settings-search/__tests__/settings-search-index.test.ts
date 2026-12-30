@@ -74,7 +74,6 @@ const NO_BRIDGES: SettingsAvailabilityContext = {
   phoneLayout: false,
   soundtrackOffered: false,
   soundtrackRecordingOffered: false,
-  soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
   tracyOn: true,
 };

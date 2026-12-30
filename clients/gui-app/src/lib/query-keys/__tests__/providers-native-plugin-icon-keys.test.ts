@@ -86,7 +86,7 @@ describe("providersNativeQueryKeys.isPluginIconKey", () => {
     expect(
       providersNativeQueryKeys.isPluginIconKey(
         "h1",
-        providersNativeQueryKeys.skillsList("h1", SCOPE),
+        providersNativeQueryKeys.mcpList("h1", SCOPE),
       ),
     ).toBe(false);
   });

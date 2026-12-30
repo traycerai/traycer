@@ -1,0 +1,257 @@
+import { useEffect, useState, type ReactNode } from "react";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-during-migration";
+import { listCloudChatsResponseV17Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
+import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
+import type { CloudChatListAnswer } from "@/hooks/chats/use-cloud-chat-queries";
+import { cloudRowOwnedBy } from "@/lib/chats/__tests__/cloud-row-fixtures";
+import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
+import { hostQueryKeys } from "@/lib/query-keys";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
+import { emptyWorkspaceContext } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { FixtureProviders } from "./chat-tree-fixture-providers";
+import {
+  createFixtureMessengerFactory,
+  createFixtureRunnerHost,
+  createFixtureSessionHostClient,
+  mountFixturePage,
+  openFixtureSessionAtHost,
+} from "./chat-tree-fixture-session";
+import { createPageQueryClient } from "./page-query-client";
+import "@/lib/theme-applier";
+import "@/index.css";
+
+const EPIC_ID = "migration-wait-task";
+const VIEWER_ID = "migration-wait-viewer";
+const HOST_ID = mockLocalHostEntry.hostId;
+
+interface SeedChat {
+  readonly id: string;
+  readonly name: string;
+  readonly parentId: string | null;
+  readonly createdAt: number;
+  readonly archived: boolean;
+}
+
+declare global {
+  interface Window {
+    migrationWaitNames: {
+      answer: (
+        chats: readonly SeedChat[],
+        computerChats: readonly ChatDuringMigration[],
+      ) => void;
+      failList: () => void;
+      lesson: (chats: readonly SeedChat[]) => void;
+    };
+  }
+}
+
+useWhatsNewStore.setState({ phase: "closed" });
+useAuthStore.setState({
+  status: "signed-in",
+  contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
+  profile: {
+    userId: VIEWER_ID,
+    userName: VIEWER_ID,
+    email: "viewer@example.invalid",
+  },
+});
+
+function cloudRow(chat: SeedChat): CloudChatSummaryV17 {
+  return {
+    ...cloudRowOwnedBy({
+      taskId: EPIC_ID,
+      chatId: chat.id,
+      ownerUserId: VIEWER_ID,
+      isOwnedByViewer: true,
+      ownerHostId: HOST_ID,
+    }),
+    title: chat.name,
+    parentChatId: chat.parentId,
+    createdAt: chat.createdAt,
+    isArchived: chat.archived,
+    publicId: null,
+  };
+}
+
+const handle = openFixtureSessionAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: VIEWER_ID,
+    context: emptyWorkspaceContext({
+      epicId: EPIC_ID,
+      title: "Checkout task",
+      permissionRole: "editor",
+    }),
+  },
+  HOST_ID,
+);
+handleHostIds.set(handle, HOST_ID);
+recordNegotiatedHostMethods(HOST_ID, [
+  ...BASE_COMPUTER_METHODS,
+  "epic.listChatsDuringMigration",
+]);
+useEpicCanvasStore.setState({
+  tabsById: {
+    task: {
+      tabId: "task",
+      epicId: EPIC_ID,
+      name: "Task",
+      surfaceMode: { kind: "epic" },
+    },
+  },
+  openTabOrder: ["task"],
+  activeTabId: "task",
+});
+
+const idleMigration = handle.store.getState().migration;
+let setAnswer: (answer: CloudChatListAnswer) => void = () => undefined;
+let computerChats: readonly ChatDuringMigration[] = [];
+let refreshComputerChats: () => void = () => undefined;
+
+function runningMigration(): void {
+  handle.store.setState({
+    hasCurrentStatusSnapshot: true,
+    lesson: { state: "expected" },
+    migration: {
+      status: "running",
+      phase: "upload",
+      chunksDone: 62,
+      chunksTotal: 100,
+    },
+  });
+}
+
+function showLesson(chats: readonly SeedChat[]): void {
+  const projectedChats = chats.map((chat) =>
+    chatProjection(chat.id, {
+      title: chat.name,
+      parentId: chat.parentId,
+      createdAt: chat.createdAt,
+      userId: VIEWER_ID,
+      hostId: HOST_ID,
+      archivedAt: chat.archived ? 5 : null,
+      chatKind: chat.parentId === null ? "bot" : "agent",
+    }),
+  );
+  handle.store.setState({
+    migration: idleMigration,
+    lesson: {
+      state: "due",
+      migratedAt: 20000,
+      hideForOtherTasks: "off",
+    },
+    chats: {
+      byId: Object.fromEntries(projectedChats.map((chat) => [chat.id, chat])),
+      allIds: projectedChats.map((chat) => chat.id),
+    },
+    chatRecordListAuthoritative: true,
+    chatRecordListCycle: handle.store.getState().statusCycle,
+    chatRecordListFailed: false,
+  });
+}
+
+function answer(
+  chats: readonly SeedChat[],
+  localChats: readonly ChatDuringMigration[],
+): void {
+  computerChats = localChats;
+  const response = listCloudChatsResponseV17Schema.parse({
+    chats: chats.map(cloudRow),
+  });
+  setAnswer({
+    errorUpdateCount: 0,
+    isFetching: false,
+    refetch: PENDING_CLOUD_CHATS.refetch,
+    data: {
+      ...response,
+      lastRead: {
+        chats: response.chats,
+        askedIn: handle.store.getState().ingestFenceIdentity,
+        failuresBefore: 0,
+      },
+    },
+  });
+  refreshComputerChats();
+}
+
+runningMigration();
+Object.assign(window, {
+  migrationWaitNames: {
+    answer,
+    failList: () => setAnswer({ ...PENDING_CLOUD_CHATS, errorUpdateCount: 1 }),
+    lesson: showLesson,
+  },
+});
+
+const queryClient = createPageQueryClient();
+const runnerHost = createFixtureRunnerHost();
+const sessionHostClient = createFixtureSessionHostClient({
+  queryClient,
+  requestId: () => "migration-wait-computer",
+  bearerToken: "fixture",
+  handlers: {
+    "epic.listChatsDuringMigration": () =>
+      computerChats.length === 0
+        ? { kind: "none", reason: "no chats yet" }
+        : {
+            kind: "chats",
+            epicId: EPIC_ID,
+            ownerUserId: VIEWER_ID,
+            chats: [...computerChats],
+          },
+  },
+});
+const messengerFactory = createFixtureMessengerFactory({
+  requestIdPrefix: "migration-wait",
+  extra: {},
+});
+
+export function Page(): ReactNode {
+  const [cloudChats, setCloudChats] =
+    useState<CloudChatListAnswer>(PENDING_CLOUD_CHATS);
+  useEffect(() => {
+    setAnswer = setCloudChats;
+    refreshComputerChats = () => {
+      void queryClient.invalidateQueries({
+        queryKey: hostQueryKeys.methodScope(
+          HOST_ID,
+          "epic.listChatsDuringMigration",
+        ),
+      });
+    };
+    return () => {
+      setAnswer = () => undefined;
+      refreshComputerChats = () => undefined;
+    };
+  }, []);
+  return (
+    <FixtureProviders
+      queryClient={queryClient}
+      runnerHost={runnerHost}
+      messengerFactory={messengerFactory}
+    >
+      <EpicSessionContext value={handle}>
+        <EpicSessionHostClientContext value={sessionHostClient}>
+          <div className="relative h-safe-dvh w-full bg-background text-foreground">
+            <div data-epic-shell-root className="h-full w-full bg-canvas" />
+            <EpicMigrationModal tabId="task" cloudChats={cloudChats} />
+          </div>
+        </EpicSessionHostClientContext>
+      </EpicSessionContext>
+    </FixtureProviders>
+  );
+}
+
+mountFixturePage(Page);

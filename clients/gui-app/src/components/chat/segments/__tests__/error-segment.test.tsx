@@ -1,3 +1,4 @@
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import {
   cleanup,
   fireEvent,
@@ -10,6 +11,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { ChatTranscriptProvider } from "@/components/chat/chat-transcript-context";
+import {
+  brokenTurn,
+  failedRowAt,
+} from "@/components/courier/__tests__/courier-failure-fixtures";
+import {
+  courierFailure,
+  failedRow,
+} from "@/components/courier/courier-failures";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import {
   installHostDirectoryRows,
@@ -24,7 +33,7 @@ import {
   __resetSupportContextRegistryForTests,
 } from "@/lib/support-context-registry";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   SandboxBillingRuntime,
@@ -89,6 +98,156 @@ describe("<ErrorSegment />", () => {
     expect(screen.getByText("Error")).toBeDefined();
     expect(screen.getByText("RUNTIME_THROWN")).toBeDefined();
     expect(screen.getByText("Boom went the host")).toBeDefined();
+  });
+
+  function renderFailure(code: string, focused: boolean, text: string) {
+    useDesktopDialogStore.setState({ reportIssueAvailable: true });
+    const error = { ...brokenTurn(1), code, message: text };
+    const item = courierFailure(failedRow(failedRowAt(1, 0, error)), error);
+    return render(
+      <TooltipProvider>
+        <CourierSkinContext value={focused}>
+          <ErrorSegment
+            {...error}
+            reportTurnId={item.reportTurnId}
+            turnId={null}
+            findUnitId={null}
+            harnessId={null}
+            settledNotice={null}
+            settledNoticeFindUnitId={null}
+            failures={focused ? [item] : undefined}
+          />
+        </CourierSkinContext>
+      </TooltipProvider>,
+    );
+  }
+
+  it.each([
+    [
+      "TURN_ENDING_UNRECORDED",
+      "This turn never started. Send your message again to continue.",
+    ],
+    ["TURN_ENDING_UNRECORDED", "The turn ended unexpectedly."],
+    [
+      "CUT_OFF_TURN_RESUME_FAILED",
+      "Traycer could not continue this turn after it restarted. Send a message to continue.",
+    ],
+  ])("keeps %s as a failure for %s", (code, message) => {
+    renderFailure(code, false, message);
+    expect(screen.getByText("Error")).toBeDefined();
+    expect(screen.getByText(code)).toBeDefined();
+  });
+
+  it("keeps an unknown Focused ending without a continuation promise as a failure", () => {
+    renderFailure(
+      "-",
+      true,
+      "Stopped when Traycer closed. Send a message to continue.",
+    );
+    expect(screen.getByText("The bot couldn't reply.")).toBeDefined();
+  });
+
+  describe("a message mentioning a document", () => {
+    const message =
+      "Open the task of the document you mentioned first, then send the message again.";
+
+    it.each([
+      { mode: "Focused", focused: true },
+      { mode: "Detailed", focused: false },
+    ])(
+      "shows the host's remedy in $mode and keeps the code for reports",
+      ({ focused }) => {
+        const code = "ARTIFACT_MENTION_RESOLUTION_FAILED";
+        const { container } = renderFailure(code, focused, message);
+        expect(screen.getByText(message)).toBeDefined();
+        expect(container.textContent).not.toContain(code);
+        expect(screen.queryByText("The bot couldn't reply.")).toBeNull();
+        expect(screen.queryByText("Details")).toBeNull();
+        expect(container.querySelector("[data-sandbox-refusal]")).toBeNull();
+        expect(
+          screen.getByText("Couldn't open the mentioned document"),
+        ).toBeDefined();
+        const row = focused
+          ? screen.getByTestId("failure-card")
+          : container.firstElementChild;
+        expect(row?.getAttribute("data-failure-presentation")).toBe(
+          "interrupted",
+        );
+
+        fireEvent.click(screen.getByRole("button", { name: "Report issue" }));
+        expect(
+          useDesktopDialogStore.getState().reportIssueDraftContext
+            ?.privateDiagnostics.cause,
+        ).toMatchObject({ errorCode: code, message });
+      },
+    );
+
+    const unresolved =
+      "Unable to resolve mentioned artifact before sending. Artifact mention could not be resolved: epicId=epic-12 artifactType=spec artifactId=<unprintable>";
+    const incomplete =
+      "Unable to resolve mentioned artifact before sending. Artifact mention is missing epicId or artifactId: contextType=ticket";
+
+    describe.each([
+      { mode: "Focused", focused: true },
+      { mode: "Detailed", focused: false },
+    ])("saved mention diagnostics in $mode", ({ focused }) => {
+      it.each([
+        { kind: "unresolved", diagnostic: unresolved },
+        { kind: "incomplete", diagnostic: incomplete },
+        {
+          kind: "HTML page",
+          diagnostic: unresolved.replace(
+            "artifactType=spec",
+            "artifactType=html",
+          ),
+        },
+        {
+          kind: "canvas",
+          diagnostic: unresolved.replace(
+            "artifactType=spec",
+            "artifactType=canvas",
+          ),
+        },
+        {
+          kind: "file",
+          diagnostic: incomplete.replace(
+            "contextType=ticket",
+            "contextType=file",
+          ),
+        },
+      ])("keeps the $kind diagnostic only in the report", ({ diagnostic }) => {
+        const code = "ARTIFACT_MENTION_RESOLUTION_FAILED";
+        const { container } = renderFailure(code, focused, diagnostic);
+        expect(
+          screen.getByText(
+            "Remove the mention or pick the document again, then send the message.",
+          ),
+        ).toBeDefined();
+        expect(container.textContent).not.toContain(diagnostic);
+        fireEvent.click(screen.getByRole("button", { name: "Report issue" }));
+        expect(
+          useDesktopDialogStore.getState().reportIssueDraftContext
+            ?.privateDiagnostics.cause,
+        ).toMatchObject({ errorCode: code, message: diagnostic });
+      });
+    });
+
+    it.each([unresolved, incomplete])(
+      "keeps a longer message starting with %s",
+      (diagnostic) => {
+        const longer = diagnostic + " Try another task.";
+        renderFailure("ARTIFACT_MENTION_RESOLUTION_FAILED", true, longer);
+        expect(screen.getByText(longer)).toBeDefined();
+      },
+    );
+
+    it("still folds the same words for an unrelated error in Focused", () => {
+      renderFailure("RUNTIME_THROWN", true, message);
+      expect(screen.getByText("The bot couldn't reply.")).toBeDefined();
+      expect(screen.queryByText(message)).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Details" }));
+      expect(screen.getByText(message)).toBeDefined();
+    });
   });
 
   it("omits the code badge when there is no code", () => {
@@ -558,8 +717,7 @@ describe("<ErrorSegment />", () => {
       'environment — your "Terminal account" sign-in was bypassed.';
 
     afterEach(() => {
-      useProvidersFocusStore.getState().clearFocusHarnessId();
-      useProvidersFocusStore.getState().clearFocusTab();
+      useSettingsHostScopeStore.setState({ providerRequest: null });
     });
 
     it("deep-links to the turn's own provider Env tab", () => {
@@ -584,9 +742,10 @@ describe("<ErrorSegment />", () => {
       // Both halves matter: the provider that actually failed, and the tab that
       // holds the unset control. Landing on Providers alone would leave the user
       // hunting through ~16 providers for a tab they have never opened.
-      const focus = useProvidersFocusStore.getState();
-      expect(focus.focusHarnessId).toBe("claude");
-      expect(focus.focusTab).toBe("env");
+
+      expect(
+        useSettingsHostScopeStore.getState().providerRequest,
+      ).toMatchObject({ harnessId: "claude", tab: "env" });
     });
 
     it("still offers the affordance when the turn's harness is unknown", () => {
@@ -611,8 +770,7 @@ describe("<ErrorSegment />", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Manage variables" }));
 
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
-      expect(useProvidersFocusStore.getState().focusTab).toBeNull();
+      expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
     });
 
     it("does not offer it on an ordinary error", () => {

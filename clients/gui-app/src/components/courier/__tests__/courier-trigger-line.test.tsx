@@ -92,17 +92,19 @@ function draw(
   session: TriggerProposalSession | null,
 ): void {
   render(
-    <DetailedBotContext.Provider
-      value={{
-        chatId: session?.bot.botChatId ?? BOT.botChatId,
-        botChatId: BOT.botChatId,
-        botName: "Incident triage",
-      }}
-    >
-      <TriggerProposalContext.Provider value={session}>
-        <CourierConnectorLine segmentId="segment-1" line={line} />
-      </TriggerProposalContext.Provider>
-    </DetailedBotContext.Provider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <DetailedBotContext.Provider
+        value={{
+          chatId: session?.bot.botChatId ?? BOT.botChatId,
+          botChatId: BOT.botChatId,
+          botName: "Incident triage",
+        }}
+      >
+        <TriggerProposalContext.Provider value={session}>
+          <CourierConnectorLine segmentId="segment-1" line={line} />
+        </TriggerProposalContext.Provider>
+      </DetailedBotContext.Provider>
+    </QueryClientProvider>,
     { wrapper: withTriggerTask(BOT) },
   );
 }

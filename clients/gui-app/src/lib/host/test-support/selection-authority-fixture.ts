@@ -47,13 +47,19 @@ export interface SelectionAuthorityFixture {
     registryHostIds: readonly string[] | null,
   ) => SelectionAuthoritySnapshot;
   readonly openPool: () => SelectionAuthoritySnapshot;
+  readonly connectOtherWindowFirst: (hostId: string) => void;
   readonly connectComputer: (hostId: string) => SelectionAuthoritySnapshot;
   readonly loseSession: (hostId: string) => SelectionAuthoritySnapshot;
   readonly succeedDial: (hostId: string) => SelectionAuthoritySnapshot;
+  readonly reportAbsent: (hostId: string) => SelectionAuthoritySnapshot;
   readonly refuseDial: (hostId: string) => SelectionAuthoritySnapshot;
   readonly reportIncompatible: (
     hostId: string,
     incompatibility: SelectionIncompatibility,
+  ) => SelectionAuthoritySnapshot;
+  readonly stopComputer: (
+    hostId: string,
+    delivery: "snapshot" | "selection-first",
   ) => SelectionAuthoritySnapshot;
   readonly expectRestart: (hostId: string) => SelectionAuthoritySnapshot;
   readonly goCold: (hostId: string) => SelectionAuthoritySnapshot;
@@ -84,14 +90,22 @@ export function hasActiveTestSelectionAuthority(): boolean {
 export function publishTestSelectionAuthority(
   engine: TestAuthority["engine"],
 ): SelectionAuthoritySnapshot {
-  const snapshot = engine.snapshot();
+  return deliverSelection(engine.snapshot(), "snapshot");
+}
+
+function deliverSelection(
+  snapshot: SelectionAuthoritySnapshot,
+  delivery: "snapshot" | "selection-first",
+): SelectionAuthoritySnapshot {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
     targetHostId: snapshot.targetHostId,
     effectiveHostId: snapshot.effectiveHostId,
     servingPeer: snapshot.servingPeer,
     noPeerPresentation: snapshot.noPeerPresentation,
-    leases: snapshot.leases,
+    // During reattachment the selection change can reach a fresh kernel
+    // before it receives its first leases event.
+    leases: delivery === "selection-first" ? [] : snapshot.leases,
     ...(snapshot.departedHostIds === undefined
       ? {}
       : { departedHostIds: snapshot.departedHostIds }),
@@ -101,6 +115,9 @@ export function publishTestSelectionAuthority(
     ...(snapshot.returnWatchHostIds === undefined
       ? {}
       : { returnWatchHostIds: snapshot.returnWatchHostIds }),
+    ...(snapshot.editorRecoveries === undefined
+      ? {}
+      : { editorRecoveries: snapshot.editorRecoveries }),
     selectionRevision: snapshot.revision,
   });
   return snapshot;
@@ -146,14 +163,14 @@ export function mountTestSelectionAuthority(
   }
   const sessions = new Map<string, LiveSessionAnnouncement>();
   let sequence = 0;
-  function newSession(hostId: string): LiveSessionAnnouncement {
+  function announcement(hostId: string): LiveSessionAnnouncement {
     const entry = fleet.snapshot().hosts.find((host) => host.hostId === hostId);
     if (hostId !== POOL_HOST_ID && entry === undefined) {
       throw new Error(`Session for unlisted computer ${hostId}`);
     }
     const computerTransport =
       entry?.kind === "local" ? "local-ws" : "remote-relay";
-    const session: LiveSessionAnnouncement = {
+    return {
       hostId,
       sessionId: `selection-session-${++sequence}`,
       transportKind:
@@ -162,6 +179,9 @@ export function mountTestSelectionAuthority(
         ? { hostInstanceId: null }
         : {}),
     };
+  }
+  function newSession(hostId: string): LiveSessionAnnouncement {
+    const session = announcement(hostId);
     sessions.set(hostId, session);
     return session;
   }
@@ -268,6 +288,19 @@ export function mountTestSelectionAuthority(
       if (pool === "disabled") throw new Error("The pool is not configured");
       return connect(POOL_HOST_ID);
     },
+    connectOtherWindowFirst: (hostId) => {
+      requireComputerId(hostId);
+      const { leases } = useSelectionAuthorityStore.getState();
+      const other = "other-window";
+      const attached = engine.attach(other, {
+        attachSeq: engine.allocateAttachSeq(other),
+        callerContractVersion: SELECTION_AUTHORITY_CONTRACT_VERSION,
+        liveSessions: [announcement(hostId)],
+      });
+      if (!attached.ok) throw new Error("Could not attach the second window");
+      // The selection event precedes the new leases over desktop IPC.
+      deliverSelection({ ...engine.snapshot(), leases }, "snapshot");
+    },
     connectComputer: (hostId) => {
       requireComputerId(hostId);
       return connect(hostId);
@@ -275,6 +308,19 @@ export function mountTestSelectionAuthority(
     loseSession: (hostId) => {
       requireComputerId(hostId);
       lose(hostId);
+      return publish();
+    },
+    reportAbsent: (hostId) => {
+      requireComputerId(hostId);
+      ingest({
+        kind: "dial",
+        hostId,
+        attemptId: `selection-dial-${++sequence}`,
+        outcome: "confirmed-refusal",
+        absentParkId: "relay-park",
+        transportKind: "remote-relay",
+        at: clock.now(),
+      });
       return publish();
     },
     refuseDial: (hostId) => {
@@ -299,6 +345,17 @@ export function mountTestSelectionAuthority(
         at: clock.now(),
       });
       return publish();
+    },
+    stopComputer: (hostId, delivery) => {
+      requireComputerId(hostId);
+      ingest({
+        kind: "final-stop",
+        hostId,
+        hostInstanceId: "stopped-computer",
+        at: clock.now(),
+      });
+      lose(hostId);
+      return deliverSelection(engine.snapshot(), delivery);
     },
     expectRestart: (hostId) => {
       requireComputerId(hostId);

@@ -111,6 +111,7 @@ function NamedNoticeLine(props: {
       at={props.notice.sentAt}
       details={
         <InterviewMarkdown
+          quotable={false}
           markdown={props.notice.text}
           className="text-ui-xs text-muted-foreground"
         />

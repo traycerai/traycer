@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, type ReactNode } from "react";
+import { useCallback, useLayoutEffect, useState, type ReactNode } from "react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type {
@@ -17,7 +17,20 @@ import type {
 } from "@traycer/protocol/persistence/epic/outside-conversation";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ChatAttachmentScopeContext } from "@/components/chat/chat-attachment-scope-context";
+import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import { useHostBinding } from "@/lib/host";
+import { OutsideActivityView } from "@/components/courier/outside-activity-view";
+import { foldOutsideActivity } from "@/components/courier/courier-outside-folds";
+import { outsideTurnEvents } from "@/components/courier/outside-events";
+import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
+import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
+import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
 import { ChatMessages } from "@/components/chat/chat-messages";
+import {
+  SplitContainer,
+  type SplitPaneComponentProps,
+} from "@/components/epic-canvas/canvas/split-container";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { ChatTileSessionContext } from "@/components/chat/chat-tile-session-context";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { sendTool } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
@@ -34,6 +47,7 @@ import {
 } from "@/components/chat/segments/trigger-proposal-context";
 import { useSubagentDrillIn } from "@/components/chat/segments/subagent-open-as-chat";
 import { CourierConversationScope } from "@/components/courier/courier-conversation-scope";
+import { CourierChatScopeContext } from "@/components/courier/courier-chat-scope";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { personSend } from "@/components/courier/__tests__/courier-person-send-fixture";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
@@ -127,9 +141,10 @@ const JIRA = SERVICE === "jira";
 const PLACE_KIND = JIRA ? "project" : "public";
 /** Where the service of this page shows a message or a bot. */
 const SERVICE_PAGE = SERVICE === "discord" ? DISCORD_PAGE : SLACK_PAGE;
+const shortChannel = VIEW === "delivery" ? "#support" : "#eng";
 const SLACK_CHANNEL = LONG
   ? "#eng-platform-reliability-and-incident-response-follow-ups-q4"
-  : "#eng";
+  : shortChannel;
 const REPOSITORY = {
   id: "repo:1001",
   name: LONG
@@ -647,7 +662,6 @@ function askTranscript(state: string): ChatMessage[] {
 
 /** Why the bot needs somebody in each state its row in Teams is drawn in. */
 const TEAMS_NEEDS: Readonly<Record<string, BotServiceNeed["reason"]>> = {
-  removed: "removed",
   pick: "approved",
   approved: "approved",
   "each-approved": "approved",
@@ -784,14 +798,69 @@ function allowTranscript(): ChatMessage[] {
   ];
 }
 
+function linksTranscript(): ChatMessage[] {
+  const text =
+    "رابط https://example.org/ar שלום https://example.org/he\n\u202ehttps://example.org/chat";
+  return [
+    {
+      ...outside(0, said(WRITER, text)),
+      structuredContent: {
+        type: "doc",
+        content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+      },
+    },
+    turn(1, [
+      {
+        id: "reply",
+        kind: "text",
+        markdown: "\u202e<https://example.org/reply>",
+        isStreaming: false,
+      },
+    ]),
+  ];
+}
+
+function deliveryTranscript(): ChatMessage[] {
+  const delayed = PARAMS.has("delayed");
+  return [
+    outside(0, {
+      ...said("Omar Farouk", "Does the export include archived projects?"),
+      ended: true,
+    }),
+    ...(delayed ? [written(1, "I checked the export settings.")] : []),
+    turn(delayed ? 2 : 1, [
+      {
+        ...post("reply", "Yes, archived projects are in the export.", POSTED),
+        answersEvent: { messageId: "message-0" },
+      },
+    ]),
+    ...(delayed ? [outside(3, said("Priya Shah", "Can I import it?"))] : []),
+  ];
+}
+
 function transcript(): ChatMessage[] {
+  if (VIEW === "links") return linksTranscript();
+  if (VIEW === "lists")
+    return Array.from({ length: 46 }, (_, i) => {
+      const row = outside(i, said(WRITER, "Is the build green?"));
+      const name = i === 45 ? "#support" : `#team-${String(i % 5)}`;
+      if (!row.externalMessage) throw new Error("Missing outside message");
+      return {
+        ...row,
+        externalMessage: {
+          ...row.externalMessage,
+          place: { ...place(`vendor-${String(i)}`), id: name, name },
+        },
+      };
+    });
   if (VIEW === "hears") return hearsTranscript();
   if (VIEW === "allow") return allowTranscript();
   if (ASK_STATE !== null) return askTranscript(ASK_STATE);
+  if (VIEW === "delivery") return deliveryTranscript();
   if (VIEW === "fold") return foldTranscript();
   if (VIEW === "github") return githubTranscript();
-  if (VIEW === "m-mention") return gitlabTranscript(false);
-  if (VIEW === "m-mention-fold") return gitlabTranscript(true);
+  if (["m-mention", "m-mention-fold"].includes(VIEW))
+    return gitlabTranscript(VIEW === "m-mention-fold");
   if (VIEW === "incidents") return incidentsTranscript();
   if (VIEW === "incidents-resolved") return resolvedIncidentsTranscript();
   if (VIEW === "notes") return notesTranscript();
@@ -805,8 +874,7 @@ function slackApp(): SlackAppState {
   if (ASK_STATE === "approval") {
     return { state: "waiting", installKey: INSTALL_KEY };
   }
-  // A bot removed in Slack is not in it any more.
-  if (ASK_STATE !== null || VIEW === "lines") {
+  if (ASK_STATE !== null) {
     return { state: "none", refusal: null };
   }
   return {
@@ -818,7 +886,6 @@ function slackApp(): SlackAppState {
 }
 
 function jiraApp(): JiraAppState {
-  if (VIEW === "lines") return jiraAppOf("removed_in_jira", "Reviewer");
   if (ASK_STATE === "added") return jiraAppOf("connected", "Reviewer");
   return jiraAppOf(ASK_STATE === "waiting" ? "install" : "none", "Reviewer");
 }
@@ -851,7 +918,6 @@ function service(): ChatService {
       requestText: "Please let me change the connectors of Acme Team.",
     };
   }
-  if (VIEW === "lines") return { ...base, removed: true };
   if (VIEW === "lines-permissions") {
     return { ...base, permissions: "needs_request" };
   }
@@ -1085,13 +1151,13 @@ if (TEAMS_STATE !== null) {
       reason: TEAMS_NEEDS[TEAMS_STATE],
     },
   ]);
-} else if (VIEW.startsWith("lines")) {
+} else if (VIEW === "lines-permissions") {
   setBotServiceNeeds(EPIC_ID, [
     {
       epicId: EPIC_ID,
       chatId: CHAT_ID,
       provider: SERVICE === "jira" ? "atlassian" : SERVICE,
-      reason: VIEW === "lines" ? "removed" : "permissions",
+      reason: "permissions",
     },
   ]);
 }
@@ -1121,10 +1187,16 @@ const MESSAGES = transcript();
 const connectorClient = new FixtureConnectorClient();
 const queryClient = createPageQueryClient();
 const runnerHost = createFixtureRunnerHost();
-const messengerFactory = createFixtureMessengerFactory({
-  requestIdPrefix: "bot-chat-outside",
-  extra: {},
-});
+if (VIEW === "activity")
+  runnerHost.setLocalHost({
+    hostId: HOST_ID,
+    websocketUrl: "ws://127.0.0.1:9/local",
+    version: "2.0.0",
+    pid: 1,
+    systemHostName: "workstation",
+    displayName: "workstation",
+    availability: "available",
+  });
 const SCOPE = {
   epicId: EPIC_ID,
   chatId: CHAT_ID,
@@ -1135,6 +1207,70 @@ const SCOPE = {
   client: null,
   imageWaitsFor: null,
 };
+const COURIER_SCOPE = {
+  taskId: "task-outside",
+  chatId: CHAT_ID,
+  hostId: HOST_ID,
+  botChatId: CHAT_ID,
+  botName: "Reviewer",
+  botTitle: null,
+  canCreateThread: false,
+};
+
+if (VIEW === "lists") {
+  const store = useEpicCanvasStore.getState();
+  store.openEpicTabWithId(VIEW_TAB_ID, EPIC_ID, "Reviewer");
+  store.openTileInTab(VIEW_TAB_ID, {
+    id: CHAT_ID,
+    instanceId: INSTANCE_ID,
+    type: "chat",
+    name: "Reviewer",
+    hostId: HOST_ID,
+  });
+}
+
+function ActivityPane({ pane }: SplitPaneComponentProps): ReactNode {
+  const canvas = useEpicCanvasStore(
+    (state) => state.canvasByTabId[VIEW_TAB_ID],
+  );
+  if (pane.activeTabId === INSTANCE_ID)
+    return (
+      <div className="flex h-full flex-col" data-testid="source-chat">
+        <Conversation />
+      </div>
+    );
+  return pane.tabInstanceIds.map((id) => {
+    const tile = canvas?.tilesByInstanceId[id];
+    if (tile?.type !== "outside-activity") return null;
+    return (
+      <button
+        key={id}
+        type="button"
+        aria-pressed={pane.activeTabId === id}
+        onClick={() =>
+          useEpicCanvasStore.getState().closeCanvasTab(VIEW_TAB_ID, pane.id, id)
+        }
+      >
+        Close {tile.place === null ? "all" : tile.name}
+      </button>
+    );
+  });
+}
+
+function ActivityColumns(): ReactNode {
+  const canvas = useEpicCanvasStore(
+    (state) => state.canvasByTabId[VIEW_TAB_ID],
+  );
+  if (!canvas) return null;
+  return (
+    <SplitContainer
+      root={canvas.root}
+      sizesByGroupId={canvas.sizesByGroupId}
+      PaneComponent={ActivityPane}
+      onResizeGroup={() => undefined}
+    />
+  );
+}
 
 function Conversation(): ReactNode {
   const subagentDrillIn = useSubagentDrillIn(true);
@@ -1162,7 +1298,7 @@ function Conversation(): ReactNode {
             taskTitle="Reviewer"
             taskId={CHAT_ID}
             epicId={EPIC_ID}
-            hostId={null}
+            hostId={VIEW === "lists" ? HOST_ID : null}
             payerHostId={null}
             messages={MESSAGES}
             transcriptWindow={null}
@@ -1190,7 +1326,99 @@ function Conversation(): ReactNode {
   );
 }
 
+function failedReply(refused: boolean) {
+  const reply = post(
+    "retry",
+    "Yes, the invite is on its way.",
+    refused
+      ? {
+          status: "failed",
+          cause: "refused",
+          reason: "The app can’t post in this channel.",
+        }
+      : { status: "failed", cause: "no_answer", reason: null },
+  );
+  return { ...reply, answersEvent: { messageId: "message-2" } };
+}
+
+function ActivityTab({ refused }: { readonly refused: boolean }): ReactNode {
+  const binding = useHostBinding();
+  useLayoutEffect(() => {
+    binding?.hostClient.setRequestContext(
+      createRendererContextFixture({ bearerToken: "fixture" }),
+    );
+  }, [binding]);
+  const rendered = [
+    comment(
+      0,
+      { ...said("Omar Farouk", "Why does checkout crash?"), ended: true },
+      "Admin access to",
+    ),
+    outside(2, {
+      ...said("Mia Chen", "Can you invite me to the channel?"),
+      ended: true,
+    }),
+    turn(3, [failedReply(refused)]),
+  ];
+  const { lines } = foldOutsideActivity({
+    rows: transcriptListRows({
+      window: null,
+      rendered,
+      splitLongTurns: false,
+      oldHistory: null,
+    }),
+    turnEvents: outsideTurnEvents(rendered),
+    opened: new Set(),
+    skeleton: [],
+  });
+  const [line] = lines.values();
+  const [node, setNode] = useState(() =>
+    makeOutsideActivityTileRef({
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      hostId: HOST_ID,
+      ownerUserId: undefined,
+      courier: true,
+      filter: "all",
+      name: line.name,
+      lineId: line.id,
+      day: line.day,
+      place: null,
+    }),
+  );
+  return (
+    <ActivityGroupOpenStoreProvider store={null}>
+      <CourierChatScopeContext value={COURIER_SCOPE}>
+        <OutsideActivityView
+          node={node}
+          line={line}
+          onFilter={(filter) => setNode({ ...node, filter })}
+          onDemand={() => () => undefined}
+        />
+      </CourierChatScopeContext>
+    </ActivityGroupOpenStoreProvider>
+  );
+}
+
 export function BotChatOutsideFixture(): ReactNode {
+  const [refused, setRefused] = useState(false);
+  const [messengerFactory] = useState(() =>
+    createFixtureMessengerFactory({
+      requestIdPrefix: "bot-chat-outside",
+      extra: {
+        "chat.connectorPost": ({ action }) => {
+          if (action !== "retry") return { kind: "error", code: "not-post" };
+          const stamp = failedReply(true).connectorPost;
+          if (!stamp) throw new Error("Missing failed post");
+          setRefused(true);
+          return { kind: "post", post: stamp };
+        },
+      },
+    }),
+  );
+  let content: ReactNode = <Conversation />;
+  if (VIEW === "activity") content = <ActivityTab refused={refused} />;
+  if (VIEW === "lists") content = <ActivityColumns />;
   return (
     <FixtureProviders
       queryClient={queryClient}
@@ -1206,7 +1434,9 @@ export function BotChatOutsideFixture(): ReactNode {
               >
                 <ChatAttachmentScopeContext.Provider value={SCOPE}>
                   <ProposalEditContext value>
-                    <CourierSkinContext value={VIEW !== "allow"}>
+                    <CourierSkinContext
+                      value={VIEW !== "allow" && !PARAMS.has("detailed")}
+                    >
                       <div className="flex h-safe-dvh w-full flex-col bg-canvas text-canvas-foreground">
                         {VIEW === "waited" ? (
                           <HostDirectoryReadingContext value={COMPUTERS}>
@@ -1215,7 +1445,7 @@ export function BotChatOutsideFixture(): ReactNode {
                             </TriggerProposalContext>
                           </HostDirectoryReadingContext>
                         ) : (
-                          <Conversation />
+                          content
                         )}
                       </div>
                     </CourierSkinContext>

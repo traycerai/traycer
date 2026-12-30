@@ -1,4 +1,4 @@
-import type { ConfigurationPick } from "@/lib/settings-environment-pages";
+import type { ResolvedEnvironmentPick } from "@/components/settings/environments/environments-page-model";
 import { openHostPage } from "@/stores/settings/hosts-page-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
@@ -17,9 +17,9 @@ export function followMovedComputer(input: {
   const { hostId, hostName, destination, targetEnvironmentId, act } = input;
   const picks = useSettingsEnvironmentPickStore.getState();
   if (picks.acts !== act) return;
-  let configuration: ConfigurationPick | null = null;
+  let configuration: ResolvedEnvironmentPick | null = null;
   if (destination.kind === "local") {
-    picks.followPick(act, { kind: "local", hostId, hostName });
+    configuration = { kind: "local", hostId, hostName };
   } else if (destination.kind === "personal") {
     configuration = { kind: "personal" };
   } else if (targetEnvironmentId !== null) {
@@ -38,11 +38,6 @@ export function followMovedComputer(input: {
     confirmedPlacement:
       configuration === null ? undefined : { configuration, hostName },
     tab: "overview",
-    providerId: null,
-    segment: null,
-    focusKey: null,
     returnTo: null,
-    hostFilter: null,
-    hostFilterLabel: null,
   });
 }

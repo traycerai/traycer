@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { defineRpcContract } from "@traycer/protocol/framework/index";
+import {
+  defineRpcContract,
+  defineUpgradePath,
+} from "@traycer/protocol/framework/index";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   canonicalJsonSha256,
@@ -8,7 +11,7 @@ import {
 import { HOST_OS_VALUES } from "@traycer/protocol/host/environment/host-os";
 
 /**
- * `host.effectiveSettings.read@1.0` — fast disk + in-memory cache read of what
+ * `host.effectiveSettings.read` — fast disk + in-memory cache read of what
  * this host effectively uses right now, split cleanly into:
  *
  * - `declarative`: hashed into `snapshotHash` (provider On/Off, CLI selections/
@@ -222,6 +225,10 @@ export const hostEffectiveDeclarativeSettingsSchema = lazySchema(() =>
     ),
     shell: hostEffectiveShellSchema.nullable(),
     mcpServers: z.array(hostEffectiveMcpServerSchema),
+    /**
+     * Empty from this build on: a move reads the skills in use from the store.
+     * Kept, because earlier computers list some and the hash covers them.
+     */
     skills: z.array(hostEffectiveSkillSchema),
     modelProviders: z.array(hostEffectiveModelProviderSchema),
   }),
@@ -230,11 +237,55 @@ export type HostEffectiveDeclarativeSettings = z.infer<
   typeof hostEffectiveDeclarativeSettingsSchema
 >;
 
+/** Configured variable names the host reports as OpenCode connections. */
+export const KNOWN_OPENCODE_ENV_TO_PROVIDER_ID: Readonly<
+  Record<string, string>
+> = Object.freeze({
+  OPENCODE_API_KEY: "opencode",
+  ANTHROPIC_API_KEY: "anthropic",
+  OPENAI_API_KEY: "openai",
+  OPENROUTER_API_KEY: "openrouter",
+  GEMINI_API_KEY: "google",
+  GOOGLE_GENERATIVE_AI_API_KEY: "google",
+  XAI_API_KEY: "xai",
+  GROQ_API_KEY: "groq",
+  MISTRAL_API_KEY: "mistral",
+  DEEPSEEK_API_KEY: "deepseek",
+  TOGETHER_API_KEY: "togetherai",
+  CEREBRAS_API_KEY: "cerebras",
+  HF_TOKEN: "huggingface",
+});
+
 /**
  * Volatile probe telemetry explicitly EXCLUDED from `snapshotHash`.
  */
 export const hostEffectiveTelemetrySchema = lazySchema(() =>
   z.object({
+    /** Per harness, only names and switches. Missing means unreadable, {} means empty. */
+    nativeMcpServers: z
+      .record(
+        z.string().min(1).max(64),
+        z.record(z.string().min(1).max(256), z.boolean()),
+      )
+      .optional(),
+    /** Review-only local state. None of these are writes for the destination. */
+    maskedVariableNames: z.array(z.string().min(1).max(256)).optional(),
+    /** Masks that survive a Personal leave and Local materialization. */
+    retainedMaskedVariableNames: z.array(z.string().min(1).max(256)).optional(),
+    retainedProviderOptions: z
+      .record(
+        z.string().min(1).max(64),
+        hostEffectiveProviderOptionsSchema.pick({
+          claudeSessionNameTemplate: true,
+          catalogProbeTimeoutSeconds: true,
+        }),
+      )
+      .optional(),
+    /** No managed build exists on this host, so PATH is the default. */
+    unmanagedHarnessIds: z.array(z.string().min(1).max(64)).optional(),
+    /** Key slots on a Personal host, split by ownership for the team move review. */
+    storedKeyHarnessIds: z.array(z.string().min(1).max(64)).optional(),
+    personalKeyHarnessIds: z.array(z.string().min(1).max(64)).optional(),
     detectedVersions: z.record(
       z.string().min(1).max(64),
       z.string().max(128).nullable(),
@@ -271,24 +322,52 @@ export const hostEffectiveSettingsSnapshotSchemaV10 = lazySchema(() =>
     overrideRevision: z.string().min(1).nullable(),
     snapshotHash: sha256HexSchema,
     declarative: hostEffectiveDeclarativeSettingsSchema,
-    telemetry: hostEffectiveTelemetrySchema,
+    // Keep the released 1.0 response independent of later probe fields.
+    telemetry: hostEffectiveTelemetrySchema.pick({
+      detectedVersions: true,
+      detectedPathVersions: true,
+      accountLabels: true,
+      probedAt: true,
+      probeTimestamps: true,
+    }),
   }),
 );
 export type HostEffectiveSettingsSnapshotV10 = z.infer<
   typeof hostEffectiveSettingsSnapshotSchemaV10
 >;
-export type HostEffectiveSettingsSnapshot = HostEffectiveSettingsSnapshotV10;
-
-export const hostEffectiveSettingsReadResponseSchema =
-  hostEffectiveSettingsSnapshotSchemaV10;
-export type HostEffectiveSettingsReadResponse =
-  HostEffectiveSettingsSnapshotV10;
-
 export const hostEffectiveSettingsReadV10 = defineRpcContract({
   method: "host.effectiveSettings.read",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostEffectiveSettingsReadRequestSchema,
   responseSchema: hostEffectiveSettingsSnapshotSchemaV10,
+});
+
+/** 1.1 adds optional move telemetry. Absence on older hosts means unknown. */
+export const hostEffectiveSettingsReadResponseSchema = lazySchema(() =>
+  hostEffectiveSettingsSnapshotSchemaV10.extend({
+    telemetry: hostEffectiveTelemetrySchema,
+  }),
+);
+export type HostEffectiveSettingsReadResponse = z.infer<
+  typeof hostEffectiveSettingsReadResponseSchema
+>;
+export type HostEffectiveSettingsSnapshot = HostEffectiveSettingsReadResponse;
+
+export const hostEffectiveSettingsReadV11 = defineRpcContract({
+  method: "host.effectiveSettings.read",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: hostEffectiveSettingsReadRequestSchema,
+  responseSchema: hostEffectiveSettingsReadResponseSchema,
+});
+
+export const hostEffectiveSettingsReadUpgradeV10ToV11 = defineUpgradePath<
+  typeof hostEffectiveSettingsReadV10,
+  typeof hostEffectiveSettingsReadV11
+>({
+  from: hostEffectiveSettingsReadV10.schemaVersion,
+  to: hostEffectiveSettingsReadV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 /** Locale-independent UTF-16 code-unit string comparator. */

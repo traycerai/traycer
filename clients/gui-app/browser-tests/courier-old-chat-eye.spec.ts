@@ -1,96 +1,21 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import {
+  CHAT_ID,
+  NEW_ROW,
+  OLD_CHAT_EYE_USE,
+  OLD_ROW,
+  REASON,
+  expectDrawn,
+  eye,
+  openOldChat,
+  paneTopPadding,
+  shot,
+  watchText,
+} from "./support/courier-old-chat-eye.ts";
+import { nextFrames } from "./support/fixtures.ts";
 
-// An old migrated bot chat, drawn as the real chat tile
-// (`src/__tests__/browser/courier-old-chat-eye.tsx`). `?history=` is what the
-// chat's host states about its old conversation. While nothing has been sent
-// since the update the bots view draws the same classic rows as the Detailed
-// view, so the chat offers no switch; her first message folds it and the eye
-// comes. Each step keeps a full screenshot in the test's output.
-
-test.use({
-  colorScheme: "light",
-  deviceScaleFactor: 1,
-  viewport: { width: 1280, height: 800 },
-});
-
-const REASON = "Send a message to switch to Focused view";
-const OLD_ROW = "Thanks. Summarise what we did.";
-const NEW_ROW = "Now add a tag to it";
-const CHAT_ID = "chat-old-chat-eye";
-
-async function openOldChat(
-  page: Page,
-  history: "new" | "unfolded" | "folded" | "none",
-  waitFor: string | null,
-  extra: string,
-): Promise<void> {
-  await page.goto(
-    `${fixture("courier-old-chat-eye")}?history=${history}${extra}`,
-  );
-  await expect(page.getByTestId("chat-tile")).toBeVisible();
-  await page.waitForFunction(() => window.__eyeProbe?.ready === true);
-  if (waitFor !== null) {
-    await expect(page.getByText(waitFor, { exact: true })).toBeVisible();
-  }
-}
-
-async function shot(
-  page: Page,
-  testInfo: TestInfo,
-  name: string,
-): Promise<void> {
-  await page.screenshot({
-    path: testInfo.outputPath(`${name}.png`),
-    fullPage: true,
-  });
-}
-
-/**
- * The row is painted where the person can see it: inside the window and not
- * faded out. `toBeVisible` alone also passes for text that is transparent or
- * scrolled out of the window.
- */
-async function expectDrawn(page: Page, text: string): Promise<void> {
-  const row = page.getByText(text, { exact: true });
-  await expect(row).toBeVisible();
-  await expect
-    .poll(
-      () =>
-        row.evaluate((element) => {
-          const box = element.getBoundingClientRect();
-          let opacity = 1;
-          for (
-            let node: Element | null = element;
-            node !== null;
-            node = node.parentElement
-          ) {
-            opacity *= Number.parseFloat(getComputedStyle(node).opacity);
-          }
-          return (
-            box.height > 0 &&
-            box.bottom > 0 &&
-            box.top < window.innerHeight &&
-            opacity > 0.99
-          );
-        }),
-      { timeout: 5_000 },
-    )
-    .toBe(true);
-}
-
-function eye(page: Page) {
-  return page.getByTestId("courier-detailed-view-toggle");
-}
-
-/** The pane's top padding in px: the eye keeps no room at the top, so 0. */
-function paneTopPadding(page: Page): Promise<number> {
-  return page
-    .locator("[data-chat-pane]")
-    .first()
-    .evaluate((pane) => Number.parseFloat(getComputedStyle(pane).paddingTop));
-}
+test.use(OLD_CHAT_EYE_USE);
 
 test("unfolded opens as the conversation with every old row drawn: disabled eye, and the pane keeps no top inset for it", async ({
   page,
@@ -330,3 +255,83 @@ test.describe("the phone drawer's Detailed view row, read from the tile's own se
     );
   });
 });
+
+for (const history of ["loaded", "paged"]) {
+  test(`a message link reveals a worker reply omitted from Focused (${history})`, async ({
+    page,
+  }, testInfo) => {
+    await openOldChat(
+      page,
+      "new",
+      null,
+      history === "paged" ? "&long=1&worker&ahead=4" : "&long=1&worker",
+    );
+    const pane = page.getByTestId("chat-messages-scroll");
+    await expect(eye(page)).toHaveAccessibleName("Detailed view");
+    await expect(pane.getByText("Checked step 8:")).toBeInViewport();
+    const target = pane.getByText(
+      "Follow-up step 1: verify the tag and branch list.",
+    );
+    await expect(target).toHaveCount(0);
+    await page.evaluate(() => window.__eyeProbe?.jumpTo("message-new-extra-1"));
+    await expect(eye(page)).toHaveAccessibleName("Leave detailed view");
+    await expect(target).toBeInViewport();
+    await nextFrames(page, 20);
+    await expect(target).toBeInViewport();
+    const row = pane.locator(
+      '[data-message-id="message-new-extra-1"][data-navigation-highlighted]',
+    );
+    const insets = await row.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const ring = getComputedStyle(element, "::after");
+      return {
+        highlight: [ring.left, ring.right],
+        content: [style.paddingLeft, style.paddingRight],
+      };
+    });
+    expect(insets.highlight).toEqual(insets.content);
+    await shot(page, testInfo, "worker-reply-in-detailed");
+  });
+}
+
+for (const kind of ["agent", "set-aside"] as const) {
+  test(
+    "late dock: updating becomes " + kind + " without mounting an editor",
+    async ({ page }) => {
+      await openOldChat(
+        page,
+        "unfolded",
+        null,
+        "&uneven=32&lateKind=updating&afterKind=" + kind,
+      );
+      const pane = page.getByTestId("chat-messages-scroll");
+      await expect(
+        page.getByText(/is read-only until its update finishes/),
+      ).toBeVisible();
+      await expect(
+        pane.getByText("Question 31:", { exact: false }),
+      ).toBeInViewport();
+      const frames = await watchText(page);
+      await page.evaluate(() =>
+        window.__eyeProbe?.settleHistory("unfolded", false),
+      );
+      await expect(
+        page.getByText(
+          kind === "agent"
+            ? /Workers take their work/
+            : /couldn't be updated to the new version/,
+        ),
+      ).toBeVisible();
+      await nextFrames(page, 15);
+      await expect(
+        page.getByTestId("chat-tile").locator('[contenteditable="true"]'),
+      ).toHaveCount(0);
+      expect(
+        await pane.evaluate((el) =>
+          Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop),
+        ),
+      ).toBeLessThanOrEqual(2);
+      await frames();
+    },
+  );
+}

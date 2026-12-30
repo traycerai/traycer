@@ -1,3 +1,4 @@
+import type { MessageSegment } from "@/stores/composer/chat-store";
 import { peerSenderTitle } from "@traycer/protocol/agent/agent-sender-reservation";
 import { displayTitle } from "@/lib/display-title";
 
@@ -18,6 +19,9 @@ export const NO_EXCHANGE_PEERS: CourierExchangePeers = new Map();
  * to or came from, by id, once each, in order.
  */
 export interface CourierExchange {
+  /** A received row has no tool segment. If it took in sends, keep their
+   * projected line so a jump can still reach the exchange. */
+  readonly send?: MessageSegment;
   readonly direction: "sent" | "received" | "both";
   readonly peers: ReadonlyArray<string>;
   /** How many messages the line stands for, at least one. */
@@ -36,6 +40,11 @@ export interface CourierExchange {
    * send with no receipt.
    */
   readonly messageId: string | null;
+  /** The receipt's own peer, which can be a thread grouped under a bot. */
+  readonly receiptPeer?: {
+    readonly agentId: string;
+    readonly direction: "sent" | "received";
+  };
 }
 
 const exchanges = new WeakMap<object, CourierExchange>();
@@ -79,17 +88,19 @@ export function joinedExchange(
 ): CourierExchange | null {
   const oneWay = line.direction === next.direction && line.direction !== "both";
   if (!oneWay && !samePeers(line.peers, next.peers)) return null;
+  // A send with no receipt can open at the next one, in the same conversation.
+  const receipt =
+    line.messageId !== null || line.peers[0] !== next.peers[0] ? line : next;
   return {
     direction: line.direction === next.direction ? line.direction : "both",
     peers: joinedExchangePeers(line.peers, next.peers),
     messages: line.messages + next.messages,
     failed: line.failed + next.failed,
     failedPeers: joinedExchangePeers(line.failedPeers, next.failedPeers),
-    // A send with no receipt is nowhere to open at, so the run opens at the
-    // next message with one, when it is in the same chat's conversation.
-    messageId:
-      line.messageId ??
-      (next.peers[0] === line.peers[0] ? next.messageId : null),
+    messageId: receipt.messageId,
+    ...(receipt.receiptPeer === undefined
+      ? {}
+      : { receiptPeer: receipt.receiptPeer }),
   };
 }
 

@@ -1,3 +1,4 @@
+import { clientFloorRefusal } from "@/components/host/__tests__/client-floor-fixture";
 import { EpicSurfaceActiveContext } from "@/components/epic-tabs/epic-surface-route-context";
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -604,6 +605,7 @@ class RecordingRemoteHostMessenger extends RemoteHostMessenger<
 const emitRowChanged = vi.hoisted(() => ({ run: () => undefined }));
 
 interface InstalledStreams {
+  readonly refuseClient: (index: number, withFloor: boolean) => void;
   /** How many sessions have opened both lanes. */
   readonly opened: () => number;
   readonly currentIndex: () => number;
@@ -652,6 +654,27 @@ function installStreams(): InstalledStreams {
     return driver;
   };
   return {
+    refuseClient: (index, withFloor) => {
+      const refusal = clientFloorRefusal();
+      const status = driverAt(index).statusCallbacks();
+      status.onConnectionStatus(
+        "closed",
+        {
+          kind: "fatalError",
+          details: withFloor
+            ? refusal
+            : {
+                code: refusal.code,
+                reason: refusal.reason,
+                incompatibleMethods: null,
+                upgradeGuidance: refusal.upgradeGuidance,
+              },
+          signInVerdict: null,
+        },
+        null,
+        null,
+      );
+    },
     opened: () => opened,
     currentIndex: () => {
       const index = drivers.length - 1;
@@ -952,6 +975,29 @@ describe("a task tab whose computer falls below the minimum host version", () =>
     expect(screen.queryByText(/Couldn't load this task/)).toBeNull();
     expect(screen.queryByTestId("tile-canvas-stub")).toBeNull();
   });
+
+  it.each([true, false])(
+    "keeps the original task and offers an app update when the next computer refuses this client (with floor: %s)",
+    async (withFloor) => {
+      const streams = installStreams();
+      publishTabRow("2.0.0");
+      const view = renderFollowingTab(new QueryClient());
+      await waitFor(() => expect(streams.opened()).toBe(1));
+      streams.deliverSnapshot(0);
+      await waitForTaskShown();
+      const original = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      view.moveTo(TAB_HOST_ID);
+      await waitFor(() => expect(streams.opened()).toBe(2));
+      act(() => streams.refuseClient(1, withFloor));
+      const card = await screen.findByTestId("epic-repoint-failure");
+      expect(within(card).getByText("Your app is too old")).toBeTruthy();
+      expect(within(card).getByRole("button", { name: "Reload" })).toBeTruthy();
+      expect(
+        within(card).getByRole("button", { name: "Open on original host" }),
+      ).toBeTruthy();
+      expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).toBe(original);
+    },
+  );
 
   it("shows Update now alone when the tab never had a session to go back to", async () => {
     installStreams();

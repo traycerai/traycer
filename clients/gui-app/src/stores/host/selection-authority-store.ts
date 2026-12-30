@@ -1,9 +1,12 @@
 import { create } from "zustand";
-import type {
-  HostLeaseSnapshot,
-  NoPeerPresentation,
-  SelectionFleetMembership,
-  ServingPeer,
+import {
+  leaseEquals,
+  servingPeerEquals,
+  type EditorRecovery,
+  type HostLeaseSnapshot,
+  type NoPeerPresentation,
+  type SelectionFleetMembership,
+  type ServingPeer,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { SelectionKernelSnapshot } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
 import {
@@ -60,7 +63,17 @@ export interface SelectionAuthorityStoreState {
    * this machine's own host).
    */
   readonly returnWatchHostIds: readonly string[];
-  readonly applyKernelSnapshot: (snapshot: SelectionKernelSnapshot) => void;
+  readonly editorRecoveries: readonly EditorRecovery[];
+  /** Unlike snapshotViewerGeneration, only advanced by a snapshot, never by retirement. */
+  readonly projectionScope: {
+    readonly viewer: number;
+    readonly attachment: symbol;
+  } | null;
+  readonly applyKernelSnapshot: (
+    snapshot: SelectionKernelSnapshot & {
+      readonly settledAttachment?: symbol | null;
+    },
+  ) => void;
   readonly noteOwnTargetHost: (
     hostId: string,
     viewerKey: string,
@@ -74,6 +87,7 @@ export interface SelectionAuthorityStoreState {
 }
 
 const DETACHED = {
+  projectionScope: null,
   attached: false,
   fleetMembership: undefined,
   targetHostId: null,
@@ -88,6 +102,7 @@ const DETACHED = {
   ownTargetHostId: null as string | null,
   registeredTargetHostId: null as string | null,
   returnWatchHostIds: [] as readonly string[],
+  editorRecoveries: [] as readonly EditorRecovery[],
 };
 
 function resolveRegisteredTargetHostId(
@@ -147,6 +162,70 @@ function nextAttachedRetiredDeparted(
   return filterRetiredDepartedHostIds(priorRetired, departed, snapshot.leases);
 }
 
+function sameList<T>(
+  a: readonly T[],
+  b: readonly T[],
+  equal: (l: T, r: T) => boolean,
+): boolean {
+  return (
+    a === b ||
+    (a.length === b.length && a.every((item, i) => equal(item, b[i])))
+  );
+}
+
+function sameIds(a: readonly string[], b: readonly string[]): boolean {
+  return sameList(a, b, Object.is);
+}
+
+function sameLeases(
+  a: readonly HostLeaseSnapshot[],
+  b: readonly HostLeaseSnapshot[],
+): boolean {
+  return sameList(a, b, leaseEquals);
+}
+
+function withinAttachment(
+  state: SelectionAuthorityStoreState,
+  snapshot: SelectionKernelSnapshot,
+  viewer: number,
+  attachment: symbol | null,
+) {
+  if (!snapshot.attached || attachment === null) return null;
+  const scope = state.projectionScope;
+  if (
+    scope?.attachment === attachment &&
+    scope.viewer === viewer &&
+    state.fleetMembership?.accountId === snapshot.fleetMembership?.accountId
+  )
+    return scope;
+  return { viewer, attachment };
+}
+
+function sameMembership(
+  a: SelectionFleetMembership | undefined,
+  b: SelectionFleetMembership | undefined,
+): boolean {
+  return (
+    a === b ||
+    (a !== undefined &&
+      b !== undefined &&
+      a.accountId === b.accountId &&
+      a.complete === b.complete &&
+      sameIds(a.hostIds, b.hostIds))
+  );
+}
+
+export function sameRecoveries(
+  a: readonly EditorRecovery[],
+  b: readonly EditorRecovery[],
+): boolean {
+  return sameList(
+    a,
+    b,
+    (l, r) => l.hostId === r.hostId && l.deadline === r.deadline,
+  );
+}
+
 export const useSelectionAuthorityStore =
   create<SelectionAuthorityStoreState>()((set) => ({
     ...DETACHED,
@@ -160,20 +239,54 @@ export const useSelectionAuthorityStore =
           snapshot.targetHostId !== null &&
           state.targetHostId === snapshot.targetHostId;
         const departed = snapshot.departedHostIds ?? [];
+        const retired = nextAttachedRetiredDeparted(
+          state,
+          snapshot,
+          viewerGeneration,
+        );
+        const watched = snapshot.returnWatchHostIds ?? [];
+        const recoveries = snapshot.editorRecoveries ?? [];
+        const projectionScope = withinAttachment(
+          state,
+          snapshot,
+          viewerGeneration,
+          snapshot.settledAttachment ?? null,
+        );
+        // Desktop IPC clones even the slices that did not change.
+        function retain<T>(
+          previous: T,
+          next: T,
+          equal: (a: T, b: T) => boolean,
+        ): T {
+          return projectionScope !== null &&
+            projectionScope === state.projectionScope &&
+            equal(previous, next)
+            ? previous
+            : next;
+        }
         return {
+          projectionScope,
           attached: snapshot.attached,
-          fleetMembership: snapshot.fleetMembership,
+          fleetMembership: retain(
+            state.fleetMembership,
+            snapshot.fleetMembership,
+            sameMembership,
+          ),
           targetHostId: snapshot.targetHostId,
           effectiveHostId: snapshot.effectiveHostId,
-          servingPeer: snapshot.servingPeer,
+          servingPeer: retain(
+            state.servingPeer,
+            snapshot.servingPeer,
+            servingPeerEquals,
+          ),
           noPeerPresentation: snapshot.noPeerPresentation,
-          leases: snapshot.leases,
-          departedHostIds: departed,
+          leases: retain(state.leases, snapshot.leases, sameLeases),
+          departedHostIds: retain(state.departedHostIds, departed, sameIds),
           snapshotViewerGeneration: viewerGeneration,
-          retiredDepartedHostIds: nextAttachedRetiredDeparted(
-            state,
-            snapshot,
-            viewerGeneration,
+          retiredDepartedHostIds: retain(
+            state.retiredDepartedHostIds,
+            retired,
+            sameIds,
           ),
           targetObservationViewerKey: sameTarget
             ? state.targetObservationViewerKey
@@ -186,7 +299,16 @@ export const useSelectionAuthorityStore =
             sameTarget && state.registeredTargetHostId === snapshot.targetHostId
               ? state.registeredTargetHostId
               : null,
-          returnWatchHostIds: snapshot.returnWatchHostIds ?? [],
+          returnWatchHostIds: retain(
+            state.returnWatchHostIds,
+            watched,
+            sameIds,
+          ),
+          editorRecoveries: retain(
+            state.editorRecoveries,
+            recoveries,
+            sameRecoveries,
+          ),
         };
       });
     },
@@ -326,3 +448,10 @@ export function readEffectiveHostIdSnapshot(): string | null {
 export function readServingPeerSnapshot(): ServingPeer | null {
   return useSelectionAuthorityStore.getState().servingPeer;
 }
+
+/** The read-only Zustand API for selectors with a value comparator. */
+export const selectionAuthorityReader = {
+  getState: useSelectionAuthorityStore.getState,
+  getInitialState: useSelectionAuthorityStore.getInitialState,
+  subscribe: useSelectionAuthorityStore.subscribe,
+};

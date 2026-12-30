@@ -292,6 +292,8 @@ export interface SelectionSessionEvidence {
   hostId: string;
   sessionId: string;
   transition: "established" | "lost";
+  /** The relay client retired its still-healthy socket after the last reader left. */
+  idleRetirement?: true;
   hostSignIn?: HostSignIn;
   transportKind: SelectionTransportKind;
   /** Null means a legacy host was authenticated. Absence is unscoped proof. */
@@ -443,6 +445,7 @@ export interface SelectionNobodySignedInEvidence {
  * is dropped with a debug log, never an error.
  */
 export type SelectionEvidenceReport =
+  | { kind: "relay-demand"; hostId: string; at: number }
   | SelectionDialEvidence
   | SelectionSessionEvidence
   | SelectionCompatEvidence
@@ -480,6 +483,8 @@ export function parseSelectionEvidenceReport(
   if (typeof hostId !== "string" || !isFiniteNumber(at)) return null;
   const transportKind = parseTransportKind(record["transportKind"]);
   switch (record["kind"]) {
+    case "relay-demand":
+      return { kind: "relay-demand", hostId, at };
     case "dial": {
       const attemptId = record["attemptId"];
       if (typeof attemptId !== "string") return null;
@@ -537,6 +542,11 @@ export function parseSelectionEvidenceReport(
         hostId,
         sessionId,
         transition,
+        ...(transition === "lost" &&
+        transportKind === "remote-relay" &&
+        record["idleRetirement"] === true
+          ? { idleRetirement: true as const }
+          : {}),
         transportKind,
         ...(transition === "established" &&
         (hostInstanceId === null || isHostInstanceId(hostInstanceId))
@@ -971,6 +981,29 @@ function readReturnWatches(value: unknown): {
   return returnWatchHostIds === null ? {} : { returnWatchHostIds };
 }
 
+/** A session-loss deadline. Only the authority advances the clock. */
+export interface EditorRecovery {
+  readonly hostId: string;
+  readonly deadline: number;
+}
+
+function readEditorRecoveries(value: unknown): {
+  editorRecoveries?: readonly EditorRecovery[];
+} {
+  if (
+    !Array.isArray(value) ||
+    !value.every(
+      (item): item is EditorRecovery =>
+        isRecord(item) &&
+        typeof item.hostId === "string" &&
+        typeof item.deadline === "number" &&
+        Number.isFinite(item.deadline),
+    )
+  )
+    return {};
+  return { editorRecoveries: value };
+}
+
 /**
  * THE selection event (authority → windows): one composite, revisioned,
  * self-contained snapshot of the whole selection tuple. One event kind
@@ -997,6 +1030,8 @@ export interface SelectionChange {
    * local computer has its own transport. Absent when there is none.
    */
   returnWatchHostIds?: readonly string[];
+  /** A lost session still within its return window. For existing views only. */
+  editorRecoveries?: readonly EditorRecovery[];
   fleetMembership?: SelectionFleetMembership;
   /**
    * The engine's automatic target: the local host when registered (M5), or
@@ -1045,6 +1080,7 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
       : {}),
     ...readDepartures(record.departedHostIds),
     ...readReturnWatches(record.returnWatchHostIds),
+    ...readEditorRecoveries(record.editorRecoveries),
     ...readFleetMembership(record.fleetMembership),
     targetHostId,
     effectiveHostId,
@@ -1070,6 +1106,8 @@ export function parseSelectionChange(raw: unknown): SelectionChange | null {
 export interface SelectionAuthoritySnapshot {
   departedHostIds?: readonly string[];
   returnWatchHostIds?: readonly string[];
+  /** A lost session still within its return window. For existing views only. */
+  editorRecoveries?: readonly EditorRecovery[];
   fleetMembership?: SelectionFleetMembership;
   contractVersion: number;
   revision: number;
@@ -1181,6 +1219,7 @@ export function parseSelectionAttachResult(
       snapshot: {
         ...readDepartures(snapshot.departedHostIds),
         ...readReturnWatches(snapshot.returnWatchHostIds),
+        ...readEditorRecoveries(snapshot.editorRecoveries),
         ...readFleetMembership(snapshot.fleetMembership),
         contractVersion: snapshot["contractVersion"],
         revision: snapshot["revision"],

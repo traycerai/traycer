@@ -57,6 +57,7 @@ export interface ArtifactIndexTree {
    * are held for their totals alone.
    */
   readonly setWindow: (window: IndexLevelWindow | null) => void;
+  readonly holdRows?: (keys: readonly string[]) => void;
 }
 
 const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
@@ -121,7 +122,9 @@ export function useArtifactIndexTree(
   );
   const layout = useMemo(
     () =>
-      writes.overlay.size === 0
+      writes.overlay.size === 0 &&
+      writes.deletedIds.size === 0 &&
+      writes.created.size === 0
         ? servedLayout
         : layoutArtifactIndexTree(levels, { ...servedView, writes }, start),
     [servedLayout, levels, servedView, writes, start],

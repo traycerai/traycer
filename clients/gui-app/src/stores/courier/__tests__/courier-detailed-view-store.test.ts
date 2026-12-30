@@ -35,7 +35,20 @@ function seed(state: Stored): void {
   localStorage.setItem(KEY, JSON.stringify({ state, version: 1 }));
 }
 
-/** A reload: a fresh module graph over the same storage. */
+// These hooks have a large graph of their own, so every reload below shares one
+// copy of them. The one module in it that reads the store under test is left
+// out: the copy would keep a store of its own.
+vi.mock("@/lib/chats/transcript-index-to-open", () => ({
+  transcriptIndexToOpen: () => {
+    throw new Error("This test opens no transcript");
+  },
+}));
+const historyFact = await vi.hoisted(
+  () => import("@/components/courier/chat-history-fact"),
+);
+vi.mock("@/components/courier/chat-history-fact", () => historyFact);
+
+/** A reload: a fresh copy of the store's modules over the same storage. */
 async function loadStore(): Promise<StoreModule> {
   vi.resetModules();
   return import("../courier-detailed-view-store");
@@ -410,5 +423,60 @@ describe("courier detailed view store: a view pick storage refused", () => {
     expect(stored()?.conversationChatIds).toEqual({ "chat-x": true });
     expect(viewOf(store, "chat-x")).toBe(false);
     expect(viewOf(store, "chat-y")).toBe(true);
+  });
+});
+
+describe("which change of view actually landed", () => {
+  it("leaves the preference stores idle until a chat can switch views", async () => {
+    const store = await loadStore();
+    const { result, rerender } = renderHook(
+      (enabled: boolean) => ({
+        key: store.useLandedViewPick("c", false, enabled),
+        choice: store.useCourierViewChoiceWhen("c", enabled),
+        detailed: store.useDefaultDetailedViewWhen(enabled),
+      }),
+      { initialProps: false },
+    );
+    const dormant = result.current;
+    act(() => {
+      store.setDefaultDetailedView(true);
+      store.setCourierDetailedView("c", true);
+    });
+    expect(result.current).toBe(dormant);
+    rerender(true);
+    expect(result.current).toEqual({
+      key: 0,
+      choice: "detailed",
+      detailed: true,
+    });
+    act(() => store.setCourierDetailedView("c", false));
+    expect(result.current.choice).toBe("conversation");
+  });
+  it("waits for the chosen rows, forgets a reversed pick, and ignores rehydration", async () => {
+    const store = await loadStore();
+    const { result, rerender } = renderHook(
+      (focused: boolean) => store.useLandedViewPick("c", focused, true),
+      { initialProps: true },
+    );
+    act(() => store.setCourierDetailedView("c", true));
+    expect(result.current).toBe(0);
+    act(() => store.setCourierDetailedView("c", false));
+    rerender(true);
+    expect(result.current).toBe(0);
+    await act(() => anotherWindowWrote({ detailedChatIds: { c: true } }));
+    rerender(false);
+    expect(result.current).toBe(0);
+    act(() => store.setCourierDetailedView("c", false));
+    expect(result.current).toBe(0);
+    rerender(true);
+    expect(result.current).toBe(1);
+    // Further facts can change the drawn view without another pick.
+    rerender(false);
+    rerender(true);
+    expect(result.current).toBe(1);
+    expect(stored()).toEqual({
+      detailedChatIds: {},
+      conversationChatIds: { c: true },
+    });
   });
 });

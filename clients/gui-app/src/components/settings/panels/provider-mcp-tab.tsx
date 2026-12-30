@@ -62,6 +62,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-dialog";
 import { useProvidersMcpList } from "@/hooks/providers/use-providers-mcp-list-query";
 import {
+  type McpMutateVariables,
   useProvidersMcpApplyRemedy,
   useProvidersMcpMutate,
 } from "@/hooks/providers/use-providers-mcp-mutate-mutation";
@@ -442,11 +443,11 @@ function ProviderMcpTabBody(props: {
   // Hoisted out of JSX: `eslint --fix` (react/jsx-no-leaked-render) rewrites a
   // logical `&&` inside a JSX attribute into `cond ? value : null`, which makes
   // this `boolean | null` and fails the dialog's `isPending: boolean` prop.
-  const deleteDialogPending = mutate.isPending && deleteTarget !== null;
+  const deleteDialogPending =
+    deleteTarget !== null && pendingServerNames.has(deleteTarget);
   // One of the person's settings: the host forwards Remove as the item's
   // delete, so the confirmation names where it really goes.
   const deleteTargetPersonal = usePersonalEntryApplied(
-    "mcp",
     providerId === "antigravity" ? null : deleteTarget,
     effectiveScope,
   );
@@ -518,16 +519,45 @@ function ProviderMcpTabBody(props: {
     (serverName: string) => {
       markPending(serverName, true);
       clearRowError(serverName);
-      discover.mutate(
-        { ...scopeTuple, serverName, forceRefresh: true },
-        {
-          onSettled: () => {
-            markPending(serverName, false);
-          },
-        },
-      );
+      // The discovery hook reports the failure.
+      void discover
+        .mutateAsync({ ...scopeTuple, serverName, forceRefresh: true })
+        .catch(() => undefined)
+        .finally(() => markPending(serverName, false));
     },
     [clearRowError, discover, markPending, scopeTuple],
+  );
+
+  // The observer follows the latest press. Each row must finish its own work.
+  const writeRow = useCallback(
+    async (
+      name: string,
+      mutations: readonly McpMutateVariables["mutation"][],
+    ) => {
+      markPending(name, true);
+      clearRowError(name);
+      try {
+        for (const mutation of mutations) {
+          await mutate.mutateAsync({
+            ...scopeTuple,
+            mutation,
+            suppressToast: true,
+          });
+        }
+        return true;
+      } catch (error) {
+        if (isProviderNativeRpcError(error)) {
+          setRowError(
+            name,
+            nativeErrorMessage(error.nativeCode, error.nativeDetail),
+          );
+        }
+        return false;
+      } finally {
+        markPending(name, false);
+      }
+    },
+    [clearRowError, markPending, mutate, scopeTuple, setRowError],
   );
 
   const handleToggleServer = useCallback(
@@ -555,38 +585,15 @@ function ProviderMcpTabBody(props: {
         });
         return;
       }
-      markPending(server.name, true);
-      clearRowError(server.name);
-      mutate.mutate(
-        {
-          ...scopeTuple,
-          mutation: { action: "toggleServer", name: server.name, enabled },
-          suppressToast: true,
-        },
-        {
-          onError: (error) => {
-            if (isProviderNativeRpcError(error)) {
-              setRowError(
-                server.name,
-                nativeErrorMessage(error.nativeCode, error.nativeDetail),
-              );
-            }
-          },
-          onSettled: () => {
-            markPending(server.name, false);
-          },
-        },
-      );
+      void writeRow(server.name, [
+        { action: "toggleServer", name: server.name, enabled },
+      ]);
     },
     [
       canApplyRemedy,
       capabilities.actionScopes.applyRemedy,
-      clearRowError,
       confirmationScope,
-      markPending,
-      mutate,
-      scopeTuple,
-      setRowError,
+      writeRow,
     ],
   );
 
@@ -650,67 +657,28 @@ function ProviderMcpTabBody(props: {
 
   const handleToggleTool = useCallback(
     (serverName: string, toolName: string, enabled: boolean) => {
-      markPending(serverName, true);
-      clearRowError(serverName);
-      mutate.mutate(
-        {
-          ...scopeTuple,
-          mutation: {
-            action: "toggleTool",
-            serverName,
-            toolName,
-            enabled,
-          },
-          suppressToast: true,
-        },
-        {
-          onError: (error) => {
-            if (isProviderNativeRpcError(error)) {
-              setRowError(
-                serverName,
-                nativeErrorMessage(error.nativeCode, error.nativeDetail),
-              );
-            }
-          },
-          onSettled: () => {
-            markPending(serverName, false);
-          },
-        },
-      );
+      void writeRow(serverName, [
+        { action: "toggleTool", serverName, toolName, enabled },
+      ]);
     },
-    [clearRowError, markPending, mutate, scopeTuple, setRowError],
+    [writeRow],
   );
 
   const handleToggleAllTools = useCallback(
-    async (server: ProviderMcpServer, enabled: boolean) => {
-      markPending(server.name, true);
-      clearRowError(server.name);
-      try {
-        for (const tool of server.tools) {
-          if (tool.readOnly || tool.enabled === enabled) continue;
-          await mutate.mutateAsync({
-            ...scopeTuple,
-            mutation: {
-              action: "toggleTool",
-              serverName: server.name,
-              toolName: tool.name,
-              enabled,
-            },
-            suppressToast: true,
-          });
-        }
-      } catch (error) {
-        if (isProviderNativeRpcError(error)) {
-          setRowError(
-            server.name,
-            nativeErrorMessage(error.nativeCode, error.nativeDetail),
-          );
-        }
-      } finally {
-        markPending(server.name, false);
-      }
+    (server: ProviderMcpServer, enabled: boolean) => {
+      void writeRow(
+        server.name,
+        server.tools
+          .filter((tool) => !tool.readOnly && tool.enabled !== enabled)
+          .map((tool) => ({
+            action: "toggleTool",
+            serverName: server.name,
+            toolName: tool.name,
+            enabled,
+          })),
+      );
     },
-    [clearRowError, markPending, mutate, scopeTuple, setRowError],
+    [writeRow],
   );
 
   const handleAuth = useCallback(
@@ -786,47 +754,18 @@ function ProviderMcpTabBody(props: {
     ],
   );
 
-  const handleDelete = useCallback(() => {
+  const handleDelete = useCallback(async () => {
     if (deleteTarget === null) return;
     const name = deleteTarget;
-    markPending(name, true);
-    clearRowError(name);
-    mutate.mutate(
-      {
-        ...scopeTuple,
-        mutation: { action: "remove", name },
-        suppressToast: true,
-      },
-      {
-        onError: (error) => {
-          if (isProviderNativeRpcError(error)) {
-            setRowError(
-              name,
-              nativeErrorMessage(error.nativeCode, error.nativeDetail),
-            );
-          }
-        },
-        onSuccess: () =>
-          setAddedForLogin((previous) => {
-            const next = new Map(previous);
-            next.delete(rowKey(name));
-            return next;
-          }),
-        onSettled: () => {
-          markPending(name, false);
-          setDeleteTarget(null);
-        },
-      },
-    );
-  }, [
-    clearRowError,
-    deleteTarget,
-    rowKey,
-    markPending,
-    mutate,
-    scopeTuple,
-    setRowError,
-  ]);
+    if (await writeRow(name, [{ action: "remove", name }])) {
+      setAddedForLogin((previous) => {
+        const next = new Map(previous);
+        next.delete(rowKey(name));
+        return next;
+      });
+    }
+    setDeleteTarget((current) => (current === name ? null : current));
+  }, [deleteTarget, rowKey, writeRow]);
 
   // A freshly added folder is what the user just went looking for, so it
   // becomes the selection - otherwise the picker closes back onto Global and
@@ -957,7 +896,7 @@ function ProviderMcpTabBody(props: {
       ) : null}
 
       <McpServerList
-        markTarget={{ entryKind: "mcp", providerId, scope: effectiveScope }}
+        markTarget={{ providerId, scope: effectiveScope }}
         canAdd={canAddEffective}
         onAdd={() => {
           setAddOpen(true);
@@ -1033,9 +972,7 @@ function ProviderMcpTabBody(props: {
           });
         }}
         onToggleTool={handleToggleTool}
-        onToggleAllTools={(server, enabled) => {
-          void handleToggleAllTools(server, enabled);
-        }}
+        onToggleAllTools={handleToggleAllTools}
         onAuth={handleAuth}
         onDelete={setDeleteTarget}
       />
@@ -1067,7 +1004,7 @@ function ProviderMcpTabBody(props: {
         cascadeSummary={null}
         actionLabel="Remove"
         isPending={deleteDialogPending}
-        onConfirm={handleDelete}
+        onConfirm={() => void handleDelete()}
       />
 
       <McpConfirmationDialog
@@ -1724,7 +1661,6 @@ function McpServerRow(props: {
   // One of the person's settings: the host forwards only Remove and the
   // tool switches for it, so turning the server on or off is the dashboard's.
   const personal = usePersonalEntryApplied(
-    "mcp",
     props.markTarget.providerId === "antigravity" ? null : server.name,
     props.markTarget.scope,
   );

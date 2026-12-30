@@ -26,7 +26,7 @@ import { useHostSessionConnectivity } from "@/lib/host/session-connectivity";
 import { StatusBarKeybindingBridge } from "@/components/layout/status-bar/status-bar-keybinding-bridge";
 import { ClockSkewBanner } from "@/components/layout/clock-skew-banner";
 import { SignInStorageBanner } from "@/components/layout/sign-in-storage-banner";
-import { useMobileHistorySwipes } from "@/components/layout/shell/use-mobile-history-swipes";
+import { useMobileEdgeSwipes } from "@/components/layout/shell/use-mobile-edge-swipes";
 import { useSystemBack } from "@/components/layout/shell/use-system-back";
 import { AppStatusBar } from "@/components/layout/status-bar/app-status-bar";
 import { MobileAppStatusBar } from "@/components/layout/status-bar/mobile-app-status-bar";
@@ -88,14 +88,11 @@ function AppShellBody(props: AppShellProps) {
   // above rather than on the field itself. Self-gated on the mobile-app product
   // flag, so desktop attaches nothing.
   useDragToDismissKeyboard();
-  // App-wide for the same reason: the swipe answers wherever the user is, and
-  // the surface it navigates away from has no say in it. Self-gated on the
-  // mobile-app product flag, so desktop attaches nothing and keeps its arrows.
-  // Renders nothing until a swipe is actually in flight.
-  const historySwipeTransition = useMobileHistorySwipes();
+  // App-wide for the same reason: the swipe answers wherever the user is.
+  // Self-gated on the mobile-app product flag, so desktop attaches nothing.
+  useMobileEdgeSwipes();
   // The OS back request, where the shell raises one (Android's key and system
-  // gesture, which never reach the swipe above as a touch). Walks the same
-  // history through the same `goBack`. Self-gated on the shell capability, so
+  // gesture, which never reach the swipe above as a touch). Self-gated on the shell capability, so
   // every other shell attaches nothing.
   useSystemBack();
   // Read ONCE, here, and handed both to the strip that renders it and to the
@@ -232,7 +229,6 @@ function AppShellBody(props: AppShellProps) {
                   were copied from. Inside the column rather than portalled,
                   because they are this screen leaving rather than a layer
                   over the app. */}
-                {historySwipeTransition}
                 <DesktopHistorySwipes />
               </>
             }

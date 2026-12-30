@@ -1,3 +1,4 @@
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatRequestFieldValue,
   ChatRequestInput,
@@ -18,6 +19,23 @@ export function valueText(
     return option === undefined ? [] : [option.label];
   });
   return [...labels, ...(value.text === null ? [] : [value.text])].join(", ");
+}
+
+/** What a question reads where the person sent the card without answering it. */
+export const NOT_ANSWERED = "Not answered";
+
+/** Whether `value` holds an answer. The host refuses one that does not. */
+export function hasAnswer(value: ChatRequestFieldValue): boolean {
+  return value.optionIds.length > 0 || value.text !== null;
+}
+
+/** What the person answered `field` on a card they sent. */
+export function sentAnswerText(
+  settlement: ChatRequestSettlement,
+  field: RequestField,
+): string {
+  const value = settledFieldValue(settlement, field);
+  return value === null ? NOT_ANSWERED : valueText(field, value);
 }
 
 /** The card's title: the request's own, or its one field's label. */
@@ -73,7 +91,7 @@ export function settledFieldValue(
 /**
  * A settled question's answer per field, as the person's answer bubble says
  * it: what was asked (the title for a one-field question that has one), and
- * what was picked or typed.
+ * what was picked or typed, or that it was left out.
  */
 export function settledAnswerLines(
   input: ChatRequestInput,
@@ -89,7 +107,7 @@ export function settledAnswerLines(
       input.fields.length === 1
         ? (requestTitle(input) ?? field.label)
         : field.label,
-    answer: valueText(field, settledFieldValue(settlement, field)),
+    answer: sentAnswerText(settlement, field),
   }));
 }
 
@@ -107,4 +125,18 @@ export function questionAnswerWords(
           outcomeLook(settlement.outcome).verdict,
         ]
   ).join("\n");
+}
+
+/** Plain text as a composer doc, one paragraph per line. */
+export function docFromText(text: string): JsonContent {
+  return {
+    type: "doc",
+    content: text
+      .split(/\r\n?|\n/)
+      .map((line) =>
+        line.length === 0
+          ? { type: "paragraph" }
+          : { type: "paragraph", content: [{ type: "text", text: line }] },
+      ),
+  };
 }

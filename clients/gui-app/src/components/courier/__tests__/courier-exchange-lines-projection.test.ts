@@ -206,7 +206,6 @@ const marksContext = {
   unseen: null,
   greetedAt: null,
   teamChat: false,
-  group: true,
   authors: null,
   viewerUserId: null,
   ownerUserId: null,
@@ -1199,6 +1198,7 @@ describe("Focused bot exchange line projection", () => {
       failed: 0,
       failedPeers: [],
       messageId: first.id,
+      receiptPeer: { agentId: "agent-a", direction: "received" },
     });
   });
 
@@ -1806,7 +1806,7 @@ describe("Focused bot exchange line projection", () => {
         joinCourierLinesAcrossRows(projected, () => false),
       );
       const marks = marksOf(joined);
-      expect(marks.cardRunTime.get("card-turn")).toBe(
+      expect(marks.cardRunTime.get("card-turn")).toEqual(
         unjoined.cardRunTime.get("card-turn"),
       );
       expect(marks.afterRunEnd.has("next-turn")).toBe(

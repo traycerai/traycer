@@ -8,6 +8,8 @@ import {
 
 import {
   constrainTranscriptRowSliceForPinnedRows,
+  foldedSliceEdges,
+  fillFoldedSlice,
   hasPinnedRowInTranscriptRowSlice,
   planTranscriptRowSlice,
   resolveTranscriptRowSlice,
@@ -22,7 +24,11 @@ import {
   type TranscriptRowSliceBudget,
   type TranscriptRowSliceView,
 } from "@/components/chat/transcript-row-slice";
-import type { TranscriptListRow } from "@/stores/chats/transcript-list-rows";
+import { skeletonEntry } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
+import {
+  unplacedRowKey,
+  type TranscriptListRow,
+} from "@/stores/chats/transcript-list-rows";
 
 const ROW_HEIGHT = 10;
 
@@ -131,6 +137,34 @@ describe("resolveTranscriptRowSlice", () => {
     expect(
       resolveTranscriptRowSlice(rows, { first: edge(5), last: null }),
     ).toMatchObject({ touchesHead: false, touchesTail: true });
+  });
+
+  it("keeps both edges on the lines containing their events when the index arrives", () => {
+    const rows = rowsFor([0, 1, 2, 23, 24, 39, 40]);
+    const targets = new Map([
+      ["row-7", { key: "row-7", line: "row-2", conversation: "a" }],
+      ["row-32", { key: "row-32", line: "row-24", conversation: "b" }],
+    ]);
+    const slice = {
+      first: { ...edge(7), key: unplacedRowKey(7) },
+      last: edge(32),
+    };
+    const skeleton = rowRange(41).map((row) => skeletonEntry(row.key));
+    const edges = foldedSliceEdges(rows, slice, skeleton, targets);
+    const resolved = resolveTranscriptRowSlice(rows, edges);
+    expect(transcriptRowSliceRows(rows, resolved)).toEqual(
+      rowsFor([2, 23, 24]),
+    );
+    const filled = fillFoldedSlice({
+      rows,
+      resolved,
+      budget: budgetFor(1000),
+      heightOf,
+      minimumRows: 5,
+    });
+    expect(transcriptRowSliceRows(rows, filled)).toEqual(
+      rowsFor([1, 2, 23, 24, 39]),
+    );
   });
 
   it("falls back to the nearest ordinal when an edge's row is gone", () => {

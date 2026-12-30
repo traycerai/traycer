@@ -184,8 +184,8 @@ vi.mock("@/lib/epic-selectors", () => {
 
 // A thread's tab reads its name from the task's records; these tests render
 // outside an Epic session and open no thread.
-vi.mock("@/components/epic-canvas/canvas/use-thread-tab-title", () => ({
-  useThreadTabTitle: () => null,
+vi.mock("@/components/epic-canvas/canvas/use-conversation-tab-title", () => ({
+  useConversationTabTitle: () => null,
 }));
 
 // TabItem resolves the tab's bound-host client for terminal renames; these
@@ -381,7 +381,7 @@ function renderTabStripForTab(
   },
   browserSessions: readonly BrowserSessionInfo[],
 ) {
-  renderTabStripWithSession(tab, input, {
+  return renderTabStripWithSession(tab, input, {
     browserSessions,
     session: null,
     additionalTabs: [],
@@ -433,7 +433,7 @@ function renderTabStripWithSession(
   }
   const queryClient = createQueryClient();
   const onSplit = input.onSplit === undefined ? () => undefined : input.onSplit;
-  const strip = (
+  const strip = () => (
     <TabStrip
       epicId="epic-1"
       tabId={VIEW_TAB_ID}
@@ -458,7 +458,7 @@ function renderTabStripWithSession(
       }}
     />
   );
-  render(
+  const tree = () => (
     <QueryClientProvider client={queryClient}>
       <BrowserSessionsContext.Provider
         value={browserSessionsState(browserSessions)}
@@ -469,14 +469,16 @@ function renderTabStripWithSession(
           <TooltipProvider delayDuration={0}>
             <PersonMembersContext.Provider value={terminalDirectoryResolver}>
               <EpicSessionContext.Provider value={session}>
-                {strip}
+                {strip()}
               </EpicSessionContext.Provider>
             </PersonMembersContext.Provider>
           </TooltipProvider>
         </NotificationConsumptionContext.Provider>
       </BrowserSessionsContext.Provider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const mounted = render(tree());
+  return { refreshAuthority: () => mounted.rerender(tree()) };
 }
 
 /** A task pane's strip, with the same split and close-group tools as any other pane. */
@@ -727,12 +729,7 @@ describe("<TabStrip />", () => {
       originHostId: CHAT_TAB.hostId,
       docResident: false,
     });
-    const ahead = chatsAheadOf(
-      [chatRowAhead(record, {})],
-      true,
-      "viewer-1",
-      CHAT_TAB.hostId,
-    );
+    const ahead = chatsAheadOf([chatRowAhead(record, {})], true, "viewer-1");
     if (ahead === null) throw new Error("the row is the viewer's own");
     const actual = await vi.importActual<typeof import("@/lib/epic-selectors")>(
       "@/lib/epic-selectors",
@@ -1262,6 +1259,51 @@ describe("<TabStrip />", () => {
     );
     expect(screen.getByRole("menuitem", { name: "Edit Title" })).not.toBeNull();
   });
+
+  it.each(["Enter", "blur"])(
+    "keeps an open terminal title draft when authority becomes unknown before %s",
+    (action) => {
+      terminalAuthorityState.capability = "capable";
+      terminalAuthorityState.canMutate = true;
+      terminalAuthorityState.viewModel = {
+        displayTitle: "Manual title",
+        manualTitle: "Manual title",
+        activeProcessName: "bun",
+        liveCwd: "/repo/live",
+      };
+      const mounted = renderTabStripForTab(
+        TERMINAL_TAB,
+        {
+          onClose: () => undefined,
+          onPromotePreview: () => undefined,
+          onOpenBlankTab: () => undefined,
+          onSplit: undefined,
+        },
+        [],
+      );
+      fireEvent.contextMenu(
+        screen.getByTestId(`tab-item-${TERMINAL_TAB.instanceId}`),
+      );
+      fireEvent.click(screen.getByRole("menuitem", { name: "Edit Title" }));
+      const input = screen.getByRole<HTMLInputElement>("textbox", {
+        name: "Edit tab title",
+      });
+      fireEvent.change(input, { target: { value: "unsent title" } });
+
+      terminalAuthorityState.capability = "unknown";
+      terminalAuthorityState.canMutate = false;
+      mounted.refreshAuthority();
+      if (action === "blur") fireEvent.blur(input);
+      else fireEvent.keyDown(input, { key: "Enter" });
+
+      expect(
+        screen.getByRole<HTMLInputElement>("textbox", {
+          name: "Edit tab title",
+        }).value,
+      ).toBe("unsent title");
+      expect(terminalAuthorityState.rename).not.toHaveBeenCalled();
+    },
+  );
 
   function openChatTabTitleMenu(): HTMLElement | Promise<HTMLElement> {
     renderTabStripForTab(

@@ -24,7 +24,7 @@ import {
 import { storageKeys } from "@/lib/drafts/interview-draft-legacy";
 import { isJsonContent, isRecord } from "@/lib/editor/prosemirror-json";
 import { appLogger, describeLogError } from "@/lib/logger";
-import { heldComposerDraftKeyPrefix } from "@/lib/persist";
+import { heldComposerDraftKeyPrefix, persistKey } from "@/lib/persist";
 import { currentDraftOwner } from "@/lib/persist/draft-owner";
 import {
   appliedClearCount,
@@ -203,6 +203,36 @@ function merged(earlier: HeldText, later: HeldText): HeldText {
   };
 }
 
+/** A passive tab close must not claim (or erase) another window's writing. */
+export function hasHeldComposerWriting(address: ChatDraftAddress): boolean {
+  const prefix = prefixOf(address);
+  if (prefix === null) return false;
+  const own = entries.get(prefix);
+  if (own && !isEmptyLandingDraftContent(own.content)) return true;
+  return withStorage("read", true, (storage) =>
+    storageKeys(storage).some((key) => {
+      if (!key.startsWith(prefix)) return false;
+      const entry = parseEntry(storage.getItem(key));
+      return entry !== null && !isEmptyLandingDraftContent(entry.content);
+    }),
+  );
+}
+
+/** A storage event from a sibling window only prompts a reread. Its
+ * payload is never treated as a draft or as evidence of a deletion. */
+export function subscribeHeldComposerDrafts(listener: () => void) {
+  const stop = subscribe(listener);
+  const prefix = persistKey("held-composer-drafts") + ":";
+  const changed = (event: StorageEvent) => {
+    if (event.key === null || event.key.startsWith(prefix)) listener();
+  };
+  window.addEventListener("storage", changed);
+  return () => {
+    window.removeEventListener("storage", changed);
+    stop();
+  };
+}
+
 /** What this window holds for the chat, or `null`. */
 export function heldComposerDraft(
   address: ChatDraftAddress,
@@ -332,12 +362,12 @@ export function storeHeldComposerDraft(
   const prefix = prefixOf(address);
   const held = prefix === null ? undefined : entries.get(prefix);
   if (prefix === null || held === undefined) return true;
-  const elsewhere = takenOver(prefix, held);
-  forget(prefix);
   const stored =
-    !elsewhere &&
+    !takenOver(prefix, held) &&
     !sameDraftHostContent(held.content, held.from) &&
     storeAsDraft(address, hostId, held);
+  // A join also returns false. Keep the held copy if the write throws.
+  forget(prefix);
   publish();
   return stored;
 }

@@ -556,7 +556,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     ).not.toBe(0);
   });
 
-  it("opens on Overview, ahead of Running, Updates, Providers, Variables, Ports, Simulators, Data and Diagnostics", () => {
+  it("opens on Overview, ahead of Running, Updates, Ports, Simulators, Data and Diagnostics", () => {
     const fixture = buildFixture("host-a");
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
     hostBindingMock.current = bindingWith(fixture.client);
@@ -568,8 +568,6 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
       "overview",
       "running",
       "updates",
-      "providers",
-      "variables",
       "ports",
       "simulators",
       "data",
@@ -906,8 +904,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
 
   describe("a settings-search landing", () => {
     for (const tab of HOST_OVERVIEW_TABS.filter(
-      (value) =>
-        value !== "overview" && value !== "providers" && value !== "variables",
+      (value) => value !== "overview",
     )) {
       it(`selects ${tab} for its trigger's anchor`, () => {
         const fixture = buildFixture("host-a");
@@ -1148,11 +1145,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     scopeOverrides.current = coldConnectingScope();
     renderPanel();
 
-    const tabs = HOST_OVERVIEW_TABS.filter(
-      (tab) => tab !== "providers" && tab !== "variables",
-    );
-    expect(tabs).toHaveLength(7);
-    for (const tab of tabs) {
+    for (const tab of HOST_OVERVIEW_TABS) {
       expect(
         await screen.findByTestId(`host-overview-tab-${tab}`),
       ).not.toBeNull();

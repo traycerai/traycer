@@ -1,3 +1,4 @@
+import { segmentKey, segmentSources } from "@/stores/chats/segment-block-ids";
 import {
   isRecoveryReply,
   isReplyBubble,
@@ -85,6 +86,8 @@ import type {
 } from "@/stores/composer/chat-store";
 
 export interface CourierTranscriptInput {
+  readonly skeleton?: TranscriptWindow["skeleton"];
+  readonly outsideView?: TranscriptWindow["outsideView"];
   /** The rendered rows the transcript would otherwise draw. */
   readonly messages: ReadonlyArray<ChatMessage>;
   /**
@@ -177,9 +180,9 @@ export interface CourierTranscriptInput {
  * error stays in the Detailed view. A warning that a command ran unchecked is kept.
  *
  * Dropped: everything else, including the rest of the agent's plain text,
- * reasoning, subagent cards, every other tool call, a question or an approval
- * still open (the lower surface draws those), an approval still with the
- * judge, and messages workers and Traycer sent this chat. An assistant row left with
+ * reasoning, subagent cards, every other tool call, open questions and approvals
+ * in ordinary turns, approvals still with the judge, and messages
+ * workers and Traycer sent this chat. An assistant row left with
  * nothing is not drawn, running or not: the line above the message box says
  * the bot is working. A turn waiting on the person's answer to a question or
  * an approval is drawn as not running. A dropped row is simply absent from
@@ -192,9 +195,38 @@ export type CourierTranscriptProjection = (
   input: CourierTranscriptInput,
 ) => ReadonlyArray<ChatMessage>;
 
-export const projectCourierTranscript: CourierTranscriptProjection = (
-  input,
-) => {
+export const projectCourierTranscript: CourierTranscriptProjection = (input) =>
+  projectRows(input, false);
+
+// Open questions and approvals split outside activity lines. Only stamped
+// permissions also appear inline. The others stay at the message box.
+export const projectActivityTranscript: CourierTranscriptProjection = (input) =>
+  projectRows(input, true);
+
+type TurnBoundary = "outside" | "stop" | "none";
+
+function turnBoundary(
+  row: ChatMessage,
+  input: CourierTranscriptInput,
+): TurnBoundary {
+  if (row.joiningOutside || row.outsideInputs?.byRow.size) return "outside";
+  const first = row.outsideInputs?.unloadedStarter;
+  const { skeleton } = input;
+  if (first !== undefined && skeleton) {
+    const ordinal = skeletonOrdinalByRowId(skeleton).get(first);
+    const fact = ordinal === undefined ? undefined : skeleton[ordinal]?.outside;
+    if (fact?.kind === "arrival") return "outside";
+    // Older indexes cannot rule out an outside starter. Keep just the stop
+    // until the starter loads, without exposing other hidden controls.
+    if (!fact && input.outsideView === undefined && row.stopped) return "stop";
+  }
+  return "none";
+}
+
+function projectRows(
+  input: CourierTranscriptInput,
+  retainBoundaries: boolean,
+): ReadonlyArray<ChatMessage> {
   const { exchangePeers } = input;
   const judging = input.judgingApprovalIds;
   const unpostedTexts = unpostedOutsideTexts(input.messages);
@@ -203,11 +235,19 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
   let inGreetingTurn = false;
   for (const row of input.messages) {
     if (row.role === "user") inGreetingTurn = isBotGreetingRow(row);
-    const decisionKey = rowDecisionKey(row, judging, unpostedTexts);
+    const boundary = retainBoundaries ? turnBoundary(row, input) : "none";
+    const decisionKey =
+      (boundary === "none" ? "" : boundary) +
+      rowDecisionKey(row, judging, unpostedTexts);
     let entry = projectedRows.get(row);
     if (entry === undefined || entry.decisionKey !== decisionKey) {
       entry = {
-        row: projectRow(row, { judging, exchangePeers, unpostedTexts }),
+        row: projectRow(row, {
+          judging,
+          exchangePeers,
+          unpostedTexts,
+          boundary,
+        }),
         decisionKey,
       };
       projectedRows.set(row, entry);
@@ -217,7 +257,7 @@ export const projectCourierTranscript: CourierTranscriptProjection = (
     if (shown !== null) projected.push(shown);
   }
   return projected;
-};
+}
 
 /**
  * `rows` (projected) with lines one right after another, with nothing drawn
@@ -478,7 +518,10 @@ function joinedExchangeRows(
     previous: kept,
     // A row the join takes in whole (a message another chat sent, or a turn
     // of nothing but sends) stood between runs; the line keeps it there.
-    next: withOpeningExchange(next, exchange, taken, kept === null),
+    next: withOpeningExchange(next, exchange, taken, {
+      opensRun: kept === null,
+      previous: lineAt(previous, -1),
+    }),
   };
   lineSources.set(lineAt(rows.next, 0), {
     line: lineAt(previous, -1),
@@ -628,18 +671,28 @@ function withOpeningExchange(
   row: ChatMessage,
   exchange: CourierExchange,
   taken: number,
-  opensRun: boolean,
+  {
+    opensRun,
+    previous,
+  }: { readonly opensRun: boolean; readonly previous: DrawnLine },
 ): ChatMessage {
+  const send =
+    "kind" in previous ? previous : courierExchangeOf(previous)?.send;
   if (row.role === "user") {
     // A segments array of its own, which the list compares.
     return markCourierExchange(
       { ...row, segments: [...row.segments] },
-      exchange,
+      send?.blockAddresses ? { ...exchange, send } : exchange,
     );
   }
   const [first, ...rest] = row.segments;
   const at = courierSegmentTime(first);
-  const line = markCourierExchange({ ...first }, exchange);
+  const sources = rest.slice(0, taken - 1);
+  if (send) sources.push(send);
+  const line = markCourierExchange(
+    { ...first, ...segmentSources(first, sources) },
+    exchange,
+  );
   if (opensRun || runOpeningLines.has(first)) runOpeningLines.add(line);
   return {
     ...row,
@@ -719,7 +772,10 @@ function joinedChangesLine(
       ? []
       : [
           timed(
-            markCourierDocuments({ ...line }, { documents: joined }),
+            markCourierDocuments(
+              { ...line, ...segmentSources(line, [following]) },
+              { documents: joined },
+            ),
             lineAt,
           ),
         ];
@@ -731,7 +787,15 @@ function joinedChangesLine(
   if (joined === null) return null;
   return joined.length === 0
     ? []
-    : [timed(markCourierSkillChanges({ ...line }, joined), lineAt)];
+    : [
+        timed(
+          markCourierSkillChanges(
+            { ...line, ...segmentSources(line, [following]) },
+            joined,
+          ),
+          lineAt,
+        ),
+      ];
 }
 
 /** The lines that took in a row standing between runs. */
@@ -842,9 +906,10 @@ export function withoutRowsLeftOut(
 
 /** What a row's projection reads beyond the row itself. */
 interface RowDecision {
+  readonly boundary: TurnBoundary;
   readonly judging: ReadonlySet<string>;
   readonly exchangePeers: CourierExchangePeers;
-  readonly unpostedTexts: ReadonlySet<string>;
+  readonly unpostedTexts: ReadonlySet<TextSegment>;
 }
 
 /**
@@ -881,16 +946,16 @@ function projectedRowsFor(
 function rowDecisionKey(
   row: ChatMessage,
   judging: ReadonlySet<string>,
-  unpostedTexts: ReadonlySet<string>,
+  unpostedTexts: ReadonlySet<TextSegment>,
 ): string {
   if (judging.size + unpostedTexts.size === 0 || row.role !== "assistant") {
     return "";
   }
   const held = row.segments
     .filter(
-      ({ kind, id }) =>
-        (kind === "approval" && judging.has(id)) ||
-        (kind === "text" && unpostedTexts.has(id)),
+      (part) =>
+        (part.kind === "approval" && judging.has(part.id)) ||
+        (part.kind === "text" && unpostedTexts.has(part)),
     )
     .map((segment) => segment.id);
   return held.length === 0 ? "" : JSON.stringify(held);
@@ -972,6 +1037,10 @@ function projectRow(
             failed: 0,
             failedPeers: [],
             messageId: row.id,
+            receiptPeer: {
+              agentId: row.agentSenderInfo.agentId,
+              direction: "received",
+            },
           },
         );
   }
@@ -987,19 +1056,19 @@ function projectRow(
       ),
     ),
   );
-  // A turn with nothing to show is not drawn, running or not: the line above
-  // the message box says the bot is working.
-  if (segments.length === 0) return null;
+  const stopped = decision.boundary === "none" ? null : row.stopped;
+  if (segments.length === 0 && stopped === null) return null;
   const runState = row.segments.some((segment) =>
     waitsOnPerson(segment, decision.judging),
   )
     ? null
     : row.runState;
   const unchanged =
+    stopped === row.stopped &&
     runState === row.runState &&
     segments.length === row.segments.length &&
     segments.every((segment, index) => segment === row.segments[index]);
-  return unchanged ? row : { ...row, segments, runState };
+  return unchanged ? row : { ...row, segments, runState, stopped };
 }
 
 /**
@@ -1060,6 +1129,7 @@ function joinedExchangeLines(
     if (line !== null && next !== null) {
       // A line is a copy this projection made, so it can be marked again.
       line.exchange = next;
+      Object.assign(line.segment, segmentSources(line.segment, [segment]));
       markCourierExchange(line.segment, next);
       continue;
     }
@@ -1085,12 +1155,12 @@ function documentLines(
   let run: ArtifactOperationSegment[] = [];
   const closeRun = (): void => {
     if (run.length === 0) return;
-    const first = run[0];
+    const first = { ...run[0], ...segmentSources(run[0], run.slice(1)) };
     const documents = withDocumentChanges([], run);
     run = [];
     if (documents.length === 0) return;
     lines.push(
-      timed(markCourierDocuments({ ...first }, { documents }), first.changedAt),
+      timed(markCourierDocuments(first, { documents }), first.changedAt),
     );
   };
   for (const segment of segments) {
@@ -1129,6 +1199,22 @@ function skillLines(
   return lines;
 }
 
+function projectCard(
+  segment: InterviewSegment | ApprovalSegment,
+  decision: RowDecision,
+): ReadonlyArray<MessageSegment> {
+  if (
+    decision.boundary === "outside" &&
+    waitsOnPerson(segment, decision.judging)
+  )
+    return [segment];
+  const settled =
+    segment.kind === "interview"
+      ? isSettledQuestion(segment)
+      : isDecidedApproval(segment);
+  return settled ? [segment] : [];
+}
+
 function projectSegment(
   segment: MessageSegment,
   row: ChatMessage,
@@ -1144,17 +1230,17 @@ function projectSegment(
     case "text":
       return projectText(segment, decision.unpostedTexts);
     case "interview":
-      return isSettledQuestion(segment) ? [segment] : [];
     case "approval":
-      return isDecidedApproval(segment) ? [segment] : [];
+      return projectCard(segment, decision);
     case "file_change":
       return segment.request === undefined ? [] : [segment];
     case "error":
-      return isSettledCardPart(row, segment.id) || isShownError(row, segment.id)
+      return isSettledCardPart(row, segmentKey(segment)) ||
+        isShownError(row, segmentKey(segment))
         ? [segment]
         : [];
     case "provider_notice":
-      return isShownNotice(row, segment.id) ? [segment] : [];
+      return isShownNotice(row, segment) ? [segment] : [];
     default:
       return [];
   }
@@ -1169,7 +1255,7 @@ function projectSegment(
 function triggerLinesUnderMessages(
   segments: ReadonlyArray<MessageSegment>,
 ): ReadonlyArray<MessageSegment> {
-  const lastMessage = segments.findLastIndex(({ kind }) => kind === "text");
+  const lastMessage = segments.findLastIndex(isReplyBubble);
   if (!segments.slice(0, Math.max(lastMessage, 0)).some(waitsForMessage)) {
     return segments;
   }
@@ -1181,7 +1267,7 @@ function triggerLinesUnderMessages(
       return;
     }
     placed.push(segment);
-    if (segment.kind === "text") {
+    if (isReplyBubble(segment)) {
       placed.push(...waiting);
       waiting = [];
     }
@@ -1201,9 +1287,10 @@ function waitsForMessage(segment: MessageSegment): boolean {
  * (`shellGateUncheckedNotice`, block id `shell-gate-unchecked:<callId>`). A
  * safety warning, so it stays in the bot layout like a request card.
  */
-function isShownNotice(row: ChatMessage, segmentId: string): boolean {
+function isShownNotice(row: ChatMessage, segment: MessageSegment): boolean {
   return (
-    isSettledCardPart(row, segmentId) || isUncheckedCommandNotice(segmentId)
+    isSettledCardPart(row, segmentKey(segment)) ||
+    isUncheckedCommandNotice(segment.id)
   );
 }
 
@@ -1219,9 +1306,11 @@ function isDecidedApproval(segment: ApprovalSegment): boolean {
  */
 function projectText(
   segment: TextSegment,
-  unpostedTexts: ReadonlySet<string>,
+  unpostedTexts: ReadonlySet<TextSegment>,
 ): ReadonlyArray<MessageSegment> {
-  if (!isRecoveryReply(segment) && !unpostedTexts.has(segment.id)) {
+  // A browser shortcut stays at first use, with no reply time of its own.
+  if (segment.browserSession !== undefined) return [segment];
+  if (!isRecoveryReply(segment) && !unpostedTexts.has(segment)) {
     return [];
   }
   return segment.sentAt === undefined
@@ -1263,6 +1352,14 @@ function projectToolSegment(
                 failed: failed ? 1 : 0,
                 failedPeers: failed ? [peer] : [],
                 messageId: segment.agentMessageReceipt?.messageId ?? null,
+                ...(segment.agentMessageReceipt === null
+                  ? {}
+                  : {
+                      receiptPeer: {
+                        agentId: segment.agentMessageReceipt.receiverAgentId,
+                        direction: "sent" as const,
+                      },
+                    }),
               },
             ),
             segment.startedAt,
@@ -1293,6 +1390,12 @@ function projectPersonSend(
           id: segment.id,
           kind: "text",
           markdown: message.text,
+          ...(segment.assistantImageContext === undefined
+            ? {}
+            : { assistantImageContext: segment.assistantImageContext }),
+          ...(segment.reading === undefined
+            ? {}
+            : { reading: segment.reading }),
           isStreaming: false,
           ...(message.externalReply === undefined
             ? {}
@@ -1417,9 +1520,11 @@ function lineOnMessage(
   segment: ToolSegment,
   line: DrawnConnectorLine,
 ): ToolSegment {
+  // Only the bubble represents the stored send. Its caption has no block.
+  const { blockAddresses: _addresses, ...caption } = segment;
   const onMessage = connectorLine(
     {
-      ...segment,
+      ...caption,
       id: `${segment.id}:line`,
       agentMessageSend: null,
       externalReply: undefined,
@@ -1572,6 +1677,7 @@ export function courierAnsweredEvent(segment: MessageSegment): string | null {
 }
 
 function answering<T extends MessageSegment>(segment: T, call: ToolSegment): T {
+  Object.assign(segment, segmentSources(call, []));
   const event = stampedEvent(call);
   if (event !== null) answeredEvents.set(segment, event);
   return segment;
@@ -1596,6 +1702,12 @@ export function courierReplyTime(
   segment: MessageSegment,
   row: ChatMessage,
 ): number | null {
+  // Worker activity keeps the original tool call in Detailed, including
+  // while the conversation is closed and only its header is drawn.
+  if (segment.kind === "tool" && segment.reading === "skippable")
+    return isReplySend(personMessageOf(segment), segment.request !== undefined)
+      ? segment.startedAt
+      : null;
   if (segment.kind !== "text" || !isReplyBubble(segment)) return null;
   if (!isCourierPersonSend(segment) && !isRecoveryReply(segment)) return null;
   return courierSegmentTime(segment) ?? courierRowTime(row);
@@ -1664,7 +1776,7 @@ function nestedKeptCalls(
   children: ReadonlyArray<SubagentChildSegment>,
   cardId: string,
 ): ReadonlyArray<MessageSegment> {
-  return children.flatMap((child) => {
+  return children.flatMap<MessageSegment>((child) => {
     if (child.kind === "subagent") {
       return nestedKeptCalls(child.children, cardId);
     }

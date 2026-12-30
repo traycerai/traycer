@@ -1,14 +1,15 @@
 import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { useMemo } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
 import type {
   EnvironmentBindingReadRequest,
   EnvironmentHostBinding,
 } from "@traycer/protocol/host/environment/contracts";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
-import { useHostQuery } from "@/hooks/host/use-host-query";
+import {
+  useHostQuery,
+  type SingleHostQueryResult,
+} from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { resolvePoolTierHostClient } from "@/lib/host/binding-host-client";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -50,7 +51,7 @@ export type EnvironmentHostRead =
   | { readonly kind: "failed"; readonly retry: () => void }
   | {
       readonly kind: "binding";
-      readonly query: UseQueryResult<EnvironmentHostBinding, HostRpcError>;
+      readonly query: SingleHostQueryResult<EnvironmentHostBinding>;
     };
 
 /**

@@ -1,3 +1,6 @@
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
+import { uniteTaskChats } from "@/lib/chats/compose-task-chat-list";
 import { useEnvironmentArmChatState } from "@/hooks/environment/use-environment-arms";
 import {
   filterDeletedCloudChats,
@@ -5,9 +8,11 @@ import {
 } from "@/lib/chats/cloud-chat-deletions";
 import type { BotListStatus } from "./task-rail-context";
 import { createContext, useMemo } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   useCloudChatHasCloudAuthorization,
+  useCloudChatViewerId,
   useCloudChatList,
 } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
@@ -17,7 +22,10 @@ import type {
 } from "@/stores/epics/open-epic/types";
 import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import {
+  useMaybeEpicStore,
+  useMaybeEpicStoreWhen,
+} from "@/hooks/use-epic-store";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import {
   chatOnHostKey,
@@ -120,10 +128,13 @@ function makeRecordedChatKeysReader(
   };
 }
 
-/** The same set until a chat is added or removed: a new title makes no new one. */
+/**
+ * The same set until a chat is added or removed: a new title makes no new one.
+ * With no task it follows no chats.
+ */
 function useRecordedChatKeys(taskId: string): ReadonlySet<string> {
   const select = useMemo(() => makeRecordedChatKeysReader(taskId), [taskId]);
-  return useMaybeEpicStore(select, NO_KEYS);
+  return useMaybeEpicStoreWhen(select, NO_KEYS, taskId.length > 0);
 }
 
 export function useTaskCloudChats(
@@ -149,6 +160,50 @@ export const TeammateTaskBotsContext = createContext<
 export const TeammateThreadsOfOwnBotsContext =
   createContext<ThreadsOfOwnBots>(NO_THREADS);
 
+/** Search sees the authorized records even when the list hides an archive. */
+export const TaskSearchCloudChatsContext = createContext<
+  ReadonlyArray<CloudChatSummaryV14>
+>([]);
+
+/**
+ * What a reader that waits for one source of the list has of it. `settled`
+ * includes a source nobody is asking, which brings no rows.
+ */
+type SourceAnswer = "settled" | "waiting" | "unreadable";
+
+function sourceAnswer(source: {
+  readonly awaited: boolean;
+  readonly troubled: boolean;
+}): SourceAnswer {
+  if (source.troubled) return "unreadable";
+  return source.awaited ? "waiting" : "settled";
+}
+
+/** A read that is not running, as with no computer to ask, is not awaited. */
+function cloudListAnswer(
+  query: Pick<UseQueryResult, "isLoading" | "isError" | "failureCount">,
+  legacy: boolean,
+): SourceAnswer {
+  return sourceAnswer({
+    awaited: query.isLoading,
+    troubled: legacy
+      ? false
+      : query.isError || (query.isLoading && query.failureCount > 0),
+  });
+}
+
+function teamStreamAnswer(team: {
+  readonly settled: boolean;
+  readonly interrupted?: boolean;
+  readonly discoveryFailed: boolean;
+}): SourceAnswer {
+  return sourceAnswer({
+    awaited: !team.settled,
+    troubled:
+      team.discoveryFailed || (!team.settled && team.interrupted === true),
+  });
+}
+
 // A missing answer is different from an empty list. Read the rows and
 // their status together, including the independently arriving team arm.
 export function useRailTeammates(
@@ -157,10 +212,29 @@ export function useRailTeammates(
 ) {
   const client = useEpicSessionHostClient();
   const authorized = useCloudChatHasCloudAuthorization();
+  // The pool serves listCloudChats only for drafts. For a task its
+  // listChatRecords snapshot already includes the visible collaborators.
+  const pool = useEpicSessionHostId() === POOL_HOST_ID;
+  const viewer = useCloudChatViewerId();
+  const poolRows = useMaybeEpicStore(
+    (s) =>
+      pool &&
+      s.epicId === epicId &&
+      viewer.length > 0 &&
+      s.poolChatList?.viewerUserId === viewer &&
+      !s.chatRecordListFailed
+        ? s.poolChatList.chats
+        : null,
+    null,
+  );
+  const poolFailed = useMaybeEpicStore(
+    (s) => pool && s.epicId === epicId && s.chatRecordListFailed,
+    false,
+  );
   const query = useCloudChatList({
     client,
     taskId: epicId,
-    enabled: epicId.length > 0,
+    enabled: !pool && epicId.length > 0,
   });
   const team = useEnvironmentArmChatState(epicId);
   const deletions = useCloudChatDeletions();
@@ -173,17 +247,38 @@ export function useRailTeammates(
   }, [keys, opening]);
   const legacy = query.error?.code === "E_HOST_UNSUPPORTED";
   const failed =
-    !authorized || team.discoveryFailed || (query.isError && !legacy);
+    !authorized || team.discoveryFailed || (!pool && query.isError && !legacy);
   let status: BotListStatus = "pending";
   if (failed) status = "failed";
-  else if (team.settled && (query.isSuccess || legacy)) status = "complete";
+  else if (
+    team.settled &&
+    (pool ? poolRows !== null : query.isSuccess || legacy)
+  )
+    status = "complete";
+  const list = pool
+    ? sourceAnswer({ awaited: poolRows === null, troubled: poolFailed })
+    : cloudListAnswer(query, legacy);
+  const teamStream = teamStreamAnswer(team);
   // A disabled query or a refused refresh can retain the previous data.
   // The team arm is separately authorized and can answer before the viewer.
   const rows = useMemo(() => {
     if (!authorized) return [];
+    if (pool)
+      return filterDeletedCloudChats(
+        uniteTaskChats(poolRows ?? [], team.chats),
+        deletions,
+      );
     if (query.isSuccess) return query.data.chats;
     return filterDeletedCloudChats(team.chats, deletions);
-  }, [authorized, query.isSuccess, query.data, team.chats, deletions]);
+  }, [
+    authorized,
+    pool,
+    poolRows,
+    query.isSuccess,
+    query.data,
+    team.chats,
+    deletions,
+  ]);
   const bots = useMemo(
     () => teammateTaskBots(rows, recorded),
     [rows, recorded],
@@ -192,5 +287,5 @@ export function useRailTeammates(
     () => teammateThreadsOfOwnBots(rows, recorded),
     [rows, recorded],
   );
-  return { bots, threads, status };
+  return { bots, threads, status, rows, list, teamStream };
 }

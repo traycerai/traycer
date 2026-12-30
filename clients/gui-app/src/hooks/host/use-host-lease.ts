@@ -3,7 +3,10 @@ import {
   leaseEquals,
   type HostLeaseSnapshot,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  selectionAuthorityReader,
+  useSelectionAuthorityStore,
+} from "@/stores/host/selection-authority-store";
 
 /**
  * {@link leaseEquals} lifted over the hook's nullable answer, which the
@@ -36,9 +39,9 @@ function selectedLeaseEquals(
  *
  * ## Selected BY VALUE, and that is load-bearing rather than an optimization
  *
- * Lease object identity is never stable across a delivery, so an identity
- * compare here would re-render every consumer on every publish - including
- * consumers of a host whose verdict did not move. This selects with
+ * The store retains an equal fleet. When one lease changes, the new
+ * delivery also carries fresh objects for all unchanged hosts. Comparing
+ * by identity would re-render their consumers too. This selects with
  * {@link leaseEquals}, the SAME comparator the engine gates its emission on,
  * so a consumer re-renders exactly when the verdict it named actually changed.
  *
@@ -75,7 +78,7 @@ function selectedLeaseEquals(
  */
 export function useHostLease(hostId: string | null): HostLeaseSnapshot | null {
   return useStoreWithEqualityFn(
-    useSelectionAuthorityStore,
+    selectionAuthorityReader,
     (state) =>
       hostId === null
         ? null
@@ -88,20 +91,9 @@ export function useHostLease(hostId: string | null): HostLeaseSnapshot | null {
  * Every published lease, for surfaces that render the FLEET rather than one
  * host (Settings' hosts list, the window modal's no-usable-host derivation).
  *
- * Returns the store's array by reference, and `applyKernelSnapshot` stores a
- * fresh array per publish - so this re-renders its consumer on every publish
- * whether or not any lease it cares about moved. {@link useHostLease} above
- * does not, because it compares by value; this cannot, because "the fleet" has
- * no smaller answer to compare.
- *
- * ⚠ `useShallow` IS ONLY A REMEDY WHEN THE SELECTOR DERIVES PRIMITIVES. The
- * elements are fresh objects per delivery (see {@link useHostLease}'s note on
- * the two causes), so a shallow compare of two arrays of them is unequal on
- * every element - a selector that FILTERS or SLICES leases gets no benefit at
- * all, and reads as fixed. A selector mapping to ids, statuses or a derived
- * boolean does work, and that is the shape to reach for:
- * `use-composer-placement.ts` memoizes on a derived boolean for exactly this
- * reason.
+ * Equal leases retain their array within the same attached viewer. Every
+ * genuine fleet change still updates this hook. For one computer, use
+ * useHostLease or select the particular verdict the caller displays.
  */
 export function useHostLeases(): readonly HostLeaseSnapshot[] {
   return useSelectionAuthorityStore((state) => state.leases);

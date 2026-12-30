@@ -58,15 +58,14 @@ export function buildRowKeyToIndex(
  * components (Fast Refresh).
  */
 export function chatTimelineGetItemType(item: TranscriptListRow): string {
-  // A placeholder gets its OWN item types, never a real row's. LegendList
-  // recycles measured sizes per item type, so sharing a type would let a
-  // placeholder's estimated height stand in for a measured one - and a
-  // hydrated row would inherit the estimate it was supposed to correct.
+  // A placeholder's measured height is itself a guess for that row. Keep it
+  // out of every other row's average. Otherwise, as a page loads, the last
+  // tall placeholder can resize all unseen rows of its role at once.
   if (item.kind === "placeholder") {
-    return `placeholder:${item.entry === null ? "unknown" : item.entry.role}`;
+    return `placeholder:${item.key}`;
   }
   if (item.kind === "fold") return "old-history-fold";
-  if (item.outsideFold?.head?.open === false) return "outside-fold";
+  if (item.activity) return `outside:${item.activity.content.kind}`;
   const model = item.model;
   if (model.role === "user") {
     return model.agentSenderInfo === null ? "user:human" : "user:a2a";

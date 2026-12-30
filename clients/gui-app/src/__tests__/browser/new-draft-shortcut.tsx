@@ -1,4 +1,5 @@
 import { useLayoutEffect, type ReactElement, type ReactNode } from "react";
+import { Toaster } from "@/components/ui/sonner";
 import { focusedChatTile } from "@/lib/composer/focused-chat-tile";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
@@ -114,10 +115,12 @@ const localHost = {
   displayName: "new-draft-shortcut-fixture",
   availability: "available",
 } as const;
+const openingIntentProtocol =
+  new URLSearchParams(window.location.search).get("opening") === "1";
 
 recordNegotiatedHostManifest(localHost.hostId, {
   "drafts.putBlob": { major: 1, minor: 2 },
-  "epic.create": { major: 1, minor: 2 },
+  "epic.create": { major: 1, minor: openingIntentProtocol ? 7 : 2 },
 });
 
 // A model and a folder already chosen on this computer, as a returning
@@ -856,6 +859,7 @@ function buildRouter() {
       <QueryClientProvider client={queryClient}>
         <RunnerHostProvider runnerHost={runnerHost}>
           <ThemeProvider>
+            {openingIntentProtocol ? <Toaster /> : null}
             <TooltipProvider>
               <RoutedKeybindings>
                 <HostRuntimeProvider

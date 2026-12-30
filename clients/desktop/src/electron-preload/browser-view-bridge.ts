@@ -41,8 +41,45 @@ import { subscribe } from "./subscribe";
 
 export function buildBrowserViewBridge(): { browserView: BrowserViewBridge } {
   claimGuestPresses();
+  const direct = new Map<string, () => boolean>();
+  const report = (payload: object) =>
+    invokeRunnerHost<boolean>(
+      RunnerHostInvoke.browserViewDirectRemoval,
+      payload,
+    );
+  subscribe<{ streamId: string; requestId: string; expiresAt: number }>(
+    RunnerHostEvent.browserViewDirectRemoval,
+    ({ streamId, requestId, expiresAt }) => {
+      // A claim may itself arrive back after main has stopped waiting.
+      const dispatch = async () => {
+        let sent = false;
+        try {
+          if (!(await report({ kind: "claim", requestId }))) return;
+          sent = Date.now() < expiresAt && direct.get(streamId)?.() === true;
+        } catch {
+          // A failed claim or write is final for this request.
+        }
+        await report({ kind: "result", requestId, sent });
+      };
+      // Main also settles a lost result on window loss or expiry.
+      void dispatch().catch(() => undefined);
+    },
+  );
   return {
     browserView: {
+      registerDirectLoginRemoval: (userId, hostId, send) => {
+        const streamId = crypto.randomUUID();
+        direct.set(streamId, send);
+        void report({ kind: "open", userId, hostId, streamId }).catch(() =>
+          direct.delete(streamId),
+        );
+        return {
+          dispose: () => {
+            direct.delete(streamId);
+            void report({ kind: "close", streamId }).catch(() => undefined);
+          },
+        };
+      },
       openSessionsStream: (input) =>
         invokeRunnerHost(
           RunnerHostInvoke.browserViewSessionsOpen,

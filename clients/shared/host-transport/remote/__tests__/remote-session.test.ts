@@ -30,6 +30,7 @@ import {
   HOST_RESTARTING_FATAL_CODE,
   HOST_STOPPING_FATAL_CODE,
   CURRENT_CLIENT_COMPATIBILITY_EPOCH,
+  UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY,
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   type FatalErrorDetails,
   type VersionedRpcRegistry,
@@ -95,6 +96,7 @@ import {
 import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import {
   isTargetAnswer,
+  IdempotencyKeyUnsupportedError,
   wasRequestNotSent,
   wasUpdateRestartRefusedBeforeEntry,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
@@ -157,6 +159,7 @@ import { LocalStreamAdmission } from "../local-stream-admission";
 import { NO_HOST_TOKEN_PROBE } from "@traycer/protocol/framework/door-reason";
 import {
   RemoteSession as ProtocolRemoteSession,
+  type LocalCarrierExit,
   type LocalPreparedStreamOpen,
   type LocalSessionOptions,
   type RemoteSessionEvidence as ProtocolRemoteSessionEvidence,
@@ -6296,6 +6299,7 @@ describe("RemoteSession openAck without optionalRpc", () => {
 
 describe("local multiplexed RemoteSession transport", () => {
   interface AdmissionFixture {
+    onLocalEarlyExit?: (fields: LocalCarrierExit) => void;
     readonly admission: LocalStreamAdmission;
     readonly credentialStates: Array<{
       readonly hostId: string;
@@ -6430,6 +6434,9 @@ describe("local multiplexed RemoteSession transport", () => {
       onLegacyRequired: () => undefined,
       onHostCredentialState: (state) =>
         fixture.admission.noteCredentialState(state),
+      ...(fixture.onLocalEarlyExit === undefined
+        ? {}
+        : { onLocalEarlyExit: fixture.onLocalEarlyExit }),
     });
   }
 
@@ -6491,6 +6498,226 @@ describe("local multiplexed RemoteSession transport", () => {
       },
     };
   }
+
+  it.each([
+    "transport",
+    "withdrawn",
+    "withdrawn-and-closed",
+    "forced",
+    "ready",
+  ] as const)(
+    "reports the scheduled delay only for local carrier exits before readiness (%s)",
+    async (stage) => {
+      const fixture = createAdmissionFixture();
+      const reports: LocalCarrierExit[] = [];
+      let closeObservedAtReport = false;
+      let liveDelaysAtReport: number[] = [];
+      const timerSpy = vi.spyOn(globalThis, "setTimeout");
+      const clearSpy = vi.spyOn(globalThis, "clearTimeout");
+      fixture.onLocalEarlyExit = (fields) => {
+        reports.push(fields);
+        closeObservedAtReport = closeResolved;
+        liveDelaysAtReport = timerSpy.mock.results.flatMap((result, index) => {
+          if (
+            result.type !== "return" ||
+            clearSpy.mock.calls.some(([handle]) => handle === result.value)
+          )
+            return [];
+          const delay = timerSpy.mock.calls[index]?.[1];
+          return typeof delay === "number" ? [delay] : [];
+        });
+      };
+      let closeResolved = false;
+      const closed = Promise.withResolvers<void>();
+      const opened = Promise.withResolvers<{
+        readonly socket: FakeSocket;
+        readonly manifest: unknown;
+      }>();
+      const readySubscribe = Promise.withResolvers<void>();
+      const factory = createAdmissionSocketFactory(
+        (socket, open) => {
+          opened.resolve({ socket, manifest: open.manifest });
+        },
+        (_socket, message) => {
+          if (message.type === MuxFrameType.SUBSCRIBE) readySubscribe.resolve();
+        },
+        () => {
+          closeResolved = true;
+          closed.resolve();
+        },
+      );
+      const session = createAdmissionSession(
+        fixture,
+        new FakeRelayHost(),
+        new MutableBearerLease("relay-credential", "user-1"),
+        factory,
+        (manifest, identity, cloudAuthorized, dialedUrl, stillCurrent) =>
+          fixture.admission.prepareOpen(
+            manifest,
+            identity,
+            cloudAuthorized,
+            dialedUrl,
+            stillCurrent,
+          ),
+      );
+      const stream = new RemoteStreamClient(session).subscribe(
+        "cursor.subscribe",
+        { cursor: null },
+      );
+      try {
+        if (stage === "withdrawn-and-closed") {
+          if (!signalsBackoff(stream))
+            throw new Error("missing backoff signal");
+          stream.onBackoffEntered(() => session.close());
+        }
+        session.start();
+        const { socket, manifest } = await opened.promise;
+        if (stage === "ready") {
+          socket.onmessage?.({
+            type: "text",
+            data: JSON.stringify({
+              kind: "openAck",
+              manifest,
+              capabilities: [STREAM_CAPABILITY_MUX_V1],
+            }),
+          });
+          await readySubscribe.promise;
+          expect(session.isReady()).toBe(true);
+        }
+        if (stage === "withdrawn" || stage === "withdrawn-and-closed") {
+          session.withdrawUnadmittedLeg();
+          await closed.promise;
+        } else if (stage === "forced") {
+          session.forceReconnect("test force during open");
+          socket.onclose?.({
+            code: 1006,
+            reason: "transport ended during forced open",
+            wasClean: false,
+          });
+        } else {
+          socket.onclose?.({
+            code: 1006,
+            reason: "transport ended",
+            wasClean: false,
+          });
+        }
+      } finally {
+        clearSpy.mockRestore();
+        timerSpy.mockRestore();
+        stream.close();
+        session.close();
+      }
+      if (stage === "ready") {
+        expect(reports).toEqual([]);
+        return;
+      }
+      if (stage === "withdrawn-and-closed") {
+        expect(reports).toEqual([
+          {
+            attempt: 1,
+            closeClass: "withdrawn",
+            rung: 1,
+            delayMs: 0,
+            resumeTried: false,
+          },
+        ]);
+        return;
+      }
+      expect(reports).toHaveLength(1);
+      const [report] = reports;
+      expect(report).toEqual({
+        attempt: 1,
+        closeClass: stage === "forced" ? "transport" : stage,
+        rung: 1,
+        delayMs:
+          stage === "withdrawn"
+            ? 1_000
+            : stage === "forced"
+              ? 0
+              : report.delayMs,
+        resumeTried: false,
+      });
+      if (stage === "withdrawn") {
+        expect(closeObservedAtReport).toBe(true);
+        expect(liveDelaysAtReport).toContain(1_000);
+      } else if (stage === "forced") {
+        expect(report.delayMs).toBe(0);
+        expect(liveDelaysAtReport).toContain(0);
+      } else {
+        expect(report.delayMs).toBeGreaterThan(0);
+        expect(liveDelaysAtReport).toContain(report.delayMs);
+      }
+    },
+  );
+
+  it.each(["closed", "terminal"] as const)(
+    "reports %s once after closing, even if the observer closes again",
+    async (reason) => {
+      const fixture = createAdmissionFixture();
+      const reports: LocalCarrierExit[] = [];
+      const closedAtReport: boolean[] = [];
+      fixture.onLocalEarlyExit = (fields) => {
+        reports.push(fields);
+        closedAtReport.push(
+          session.isClosed() &&
+            (reason === "closed" ||
+              session.terminalFatal()?.code === "FORBIDDEN"),
+        );
+        if (reports.length === 1) session.close();
+      };
+      const opened = Promise.withResolvers<FakeSocket>();
+      const factory = createAdmissionSocketFactory(
+        (socket) => opened.resolve(socket),
+        () => undefined,
+        () => undefined,
+      );
+      const session = createAdmissionSession(
+        fixture,
+        new FakeRelayHost(),
+        new MutableBearerLease("relay-credential", "user-1"),
+        factory,
+        (manifest, identity, cloudAuthorized, dialedUrl, stillCurrent) =>
+          fixture.admission.prepareOpen(
+            manifest,
+            identity,
+            cloudAuthorized,
+            dialedUrl,
+            stillCurrent,
+          ),
+      );
+      try {
+        session.start();
+        const socket = await opened.promise;
+        if (reason === "closed") session.close();
+        else
+          socket.onmessage?.({
+            type: "text",
+            data: JSON.stringify({
+              kind: "fatalError",
+              details: {
+                code: "FORBIDDEN",
+                reason: "not allowed",
+                retryable: false,
+                incompatibleMethods: null,
+                upgradeGuidance: null,
+              },
+            }),
+          });
+        expect(reports).toEqual([
+          {
+            attempt: 1,
+            closeClass: reason,
+            rung: 0,
+            delayMs: 0,
+            resumeTried: false,
+          },
+        ]);
+        expect(closedAtReport).toEqual([true]);
+      } finally {
+        session.close();
+      }
+    },
+  );
 
   it("keeps the invited sign-in fingerprint after its token-expired refusal", async () => {
     const fixture = createAdmissionFixture();
@@ -8523,6 +8750,12 @@ describe("RemoteSession unary idempotency negotiation", () => {
       "requested-key",
       RetryableTransportError,
     ],
+    [
+      "host idempotency-capable openAck",
+      [UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY],
+      "requested-key",
+      RetryableTransportError,
+    ],
   ])(
     "%s sends the negotiated key and classifies a post-send drop consistently with local transport",
     async (_label, capabilities, expectedKey, expectedError) => {
@@ -8617,6 +8850,8 @@ describe("RemoteSession unary idempotency negotiation", () => {
         if (!(error instanceof HostTransportFailureError)) {
           throw new Error("expected the unkeyed replay refusal");
         }
+        expect(error).toBeInstanceOf(IdempotencyKeyUnsupportedError);
+        expect(wasRequestNotSent(error)).toBe(true);
         expect(error.fatalDetails).not.toBeNull();
         // The refusal is the assertion. The relay auto-responds here (no
         // `skipUnaryAutoRespond`), so a dispatched frame would have RESOLVED
@@ -15785,15 +16020,7 @@ describe("RemoteSession refused attach grant", () => {
   );
 });
 
-/**
- * The remote carrier reports `open` only with the host's first frame, while
- * the SUBSCRIBE went out earlier. These hosts receive the SUBSCRIBE and answer
- * nothing, then the connection drops: the host has the start request, and a
- * replay of it would start the work twice. Each case then opens a second
- * subscription of the same method after the reconnect, so every subscribe the
- * reconnect sent has reached the relay before the list is read.
- */
-describe("RemoteSession: a start request sent and never answered", () => {
+describe("RemoteSession subscription lifetime", () => {
   function startSession(): {
     readonly relay: FakeRelayHost;
     readonly session: RemoteSession<
@@ -15890,6 +16117,231 @@ describe("RemoteSession: a start request sent and never answered", () => {
     await vi.waitFor(() => expect(session.isReady()).toBe(true), WAIT);
   }
 
+  it.each(["open", "frame"])(
+    "isolates a throwing browser %s handler from a sibling on the same connection",
+    async (failure) => {
+      const finishNoise = beginFakeNoiseClock();
+      vi.spyOn(Math, "random").mockReturnValue(1);
+      const { relay, session, streamClient } = startSession();
+      const log = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      onTestFinished(() => {
+        session.close();
+        return finishNoise();
+      });
+      // An older preload exposes browserView without the new registration method.
+      const browserView: Record<string, () => null> = {};
+      const key = "account-EXAMPLE-23";
+      const handlers = {
+        [key]() {
+          const error = new Error("private frame text");
+          error.stack +=
+            "\n    at listener.js?private (https://example.test/private/client.js?secret=value:12:34)";
+          throw error;
+        },
+      };
+      const reconnects = vi.fn();
+      const failedFrame = vi.fn(() => {
+        if (failure === "frame") handlers[key]();
+      });
+      new BrowserSessionsStreamClient({
+        wsStreamClient: streamClient,
+        scope: { kind: "independent" },
+        registerLoginRemoval: () =>
+          failure === "open"
+            ? browserView["registerDirectLoginRemoval"]()
+            : null,
+        callbacks: {
+          onConnectionStatus: (status) => {
+            if (status === "reconnecting") {
+              reconnects();
+              throw new Error("private reconnect text");
+            }
+          },
+          onServerFrame: failedFrame,
+        },
+      });
+      const received = vi.fn();
+      const healthyStatuses: string[] = [];
+      new BrowserSessionsStreamClient({
+        wsStreamClient: streamClient,
+        scope: { kind: "epic", epicId: "task" },
+        callbacks: {
+          onConnectionStatus: (status) => healthyStatuses.push(status),
+          onServerFrame: received,
+        },
+      });
+      const ids = relay.subscribeStreamIds;
+      await advanceNoiseUntil(() => ids.length === 2, 1000, 10);
+      const [broken, healthy] = ids;
+      const frame = { kind: "snapshot", hasBinaryPayload: false, sessions: [] };
+      const send = (id: number) =>
+        relay.sendStreamFrame(id, frame, null, QosClass.INTERACTIVE);
+      await send(healthy);
+      await advanceNoiseUntil(() => received.mock.calls.length === 1, 1000, 10);
+      for (const attempt of [0, 1, 2]) {
+        const id = attempt === 0 ? broken : ids[attempt + 1];
+        await send(id);
+        await advanceNoiseClock(0);
+        expect(reconnects).toHaveBeenCalledTimes(attempt + 1);
+        expect(failedFrame).toHaveBeenCalledTimes(
+          failure === "open" ? 0 : attempt + 1,
+        );
+        expect(relay.closesSent).toEqual([broken, ...ids.slice(2)]);
+        await advanceNoiseClock(
+          RECONNECT_INITIAL_BACKOFF_MS * 2 ** attempt - 1,
+        );
+        expect(ids).toHaveLength(attempt + 2);
+        await advanceNoiseClock(1);
+        expect(ids).toHaveLength(attempt + 3);
+        expect(new Set(ids).size).toBe(ids.length);
+        await send(healthy);
+        await advanceNoiseClock(0);
+        expect(received).toHaveBeenCalledTimes(attempt + 2);
+      }
+      if (failure === "frame") {
+        // A handled first frame resets the ladder. A bad second frame must
+        // still wait the initial delay, even on every subsequent subscription.
+        for (const count of [5, 6]) {
+          failedFrame.mockImplementationOnce(() => undefined);
+          await send(ids[count - 1]);
+          await advanceNoiseClock(0);
+          expect(session.streamReopenStateForTests().attempts).toBe(0);
+          await send(ids[count - 1]);
+          await advanceNoiseClock(0);
+          await advanceNoiseClock(RECONNECT_INITIAL_BACKOFF_MS - 1);
+          expect(ids).toHaveLength(count);
+          await advanceNoiseClock(1);
+          expect(ids).toHaveLength(count + 1);
+        }
+      }
+      expect(healthyStatuses).toEqual(["open"]);
+      expect(relay.openBearers).toHaveLength(1);
+      expect(relay.errors).toEqual([]);
+      expect(log).toHaveBeenCalledTimes(failure === "frame" ? 10 : 6);
+      const report = log.mock.calls.flat().join(" ");
+      expect(report).toContain("browser.sessions");
+      expect(report).toContain(`streamId=${broken}`);
+      expect(report).not.toContain(key);
+      expect(report).toMatch(/browser-sessions-stream-client\.ts:\d+:\d+/);
+      if (failure === "frame") expect(report).toContain("client.js:12:34");
+      for (const [message] of log.mock.calls) {
+        for (const frame of String(message).split("\n").slice(1)) {
+          expect(frame).toMatch(/^[\w.-]+\.[cm]?[jt]sx?:\d+:\d+$/);
+        }
+      }
+      expect(report).not.toContain("private frame text");
+      expect(report).not.toContain("private reconnect text");
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it.each(["request in frame", "force in frame", "force in reconnecting"])(
+    "leaves the reopen to the handshake after a handler triggers a full rebuild (%s)",
+    async (where) => {
+      const finishNoise = beginFakeNoiseClock();
+      vi.spyOn(Math, "random").mockReturnValue(1);
+      const log = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => undefined);
+      const { relay, session } = startSession();
+      onTestFinished(() => {
+        session.close();
+        return finishNoise();
+      });
+      const stream = session.subscribe(
+        "host.notifications.cloudFeed.subscribe",
+        {},
+      );
+      let forced = false;
+      stream.onStatusChange((status) => {
+        if (
+          where === "force in reconnecting" &&
+          status === "reconnecting" &&
+          !forced
+        ) {
+          forced = true;
+          session.forceReconnect("user-retry");
+        }
+      });
+      const receive = vi.fn().mockImplementationOnce(() => {
+        if (where === "request in frame") stream.requestReconnect();
+        if (where === "force in frame") session.forceReconnect("user-retry");
+        throw new Error("bad snapshot");
+      });
+      stream.onServerFrame(receive);
+      const ids = relay.subscribeStreamIds;
+      const send = (id: number) =>
+        relay.sendStreamFrame(
+          id,
+          { kind: "snapshot", hasBinaryPayload: false },
+          null,
+          QosClass.INTERACTIVE,
+        );
+      await advanceNoiseUntil(() => ids.length === 1, 1000, 10);
+      await send(ids[0]);
+      await advanceNoiseUntil(() => ids.length === 2, 2000, 10);
+      await send(ids[1]);
+      await advanceNoiseClock(0);
+      expect(receive).toHaveBeenCalledTimes(2);
+      expect(log).toHaveBeenCalledOnce();
+      expect(relay.openBearers).toHaveLength(2);
+      await advanceNoiseClock(RECONNECT_INITIAL_BACKOFF_MS);
+      expect(ids).toHaveLength(2);
+      expect(session.streamReopenStateForTests().timers).toBe(0);
+      expect(relay.errors).toEqual([]);
+    },
+    TEST_BUDGET_MS,
+  );
+
+  it("does not arm a reopen if the owner closes from a reconnecting callback", async () => {
+    const { relay, session } = startSession();
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    onTestFinished(() => {
+      session.close();
+      log.mockRestore();
+    });
+    const stream = session.subscribe(
+      "host.notifications.cloudFeed.subscribe",
+      {},
+    );
+    stream.onServerFrame(() => {
+      throw new Error("bad snapshot");
+    });
+    const statuses: string[] = [];
+    stream.onStatusChange((status) => {
+      statuses.push(status);
+      if (status === "reconnecting") stream.close();
+    });
+    await vi.waitFor(
+      () => expect(relay.subscribeStreamIds).toHaveLength(1),
+      WAIT,
+    );
+    await relay.sendStreamFrame(
+      relay.subscribeStreamIds[0],
+      { kind: "snapshot", hasBinaryPayload: false },
+      null,
+      QosClass.INTERACTIVE,
+    );
+    await vi.waitFor(() => expect(log).toHaveBeenCalledOnce(), WAIT);
+    expect(statuses).toEqual(["open", "reconnecting", "closed"]);
+    expect(session.streamReopenStateForTests()).toEqual({
+      timers: 0,
+      attempts: 0,
+      capacityStreaks: 0,
+    });
+    expect(session.isReady()).toBe(true);
+  });
+
+  /**
+   * The remote carrier reports `open` only with the host's first frame, while
+   * the SUBSCRIBE went out earlier. These hosts receive the SUBSCRIBE and answer
+   * nothing, then the connection drops: the host has the start request, and a
+   * replay of it would start the work twice. Each case then opens a second
+   * subscription of the same method after the reconnect, so every subscribe the
+   * reconnect sent has reached the relay before the list is read.
+   */
   it(
     "re-opens a batch delete as observe, never re-sending its start",
     async () => {

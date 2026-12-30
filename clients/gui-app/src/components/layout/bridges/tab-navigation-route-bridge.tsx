@@ -19,7 +19,7 @@ import {
   updateDesktopTabsActiveRoute,
 } from "@/stores/tabs/desktop-tabs-persistence";
 
-import { readHistoryEntryKey } from "@/components/layout/shell/screen-snapshot-cache";
+import { readHistoryEntryKey } from "@/lib/history-navigation/history-entry-key";
 import { usePendingLandingDraftRoute } from "@/lib/drafts/use-pending-landing-draft-route";
 import {
   parseSystemTabOverlayView,
@@ -159,7 +159,9 @@ export function TabNavigationRouteBridge(): null {
       );
     };
     const unsubscribe = router.history.subscribe(observe);
+    const stopFollowing = tabNavigationController.followKeptDraftRoutes();
     return () => {
+      stopFollowing();
       unsubscribe();
       tabNavigationController.setLocationReader(null);
       tabNavigationController.setNavigator(null);

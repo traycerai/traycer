@@ -58,6 +58,7 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import { useChangeHostDialogStore } from "@/stores/chats/change-host-dialog-store";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 
 const CHAT_ADDRESS = { epicId: "epic-1", chatId: "chat-1" };
@@ -127,6 +128,16 @@ const chatSandboxStateHarness = vi.hoisted(
     },
   }),
 );
+const moveHarness = vi.hoisted(() => ({ mayMove: false }));
+vi.mock("../use-chat-clone-offer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../use-chat-clone-offer")>()),
+  useChatCloneOffer: () => ({
+    sourceOwnerUserId: "user-1",
+    sourceTitle: "Review chat",
+    offer: { cloning: false, hasOtherComputer: false, clone: () => undefined },
+  }),
+  useMayMoveChat: () => moveHarness.mayMove,
+}));
 vi.mock("@/components/chat/composer/chat-composer", () => ({
   ChatComposer: (props: {
     readonly taskId: string;
@@ -477,7 +488,6 @@ function interviewState(): ChatLowerInterviewState {
     unanswerableBusy: false,
     onAnswer: () => null,
     onSkip: () => null,
-    onFork: null,
     highlightedBlockId: null,
   };
 }
@@ -633,6 +643,7 @@ beforeEach(() => {
     complete: false,
     personalEnvironmentId: null,
   };
+  moveHarness.mayMove = false;
   poolActionHarness.directoryEntry = null;
   poolActionHarness.directoryListeners.clear();
   poolActionHarness.auth.createSandbox.mockReset();
@@ -674,6 +685,7 @@ afterEach(() => {
   });
   window.localStorage.removeItem(COMPOSER_DRAFT_STORAGE_KEY);
   useEpicCanvasStore.getState().discardTabState("tab-1");
+  useChangeHostDialogStore.setState({ byTabId: {} });
 });
 
 /** `notice` is shown, and above the pool's offer of a computer. */
@@ -839,6 +851,141 @@ describe("the composer of an evicted chat the pool serves", () => {
     );
 
     expectSaidBeforeComputer(chatPowersNotice("updating", "chat"));
+  });
+
+  it("offers Change host beside the pool's actions and opens its dialog for this chat", () => {
+    moveHarness.mayMove = true;
+    mountColdChatOwner("remote");
+    render(
+      <ChatLowerInteractionSurfaces
+        {...props({
+          ...evictedAccess(false),
+          isViewer: false,
+          ownerHostId: "owner-computer",
+        })}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Start a sandbox" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Change host" }));
+
+    expect(useChangeHostDialogStore.getState().byTabId["tab-1"]).toMatchObject({
+      chat: {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        tabId: "tab-1",
+        sourceHostId: "owner-computer",
+      },
+      name: "Review chat",
+      pickedHostId: null,
+    });
+  });
+
+  it("offers no Change host to someone who may not move the chat", () => {
+    mountColdChatOwner("remote");
+    render(
+      <ChatLowerInteractionSurfaces
+        {...props({
+          ...evictedAccess(false),
+          ownerHostId: "owner-computer",
+        })}
+      />,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Start a sandbox" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
+  });
+
+  describe("over the saved copy of a chat whose computer is offline", () => {
+    const OFFLINE_COPY = "This bot lives on Studio, which is offline.";
+    const copyAccess = {
+      ownerHostId: "owner-computer",
+      isCopy: true,
+      isViewer: true,
+      sandboxesReadOnly: true,
+      canAct: false,
+      readOnlyNotice: OFFLINE_COPY,
+    };
+
+    it("offers Change host beside Clone and opens its dialog for this chat", () => {
+      moveHarness.mayMove = true;
+      render(
+        <ChatLowerInteractionSurfaces
+          {...props({ ...copyAccess, noticeOffersMove: true })}
+        />,
+      );
+      expect(screen.getByText(OFFLINE_COPY)).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Change host" }));
+
+      expect(
+        useChangeHostDialogStore.getState().byTabId["tab-1"],
+      ).toMatchObject({
+        chat: {
+          epicId: "epic-1",
+          chatId: "chat-1",
+          tabId: "tab-1",
+          sourceHostId: "owner-computer",
+        },
+        name: "Review chat",
+        pickedHostId: null,
+      });
+    });
+
+    it.each([
+      ["someone who may not move the chat", false, true, OFFLINE_COPY],
+      ["a copy whose banner offers the move", true, false, OFFLINE_COPY],
+      ["a viewer told nothing about the computer", true, true, null],
+    ])(
+      "offers only Clone for %s",
+      (_, mayMove, noticeOffersMove, readOnlyNotice) => {
+        moveHarness.mayMove = mayMove;
+        render(
+          <ChatLowerInteractionSurfaces
+            {...props({ ...copyAccess, noticeOffersMove, readOnlyNotice })}
+          />,
+        );
+
+        expect(screen.getByRole("button", { name: "Clone" })).toBeTruthy();
+        expect(
+          screen.queryByRole("button", { name: "Change host" }),
+        ).toBeNull();
+      },
+    );
+  });
+
+  it("leaves Change host to the state line above the pool's actions", () => {
+    moveHarness.mayMove = true;
+    mountColdChatOwner("remote");
+    render(
+      <ChatStateLineContext
+        value={{
+          allowsPoolActions: true,
+          line: "This sandbox was destroyed.",
+          actions: null,
+        }}
+      >
+        <ChatLowerInteractionSurfaces
+          {...props({
+            ...evictedAccess(false),
+            ownerHostId: "owner-computer",
+          })}
+        />
+      </ChatStateLineContext>,
+    );
+
+    expect(
+      screen.getByRole("button", { name: "Start a sandbox" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Change host" })).toBeNull();
   });
 
   it("preserves the archived chat's state line actions on the pool", () => {

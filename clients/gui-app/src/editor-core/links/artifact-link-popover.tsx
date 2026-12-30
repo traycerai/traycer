@@ -150,6 +150,12 @@ function linkAnchor(target: EventTarget | null): HTMLAnchorElement | null {
   return target.closest<HTMLAnchorElement>("a");
 }
 
+// The hover and edit card only targets text marks.
+function textLinkAnchor(target: EventTarget | null): HTMLAnchorElement | null {
+  const anchor = linkAnchor(target);
+  return anchor?.hasAttribute("data-image-link") ? null : anchor;
+}
+
 function anchorPosition(
   editor: Editor,
   anchor: HTMLAnchorElement,
@@ -245,6 +251,49 @@ function rangeAnchor(
         );
       }) ?? new DOMRect(),
   };
+}
+
+function replaceLinkLabel(
+  transaction: Transaction,
+  { from, to }: Range,
+  text: string,
+): void {
+  // Count inline atoms as one position. Compare code points, but keep offsets
+  // in UTF-16 units for ProseMirror and never match the same character twice.
+  const before = transaction.doc.textBetween(from, to, "", "\uFFFC");
+  let start = 0;
+  for (const char of before) {
+    if (!text.startsWith(char, start)) break;
+    start += char.length;
+  }
+  let end = text.length;
+  for (const char of Array.from(before.slice(start)).reverse()) {
+    if (end - char.length < start || !text.endsWith(char, end)) break;
+    end -= char.length;
+  }
+  const replaceTo = to - (text.length - end);
+  if (start === end) {
+    transaction.delete(from + start, replaceTo);
+    return;
+  }
+
+  // Preserve only whole-label marks on new text. Thread anchors can share a
+  // mark type while pointing at different comments.
+  const schema = transaction.doc.type.schema;
+  let marks: Mark[] | undefined;
+  transaction.doc.nodesBetween(from, to, (node) => {
+    if (!node.isInline) return;
+    marks =
+      marks === undefined
+        ? node.marks.filter((mark) => mark.type !== schema.marks.link)
+        : marks.filter((mark) => mark.isInSet(node.marks));
+    return false;
+  });
+  transaction.replaceWith(
+    from + start,
+    replaceTo,
+    schema.text(text.slice(start, end), marks),
+  );
 }
 
 function markAtRange(editor: Editor, range: Range): Mark | null {
@@ -353,10 +402,32 @@ function linkTargetAtPosition(
   };
 }
 
-function linkHrefAtPosition(
+function linkHref(
   editor: Editor,
-  position: number | null,
+  anchor: HTMLAnchorElement,
+  event: Event,
 ): string | null {
+  if (anchor.hasAttribute("data-image-link")) {
+    const current = readEditorOverlayAnchor(editor, (view) => {
+      if (!view.dom.contains(anchor)) return null;
+      const pos = view.posAtDOM(anchor, 0, -1);
+      const node = view.state.doc.nodeAt(pos);
+      if (node?.type.name !== "image" || !view.nodeDOM(pos)?.contains(anchor))
+        return null;
+      const href: unknown = node.attrs.href;
+      return typeof href === "string" ? href : null;
+    });
+    // A peer can change or remove a fragment before React redraws the link.
+    const native = anchor.getAttribute("href");
+    if (
+      native !== null &&
+      (!native.startsWith("#") || native !== current?.trim())
+    ) {
+      event.preventDefault();
+    }
+    return current;
+  }
+  const position = anchorPosition(editor, anchor);
   if (position === null) return null;
   const safePosition = Math.max(
     0,
@@ -864,7 +935,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
   );
 
   const handlePointerOver = useEffectEvent((event: PointerEvent): void => {
-    const anchor = linkAnchor(event.target);
+    const anchor = textLinkAnchor(event.target);
     if (anchor !== null) pointerOverHoverSurfaceRef.current = true;
     if (!editor.state.selection.empty) return;
     if (targetRef.current !== null) return;
@@ -898,8 +969,8 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
   });
 
   const handlePointerOut = useEffectEvent((event: PointerEvent): void => {
-    const from = linkAnchor(event.target);
-    const to = linkAnchor(event.relatedTarget);
+    const from = textLinkAnchor(event.target);
+    const to = textLinkAnchor(event.relatedTarget);
     if (from !== null && from === to) return;
     const related = event.relatedTarget;
     if (related instanceof Node && cardRef.current?.contains(related)) {
@@ -940,10 +1011,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
       }
       const anchor = linkAnchor(event.target);
       if (anchor === null) return;
-      const rawHref = linkHrefAtPosition(
-        editor,
-        anchorPosition(editor, anchor),
-      );
+      const rawHref = linkHref(editor, anchor, event);
       if (rawHref === null) return;
       // Plain and modifier clicks route identically now: a navigable href
       // (external/file) always drives the opener via `routeHref` below; a
@@ -995,10 +1063,14 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     // caret-preservation: block ProseMirror's own bubble-phase mousedown
     // handler from placing the caret before `routeAnchor` decides to open
     // the link on `click`. Shift+click is excluded so selection can extend.
+    // A picture needs primary mousedown for node selection and dragging.
     const plainEditableClick =
-      editable && primaryClick && !modifierPrimary && !event.shiftKey;
+      editable &&
+      primaryClick &&
+      !event.shiftKey &&
+      !anchor.hasAttribute("data-image-link");
     if (!modifierPrimary && !middleClick && !plainEditableClick) return;
-    const rawHref = linkHrefAtPosition(editor, anchorPosition(editor, anchor));
+    const rawHref = linkHref(editor, anchor, event);
     if (rawHref === null) return;
     const classified = classifyHref(rawHref);
     const editableHash =
@@ -1020,10 +1092,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
   const handleKeyDown = useEffectEvent((event: KeyboardEvent): void => {
     const anchor = linkAnchor(event.target);
     if (anchor !== null && event.key === "Enter") {
-      const rawHref = linkHrefAtPosition(
-        editor,
-        anchorPosition(editor, anchor),
-      );
+      const rawHref = linkHref(editor, anchor, event);
       if (rawHref === null) return;
       if (
         routeHref(rawHref, { ...PLAIN_ACTIVATION, ...modifiersOf(event) }) ===
@@ -1046,7 +1115,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
 
   const handleFocusIn = useEffectEvent((event: FocusEvent): void => {
     if (!editor.state.selection.empty) return;
-    const anchor = linkAnchor(event.target);
+    const anchor = textLinkAnchor(event.target);
     if (anchor === null) return;
     const nextTarget = linkTargetAtPosition(
       editor,
@@ -1070,7 +1139,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     if (targetRef.current === null || view === null) return;
     const next = event.relatedTarget;
     if (next instanceof Node && cardRef.current?.contains(next)) return;
-    const nextAnchor = linkAnchor(next);
+    const nextAnchor = textLinkAnchor(next);
     if (nextAnchor !== null && view.dom.contains(nextAnchor)) return;
     if (editable && editor.state.selection.empty) {
       const nextTarget = linkTargetAtPosition(
@@ -1339,7 +1408,7 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     };
     const handleCardPointerLeave = (event: PointerEvent): void => {
       const related = event.relatedTarget;
-      if (related instanceof Node && linkAnchor(related) !== null) {
+      if (related instanceof Node && textLinkAnchor(related) !== null) {
         pointerOverHoverSurfaceRef.current = true;
       } else {
         pointerOverHoverSurfaceRef.current = false;
@@ -1393,28 +1462,18 @@ export function ArtifactLinkPopover(props: ArtifactLinkPopoverProps) {
     const transaction = editor.state.tr;
     const linkType = editor.schema.marks.link;
     const nextAttrs = { ...current.attrs, href: nextHref };
-    if (text === current.text) {
-      transaction.removeMark(current.range.from, current.range.to, linkType);
-      if (nextHref.length > 0) {
-        transaction.addMark(
-          current.range.from,
-          current.range.to,
-          linkType.create(nextAttrs),
-        );
-      }
+    const { from, to } = current.range;
+    if (text !== current.text)
+      replaceLinkLabel(transaction, current.range, text);
+    const end = text === current.text ? to : from + text.length;
+    if (nextHref.length === 0) {
+      transaction.removeMark(from, end, linkType);
     } else {
-      const marks = nextHref.length === 0 ? [] : [linkType.create(nextAttrs)];
-      transaction.replaceWith(
-        current.range.from,
-        current.range.to,
-        editor.schema.text(text, marks),
-      );
+      transaction.addMark(from, end, linkType.create(nextAttrs));
     }
-    transaction.setSelection(
-      TextSelection.create(transaction.doc, current.range.from + text.length),
-    );
+    transaction.setSelection(TextSelection.create(transaction.doc, end));
     view.dispatch(transaction);
-    expectCaretPosition(current.range.from + text.length);
+    expectCaretPosition(end);
     if (!view.isDestroyed) view.focus();
   }, [
     dismissAndFocusEditor,

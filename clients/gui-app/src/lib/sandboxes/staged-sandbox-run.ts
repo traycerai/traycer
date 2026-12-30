@@ -54,6 +54,7 @@ import {
 import {
   dropSandboxCreateTiming,
   finishSandboxCreateTiming,
+  recordStartTiming,
   markSandboxCreate,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
 import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
@@ -75,6 +76,11 @@ import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isDocumentVisible } from "@/lib/dom/document-visibility";
 import type { HostDirectoryService } from "@/lib/host";
+import {
+  NewSandboxStart,
+  type RecordSettingsCheck,
+  type RowTrigger,
+} from "./new-sandbox-start";
 import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
@@ -914,6 +920,7 @@ function sandboxAlreadyMade(
 }
 
 interface StartedSandbox {
+  readonly newSend?: NewSandboxStart;
   readonly sandboxId: string;
   readonly hostId: string;
   readonly missingRowAfter: number | null;
@@ -1312,6 +1319,7 @@ async function startTarget(
   const pendingId = pendingSendIdOfSurfaceKey(surfaceKey);
   markSandboxCreate(pendingId, "boundary");
   const { result, missingRowAfter } = await createSandbox(run, request, deps);
+  const createAnsweredAt = deps.now();
   markSandboxCreate(pendingId, "answered");
   finishSandboxCreateTiming(pendingId);
   if (!stillCurrent(surfaceKey, clientRequestId)) {
@@ -1339,7 +1347,21 @@ async function startTarget(
     step: "booting",
     stepAt: deps.now(),
   });
-  return { sandboxId, hostId, missingRowAfter };
+  const started = { sandboxId, hostId, missingRowAfter };
+  return isNewSend(run)
+    ? { ...started, newSend: new NewSandboxStart(deps.now, createAnsweredAt) }
+    : started;
+}
+
+function isNewSend(run: StagedRun): boolean {
+  const stage = readStagedSandbox(run.surfaceKey);
+  return (
+    !run.resume &&
+    !isTaskTerminalSurface(run.surfaceKey) &&
+    !!stage?.sendTaken &&
+    !stage.openTerminal &&
+    !stage.draftStart
+  );
 }
 
 /**
@@ -1771,21 +1793,20 @@ function watchForReturn({ started, deps }: SandboxSettlement) {
 async function waitForProgress(
   { started, deps }: SandboxSettlement,
   poll: Promise<void>,
-): Promise<void> {
+): Promise<RowTrigger> {
   const { hostId, sandboxId } = started;
-  const progress = Promise.withResolvers<void>();
+  const progress = Promise.withResolvers<RowTrigger>();
   const unregister = setup.subscribeHostRegistration(hostId, () => {
     if (dialableHostEndpoint(deps.directory.findById(hostId)) !== null)
-      progress.resolve();
+      progress.resolve("registration");
   });
   const stopSetup = setup.useSetupAfter.subscribe((current, previous) => {
     const before = previous.get(hostId);
     const after = current.get(hostId);
-    if (
-      (before?.proof === null && after?.proof) ||
-      (after?.report?.id === sandboxId && after.stamp !== before?.stamp)
-    )
-      progress.resolve();
+    if (before?.proof === null && after?.proof)
+      progress.resolve("registration");
+    if (after?.report?.id === sandboxId && after.stamp !== before?.stamp)
+      progress.resolve("stamp");
   });
   const queryKey = hostQueryKeys.methodScope(hostId, "environment.status");
   const stopSettings = deps.queryClient.getQueryCache().subscribe((event) => {
@@ -1795,10 +1816,10 @@ async function waitForProgress(
       event.query.getObserversCount() > 0 &&
       matchQuery({ queryKey }, event.query)
     )
-      progress.resolve();
+      progress.resolve("status");
   });
   try {
-    await Promise.race([poll, progress.promise]);
+    return (await Promise.race([poll, progress.promise])) ?? "sleep";
   } finally {
     unregister();
     stopSetup();
@@ -1815,7 +1836,8 @@ async function settle(
   budgetFrom: number,
   budget: RunBudget,
 ): Promise<void> {
-  const { surfaceKey, clientRequestId, started, deps } = input;
+  const { surfaceKey, clientRequestId, deps } = input;
+  let trigger: RowTrigger = "initial";
   const savedWake = readStagedSandbox(surfaceKey)?.wakeOperationId;
   const renew = deps.auth.supportsCapacityWait?.()
     ? sandboxWakeRenewal()
@@ -1829,15 +1851,16 @@ async function settle(
   while (deps.now() < from + budget.ms) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     const returned = watchForReturn(input);
-    const row = await readRow(deps, started, surfaceKey);
+    const row = await readRow(input, trigger);
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
     if (renew?.(row)) {
       from = deps.now();
     }
     const settled = await settleRow(input, row, savedWake);
     if (settled === "finished") return;
-    if (returned(settled)) continue;
-    await waitForProgress(input, pause(settled));
+    trigger = returned(settled)
+      ? "registration"
+      : await waitForProgress(input, pause(settled));
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {
@@ -1922,12 +1945,25 @@ async function settleRow(
     return "finished";
   }
   report(surfaceKey, "applying", deps.now());
-  refreshDirectoryPaced(deps.directory, deps.now());
+  return settleRegistration(input);
+}
+
+function settleRegistration(input: SandboxSettlement) {
+  const { started, deps } = input;
+  const refreshed = refreshDirectoryPaced(deps.directory, deps.now());
   const initialEntry = deps.directory.findById(started.hostId);
   if (dialableHostEndpoint(initialEntry) === null) {
-    return "host";
+    started.newSend?.needsListing(deps.directory, refreshed, "registration");
+    return "host" as const;
   }
   return settleSettings(input, initialEntry);
+}
+
+function matchingSetup(started: StartedSandbox) {
+  const after = setup.setupFor(started.hostId);
+  if (after?.stamp && after.report?.id === started.sandboxId) return after;
+  started.newSend?.waitingForStamp();
+  return null;
 }
 
 const MAX_IMMEDIATE_SETTINGS_REREADS = 3;
@@ -1958,9 +1994,9 @@ async function settleSettings(
     attempt <= MAX_IMMEDIATE_SETTINGS_REREADS;
     attempt += 1
   ) {
-    const after = setup.setupFor(started.hostId);
-    if (!after?.stamp || after.report?.id !== started.sandboxId)
-      return "waiting";
+    const after = matchingSetup(started);
+    if (!after) return "waiting";
+    const record = started.newSend?.beginSettingsCheck();
     const { registration, settings } = await readRegisteredSettings(
       deps,
       started.hostId,
@@ -1972,35 +2008,54 @@ async function settleSettings(
       started.hostId,
       nextEntry,
     );
-    if (
-      setup.setupFor(started.hostId)?.stamp !== after.stamp ||
-      dialableHostEndpoint(nextEntry) === null
-    )
+    if (setup.setupFor(started.hostId)?.stamp !== after.stamp) {
+      record?.("stamp-changed");
       return "waiting";
+    }
+    if (dialableHostEndpoint(nextEntry) === null) {
+      record?.("offline");
+      return "waiting";
+    }
     if (nextRegistration.epoch !== registration.epoch) {
+      record?.("registration-changed");
       entry = nextEntry;
       continue;
     }
     // A registration can change in the next microtask. Consume the answer
     // in the same turn as the final registration and stage checks.
-    if (settings === null) return "waiting";
-    if (settings !== "unsupported") {
-      const { ready, failure } = sandboxSettingsReadiness(settings);
-      if (failure !== null) {
-        const problem: StagedSandboxFailure = {
-          kind: "settings",
-          code: "SBX-0520",
-          steps: failure,
-        };
-        after.proof?.add(problem);
-        fail(surfaceKey, problem);
-        return "finished";
-      }
-      if (!ready) return "settings";
-    }
-    return handOffReadySandbox(input);
+    return consumeSettings(input, after.proof, settings, record);
   }
   return "waiting";
+}
+
+function consumeSettings(
+  input: SandboxSettlement,
+  proof: WeakSet<object> | null,
+  settings: EnvironmentStatusResponseV11 | "unsupported" | null,
+  record: RecordSettingsCheck | undefined,
+): "waiting" | "settings" | "finished" {
+  if (settings === null) {
+    record?.("unavailable");
+    return "waiting";
+  }
+  if (settings === "unsupported") {
+    record?.("unsupported");
+    return handOffReadySandbox(input);
+  }
+  const { ready, failure } = sandboxSettingsReadiness(settings);
+  if (failure !== null) {
+    record?.("failed");
+    const problem: StagedSandboxFailure = {
+      kind: "settings",
+      code: "SBX-0520",
+      steps: failure,
+    };
+    proof?.add(problem);
+    fail(input.surfaceKey, problem);
+    return "finished";
+  }
+  record?.(ready ? "ready" : "applying");
+  return ready ? handOffReadySandbox(input) : "settings";
 }
 
 function handOffReadySandbox(
@@ -2018,6 +2073,8 @@ function handOffReadySandbox(
     return "settings";
   report(surfaceKey, "delivering", deps.now());
   handOff(surfaceKey, started.hostId, deps, input.lifetime);
+  if (started.newSend)
+    recordStartTiming(readStagedSandbox(surfaceKey), started.newSend.timing);
   return "finished";
 }
 
@@ -2026,17 +2083,20 @@ function handOffReadySandbox(
  * or `undefined` when the evidence does not establish its state.
  */
 async function readRow(
-  deps: StagedSandboxRunDeps,
-  started: StartedSandbox,
-  surfaceKey: string,
+  input: SandboxSettlement,
+  trigger: RowTrigger,
 ): Promise<SandboxSummary | null | undefined> {
+  const { started, deps, surfaceKey } = input;
   const before = readStagedSandbox(surfaceKey);
   const { sandboxId } = started;
+  const options = sandboxRowQueryOptions(
+    deps.auth,
+    deps.userId,
+    sandboxId,
+    true,
+  );
   const answer = await deps.queryClient
-    .fetchQuery({
-      ...sandboxRowQueryOptions(deps.auth, deps.userId, sandboxId, true),
-      staleTime: 0,
-    })
+    .fetchQuery({ ...options, staleTime: 0 })
     .catch(() => undefined);
   if (answer === undefined || answer === null) return undefined;
   const selected = selectNewestSandboxRowAnswer(
@@ -2049,21 +2109,24 @@ async function readRow(
   );
   if (selected === null) return undefined;
   const { row, sentAt, sequence } = selected;
+  if (
+    row?.hostId === started.hostId &&
+    setup.needsSetup(row) &&
+    started.newSend?.awake(row, trigger, selected.kind)
+  ) {
+    deps.directory.refreshAfterJoinedMiss(
+      () =>
+        stillCurrent(surfaceKey, input.clientRequestId) &&
+        (setup.setupFor(started.hostId)?.proof === null ||
+          dialableHostEndpoint(deps.directory.findById(started.hostId)) ===
+            null),
+    );
+  }
   if (!rowAnswerIsCurrent(selected.kind, sequence, started, row)) {
-    driveBeforeAdmission(surfaceKey, before, row, deps);
+    driveBeforeAdmission(input, before, row);
     return undefined;
   }
-  let host: "awake" | "ended" | "resting" | "waking" = "waking";
-  if (
-    row === null ||
-    row.state === "failed" ||
-    row.state === "destroying" ||
-    row.state === "destroyed"
-  )
-    host = "ended";
-  else if (row.state === "awake") host = "awake";
-  else if (row.state === "stopped" || row.state === "suspended")
-    host = "resting";
+  const host = observedHost(row);
   const observation = {
     kind: "list",
     sentAt,
@@ -2081,15 +2144,29 @@ async function readRow(
     : row;
 }
 
+function observedHost(row: SandboxSummary | null) {
+  let host: "awake" | "ended" | "resting" | "waking" = "waking";
+  if (
+    row === null ||
+    row.state === "failed" ||
+    row.state === "destroying" ||
+    row.state === "destroyed"
+  )
+    host = "ended";
+  else if (row.state === "awake") host = "awake";
+  else if (row.state === "stopped" || row.state === "suspended")
+    host = "resting";
+  return host;
+}
+
 /**
  * Awake but not yet admitted: the line shows the woken sandbox while the run
  * drives it; nothing hands off.
  */
 function driveBeforeAdmission(
-  surfaceKey: string,
+  { surfaceKey, deps, started: { newSend } }: SandboxSettlement,
   before: StagedSandbox | null,
   row: SandboxSummary | null,
-  deps: StagedSandboxRunDeps,
 ): void {
   const requestId = before?.clientRequestId;
   if (!before || !requestId || !stillCurrent(surfaceKey, requestId)) return;
@@ -2098,8 +2175,18 @@ function driveBeforeAdmission(
   // While the directory's last listing has this host offline, no report from
   // it is admitted, and only a newer listing lifts that. Nothing else asks
   // for one before the directory's own slow poll.
-  if (setup.setupFor(row.hostId)?.proof === null)
-    refreshDirectoryPaced(deps.directory, deps.now());
+  if (setup.setupFor(row.hostId)?.proof === null) {
+    const refreshed = refreshDirectoryPaced(deps.directory, deps.now());
+    newSend?.needsListing(deps.directory, refreshed, "proof");
+    return;
+  }
+  // A ready answer can predate the latest outage boundary. Even a new
+  // listing cannot admit that answer. The runner still needs a fresh stamp.
+  if (newSend && row.guestConfigured && row.phase === "ready") {
+    if (dialableHostEndpoint(deps.directory.findById(row.hostId)) === null)
+      newSend.needsListing(deps.directory, false, "registration");
+    else newSend.waitingForStamp();
+  }
 }
 
 function rowAnswerIsCurrent(

@@ -19,6 +19,7 @@ import {
   type Harness,
 } from "./chat-transcript-views-harness";
 import {
+  answerAsk,
   answerLastAsk,
   chatOf,
   deliver,
@@ -43,12 +44,16 @@ const chat = chatOf(ROWS, () => false);
 const ROW_ID = chat.entries[2].rowId;
 
 /** `chat` with the held row listed at 5, and the row from there at 2. */
+function swap<T>(rows: readonly T[]): T[] {
+  return rows.map((row, at) => {
+    if (at === 2) return rows[5];
+    return at === 5 ? rows[2] : row;
+  });
+}
 const moved: HostTranscript = {
   ...chat,
-  entries: chat.entries.map((entry, at) => {
-    if (at === 2) return chat.entries[5];
-    return at === 5 ? chat.entries[2] : entry;
-  }),
+  entries: swap(chat.entries),
+  rows: swap(chat.rows),
 };
 
 /** `chat` whose index no longer lists the held row. */
@@ -108,18 +113,31 @@ afterEach(() => {
 
 describe("holdDetailedRow", () => {
   it("moves the hold to the row's ordinal in a new epoch", async () => {
-    const { stream, release, held } = heldRow();
+    const { stream, release, held, store } = heldRow();
     const asked = stream.ranges.length;
 
     renumber(stream, moved, 2);
     await followed();
 
     expect(held()).toEqual(screenOn(5));
-    expect(
-      stream.ranges
-        .slice(asked)
-        .some((ask) => ask.fromOrdinal <= 4 && ask.toOrdinal >= 13),
-    ).toBe(true);
+    // The new index can request the old screen before the hold moves.
+    // Let overlapping reads finish and check the whole landing screen.
+    const screen = screenOn(5);
+    for (let i = asked; i < asked + screen.length; i++) {
+      const request = stream.ranges.at(i);
+      if (!request) break;
+      expect(request.epoch).toBe(2);
+      answerAsk(stream, moved, request);
+      await followed();
+    }
+    const { spans } = store().getState().transcriptWindow;
+    for (const at of screen) {
+      const loaded = spans.some(
+        (span) =>
+          span.rowIds[at - span.fromOrdinal] === moved.entries[at].rowId,
+      );
+      expect(loaded).toBe(true);
+    }
     release();
     expect(held()).toEqual([]);
   });

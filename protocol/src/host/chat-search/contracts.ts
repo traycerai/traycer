@@ -6,9 +6,11 @@ import {
   chatSearchRequestSchema,
   chatSearchRequestSchemaV10,
   chatSearchRequestSchemaV11,
+  chatSearchRequestSchemaV14,
   chatSearchResponseSchema,
   chatSearchResponseSchemaV10,
   chatSearchResponseSchemaV12,
+  chatSearchResponseSchemaV13,
 } from "@traycer/protocol/host/chat-search/schemas";
 
 /**
@@ -55,7 +57,7 @@ export const chatSearchUpgradeV10ToV11 = defineUpgradePath<
 export const chatSearchV12 = defineRpcContract({
   method: "chat.search",
   schemaVersion: { major: 1, minor: 2 } as const,
-  requestSchema: chatSearchRequestSchema,
+  requestSchema: chatSearchRequestSchemaV14,
   responseSchema: chatSearchResponseSchemaV12,
 });
 
@@ -73,8 +75,8 @@ export const chatSearchUpgradeV11ToV12 = defineUpgradePath<
 export const chatSearchV13 = defineRpcContract({
   method: "chat.search",
   schemaVersion: { major: 1, minor: 3 } as const,
-  requestSchema: chatSearchRequestSchema,
-  responseSchema: chatSearchResponseSchema,
+  requestSchema: chatSearchRequestSchemaV14,
+  responseSchema: chatSearchResponseSchemaV13,
 });
 
 export const chatSearchUpgradeV12ToV13 = defineUpgradePath<
@@ -95,4 +97,43 @@ export const chatSearchUpgradeV12ToV13 = defineUpgradePath<
       mark: null,
     })),
   }),
+});
+
+/** 1.4 adds display attribution to individual message hits. */
+export const chatSearchV14 = defineRpcContract({
+  method: "chat.search",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: chatSearchRequestSchemaV14,
+  responseSchema: chatSearchResponseSchema,
+});
+
+export const chatSearchUpgradeV13ToV14 = defineUpgradePath<
+  typeof chatSearchV13,
+  typeof chatSearchV14
+>({
+  from: chatSearchV13.schemaVersion,
+  to: chatSearchV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+/**
+ * `1.5`: the `event` role filter, and `human` without the events a connected
+ * service reported.
+ */
+export const chatSearchV15 = defineRpcContract({
+  method: "chat.search",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  requestSchema: chatSearchRequestSchema,
+  responseSchema: chatSearchResponseSchema,
+});
+
+export const chatSearchUpgradeV14ToV15 = defineUpgradePath<
+  typeof chatSearchV14,
+  typeof chatSearchV15
+>({
+  from: chatSearchV14.schemaVersion,
+  to: chatSearchV15.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });

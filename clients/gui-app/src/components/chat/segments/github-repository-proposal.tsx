@@ -1,3 +1,4 @@
+import { CONNECTOR_ACTION, CONNECTOR_DISMISS } from "./request-look";
 import { useEffect, useEffectEvent, useRef, type ReactNode } from "react";
 import {
   GITHUB_ACCOUNT_COPY as COPY,
@@ -5,18 +6,16 @@ import {
 } from "@traycer/protocol/environment/connector-installs";
 import type { ConnectorProposalStamp } from "@traycer/protocol/persistence/epic/connector-proposal";
 import { ConnectorLine } from "@/components/settings/environment/connector-list-row";
-import { ConnectorMarkImage } from "@/components/settings/environment/connector-mark";
 import { OnGithub } from "@/components/settings/environment/github-dialog";
 import { useOpenGithubPage } from "@/components/settings/environment/use-github-account-page";
 import { Button } from "@/components/ui/button";
 import { useGithubRepositoryReachQuery } from "@/hooks/environment/use-github-accounts";
 import type { GithubConnection } from "@/hooks/environment/use-github-connect";
-import { ProposalDismissButton } from "./connector-proposal-card";
+import { ConnectorIdentity, ServiceCardFrame } from "./service-card";
 import {
   proposalFindUnitId,
   proposedRepositoryTitle,
 } from "./proposal-card-text";
-import { REQUEST_PRIMARY_TARGET } from "./request-look";
 import type { RenderProposalRequest } from "./request-shell";
 
 export type ProposedRepository = NonNullable<
@@ -159,40 +158,54 @@ function RepositoryCard(
 ): ReactNode {
   const { renderRequest, place, added, action, dismiss } = props;
   const title = proposedRepositoryTitle(props.repository);
-  const focused = renderRequest !== undefined;
+
   const buttons =
     action === null && dismiss === null ? null : (
       <>
+        {dismiss === null ? null : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={action === null ? CONNECTOR_ACTION : CONNECTOR_DISMISS}
+            disabled={dismiss.disabled}
+            onClick={dismiss.onDismiss}
+          >
+            Not now
+          </Button>
+        )}
         {action === null ? null : (
           <Button
             type="button"
             size="sm"
-            className={focused ? REQUEST_PRIMARY_TARGET : undefined}
+            className={CONNECTOR_ACTION}
             onClick={action.onPress}
           >
             {COPY.changeRepositories}
             <OnGithub />
           </Button>
         )}
-        {dismiss === null ? null : (
-          <ProposalDismissButton focused={focused} {...dismiss} />
-        )}
       </>
     );
   const heading = (
-    <span className="flex min-w-0 flex-[1_1_12ch] flex-col">
+    <ConnectorIdentity name="GitHub" catalogueId="github">
       <span
         data-chat-find-unit={proposalFindUnitId(props.blockId)}
-        className="font-medium wrap-anywhere"
+        className="text-ui font-semibold wrap-anywhere"
       >
         {title}
       </span>
       {place === null ? null : (
-        <span className="text-ui-xs text-muted-foreground wrap-anywhere">
+        <span className="block text-ui-xs text-muted-foreground wrap-anywhere">
           {place}
         </span>
       )}
-    </span>
+      {added ? (
+        <span role="status">
+          <ConnectorLine tone="done">{COPY.cardDone}</ConnectorLine>
+        </span>
+      ) : null}
+    </ConnectorIdentity>
   );
   if (renderRequest !== undefined)
     return renderRequest({
@@ -204,24 +217,16 @@ function RepositoryCard(
       footer: buttons,
     });
   return (
-    <div
-      data-testid="connector-proposal"
-      data-mobile-shell-touch-scope=""
-      className="flex w-full min-w-0 flex-wrap items-center gap-2.5 rounded-lg border border-input bg-card px-3 py-2.5 text-ui-sm"
-    >
-      <ConnectorMarkImage
-        id="github"
-        className="size-4 shrink-0"
-        fallback={null}
-      />
-      {heading}
-      {added ? (
-        <span role="status">
-          <ConnectorLine tone="done">{COPY.cardDone}</ConnectorLine>
-        </span>
-      ) : (
-        buttons
-      )}
+    <div data-testid="connector-proposal" data-mobile-shell-touch-scope="">
+      <ServiceCardFrame
+        label="Proposed connector"
+        needsAnswer={buttons !== null}
+        settled={added}
+        actions={buttons}
+        details={null}
+      >
+        {heading}
+      </ServiceCardFrame>
     </div>
   );
 }

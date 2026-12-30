@@ -1,4 +1,12 @@
 import {
+  joinText,
+  PAGE_TEXT_RULES,
+  SEARCHED_PAGE_MAX_CHARS,
+  textDigest,
+  textPiecesIn,
+  type PageTextRules,
+} from "@traycer/html-source";
+import {
   CANVAS_LIST_SELECTOR_MAX_CHARS,
   CANVAS_SCROLLED_LISTS_MAX,
   CANVAS_SCROLLED_LISTS_MAX_BYTES,
@@ -19,9 +27,19 @@ export interface CanvasBootstrapConfig {
   readonly scrolledListsMaxBytes: number;
   readonly listSelectorMaxChars: number;
   readonly canvasLinks?: "native";
+  readonly pageTextRules: PageTextRules;
+  readonly readPageMaxChars: number;
 }
-/** Serialized into canvas documents only. Keep every runtime helper inside. */
-export function canvasBootstrap(config: CanvasBootstrapConfig): void {
+/**
+ * Serialized into canvas documents only, with the three functions it is given.
+ * Keep every other runtime helper inside.
+ */
+export function canvasBootstrap(
+  config: CanvasBootstrapConfig,
+  readText: typeof textPiecesIn,
+  join: typeof joinText,
+  digestOf: typeof textDigest,
+): void {
   document.currentScript?.remove();
   const host = window.parent;
   let ready = false;
@@ -34,7 +52,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   // Whether the app has a shield over this board while it plays (comment
   // mode): a covered board is not being tried out.
   let covered = false;
-  const reading = (): boolean => page && mode === "play";
+  const isRead = (): boolean => page && mode === "play";
   let textTarget: Element | null = null;
   let hasTextTarget = false;
   const record = (value: unknown): value is Record<string, unknown> =>
@@ -52,6 +70,49 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     width: box.width,
     height: box.height,
   });
+  const hasOwnBox = (element: Element): boolean =>
+    getComputedStyle(element).display !== "contents";
+  const contentsRect = (element: Element): DOMRect => {
+    const contents = document.createRange();
+    contents.selectNodeContents(element);
+    return contents.getBoundingClientRect();
+  };
+  // One with no box of its own goes by the nearest around it that has one.
+  const isVisible = (
+    element: Element,
+    options: CheckVisibilityOptions,
+  ): boolean => {
+    let boxed: Element | null = element;
+    while (boxed !== null && !hasOwnBox(boxed)) boxed = boxed.parentElement;
+    return (
+      boxed === null ||
+      !("checkVisibility" in boxed) ||
+      boxed.checkVisibility(options)
+    );
+  };
+  const rectOf = (element: Element): DOMRect => {
+    // What a closed fold holds keeps a rectangle, with nothing drawn there.
+    if (!isVisible(element, {})) return new DOMRect();
+    // An element with no box of its own is where what it contains is.
+    return hasOwnBox(element)
+      ? element.getBoundingClientRect()
+      : contentsRect(element);
+  };
+  const rectOfWords = (words: Range): DOMRect => {
+    const { startContainer: start } = words;
+    const holder = start instanceof Element ? start : start.parentElement;
+    return holder === null || isVisible(holder, {})
+      ? words.getBoundingClientRect()
+      : new DOMRect();
+  };
+  const hasSize = ({ width, height }: DOMRect): boolean =>
+    width > 0 || height > 0;
+  const isDrawn = (element: Element): boolean =>
+    // One of no size can hold what is drawn outside it.
+    (hasSize(rectOf(element)) || hasSize(contentsRect(element))) &&
+    // Inherited, so what an element with no box contains goes by its own.
+    getComputedStyle(element).visibility === "visible" &&
+    isVisible(element, { opacityProperty: true });
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
   const pathOf = (element: Element, maxDepth: number): string => {
@@ -130,7 +191,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       textPreview: normalize(element.textContent).slice(0, 200),
       ariaRole: roleOf(element),
       accessibleName: name ? normalize(name).slice(0, 300) : null,
-      box: boxOf(element.getBoundingClientRect()),
+      box: boxOf(rectOf(element)),
       computedStyles: config.styleProperties.map((property) => ({
         property,
         value: styles.getPropertyValue(property).trim().slice(0, 300),
@@ -148,9 +209,19 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       selector = `[data-traycer-pos="${params.marker}"]`;
     } else if (typeof params.tid === "string" && params.tid.length <= 300) {
       selector = `[data-tid="${CSS.escape(params.tid)}"]`;
+    } else if (
+      typeof params.selector === "string" &&
+      params.selector.length <= 1000
+    ) {
+      selector = params.selector;
     } else return null;
-    const elements = document.querySelectorAll(selector);
-    return elements.length === 1 ? elements.item(0) : null;
+    try {
+      const elements = document.querySelectorAll(selector);
+      return elements.length === 1 ? elements.item(0) : null;
+    } catch {
+      // A selector cut at its longest length can be no selector any more.
+      return null;
+    }
   };
   const textSnapshot = (element: Element): CanvasTextSnapshot | null => {
     const content = element.textContent;
@@ -187,20 +258,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   const literalAncestor = (
     params: Record<string, unknown>,
   ): { element: CanvasElement | null } => {
-    let element = locate(params);
-    if (
-      element === null &&
-      typeof params.selector === "string" &&
-      params.selector.length <= 1000
-    ) {
-      try {
-        const matches = document.querySelectorAll(params.selector);
-        if (matches.length === 1) element = matches.item(0);
-      } catch {
-        return { element: null };
-      }
-    }
-    element = element?.parentElement ?? null;
+    let element = locate(params)?.parentElement ?? null;
     while (element !== null) {
       const captured = capture(element);
       if (captured.marker !== null || captured.tid !== null)
@@ -282,10 +340,174 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
         ? null
         : commentTextRange(element, offsets.start, offsets.end);
     return {
-      box: boxOf(
-        range?.getBoundingClientRect() ?? element.getBoundingClientRect(),
-      ),
+      box: boxOf(range === null ? rectOf(element) : rectOfWords(range)),
     };
+  };
+  // The page's text and where in it the text of each node and of each element
+  // is, read again only once a text has changed.
+  let shownText: {
+    readonly text: string;
+    readonly nodes: readonly Text[];
+    readonly starts: readonly number[];
+    readonly elementStarts: ReadonlyMap<Element, number>;
+    readonly elementEnds: ReadonlyMap<Element, number>;
+    readonly digests: Map<string, number>;
+  } | null = null;
+  const textChanges = new MutationObserver(() => {
+    shownText = null;
+  });
+  let watchesText = false;
+  const readShownText = () => {
+    if (!watchesText) {
+      watchesText = true;
+      textChanges.observe(document, {
+        characterData: true,
+        childList: true,
+        subtree: true,
+      });
+    }
+    if (shownText !== null) return shownText;
+    const page = join(
+      readText(document, config.pageTextRules),
+      config.readPageMaxChars,
+    );
+    const nodes = Array.from(page.starts.keys(), ({ node }) => node);
+    const starts = Array.from(page.starts.values());
+    const elementStarts = new Map<Element, number>();
+    const elementEnds = new Map<Element, number>();
+    // An element that has its place has given the elements around it theirs.
+    const placeAround = (
+      places: Map<Element, number>,
+      node: Text,
+      place: number,
+    ): void => {
+      let around = node.parentElement;
+      while (around !== null && !places.has(around)) {
+        places.set(around, place);
+        around = around.parentElement;
+      }
+    };
+    for (let index = 0; index < nodes.length; index += 1)
+      placeAround(elementStarts, nodes[index], starts[index]);
+    for (let index = nodes.length - 1; index >= 0; index -= 1)
+      placeAround(
+        elementEnds,
+        nodes[index],
+        starts[index] + nodes[index].length,
+      );
+    shownText = {
+      text: page.text,
+      nodes,
+      starts,
+      elementStarts,
+      elementEnds,
+      digests: new Map(),
+    };
+    return shownText;
+  };
+  /**
+   * A passage of the page's file, in the page as it is now: in the element that
+   * was served for it, while that and the words beside the passage are as they
+   * were. It is looked for nowhere else, as a script can put a copy anywhere.
+   */
+  const passageRange = (params: Record<string, unknown>): Range | null => {
+    const { marker, length, digest, elementStart, elementEnd, start, end } =
+      params;
+    if (
+      typeof length !== "number" ||
+      typeof elementStart !== "number" ||
+      typeof elementEnd !== "number" ||
+      typeof start !== "number" ||
+      typeof end !== "number" ||
+      start < elementStart ||
+      end > elementEnd
+    )
+      return null;
+    const element = marker === null ? document.body : locate({ marker });
+    if (element === null) return null;
+    const shown = readShownText();
+    const { text, nodes, starts, digests } = shown;
+    const ownStart = shown.elementStarts.get(element);
+    if (ownStart === undefined) return null;
+    const textStart = ownStart - elementStart;
+    // All of the element's own text, and none of what is beside it.
+    if (
+      textStart < 0 ||
+      shown.elementEnds.get(element) !== textStart + elementEnd
+    )
+      return null;
+    const key = `${String(textStart)}:${String(length)}`;
+    const shownDigest =
+      digests.get(key) ?? digestOf(text.slice(textStart, textStart + length));
+    digests.set(key, shownDigest);
+    if (shownDigest !== digest) return null;
+    const placeAt = (offset: number): { node: Text; at: number } => {
+      const place = textStart + offset;
+      const index = starts.findLastIndex((from) => from <= place);
+      return { node: nodes[index], at: place - starts[index] };
+    };
+    const from = placeAt(start);
+    const to = placeAt(end - 1);
+    const range = document.createRange();
+    range.setStart(from.node, from.at);
+    range.setEnd(to.node, to.at + 1);
+    return range;
+  };
+  const scrollToRange = (range: Range): void => {
+    // Typed as HTML alone, and in a drawing it is not.
+    const element: Element | null = range.startContainer.parentElement;
+    if (!(element instanceof HTMLElement || element instanceof SVGElement))
+      return;
+    const around = element.getBoundingClientRect();
+    const inside = range.getBoundingClientRect();
+    // What scrolls its own text is not scrolled by what brings it into view.
+    // To the middle, or to the start of what is longer than that has room for.
+    // Boxes are measured on screen, but an element scrolls in its own pixels:
+    // taken as the same where a browser doesn't tell an element's zoom.
+    const ownZoom: unknown = element.currentCSSZoom;
+    const zoom =
+      typeof ownZoom === "number" && Number.isFinite(ownZoom) && ownZoom > 0
+        ? ownZoom
+        : 1;
+    element.scrollBy({
+      top:
+        (inside.top -
+          around.top -
+          Math.max(0, (around.height - inside.height) / 2)) /
+        zoom,
+      left:
+        (inside.left -
+          around.left -
+          Math.max(0, (around.width - inside.width) / 2)) /
+        zoom,
+      behavior: "instant",
+    });
+    // Only an element can be brought into view, and one longer than the view
+    // can be in it without the range: its margins cut it down to the range. The
+    // frame's own `scrollIntoView` counts those on screen too.
+    const box = range.getBoundingClientRect();
+    const { cssText } = element.style;
+    element.style.scrollMargin = [
+      around.top - box.top,
+      box.right - around.right,
+      box.bottom - around.bottom,
+      around.left - box.left,
+    ]
+      .map((margin) => `${String(margin)}px`)
+      .join(" ");
+    element.scrollIntoView({
+      block: box.height > window.innerHeight ? "start" : "center",
+      inline: "nearest",
+    });
+    element.style.cssText = cssText;
+  };
+  const passageBox = (
+    params: Record<string, unknown>,
+  ): { box: CanvasBox | null } => {
+    const range = passageRange(params);
+    if (range === null) return { box: null };
+    if (params.reveal === true) scrollToRange(range);
+    return { box: boxOf(rectOfWords(range)) };
   };
   const describeElement = (
     params: Record<string, unknown>,
@@ -385,10 +607,18 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       beginRetype(document.elementFromPoint(params.x, params.y));
     return {};
   };
+  // What a page scrolls to for an element: only what has a box.
+  const boxedIn = (element: Element): Element | undefined =>
+    hasOwnBox(element)
+      ? element
+      : Array.from(element.querySelectorAll("*")).find(
+          (inside) => inside.getClientRects().length > 0,
+        );
   const revealElement = (params: Record<string, unknown>) => {
     const element = locate(params);
-    element?.scrollIntoView({ block: "center", inline: "nearest" });
-    return { revealed: element !== null };
+    if (element === null) return { revealed: false };
+    boxedIn(element)?.scrollIntoView({ block: "center", inline: "nearest" });
+    return { revealed: true };
   };
   // Where what scrolls the element starts: a panel around it, or the page.
   const scrollportTop = (element: Element): number => {
@@ -436,14 +666,23 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     element.style.scrollMarginTop = scrollMarginTop;
     element.style.scrollMarginBottom = scrollMarginBottom;
   };
-  const keepElementInView = (params: Record<string, unknown>) => {
+  const placeOf = (params: Record<string, unknown>) => {
     const element = locate(params);
-    if (!(element instanceof HTMLElement || element instanceof SVGElement))
-      return {};
-    scrollIntoClearView(element);
-    // That scroll can itself bring a sticky bar to the top.
-    scrollIntoClearView(element);
-    return {};
+    return {
+      box: element === null ? null : boxOf(rectOf(element)),
+      drawn: element !== null && isDrawn(element),
+    };
+  };
+  /** Answers with the element's place as that has left it. */
+  const keepElementInView = (params: Record<string, unknown>) => {
+    const commented = locate(params);
+    const element = commented === null ? undefined : boxedIn(commented);
+    if (element instanceof HTMLElement || element instanceof SVGElement) {
+      scrollIntoClearView(element);
+      // That scroll can itself bring a sticky bar to the top.
+      scrollIntoClearView(element);
+    }
+    return placeOf(params);
   };
   // Adopts a source-side tid insertion into the live document, so a first
   // comment resolves its pin here without reloading the board.
@@ -967,12 +1206,8 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
     "traycer/canvas/describe-element": describeElement,
     "traycer/canvas/literal-ancestor": literalAncestor,
     "traycer/canvas/text-range-rect": textRangeRect,
-    "traycer/canvas/element-box": (params) => {
-      const element = locate(params);
-      return {
-        box: element === null ? null : boxOf(element.getBoundingClientRect()),
-      };
-    },
+    "traycer/canvas/passage-box": passageBox,
+    "traycer/canvas/element-box": placeOf,
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/keep-element-in-view": keepElementInView,
     "traycer/canvas/stamp-tid": stampTid,
@@ -1122,7 +1357,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
       notify("traycer/canvas/hover", { element: null });
       return;
     }
-    const box = boxOf(element.getBoundingClientRect());
+    const box = boxOf(rectOf(element));
     if (hovered?.element === element && sameBox(hovered.box, box)) return;
     hovered = { element, box };
     notify("traycer/canvas/hover", { element: capture(element) });
@@ -1263,7 +1498,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   window.addEventListener(
     "keydown",
     (event) => {
-      if (reading() || event.code !== "Escape" || !bare(event)) return;
+      if (isRead() || event.code !== "Escape" || !bare(event)) return;
       const settle = (): void => {
         if (fullscreen && mode === "play" && ownsArrows(event.target)) {
           event.target.blur();
@@ -1480,7 +1715,7 @@ export function canvasBootstrap(config: CanvasBootstrapConfig): void {
   let selectedElement: Element | null = null;
   // A page being read keeps its text selection to itself.
   const reportSelection = (): void => {
-    if (selectionQueued || reading()) return;
+    if (selectionQueued || isRead()) return;
     selectionQueued = true;
     requestAnimationFrame(() => {
       selectionQueued = false;
@@ -1577,6 +1812,8 @@ const PRELUDE_LIMITS = {
   scrolledListsMax: CANVAS_SCROLLED_LISTS_MAX,
   scrolledListsMaxBytes: CANVAS_SCROLLED_LISTS_MAX_BYTES,
   listSelectorMaxChars: CANVAS_LIST_SELECTOR_MAX_CHARS,
+  pageTextRules: PAGE_TEXT_RULES,
+  readPageMaxChars: SEARCHED_PAGE_MAX_CHARS,
 } as const;
 
 /** Only the artifact composer imports this; the ordinary loader stays small. */
@@ -1602,5 +1839,6 @@ function renderCanvasPrelude(config: CanvasBootstrapConfig): string {
     .replace(/</g, "\\u003c")
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
-  return `<script>(${canvasBootstrap.toString()})(${json});</script>`;
+  const given = [textPiecesIn, joinText, textDigest].map(String).join(",");
+  return `<script>(${canvasBootstrap.toString()})(${json},${given});</script>`;
 }

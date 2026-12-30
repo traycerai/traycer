@@ -1,3 +1,14 @@
+import { useState } from "react";
+import { useBoundedOwnerRead } from "./use-chat-tile-load-wait";
+import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { chatEditorRecovery, type EditorWait } from "./chat-editor-recovery";
+import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
+import { useStoreWithEqualityFn } from "zustand/traditional";
+import {
+  sameRecoveries,
+  useSelectionAuthorityStore,
+  selectionAuthorityReader,
+} from "@/stores/host/selection-authority-store";
 import { useStore } from "zustand";
 import type { QueuedMessageStages } from "@/components/chat/queued-message-stages";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -13,13 +24,11 @@ import { isStartedHostEntry } from "@/lib/chats/chat-owner-pool-state";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostLease } from "@/hooks/host/use-host-lease";
 import {
+  type CopyOwnerRead,
   useAccessCheckAvailable,
   useComputerReturnPossible,
   useExistingChatSessionHandle,
 } from "@/lib/registries/chat-session-registry";
-
-export const CHAT_COMPUTER_RETURN =
-  "Reconnecting to your computer. Sending is paused.";
 
 /** An open chat that lost its computer, as distinct from opening an offline copy. */
 export function useChatComputerReturn(
@@ -27,11 +36,12 @@ export function useChatComputerReturn(
     readonly epicId: string;
     readonly chatId: string;
     readonly ownerHostId: string;
+    readonly ownerRead: CopyOwnerRead;
     readonly ownerUserId: string | undefined;
     readonly handle: { readonly userId: string | null } | null;
   },
   ownerRefusesStore: boolean,
-): boolean {
+) {
   const { epicId, chatId, ownerUserId, handle } = chat;
   const hostId =
     !ownerRefusesStore &&
@@ -42,12 +52,51 @@ export function useChatComputerReturn(
   const previous = useExistingChatSessionHandle(epicId, chatId, hostId);
   const possible = useComputerReturnPossible(previous);
   const canReturn = useComputerLeaseAllowsReturn(hostId, "copy");
-  return (
+  const warm =
     possible &&
     canReturn &&
     previous?.servingHostId === hostId &&
-    previous.userId === ownerUserId
+    previous.userId === ownerUserId;
+  const ownerRead = useBoundedOwnerRead(
+    warm ? "pending" : chat.ownerRead,
+    JSON.stringify([epicId, chatId, chat.ownerHostId, ownerUserId]),
   );
+  return { returning: warm && ownerRead === "pending", ownerRead };
+}
+
+/** Only a session already shown in this tile can bridge a loss. */
+export function useRecoveringComputer(
+  hostId: string | null,
+  handle: ChatSessionStoreHandle | null,
+  sessionOpen: boolean,
+) {
+  const removed = useSelectionAuthorityStore(
+    (state) =>
+      hostId !== null && fleetConfirmsHostAbsent(state.fleetMembership, hostId),
+  );
+  const door = useHostDoorState(hostId);
+  const [wait, setWait] = useState<EditorWait<ChatSessionStoreHandle>>({
+    local: null,
+    held: null,
+  });
+  const result = chatEditorRecovery(wait, {
+    hostId,
+    handle,
+    entry: useHostDirectoryEntry(hostId),
+    leaseReady: useHostLease(hostId)?.status === "ready",
+    sessionOpen,
+    allowed: !removed && (door === null || !doorStateRefusesForGood(door.kind)),
+    // Keep every deadline in order: a tile can still be pinned to an earlier loss.
+    recoveries: useStoreWithEqualityFn(
+      selectionAuthorityReader,
+      (state) =>
+        state.editorRecoveries.filter((entry) => entry.hostId === hostId),
+      sameRecoveries,
+    ),
+  });
+  const { held, local } = result;
+  if (held !== wait.held || local !== wait.local) setWait({ held, local });
+  return result;
 }
 
 /** A resting sandbox must keep its Start action, even with a retained lease. */
@@ -57,6 +106,9 @@ export function useComputerLeaseAllowsReturn(
 ): boolean {
   const computer = useHostDirectoryEntry(hostId);
   const lease = useHostLease(hostId);
+  const { recovering } = useRecoveringComputer(hostId, null, false);
+  if (view === "live" && recovering && !isStartedHostEntry(computer))
+    return true;
   return (
     computer !== null &&
     !isStartedHostEntry(computer) &&

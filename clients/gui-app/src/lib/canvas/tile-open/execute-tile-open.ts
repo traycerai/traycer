@@ -39,7 +39,10 @@ import {
 import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
 import type { ChatOpenAddress } from "@/lib/chats/chat-open-expectations";
 import { markTileOpenRequested } from "./tile-open-provenance";
-import { markExplicitNestedFocusIntent } from "@/lib/nested-focus-navigation-intent";
+import {
+  markExplicitNestedFocusIntent,
+  nameExplicitlyChosenTile,
+} from "@/lib/nested-focus-navigation-intent";
 import {
   isBrowserSessionTileRef,
   type EpicCanvasTileRef,
@@ -134,6 +137,7 @@ function showInMobileSecondary(
     ) {
       return TILE_AUTHORITY_REFUSED;
     }
+
     adoptIntentHtmlVersion(args, tabId, existingInstanceId);
     return selectMobileSecondary(plan, args, existingInstanceId, undefined)
       ? { kind: "focused-existing", instanceId: existingInstanceId }
@@ -358,15 +362,15 @@ function applyTileOpen(
 
   const commit = (
     prepare: () => NestedFocusTarget | null,
-  ): NestedFocusTarget | null =>
-    epicId === null
-      ? prepare()
-      : navigateNested(
-          epicId,
-          tabId,
-          prepare,
-          addressAuthority === undefined ? args.provenance : "automatic",
-        );
+  ): NestedFocusTarget | null => {
+    if (epicId === null) return prepare();
+    if (addressAuthority === undefined)
+      return navigateNested(epicId, tabId, prepare, args.provenance);
+    const target = navigateNested(epicId, tabId, prepare, "automatic");
+    if (args.provenance === "user" && target !== null)
+      nameExplicitlyChosenTile(epicId, tabId, target);
+    return target;
+  };
 
   // A store opener: its `prepare*` form, or with `report` its `place*` twin,
   // which runs the same reducer and also returns the placement.
@@ -399,6 +403,7 @@ function applyTileOpen(
         report?.(TILE_AUTHORITY_REFUSED);
         return null;
       }
+
       adoptIntentHtmlVersion(args, tabId, plan.instanceId);
       const focused = store.prepareSetActiveTileTabFocusTarget(
         tabId,

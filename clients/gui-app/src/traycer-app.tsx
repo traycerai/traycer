@@ -3,8 +3,10 @@ import { CallController } from "@/components/layout/voice/call-controller";
 import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
 import { ThemeEditorHost } from "@/components/settings/themes/theme-editor-host";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
+import { RoleChangeNotices } from "@/components/chat-role-change/role-change-notices";
 import { PersistentBrowserGuestHost } from "@/components/epic-canvas/browser-guest/persistent-browser-guest-host";
 import { AppUpdateToastController } from "@/components/layout/bridges/app-update-toast-controller";
+import { MoveInvitationToastController } from "@/components/onboarding/first-task-guide";
 import { LoginImportAnnouncementController } from "@/components/layout/bridges/login-import-announcement-controller";
 import { SessionImportAnnouncementController } from "@/components/layout/bridges/session-import-announcement-controller";
 import { ShareOnXController } from "@/components/share-on-x/share-on-x-controller";
@@ -106,6 +108,7 @@ startMainThreadBlockProbe();
 markStartupFirstPaint();
 installNewTaskHostReader(readNewTaskHost);
 import { QueryClientProvider } from "@tanstack/react-query";
+import { LaunchCoverExit } from "@/lib/launch/launch-cover";
 import { LaunchRouter } from "@/components/host/launch-router";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
@@ -242,6 +245,7 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
 
   return (
     <RunnerHostProvider runnerHost={props.runnerHost}>
+      <LaunchCoverExit />
       <PersistentBrowserGuestHost />
       <LazyMotion features={domMax}>
         <WindowsBridgeProvider>
@@ -285,6 +289,7 @@ export function TraycerApp(props: TraycerAppProps): ReactNode {
                         >
                           <RootErrorBoundary
                             router={router}
+                            hasLocalHost={props.runnerHost.hasLocalHost}
                             crashTelemetry={props.runnerHost.crashTelemetry}
                           >
                             <TraycerAuthenticatedRuntime
@@ -385,9 +390,9 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                               another computer listens on that computer's
                               own provider changes. */}
                     <ProvidersChangedStreamMount />
-                    {/* Above the shell split on purpose: the onboarding tour
+                    {/* Above the shell split on purpose: the setup
                               renders through `StandaloneShell`, not `AppShell`, so a
-                              mount inside the app shell left the tour's Import button
+                              mount inside the app shell left the setup's Import button
                               with no run handle to call. This is the lowest node both
                               shells share that still has the host stream. */}
                     <SessionImportRunController />
@@ -434,6 +439,7 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
     <>
       <RunnerHostBridges />
       <AppUpdateToastController />
+      <MoveInvitationToastController />
       <LoginImportAnnouncementController />
       <SessionImportAnnouncementController />
       <ShareOnXController />
@@ -453,6 +459,7 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
         rather than beside `ReportIssueDialogHost` (which sits outside it).
       */}
       <ChatUsageDialog />
+      <RoleChangeNotices />
     </>
   );
 }

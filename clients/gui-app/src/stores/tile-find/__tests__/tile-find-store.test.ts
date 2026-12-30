@@ -319,6 +319,31 @@ describe("useTileFindStore", () => {
     ).toBe(1);
   });
 
+  it("searches a chat's kept words on reopen, but not when refocusing the open bar", () => {
+    const adapter = createTestAdapter({
+      tileInstanceId: "chat",
+      tileKind: "chat",
+      capabilities: FIND_CAPABILITY,
+    });
+    register(adapter, true);
+    const find = useTileFindStore.getState();
+    find.openActiveOwner();
+    expect(adapter.searchInputs).toEqual([]);
+    find.setQuery("chat", "Needle");
+    find.setMatchCase("chat", true);
+    find.search("chat");
+    find.close("chat");
+    expect(adapter.searchInputs).toHaveLength(1);
+
+    find.openActiveOwner();
+    expect(adapter.searchInputs).toEqual([
+      { requestId: 1, query: "Needle", matchCase: true },
+      { requestId: 2, query: "Needle", matchCase: true },
+    ]);
+    find.openActiveOwner();
+    expect(adapter.searchInputs).toHaveLength(2);
+  });
+
   it("does not replay the search onto a fresh adapter after the bar is closed, nor once it is open again", () => {
     const firstAdapter = createTestAdapter({
       tileInstanceId: "tile-a",

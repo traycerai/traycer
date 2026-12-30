@@ -1,3 +1,7 @@
+import {
+  hostVersionNeedsUpdate,
+  MINIMUM_HOST_VERSION,
+} from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { ReactNode } from "react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -205,7 +209,8 @@ function VersionRowSummary(props: { readonly row: HostVersionRow }): ReactNode {
         <span className="font-mono text-code-xs wrap-anywhere text-foreground">
           v{row.version}
         </span>
-        {row.isLatest ? (
+        {row.isLatest &&
+        !hostVersionNeedsUpdate(row.version, MINIMUM_HOST_VERSION) ? (
           <VersionPill className="bg-success/40 text-success-foreground">
             latest
           </VersionPill>

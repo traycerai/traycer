@@ -87,6 +87,20 @@ vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
   useTabHostId: () => "active-host-1",
 }));
 
+vi.mock(
+  "@/lib/attachments/use-attachment-blob-src",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/lib/attachments/use-attachment-blob-src")
+    >()),
+    useChatAttachmentBlobSrc: () => ({
+      status: "ready",
+      src: "blob:http://localhost/plot",
+      mediaType: "image/png",
+    }),
+  }),
+);
+
 const SEGMENT_ID = "person-message-1";
 const TOOL_NAME = "traycer_a2a/traycer_send_message";
 const MESSAGE =
@@ -95,6 +109,7 @@ const REFUSAL_SENTENCE =
   "not reachable from this host: host h-1 belongs to someone else";
 
 interface SendOptions {
+  readonly image?: string;
   readonly receiver?: string;
   readonly variant?: "card" | "row";
   readonly error?: string | null;
@@ -133,11 +148,34 @@ function sendElement(options: SendOptions): ReactNode {
       toolName={TOOL_NAME}
       inputSummary={deriveToolInputSummary(TOOL_NAME, input)}
       inputDetail={deriveToolInputDetail(TOOL_NAME, input)}
+      assistantImageContext={
+        options.image
+          ? {
+              epicId: "epic-1",
+              chatId: "chat-1",
+              resolutions: [
+                {
+                  messageId: "assistant-1",
+                  entry: {
+                    source: options.image,
+                    canonicalSource: "/tmp/plot here.png",
+                    state: "resolved",
+                    attachmentHash: "a".repeat(64),
+                    mediaType: "image/png",
+                    width: 1,
+                    height: 1,
+                  },
+                },
+              ],
+              deduplicatedTargetsBySource: new Map(),
+            }
+          : undefined
+      }
       imageResults={[]}
       error={options.error ?? null}
       agentMessageSend={{
         receiverAgentId: receiver,
-        message: MESSAGE,
+        message: options.image ? `![plot](${options.image})` : MESSAGE,
         responseId: null,
         expectReply,
       }}
@@ -199,6 +237,12 @@ afterEach(() => {
 });
 
 describe("a message to the person, in the card variant", () => {
+  it("renders a local picture from the reply's saved attachment in Detailed", async () => {
+    renderSend({ image: "file:///tmp/plot%20here.png" });
+    const picture = await within(root()).findByRole("img", { name: "plot" });
+    expect(picture.getAttribute("src")).toBe("blob:http://localhost/plot");
+  });
+
   it("is the message as plain text, with no card, header, time, chevron or copy button", () => {
     renderSend({});
 
@@ -273,6 +317,19 @@ describe("what a screen reader is told of a message to the person", () => {
     },
   );
 
+  it.each([
+    [
+      "refused",
+      `traycer_send_message failed: ${REFUSAL_SENTENCE}`,
+      "Undelivered message",
+    ],
+    ["failed", "the host dropped the call", "Failed message"],
+  ])("is not that it was sent when the send %s", (_name, error, label) => {
+    renderSend({ error });
+
+    expect(srLabelOf().textContent).toBe(label);
+  });
+
   it("adds no visible words: the plain text reads as the message alone", () => {
     renderSend({ delivery: delivery("delivered") });
 
@@ -346,6 +403,16 @@ describe("what a message to the person says beyond its words", () => {
     renderSend({ expectReply: true });
 
     expect(within(root()).getByText("Reply expected")).toBeTruthy();
+  });
+
+  it.each([
+    ["refused", { error: `traycer_send_message failed: ${REFUSAL_SENTENCE}` }],
+    ["failed", { error: "the host dropped the call" }],
+    ["not delivered", { delivery: delivery("failed") }],
+  ])("expects no reply to a message that was %s", (_name, options) => {
+    renderSend({ expectReply: true, ...options });
+
+    expect(within(root()).queryByText("Reply expected")).toBeNull();
   });
 
   it.each([

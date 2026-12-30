@@ -11,7 +11,7 @@ import type {
 import { execFileSync } from "node:child_process";
 import { access } from "node:fs/promises";
 import { release as osRelease } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { log } from "./logger";
 import {
   buildLinuxUpdateGuidance,
@@ -20,6 +20,11 @@ import {
   resolveLinuxSilentInstallSupported,
   type LinuxPackageType,
 } from "./linux-update-guidance";
+import {
+  hasNoNewPrivileges,
+  installThroughUserManager,
+  reopenAfterLinuxUpdate,
+} from "./linux-package-update";
 import { UPDATE_BLOCKED_LOCATION_REASON } from "./relocate-to-applications";
 import { isScoopInstall, scoopUpdateBlockedReason } from "./scoop-install";
 import { showSimpleNotification } from "../notifications";
@@ -512,6 +517,14 @@ async function configureAutoUpdater(deps: AppUpdaterDeps): Promise<void> {
   // update" click, where a failure is guaranteed to surface visibly (see
   // `handleUpdaterError`'s `installingUpdate` branch).
   autoUpdater.autoInstallOnAppQuit = linuxPackageType === null;
+  if (linuxPackageType !== null) {
+    // DebUpdater and RpmUpdater use app.relaunch(), which sets NoNewPrivs
+    // through Chromium. BaseUpdater emits this only after a successful install.
+    autoUpdater.autoRunAppAfterInstall = false;
+    nativeAutoUpdater.on("before-quit-for-update", () => {
+      if (installingUpdate) reopenAfterLinuxUpdate(false);
+    });
+  }
   // Windows: keep a completed, sha512-verified download from being discarded
   // when the Authenticode check can't execute (its PowerShell call carries a
   // hardcoded 20s timeout that a full ~138MB installer hash routinely exceeds).
@@ -1261,7 +1274,7 @@ function canDiscardStagedUpdate(): boolean {
  * raised (`configureAutoUpdater` sets it false there), so this is a no-op for
  * them.
  */
-function disarmQuitInstall(): void {
+export function disarmQuitInstall(): void {
   if (!autoUpdater.autoInstallOnAppQuit) {
     return;
   }
@@ -1405,7 +1418,10 @@ export async function resolveCompatRecovery(input: {
   const holdsCandidate =
     held.status === "available" ||
     held.status === "downloading" ||
-    held.status === "ready";
+    held.status === "ready" ||
+    // A failed Linux install keeps its download: the prepared manual steps
+    // still apply it, so discarding it here would leave no way to finish.
+    (held.status === "error" && held.installGuidance !== null);
   if (
     holdsCandidate &&
     held.latestCompatibilityEpoch !== null &&
@@ -1814,6 +1830,45 @@ export function installDownloadedUpdate(): DesktopAppUpdateSnapshot {
   // an install started (a successful install emits nothing further - it ends
   // the process), and it's what disarms the restart affordances in every window.
   emitSnapshot({});
+  if (linuxPackageType !== null && hasNoNewPrivileges()) {
+    const file =
+      typeof linuxDownloadedFile === "string" &&
+      isAbsolute(linuxDownloadedFile) &&
+      linuxDownloadedFile.endsWith(`.${linuxPackageType}`)
+        ? linuxDownloadedFile
+        : null;
+    try {
+      if (file === null) throw new Error("Missing downloaded Linux package");
+      installThroughUserManager(linuxPackageType, file);
+    } catch (err) {
+      log.warn(
+        "[updater] Linux package install failed",
+        credentialSafeLogValue(err),
+      );
+      installingUpdate = false;
+      // A desktop policy can keep the restriction in place across launches.
+      // Keep the downloaded package available through "Finish update".
+      linuxInstallGuidance =
+        file === null
+          ? null
+          : buildLinuxUpdateGuidance(
+              linuxPackageType,
+              currentSnapshot.latestVersion,
+              file,
+            );
+      emitSnapshot({
+        status: "error",
+        errorMessage:
+          "The update didn't finish. Quit and reopen Traycer, then update again.",
+        lastCheckedAt: new Date().toISOString(),
+        lastCheckIntent: "manual",
+      });
+      return currentSnapshot;
+    }
+    reopenAfterLinuxUpdate(true);
+    app.quit();
+    return currentSnapshot;
+  }
   try {
     autoUpdater.quitAndInstall(false, true);
   } catch (err) {

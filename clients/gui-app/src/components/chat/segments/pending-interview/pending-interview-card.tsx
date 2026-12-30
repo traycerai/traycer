@@ -1,7 +1,13 @@
+import { flushSync } from "react-dom";
+import { toast } from "sonner";
+import { QuoteArea } from "@/components/chat/quote/quote-area";
+import {
+  registerQuestionQuote,
+  quotedAnswerText,
+} from "@/components/chat/quote/question-quote";
 import { REQUEST_TARGET } from "../request-look";
 import { Check } from "lucide-react";
 import { useEffect, useRef } from "react";
-import type { ChatForkMode } from "@/components/chat/chat-message";
 import { AnimatePresence, useReducedMotion } from "motion/react";
 import * as m from "motion/react-m";
 import type {
@@ -16,14 +22,15 @@ import {
   PENDING_CARD_HIGHLIGHT_CLASSNAME,
   useRestartHighlightPulse,
 } from "@/components/chat/chat-navigation-highlight";
-import { InterviewForkActions } from "@/components/chat/segments/interview-fork-actions";
 import {
+  InterviewProgress,
   InterviewQuestionHeader,
   InterviewQuestionPager,
 } from "@/components/chat/segments/interview-visuals";
 import { interviewChoiceModeHint } from "./interview-choice-mode";
 import { QuestionPage } from "./question-page";
 import { QUESTION_TRANSITION, useInterviewCard } from "./use-interview-card";
+import { useMobileQuestionCardCleanup } from "@/hooks/ui/use-mobile-question-editing";
 import { cn } from "@/lib/utils";
 
 interface PendingInterviewCardProps {
@@ -55,17 +62,6 @@ interface PendingInterviewCardProps {
         draftAnswers: ReadonlyArray<InterviewAnswer> | undefined,
       ) => string | null)
     | null;
-  /**
-   * Opens the fork dialog to branch the chat at this question:
-   * `"cross-question"` forks on this chat's own workspace with the question
-   * carried as reference (interrogate the assistant), `"ab-worktree"` forks
-   * into new worktrees carrying the working tree with the question re-opened
-   * (proceed with different answers in parallel). `null` hides both
-   * affordances (the chat cannot act, or the owning message is not a stable
-   * fork boundary). The original chat stays paused with this question still
-   * pending either way.
-   */
-  onFork: ((mode: ChatForkMode) => void) | null;
   readonly epicId: string;
   readonly hostId?: string | null;
   /** External jump (interview notification) landed on this pending card. */
@@ -89,6 +85,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
     answeredCount,
     canAdvance,
     canSubmit,
+    allowsCustomAnswer,
     canSkip,
     goNext,
     goPrevious,
@@ -114,6 +111,7 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
     props.highlightGeneration ?? 0,
     containerRef,
   );
+  useMobileQuestionCardCleanup(containerRef, !props.isBusy);
   // The scroll container below outlives the question inside it, so an offset
   // left by a long question would open the next one below its header.
   const questionScrollRef = useRef<HTMLDivElement | null>(null);
@@ -159,9 +157,23 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
         // and scrolls while the pager and Skip/Submit row below stay put.
         <div
           ref={questionScrollRef}
+          data-interview-scroll=""
           data-native-scrollbar="true"
           className="min-h-0 max-h-[min(55dvh,36rem)] overflow-y-auto overscroll-contain"
         >
+          <QuoteArea
+            epicId={props.epicId}
+            chatId={props.chatId}
+            containerRef={questionScrollRef}
+            active={focusActive}
+            bottomOverlayInsetPx={0}
+            chatLabel="Quote in draft"
+            onQuoted={() =>
+              toast.info(
+                "Quote saved in your chat draft. It’ll appear after you answer or skip.",
+              )
+            }
+          />
           <AnimatePresence mode="wait" initial={false}>
             <m.div
               key={safeIndex}
@@ -179,28 +191,42 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
               }
               className="flex flex-col gap-3"
             >
-              <InterviewQuestionHeader
-                header={question.header}
-                questionText={question.question}
-                headerFindUnitId={null}
-                questionFindUnitId={null}
-                modeHint={
-                  question.options.length === 0
-                    ? null
-                    : interviewChoiceModeHint(question.multiSelect, isLast)
+              <div
+                className="contents"
+                data-question-quote=""
+                ref={(page) =>
+                  registerInterviewQuote(page, {
+                    allowsCustomAnswer,
+                    canSubmit,
+                    pendingOptionIndex,
+                    text: draft.otherText,
+                    setFreeText,
+                  })
                 }
-              />
-              <QuestionPage
-                question={question}
-                draft={draft}
-                focusActive={focusActive}
-                disabled={props.isBusy}
-                pendingOptionIndex={pendingOptionIndex}
-                onToggleOption={toggleOption}
-                onToggleOther={toggleOther}
-                onOtherTextChange={setOtherText}
-                onFreeTextChange={setFreeText}
-              />
+              >
+                <InterviewQuestionHeader
+                  header={question.header}
+                  questionText={question.question}
+                  headerFindUnitId={null}
+                  questionFindUnitId={null}
+                  modeHint={
+                    question.options.length === 0
+                      ? null
+                      : interviewChoiceModeHint(question.multiSelect, isLast)
+                  }
+                />
+                <QuestionPage
+                  question={question}
+                  draft={draft}
+                  focusActive={focusActive}
+                  disabled={props.isBusy}
+                  pendingOptionIndex={pendingOptionIndex}
+                  onToggleOption={toggleOption}
+                  onToggleOther={toggleOther}
+                  onOtherTextChange={setOtherText}
+                  onFreeTextChange={setFreeText}
+                />
+              </div>
             </m.div>
           </AnimatePresence>
         </div>
@@ -215,13 +241,6 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
             onNext={goNext}
           />
           <InterviewProgress answeredCount={answeredCount} total={total} />
-          {props.onFork !== null ? (
-            <InterviewForkActions
-              onFork={props.onFork}
-              disabled={props.isBusy}
-              display="labels"
-            />
-          ) : null}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2 @max-md:w-full @max-xs:[&_kbd]:hidden">
           <Button
@@ -269,16 +288,29 @@ export function PendingInterviewCard(props: PendingInterviewCardProps) {
   );
 }
 
-interface InterviewProgressProps {
-  readonly answeredCount: number;
-  readonly total: number;
-}
-
-function InterviewProgress(props: InterviewProgressProps) {
-  if (props.total === 0) return null;
-  return (
-    <div className="text-ui-xs text-muted-foreground">
-      Answered {props.answeredCount}/{props.total}
-    </div>
-  );
+function registerInterviewQuote(
+  page: HTMLElement | null,
+  answer: {
+    readonly allowsCustomAnswer: boolean;
+    readonly canSubmit: boolean;
+    readonly pendingOptionIndex: number | null;
+    readonly text: string;
+    readonly setFreeText: (text: string) => void;
+  },
+) {
+  if (
+    !page ||
+    !answer.allowsCustomAnswer ||
+    !answer.canSubmit ||
+    answer.pendingOptionIndex !== null
+  )
+    return;
+  return registerQuestionQuote(page, (quote) => {
+    flushSync(() => answer.setFreeText(quotedAnswerText(answer.text, quote)));
+    const field = page.querySelector("textarea");
+    if (!field) return;
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+    field.scrollIntoView({ block: "nearest" });
+  });
 }

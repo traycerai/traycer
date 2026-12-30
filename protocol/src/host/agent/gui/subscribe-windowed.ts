@@ -21,6 +21,7 @@ import {
   openMessageSchemaPreTriggerProposal,
   openMessageSchemaPreDeferredTriggerProposal,
   openMessageSchemaPreOutsideConversations,
+  openMessageSchemaV174,
   openMessageSchemaPreCodexGoal,
   openMessageSchemaPreRemoteShell,
   openMessageSchemaPreQuotedPerson,
@@ -71,6 +72,7 @@ import {
   rowSkeletonEntrySchema,
   rowSkeletonEntrySchemaV153,
   rowSkeletonEntrySchemaV172,
+  rowSkeletonEntrySchemaV176,
   type RowSkeletonEntry,
 } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import { transcriptRowContextSchema } from "@traycer/protocol/persistence/chat-transcript/row-context";
@@ -95,7 +97,10 @@ import {
   type RestorableSetupInterruption,
 } from "@traycer/protocol/persistence/chat-transcript/setup-interruption";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
-import { runtimeTodoStatusSchema } from "@traycer/protocol/host/agent/gui/agent-runtime";
+import {
+  providerUsageSchema,
+  runtimeTodoStatusSchema,
+} from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
@@ -201,7 +206,7 @@ export const RANGE_REQUEST_ID_MAX_CHARS = 128;
 export const RANGE_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 /** A `requestId` bounded in bytes, not just in code units. */
-const rangeRequestIdSchema = lazySchema(() =>
+export const rangeRequestIdSchema = lazySchema(() =>
   z
     .string()
     .min(1)
@@ -873,9 +878,14 @@ export const chatTranscriptDerivedSchemaPreCostEstimated = lazySchema(() =>
   }),
 );
 
-export const chatTranscriptDerivedSchema = lazySchema(() =>
+export const chatTranscriptDerivedSchemaPreProviderUsage = lazySchema(() =>
   chatTranscriptDerivedSchemaPreCostEstimated.extend({
     latestAssistantUsage: tokenUsageSchema.nullable(),
+  }),
+);
+export const chatTranscriptDerivedSchema = lazySchema(() =>
+  chatTranscriptDerivedSchemaPreProviderUsage.extend({
+    latestProviderUsage: providerUsageSchema.optional(),
   }),
 );
 export type ChatTranscriptDerived = z.infer<typeof chatTranscriptDerivedSchema>;
@@ -1161,6 +1171,11 @@ export const openChatTranscriptWindowSchemaPreOutsideConversations = lazySchema(
       messages: z.array(openMessageSchemaPreOutsideConversations),
     }),
 );
+export const openChatTranscriptWindowSchemaV174 = lazySchema(() =>
+  openChatTranscriptWindowSchema.extend({
+    messages: z.array(openMessageSchemaV174),
+  }),
+);
 export type OpenChatTranscriptWindow = z.infer<
   typeof openChatTranscriptWindowSchema
 >;
@@ -1334,7 +1349,12 @@ export const chatSkeletonChunkSchemaV172 = lazySchema(() =>
     entries: z.array(rowSkeletonEntrySchemaV172),
   }),
 );
-export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchemaV172>;
+export const chatSkeletonChunkSchemaV176 = lazySchema(() =>
+  chatSkeletonChunkSchema.extend({
+    entries: z.array(rowSkeletonEntrySchemaV176),
+  }),
+);
+export type ChatSkeletonChunk = z.infer<typeof chatSkeletonChunkSchemaV176>;
 
 /**
  * What changed about the index, as a DELTA.
@@ -1433,7 +1453,25 @@ export const chatIndexChangeSchemaV172 = lazySchema(() =>
     z.object({ type: z.literal("reindexed") }),
   ]),
 );
-export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV172>;
+export const chatIndexChangeSchemaV176 = lazySchema(() =>
+  z.discriminatedUnion("type", [
+    z.object({
+      type: z.literal("appended"),
+      entries: z.array(rowSkeletonEntrySchemaV176),
+    }),
+    z.object({
+      type: z.literal("updated"),
+      entries: z.array(
+        z.object({
+          ordinal: z.number().int().nonnegative(),
+          entry: rowSkeletonEntrySchemaV176,
+        }),
+      ),
+    }),
+    z.object({ type: z.literal("reindexed") }),
+  ]),
+);
+export type ChatIndexChange = z.infer<typeof chatIndexChangeSchemaV176>;
 
 /**
  * Held records, `chat.subscribe@1.60`: a `loadRange` names records the client
@@ -1668,21 +1706,72 @@ export const chatRangeResponseSchemaPreProviderSelection = lazySchema(() =>
     truncatedAtOrdinal: z.number().int().nonnegative().optional(),
   }),
 );
+/** Scoped to one subscription, publication lineage and active assistant. */
+const heldTurnOfferSchema = lazySchema(() =>
+  z.object({
+    generation: z.string().min(1).max(128),
+    turnId: z.string().min(1).max(256),
+    messageId: z.string().min(1).max(256),
+    blocksVersion: z.number().int().nonnegative(),
+    digest: z.string().min(1).max(128),
+  }),
+);
+export type HeldTurnOffer = z.infer<typeof heldTurnOfferSchema>;
+
+const heldTurnAnswerSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    heldTurnOfferSchema.extend({
+      kind: z.literal("coverage"),
+      fromOrdinal: z.number().int().nonnegative(),
+      count: z.number().int().positive(),
+    }),
+    heldTurnOfferSchema.extend({ kind: z.literal("unchanged") }),
+  ]),
+);
+
+function validHeldTurnAnswer(range: {
+  heldTurn?: z.infer<typeof heldTurnAnswerSchema>;
+  messages: readonly unknown[];
+  events: readonly unknown[];
+  rowIds: readonly string[];
+  rowContext: object;
+  recordTags?: unknown;
+  omitted?: readonly unknown[];
+  incompleteRowIds?: readonly string[];
+}): boolean {
+  if (!range.heldTurn) return true;
+  if (
+    !range.rowIds.length ||
+    range.omitted?.length ||
+    range.incompleteRowIds?.length
+  )
+    return false;
+  return range.heldTurn.kind === "coverage"
+    ? range.messages.length > 0
+    : range.messages.length === 0 &&
+        range.events.length === 0 &&
+        Object.keys(range.rowContext).length === 0 &&
+        range.recordTags === undefined;
+}
+
 /**
  * The live range response: rows with the `chat.subscribe@1.54` request stamp,
  * and from `@1.60` the record tags and omissions of
  * {@link openChatRangeResponseSchema}.
  */
 export const chatRangeResponseSchema = lazySchema(() =>
-  chatRangeResponseSchemaPreProviderSelection.extend({
-    messages: z.array(messageSchema),
-    events: z.array(chatEventSchema),
-    recordTags: transcriptRecordTagsSchema.optional(),
-    omitted: z
-      .array(transcriptOmittedRecordSchema)
-      .max(TRANSCRIPT_RANGE_HELD_RECORDS_MAX)
-      .optional(),
-  }),
+  chatRangeResponseSchemaPreProviderSelection
+    .extend({
+      heldTurn: heldTurnAnswerSchema.optional(),
+      messages: z.array(messageSchema),
+      events: z.array(chatEventSchema),
+      recordTags: transcriptRecordTagsSchema.optional(),
+      omitted: z
+        .array(transcriptOmittedRecordSchema)
+        .max(TRANSCRIPT_RANGE_HELD_RECORDS_MAX)
+        .optional(),
+    })
+    .refine(validHeldTurnAnswer),
 );
 export type ChatRangeResponse = z.infer<typeof chatRangeResponseSchema>;
 
@@ -1828,7 +1917,7 @@ export const openChatRangeResponseSchemaPreHeldRecords = lazySchema(() =>
  * `1.61` a skill change. With `omitted` present, `messages` and `events` are
  * the complete arrays minus those records.
  */
-export const openChatRangeResponseSchema = lazySchema(() =>
+export const openChatRangeResponseSchemaV178 = lazySchema(() =>
   openChatRangeResponseSchemaPreHeldRecords.extend({
     messages: z.array(openMessageSchema),
     /** Absent for a record the host cannot vouch for; it is never left out. */
@@ -1858,34 +1947,46 @@ export const openChatRangeResponseSchemaPreNextSteps = lazySchema(() =>
 );
 /** The range response `chat.subscribe@1.60` ships: record tags and omissions, and no skill change. */
 export const openChatRangeResponseSchemaPreSkillChange = lazySchema(() =>
-  openChatRangeResponseSchema.extend({
+  openChatRangeResponseSchemaV178.extend({
     messages: z.array(openMessageSchemaPreSkillChange),
   }),
 );
 /** Frozen for chat.subscribe 1.61. */
 export const openChatRangeResponseSchemaPreTriggerProposal = lazySchema(() =>
-  openChatRangeResponseSchema.extend({
+  openChatRangeResponseSchemaV178.extend({
     messages: z.array(openMessageSchemaPreTriggerProposal),
   }),
 );
 /** The range response `chat.subscribe@1.62` through `@1.66` ship: no Codex goal on a resume trigger. */
 export const openChatRangeResponseSchemaPreCodexGoal = lazySchema(() =>
-  openChatRangeResponseSchema.extend({
+  openChatRangeResponseSchemaV178.extend({
     messages: z.array(openMessageSchemaPreCodexGoal),
   }),
 );
 export const openChatRangeResponseSchemaPreDeferredTriggerProposal = lazySchema(
   () =>
-    openChatRangeResponseSchema.extend({
+    openChatRangeResponseSchemaV178.extend({
       messages: z.array(openMessageSchemaPreDeferredTriggerProposal),
     }),
 );
 /** The range response `chat.subscribe@1.68` through `@1.70` ship. */
 export const openChatRangeResponseSchemaPreOutsideConversations = lazySchema(
   () =>
-    openChatRangeResponseSchema.extend({
+    openChatRangeResponseSchemaV178.extend({
       messages: z.array(openMessageSchemaPreOutsideConversations),
     }),
+);
+export const openChatRangeResponseSchemaV174 = lazySchema(() =>
+  openChatRangeResponseSchemaV178.extend({
+    messages: z.array(openMessageSchemaV174),
+  }),
+);
+export const openChatRangeResponseSchema = lazySchema(() =>
+  openChatRangeResponseSchemaV178
+    .extend({
+      heldTurn: heldTurnAnswerSchema.optional(),
+    })
+    .refine(validHeldTurnAnswer),
 );
 export type OpenChatRangeResponse = z.infer<typeof openChatRangeResponseSchema>;
 
@@ -2432,7 +2533,7 @@ export const chatLoadRangeRequestSchemaPreHeldRecords = lazySchema(() =>
 );
 
 /** The live `loadRange` request: `chat.subscribe@1.60` adds `held`. */
-export const chatLoadRangeRequestSchema = lazySchema(() =>
+export const chatLoadRangeRequestSchemaV178 = lazySchema(() =>
   chatLoadRangeRequestSchemaPreHeldRecords.extend({
     /**
      * Records the client holds, each at the tag it came with (see
@@ -2443,6 +2544,11 @@ export const chatLoadRangeRequestSchema = lazySchema(() =>
       .array(transcriptHeldRecordSchema)
       .max(TRANSCRIPT_RANGE_HELD_RECORDS_MAX)
       .optional(),
+  }),
+);
+export const chatLoadRangeRequestSchema = lazySchema(() =>
+  chatLoadRangeRequestSchemaV178.extend({
+    heldTurn: heldTurnOfferSchema.optional(),
   }),
 );
 export type ChatLoadRangeRequest = z.infer<typeof chatLoadRangeRequestSchema>;

@@ -727,9 +727,8 @@ async function uploadOneDraftBlob(
     if (bytes === undefined || !draftMirrorWriteIsCurrent(lifetime))
       return false;
     const readAt = performance.now();
-    // Encoded off the main thread: this is a prepared image of up to 3.75 MiB,
-    // and the synchronous helper spends ~70 ms of renderer time per image on
-    // it - jank the composer shows as a stutter for every image in a burst.
+    // Keep bursts of uploads off the main thread even on browsers that
+    // need the synchronous encoder's JavaScript fallback.
     const bytesBase64 = await untilAborted(bytesToBase64Async(bytes), lifetime);
     if (!draftMirrorWriteIsCurrent(lifetime)) return false;
     const encodedAt = performance.now();

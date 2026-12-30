@@ -10,7 +10,15 @@ import {
   setupDialogChannelsHooks,
 } from "./bot-settings-dialog-channels-support";
 import { SENTRY_DESCRIPTOR } from "./bot-settings-dialog-trigger-support";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ConnectorBindingDetails } from "@traycer/protocol/environment/connector-bot-settings";
@@ -19,9 +27,19 @@ import {
   binding,
   createServer,
   DISABLED_SLACK,
+  opsOf,
+  type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
 import { PAGERDUTY } from "@/components/task-bots/bot-triggers/__tests__/pagerduty-trigger-test-support";
-import { useBotSettingsDialogStore } from "@/components/task-bots/bot-settings-dialog-store";
+import { TriggerProposalContext } from "@/components/chat/segments/trigger-proposal-context";
+import { CourierConnectorLine } from "@/components/courier/courier-connector-line";
+import type { DrawnConnectorLine } from "@/components/courier/courier-connector-lines";
+import {
+  closeBotSettings,
+  openBotTriggers,
+  useBotSettingsDialogStore,
+} from "@/components/task-bots/bot-settings-dialog-store";
+import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import { paneLayout } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
@@ -157,6 +175,176 @@ describe("who gets a PagerDuty trigger's events", () => {
     expect(await within(row).findByText(WORKER_NAME)).toBeTruthy();
     expect(within(row).queryByText("Goes to")).toBeNull();
     expect(within(row).queryByRole("button", { name: WORKER_NAME })).toBeNull();
+  });
+});
+
+describe("a trigger the bot gives to another chat", () => {
+  const OTHER_ID = "worker-dialog-other";
+  const OTHER_NAME = "Second thread";
+  const MOVED: DrawnConnectorLine = {
+    kind: "receiver",
+    provider: "sentry",
+    receiver: { chatId: OTHER_ID, name: OTHER_NAME },
+  };
+  /** With what the chat gets, the line is drawn as that chat's card. */
+  const HANDED: DrawnConnectorLine = {
+    ...MOVED,
+    provider: "pagerduty",
+    gets: "all",
+  };
+  const trigger = (receiverChatId: string): ConnectorBindingDetails => ({
+    ...binding("s1", "all", [{ kind: "issue.resolved", parameters: {} }]),
+    ...KEY,
+    provider: "sentry",
+    installKey: "S1",
+    receiverChatId,
+    paused: false,
+    origin: "manual",
+  });
+
+  /** Opens Triggers on the bot's one trigger, which `WORKER_NAME` gets. */
+  async function openOnTrigger(): Promise<Server> {
+    // The app's own: a list read a moment ago is not read again by itself.
+    dialogState.queryClient.setDefaultOptions({
+      queries: {
+        ...dialogState.queryClient.getDefaultOptions().queries,
+        staleTime: 60 * 1000,
+      },
+    });
+    dialogState.otherChats = [
+      worker({}),
+      chatProjection(OTHER_ID, {
+        title: OTHER_NAME,
+        parentId: BOT_ID,
+        userId: OWNER_ID,
+        hostId: HOST_ID,
+      }),
+    ];
+    const server = createServer({
+      channels: [DISABLED_SLACK],
+      bindings: [trigger(WORKER_ID)],
+      descriptors: [SENTRY_DESCRIPTOR],
+    });
+    openDialogAtTab(server, OWNER_ID, false, "triggers");
+    await within(triggerRow()).findByText(WORKER_NAME);
+    return server;
+  }
+
+  function triggerRow(): HTMLElement {
+    return screen.getByRole("region", { name: "Triggers" });
+  }
+
+  const reads = (server: Server): number =>
+    opsOf(server, "bindings.list").length;
+
+  /** The bot's line in its chat, beside the settings. */
+  function drawLine(server: Server, line: DrawnConnectorLine): void {
+    render(
+      <QueryClientProvider client={dialogState.queryClient}>
+        <BotConnectorSettingsClientContext value={server.client}>
+          <TriggerProposalContext
+            value={{
+              bot: KEY,
+              hostId: HOST_ID,
+              canEdit: true,
+              publishedCopy: false,
+              connecting: false,
+              connect: () => undefined,
+              confirmation: () => null,
+            }}
+          >
+            <CourierConnectorLine segmentId="moved" line={line} />
+          </TriggerProposalContext>
+        </BotConnectorSettingsClientContext>
+      </QueryClientProvider>,
+    );
+  }
+
+  it.each([
+    { by: "line", line: MOVED },
+    { by: "card", line: HANDED },
+  ])(
+    "switches the row on the bot's $by while the settings are open, and keeps it until then",
+    async ({ line }) => {
+      const server = await openOnTrigger();
+      const before = reads(server);
+      const answer = Promise.withResolvers<void>();
+      server.state.bindings = [trigger(OTHER_ID)];
+      server.state.bindingsGate = answer.promise;
+      drawLine(server, line);
+
+      await waitFor(() => expect(reads(server)).toBe(before + 1));
+      expect(within(triggerRow()).getByText(WORKER_NAME)).toBeTruthy();
+      answer.resolve();
+
+      expect(await within(triggerRow()).findByText(OTHER_NAME)).toBeTruthy();
+      expect(within(triggerRow()).queryByText(WORKER_NAME)).toBeNull();
+      expect(reads(server)).toBe(before + 1);
+    },
+  );
+
+  it("reads the list again after one that was under way at the change", async () => {
+    const server = await openOnTrigger();
+    const before = reads(server);
+    const answer = Promise.withResolvers<void>();
+    server.state.bindingsGate = answer.promise;
+    void dialogState.queryClient.invalidateQueries({
+      queryKey: ["bot-connector-settings", "bindings"],
+    });
+    await waitFor(() => expect(reads(server)).toBe(before + 1));
+    server.state.bindings = [trigger(OTHER_ID)];
+    server.state.bindingsGate = null;
+    drawLine(server, MOVED);
+    answer.resolve();
+
+    expect(await within(triggerRow()).findByText(OTHER_NAME)).toBeTruthy();
+    expect(reads(server)).toBe(before + 2);
+  });
+
+  it("shows the known row when the settings open again, then the new one", async () => {
+    const server = await openOnTrigger();
+    const before = reads(server);
+    act(closeBotSettings);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const answer = Promise.withResolvers<void>();
+    server.state.bindings = [trigger(OTHER_ID)];
+    server.state.bindingsGate = answer.promise;
+    act(() => openBotTriggers(KEY, document.body, null));
+
+    expect(await within(triggerRow()).findByText(WORKER_NAME)).toBeTruthy();
+    answer.resolve();
+
+    expect(await within(triggerRow()).findByText(OTHER_NAME)).toBeTruthy();
+    expect(reads(server)).toBe(before + 1);
+  });
+
+  it("keeps the known row, with Retry, when the service is out as the settings open again", async () => {
+    const server = await openOnTrigger();
+    act(closeBotSettings);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    server.state.bindingsFailure = { kind: "unavailable" };
+    server.state.descriptorsFailure = { kind: "unavailable" };
+    act(() => openBotTriggers(KEY, document.body, null));
+
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(within(triggerRow()).getByText(WORKER_NAME)).toBeTruthy();
+
+    // Still out: Retry reads the services too, and they fail as well.
+    const asked = opsOf(server, "descriptors.list").length;
+    fireEvent.click(retry);
+    await waitFor(() => {
+      expect(opsOf(server, "descriptors.list").length).toBeGreaterThan(asked);
+      expect(dialogState.queryClient.isFetching()).toBe(0);
+    });
+    expect(within(triggerRow()).getByText(WORKER_NAME)).toBeTruthy();
+
+    server.state.bindings = [trigger(OTHER_ID)];
+    server.state.bindingsFailure = null;
+    server.state.descriptorsFailure = null;
+    fireEvent.click(retry);
+
+    expect(await within(triggerRow()).findByText(OTHER_NAME)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 });
 

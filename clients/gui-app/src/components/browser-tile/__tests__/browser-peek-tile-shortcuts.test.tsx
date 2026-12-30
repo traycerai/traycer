@@ -1,4 +1,12 @@
 import "../../../../__tests__/test-browser-apis";
+import {
+  hostDirectoryEntryModule,
+  hostStreamClientForModule,
+  registeredHostsModule,
+  streamAuthRevalidatorModule,
+  tabHostIdModule,
+  runnerOpenExternalLinkModule,
+} from "@/components/browser-tile/__tests__/browser-peek-tile-module-mocks";
 import type { ReactElement } from "react";
 import {
   act,
@@ -15,13 +23,7 @@ import {
   FakeStreamClient,
   PEEK_NODE,
   clearScreencastOwner,
-  hostDirectoryEntryModule,
-  hostStreamClientForModule,
   liveStream as fixtureLiveStream,
-  registeredHostsModule,
-  streamAuthRevalidatorModule,
-  tabHostIdModule,
-  runnerOpenExternalLinkModule,
   type FakeStreamSession,
 } from "@/components/browser-tile/__tests__/browser-peek-tile-stream-fixture";
 import {

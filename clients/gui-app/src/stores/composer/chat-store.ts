@@ -1,3 +1,4 @@
+import { type BlockAddress } from "@/stores/chats/segment-block-ids";
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
 import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
@@ -133,6 +134,7 @@ export interface AssistantMarkdownImageTarget {
 }
 
 export interface AssistantMarkdownImageContext {
+  readonly sourceBlockId?: string;
   readonly epicId: string;
   readonly chatId: string;
   readonly resolutions: ReadonlyArray<AssistantMarkdownImageResolution>;
@@ -142,7 +144,7 @@ export interface AssistantMarkdownImageContext {
   >;
 }
 
-export interface FileChangeSegment {
+export interface FileChangeSegment extends SegmentSource {
   id: string;
   kind: "file_change";
   filePath: string;
@@ -183,8 +185,19 @@ export interface SkillChangeWorker {
   readonly deleted: boolean;
 }
 
-export interface ToolSegment {
+/** The record supplying this block, absent for legacy and synthetic content. */
+export interface SegmentSource {
+  /** The original block first, then any blocks folded into its drawing. */
+  blockAddresses?: readonly BlockAddress[];
+  sourceMessageId?: string;
+}
+
+export interface ToolSegment extends SegmentSource {
+  /** Carried into the Markdown bubble of a reply to the person. */
+  assistantImageContext?: AssistantMarkdownImageContext;
   id: string;
+  /** Only for locally addressing the card when two records reuse a tool id. */
+  imageCardId?: string;
   kind: "tool";
   toolName: string;
   // Precomputed display data (the raw harness input is no longer persisted): the
@@ -266,6 +279,7 @@ export interface ToolSegment {
   // A message the call posted into a service: drawn as the message, with what
   // became of it under it.
   readonly connectorPost?: ConnectorPostStamp;
+  readonly reading?: "must_read" | "skippable";
   // The one quiet line the call leaves in the conversation.
   readonly connectorLine?: ConnectorLine;
   // The outside message this call answers, which it folds with.
@@ -419,7 +433,7 @@ export interface CommandSegment {
   parentId: string | null;
 }
 
-export interface SubagentSegment {
+export interface SubagentSegment extends SegmentSource {
   id: string;
   kind: "subagent";
   // A tool owning child blocks is re-cast as this card. Keep that tool's own
@@ -519,7 +533,7 @@ export interface ArtifactSegmentChange {
  * title is available. `kind` is the segment
  * discriminant, so the artifact's own kind is named `artifactKind`.
  */
-export interface ArtifactOperationSegment {
+export interface ArtifactOperationSegment extends SegmentSource {
   id: string;
   kind: "artifact_operation";
   operation: ArtifactOperationAction;
@@ -553,7 +567,9 @@ export interface ArtifactChangeRow {
  */
 export type ArtifactChangeEntry = ArtifactFolderGrouping<ArtifactChangeRow>;
 
-export type MessageSegment =
+export type MessageSegment = SegmentContent & SegmentSource;
+
+type SegmentContent =
   | {
       id: string;
       kind: "text";
@@ -561,6 +577,7 @@ export type MessageSegment =
       externalReply?: ExternalReplyStamp;
       /** Set on a message the bot posted into a service, drawn from its call. */
       connectorPost?: ConnectorPostStamp;
+      reading?: "must_read" | "skippable";
       /** The outside message it is about, which it folds with. */
       answersEvent?: AnswersEvent;
       /**
@@ -729,7 +746,7 @@ export type MessageSegment =
       isGenesisPin: boolean;
     };
 
-export interface InterviewSegment {
+export interface InterviewSegment extends SegmentSource {
   id: string;
   kind: "interview";
   /** Block status: "streaming" while pending, otherwise resolved/errored. */
@@ -743,11 +760,10 @@ export interface InterviewSegment {
   error: string | null;
   delivery: InterviewDeliveryProjection | null;
   /**
-   * True when this question was carried into a Cross Question fork without
-   * being answered (the host settles the copied block with a
-   * `forkedWithoutAnswer` marker). Rendered as inline reference — expanded,
-   * with carried-from-the-original copy — instead of a misleading
-   * "Answered 0 of N" summary.
+   * True when this question was carried into a fork without being answered
+   * (the host settles the copied block with a `forkedWithoutAnswer` marker).
+   * Rendered as inline reference — expanded, with carried-from-the-original
+   * copy — instead of a misleading "Answered 0 of N" summary.
    */
   forkedWithoutAnswer: boolean;
   /** The outside message it is asked for, which it folds with. */
@@ -867,11 +883,13 @@ export interface ChatMessageStoppedInfo {
    * boundary, not a response. A split turn's stamped row is sometimes a
    * content-less boundary marker synthesized after a trailing steer bubble -
    * its own `segments` are empty even though an earlier row in the same turn
-   * has real content. `false` drives "Stopped before responding"; `true`
+   * has real content. `false` drives a short Stop note; `true`
    * drives the full "Stopped · Nm Xs" footer even on a row with no segments
    * of its own.
    */
   readonly turnHadOutput: boolean;
+  /** A previous, interrupted part of the same answer already said something. */
+  readonly earlierReply?: true;
   /**
    * Every assistant segment in the turn, in order and BY REFERENCE. A
    * content-less boundary row's own segments can never supply copyable text,
@@ -952,12 +970,27 @@ export interface ChatMessage {
    * Absent on every other row.
    */
   slackMessage?: SlackUserMessage;
+  outsideInputs?: {
+    readonly unloadedStarter?: string;
+    readonly origins: ReadonlyMap<string, string> | undefined;
+    readonly byRow: ReadonlyMap<
+      string,
+      { outsideOnly: boolean; target?: string }
+    >;
+  };
+  joiningOutside?: boolean;
+  excludedOutside?: true;
+  /** Drawn from the projected queue, including a waiting service message. */
+  queuedPrompt?: true;
+  /** A service message waiting for this bot's paused queue to resume. */
+  heldOutside?: true;
   /** Attributed vendor sender, present only on an external message. */
   externalMessage?: Pick<
     ExternalUserMessage,
     | "sender"
     | "replyable"
     | "late"
+    | "deliveryId"
     | "occurredAt"
     | "fromCreator"
     | "place"
@@ -1172,6 +1205,8 @@ export interface ChatMessage {
    * Absent on a single-record turn and on every other row.
    */
   turnMessageIds?: ReadonlyArray<string>;
+  /** One shared row order per split reply, including nested steers and hidden slices. */
+  splitTurnRowIds?: ReadonlyArray<string>;
   /**
    * Which record holds each of the turn's sends to the person, by tool block
    * id, on a turn folded from several records: a person's reaction names the
@@ -1179,6 +1214,7 @@ export interface ChatMessage {
    * turn, where every send is in `persistentMessageId`, and on every other row.
    */
   sendRecordIds?: ReadonlyMap<string, string>;
+  imageRecordIds?: ReadonlyMap<readonly ImageGenerationResult[], string>;
   /**
    * The bot's reactions of the row's whole turn, in the order they were
    * saved, on every assistant row of a turn that made one inside a card, whose

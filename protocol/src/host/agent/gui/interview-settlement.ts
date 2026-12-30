@@ -92,10 +92,6 @@ export interface InterviewSettlement {
  * Every field the reducer owns, as one patch: canonical facts, the legacy
  * projection regenerated from them, authority metadata, content-free
  * diagnostics, and the delivery projection.
- *
- * Returned as a patch rather than a whole block so a fork transform can
- * overlay it onto the existing RAW JSON block and preserve unknown future
- * fields - see `overlayInterviewSettlementPatch`.
  */
 export interface InterviewSettlementPatch {
   readonly status: InterviewBlock["status"];
@@ -107,8 +103,8 @@ export interface InterviewSettlementPatch {
   readonly diagnostics: InterviewSettlementDiagnostic[];
   readonly delivery: InterviewDeliveryProjection | null;
   /**
-   * Carried through unchanged by `applyInterviewSettlement` and emptied by
-   * `clearInterviewSettlement`. See the schema field for why it exists.
+   * Carried through unchanged by `applyInterviewSettlement`. See the schema
+   * field for why it exists.
    */
   readonly settlementExtensions: Record<string, unknown>;
   readonly timestamp: number;
@@ -676,8 +672,7 @@ export function applyInterviewSettlement(
       diagnostics,
       delivery,
       // Carried through untouched: this reducer never writes future settlement
-      // facts, it only preserves them so `clearInterviewSettlement` can be the
-      // one place that removes them.
+      // facts, only preserves any stored envelope.
       settlementExtensions: block.settlementExtensions,
       // Rule 6: timestamps advance only with a settlement that contributed
       // something, and they never go BACKWARDS. A pure replay leaves the block
@@ -689,95 +684,6 @@ export function applyInterviewSettlement(
         ? Math.max(settlement.timestamp, block.timestamp)
         : block.timestamp,
     },
-  };
-}
-
-/**
- * The ONE owner of "forget this interview was ever settled".
- *
- * Used by the `pending` fork disposition, which reopens a copied interview so
- * the forked agent can ask it again. It clears the canonical facts, the legacy
- * projection built from them, the authority, the diagnostics and the delivery
- * projection, and returns the block to `streaming` so
- * `isInterviewBlockSettled` reports it as open again. Question and framing
- * content (`questions`, `title`, `description`, `toolName`, `metadata`) is not
- * the reducer's and is left untouched.
- *
- * `settled` fork copies must NOT call this: they preserve the outcome, the
- * answers, the drafts and the evidence byte-for-byte. And a carried-unanswered
- * disposition must not call it either and then manufacture `skipped`/`failed`
- * - it records neutral/reference semantics instead.
- *
- * WHAT THIS CAN AND CANNOT CLEAR - the boundary is exact, and worth stating
- * because the obvious reading of it is wrong. This clears:
- *
- * - the settlement fields named in the current contract, enumerated below and
- *   held exhaustive against the schema by a guard test; and
- * - the WHOLE `settlementExtensions` envelope, including facts written by a
- *   build newer than this one.
- *
- * It does NOT clear an unknown TOP-LEVEL key, and cannot: a patch overlay adds
- * and replaces keys, it does not delete ones it has never heard of. That is
- * deliberate for framing and provider data - which must survive a reopen - and
- * it is exactly why a future terminal settlement fact belongs inside
- * `settlementExtensions` rather than beside these fields. A new top-level
- * settlement key would silently outlive a pending fork; the guard test exists
- * to make adding one fail loudly instead.
- */
-export function clearInterviewSettlement(
-  block: ReducibleInterviewBlock,
-  timestamp: number,
-): InterviewSettlementResult {
-  const changed =
-    block.status !== "streaming" ||
-    block.answers.length > 0 ||
-    block.error !== null ||
-    block.outcome !== null ||
-    block.draftAnswers.length > 0 ||
-    block.settlement !== null ||
-    block.diagnostics.length > 0 ||
-    block.delivery !== null ||
-    Object.keys(block.settlementExtensions).length > 0;
-
-  return {
-    changed,
-    patch: {
-      status: "streaming",
-      answers: [],
-      error: null,
-      outcome: null,
-      draftAnswers: [],
-      settlement: null,
-      diagnostics: [],
-      delivery: null,
-      // REPLACED wholesale, not enumerated. That is the point: this clears
-      // settlement facts written by builds that postdate this one, which no
-      // list of known keys could do.
-      settlementExtensions: {},
-      timestamp: changed ? timestamp : block.timestamp,
-    },
-  };
-}
-
-/**
- * Fail-closed fork fallback for a raw interview body that cannot be parsed by
- * this build. Keeping this owned patch here means future settlement facts are
- * added once to the authority rather than copied into a host-side fallback.
- */
-export function clearedInterviewSettlementPatch(
-  timestamp: number,
-): InterviewSettlementPatch {
-  return {
-    status: "streaming",
-    answers: [],
-    error: null,
-    outcome: null,
-    draftAnswers: [],
-    settlement: null,
-    diagnostics: [],
-    delivery: null,
-    settlementExtensions: {},
-    timestamp,
   };
 }
 
@@ -924,20 +830,4 @@ export function settledInterviewBlockIds(input: {
     if (isInterviewBlockSettled(block)) settled.add(block.blockId);
   }
   return settled;
-}
-
-/**
- * Overlay a reducer patch onto a RAW persisted block record.
- *
- * Fork transforms and the host's persistence boundary must not round-trip a
- * parsed `ContentBlock` back to JSON: parsing drops keys the current schema
- * does not know, so a fork taken by an older build would silently strip fields
- * a newer one wrote. Overlaying the reducer's known-field patch onto the raw
- * object is the seam that preserves them.
- */
-export function overlayInterviewSettlementPatch(
-  rawBlock: Readonly<Record<string, unknown>>,
-  patch: InterviewSettlementPatch,
-): Record<string, unknown> {
-  return { ...rawBlock, ...patch };
 }

@@ -4,7 +4,6 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  type RefObject,
 } from "react";
 import { v4 as uuidv4 } from "uuid";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -12,25 +11,19 @@ import type { ChatMessageDelivery } from "@traycer/protocol/host/agent/gui/messa
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { WorktreeBinding } from "@traycer/protocol/host/worktree-schemas";
 import type {
-  ChatForkMode,
   ChatMessageActions,
   ChatMessageDeliveryPhase,
   ChatMessageUserActions,
 } from "@/components/chat/chat-message";
 import { isUnstoredLocalSend } from "@/stores/composer/chat-store";
 import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
-import {
-  buildAbForkWorkspaceSeed,
-  buildForkWorkspaceSeed,
-  threadForkWorktreeIntent,
-} from "@/lib/worktree/fork-workspace-seed";
+import { buildForkWorkspaceSeed } from "@/lib/worktree/fork-workspace-seed";
 import {
   readStagedWorktreeIntent,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { clearChatForkWorkspacesForEpic } from "@/lib/worktree/chat-fork-workspace-staging";
 import { registerChatCloneOpener } from "@/lib/chats/chat-clone-registry";
-import { crossQuestionInThread } from "@/lib/chats/cross-question-thread";
 import type { ChatMessage as ChatMessageModel } from "@/stores/composer/chat-store";
 import type {
   ChatSessionState,
@@ -38,7 +31,6 @@ import type {
 } from "@/stores/chats/chat-session-store";
 import type { AuthProfile } from "@/stores/auth/auth-store";
 import type { ChatForkDialogTarget } from "@/components/chat/chat-fork-dialog";
-import type { StagedSandboxTarget } from "@/stores/composer/staged-sandbox-store";
 import type { ChatSurfaceNode } from "./chat-tile-types";
 import {
   editSubmitNeedsRevertPrompt,
@@ -107,7 +99,6 @@ import {
   chatMessageEditingForInlineEdit,
   editablePersistentMessageId,
   forkableAssistantMessageId,
-  forkableInterviewAssistantMessageId,
   inlineEditForPersistentMessage,
   inlineEditIsPending,
   inlineEditLocksMessageActions,
@@ -236,28 +227,25 @@ function unstartedDeliveryPhase(
  * How the fork dialog opens. Where its host picker starts and what it lists:
  * `initialHostId` preselects (`null` is the source chat's own host),
  * `onlyHostIds` narrows the list (a team's hosts; `null` is every host), and
- * `stagedSandbox` is a New sandbox picked in the chat's host chip, which the
- * fork lands on. `carriesComposerDraft` copies the source composer's unsent
- * draft to the clone once the clone exists.
+ * `carriesComposerDraft` copies the source composer's unsent draft to the clone
+ * once the clone exists.
  */
-export interface ForkDialogOpening {
+interface ForkDialogOpening {
   readonly initialHostId: string | null;
   readonly onlyHostIds: ReadonlySet<string> | null;
-  readonly stagedSandbox: Extract<StagedSandboxTarget, { kind: "new" }> | null;
   readonly carriesComposerDraft: boolean;
 }
 
 /** Every per-message fork: the source chat's host, every host listed. */
-export const FORK_ON_SOURCE_HOST: ForkDialogOpening = {
+const FORK_ON_SOURCE_HOST: ForkDialogOpening = {
   initialHostId: null,
   onlyHostIds: null,
-  stagedSandbox: null,
   carriesComposerDraft: false,
 };
 
 /**
- * A sandbox refusal's "Choose another host": the whole chat, its host picked
- * in the dialog, and the refused message copied to the clone's composer unsent.
+ * Whole-chat clones keep the unsent composer draft, including when a
+ * sandbox refused a send and the person chose another host.
  */
 const CLONE_CARRYING_DRAFT: ForkDialogOpening = {
   ...FORK_ON_SOURCE_HOST,
@@ -326,6 +314,8 @@ export interface ChatMessageActionsInput {
   readonly fallbackToGlobalMentionRoots: boolean;
   readonly isActive: boolean;
   readonly currentEpicId: string;
+  /** A published copy can be served by a different computer. */
+  readonly ownerHostId?: string | undefined;
   readonly node: ChatSurfaceNode;
   readonly chatTitle: string | null;
   readonly forkParent: ChatForkParent;
@@ -388,25 +378,6 @@ export interface ChatMessageActionsResult {
   readonly messageActionsFor: (
     message: ChatMessageModel,
   ) => ChatMessageActions | null;
-  /**
-   * Opens the fork dialog through the given assistant message, or the latest
-   * checkpoint when null, pre-configured for the chosen fork mode ("cross-question" =
-   * source binding verbatim + carried questions settled as reference;
-   * "ab-worktree" = new worktrees carrying the working tree + unanswered
-   * carried questions re-opened as answerable). Used by pending and resolved
-   * interview actions; the per-message fork buttons route through the same
-   * seed.
-   *
-   * `initialHostId` preselects the dialog's host picker — the host-switch
-   * gesture passes the host the user picked there; every per-message entry
-   * point passes `null` (open on the source chat's own host).
-   */
-  readonly forkAtAssistantMessage: (
-    assistantMessageId: string | null,
-    mode: ChatForkMode,
-    interviewBlockId: string | null,
-    hosts: ForkDialogOpening,
-  ) => void;
   readonly cloneChat: () => void;
   readonly continueOnTeamHosts: (teamHostIds: ReadonlySet<string>) => void;
   readonly revertOnEdit: {
@@ -511,26 +482,6 @@ function inlineEditSendOutstanding(
 }
 
 /**
- * The assistant message a fork from `message` starts at, or null. A completed
- * assistant message exposes the plain footer fork. A stable message with a
- * resolved interview also exposes its Q&A fork icons while the rest of that
- * assistant turn may still be running.
- */
-function assistantForkMessageId(message: ChatMessageModel): string | null {
-  const plainForkMessageId = forkableAssistantMessageId(message);
-  if (plainForkMessageId !== null) return plainForkMessageId;
-  const hasTerminalInterview = message.segments.some(
-    (segment) =>
-      segment.kind === "interview" &&
-      segment.status !== "streaming" &&
-      !segment.forkedWithoutAnswer,
-  );
-  return hasTerminalInterview
-    ? forkableInterviewAssistantMessageId(message)
-    : null;
-}
-
-/**
  * The ways to fork this chat: from a message, as a whole, or onto a team's
  * hosts.
  *
@@ -552,12 +503,13 @@ function useChatForkActions(
     | "setForkTarget"
   > & {
     readonly tabHostId: string;
-    readonly storedMessagesRef: RefObject<ChatMessageActionsInput["messages"]>;
   },
-): Pick<
-  ChatMessageActionsResult,
-  "forkAtAssistantMessage" | "cloneChat" | "continueOnTeamHosts"
-> {
+): Pick<ChatMessageActionsResult, "cloneChat" | "continueOnTeamHosts"> & {
+  readonly forkAtAssistantMessage: (
+    assistantMessageId: string | null,
+    hosts: ForkDialogOpening,
+  ) => void;
+} {
   const {
     tabHostId,
     currentEpicId,
@@ -566,30 +518,13 @@ function useChatForkActions(
     forkParent,
     currentComposerSettings,
     worktreeBinding,
-    storedMessagesRef,
     setForkTarget,
   } = input;
   // Open the fork dialog seeded to branch the source chat through
   // `assistantMessageId`, or the latest available checkpoint when null. Shared
-  // by the host picker, per-message fork buttons, and interview actions.
-  // Cross Question seeds the source binding VERBATIM (same working copy:
-  // local stays local, an existing worktree is adopted — matching the "+ chat"
-  // defaults in a Task) and settles carried questions as reference. A/B Fork
-  // REBASES each folder to the chat's actual working-copy directory (a
-  // worktree-bound folder's base becomes the origin worktree path) and
-  // pre-selects a new worktree off that base's working tree; unanswered
-  // carried questions re-open as answerable.
-  //
-  // In a bot's or a thread's chat, Cross Question asks in a thread of the bot
-  // forked at the card instead (`crossQuestionInThread`), routed as `/side`
-  // is.
+  // by the host picker and per-message fork buttons.
   const forkAtAssistantMessage = useCallback(
-    (
-      assistantMessageId: string | null,
-      mode: ChatForkMode,
-      interviewBlockId: string | null,
-      hosts: ForkDialogOpening,
-    ) => {
+    (assistantMessageId: string | null, hosts: ForkDialogOpening) => {
       const sourceStagingKey: WorktreeStagingKey = {
         surface: "owner",
         hostId: tabHostId,
@@ -601,34 +536,13 @@ function useChatForkActions(
         binding: worktreeBinding,
         stagedIntent: readStagedWorktreeIntent(sourceStagingKey),
       };
-      if (
-        mode === "cross-question" &&
-        interviewBlockId !== null &&
-        crossQuestionInThread({
-          taskId: currentEpicId,
-          chatId: node.id,
-          hostId: tabHostId,
-          messages: storedMessagesRef.current,
-          assistantMessageId,
-          interviewBlockId,
-          worktreeIntent: threadForkWorktreeIntent(
-            seedInput.binding,
-            seedInput.stagedIntent,
-          ),
-        })
-      ) {
-        return;
-      }
       // Every fork entry point lands here, so none can send a thread's origin
       // as its parent while the bot is unknown.
       if (forkParent.kind !== "known") return;
-      const workspaceSeed =
-        mode === "ab-worktree"
-          ? buildAbForkWorkspaceSeed(seedInput)
-          : buildForkWorkspaceSeed({
-              ...seedInput,
-              hostId: tabHostId,
-            });
+      const workspaceSeed = buildForkWorkspaceSeed({
+        ...seedInput,
+        hostId: tabHostId,
+      });
       // Seed the fork dialog's picker from the source chat's currently visible
       // workspace (its binding overlaid with any unsent staged choices) so it
       // opens exactly where the source chat's composer is. The dialog applies
@@ -642,20 +556,12 @@ function useChatForkActions(
         sourceChatId: node.id,
         sourceChatTitle: chatTitle ?? node.name,
         assistantMessageId,
-        interviewBlockId,
         parentId: forkParent.parentId,
         settingsSeed: currentComposerSettings,
         workspaceSeed,
-        seedIntentOverride: mode === "ab-worktree" ? "worktree-carry" : null,
-        // A/B forks re-open a carried question as an answerable card so the
-        // user can answer differently and proceed; plain and Cross Question
-        // forks leave it settled (inert reference, composer free). Moot for a
-        // plain fork of a completed message — no streaming interview to carry.
-        carriedInterviews: mode === "ab-worktree" ? "pending" : "settled",
-        forkMode: mode,
         initialHostId: hosts.initialHostId,
         onlyHostIds: hosts.onlyHostIds,
-        stagedSandbox: hosts.stagedSandbox,
+        stagedSandbox: null,
         carriesComposerDraft: hosts.carriesComposerDraft,
       });
     },
@@ -668,13 +574,12 @@ function useChatForkActions(
       node.id,
       node.name,
       setForkTarget,
-      storedMessagesRef,
       worktreeBinding,
     ],
   );
 
   const cloneChat = useCallback(() => {
-    forkAtAssistantMessage(null, "plain", null, FORK_ON_SOURCE_HOST);
+    forkAtAssistantMessage(null, CLONE_CARRYING_DRAFT);
   }, [forkAtAssistantMessage]);
 
   // A chat on a host no team owns, in a team's task, continues on that team's
@@ -683,10 +588,9 @@ function useChatForkActions(
     (teamHostIds: ReadonlySet<string>): void => {
       const first = teamHostIds.values().next();
       if (first.done === true) return;
-      forkAtAssistantMessage(null, "plain", null, {
+      forkAtAssistantMessage(null, {
         initialHostId: first.value,
         onlyHostIds: teamHostIds,
-        stagedSandbox: null,
         carriesComposerDraft: false,
       });
     },
@@ -753,12 +657,6 @@ export function useChatMessageActions(
   const canSaveEdit = canModifyMessages && !sendWaits;
   // The chat an inline edit is re-sent to; its @-menu leaves the chat out.
   const chatId = node.id;
-  // The transcript as a click reads it, so the fork callbacks keep their
-  // identity while a turn streams.
-  const storedMessagesRef = useRef(storedMessages);
-  useLayoutEffect(() => {
-    storedMessagesRef.current = storedMessages;
-  }, [storedMessages]);
 
   /**
    * What the edit does to the messages after it.
@@ -1429,7 +1327,6 @@ export function useChatMessageActions(
       forkParent,
       currentComposerSettings,
       worktreeBinding,
-      storedMessagesRef,
       setForkTarget,
     });
 
@@ -1457,7 +1354,7 @@ export function useChatMessageActions(
               },
             }
           : null;
-      const assistantMessageId = assistantForkMessageId(message);
+      const assistantMessageId = forkableAssistantMessageId(message);
       if (assistantMessageId !== null) {
         if (!canAct) return null;
         return {
@@ -1468,11 +1365,9 @@ export function useChatMessageActions(
               : {
                   enabled: forkParent.kind === "known",
                   pending: forkParent.kind === "awaiting-bot",
-                  onFork: (mode, interviewBlockId) =>
+                  onFork: () =>
                     forkAtAssistantMessage(
                       assistantMessageId,
-                      mode,
-                      interviewBlockId,
                       FORK_ON_SOURCE_HOST,
                     ),
                 },
@@ -1611,15 +1506,36 @@ export function useChatMessageActions(
   // A clone on another host is another bot, which the assistant task never gets.
   const assistantTask = useIsAssistantTask(currentEpicId);
   useEffect(() => {
-    if (assistantTask) return;
+    if (assistantTask || forkParent.kind !== "known") return;
     return registerChatCloneOpener(node.id, () => {
-      forkAtAssistantMessage(null, "plain", null, CLONE_CARRYING_DRAFT);
+      forkAtAssistantMessage(null, CLONE_CARRYING_DRAFT);
     });
-  }, [assistantTask, forkAtAssistantMessage, node.id]);
+  }, [assistantTask, forkAtAssistantMessage, forkParent.kind, node.id]);
+
+  useEffect(() => {
+    if (assistantTask || forkParent.kind !== "known") return;
+    return registerChatCloneOpener(
+      {
+        epicId: currentEpicId,
+        chatId: node.id,
+        sourceHostId: input.ownerHostId ?? tabHostId,
+        sourceTileInstanceId: node.instanceId,
+      },
+      cloneChat,
+    );
+  }, [
+    assistantTask,
+    currentEpicId,
+    cloneChat,
+    forkParent.kind,
+    input.ownerHostId,
+    node.id,
+    node.instanceId,
+    tabHostId,
+  ]);
 
   return {
     messageActionsFor,
-    forkAtAssistantMessage,
     cloneChat,
     continueOnTeamHosts,
     revertOnEdit: {

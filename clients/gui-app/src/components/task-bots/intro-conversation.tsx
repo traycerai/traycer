@@ -28,17 +28,18 @@ import { INTRO_SCRIPTS, type IntroScript } from "./intro-scripts";
  * other chat keeps `children`' header.
  */
 export function ChatGreetingHeader(props: {
+  readonly enabled?: boolean;
   readonly taskId: string;
   readonly chatId: string;
   readonly opening: TranscriptOpening;
   readonly children: ReactNode;
 }): ReactNode {
   const outer = use(ChatTimelineHeaderContext);
-  const recorded = useChatGreeting(props.chatId);
+  const recorded = useChatGreeting(
+    props.enabled !== false && props.opening === "other" ? props.chatId : null,
+  );
   const greeting =
-    recorded?.mode === "fixed" &&
-    recorded.taskId === props.taskId &&
-    props.opening === "other"
+    recorded?.mode === "fixed" && recorded.taskId === props.taskId
       ? recorded
       : null;
   const script = greeting === null ? null : greeting.script;
@@ -94,15 +95,15 @@ function ChatGreetingIntro(props: {
 }
 
 /**
- * The greeting's bubble, which in a chat more than one person writes in sits
- * beside the bot's mascot, as the bot's first run of bubbles does. It has no
- * actions, but keeps the width cap the bot's bubbles keep, so it is never
- * wider than they are.
+ * The greeting's bubble, which in a team environment's chat sits beside the
+ * bot's mascot, as the bot's first run of bubbles does. It has no actions, but
+ * keeps the width cap the bot's bubbles keep, so it is never wider than they
+ * are.
  */
 function ChatGreetingBubble(props: {
   readonly script: IntroScript;
 }): ReactNode {
-  const group = useCourierThreadMarks()?.group === true;
+  const group = useCourierThreadMarks()?.botFace === true;
   const pointerBubbles = useCourierPointerBubbles();
   const bubble = (
     <CourierBotBubble

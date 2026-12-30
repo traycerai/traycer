@@ -46,7 +46,9 @@ import { usePickerListRefresh } from "@/hooks/home/use-on-screen-list-refresh";
 import { useOnScreenWhile } from "@/hooks/ui/use-on-screen";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
-import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
+import { inBotOrder } from "@/lib/bots-in-tasks/bot-order";
+import { useRailTeammates } from "@/components/task-bots/task-panel/use-teammate-task-bots";
+import { useCloudChatHasCloudAuthorization } from "@/hooks/chats/use-cloud-chat-queries";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { artifactsAwaitIndex } from "@/lib/registries/artifact-index-seam";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -114,10 +116,16 @@ import {
 } from "@/lib/terminals/terminal-title";
 import { useTaskHomeDirectory } from "@/hooks/terminal/use-task-home-directory";
 import {
+  appendTracyBotEntry,
   NO_TASK_BOT_MENTION_ENTRIES,
   taskBotMentionEntries,
   type TaskBotMentionEntries,
 } from "./task-bot-mention-entries";
+import { useSettingsStore } from "@/stores/settings/settings-store";
+import {
+  isPersonalTaskCollaborators,
+  useTracyMentionEntry,
+} from "./use-tracy-mention-entry";
 import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
 
 import {
@@ -183,14 +191,15 @@ function selectMentionSlice(state: {
 }
 
 /**
- * The Bots page's own copy of `bots` in the person's Bots order, `null` while
+ * The Bots page's own copy of the bots in the person's Bots order, `null` while
  * none is served. Root search ranks `bots` as they are, and at an equal match
  * keeps their order, so it is not reordered in place.
  */
 function useBotPageEntries(
   active: boolean,
   epicId: string | null,
-  bots: ReadonlyArray<EpicChatMentionEntry>,
+  rankedBots: TaskBotMentionEntries["rankedBots"],
+  tracy: EpicChatMentionEntry | null,
 ): ReadonlyArray<EpicChatMentionEntry> | null {
   // A closed picker reads no order, so an order moving redraws no composer.
   const order = useTaskBotOrder(active && epicId !== null ? epicId : "");
@@ -198,8 +207,13 @@ function useBotPageEntries(
     () =>
       order === null
         ? null
-        : ownBotsInOrder(bots, (entry) => entry.chatId, order),
-    [bots, order],
+        : appendTracyBotEntry(
+            inBotOrder(rankedBots, ({ rank }) => rank, order).map(
+              ({ entry }) => entry,
+            ),
+            tracy,
+          ),
+    [order, rankedBots, tracy],
   );
 }
 
@@ -258,7 +272,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   }, [bindingsQuery.data?.rows]);
   // Sample the task on the picker's subscription. Reopening with the same
   // query must read fresh rows, but chat streaming ticks must never drive
-  // composer renders.
+  // composer renders. While the menu is open, `useTeamBots` renders it again
+  // when a chat is added or removed, which samples the task again.
   const handle = useMaybeOpenEpicHandle();
   const task = useStore(pickerStore, (picker) =>
     picker.open &&
@@ -268,6 +283,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       ? handle.store.getState()
       : null,
   );
+  const teamBots = useTeamBots(active, currentEpicId);
   const taskBotEntries = useMemo<TaskBotMentionEntries>(() => {
     if (task === null || currentEpicId === null) {
       return NO_TASK_BOT_MENTION_ENTRIES;
@@ -277,13 +293,9 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicId: currentEpicId,
       epicTitle: taskMentionTitle(task.epic.title),
       currentChatId,
+      cloudOnly: { bots: teamBots.bots, threads: teamBots.threads },
     });
-  }, [task, currentEpicId, currentChatId]);
-  const botPageEntries = useBotPageEntries(
-    active,
-    currentEpicId,
-    taskBotEntries.bots,
-  );
+  }, [task, currentEpicId, currentChatId, teamBots.bots, teamBots.threads]);
 
   // Plain terminals are the one Task entity that never reaches the Y.Doc - the
   // host's `terminal.list` is their source of truth - so unlike the chat and
@@ -558,6 +570,29 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     authorizesCloudCapability(state.status),
   );
   const collaborators = useMentionTeam(params, slice, cloudAuthorized);
+  const tracyMention = useTracyMentionEntry({
+    pickerStore,
+    active,
+    step,
+    currentEpicId,
+    handle,
+    personalTask: isPersonalTaskCollaborators(collaborators),
+    tracyEnabled: collaborators.tracyEnabled,
+    refetchCollaborators: collaborators.refetch,
+    hostClient,
+    hostId: readiness.hostId,
+    cloudAuthorized,
+  });
+  const botEntries = useMemo(
+    () => appendTracyBotEntry(taskBotEntries.bots, tracyMention.entry),
+    [taskBotEntries.bots, tracyMention.entry],
+  );
+  const botPageEntries = useBotPageEntries(
+    active,
+    currentEpicId,
+    taskBotEntries.rankedBots,
+    tracyMention.entry,
+  );
   const epicRequests = useMemo<ReadonlyArray<MentionEpicRequest>>(
     () =>
       active && cloudAuthorized
@@ -685,7 +720,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicEntries: epicRequests.length > 0 ? epicEntries : EMPTY_EPIC_ENTRIES,
       currentEpicId,
       teamMembers: collaborators.data?.ownerTeam?.members ?? [],
-      botEntries: taskBotEntries.bots,
+      botEntries,
       botPageEntries,
       threadEntries: taskBotEntries.threads,
       unlistedChatEntries: taskBotEntries.unlisted,
@@ -706,6 +741,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       currentEpicId,
       collaborators.data,
       taskBotEntries,
+      botEntries,
       botPageEntries,
       epicTerminalEntries,
       epicAttachedRoots,
@@ -773,7 +809,13 @@ export function useMentionItems(params: UseMentionItemsParams): void {
         isArtifactMentionStep(step),
         items.length,
       ),
+      teamBotsPending: teamBotsHoldLoading(
+        teamBots.waiting,
+        step,
+        items.length,
+      ),
       membersPending: collaborators.isLoading,
+      tracyPending: tracyMention.loading,
       githubPending: github.loading,
     });
 
@@ -791,7 +833,9 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       // sections drive it too. They sit in the same menu as the section that
       // does; reporting in-flight work differently there would read as one of
       // them being broken.
+      teamBotsPending: teamBots.waiting,
       membersPending: collaborators.isFetching,
+      tracyPending: tracyMention.fetching,
       githubPending: github.checking,
     });
 
@@ -894,6 +938,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     terminalFetching: terminalListQuery.isFetching,
     terminalError: terminalListQuery.error,
     membersErrored: collaborators.errored,
+    teamBotsErrored: teamBots.unreadable,
     githubErrored: github.errored,
     // Only a reference the GitHub sections could actually resolve earns the
     // exemption. The exemption exists because those sections offer a
@@ -929,24 +974,64 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   }, [dismissForNoMatches, pickerStore, sessionId]);
 }
 
+/**
+ * The bots and threads the Bots panel lists from the cloud, read only while
+ * the menu is open.
+ */
+function useTeamBots(active: boolean, epicId: string | null) {
+  const { bots, threads, list, teamStream } = useRailTeammates(
+    active && epicId !== null ? epicId : "",
+    undefined,
+  );
+  // The team's chats come from Traycer cloud, so only the task's own list
+  // depends on whether its sandbox sleeps: a sleeping one answers nothing.
+  const asleep = useHostAsleep(useRequesterHostId(useEpicSessionHostClient()));
+  const authorized = useCloudChatHasCloudAuthorization();
+  const asked = active && epicId !== null && authorized;
+  const answers = asleep ? [teamStream] : [list, teamStream];
+  return {
+    bots,
+    threads,
+    waiting: asked && answers.includes("waiting"),
+    unreadable: asked && answers.includes("unreadable"),
+  };
+}
+
+/** A root list with rows shows them without waiting for the team's bots. */
+function teamBotsHoldLoading(
+  waiting: boolean,
+  step: MentionFlowStep,
+  rowCount: number,
+): boolean {
+  return (
+    waiting &&
+    (rowCount === 0 || (step.kind === "provider" && step.providerId === "bots"))
+  );
+}
+
 function useMentionTeam(
   { hostClient, currentEpicId }: UseMentionItemsParams,
   { active, step }: MentionPickerSlice,
   cloudAuthorized: boolean,
 ) {
+  const tracyEnabled = useSettingsStore((state) => state.tracyEnabled);
   const enabled =
     active &&
     cloudAuthorized &&
     currentEpicId !== null &&
-    (step.kind === "root" || step.providerId === "members");
+    (step.kind === "root" ||
+      step.providerId === "members" ||
+      step.providerId === "bots");
   const collaborators = useEpicCollaboratorsQuery(currentEpicId ?? "", {
     client: hostClient,
     enabled,
     poll: true,
-    staleTime: undefined,
+    staleTime: tracyEnabled ? 0 : undefined,
   });
   return {
     ...collaborators,
+    tracyEnabled,
+    refetch: tracyEnabled ? collaborators.query.refetch : null,
     errored:
       enabled &&
       collaborators.isError &&
@@ -963,6 +1048,8 @@ interface SourcePendingInput {
   /** The current task's title search, which rides the epic lane's request. */
   readonly indexPending: boolean;
   readonly membersPending: boolean;
+  readonly teamBotsPending: boolean;
+  readonly tracyPending: boolean;
   readonly githubPending: boolean;
 }
 
@@ -972,6 +1059,8 @@ function anySourcePending(input: SourcePendingInput): boolean {
     (input.workspaceRequested && input.workspacePending) ||
     (input.epicRequested && (input.epicPending || input.indexPending)) ||
     input.membersPending ||
+    input.teamBotsPending ||
+    input.tracyPending ||
     input.githubPending
   );
 }
@@ -1266,6 +1355,8 @@ interface MentionNoMatchVerdictInput {
    */
   readonly githubErrored: boolean;
   readonly membersErrored: boolean;
+  /** The team's bots could not be read, so one may match the query. */
+  readonly teamBotsErrored: boolean;
   readonly referenceQuery: boolean;
 }
 
@@ -1286,7 +1377,8 @@ export function mentionNoMatchDismissVerdict(
     (input.epicRequestCount > 0 && input.epicError !== null) ||
     (input.terminalRequested && input.terminalError !== null) ||
     input.githubErrored ||
-    input.membersErrored;
+    input.membersErrored ||
+    input.teamBotsErrored;
   const terminalPending =
     input.terminalRequested &&
     (input.terminalLoading || input.terminalFetching);

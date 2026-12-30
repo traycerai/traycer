@@ -1,5 +1,12 @@
-import { useId } from "react";
+import { useId, useState } from "react";
+import {
+  BRAND_MARK_PATHS,
+  BRAND_MARK_VIEW_BOX,
+  BRAND_WORD_PATH,
+  BRAND_WORD_VIEW_BOX,
+} from "@/components/auth/brand-mark-paths";
 import gradientBg from "@/assets/brand/gradient-bg.jpg";
+import { HoldLaunchCover } from "@/lib/launch/launch-cover";
 
 /**
  * Shared cinematic photo backdrop for the signed-out surfaces (auth landing
@@ -8,10 +15,14 @@ import gradientBg from "@/assets/brand/gradient-bg.jpg";
  * the bottom - under a black contrast wash.
  */
 export function PhotoBloom() {
+  const [settled, setSettled] = useState(false);
   return (
     <div aria-hidden="true" className="absolute inset-0 overflow-hidden">
+      {settled ? null : <HoldLaunchCover />}
       <img
         src={gradientBg}
+        onLoad={() => setSettled(true)}
+        onError={() => setSettled(true)}
         alt=""
         className="absolute inset-0 h-full w-full object-cover object-top opacity-90 brightness-28 contrast-126 saturate-95"
       />
@@ -38,7 +49,7 @@ export function BrandMark(props: BrandMarkProps) {
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 211 218"
+      viewBox={BRAND_MARK_VIEW_BOX}
       fill="none"
       className={props.className}
       aria-hidden="true"
@@ -55,31 +66,32 @@ export function BrandMark(props: BrandMarkProps) {
         <path fill="#fff" d="M0 .788h210.93v216.789H0V.787Z" />
       </mask>
       <g mask={`url(#${maskId})`}>
-        <path
-          fill="#fff"
-          fillRule="evenodd"
-          d="m42.181 178.442 2.409 2.427.233.24c7.46 7.952 7.39 20.732-.233 28.564-7.623 7.832-20.062 7.904-27.802.24l-.233-.24-2.409-2.45-6.523-6.727c-7.693-7.904-7.693-20.853 0-28.804 7.692-7.904 20.342-7.904 28.035 0l6.523 6.75Z"
-          clipRule="evenodd"
-        />
-        <path
-          fill="#fff"
-          fillRule="evenodd"
-          d="M174.384 67.021l2.338-2.379 27.1-27.843c7.693-7.928 7.693-20.877 0-28.804-7.74-7.928-20.343-7.928-28.035 0l-29.415 30.221-14.029 14.39c-7.693 7.928-7.693 20.877 0 28.805l14.029 14.39 2.502 2.546 27.1 27.844c7.692 7.928 20.295 7.928 28.035 0 7.693-7.904 7.693-20.877 0-28.78l-27.1-27.844-2.525-2.546Z"
-          clipRule="evenodd"
-        />
-        <path
-          fill="#fff"
-          fillRule="evenodd"
-          d="M8.744 8.187v-.024c7.694-7.928 20.32-7.928 28.036 0l166.855 171.456c7.716 7.904 7.716 20.877 0 28.781a19.496 19.496 0 0 1-28.035 0L8.745 36.943c-7.693-7.904-7.693-20.852 0-28.756Z"
-          clipRule="evenodd"
-        />
-        <path
-          fill="#fff"
-          fillRule="evenodd"
-          d="M8.511 90.252c7.693-7.904 20.296-7.904 28.035 0l18.986 19.531 68.206 70.077c7.716 7.903 7.716 20.876 0 28.804a19.537 19.537 0 0 1-28.035 0l-27.077-27.843-60.115-61.765c-7.716-7.904-7.716-20.9 0-28.804Z"
-          clipRule="evenodd"
-        />
+        {BRAND_MARK_PATHS.map((path) => (
+          <path
+            key={path}
+            fill="#fff"
+            fillRule="evenodd"
+            d={path}
+            clipRule="evenodd"
+          />
+        ))}
       </g>
+    </svg>
+  );
+}
+
+/** "traycer" beside the mark, an outline so no font has to load first. */
+export function BrandWordmark(props: BrandMarkProps) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      viewBox={BRAND_WORD_VIEW_BOX}
+      fill="currentColor"
+      className={props.className}
+      aria-hidden="true"
+      focusable="false"
+    >
+      <path d={BRAND_WORD_PATH} />
     </svg>
   );
 }

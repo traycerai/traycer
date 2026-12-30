@@ -1,31 +1,20 @@
-import { useState, type ReactNode } from "react";
 import {
-  Blocks,
-  Check,
-  ChevronDown,
-  ChevronUp,
-  Cloud,
-  KeyRound,
-  Laptop,
-  Network,
-  Plug,
-  Plus,
-  Sparkles,
-  SquareTerminal,
-  Users,
-} from "lucide-react";
+  useId,
+  useRef,
+  useState,
+  useLayoutEffect,
+  type ReactNode,
+} from "react";
 import {
-  AFTER_THE_MOVE,
   PLAN_CHANGED_NOTICE,
-  REPLACED_CURRENT_COLUMN,
-  REPLACED_SETTING_COLUMN,
   type MoveReview,
-  type MoveReviewDestination,
   type MoveReviewGroup,
-  type MoveReviewName,
   type MoveReviewReplacedRow,
   type MoveReviewSection,
-} from "@/components/settings/move/one-plan/move-review-model";
+} from "./move-review-model";
+import { Plug, Sparkles, TerminalSquare } from "lucide-react";
+import { HarnessIcon } from "@/components/home/pickers/harness-icon";
+import { cn } from "@/lib/utils";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,7 +22,6 @@ import {
   DialogContent,
   DialogDescription,
   DialogFooter,
-  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 
@@ -50,7 +38,7 @@ export function OnePlanMoveDialogFrame(props: {
     >
       <DialogContent
         layout="banded"
-        className="flex max-h-[min(85dvh,44rem)] w-[min(92vw,42rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,42rem,var(--safe-area-width))]"
+        className="flex max-h-[min(85dvh,44rem)] w-[min(92vw,42rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,42rem,var(--safe-area-width))] has-data-move-review:max-h-[min(92dvh,var(--spacing-safe-dvh))] has-data-move-review:w-full has-data-move-review:sm:max-w-[min(37.5rem,var(--safe-area-width))] max-[28rem]:has-data-move-review:top-auto max-[28rem]:has-data-move-review:bottom-0 max-[28rem]:has-data-move-review:overflow-visible max-[28rem]:has-data-move-review:max-w-[var(--safe-area-width)] max-[28rem]:has-data-move-review:translate-y-0"
         data-testid="one-plan-move-dialog"
       >
         {props.children}
@@ -59,9 +47,28 @@ export function OnePlanMoveDialogFrame(props: {
   );
 }
 
+export function MoveIntro(props: {
+  readonly lines: readonly string[];
+}): ReactNode {
+  return (
+    <>
+      {props.lines.map((line) => (
+        <p key={line} className="text-ui-sm wrap-anywhere">
+          {line}
+        </p>
+      ))}
+    </>
+  );
+}
+
+interface ReviewChoices {
+  readonly ids: ReadonlySet<string>;
+  readonly change: (id: string, keep: boolean) => void;
+}
+
 export function OnePlanMoveReviewView(props: {
   readonly review: MoveReview;
-  readonly destination: MoveReviewDestination;
+  readonly choices: ReviewChoices;
   readonly staleNotice: boolean;
   readonly confirmPending: boolean;
   readonly confirmDisabled: boolean;
@@ -75,7 +82,7 @@ export function OnePlanMoveReviewView(props: {
 }): ReactNode {
   const {
     review,
-    destination,
+    choices,
     staleNotice,
     confirmPending,
     confirmDisabled,
@@ -87,24 +94,26 @@ export function OnePlanMoveReviewView(props: {
     onConfirm,
   } = props;
   const cannotConfirm = confirmPending || confirmDisabled;
+  const hasDescription = review.subtitle !== null || review.intro.length > 0;
+  const FooterNote = hasDescription ? "span" : DialogDescription;
 
   return (
     <>
-      <DialogHeader>
-        <div className="flex items-center gap-3">
-          <DestinationHeaderTile destination={destination} />
-          <div className="min-w-0 flex-1">
-            <DialogTitle className="wrap-anywhere">{review.title}</DialogTitle>
-            {review.subtitle === null ? null : (
-              <DialogDescription className="wrap-anywhere">
-                {review.subtitle}
-              </DialogDescription>
-            )}
-          </div>
-        </div>
-      </DialogHeader>
+      <header
+        data-move-review=""
+        className="flex shrink-0 flex-col gap-1 px-5 pt-5 pr-12 sm:pl-6"
+      >
+        <DialogTitle size="lg" className="wrap-anywhere">
+          {review.title}
+        </DialogTitle>
+        {hasDescription ? (
+          <DialogDescription className="wrap-anywhere text-pretty">
+            {[review.subtitle, ...review.intro].filter(Boolean).join(" ")}
+          </DialogDescription>
+        ) : null}
+      </header>
       <div
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4"
+        className="flex min-h-0 flex-col gap-5 overflow-y-auto px-5 py-5 sm:px-6"
         data-testid="one-plan-move-review-body"
       >
         {staleNotice ? (
@@ -117,7 +126,12 @@ export function OnePlanMoveReviewView(props: {
           </p>
         ) : null}
         {review.sections.map((section) => (
-          <ReviewSectionCard key={sectionKey(section)} section={section} />
+          <ReviewSectionCard
+            key={section.kind}
+            section={section}
+            choices={choices}
+            disabled={confirmPending}
+          />
         ))}
         {extraContent}
         {confirmError !== null ? (
@@ -130,409 +144,360 @@ export function OnePlanMoveReviewView(props: {
           </p>
         ) : null}
       </div>
-      <DialogFooter className="sm:items-center sm:justify-between">
-        {/* One line, once: it describes the dialog when no subtitle does. */}
-        {review.subtitle === null ? (
-          <DialogDescription
-            className="sm:mr-auto"
-            data-testid="one-plan-move-footer-note"
-          >
-            {footerWarning}
-            {review.footer}
-          </DialogDescription>
-        ) : (
-          <span
+      {/* The phone footer paints through the bottom corners of the sheet. */}
+      <div className="contents max-[28rem]:block max-[28rem]:shrink-0 max-[28rem]:bg-popover">
+        <DialogFooter className="flex-col sm:items-center sm:justify-between max-[28rem]:rounded-b-none">
+          <FooterNote
             className="text-ui-xs text-muted-foreground sm:mr-auto"
             data-testid="one-plan-move-footer-note"
           >
             {footerWarning}
             {review.footer}
-          </span>
-        )}
-        <div className="flex items-center justify-end gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={confirmPending}
-            data-testid={
-              onBack !== null ? "one-plan-move-back" : "one-plan-move-cancel"
-            }
-            onClick={onBack ?? onClose}
-          >
-            {onBack !== null ? "Back" : "Not now"}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            disabled={cannotConfirm}
-            data-testid="one-plan-move-confirm"
-            onClick={() => {
-              if (cannotConfirm) return;
-              onConfirm();
-            }}
-          >
-            {confirmPending ? (
-              <AgentSpinningDots
-                className={undefined}
-                testId="one-plan-move-confirm-spinner"
-                variant={undefined}
-              />
-            ) : null}
-            {review.confirmLabel}
-          </Button>
-        </div>
-      </DialogFooter>
+          </FooterNote>
+          <div className="flex min-w-0 items-center justify-end gap-2 max-[28rem]:pb-safe-bottom">
+            <Button
+              type="button"
+              variant="outline"
+              size="default-touch"
+              className="min-w-0 max-sm:flex-1"
+              disabled={confirmPending}
+              data-testid={
+                onBack !== null ? "one-plan-move-back" : "one-plan-move-cancel"
+              }
+              onClick={onBack ?? onClose}
+            >
+              {onBack !== null ? "Back" : "Not now"}
+            </Button>
+            <Button
+              type="button"
+              size="default-touch"
+              className="min-w-0 max-sm:flex-1"
+              disabled={cannotConfirm}
+              data-testid="one-plan-move-confirm"
+              onClick={() => {
+                if (cannotConfirm) return;
+                onConfirm();
+              }}
+            >
+              {confirmPending ? (
+                <AgentSpinningDots
+                  className={undefined}
+                  testId="one-plan-move-confirm-spinner"
+                  variant={undefined}
+                />
+              ) : null}
+              <span className="truncate">{review.confirmLabel}</span>
+            </Button>
+          </div>
+        </DialogFooter>
+      </div>
     </>
   );
 }
 
-function DestinationHeaderTile(props: {
-  readonly destination: MoveReviewDestination;
-}): ReactNode {
-  switch (props.destination.kind) {
-    case "local":
-      return (
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-info/10 text-info-foreground">
-          <Laptop className="size-4" aria-hidden="true" />
-        </span>
-      );
-    case "personal":
-      return (
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
-          <Cloud className="size-4" aria-hidden="true" />
-        </span>
-      );
-    case "team":
-      return (
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-foreground/8 text-foreground">
-          <Users className="size-4" aria-hidden="true" />
-        </span>
-      );
-  }
-}
-
-function sectionKey(section: MoveReviewSection): string {
-  switch (section.kind) {
-    case "remote_access":
-    case "replaced":
-      return section.kind;
-    case "gain":
-    case "same":
-      return `${section.kind}:${section.title}`;
-    case "stay":
-    case "move":
-    case "keep":
-    case "depart":
-      return `${section.kind}:${section.heading}`;
-  }
-}
-
-const COLLAPSIBLE_LIST_PREVIEW = 5;
-
-function ReviewSectionCard(props: {
-  readonly section: MoveReviewSection;
-}): ReactNode {
-  const { section } = props;
-  switch (section.kind) {
-    case "remote_access": {
-      const changed = section.before !== section.after;
-      return (
-        <section
-          className="rounded-xl border border-border/60 bg-foreground/3 p-3.5"
-          data-testid="one-plan-move-section-remote-access"
-        >
-          <div className="flex items-start gap-3">
-            <Network
-              className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-ui-sm font-medium text-foreground">
-                Who can reach this host
-              </span>
-              <span className="text-ui-xs text-muted-foreground">
-                {section.before}
-                {" → "}
-                <span
-                  className={
-                    changed ? "font-medium text-foreground" : undefined
-                  }
-                >
-                  {section.after}
-                </span>
-              </span>
-            </div>
-          </div>
-        </section>
-      );
-    }
-    case "replaced":
-      return (
-        <section
-          className="shrink-0 overflow-hidden rounded-xl border border-border/60 bg-foreground/3"
-          data-testid="one-plan-move-section-replaced"
-        >
-          <div className="border-b border-border/60 bg-foreground/5 px-3.5 py-2">
-            <div className="text-ui-xs font-medium text-foreground">
-              {section.heading}
-            </div>
-            <p className="text-ui-xs text-muted-foreground">
-              {section.description}
-            </p>
-          </div>
-          <div className="grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 border-b border-border/50 bg-foreground/3 px-3.5 py-1.5 text-ui-xs font-medium text-muted-foreground">
-            <span>{REPLACED_SETTING_COLUMN}</span>
-            <span>{REPLACED_CURRENT_COLUMN}</span>
-            <span>{AFTER_THE_MOVE}</span>
-          </div>
-          <div className="divide-y divide-border/50">
-            {section.rows.map((row) => (
-              <ReplacedRowView key={row.id} row={row} />
-            ))}
-          </div>
-        </section>
-      );
-    case "gain":
-      return (
-        <SummaryNamesCard
-          testId="one-plan-move-section-gain"
-          icon={
-            <Plus
-              className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-          }
-          title={section.title}
-          names={section.names}
-        />
-      );
-    case "stay":
-      if (section.groups.length === 0) return null;
-      return (
-        <section
-          className="shrink-0 overflow-hidden rounded-xl border border-border/60 bg-foreground/3"
-          data-testid="one-plan-move-section-stay"
-        >
-          <div className="border-b border-border/60 bg-foreground/5 px-3.5 py-2">
-            <div className="text-ui-xs font-medium text-foreground">
-              {section.heading}
-            </div>
-            <p className="text-ui-xs text-muted-foreground">
-              {section.description}
-            </p>
-          </div>
-          <div className="divide-y divide-border/50">
-            {section.groups.map((group) => (
-              <ReviewGroupRow key={group.id} group={group} />
-            ))}
-          </div>
-        </section>
-      );
-    case "same":
-      return (
-        <SummaryNamesCard
-          testId="one-plan-move-section-same"
-          icon={
-            <Check
-              className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-          }
-          title={section.title}
-          names={section.names}
-        />
-      );
-    case "move":
-    case "keep":
-    case "depart":
-      if (section.groups.length === 0 && section.note === null) return null;
-      return (
-        <section
-          className="shrink-0 overflow-hidden rounded-xl border border-border/60 bg-foreground/3"
-          data-testid={`one-plan-move-section-${section.kind}`}
-        >
-          <div className="border-b border-border/60 bg-foreground/5 px-3.5 py-2 text-ui-xs font-medium text-muted-foreground">
-            {section.heading}
-          </div>
-          {section.note !== null ? (
-            <p
-              className="border-b border-border/50 px-3.5 py-2 text-ui-xs text-muted-foreground"
-              data-testid="one-plan-move-offline-note"
-            >
-              {section.note}
-            </p>
-          ) : null}
-          {section.groups.length > 0 ? (
-            <div className="divide-y divide-border/50">
-              {section.groups.map((group) => (
-                <ReviewGroupRow key={group.id} group={group} />
-              ))}
-            </div>
-          ) : null}
-        </section>
-      );
-  }
-}
-
-function ReplacedRowView(props: {
-  readonly row: MoveReviewReplacedRow;
-}): ReactNode {
-  const { row } = props;
-  return (
-    <div className="grid grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)_minmax(0,1fr)] gap-3 px-3.5 py-2.5 text-ui-xs">
-      <span className="min-w-0 font-mono break-words text-foreground select-text">
-        {row.label}
-      </span>
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="font-mono break-all whitespace-pre-wrap text-muted-foreground line-through select-text">
-          {row.before}
-        </span>
-        {row.beforeDetail !== null ? (
-          <span className="text-muted-foreground select-text">
-            {row.beforeDetail}
-          </span>
-        ) : null}
-      </div>
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="font-mono font-medium break-all whitespace-pre-wrap text-foreground select-text">
-          {row.after}
-        </span>
-        {row.afterDetail !== null ? (
-          <span className="text-muted-foreground select-text">
-            {row.afterDetail}
-          </span>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-/**
- * A short list is written out. A longer one is a line of its first names until
- * it is opened, and then scrolls inside its own card, so a host with a hundred
- * skills never pushes the rest of the review out of reach.
- */
-function NameList(props: {
-  readonly names: readonly MoveReviewName[];
-}): ReactNode {
-  const { names } = props;
-  const [expanded, setExpanded] = useState(false);
-  if (names.length <= COLLAPSIBLE_LIST_PREVIEW)
-    return <NameRows names={names} />;
-  const preview = names.slice(0, COLLAPSIBLE_LIST_PREVIEW);
-  return (
-    <div className="flex min-w-0 flex-col items-start gap-1.5">
-      {expanded ? (
-        <div className="max-h-[min(35dvh,16rem)] w-full overflow-y-auto">
-          <NameRows names={names} />
-        </div>
-      ) : (
-        <span className="text-ui-xs leading-relaxed text-muted-foreground wrap-anywhere">
-          {preview.map((entry) => entry.name).join(", ")}
-          {` and ${String(names.length - preview.length)} more`}
-        </span>
-      )}
-      <Button
-        type="button"
-        variant="outline"
-        size="xs"
-        aria-expanded={expanded}
-        onClick={() => setExpanded((current) => !current)}
-      >
-        {expanded ? "Hide list" : `Show all ${String(names.length)}`}
-        {expanded ? (
-          <ChevronUp className="size-3.5 shrink-0" aria-hidden="true" />
-        ) : (
-          <ChevronDown className="size-3.5 shrink-0" aria-hidden="true" />
-        )}
-      </Button>
-    </div>
-  );
-}
-
-function NameRows(props: {
-  readonly names: readonly MoveReviewName[];
-}): ReactNode {
-  return (
-    <ul className="grid w-full grid-cols-[repeat(auto-fill,minmax(min(100%,10.5rem),1fr))] gap-x-4 gap-y-1.5 text-ui-xs">
-      {props.names.map((entry, index) => (
-        // Two accounts can carry one label, so the name alone is no key.
-        <li
-          key={`${String(index)}:${entry.name}`}
-          className="flex min-w-0 flex-col"
-        >
-          <span className="wrap-anywhere text-foreground/80 select-text">
-            {entry.name}
-          </span>
-          {entry.detail === null ? null : (
-            <span className="wrap-anywhere text-muted-foreground">
-              {entry.detail}
-            </span>
-          )}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function SummaryNamesCard(props: {
-  readonly testId: string;
-  readonly icon: ReactNode;
-  readonly title: string;
-  readonly names: readonly MoveReviewName[];
+function Card(props: {
+  kind: MoveReviewSection["kind"];
+  title: string;
+  children: ReactNode;
 }): ReactNode {
   return (
     <section
-      className="rounded-xl border border-border/60 bg-foreground/3 p-3.5"
-      data-testid={props.testId}
+      className="flex shrink-0 flex-col gap-2 wrap-anywhere"
+      data-testid={`one-plan-move-section-${props.kind.replace("_", "-")}`}
     >
-      <div className="flex items-start gap-3">
-        {props.icon}
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <span className="text-ui-sm font-medium text-foreground">
-            {props.title}
-          </span>
-          <NameList names={props.names} />
-        </div>
+      <h3 className="font-semibold">{props.title}</h3>
+      <div className="divide-y overflow-hidden rounded-xl border">
+        {props.children}
       </div>
     </section>
   );
 }
 
-function ReviewGroupRow(props: { readonly group: MoveReviewGroup }): ReactNode {
-  const { group } = props;
+function ReviewSectionCard(props: {
+  readonly section: MoveReviewSection;
+  readonly choices: ReviewChoices;
+  readonly disabled: boolean;
+}): ReactNode {
+  const { section, choices, disabled } = props;
+  switch (section.kind) {
+    case "remote_access":
+      return (
+        <Card kind={section.kind} title="Who can reach this computer">
+          <div className="flex items-center gap-3 px-3.5 py-3">
+            <span className="text-muted-foreground">{section.before}</span>→
+            <span className="font-semibold">{section.after}</span>
+          </div>
+        </Card>
+      );
+    case "choices":
+      return (
+        <Card kind={section.kind} title="Different in Personal">
+          {section.rows.map((row) => (
+            <VariableChoice
+              key={row.id}
+              row={row}
+              computer={section.computer}
+              choices={choices}
+              disabled={disabled}
+            />
+          ))}
+        </Card>
+      );
+    case "replaced":
+      return (
+        <Card kind={section.kind} title={section.heading}>
+          <table className="w-full table-fixed text-left">
+            <thead className="bg-foreground/3 text-ui-xs text-muted-foreground">
+              <tr className="*:px-3 *:py-2 *:font-medium">
+                <th>Setting</th>
+                <th>Now</th>
+                <th>After the move</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y select-text">
+              {section.rows.map((row) => (
+                <tr key={row.id} className="align-top *:px-3 *:py-2.5">
+                  <th scope="row" className="font-semibold">
+                    {row.label}
+                  </th>
+                  <td className="text-muted-foreground">
+                    <span className="font-mono text-ui-xs whitespace-pre-wrap">
+                      {row.before}
+                    </span>
+                    {row.beforeDetail === null ? null : (
+                      <div>{row.beforeDetail}</div>
+                    )}
+                  </td>
+                  <td>
+                    <span className="font-mono text-ui-xs whitespace-pre-wrap">
+                      {row.after}
+                    </span>
+                    {row.afterDetail === null ? null : (
+                      <div className="text-muted-foreground">
+                        {row.afterDetail}
+                      </div>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      );
+    case "lost_skills":
+    case "gain":
+      return (
+        <Card kind={section.kind} title={section.title}>
+          <div className="px-3.5 py-3">
+            <NameList
+              names={section.names}
+              limit={5}
+              label={
+                section.kind === "lost_skills"
+                  ? section.title
+                  : `Skills · ${section.title}`
+              }
+            />
+          </div>
+        </Card>
+      );
+    default:
+      return (
+        <Card kind={section.kind} title={section.heading}>
+          {section.note === null ? null : (
+            <p
+              className="px-3.5 py-2 text-muted-foreground"
+              data-testid="one-plan-move-offline-note"
+            >
+              {section.note}
+            </p>
+          )}
+          {section.groups.map((group) => (
+            <ReviewGroupRow
+              key={group.id}
+              group={group}
+              section={section.heading}
+            />
+          ))}
+        </Card>
+      );
+  }
+}
+
+function VariableChoice(props: {
+  readonly row: MoveReviewReplacedRow;
+  readonly computer: string;
+  readonly choices: ReviewChoices;
+  readonly disabled: boolean;
+}): ReactNode {
+  const { row, computer, choices, disabled } = props;
+  const labelId = useId();
+  const selected = choices.ids.has(row.id) ? "keep" : "personal";
   return (
-    <div className="flex items-start gap-3 px-3.5 py-2.5">
-      <GroupIcon id={group.id} />
-      <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="text-ui-sm font-medium wrap-anywhere text-foreground select-text">
-          {group.title}
-        </span>
-        {group.names.length > 0 ? <NameList names={group.names} /> : null}
-        {group.detail !== null ? (
-          <span className="text-ui-xs text-muted-foreground select-text">
-            {group.detail}
-          </span>
-        ) : null}
+    <div className="flex flex-col gap-2 px-3.5 py-3">
+      <span id={labelId} className="font-mono font-semibold">
+        {row.label}
+      </span>
+      <div
+        role="radiogroup"
+        aria-labelledby={labelId}
+        className="grid gap-2 sm:grid-cols-2"
+      >
+        {[
+          { value: "personal", label: "Use Personal's", text: row.after },
+          { value: "keep", label: `Keep ${computer}'s`, text: row.before },
+        ].map((option) => (
+          <label
+            key={option.value}
+            className={cn(
+              "flex min-w-0 cursor-pointer items-start gap-2 rounded-lg border px-3 py-2.5",
+              selected === option.value && "border-primary bg-primary/5",
+            )}
+          >
+            <input
+              type="radio"
+              className="mt-0.5 size-4 shrink-0 accent-primary"
+              name={labelId}
+              value={option.value}
+              checked={selected === option.value}
+              disabled={disabled}
+              onChange={() => choices.change(row.id, option.value === "keep")}
+            />
+            <span className="min-w-0">
+              {option.label}
+              <span className="block font-mono text-ui-xs whitespace-pre-wrap text-muted-foreground">
+                {option.text}
+              </span>
+            </span>
+          </label>
+        ))}
       </div>
     </div>
   );
 }
 
-function GroupIcon(props: { readonly id: string }): ReactNode {
-  const cls = "mt-0.5 size-4 shrink-0 text-muted-foreground";
-  if (
-    props.id === "variable" ||
-    props.id === "shell" ||
-    props.id === "provider_env"
-  )
-    return <SquareTerminal className={cls} aria-hidden="true" />;
-  if (props.id === "connector" || props.id === "machine_connector")
-    return <Plug className={cls} aria-hidden="true" />;
-  if (props.id === "skill" || props.id === "machine_skill")
-    return <Sparkles className={cls} aria-hidden="true" />;
-  if (props.id === "provider_auto_judge" || props.id.includes("auto_judge"))
-    return <KeyRound className={cls} aria-hidden="true" />;
-  return <Blocks className={cls} aria-hidden="true" />;
+function NameList({
+  names,
+  limit,
+  label,
+}: {
+  names: readonly string[];
+  limit: number;
+  label: string;
+}): ReactNode {
+  const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  const list = useRef<HTMLUListElement>(null);
+  useLayoutEffect(() => {
+    if (expanded) list.current?.focus();
+  }, [expanded]);
+  if (names.length <= limit) return names.join(", ");
+  const action = expanded ? "Show less" : "Show all";
+  return (
+    <>
+      {!expanded && (
+        <span>
+          {names.slice(0, limit).join(", ")} and {names.length - limit} more
+        </span>
+      )}
+      <ul
+        id={id}
+        hidden={!expanded}
+        aria-label={label}
+        // Keep the scroll area reachable on Shift+Tab from Show less.
+        // eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex
+        tabIndex={0}
+        ref={list}
+        className={cn(
+          "max-h-[min(30dvh,14rem)] grid-cols-2 gap-x-3 gap-y-1 overflow-y-auto py-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+          expanded && "grid",
+        )}
+      >
+        {expanded
+          ? names.map((name, index) => (
+              <li key={`${String(index)}:${name}`}>{name}</li>
+            ))
+          : null}
+      </ul>{" "}
+      <Button
+        type="button"
+        variant="link"
+        size="inline"
+        aria-expanded={expanded}
+        aria-controls={id}
+        aria-label={`${action} · ${label}`}
+        onClick={() => setExpanded(!expanded)}
+      >
+        {action}
+      </Button>
+    </>
+  );
+}
+
+function GroupIcon({ id }: { id: string }): ReactNode {
+  switch (id) {
+    case "shared:variable":
+    case "shared:shell":
+      return <TerminalSquare className="size-4" />;
+    case "shared:connector":
+      return <Plug className="size-4" />;
+    case "shared:skill":
+      return <Sparkles className="size-4" />;
+    default:
+      return <HarnessIcon harnessId={id} />;
+  }
+}
+
+function ReviewGroupRow({
+  group,
+  section,
+}: {
+  group: MoveReviewGroup;
+  section: string;
+}): ReactNode {
+  const listLabel = (list: string) =>
+    group.title === list
+      ? `${list} · ${section}`
+      : `${group.title} · ${list} · ${section}`;
+  return (
+    <div
+      data-testid={`move-group-${group.id}`}
+      className="grid grid-cols-[auto_1fr] items-start gap-x-2.5 gap-y-1 px-3.5 py-3 select-text sm:grid-cols-[auto_23%_minmax(0,1fr)]"
+    >
+      <span
+        aria-hidden
+        className="grid size-6 place-items-center rounded-md border bg-foreground/5 text-ui-xs font-bold"
+      >
+        <GroupIcon id={group.id} />
+      </span>
+      <span className="font-semibold">{group.title}</span>
+      <ul className="col-start-2 flex flex-col gap-0.5 text-muted-foreground sm:col-start-3">
+        {group.lines.map((line, index) => (
+          <li key={`${String(index)}:${line}`}>{line}</li>
+        ))}
+        {group.variables.length > 0 ? (
+          <li>
+            <NameList
+              names={group.variables}
+              limit={3}
+              label={listLabel("Variables")}
+            />
+          </li>
+        ) : null}
+        {group.connectors.length > 0 ? (
+          <li>
+            {group.title === "Connectors" ? null : "Connectors: "}
+            <NameList
+              names={group.connectors}
+              limit={5}
+              label={listLabel("Connectors")}
+            />
+          </li>
+        ) : null}
+        {group.models.map((model, index) => (
+          <li key={`${String(index)}:${model}`}>{model}</li>
+        ))}
+      </ul>
+    </div>
+  );
 }

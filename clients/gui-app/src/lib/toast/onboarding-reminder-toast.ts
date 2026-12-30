@@ -1,46 +1,66 @@
 import { toast } from "sonner";
+import { create } from "zustand";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 
 export const ONBOARDING_REMINDER_TOAST_ID = "traycer-getting-started";
-/**
- * The move's invitation, under an id of its own: it is not the reminder's
- * other wording, and a reminder shown later must never stand in its place.
- */
 export const MOVE_INVITATION_TOAST_ID = "traycer-move-invitation";
-let identityGeneration = 0;
-let invitationOutstanding = false;
 
-/** A retained reminder's actions expire with the identity that created it. */
-export function captureOnboardingReminderIdentity(): () => boolean {
-  const captured = identityGeneration;
-  return () => captured === identityGeneration;
+interface Publication {
+  readonly id: string;
+  readonly userId: string | null;
+  readonly hostId: string | null;
 }
 
-/**
- * Whether a move invitation is on screen with no answer from the person yet.
- *
- * It lives beside the toast's own identity rather than in the component that
- * published it, because the toast outlives that component: the Start page is
- * left and comes back, and the invitation stays up throughout. A reminder
- * mounted in between must still know it is not its turn.
- */
-export function moveInvitationIsOutstanding(): boolean {
-  return invitationOutstanding;
+const usePublications = create<{
+  invitation: Publication | null;
+  reminder: Publication | null;
+}>(() => ({ invitation: null, reminder: null }));
+
+let nextId = 0;
+
+/** Sonner merges a reused id into the exiting card, including its onDismiss. */
+export function publishOnboardingToast(
+  kind: "invitation" | "reminder",
+  userId: string | null,
+  hostId: string | null,
+) {
+  const prefix =
+    kind === "invitation"
+      ? MOVE_INVITATION_TOAST_ID
+      : ONBOARDING_REMINDER_TOAST_ID;
+  const publication = { id: `${prefix}:${++nextId}`, userId, hostId };
+  const previous = usePublications.getState()[kind];
+  usePublications.setState({ [kind]: publication });
+  if (previous !== null) toast.dismiss(previous.id);
+
+  const current = (): boolean =>
+    usePublications.getState()[kind] === publication;
+  return {
+    id: publication.id,
+    current,
+    retire: (): void => {
+      if (!current()) return;
+      usePublications.setState({ [kind]: null });
+      toast.dismiss(publication.id);
+    },
+  };
 }
 
-/** The invitation is up. */
-export function markMoveInvitationShown(): void {
-  invitationOutstanding = true;
+export function useMoveInvitationPublication(): Publication | null {
+  return usePublications((state) => state.invitation);
 }
 
-/** The person answered it: pressed it, said Not now, or ×'d it. */
-export function markMoveInvitationAnswered(): void {
-  invitationOutstanding = false;
+export function useMoveInvitationIsOutstanding(): boolean {
+  return useMoveInvitationPublication() !== null;
 }
 
-/** Navigation retains the reminder; identity teardown retires it and its actions. */
+/** A child's effect can already have published for the incoming account. */
 export function retireOnboardingReminder(): void {
-  identityGeneration += 1;
-  invitationOutstanding = false;
-  toast.dismiss(ONBOARDING_REMINDER_TOAST_ID);
-  toast.dismiss(MOVE_INVITATION_TOAST_ID);
+  const userId = signedInUserId(useAuthStore.getState());
+  for (const kind of ["invitation", "reminder"] as const) {
+    const card = usePublications.getState()[kind];
+    if (card === null || (userId !== null && card.userId === userId)) continue;
+    usePublications.setState({ [kind]: null });
+    toast.dismiss(card.id);
+  }
 }

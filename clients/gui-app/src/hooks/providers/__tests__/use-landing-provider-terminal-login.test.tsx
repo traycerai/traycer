@@ -8,9 +8,11 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import type { CanonicalTerminalSessionInfo } from "@traycer/protocol/host/terminal/unary-schemas";
 import {
   DEFAULT_PROVIDER_NATIVE_CAPABILITIES,
   type ProviderCliState,
@@ -43,6 +45,30 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
     },
   }),
 }));
+vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
+  useTabHostId: () => HOST_ID,
+}));
+vi.mock("@/hooks/agent/use-host-reachability", () => ({
+  useHostReachability: () => ({
+    status: "reachable",
+    hostLabel: "Studio",
+    unavailability: null,
+    basis: "directory",
+    hostKind: "local",
+  }),
+  resolvedHostLabel: () => "Studio",
+}));
+vi.mock("@/hooks/host/use-bounded-host-load", () => ({
+  useBoundedHostLoad: () => ({ kind: "ready" }),
+}));
+vi.mock("@/hooks/agent/use-terminal-tile-bootstrap", () => ({
+  useTerminalTileBootstrap: () => ({
+    handle: null,
+    hostHasSession: false,
+    hostSessionExited: false,
+    reportMeasuredGrid: vi.fn(),
+  }),
+}));
 vi.mock("@/lib/persist/landing-sends-port", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/persist/landing-sends-port")>();
@@ -60,6 +86,8 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 });
 
 import { LocalProviderSignInDialog } from "@/components/settings/panels/local-provider-sign-in-dialog";
+import { LandingSignInTerminalTile } from "@/components/home/terminal-panel/landing-sign-in-terminal-tile";
+import { adoptListedProviderLoginSessions } from "@/components/home/terminal-panel/landing-terminal-reconciliation";
 import { useLandingProviderStartTerminalLogin } from "@/hooks/providers/use-landing-provider-terminal-login";
 import {
   landingPanelLayoutFor,
@@ -68,6 +96,7 @@ import {
 } from "@/stores/home/landing-panel-store";
 import {
   providerLoginTerminalProviderId,
+  providerLoginTerminalTarget,
   useProviderLoginTerminalsStore,
 } from "@/stores/providers/provider-login-terminals";
 import { useLandingPaneAnchorStore } from "@/components/home/terminal-panel/landing-pane-anchor-store";
@@ -219,6 +248,7 @@ describe("useLandingProviderStartTerminalLogin", () => {
         "providers.startTerminalLogin",
         {
           providerId: "reasonix",
+          profileId: null,
           scope: { kind: "independent" },
           cols: 80,
           rows: 24,
@@ -250,6 +280,7 @@ describe("useLandingProviderStartTerminalLogin", () => {
       "providers.startTerminalLogin",
       {
         providerId: "reasonix",
+        profileId: null,
         scope: { kind: "independent" },
         cols: 80,
         rows: 24,
@@ -303,6 +334,131 @@ describe("useLandingProviderStartTerminalLogin", () => {
 
     expect(providerLoginTerminalProviderId(HOST_ID, "term-new")).toBe(
       "reasonix",
+    );
+  });
+
+  it("opens a managed Kiro terminal on the profile created by the account flow", async () => {
+    mocks.startTerminalLoginRequest.mockResolvedValue({
+      sessionId: "kiro-term-new",
+      replacedSessionId: null,
+    });
+    const { wrapper } = makeWrapper();
+    const { result } = renderHook(
+      () =>
+        useLandingProviderStartTerminalLogin({
+          providerId: "kiro",
+          profileId: "kiro-account-created",
+          hostId: HOST_ID,
+          launchedFromSessionId: null,
+        }),
+      { wrapper },
+    );
+
+    act(() => {
+      result.current.start(LANDING_PAGE_ID);
+    });
+    await waitFor(() => expect(result.current.isPending).toBe(false));
+
+    expect(mocks.startTerminalLoginRequest).toHaveBeenCalledWith(
+      "providers.startTerminalLogin",
+      {
+        providerId: "kiro",
+        profileId: "kiro-account-created",
+        scope: { kind: "independent" },
+        cols: 80,
+        rows: 24,
+      },
+    );
+    const createdTab = useLandingPanelStore.getState().tabs[0];
+    expect(createdTab).toMatchObject({
+      sessionId: "kiro-term-new",
+      origin: "provider-login",
+      originProfileId: "kiro-account-created",
+    });
+    expect(createdTab).not.toHaveProperty("originProviderId");
+    expect(
+      useProviderLoginTerminalsStore.getState().providerBySessionKey[
+        `${HOST_ID}:kiro-term-new`
+      ],
+    ).toEqual({ kiroProfileId: "kiro-account-created" });
+    expect(providerLoginTerminalTarget(HOST_ID, "kiro-term-new")).toEqual({
+      kiroProfileId: "kiro-account-created",
+    });
+  });
+
+  it("restarts an adopted managed Kiro terminal on its recorded profile B", async () => {
+    mocks.startTerminalLoginRequest.mockResolvedValue({
+      sessionId: "kiro-term-restarted",
+      replacedSessionId: "kiro-term-peer",
+    });
+    const { queryClient } = makeWrapper();
+    useProviderLoginTerminalsStore.setState({
+      providerBySessionKey: {
+        [`${HOST_ID}:kiro-term-peer`]: {
+          kiroProfileId: "kiro-account-b",
+        },
+      },
+      recentKeys: [`${HOST_ID}:kiro-term-peer`],
+    });
+    const peerSession: CanonicalTerminalSessionInfo = {
+      sessionId: "kiro-term-peer",
+      scope: { kind: "independent" },
+      sessionKind: "terminal",
+      cwd: "/workspace/project",
+      shellCommand: "zsh",
+      shellArgs: [],
+      cols: 80,
+      rows: 24,
+      status: "running",
+      exitCode: null,
+      exitReason: null,
+      createdAt: 1,
+      title: null,
+      activeProcessName: null,
+    };
+    const adoptedTab = adoptListedProviderLoginSessions({
+      tabs: [],
+      activeHostId: HOST_ID,
+      sessions: [peerSession],
+      excludedSessionKeys: new Set(),
+      mintInstanceId: () => "landing-term-peer-kiro",
+      providerLoginProviderFor: (sessionId) =>
+        providerLoginTerminalTarget(HOST_ID, sessionId),
+    })[0];
+    expect(adoptedTab).toMatchObject({
+      sessionId: "kiro-term-peer",
+      origin: "provider-login",
+      originProfileId: "kiro-account-b",
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <LandingSignInTerminalTile
+          landingPageId={LANDING_PAGE_ID}
+          tab={adoptedTab}
+          active
+          panelOpen
+          createEnabled
+          authorityEntry={null}
+          onScreen
+        />
+      </QueryClientProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Start again" }));
+    await waitFor(() => {
+      expect(mocks.startTerminalLoginRequest).toHaveBeenCalledTimes(1);
+    });
+    expect(mocks.startTerminalLoginRequest).toHaveBeenCalledWith(
+      "providers.startTerminalLogin",
+      expect.objectContaining({
+        providerId: "kiro",
+        profileId: "kiro-account-b",
+      }),
+    );
+    expect(providerLoginTerminalTarget(HOST_ID, "kiro-term-restarted")).toEqual(
+      {
+        kiroProfileId: "kiro-account-b",
+      },
     );
   });
 

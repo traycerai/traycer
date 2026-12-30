@@ -47,7 +47,6 @@ const DESKTOP: SettingsAvailabilityContext = {
   phoneLayout: false,
   soundtrackOffered: false,
   soundtrackRecordingOffered: false,
-  soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
   tracyOn: false,
 };
@@ -71,7 +70,6 @@ const MOBILE: SettingsAvailabilityContext = {
   phoneLayout: true,
   soundtrackOffered: false,
   soundtrackRecordingOffered: false,
-  soundtrackSetPiecesOffered: false,
   soundtrackOn: false,
   tracyOn: false,
 };

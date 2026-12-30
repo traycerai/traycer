@@ -1,4 +1,4 @@
-import { access, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { dirname, join, relative } from "node:path";
 import {
@@ -77,7 +77,9 @@ import { invalidateAsideDir } from "./aside-dirs";
 import { renameWithRetry } from "./rename-retry";
 import {
   purgeHostStage,
+  installPathExists,
   reconcileHostStageWithAttempt,
+  requireSafeStageMutation,
 } from "./stage-reconcile";
 
 // `host download` - the CLI's half of the two-phase split (Host Update
@@ -236,15 +238,6 @@ function progressStage(
 // Yank-heal: a staged version that is no longer a valid, non-yanked
 // manifest entry is discarded - "the desktop-scheduled yank-heal" that
 // must run even when no download follows this invocation.
-async function pathExists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 async function discardIneligibleStagedVersion(
   environment: Environment,
   manifest: HostVersionsManifest,
@@ -278,7 +271,7 @@ async function replaceStagedDir(
   await ensureHostHomeDirForStaged(environment);
   const target = hostStagedDir(environment);
   const aside = `${target}.old-${Date.now()}`;
-  const targetExists = await pathExists(target);
+  const targetExists = await installPathExists(target);
   if (targetExists) {
     await verifyMutationCapability();
     await renameWithRetry(target, aside, verifyMutationCapability);
@@ -442,7 +435,7 @@ export async function downloadAndStageHostInSegment(
           ...contenderOptions,
           reason: "host-download-precheck",
         });
-      await reconcileHostStageWithAttempt(
+      const reconciliation = await reconcileHostStageWithAttempt(
         opts.environment,
         verifyMutationCapability,
       );
@@ -455,6 +448,7 @@ export async function downloadAndStageHostInSegment(
           exitCode: 1,
         });
       }
+      await requireSafeStageMutation(opts.environment, reconciliation);
       await discardIneligibleStagedVersion(
         opts.environment,
         manifest,
@@ -835,11 +829,13 @@ async function transferHostStage(
           });
         }
 
-        await reconcileHostStageWithAttempt(opts.environment, () =>
-          requireCliUpdateMutationCapability(capability, {
-            ...contenderOptions,
-            reason: "host-download-promote",
-          }),
+        const reconciliation = await reconcileHostStageWithAttempt(
+          opts.environment,
+          () =>
+            requireCliUpdateMutationCapability(capability, {
+              ...contenderOptions,
+              reason: "host-download-promote",
+            }),
         );
         const freshInstalled = await readHostInstallRecord(opts.environment);
         if (freshInstalled === null) {
@@ -862,6 +858,7 @@ async function transferHostStage(
           } satisfies HostDownloadOutcome;
         }
 
+        await requireSafeStageMutation(opts.environment, reconciliation);
         const explicitVersionRequested = !requestedLatest;
         // Installed-monotonicity, re-evaluated against this fresh locked
         // read (the installed version can change during the unlocked

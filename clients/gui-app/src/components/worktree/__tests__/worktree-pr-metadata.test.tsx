@@ -369,6 +369,29 @@ describe("worktree PR metadata", () => {
     expect(screen.getByText("/worktrees/app/feature-login")).toBeDefined();
   });
 
+  it("opens the PR branch and path tooltip when its link receives focus", async () => {
+    const entry = worktree({});
+    renderWithProviders(
+      <WorktreePrPills
+        worktrees={[entry]}
+        detailOnHover
+        maximumVisible={null}
+        className={undefined}
+        testId="settings-prs"
+        openPrInApp={null}
+      />,
+    );
+    const link = screen.getByRole("link", { name: "Open PR #42 Open" });
+
+    fireEvent.focus(link);
+
+    const tooltip = await screen.findByRole("tooltip");
+    expect(within(tooltip).getByText("feature/login")).toBeDefined();
+    expect(
+      within(tooltip).getByText("/worktrees/app/feature-login"),
+    ).toBeDefined();
+  });
+
   it("collapses excess PR pills behind an accessible overflow control", () => {
     const entry = worktree({
       submodules: [

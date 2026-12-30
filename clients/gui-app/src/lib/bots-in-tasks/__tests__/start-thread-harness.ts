@@ -8,7 +8,6 @@ import { hostRowsRef, mockChatDraftStoreCreate } from "./start-thread-stubs";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
-import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   ChatRecordSummaryV110,
   ChatRecordWatermark,
@@ -90,21 +89,20 @@ export interface App {
   readonly startFreshThread: () => void;
   /** The person branches a thread from the bot's message with `text`. */
   readonly startThreadFrom: (messageId: string, text: string) => void;
-  /** The person branches a thread from a message and quotes it into the draft. */
-  readonly startThreadWithDraft: (
-    anchor: { readonly messageId: string; readonly text: string } | null,
-    start: {
-      readonly draft: JsonContent | null;
-      readonly fork: ThreadFork | null;
-    },
-  ) => void;
-  /** The person forks the bot into a thread, as Cross Question does at a card. */
-  readonly startForkedThread: (
-    anchor: { readonly messageId: string; readonly text: string } | null,
-    fork: ThreadFork,
-  ) => void;
+  /** The person forks a sibling thread of the bot. */
+  readonly startForkedThread: (fork: ThreadFork) => void;
   /** Where a `/btw` asked in `chatId`, shown on `hostId`, goes. */
   readonly sideConversationOf: (
+    chatId: string,
+    hostId: string,
+  ) => SideConversation;
+  /** The same for a chat whose own session names the team `env_team`. */
+  readonly teamSideConversationOf: (
+    chatId: string,
+    hostId: string,
+  ) => SideConversation;
+  /** The same for a chat whose own session has named no owner yet. */
+  readonly loadingSideConversationOf: (
     chatId: string,
     hostId: string,
   ) => SideConversation;
@@ -122,6 +120,8 @@ export interface App {
       (hostId: string) => ChatRecordSummaryV110 | CompatibleChatRecordSummary
     >,
   ) => void;
+  /** The app shows a chat it just made, before the task's list has it. */
+  readonly standIn: (chatId: string, threadOf: string | null) => void;
   /** Every chat the task's store shows. */
   readonly taskChatIds: () => string[];
   /** Every draft tab in the task's canvas, in the order the panes hold them. */
@@ -289,31 +289,25 @@ async function bootApp(): Promise<App> {
       startThread.startFreshThread(TASK_ID, BOT_ID);
     },
     startThreadFrom: (messageId, text) => {
-      startThread.createBotThread(
-        TASK_ID,
-        BOT_ID,
-        { messageId, at: 1_000, text, from: "bot" },
-        null,
-      );
+      startThread.createBotThread(TASK_ID, BOT_ID, {
+        messageId,
+        at: 1_000,
+        text,
+        from: "bot",
+      });
     },
-    startThreadWithDraft: (anchor, start) => {
-      startThread.createBotThreadWithDraft(
-        TASK_ID,
-        BOT_ID,
-        anchor === null ? null : { ...anchor, at: 1_000, from: "bot" },
-        { ...start, startMessage: null },
-      );
-    },
-    startForkedThread: (anchor, fork) => {
-      startThread.createBotThread(
-        TASK_ID,
-        BOT_ID,
-        anchor === null ? null : { ...anchor, at: 1_000, from: "bot" },
+    startForkedThread: (fork) => {
+      startThread.createForkedBotThread(TASK_ID, BOT_ID, {
         fork,
-      );
+        startMessage: null,
+      });
     },
     sideConversationOf: (chatId, chatHostId) =>
-      startThread.sideConversationOf(TASK_ID, chatId, chatHostId),
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, OWNER_ID),
+    teamSideConversationOf: (chatId, chatHostId) =>
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, "env_team"),
+    loadingSideConversationOf: (chatId, chatHostId) =>
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, null),
     listHosts,
     putRows: (rows) => {
       const state = epic.store.getState();
@@ -321,6 +315,19 @@ async function bootApp(): Promise<App> {
         rows.map((row) => ({ ownerEpoch: 0, ...row(hostId) })),
         state.peekChatIngestSeq(),
       );
+    },
+    standIn: (chatId, threadOf) => {
+      epic.store.getState().beginPendingChatCreation({
+        chatId,
+        hostId,
+        parentChatId: threadOf,
+        title: "",
+        ownerUserId: OWNER_ID,
+        thread:
+          threadOf === null
+            ? undefined
+            : { botChatId: threadOf, anchorMessageId: null, anchorAt: null },
+      });
     },
     taskChatIds: () => epic.store.getState().chats.allIds.slice(),
     draftTabs,

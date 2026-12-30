@@ -1,3 +1,4 @@
+import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 /**
  * Shared cmdk list views used by BOTH the modal command palette
  * (`command-palette-shell.tsx`) and the inline in-pane opener
@@ -161,11 +162,10 @@ function artifactDescendantKeywords(
 }
 
 function chatRowAccessibleName(
-  item: CommandItemShape,
-  meta: OpenerChatRowMeta,
-  deepPath: ReadonlyArray<string> | null,
-  showArchivedQualifier: boolean,
+  props: OpenerChatRowProps,
+  working: string | null,
 ): string {
+  const { item, meta, deepPath, showArchivedQualifier } = props;
   const base =
     deepPath === null ? item.label : [...deepPath, item.label].join(" → ");
   const parts: string[] = [base];
@@ -173,19 +173,20 @@ function chatRowAccessibleName(
   if (item.hostBadge !== undefined) parts.push(item.hostBadge);
   if (meta.parentBot !== null) parts.push(meta.parentBot.label);
   if (showArchivedQualifier && meta.archived) parts.push("Archived");
-  if (meta.activity === "turn") parts.push("Working");
-  if (meta.activity === "background") parts.push("Working in background");
+  if (working) parts.push(working);
+  else if (meta.activity === "background") parts.push("Working in background");
   return parts.join(" · ");
 }
 
 function OpenerChatActivityMark(props: {
+  readonly working: string | null;
   readonly itemId: string;
   readonly activity: OpenerChatRowMeta["activity"];
 }) {
-  if (props.activity === "turn") {
+  if (props.working) {
     return (
       <TooltipWrapper
-        label="Working"
+        label={props.working}
         side="right"
         sideOffset={undefined}
         align={undefined}
@@ -193,7 +194,7 @@ function OpenerChatActivityMark(props: {
         <span
           className="inline-flex size-3.5 shrink-0 items-center justify-center text-primary"
           role="status"
-          aria-label="Working"
+          aria-label={props.working}
         >
           <AgentSpinningDots
             className="size-3.5"
@@ -314,18 +315,37 @@ function OpenerChatRowTrailing(props: {
   return null;
 }
 
-function OpenerChatRowContent(props: {
+interface OpenerChatRowProps {
+  readonly value: string;
+  readonly onSelect: (item: CommandItemShape) => void;
   readonly item: CommandItemShape;
   readonly meta: OpenerChatRowMeta;
   readonly deepPath: ReadonlyArray<string> | null;
   readonly showArchivedQualifier: boolean;
-}) {
+}
+function OpenerChatRow(props: OpenerChatRowProps) {
   const { item, meta, deepPath, showArchivedQualifier } = props;
   const secondaryLine = chatRowSecondaryLine(item, meta, showArchivedQualifier);
+  const move = useChatRowMove(meta.taskId, meta.chatId);
+  const working =
+    move?.activity.word ?? (meta.activity === "turn" ? "Working" : null);
 
   return (
-    <>
-      <OpenerChatActivityMark itemId={item.id} activity={meta.activity} />
+    <PaletteItemRow
+      value={props.value}
+      {...(deepPath === null ? { keywords: [...item.keywords] } : {})}
+      aria-label={chatRowAccessibleName(props, working)}
+      aria-description={
+        deepPath === null ? undefined : (item.description ?? undefined)
+      }
+      disabled={item.disabled === true}
+      onSelect={() => props.onSelect(item)}
+    >
+      <OpenerChatActivityMark
+        itemId={item.id}
+        activity={meta.activity}
+        working={working}
+      />
       <OpenerChatIdentityMark meta={meta} />
       <span className="flex min-w-0 flex-1 flex-col">
         {deepPath !== null ? (
@@ -366,7 +386,7 @@ function OpenerChatRowContent(props: {
         ) : null}
       </span>
       <OpenerChatRowTrailing item={item} meta={meta} />
-    </>
+    </PaletteItemRow>
   );
 }
 
@@ -483,26 +503,15 @@ function OpenerChatSubpageView(props: {
     const meta = item.openerChatRow;
     if (meta !== undefined) {
       return (
-        <PaletteItemRow
+        <OpenerChatRow
           key={item.id}
           value={rowValue(openerRows, item)}
-          keywords={[...item.keywords]}
-          aria-label={chatRowAccessibleName(
-            item,
-            meta,
-            null,
-            showArchivedQualifier,
-          )}
-          disabled={item.disabled === true}
-          onSelect={() => props.onSelect(item)}
-        >
-          <OpenerChatRowContent
-            item={item}
-            meta={meta}
-            deepPath={null}
-            showArchivedQualifier={showArchivedQualifier}
-          />
-        </PaletteItemRow>
+          onSelect={props.onSelect}
+          item={item}
+          meta={meta}
+          deepPath={null}
+          showArchivedQualifier={showArchivedQualifier}
+        />
       );
     }
     return (
@@ -1376,16 +1385,6 @@ function OpenerDeepRowContent(props: {
   readonly path: ReadonlyArray<string>;
 }) {
   const { item, path } = props;
-  if (item.openerChatRow !== undefined) {
-    return (
-      <OpenerChatRowContent
-        item={item}
-        meta={item.openerChatRow}
-        deepPath={path}
-        showArchivedQualifier
-      />
-    );
-  }
   if (item.id === "open:chats:new") {
     return <OpenerCreateBotRowContent label={item.label} deepPath={path} />;
   }
@@ -1411,6 +1410,17 @@ function OpenerDeepResultRow(props: {
   const { row, onSelect } = props;
   const { item, path } = row;
   const meta = item.openerChatRow;
+  if (meta !== undefined)
+    return (
+      <OpenerChatRow
+        item={item}
+        meta={meta}
+        deepPath={path}
+        value={row.key}
+        onSelect={onSelect}
+        showArchivedQualifier
+      />
+    );
   return (
     <PaletteItemRow
       key={item.browserHostGestureKey}
@@ -1418,11 +1428,7 @@ function OpenerDeepResultRow(props: {
         item.browserHostGestureKey === undefined ? undefined : "true"
       }
       value={row.key}
-      aria-label={
-        meta !== undefined
-          ? chatRowAccessibleName(item, meta, path, true)
-          : deepRowName(path, item.label, item.statusBadge)
-      }
+      aria-label={deepRowName(path, item.label, item.statusBadge)}
       aria-description={
         item.browserHostGestureKey === undefined
           ? undefined

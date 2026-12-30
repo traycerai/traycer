@@ -1,5 +1,5 @@
 /**
- * Sign-in and the onboarding tour render without `AppShell`, so `QuitInterceptBridge`
+ * Sign-in and the setup render without `AppShell`, so `QuitInterceptBridge`
  * sits above the split between shells and advertises readiness + replies to fresh
  * snapshot queries across standalone and app shells.
  */
@@ -31,8 +31,8 @@ vi.mock("@/components/layout/tabs/tab-detach-owner", () => ({
 vi.mock("@/components/layout/header/use-desktop-menu-bar-active", () => ({
   useDesktopMenuBarActive: () => false,
 }));
-vi.mock("@/components/onboarding/onboarding-page", () => ({
-  OnboardingPage: () => <div data-testid="onboarding" />,
+vi.mock("@/components/whats-new/first-run", () => ({
+  FirstRun: () => <div data-testid="first-run" />,
 }));
 vi.mock("@/components/auth/auth-landing-page", () => ({
   AuthLandingPage: () => <div data-testid="auth-landing" />,

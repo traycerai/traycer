@@ -1,3 +1,7 @@
+import { artifactCopyPublication } from "@/stores/epics/artifact-index/artifact-page-cache";
+import { publishedChildDelta } from "@/stores/epics/artifact-index/index-write-overlay";
+import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
+import { useHostNeedsSignIn } from "@/hooks/host/use-host-credential-status";
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import { setArtifactEditorEditable } from "@/editor-core/editor-editability";
@@ -126,6 +130,7 @@ import {
   resolveArtifactEditorBackgroundFocusPosition,
   shouldHandleArtifactEditorBackgroundFocus,
 } from "./artifact-editor-background-focus";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { EditorFocusBoundary } from "./editor-focus-boundary";
 import type { EditorFocusHandover } from "./editor-focus-handover";
 import {
@@ -148,6 +153,11 @@ import {
 import { useArtifactLinkOpener } from "./use-artifact-link-opener";
 import { ArtifactSendTo } from "./artifact-quote/artifact-send-to";
 import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
+import {
+  ARTIFACT_IMAGE_ATTRIBUTE,
+  dropsOtherTaskPicture,
+  reportOtherTaskPicture,
+} from "@/editor-core/extensions/artifact-image-clipboard";
 import { useArtifactImagePaste } from "@/hooks/artifacts/use-artifact-image-paste";
 import type { UseComposerPasteResult } from "@/hooks/composer/use-composer-paste";
 
@@ -188,11 +198,15 @@ type ArtifactPasteHandlers = Pick<
 };
 
 function containsImageTransfer(data: DataTransfer): boolean {
-  return (
+  if (
     data.files.length > 0 ||
-    Array.from(data.items).some((item) => item.kind === "file") ||
-    /<img(?:\s|>)/i.test(data.getData("text/html"))
-  );
+    Array.from(data.items).some((item) => item.kind === "file")
+  )
+    return true;
+  // The clipboard parser checks task membership. Reusing an existing picture
+  // needs no server write, even while a task moves between computers.
+  const html = data.getData("text/html");
+  return /<img(?:\s|>)/i.test(html) && !html.includes(ARTIFACT_IMAGE_ATTRIBUTE);
 }
 
 function containsImageFile(data: DataTransfer): boolean {
@@ -205,13 +219,32 @@ function artifactPasteHandlers(
   enabled: boolean,
   paste: UseComposerPasteResult | null,
   canInsert: () => boolean,
-  editor: Editor | null,
+  { editor, epicId }: { editor: Editor | null; epicId: string },
 ): Partial<ArtifactPasteHandlers> {
-  if (!enabled) return {};
   // A pasted or dropped image file waits in the image hook until the server
   // that holds the task can take it, so it is not stripped while the task moves.
   const waitsForMove = (data: DataTransfer): boolean =>
     paste !== null && containsImageFile(data);
+  // Tiptap schedules deletion in the source before the target decides whether
+  // to accept a drop. Its handler runs even on a read-only page.
+  const onDropCapture: ArtifactPasteHandlers["onDropCapture"] = (event) => {
+    const otherTask = dropsOtherTaskPicture(
+      event.dataTransfer.getData("text/html"),
+      epicId,
+    );
+    if (
+      otherTask ||
+      (enabled &&
+        !canInsert() &&
+        !waitsForMove(event.dataTransfer) &&
+        containsImageTransfer(event.dataTransfer))
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (otherTask) reportOtherTaskPicture();
+    }
+  };
+  if (!enabled) return { onDropCapture };
   return {
     onPasteCapture: (event) => {
       if (
@@ -235,16 +268,7 @@ function artifactPasteHandlers(
         }
       }
     },
-    onDropCapture: (event) => {
-      if (
-        !canInsert() &&
-        !waitsForMove(event.dataTransfer) &&
-        containsImageTransfer(event.dataTransfer)
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-      }
-    },
+    onDropCapture,
     onPaste: (event) => {
       if (canInsert() || waitsForMove(event.clipboardData))
         paste?.onPaste(event);
@@ -444,6 +468,8 @@ function CollabTileSkeleton(props: {
   readonly budgetElapsed: boolean;
 }) {
   const readingWidth = useReadingWidthStyle();
+  const signIn = useHostNeedsSignIn(useTabHostId());
+  if (signIn) return <DocumentSignInRequired />;
   const testIdSuffix =
     props.subscribeAnswered && props.bodyAvailability === "unavailable"
       ? "unavailable"
@@ -672,8 +698,20 @@ function useArtifactHasChildren(artifactId: string): boolean {
     }
     const answer = view.state === "pending" ? view.previous : view;
     if (answer?.state !== "live") return false;
-    const movedIn = state.indexWrites.childDeltas.get(artifactId) ?? 0;
-    return answer.row.childCount > 0 || movedIn > 0;
+    const { artifact, childCount } = answer.row;
+    const { indexWrites } = state;
+    const movedIn = Math.max(0, indexWrites.childDeltas.get(artifactId) ?? 0);
+    return (
+      childCount +
+        movedIn +
+        publishedChildDelta(
+          artifactId,
+          artifactCopyPublication(artifact),
+          indexWrites,
+          false,
+        ) >
+      0
+    );
   });
 }
 
@@ -927,6 +965,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const [scrollContainer, setScrollContainer] = useState<HTMLDivElement | null>(
     null,
   );
+  const isOnScreen = useTileBodyVisible();
   const editorRootRef = useRef<HTMLDivElement>(null);
   const headingMinimapRefreshRef = useRef<() => void>(() => undefined);
   const epicId = useOpenEpicId();
@@ -1328,6 +1367,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     epicId,
     artifactId: node.id,
     viewTabId,
+    tileInstanceId: node.instanceId,
   });
   const onActivateThread = useCallback(
     (threadId: string) => {
@@ -1352,12 +1392,21 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
       registerCommentEditor({
         epicId,
         artifactId: node.id,
-        tileId,
+        tileInstanceId: node.instanceId,
         editor,
         isActive,
+        isOnScreen,
       }),
     );
-  }, [editor, commentsSupported, epicId, node.id, tileId, isActive]);
+  }, [
+    editor,
+    commentsSupported,
+    epicId,
+    node.id,
+    node.instanceId,
+    isActive,
+    isOnScreen,
+  ]);
 
   useEffect(() => {
     if (editor === null || !commentsSupported) return;
@@ -1459,7 +1508,7 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
                 editable,
                 artifactImagePaste.supported ? artifactImagePaste.paste : null,
                 canInsertImage,
-                editor,
+                { editor, epicId },
               )}
             >
               {editor !== null && isMarkdownArtifactKind(node.type) ? (

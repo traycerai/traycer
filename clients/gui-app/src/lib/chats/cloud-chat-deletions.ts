@@ -8,7 +8,7 @@ interface CloudChatDeletionIdentity {
   readonly chatId: string;
 }
 
-interface CloudChatDeletions {
+export interface CloudChatDeletions {
   readonly pending: ReadonlyMap<string, string>;
   readonly confirmed: ReadonlySet<string>;
 }
@@ -81,10 +81,9 @@ export function confirmCloudChatDeletion(
   });
 }
 
-export function filterDeletedCloudChats<T extends CloudChatSummary>(
-  chats: readonly T[],
-  deletions: CloudChatDeletions,
-): readonly T[] {
+export function filterDeletedCloudChats<
+  T extends Pick<CloudChatSummary, "identity" | "ownerHostId">,
+>(chats: readonly T[], deletions: CloudChatDeletions): readonly T[] {
   if (deletions.pending.size === 0 && deletions.confirmed.size === 0)
     return chats;
   const hidden = new Set([

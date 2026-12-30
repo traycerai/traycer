@@ -9,13 +9,14 @@ import {
 } from "@/hooks/bot-connectors/use-jira-app-bots-query";
 import { useOpenLink } from "@/lib/links/open-link";
 import { canConnectTools, type ConnectorListing } from "./connector-list-model";
-import type {
-  ConnectorMenuEntry,
-  ConnectorMenuItem,
-} from "./connector-list-row";
+import type { ConnectorMenuItem } from "./connector-list-row";
+import type { ConnectorListPage } from "./connector-settled-row";
 import { jiraBotsOf } from "./connector-selection";
 
-/** Atlassian's menu while bots are in Jira under their own names; any other's as it is. */
+/**
+ * Atlassian's menu while bots are in Jira under their own names, or on their way
+ * there; any other's as it is.
+ */
 export function useJiraBotsMenu(
   listing: ConnectorListing,
   page: {
@@ -23,9 +24,10 @@ export function useJiraBotsMenu(
     readonly environmentId: string | null;
     /** Starts today's sign-in, for the tools alone. */
     readonly onPress: (listing: ConnectorListing, opener: HTMLElement) => void;
+    readonly onAddJiraBot: ConnectorListPage["onAddJiraBot"];
   },
-  items: readonly ConnectorMenuEntry[],
-): readonly ConnectorMenuEntry[] {
+  items: readonly ConnectorMenuItem[],
+): readonly ConnectorMenuItem[] {
   const openLink = useOpenLink();
   const { count, siteUrls } = jiraBotsOf(listing.service) ?? {
     count: 0,
@@ -34,7 +36,8 @@ export function useJiraBotsMenu(
   const { data: bots = [] } = useJiraAppBotsQuery(
     count > 0 ? page.environmentId : null,
   );
-  if (count === 0) return items;
+  const waits = listing.standing === "bot-waits";
+  if (count === 0 && !waits) return items;
   const item = (
     label: string,
     onSelect: ConnectorMenuItem["onSelect"],
@@ -54,8 +57,16 @@ export function useJiraBotsMenu(
       ),
     ),
     ...jiraAppsPages(bots).map(({ label, url }) => open(label, url)),
+    // The row's own button goes on with the bots on their way.
+    ...(page.canEdit && waits
+      ? [
+          item(JIRA_APP_COPY.addBot, (menu) =>
+            page.onAddJiraBot(listing, menu, null),
+          ),
+        ]
+      : []),
     ...(page.canEdit &&
-    listing.standing === "connected" &&
+    (listing.standing === "connected" || waits) &&
     canConnectTools(listing)
       ? [
           item(JIRA_APP_COPY.connectTools, (menu) =>

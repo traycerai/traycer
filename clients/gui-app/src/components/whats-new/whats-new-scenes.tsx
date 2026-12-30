@@ -1,37 +1,55 @@
-import type { ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import {
+  ArrowUp,
   Bot,
   BotMessageSquare,
+  Captions,
   Check,
   ChevronDown,
   Cloud,
   Factory,
   FileDiff,
   FileText,
-  KeyRound,
+  GitPullRequest,
+  Keyboard,
   MessageSquare,
   MessagesSquare,
-  Moon,
+  Mic,
   MousePointer2,
+  Phone,
   Plug,
   Plus,
-  Smartphone,
+  RotateCcw,
+  ShieldCheck,
   UserRound,
+  Volume2,
+  Zap,
 } from "lucide-react";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
 import { mascotLook } from "@/components/whats-new/building/pixels";
 import {
+  CALL,
+  CALL_ENDS,
+  CALL_STARTS,
+  FLOOR,
   TOUR_SERVICES,
+  type CallLine,
   type FloorIndex,
 } from "@/components/whats-new/building/scene";
 import { MascotFace } from "@/components/whats-new/mascot-face";
+import {
+  SANDBOX_REPLY,
+  SANDBOX_REQUEST,
+} from "@/components/whats-new/whats-new-words";
 import type { OpenChat } from "@/components/whats-new/open-chats";
 import type { WhatsNewBot } from "@/stores/onboarding/whats-new-progress-store";
 import { cn } from "@/lib/utils";
 
 const CAT = mascotLook("cat", "#e3ad55", "none", "glasses");
 const BLOB = mascotLook("blob", "#63c58e", "sprout", "none");
+/** What the bot in the pictures is called. */
+const BOT_NAME = "Pixel";
 
 interface SceneProps {
   /** The person used version 1. */
@@ -39,23 +57,28 @@ interface SceneProps {
   readonly bot: WhatsNewBot;
   /** The chats somebody upgrading had open. */
   readonly own: readonly OpenChat[];
+  /** Plays the picture again; null where nothing moves. */
+  readonly onReplay: (() => void) | null;
+  /** Whether the message on the Sandboxes floor was sent. */
+  readonly sent: boolean;
+  readonly onSend: () => void;
 }
 
 const SCENES: Readonly<Record<FloorIndex, (props: SceneProps) => ReactNode>> = {
-  0: BotsScene,
-  1: ConnectorsScene,
-  2: FactoryScene,
-  3: SkillsScene,
-  4: EnvironmentsScene,
-  5: SandboxesScene,
+  [FLOOR.bots]: BotsScene,
+  [FLOOR.calls]: CallsScene,
+  [FLOOR.connectors]: ConnectorsScene,
+  [FLOOR.factories]: FactoryScene,
+  [FLOOR.environments]: EnvironmentsScene,
+  [FLOOR.sandboxes]: SandboxesScene,
 };
 
 /**
  * The large picture of a floor. Its lamp is off while it shows what version 1
  * already did, and turning it on moves the same things into 2.0
  * (`whats-new.css` holds both ends, under `data-lamp`). Somebody who used
- * version 1 can work the lamp's switch. The words beside the picture say what
- * it shows, so it is a picture to a screen reader.
+ * version 1 can work the light's switch on the wall. The words beside the
+ * picture say what it shows, so it is a picture to a screen reader.
  */
 export function WhatsNewScene(props: {
   readonly floor: FloorIndex;
@@ -63,19 +86,39 @@ export function WhatsNewScene(props: {
   readonly bot: WhatsNewBot;
   readonly own: readonly OpenChat[];
   readonly onLamp: ((lamp: boolean) => void) | null;
+  /** The picture is shown as it ends, for a floor seen before. */
+  readonly played: boolean;
+  /** Plays the picture again; null where nothing moves. */
+  readonly onReplay: (() => void) | null;
+  readonly sent: boolean;
+  readonly onSend: () => void;
 }): ReactNode {
-  const { floor, lamp, bot, own, onLamp } = props;
+  const { floor, lamp, bot, own, onLamp, onReplay } = props;
+  const [played, setPlayed] = useState(props.played);
   const Scene = SCENES[floor];
   return (
     <div
       className="whats-new-window"
       data-floor={floor}
       data-lamp={lamp ? "on" : "off"}
+      data-played={played ? "" : undefined}
     >
       <span className="whats-new-lamp" aria-hidden="true" />
       <div className="whats-new-scene" aria-hidden="true">
-        <Scene bot={bot} own={own} upgrading={onLamp !== null} />
+        <Scene
+          bot={bot}
+          own={own}
+          upgrading={onLamp !== null}
+          onReplay={onReplay}
+          sent={props.sent}
+          onSend={props.onSend}
+        />
       </div>
+      {onLamp !== null || onReplay === null || !lamp ? null : (
+        <button type="button" className="whats-new-replay" onClick={onReplay}>
+          <RotateCcw aria-hidden="true" /> Play again
+        </button>
+      )}
       {onLamp === null ? null : (
         <button
           type="button"
@@ -83,11 +126,29 @@ export function WhatsNewScene(props: {
           aria-checked={lamp}
           aria-label="Show 2.0 instead of version 1"
           className="whats-new-switch"
-          onClick={() => onLamp(!lamp)}
+          onClick={() => {
+            // Its light turned on by hand plays from the start.
+            setPlayed(false);
+            onLamp(!lamp);
+          }}
         >
-          <span>Version 1</span>
-          <i />
-          <span>2.0</span>
+          <svg
+            viewBox="0 0 10 15"
+            shapeRendering="crispEdges"
+            aria-hidden="true"
+          >
+            <path fill="var(--plate-shadow)" d="M1 1h9v14H1z" />
+            <path fill="var(--plate)" d="M0 0h9v14H0z" />
+            <path fill="var(--plate-light)" d="M0 0h9v1H1v13H0z" />
+            <path fill="var(--plate-dark)" d="M8 1h1v13H1v-1h7z" />
+            <path fill="var(--slot)" d="M2 2h5v8H2z" />
+            <path
+              className="whats-new-switch-lever"
+              fill="var(--lever)"
+              d="M3 2h3v4H3z"
+            />
+            <path fill="var(--dot)" d="M4 11h1v1H4z" />
+          </svg>
         </button>
       )}
     </div>
@@ -102,14 +163,14 @@ function Face(props: { readonly look: ChatAppearance }): ReactNode {
   );
 }
 
-/* ---------------------------------------------------------------- 1 Bots */
+/* ---------------------------------------------------------------- Bots */
 
 /** An agent as version 1 listed it, and what it is in 2.0. */
 function BotRow(props: {
   readonly title: string;
   readonly time: string;
   readonly look: ChatAppearance;
-  readonly doing: string | null;
+  readonly doing: ReactNode;
   /** What stood for it in version 1. */
   readonly old: ReactNode;
   readonly workers: ReactNode;
@@ -122,7 +183,7 @@ function BotRow(props: {
       </span>
       <span className="whats-new-bot-name">
         <b>{props.title}</b>
-        {props.doing === null ? null : <small>{props.doing}</small>}
+        {props.doing}
       </span>
       {props.workers}
       <time>{props.time}</time>
@@ -193,11 +254,16 @@ function BotsScene(props: SceneProps): ReactNode {
         <p className="whats-new-example">An example</p>
       )}
       <BotRow
-        title={upgrading ? "Rebuild the checkout" : bot.name}
+        title="Rebuild the checkout"
         time="now"
         look={upgrading ? CAT : bot.look}
         old={upgrading ? <MessageSquare className="whats-new-old" /> : null}
-        doing={upgrading ? "Working" : "Working on the checkout"}
+        doing={
+          <small>
+            <span className="whats-new-busy">Working</span>
+            {upgrading ? null : <span className="whats-new-ready">Done</span>}
+          </small>
+        }
         workers={
           <span className="whats-new-workers">
             <i>
@@ -264,8 +330,177 @@ function BotsScene(props: SceneProps): ReactNode {
   );
 }
 
-/* ---------------------------------------------------------- 2 Connectors */
+/* --------------------------------------------------------------- Calls */
 
+const HOW = {
+  bot: { spoken: Volume2, typed: Volume2 },
+  you: { spoken: Mic, typed: Keyboard },
+} as const;
+
+/** Who is heard, while the line at `line` is said. */
+function Speaking(props: { readonly line: CallLine }): ReactNode {
+  const { by, at: from, lasts } = props.line;
+  return (
+    <span
+      className="whats-new-speaking"
+      data-by={by}
+      style={
+        {
+          "--at": `${String(from)}s`,
+          "--lasts": `${String(lasts)}s`,
+        } as CSSProperties
+      }
+    >
+      <Wave /> {by === "bot" ? "Bot speaking" : "You speaking"}
+    </span>
+  );
+}
+
+function Wave(): ReactNode {
+  return (
+    <span className="whats-new-wave">
+      <i />
+      <i />
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+}
+
+/** A bot's chat, and the call that goes on in it. */
+function CallsScene(props: SceneProps): ReactNode {
+  const { upgrading, bot, onReplay } = props;
+  return (
+    <div
+      className="whats-new-panel whats-new-call"
+      style={
+        {
+          "--starts": `${String(CALL_STARTS)}s`,
+          "--lasts": `${String(CALL_ENDS - CALL_STARTS)}s`,
+        } as CSSProperties
+      }
+    >
+      <header>
+        <Face look={bot.look} /> Fix sign-in <small>Sample call</small>
+      </header>
+      <p className="whats-new-you">Sign-in freezes if I mistype my password.</p>
+      <div className="whats-new-talk">
+        {upgrading ? (
+          <div className="whats-new-dictated">
+            <p className="whats-new-you">
+              <Mic /> Does it work on a phone too?
+            </p>
+            <p>Yes. I tried it on one.</p>
+            <small>You spoke. It typed back.</small>
+          </div>
+        ) : null}
+        <ol className="whats-new-said">
+          {CALL.map(({ by, how, line, at: from }) => {
+            const Icon = HOW[by][how];
+            return (
+              <li
+                key={line}
+                data-by={by}
+                data-how={how}
+                style={{ "--at": `${String(from)}s` } as CSSProperties}
+              >
+                <Icon /> <span>{line}</span>
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+      <div className="whats-new-box-below">
+        <span className="whats-new-typing">
+          <span>Message the bot</span>
+          {CALL.filter(({ how }) => how === "typed").map((typed) => (
+            <b
+              key={typed.line}
+              style={{ "--at": `${String(typed.at)}s` } as CSSProperties}
+            >
+              {typed.line}
+            </b>
+          ))}
+        </span>
+        <div className="whats-new-tools">
+          <span className="whats-new-before-call">
+            <Mic />
+            <span className="whats-new-verdict whats-new-phone">
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label="Play the call"
+                onClick={onReplay ?? undefined}
+              >
+                <Phone />
+              </button>
+              <MousePointer2 className="whats-new-pointer" />
+            </span>
+          </span>
+          <span className="whats-new-in-call">
+            <span className="whats-new-heard">
+              <span>
+                <Wave /> Listening
+              </span>
+              {CALL.filter(({ how }) => how === "spoken").map((line) => (
+                <Speaking key={line.line} line={line} />
+              ))}
+            </span>
+            <Mic />
+            <Captions />
+            <em>End</em>
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A button the person's pointer presses, and what it leaves. */
+function Press(props: {
+  readonly label: string;
+  readonly done: string;
+}): ReactNode {
+  return (
+    <span className="whats-new-swap whats-new-verdict whats-new-fresh">
+      <span className="whats-new-accept">{props.label}</span>
+      <span className="whats-new-accepted">
+        <Check /> {props.done}
+      </span>
+      <MousePointer2 className="whats-new-pointer" />
+    </span>
+  );
+}
+
+/* ---------------------------------------------------------- Connectors */
+
+const PAY_REQUEST = "The pay button is cut off on phones. Can you fix it?";
+/** What the bot does between the question and its answer. */
+const PAY_STEPS = [
+  "Found it in the checkout",
+  "Changed the button",
+  "Checked it on a small phone",
+  "Opened #418",
+  "Answered Maya in Slack",
+];
+
+/** The button before and after, as the bot shows it in Slack. */
+function PayButton(props: {
+  readonly name: string;
+  readonly cut: boolean;
+}): ReactNode {
+  return (
+    <span className="whats-new-shot" data-cut={props.cut ? "" : undefined}>
+      <i />
+      <i />
+      <b>Pay for your order</b>
+      <small>{props.name}</small>
+    </span>
+  );
+}
+
+/** One request, in Slack where it was asked and in Traycer where it is done. */
 function ConnectorsScene(props: SceneProps): ReactNode {
   const { bot, upgrading } = props;
   const slack = TOUR_SERVICES[0];
@@ -285,34 +520,66 @@ function ConnectorsScene(props: SceneProps): ReactNode {
           <p>A test timed out.</p>
         </div>
       ) : null}
-      <div className="whats-new-panel whats-new-slack">
-        <header>
-          <img src={slack.mark} alt="" /> #builds
-        </header>
-        <div className="whats-new-post">
-          <span className="whats-new-person">M</span>
-          <p>
-            <b>Maya</b>
-            <mark>@{bot.name}</mark> what broke last night?
-          </p>
+      <div className="whats-new-panel whats-new-shared">
+        <div className="whats-new-slack">
+          <header>
+            <img src={slack.mark} alt="" /> #builds
+          </header>
+          <div className="whats-new-post">
+            <span className="whats-new-person">M</span>
+            <p>
+              <b>Maya</b>
+              <mark>@{BOT_NAME}</mark> {PAY_REQUEST}
+            </p>
+          </div>
+          <div className="whats-new-post whats-new-answer">
+            <Face look={bot.look} />
+            <div>
+              <p>
+                <b>{BOT_NAME}</b>Fixed, and checked on a small phone.
+              </p>
+              <div className="whats-new-shots">
+                <PayButton name="Before" cut />
+                <PayButton name="After" cut={false} />
+              </div>
+              <p className="whats-new-opened">
+                <GitPullRequest /> Pull request #418 <span>Open</span>
+              </p>
+            </div>
+          </div>
         </div>
-        <div className="whats-new-post whats-new-answer">
-          <Face look={bot.look} />
-          <p>
-            <b>{bot.name}</b>A test timed out. Shall I fix it?
+        <div className="whats-new-same">
+          <header>
+            <Face look={bot.look} /> {BOT_NAME} in Traycer
+          </header>
+          <p className="whats-new-asks-there">
+            <small>Maya, from Slack</small>
+            {PAY_REQUEST}
           </p>
+          <ul>
+            {PAY_STEPS.map((step, i) => (
+              <li key={step} style={{ "--nth": i } as CSSProperties}>
+                <Check /> {step}
+              </li>
+            ))}
+          </ul>
         </div>
       </div>
     </div>
   );
 }
 
-/* ----------------------------------------------------------- 3 Factories */
+/* ----------------------------------------------------------- Factories */
 
 const GITHUB = TOUR_SERVICES[4];
 const PULL_REQUESTS = [414, 413, 412];
 
 const FACTORY_NAME = "Factory: review new pull requests";
+const FACTORY_RULES = [
+  { name: "Starts on", what: "Every new pull request", Icon: Zap },
+  { name: "Shared skill", what: "Our review checklist", Icon: FileText },
+  { name: "Permissions", what: "Read code, post reviews", Icon: ShieldCheck },
+];
 
 function FactoryScene(props: SceneProps): ReactNode {
   return (
@@ -333,6 +600,20 @@ function FactoryScene(props: SceneProps): ReactNode {
           <Factory /> {FACTORY_NAME}
         </header>
       )}
+      <section className="whats-new-fold whats-new-fold-new">
+        <div>
+          <ul className="whats-new-rules">
+            {FACTORY_RULES.map(({ name, what, Icon }) => (
+              <li key={name}>
+                <small>
+                  <Icon /> {name}
+                </small>
+                {what}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </section>
       {PULL_REQUESTS.map((number) => (
         <div key={number} className="whats-new-job">
           <img src={GITHUB.mark} alt="" />
@@ -346,7 +627,7 @@ function FactoryScene(props: SceneProps): ReactNode {
           ) : null}
           <span className="whats-new-started">
             <Face look={props.bot.look} />
-            <span className="whats-new-reading">Starts by itself</span>
+            <span className="whats-new-reading">Reviewing…</span>
             <span className="whats-new-done">
               <Check /> Review posted
             </span>
@@ -357,184 +638,163 @@ function FactoryScene(props: SceneProps): ReactNode {
   );
 }
 
-/* -------------------------------------------------------------- 4 Skills */
+/* -------------------------------------------------------- Environments */
 
-/** Another bot, which works by the skill too. */
-const REVIEWERS = [
-  { name: "Moss", look: BLOB },
-  { name: "Ginger", look: CAT },
+const SETUP = [
+  { name: "Claude Code", kind: "Account", Icon: UserRound },
+  { name: "Slack", kind: "Connector", Icon: Plug },
+  { name: "Check phone layouts", kind: "Skill", Icon: FileText },
 ];
 
-function SkillsScene(props: SceneProps): ReactNode {
-  // Never in the colour of the person's own.
-  const reviewer =
-    REVIEWERS.find(({ look }) => look.color !== props.bot.look.color) ??
-    REVIEWERS[0];
+function Computer(props: {
+  readonly name: string;
+  /** How it was set up in version 1; null for somebody new. */
+  readonly before: string | null;
+  readonly shape: "laptop" | "mini";
+  readonly children: ReactNode;
+}): ReactNode {
   return (
-    <div className="whats-new-panel whats-new-skill">
-      <header>
-        <FileText /> How we review code
-        <span className="whats-new-swap whats-new-tag">
-          <span className="whats-new-old">
-            {props.upgrading ? "Only on this Mac" : null}
-          </span>
-          <span className="whats-new-fresh">In your environment</span>
-        </span>
-      </header>
-      <ul>
-        <li>Read the tests first.</li>
-        <li>Point out what is risky, skip the small things.</li>
-        <li className="whats-new-fold whats-new-fold-new">
-          <div>
-            <span className="whats-new-learned">
-              <Plus /> Try it on a phone screen too.
-            </span>
-          </div>
-        </li>
-      </ul>
-      <div className="whats-new-fold whats-new-fold-new">
-        <div>
-          <div className="whats-new-suggests">
-            <Face look={props.bot.look} />
-            <span>{props.bot.name} suggests an edit</span>
-            <span className="whats-new-swap whats-new-verdict">
-              <span className="whats-new-accept">Accept</span>
-              <span className="whats-new-accepted">
-                <Check /> Accepted
-              </span>
-              <MousePointer2 className="whats-new-pointer" />
-            </span>
-          </div>
-          <div className="whats-new-suggests whats-new-applies">
-            <Face look={reviewer.look} />
-            <span>
-              <b>{reviewer.name}</b> The pay button is cut off on a phone.
-            </span>
-            <small>Next review</small>
-          </div>
-        </div>
-      </div>
+    <div className="whats-new-computer" data-shape={props.shape}>
+      <span className="whats-new-screen">
+        {SETUP.map(({ name, Icon }) => (
+          <Icon key={name} />
+        ))}
+      </span>
+      <span className="whats-new-keys" />
+      {props.name}
+      <small className="whats-new-swap">
+        <span className="whats-new-old">{props.before}</span>
+        {props.children}
+      </small>
     </div>
   );
 }
 
-/* -------------------------------------------------------- 5 Environments */
-
-const SETUP = [
-  { label: "Accounts", Icon: UserRound },
-  { label: "Secrets", Icon: KeyRound },
-  { label: "Skills", Icon: FileText },
-  { label: "Connectors", Icon: Plug },
-];
-
-const COMPUTERS = [
-  { name: "Your Mac", before: "Set up by hand" },
-  { name: "Office PC", before: "Only signed in" },
-  { name: "New laptop", before: "Nothing yet" },
-];
-
+/**
+ * What was set up once is on the shelf, and every computer has it: the cloud
+ * by itself, the next one at a press. A bot there already works by the skill.
+ */
 function EnvironmentsScene(props: SceneProps): ReactNode {
+  const { upgrading } = props;
   return (
-    <div
-      className={cn(
-        "whats-new-panel whats-new-homes",
-        !props.upgrading && "whats-new-homes-first",
-      )}
-    >
+    <div className="whats-new-panel whats-new-homes">
       <div className="whats-new-fold whats-new-fold-new">
         <div>
           <div className="whats-new-shelf">
-            <header>Your environment</header>
+            <header>Personal, set up once</header>
             <div>
-              {SETUP.map(({ label, Icon }) => (
-                <span key={label}>
+              {SETUP.map(({ name, kind, Icon }) => (
+                <span key={name}>
                   <Icon />
-                  {label}
+                  <b>{name}</b>
+                  <small>{kind}</small>
                 </span>
               ))}
             </div>
           </div>
           <div className="whats-new-wires">
-            {COMPUTERS.map(({ name }) => (
-              <i key={name} />
-            ))}
+            <i />
+            <i />
+            <i />
           </div>
         </div>
       </div>
       <div className="whats-new-computers">
-        {COMPUTERS.map(({ name, before }) => (
-          <div key={name} className="whats-new-computer">
-            <span className="whats-new-screen">
-              {SETUP.map(({ label, Icon }) => (
-                <Icon key={label} />
-              ))}
-            </span>
-            <span className="whats-new-keys" />
-            {name}
-            <small className="whats-new-swap">
-              <span className="whats-new-old">
-                {props.upgrading ? before : null}
-              </span>
-              <span className="whats-new-fresh">Has it all</span>
-            </small>
-          </div>
-        ))}
+        <Computer
+          name="Your laptop"
+          shape="laptop"
+          before={upgrading ? "Set up by hand" : null}
+        >
+          <span className="whats-new-fresh">Has everything</span>
+        </Computer>
+        <Computer
+          name="Your Mac mini"
+          shape="mini"
+          before={upgrading ? "Set up again" : null}
+        >
+          <Press label="Move to Personal…" done="Has everything" />
+        </Computer>
+        <Computer name="Cloud computer" shape="laptop" before={null}>
+          <span className="whats-new-fresh">Has everything</span>
+        </Computer>
+      </div>
+      <div className="whats-new-fold whats-new-fold-new">
+        <div>
+          <p className="whats-new-applies">
+            <Face look={props.bot.look} />
+            <span>Used “Check phone layouts”: the pay button is cut off.</span>
+          </p>
+        </div>
       </div>
     </div>
   );
 }
 
-/* ----------------------------------------------------------- 6 Sandboxes */
+/* ----------------------------------------------------------- Sandboxes */
 
-function Work(props: { readonly bot: WhatsNewBot }): ReactNode {
-  return (
-    <>
-      <Face look={props.bot.look} />
-      <span className="whats-new-work">
-        <b />
-        <b />
-        <b />
-      </span>
-    </>
-  );
-}
+const HEAVY_WORK = ["Build the app", "Unit tests", "Browser tests"];
 
+/** The bot stays on the laptop; what it is asked to run goes to the cloud. */
 function SandboxesScene(props: SceneProps): ReactNode {
+  const { sent, onSend } = props;
   return (
-    <div className="whats-new-panel whats-new-night">
+    <div
+      className="whats-new-panel whats-new-burst"
+      data-sent={sent ? "" : undefined}
+    >
       <div className="whats-new-laptop">
-        <Moon className="whats-new-moon" />
         <span className="whats-new-lid">
-          <span>
-            <Work bot={props.bot} />
-          </span>
+          <Face look={props.bot.look} />
         </span>
         <span className="whats-new-keys" />
-        <span className="whats-new-swap whats-new-swap-words">
+        Your laptop
+        <small className="whats-new-swap whats-new-swap-words">
           <span className="whats-new-old">
-            {props.upgrading ? "Has to stay on" : "Your laptop"}
+            {props.upgrading ? "Runs everything" : null}
           </span>
-          <span className="whats-new-fresh">Closed</span>
-        </span>
+          <span className="whats-new-fresh">{BOT_NAME} stays here</span>
+        </small>
       </div>
+      <span className="whats-new-stream">
+        <i />
+        <i />
+        <i />
+      </span>
       <div className="whats-new-cloud">
-        <span className="whats-new-box">
-          <Work bot={props.bot} />
+        <div className="whats-new-puff">
+          <span className="whats-new-idle">Ready for work</span>
+          <ul>
+            {HEAVY_WORK.map((work, i) => (
+              <li key={work} style={{ "--nth": i } as CSSProperties}>
+                {work}
+                <span>
+                  <Check /> <em>Passed</em>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <span>
+          <Cloud /> Sandbox
         </span>
-        <span className="whats-new-states">
-          <Cloud />
-          <span className="whats-new-working">Sandbox, working</span>
-          <span className="whats-new-asleep">Sandbox, asleep</span>
-          <span className="whats-new-awake">Sandbox, awake</span>
-        </span>
+        <small>A computer in the cloud</small>
       </div>
       <div className="whats-new-fold whats-new-fold-new whats-new-news">
         <div>
-          <p className="whats-new-from-bot">
-            <Face look={props.bot.look} /> The pull request is ready.
-          </p>
-          <p className="whats-new-you">
-            <Smartphone /> <small>From your phone</small> Add a test for it.
+          <button
+            type="button"
+            tabIndex={-1}
+            className="whats-new-you whats-new-send"
+            disabled={sent}
+            onClick={onSend}
+          >
+            {SANDBOX_REQUEST}
+            <i>
+              <ArrowUp />
+            </i>
+          </button>
+          <p className="whats-new-from-bot whats-new-reply">
+            <Face look={props.bot.look} /> {SANDBOX_REPLY} <Check />
           </p>
         </div>
       </div>

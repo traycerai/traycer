@@ -2,7 +2,11 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
-import type { TeamsAppChoices } from "@traycer/protocol/environment/connector-teams-app";
+import type {
+  TeamsAppChoices,
+  TeamsAppState,
+  TeamsConnection,
+} from "@traycer/protocol/environment/connector-teams-app";
 import { attemptPhase } from "@/components/settings/environment/connector-attempt-status";
 import {
   dismissFailedReturn,
@@ -87,7 +91,8 @@ export interface TeamsRowControl {
   readonly appStays: boolean;
 }
 
-interface TeamsAppReach {
+export interface TeamsAppReach {
+  readonly reading: boolean;
   readonly makerMissing: boolean;
   readonly appStays: boolean;
 }
@@ -182,20 +187,31 @@ function useBotEnvironment(args: TeamsRowControlArgs) {
   };
 }
 
+export function teamsAppStays(
+  app: TeamsAppState | null,
+  connection: TeamsConnection | undefined,
+): boolean {
+  if (app?.state !== "connected") return false;
+  return (
+    app.access === "each" ||
+    connection?.state === "unavailable" ||
+    (connection?.state === "connected" && connection.signIn !== null)
+  );
+}
+
 /** The last answer holds during a refresh and after a failed read. */
 export function useTeamsAppReach(teamsApp: BotTeamsApp): TeamsAppReach {
   const app = ownState(teamsApp);
   const held = hasApp(app);
   const environmentId = teamsApp.query.data?.environmentId ?? null;
-  const { data } = useTeamsConnectionQuery(held ? environmentId : null);
+  const { data, isFetching } = useTeamsConnectionQuery(
+    held ? environmentId : null,
+  );
   const makerMissing = held && data?.state === "unavailable";
-  const access = app?.state === "connected" ? app.access : null;
-  const signInMissing = data?.state === "connected" && data.signIn !== null;
   return {
+    reading: held && isFetching,
     makerMissing,
-    appStays:
-      access === "each" ||
-      (access === "full" && (makerMissing || signInMissing)),
+    appStays: teamsAppStays(app, data),
   };
 }
 
@@ -234,8 +250,9 @@ function useRowWithTeams(args: {
 
 function connectedAppOf(
   app: OwnTeamsAppState | null,
+  row: TeamsRow | null,
 ): ConnectedTeamsApp | null {
-  return app?.state === "connected" ? app : null;
+  return app?.state === "connected" && !row?.cancelling ? app : null;
 }
 
 function unreadOf(
@@ -441,6 +458,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     listed: args.onPick === null,
   });
 
+  const connectedApp = connectedAppOf(app, row);
   const write = async (wanted: TeamsAppWrite): Promise<boolean> => {
     setRefusalSeen(false);
     // The list of teams to add closes with Add; the one to change stays open.
@@ -449,8 +467,9 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
     );
     if (wanted.op === "disconnect") leave();
     const sent = await teamsApp.send(wanted);
-    // Without an app the row itself says that adding the bot failed.
-    if (!sent && hasApp(app)) toast.error(COPY.changeFailed);
+    // Cancel can queue behind an add that has yet to return its install key.
+    if (!sent && (hasApp(app) || wanted.op === "disconnect"))
+      toast.error(COPY.changeFailed);
     return sent;
   };
   const { again } = useAddingGoesOn({
@@ -519,7 +538,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
       open: (url) =>
         void openLink(
           url,
-          url === connectedAppOf(app)?.openUrl ? "service" : "app",
+          url === connectedApp?.openUrl ? "service" : "app",
           null,
         ),
       write,
@@ -533,7 +552,7 @@ export function useTeamsRow(args: TeamsRowControlArgs): TeamsRowControl {
   return {
     row,
     nameEditor,
-    connectedApp: connectedAppOf(app),
+    connectedApp,
     trip,
     copyTripRequest: connect.copyRequest,
     dismissTrip: () => {

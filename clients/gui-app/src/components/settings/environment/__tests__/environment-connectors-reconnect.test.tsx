@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import {
   authnWritesSince,
   openConnectorAuthorization,
@@ -135,6 +136,8 @@ class OneLinearBot implements BotConnectorSettingsClient {
   ): Promise<BotConnectorSettingsResult> {
     if (request.op !== "usage.list")
       return Promise.resolve({ kind: "not_found" });
+    if (request.part === "github")
+      return emptyConnectorUsage(request.environmentId);
     const usage: ConnectorUsageResponse = {
       environmentId: "env-a",
       installs: [

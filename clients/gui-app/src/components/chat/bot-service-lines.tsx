@@ -1,3 +1,4 @@
+import { AMBIENT_PROFILE_ID_SENTINEL } from "@traycer/protocol/host/agent/shared";
 import {
   useCallback,
   useContext,
@@ -23,7 +24,6 @@ import type {
 import { ServiceRowFor } from "@/components/chat/service-rows/service-rows";
 import { useServiceRowBot } from "@/components/chat/service-rows/use-service-row-bot";
 import {
-  profileCommitId,
   removedProfilesForProvider,
   resolveProfilePin,
 } from "@/components/providers/provider-profile-model";
@@ -51,7 +51,6 @@ import {
   useBotServiceNeedsStore,
   type BotServiceNeed,
 } from "@/stores/task-bots/bot-service-needs-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
 interface ServiceStop {
@@ -252,17 +251,21 @@ function KeptServiceLines(props: {
       look="line"
       server={null}
     >
-      {({ standing, leave }) => (
-        <KeptServiceLineBody
-          provider={provider}
-          standing={standing}
-          leave={leave}
-          locked={locked}
-          needed={needed.has(provider)}
-          onDismissNeed={onDismissNeed}
-          onSettled={onSettled}
-        />
-      )}
+      {({ standing, leave, readOnly }) =>
+        readOnly ? (
+          standing
+        ) : (
+          <KeptServiceLineBody
+            provider={provider}
+            standing={standing}
+            leave={leave}
+            locked={locked}
+            needed={needed.has(provider)}
+            onDismissNeed={onDismissNeed}
+            onSettled={onSettled}
+          />
+        )
+      }
     </ServiceRowFor>
   ));
 }
@@ -398,10 +401,16 @@ function accountStopOf(
   );
   if (pin.kind === "removed") return { stop: "removed", profileId: null };
   const row = pin.kind === "row" ? pin.profile : null;
-  const profileId = row === null ? pinned : profileCommitId(row);
+  const profileId =
+    pin.kind === "terminal" && provider.localSignIn?.needsSignIn
+      ? AMBIENT_PROFILE_ID_SENTINEL
+      : (row?.profileId ?? pinned);
   if (!provider.enabled || row?.enabled === false)
     return { stop: "switched_off", profileId };
-  return { stop: "signed_out", profileId };
+  return {
+    stop: "signed_out",
+    profileId: pin.kind === "unknown" ? null : profileId,
+  };
 }
 
 const ACCOUNT_STOPS: Readonly<
@@ -445,24 +454,21 @@ function AccountStopped({
         openActiveModelPickerForHarness(harnessId, null)
       )
         return;
-      const focus = useProvidersFocusStore.getState();
-      if (profileId === null) {
-        focus.setHostHarnessFocus({ harnessId, hostId });
-      } else {
-        focus.setProfileFocus({
-          harnessId,
-          hostId,
-          profileId,
-          startSignIn: stop === "signed_out",
-        });
-      }
     }
     openSettings({
       section: "providers",
       resetToGeneral: false,
       tab: null,
       draft: null,
-      hostId: null,
+      hostId,
+      provider: provider.success
+        ? {
+            harnessId: providerIdToGuiHarnessId(provider.data),
+            profileId,
+            startSignIn: profileId !== null && stop === "signed_out",
+            tab: "usage",
+          }
+        : undefined,
     });
   };
   return (

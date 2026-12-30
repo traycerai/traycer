@@ -19,8 +19,12 @@ import {
   CONNECTOR_USAGE_JIRA_DISCONNECT_TRIGGERS_CAPABILITY,
   CONNECTOR_USAGE_COMPUTER_CAPABILITY,
   CONNECTOR_USAGE_GITHUB_BOTS_CAPABILITY,
+  CONNECTOR_USAGE_ONLY_GITHUB_CAPABILITY,
+  CONNECTOR_USAGE_WITHOUT_GITHUB_CAPABILITY,
   CONNECTOR_USAGE_PAUSED_CAPABILITY,
+  CONNECTOR_USAGE_ACTIVITY_CAPABILITY,
   CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
+  CONNECTOR_USAGE_UNNAMED_CAPABILITY,
   connectorUsageResponseSchema,
   type ConnectorBotComputer,
   type ConnectorUsageResponse,
@@ -65,7 +69,6 @@ import {
   connectorBindingStateWriteSchema,
   connectorBindingWriteSchema,
   connectorBotKeySchema,
-  connectorUnnamedBotResponseReaderSchema,
   connectorBotListQuerySchema,
   connectorBotListResponseReaderSchema,
   connectorCountsQuerySchema,
@@ -110,6 +113,12 @@ import {
   type ChatServicesOfBot,
   type WaitingBot,
 } from "@traycer/protocol/environment/connector-chat-services";
+import {
+  linearActionSchema,
+  linearAppChangeSchema,
+  linearAppReplyReaderSchema,
+  type Reply as LinearAppReply,
+} from "@traycer/protocol/environment/connector-linear-app";
 import {
   jiraAppBotsResponseReaderSchema,
   jiraAppConfirmSchema,
@@ -236,10 +245,6 @@ import {
 
 /** The routes run on the server's `standard` forward tier (60 s); the margin lets its own answer arrive first. */
 const BOT_CONNECTOR_SETTINGS_TIMEOUT_MS = 70_000;
-
-export type ConnectorUnnamedBot = z.infer<
-  typeof connectorUnnamedBotResponseReaderSchema
->;
 
 // IPC and HTTP both validate the call. The normalized target carries null,
 // while the server's GET omits the scope outside GitLab.
@@ -391,6 +396,19 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({
     op: z.literal("slack-app.disconnect"),
     write: slackAppDisconnectSchema,
+  }),
+  z.strictObject({
+    op: z.literal("linear-app.get"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("linear-app.connect"),
+    bot: connectorBotKeySchema,
+  }),
+  z.strictObject({
+    op: z.literal("linear-app.change"),
+    action: linearActionSchema.exclude(["connect"]),
+    write: linearAppChangeSchema,
   }),
   z.strictObject({
     op: z.literal("jira-app.get"),
@@ -546,16 +564,14 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   }),
   z.strictObject({
     op: z.literal("usage.list"),
+    part: z.enum(["github", "others"]),
     environmentId: z.string().min(1),
-  }),
-  z.strictObject({
-    op: z.literal("unnamed-bot.get"),
-    environmentId: z.string().min(1),
-    provider: z.literal("linear"),
   }),
   z.strictObject({
     op: z.literal("bots.telegram"),
     environmentId: z.string().min(1),
+    /** Also when each bot was last active there, which takes longer to read. */
+    activity: z.boolean(),
   }),
   z.strictObject({
     op: z.literal("descriptors.list"),
@@ -756,6 +772,9 @@ export type BotConnectorSettingsAnswer =
   | ({ readonly op: "teams-app.teams" } & TeamsAppResponse)
   | ({ readonly op: "teams-app.submit" } & TeamsAppResponse)
   | ({ readonly op: "teams-app.disconnect" } & TeamsAppResponse)
+  | ({ readonly op: "linear-app.get" } & LinearAppReply)
+  | ({ readonly op: "linear-app.connect" } & LinearAppReply)
+  | ({ readonly op: "linear-app.change" } & LinearAppReply)
   | {
       readonly op: "jira-app.get";
       readonly jiraApp: JiraAppState;
@@ -886,10 +905,6 @@ export type BotConnectorSettingsAnswer =
   | {
       readonly op: "usage.list";
       readonly usage: ConnectorUsageResponse;
-    }
-  | {
-      readonly op: "unnamed-bot.get";
-      readonly unnamed: ConnectorUnnamedBot;
     }
   | {
       readonly op: "bots.telegram";
@@ -1274,6 +1289,26 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         query: null,
         body: request.write,
       };
+    case "linear-app.get":
+      return {
+        root: "connector-bindings",
+        method: "GET",
+        path: "channels/linear-app",
+        query: botQuery(request.bot),
+        body: null,
+      };
+    case "linear-app.connect":
+    case "linear-app.change": {
+      const action =
+        request.op === "linear-app.connect" ? "connect" : request.action;
+      return {
+        root: "connector-bindings",
+        method: "POST",
+        path: `channels/linear-app/${action === "copy" ? "admin-link" : action}`,
+        query: null,
+        body: request.op === "linear-app.connect" ? request.bot : request.write,
+      };
+    }
     case "jira-app.get":
       return {
         root: "connector-bindings",
@@ -1560,17 +1595,6 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
         method: "GET",
         path: "usage",
         query: { environmentId: request.environmentId },
-        body: null,
-      };
-    case "unnamed-bot.get":
-      return {
-        root: "connector-bindings",
-        method: "GET",
-        path: "unnamed-bot",
-        query: {
-          environmentId: request.environmentId,
-          provider: request.provider,
-        },
         body: null,
       };
     case "bots.telegram":
@@ -1874,6 +1898,12 @@ function answerOf(
         ? { op: request.op, slackApp: parsed.data.slackApp }
         : null;
     }
+    case "linear-app.get":
+    case "linear-app.connect":
+    case "linear-app.change": {
+      const parsed = linearAppReplyReaderSchema.safeParse(body);
+      return parsed.success ? { op: request.op, ...parsed.data } : null;
+    }
     case "jira-app.get":
     case "jira-app.connect":
     case "jira-app.confirm":
@@ -2059,10 +2089,6 @@ function answerOf(
         parsed.data.environmentId === request.environmentId
         ? { op: request.op, usage: parsed.data }
         : null;
-    }
-    case "unnamed-bot.get": {
-      const parsed = connectorUnnamedBotResponseReaderSchema.safeParse(body);
-      return parsed.success ? { op: request.op, unnamed: parsed.data } : null;
     }
     case "bots.telegram": {
       const parsed = telegramBotsResponseReaderSchema.safeParse(body);
@@ -2339,6 +2365,12 @@ function notOfferedAnswer(
   request: BotConnectorSettingsRequest,
   status: number,
 ): BotConnectorSettingsAnswer | null {
+  if (
+    status === 400 &&
+    request.op === "service-name.get" &&
+    request.query.provider === "linear"
+  )
+    return { op: request.op, name: null };
   if (status === 400 && request.op === "chat-services.waiting")
     return { op: request.op, bots: null };
   if (status !== 404) return null;
@@ -2347,6 +2379,20 @@ function notOfferedAnswer(
       return { op: request.op, name: null };
     case "slack-app.get":
       return { op: request.op, slackApp: { state: "unavailable" } };
+    case "linear-app.get":
+      return {
+        op: request.op,
+        linearApp: {
+          state: "unavailable",
+          ref: null,
+          workspaceName: null,
+          workspaceUrl: null,
+          name: null,
+          number: null,
+          expiresAt: null,
+          actions: [],
+        },
+      };
     case "jira-app.get":
       return { op: request.op, jiraApp: { state: "unavailable" } };
     case "discord.servers":
@@ -2390,20 +2436,27 @@ function urlOf(serverBaseUrl: string, call: RouteCall): string {
 }
 
 /** What a read names so that the server answers fields older apps refuse. */
-function capabilityOf(op: BotConnectorSettingsRequest["op"]): string | null {
-  switch (op) {
+function capabilityOf(request: BotConnectorSettingsRequest): string | null {
+  switch (request.op) {
     case "usage.list":
       return [
         CONNECTOR_USAGE_APPEARANCE_CAPABILITY,
         CONNECTOR_USAGE_MORE_CAPABILITY,
+        CONNECTOR_USAGE_UNNAMED_CAPABILITY,
         CONNECTOR_USAGE_WEBHOOKS_CAPABILITY,
         CONNECTOR_USAGE_JIRA_DISCONNECT_TRIGGERS_CAPABILITY,
         CONNECTOR_USAGE_TRIGGERS_CAPABILITY,
         CONNECTOR_USAGE_PAUSED_CAPABILITY,
+        CONNECTOR_USAGE_ACTIVITY_CAPABILITY,
         CONNECTOR_USAGE_GITHUB_BOTS_CAPABILITY,
         CONNECTOR_USAGE_COMPUTER_CAPABILITY,
         CONNECTOR_TRIGGER_ANSWERS_CAPABILITY,
+        request.part === "github"
+          ? CONNECTOR_USAGE_ONLY_GITHUB_CAPABILITY
+          : CONNECTOR_USAGE_WITHOUT_GITHUB_CAPABILITY,
       ].join(",");
+    case "bots.telegram":
+      return request.activity ? CONNECTOR_USAGE_ACTIVITY_CAPABILITY : null;
     case "bindings.list":
       return [
         CONNECTOR_USAGE_COMPUTER_CAPABILITY,
@@ -2450,7 +2503,7 @@ export async function botConnectorSettingsViaHttp(
   headers.Authorization = `Bearer ${bearerToken}`;
   headers.Accept = "application/json";
   if (call.body !== null) headers["Content-Type"] = "application/json";
-  const capability = capabilityOf(checked.data.op);
+  const capability = capabilityOf(checked.data);
   if (capability !== null) headers[CAPABILITIES_HEADER] = capability;
   const abort = composeRequestAbort(null, BOT_CONNECTOR_SETTINGS_TIMEOUT_MS);
   let answer: { readonly status: number; readonly text: string | null };

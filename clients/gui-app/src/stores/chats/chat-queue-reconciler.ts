@@ -190,6 +190,8 @@ export type ReconcileSnapshotInput = {
   readonly mayResend?: boolean;
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
+  /** Host membership on the record stream, even for a cold page. */
+  readonly namesMessage?: (messageId: string) => boolean;
   readonly messages: ReadonlyArray<OpenMessage>;
   readonly queue: OpenChatQueueState;
   readonly failedSendRestoration: FailedSendRestorationState | null;
@@ -306,6 +308,15 @@ export interface LostSends {
 }
 
 const NO_LOST_SENDS: LostSends = { resent: [], unsent: [] };
+
+function shouldRetrySpeech(
+  pending: PendingChatAction,
+  mayResend: boolean | undefined,
+): boolean {
+  return (
+    mayResend !== false && pending.spoken === true && pending.resent !== true
+  );
+}
 
 /** What two passes over the same frame lost, as one. */
 export function joinLostSends(
@@ -1257,7 +1268,7 @@ export function confirmAcceptedSendByMessageId(
 export function reconcileSnapshotChange(
   input: ReconcileSnapshotInput,
 ): ReconcileSnapshotPatch {
-  const acceptedMessageIds = confirmedMessageIdsForMessages(input.messages);
+  const acceptedMessageIds = confirmedSendIds(input);
   const initial: ReconcileSnapshotPatch = {
     pendingActions: input.pendingActions,
     acceptedActions: {},
@@ -1269,9 +1280,6 @@ export function reconcileSnapshotChange(
     settledAcceptedActionIds: NO_SETTLED_ACCEPTED_IDS,
     confirmedAcceptedActions: {},
   };
-  // Only typed messages can be replayed. Remove this switch with typed replay.
-  const canResend = (pending: PendingChatAction) =>
-    input.mayResend !== false && pending.resent !== true;
   const afterPending = Object.values(input.pendingActions).reduce(
     (next, pending): ReconcileSnapshotPatch => {
       if (
@@ -1336,13 +1344,12 @@ export function reconcileSnapshotChange(
       if (!fromEarlierConnection(pending, input.connectionEpoch)) {
         return next;
       }
-      // The host takes a message id once, so a message it may already have is
-      // safe to send again. Its first loss does that; the next one leaves the
-      // message in the chat as "Not sent". A send with nothing to hand back can
-      // only go this way.
+      // Even a complete snapshot can omit a prompt that ran and was deleted.
+      // Only the person can retry a typed message, under its original ids.
+      // Speech retains the call's one automatic retry.
       if (pending.wireContent !== null || pending.restore === null) {
         const lost = next.lostSends ?? NO_LOST_SENDS;
-        if (canResend(pending)) {
+        if (shouldRetrySpeech(pending, input.mayResend)) {
           const resent: PendingChatAction = {
             ...pending,
             resent: true,
@@ -1597,7 +1604,7 @@ function fromEarlierConnection(
 function reconcileAcceptedSends(
   patch: ReconcileSnapshotPatch,
   input: ReconcileSnapshotInput,
-  acceptedMessageIds: ReadonlySet<string>,
+  acceptedMessageIds: Pick<ReadonlySet<string>, "has">,
 ): ReconcileSnapshotPatch {
   // A send that still has an optimistic user-message row belongs to
   // {@link reconcileTurnSettled}, which walks exactly those and states them as
@@ -1769,6 +1776,8 @@ export type ReconcileTurnSettledInput = {
    */
   readonly recoveringActionIds: ReadonlySet<string>;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
+  /** Host membership on the record stream, even for a cold page. */
+  readonly namesMessage?: (messageId: string) => boolean;
   readonly messages: ReadonlyArray<OpenMessage>;
   readonly queue: OpenChatQueueState;
   readonly failedSendRestoration: FailedSendRestorationState | null;
@@ -1884,7 +1893,7 @@ export function reconcileTurnSettled(
       settledAcceptedActionIds: NO_SETTLED_ACCEPTED_IDS,
     };
   }
-  const confirmedMessageIds = confirmedMessageIdsForMessages(input.messages);
+  const confirmedMessageIds = confirmedSendIds(input);
   const stranded = input.pendingUserMessages.filter(
     (message) =>
       !Object.hasOwn(input.pendingActions, message.clientActionId) &&
@@ -1914,7 +1923,11 @@ export function reconcileTurnSettled(
   // message stays in the chat as "Not sent" (`lostSends`).
   const handedBack = stranded.filter(
     (message): message is PendingUserMessage & { restore: ChatSendRestore } =>
-      message.restore !== null,
+      message.restore !== null &&
+      !(
+        input.namesMessage &&
+        input.acceptedActions[message.clientActionId]?.confirmedByHost
+      ),
   );
   const restorable = handedBack.find(
     (message) => !confirmedMessageIds.has(message.messageId),
@@ -2119,19 +2132,18 @@ function queueContainsPendingSend(
   );
 }
 
-/**
- * Extract message ids from a message list. Used to determine which
- * pending actions have been confirmed by the host.
- */
-function confirmedMessageIdsForMessages(
-  messages: ReadonlyArray<OpenMessage>,
-): Set<string> {
-  return new Set(
-    messages.flatMap((message) => {
-      if (message.role === "user") return [message.messageId];
-      return [];
-    }),
+/** Both snapshot and turn settlement must see the same presence evidence. */
+function confirmedSendIds(
+  input: ReconcileSnapshotInput | ReconcileTurnSettledInput,
+): Pick<ReadonlySet<string>, "has"> {
+  const loaded = new Set(
+    input.messages.flatMap((message) =>
+      message.role === "user" ? [message.messageId] : [],
+    ),
   );
+  return {
+    has: (id) => loaded.has(id) || input.namesMessage?.(id) === true,
+  };
 }
 
 /**

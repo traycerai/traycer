@@ -338,7 +338,7 @@ export function validateDesktopReleaseManifest(
   return { ok: true };
 }
 
-// Mirrors `electron-updater@6.8.9`'s `MacUpdater.filterFilesForArch`: on an
+// Mirrors `electron-updater@6.8.12`'s `MacUpdater.filterFilesForArch`: on an
 // arm64 Mac (including Rosetta) arm64 files are preferred when any exist,
 // otherwise every arm64 file is dropped (an x64 Mac can't run an arm64 build).
 // Case-sensitive `arm64` match, matching MacUpdater's own substring test.
@@ -607,7 +607,11 @@ export function desktopReleasesUrl(): string {
 // A resolved desktop feed: the generic exact-release provider for public repos,
 // or the custom authenticated provider for private/staging repos.
 export type DesktopUpdateFeed =
-  | { readonly provider: "generic"; readonly url: string }
+  | {
+      readonly provider: "generic";
+      readonly url: string;
+      readonly useMultipleRangeRequest: false;
+    }
   | PublicReleaseFeedConfig
   | ExactReleaseFeedConfig;
 
@@ -639,6 +643,7 @@ export function buildDesktopReleaseFeed(
     }
     return {
       provider: "generic",
+      useMultipleRangeRequest: false,
       url: `https://github.com/${owner}/${repo}/releases/download/${encodeURIComponent(release.tag)}/`,
     };
   }
@@ -712,7 +717,9 @@ export class PublicDesktopReleaseProvider extends GenericProvider {
     super(
       { provider: "generic", url: options.origin.url, channel: "latest" },
       updater,
-      runtimeOptions,
+      // The CDN returns the entire file for multiple ranges and GitHub rejects
+      // them. Either response makes electron-updater retry the full download.
+      { ...runtimeOptions, isUseMultipleRangeRequest: false },
     );
     this.options = options;
   }

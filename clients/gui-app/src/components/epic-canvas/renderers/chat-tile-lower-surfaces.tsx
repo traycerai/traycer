@@ -1,3 +1,25 @@
+import { OlderComputerNotice } from "./older-computer-notice";
+import {
+  useChatCloneOffer,
+  useMayMoveChat,
+  type ChatOfferSource,
+} from "./use-chat-clone-offer";
+import { CHAT_EDITOR_CLASS } from "@/components/chat/composer/composer-frame";
+import { COMPOSER_EDITOR_CLASSNAME } from "@/components/home/composer/composer-editor-classnames";
+import { ComposerContentRenderer } from "@/components/chat/composer/content-renderer";
+import { normalizeComposerContentWithSelection } from "@/lib/composer/composer-content-normalizer";
+import { containsImageAtoms } from "@/lib/composer/image-atoms";
+import type { JsonContent } from "@traycer/protocol/common/registry";
+import { ImageAttachmentWarning } from "@/components/chat/composer/image-attachment-warning";
+import { useGuiHarnessModelsQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
+import { findSelectedModel } from "@/components/home/data/landing-options";
+import { selectedModelRejectsImageAttachments } from "@/lib/composer/chat-run-settings";
+import {
+  selectComposerDraft,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { useHeldComposerFact } from "@/stores/composer/held-composer-draft";
 import { FirstComposerContext } from "@/components/chat/chat-first-paint";
 import { dropStartupKeysFor } from "@/lib/composer/startup-keys";
 import { PoolComposerActions } from "@/components/composer/pool-composer-actions";
@@ -18,8 +40,10 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Lock, X } from "lucide-react";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -37,16 +61,19 @@ import {
 } from "@/lib/bots-in-tasks/chat-powers";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useHostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
-import { useHostReachability } from "@/hooks/agent/use-host-reachability";
-import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import {
   OlderComputerCloneAction,
   type NoticeChat,
 } from "./older-computer-clone-action";
-import { useChatTileHostLabel } from "./use-chat-tile-host-label";
 import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
-import { CHAT_COMPUTER_RETURN } from "./use-chat-computer-return";
+import { CHAT_COMPUTER_RETURN } from "./published-chat-lock-reason";
+import {
+  PaneActivationFocusIntentContext,
+  usePaneActivationFocusIntent,
+  type PaneActivationFocusIntent,
+} from "@/components/epic-canvas/pane-activation";
 import { MessageBotButton } from "./message-bot-button";
+import { WorkerRoleMenu } from "@/components/chat-role-change/worker-role-menu";
 import {
   ChatReadOnlyReasonContext,
   type ChatReadOnlyReason,
@@ -68,7 +95,6 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { InterviewAnswer } from "@traycer/protocol/persistence/epic/schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
-import type { ChatForkMode } from "@/components/chat/chat-message";
 import {
   type ChatComposerProps,
   type ChatComposerSideChatInput,
@@ -83,6 +109,7 @@ import {
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import { ComposerFocusLayoutContext } from "@/components/home/composer/composer-focus-layout-context";
 import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
+import { AnsweredAbove } from "@/components/chat/segments/answered-above";
 import { SubagentContinueAsChatButton } from "@/components/chat/segments/subagent-continue-as-chat-button";
 import type { SubagentDockView } from "@/components/chat/segments/subagent-open-as-chat";
 import { Badge } from "@/components/ui/badge";
@@ -134,7 +161,11 @@ import {
   useCourierWorking,
 } from "@/components/courier/courier-skin-context";
 import { useIsCourierChat } from "@/components/courier/use-courier-chat";
-import { useCourierComposerSubmit } from "@/components/courier/courier-reply-send";
+import {
+  useCourierComposerSubmit,
+  whenTaken,
+  type ComposerSubmit,
+} from "@/components/courier/courier-reply-send";
 import { heldReplyQuoteOf } from "@/components/courier/courier-reply-quote";
 import { QueueEditReplyQuoteContext } from "@/components/courier/use-reply-quote-edit";
 import {
@@ -169,14 +200,17 @@ import { UnanswerableInterviewNotice } from "@/components/chat/segments/pending-
 import { ComposerSlotApprovalQueue } from "@/components/chat/segments/composer-slot-approval-queue";
 import { useApprovalSettingsReach } from "@/components/chat/segments/use-approval-settings-reach";
 import {
-  ChildRequestStack,
+  ChildRequestSlot,
   OpenRequestsSheetChip,
+  OpenRequestsStepper,
 } from "@/components/chat/open-requests-bar";
 import { OpenRequestsReader } from "@/components/chat/open-requests-reader";
 import {
   OpenRequestsShownContext,
+  leaveRequests,
   useOpenRequestsShown,
   useOpenRequestsShownSlot,
+  useStandingChild,
   type OpenRequestsShown,
 } from "@/components/chat/open-requests-shown";
 import type { AutoModeRuleDraftWorkspace } from "@/lib/auto-mode/auto-mode-rule-copy";
@@ -212,8 +246,8 @@ import {
 } from "@/stores/managed-commands/managed-commands-for-chat";
 import { cn } from "@/lib/utils";
 import {
-  CHAT_STREAM_RECONNECTING_COPY,
   ChatComposerDeliveryStatus,
+  ChatReconnectClock,
 } from "@/components/chat/composer/chat-composer-delivery-status";
 import { ChatComposerOpencodeLineHeld } from "@/components/chat/composer/chat-composer-opencode-line-held";
 import {
@@ -229,6 +263,7 @@ import type {
   UnanswerableInterviewView,
 } from "./chat-tile-types";
 import {
+  approvalAwaitingJudge,
   composerHasBlockingApprovals,
   humanActionableApprovals,
   visibleComposerApprovals,
@@ -334,8 +369,16 @@ export interface ChatLowerAccessState {
    * session, which takes none itself.
    */
   readonly parksEvictedSend?: boolean;
+  readonly awayDraft?: string | null;
   /** The serving host has a copy, not authority over the owner's workspace. */
   readonly isCopy: boolean;
+  /**
+   * Whether the notice in the message box's place offers the move. A published
+   * copy's own tile offers it in the banner above the chat instead.
+   */
+  readonly noticeOffersMove?: boolean;
+  /** The owner's published copy can give way to a live message box. */
+  readonly reserveComposer?: boolean;
   readonly isViewer: boolean;
   /**
    * The chat's sandboxes offer this person Open only. Unlike `isViewer`, a
@@ -395,7 +438,7 @@ function chatSendDisabledHint(
   if (access.readOnlyNotice !== null) return access.readOnlyNotice;
   if (access.isViewer)
     return `You have view-only access to this ${chatNoun(chatKind)}`;
-  return CHAT_STREAM_RECONNECTING_COPY;
+  return "Wait for the chat to reconnect, then try again.";
 }
 
 export interface ChatLowerTurnState {
@@ -451,9 +494,6 @@ export interface ChatLowerInterviewState {
     reason: string,
     draftAnswers: ReadonlyArray<InterviewAnswer> | undefined,
   ) => string | null;
-  // Branch the chat at the pending question (see ChatForkMode). null when the
-  // pending interview has no stable fork boundary.
-  readonly onFork: ((mode: ChatForkMode) => void) | null;
   /** External jump targeting the pending composer card, or null when none. */
   readonly highlightedBlockId: string | null;
   /** Advances on each jump so a repeat to the same card restarts the pulse. */
@@ -508,6 +548,7 @@ export interface ChatLowerComposerState {
   readonly runWorkingDirectory: string | null;
   readonly fallbackToGlobalMentionRoots: boolean;
   readonly currentEpicId: string;
+  readonly tabBlockedRef?: ChatComposerProps["tabBlockedRef"];
   readonly onSubmitMessage: (
     input: ChatComposerSubmitInput,
   ) => boolean | Promise<boolean>;
@@ -775,11 +816,13 @@ const ChatLowerInteractionSurfacesBody = memo(
     // Read here rather than inside the dock: the same counts decide the dock's
     // Background section and the spacing of everything below it. Scoped to the
     // tile's bound host - that is the host the tile opened the session under,
-    // and a same-id chat on another machine is a different agent.
+    // and a same-id chat on another machine is a different agent. A copy opened
+    // no session, so one held there under its id is not this chat's.
+    const sessionHostId = props.access.isCopy ? null : props.hostId;
     const runningManagedCommands = useRunningManagedCommandsForChat({
       epicId: props.epicId,
       chatId: props.chatId,
-      hostId: props.hostId,
+      hostId: sessionHostId,
     });
     const runningManagedCommandCount = runningManagedCommands.length;
     // A second read rather than a bigger first one: the sets overlap, so this is
@@ -790,7 +833,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const heldManagedCommands = useHeldManagedCommandsForChat({
       epicId: props.epicId,
       chatId: props.chatId,
-      hostId: props.hostId,
+      hostId: sessionHostId,
     });
     const heldManagedCommandCount = heldManagedCommands.length;
     // A third read of the same slice, for the one thing the running list cannot
@@ -801,7 +844,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const managedCommands = useManagedCommandsForChat(
       props.epicId,
       props.chatId,
-      props.hostId,
+      sessionHostId,
     );
     const backgroundFailureToken = useMemo(
       () => failedManagedCommandPulseToken(managedCommands),
@@ -812,7 +855,7 @@ const ChatLowerInteractionSurfacesBody = memo(
     const portForwards = usePortForwardsForChat({
       epicId: props.epicId,
       chatId: props.chatId,
-      hostId: props.hostId,
+      hostId: sessionHostId,
     });
     const portForwardCount = portForwards.length;
     const backgroundVisible = chatBackgroundSectionVisible({
@@ -1015,7 +1058,7 @@ const ChatLowerInteractionSurfacesBody = memo(
               model={composerModel}
               layout={approvalLayout}
             />
-            <ChildRequestStackSlot shown={requestsShown} />
+            <ChildRequestSurface shown={requestsShown} />
             {/* Hidden, never unmounted, under a subagent's conversation (see
             `subagentView`) and on the focus layout: the dock holds state a remount would lose - which
             panel is open, where it is scrolled, the Background rows' own
@@ -1301,7 +1344,8 @@ function RuntimeGatedApprovalSurface(props: {
   readonly layout: ComposerSurfaceLayout;
 }): ReactNode {
   const { model, layout } = props;
-  // A bot's chat answers approvals in the same queue as any chat.
+  // A bot's chat answers approvals in the same queue as any chat; a worker's
+  // are answered in the chat above it.
   if (
     !model.runtime.snapshotLoaded ||
     model.access.isViewer ||
@@ -1309,22 +1353,39 @@ function RuntimeGatedApprovalSurface(props: {
   ) {
     return null;
   }
+  const judging = model.approvals.pendingApprovals.filter(
+    approvalAwaitingJudge,
+  );
+  const queues = (
+    fileEdits: ReadonlyArray<ChatFileEditApprovalState>,
+    approvals: ReadonlyArray<ChatApprovalState>,
+  ): ReactNode => (
+    <PendingApprovalQueues
+      pendingFileEditApprovals={fileEdits}
+      pendingApprovals={approvals}
+      canAct={model.access.canAct}
+      onFileEditDecision={model.approvals.onFileEditDecision}
+      onApprovalDecision={model.approvals.onApprovalDecision}
+      highlightedApprovalId={model.approvals.highlightedApprovalId}
+      highlightedGeneration={model.approvals.highlightedGeneration}
+      ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
+      onOpenSettings={model.approvals.onOpenSettings}
+    />
+  );
   return (
     <ComposerSlotShell
       topSpacing={layout.topSpacing}
       bottomSpacing={layout.slotBottomSpacing}
     >
-      <PendingApprovalQueues
-        pendingFileEditApprovals={model.approvals.pendingFileEditApprovals}
-        pendingApprovals={model.approvals.pendingApprovals}
-        canAct={model.access.canAct}
-        onFileEditDecision={model.approvals.onFileEditDecision}
-        onApprovalDecision={model.approvals.onApprovalDecision}
-        highlightedApprovalId={model.approvals.highlightedApprovalId}
-        highlightedGeneration={model.approvals.highlightedGeneration}
-        ruleDraftWorkspace={model.approvals.ruleDraftWorkspace}
-        onOpenSettings={model.approvals.onOpenSettings}
-      />
+      <AnsweredAbove
+        waiting={model.hasPendingApprovals}
+        kept={judging.length === 0 ? null : queues([], judging)}
+      >
+        {queues(
+          model.approvals.pendingFileEditApprovals,
+          model.approvals.pendingApprovals,
+        )}
+      </AnsweredAbove>
     </ComposerSlotShell>
   );
 }
@@ -1559,8 +1620,58 @@ const ChatComposerRegion = memo(function ChatComposerRegion(props: {
   readonly layout: ComposerSurfaceLayout;
 }): ReactNode {
   const { model, layout } = props;
-  return <ComposerSurface model={model} layout={layout} />;
+  const regionRef = useRef<HTMLDivElement>(null);
+  const focusIntent = useFocusStaysAsBoxComes(
+    regionRef,
+    model.access.messageInput,
+  );
+  return (
+    <div ref={regionRef} className="contents">
+      <PaneActivationFocusIntentContext value={focusIntent}>
+        <ComposerSurface model={model} layout={layout} />
+      </PaneActivationFocusIntentContext>
+    </div>
+  );
 });
+
+/**
+ * Keeps the message box from taking the focus by itself when it comes for a
+ * chat that was a worker until then, and the focus is elsewhere.
+ */
+function useFocusStaysAsBoxComes(
+  regionRef: RefObject<HTMLDivElement | null>,
+  boxOpen: boolean,
+): PaneActivationFocusIntent {
+  const parentIntent = usePaneActivationFocusIntent();
+  // The bar without another reason is the worker's.
+  const isWorker = useContext(ChatReadOnlyReasonContext) === null && !boxOpen;
+  const wasWorkerRef = useRef(false);
+  const focusElsewhereRef = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    focusElsewhereRef.current =
+      boxOpen && wasWorkerRef.current
+        ? focusedOutside(regionRef.current)
+        : null;
+    wasWorkerRef.current = isWorker;
+  }, [boxOpen, isWorker, regionRef]);
+  return useMemo(
+    () => ({
+      mark: parentIntent.mark,
+      shouldYieldAutoFocus: () =>
+        parentIntent.shouldYieldAutoFocus() ||
+        (focusElsewhereRef.current !== null &&
+          focusElsewhereRef.current === document.activeElement),
+    }),
+    [parentIntent],
+  );
+}
+
+/** What has the focus outside `region`: not the page, nor a pane around it. */
+function focusedOutside(region: Element | null): Element | null {
+  const active = document.activeElement;
+  if (region === null || active === null) return null;
+  return active.contains(region) || region.contains(active) ? null : active;
+}
 
 /**
  * What takes the composer's place: the chat's state line (with the pool's
@@ -1582,12 +1693,20 @@ function composerStandIn(
           notice={stateLine.line}
           actions={stateLine.actions}
         />
-        {showPoolActions ? <PoolChatActions model={model} /> : null}
+        {showPoolActions ? (
+          <PoolChatActions model={model} changeHost={null} />
+        ) : null}
       </ComposerSlotShell>
     );
   }
   if (showPoolActions) {
     const explanation = poolActionsExplanation(model, layout);
+    const actions = (
+      <PoolChatActions
+        model={model}
+        changeHost={<ChatChangeHost model={model} size="default" />}
+      />
+    );
     return (
       <>
         {explanation}
@@ -1595,7 +1714,11 @@ function composerStandIn(
           topSpacing={explanation === null ? layout.topSpacing : "connected"}
           bottomSpacing="normal"
         >
-          <PoolChatActions model={model} />
+          {explanation === null && model.access.reserveComposer ? (
+            <ComposerPlaceholder reserve={model}>{actions}</ComposerPlaceholder>
+          ) : (
+            actions
+          )}
         </ComposerSlotShell>
       </>
     );
@@ -1629,9 +1752,8 @@ function poolActionsExplanation(
     <AgentChatNotice
       topSpacing={layout.topSpacing}
       turn={model.turn}
-      chat={noticeChatOf(model)}
+      model={model}
       workspace={null}
-      onRetryAccess={model.access.onRetryAccess}
     />
   );
 }
@@ -1706,7 +1828,7 @@ function resolveComposerStandIn(input: {
   readonly stateLine: ChatStateLine | null;
   readonly poolActionsReplaceComposer: boolean;
 }): ReactNode {
-  if (input.liveMoving) return null;
+  if (input.liveMoving || input.model.access.awayDraft) return null;
   return composerStandIn(
     input.model,
     input.layout,
@@ -1807,9 +1929,8 @@ function ComposerSurface(props: {
           <AgentChatNotice
             topSpacing="connected"
             turn={model.turn}
-            chat={noticeChatOf(model)}
+            model={model}
             workspace={model.composer.workspaceControls}
-            onRetryAccess={model.access.onRetryAccess}
           />
         )}
       </>
@@ -1830,9 +1951,8 @@ function ComposerSurface(props: {
           <AgentChatNotice
             topSpacing={belowSpacing}
             turn={model.turn}
-            chat={noticeChatOf(model)}
+            model={model}
             workspace={null}
-            onRetryAccess={model.access.onRetryAccess}
           />
         ) : null}
         <ComposerSlotShell
@@ -1848,7 +1968,6 @@ function ComposerSurface(props: {
             isBusy={model.interview.isBusy}
             onSubmit={answerable ? model.interview.onAnswer : null}
             onSkip={answerable ? model.interview.onSkip : null}
-            onFork={model.access.canAct ? model.interview.onFork : null}
             epicId={model.composer.currentEpicId}
             hostId={tabHostId}
             navigationHighlighted={
@@ -1885,9 +2004,8 @@ function ComposerSurface(props: {
         <AgentChatNotice
           topSpacing={belowSpacing}
           turn={model.turn}
-          chat={noticeChatOf(model)}
+          model={model}
           workspace={model.composer.workspaceControls}
-          onRetryAccess={model.access.onRetryAccess}
         />
       </>
     );
@@ -1902,28 +2020,29 @@ function ComposerSurface(props: {
 }
 
 /**
- * The child agents' open permission cards, in a slot of their own above the
- * dock's line; none on a phone, nor while the requests' list is open, where
- * their rows in that list open them.
+ * The child agent's open permission that stands above the dock's line
+ * (`useStandingChild`); none while the requests' list is open. One just answered
+ * stays for its moment, when it was the last one open too.
  */
-function ChildRequestStackSlot(props: {
+function ChildRequestSurface(props: {
   readonly shown: OpenRequestsShown | null;
 }): ReactNode {
-  const phone = useIsMobileViewport();
+  const child = useStandingChild();
   const { shown } = props;
-  if (phone || shown === null || shown.line.list !== null) return null;
-  if (!shown.entries.some((entry) => entry.child !== null)) return null;
+  if (child === null || (shown !== null && shown.line.list !== null)) {
+    return null;
+  }
   return (
     <ComposerSlotShell topSpacing="normal" bottomSpacing="none">
-      <ChildRequestStack entries={shown.entries} />
+      <ChildRequestSlot entry={child} />
     </ComposerSlotShell>
   );
 }
 
 /**
- * The dock's line where the dock is not drawn: a bot's working line, and the
- * open requests' chip at its end, which lists them in a sheet. Nothing when
- * it has neither.
+ * The dock's line where the dock is not drawn: a bot's working line, and at
+ * its end the open requests' chip, which lists them in a sheet, with their
+ * arrows. Nothing when it has neither.
  */
 function DocklessLine(props: {
   readonly courier: CourierLine | null;
@@ -1940,7 +2059,10 @@ function DocklessLine(props: {
           </div>
         )}
         {requests === null ? null : (
-          <OpenRequestsSheetChip entries={requests.entries} />
+          <span className="inline-flex items-center">
+            <OpenRequestsSheetChip entries={requests.entries} />
+            <OpenRequestsStepper entries={requests.entries} />
+          </span>
         )}
       </div>
     </ComposerSlotShell>
@@ -2001,6 +2123,112 @@ function useStartupKeysOnRefusal(model: ComposerSurfaceModel): void {
   }, [tile, refused]);
 }
 
+// A published copy can only use what this computer already knows. Never
+// wake a harness or fetch an attachment to measure a draft.
+function DraftImageWarning({
+  hostId,
+  settings,
+}: {
+  readonly hostId: string;
+  readonly settings: ChatRunSettings;
+}) {
+  const client = useHostClientForHostId(hostId);
+  const catalog = useGuiHarnessModelsQueryForClient(
+    client,
+    settings.harnessId,
+    null,
+    { enabled: false, subscribed: true, profileId: settings.profileId ?? null },
+  );
+  const selected = findSelectedModel(catalog.data?.models ?? [], {
+    harnessId: settings.harnessId,
+    profileId: settings.profileId ?? null,
+    modelSlug: settings.model,
+  });
+  return selectedModelRejectsImageAttachments(selected) ? (
+    <ImageAttachmentWarning />
+  ) : null;
+}
+
+const draftDocument = (content: JsonContent): JsonContent => content;
+
+// Lay out the saved document in the editor's column without mounting an editor.
+// The toolbar takes 11.5 spacing units, the gap 3 and the workspace row 7
+// plus two borders. The editor itself supplies the minimum and the scroll cap.
+function DraftSpace({ model }: { readonly model: ComposerSurfaceModel }) {
+  const address = noticeChatOf(model);
+  const held = useHeldComposerFact(address, draftDocument);
+  const saved = useComposerDraftStore(
+    (state) => selectComposerDraft(state.drafts, address)?.content,
+  );
+  const draft = held ?? saved;
+  const content = useMemo(
+    () =>
+      draft === undefined
+        ? null
+        : normalizeComposerContentWithSelection(draft, null).content,
+    [draft],
+  );
+  const images = useMemo(
+    () => content !== null && containsImageAtoms(content),
+    [content],
+  );
+  const settings =
+    model.composer.sessionSettingsSeed ?? model.composer.fallbackSettingsSeed;
+  return (
+    <div
+      aria-hidden="true"
+      inert
+      className="invisible col-start-1 row-start-1 min-w-0"
+    >
+      <div className="px-4 pt-4 pb-[calc(--spacing(21.5)+2px)]">
+        {images ? <div className="h-14 mb-2" /> : null}
+        <div
+          data-composer-draft-space=""
+          className={cn(COMPOSER_EDITOR_CLASSNAME, CHAT_EDITOR_CLASS)}
+        >
+          {content === null ? null : (
+            <ComposerContentRenderer
+              content={content}
+              variant="draft"
+              testId={undefined}
+              className={undefined}
+            />
+          )}
+        </div>
+      </div>
+      {images && settings !== null ? (
+        <DraftImageWarning hostId={model.ownerHostId} settings={settings} />
+      ) : null}
+    </div>
+  );
+}
+
+function ComposerPlaceholder(props: {
+  readonly reserve: ComposerSurfaceModel | "empty" | null;
+  readonly children: ReactNode;
+}) {
+  const focusLayout = useContext(ComposerFocusLayoutContext);
+  const reserve = focusLayout ? null : props.reserve;
+  const notice = (
+    <div className="col-start-1 row-start-1 flex min-w-0 flex-col justify-end gap-3">
+      {props.children}
+    </div>
+  );
+  if (reserve === null) return notice;
+  if (reserve === "empty")
+    return (
+      <div className="flex min-h-[calc(--spacing(34.5)+2px)] flex-col justify-end">
+        {notice}
+      </div>
+    );
+  return (
+    <div className="grid grid-cols-1">
+      <DraftSpace model={reserve} />
+      {notice}
+    </div>
+  );
+}
+
 /**
  * The composer slot of a chat that takes no person's message: an agent's chat,
  * one read-only while the task's chats are updated, or one on an older
@@ -2013,26 +2241,30 @@ function useStartupKeysOnRefusal(model: ComposerSurfaceModel): void {
 function AgentChatNotice(props: {
   readonly topSpacing: ChatLowerSurfaceTopSpacing;
   readonly turn: ChatLowerTurnState | null;
-  /** The chat the notice stands for, which an older computer's Clone copies. */
-  readonly chat: NoticeChat;
+  readonly model: ComposerSurfaceModel;
   /** Where the chat runs, under the notice; `null` where a card follows it. */
   readonly workspace: ReactNode;
-  readonly onRetryAccess: (() => void) | undefined;
 }): ReactNode {
-  const { turn } = props;
+  const { turn, model } = props;
+  const chat = noticeChatOf(model);
   const status = turn?.activeTurnStatus ?? null;
   const migrationReason = useContext(ChatReadOnlyReasonContext);
   const chatKind = useTileChatTitleKind();
   const notice =
     migrationReason === "task-moving" ? (
-      <TaskMovingNotice epicId={props.chat.epicId} />
+      <TaskMovingNotice epicId={chat.epicId} />
     ) : (
       readOnlyChatNotice(migrationReason, chatKind)
     );
+  let reserve: ComposerSurfaceModel | "empty" | null = null;
+  if (props.workspace !== null) {
+    if (model.access.reserveComposer) reserve = model;
+    else if (migrationReason === "updating") reserve = "empty";
+  }
   const olderHostId = olderNoticeHostId(migrationReason);
   return (
     <ComposerSlotShell topSpacing={props.topSpacing} bottomSpacing="normal">
-      <div className="flex flex-col gap-3">
+      <ComposerPlaceholder reserve={reserve}>
         <ReadOnlyComposerNotice
           notice={notice}
           actions={
@@ -2054,9 +2286,9 @@ function AgentChatNotice(props: {
               <AgentChatReasonActions
                 migrationReason={migrationReason}
                 chatKind={chatKind}
-                chat={props.chat}
+                chat={chat}
                 olderHostId={olderHostId}
-                onRetryAccess={props.onRetryAccess}
+                onRetryAccess={model.access.onRetryAccess}
               />
             </>
           }
@@ -2064,7 +2296,7 @@ function AgentChatNotice(props: {
         {props.workspace === null ? null : (
           <ComposerReadonlyWorkspaceModeRow workspaceSlot={props.workspace} />
         )}
-      </div>
+      </ComposerPlaceholder>
     </ComposerSlotShell>
   );
 }
@@ -2081,7 +2313,13 @@ function AgentChatReasonActions(props: {
     return (
       <>
         <OlderComputerClone chat={chat} hostId={null} />
-        <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
+        {/* On a phone, or in a bar narrower than 36rem (a split pane), the
+            sentence keeps the bar's width and these take a line of their own
+            under it, at the right. */}
+        <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:basis-full @max-[36rem]/read-only-notice:basis-full">
+          <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
+          <WorkerRoleMenu chatId={chat.chatId} />
+        </div>
       </>
     );
   }
@@ -2208,7 +2446,7 @@ function readOnlyChatNotice(
   if (reason === "access-unconfirmed") return unconfirmedAccessNotice(chatKind);
   if (reason === "access-unavailable") return unavailableAccessNotice(chatKind);
   if (reason === "task-moving") return TASK_MOVING_MESSAGE;
-  return <OlderComputerNotice hostId={reason.hostId} />;
+  return <OlderComputerNotice hostId={reason.hostId} chatKind={chatKind} />;
 }
 
 /** A moving task's chat, naming where the task goes. */
@@ -2216,19 +2454,6 @@ function TaskMovingNotice(props: { readonly epicId: string }): ReactNode {
   const toName = useTaskMoveFreeze(props.epicId)?.toName ?? null;
   if (toName === null) return TASK_MOVING_MESSAGE;
   return `This task is moving to ${toName}. You can message its bots when it is done.`;
-}
-
-/**
- * What a chat on an older computer says, naming that computer. Named here, and
- * only while it shows, so no other chat asks after its host's name.
- */
-function OlderComputerNotice(props: { readonly hostId: string }): ReactNode {
-  const reachability = useHostReachability(props.hostId);
-  const chatKind = useTileChatTitleKind();
-  return olderComputerNotice(
-    useChatTileHostLabel(reachability, props.hostId),
-    chatKind,
-  );
 }
 
 /** Report for a chat that could not be checked. */
@@ -2297,35 +2522,74 @@ function poolActionsForChat(
   return stateLine.allowsPoolActions;
 }
 
-function PoolChatActions(props: {
+function offerSourceOf(model: ComposerSurfaceModel): ChatOfferSource {
+  return {
+    epicId: model.composer.currentEpicId,
+    chatId: model.composer.nodeId,
+    tabId: model.viewTabId,
+    sourceHostId: model.ownerHostId,
+    sourceOwnerUserId: model.access.ownerUserId ?? undefined,
+  };
+}
+
+/** Change host in the message box's place, for whoever may move the chat. */
+function ChatChangeHost(props: {
   readonly model: ComposerSurfaceModel;
+  readonly size: "default" | "xs";
+}): ReactNode {
+  const chat = offerSourceOf(props.model);
+  const { sourceTitle, sourceOwnerUserId } = useChatCloneOffer(chat);
+  const moves = useMayMoveChat(chat, sourceOwnerUserId);
+  const open = useOpenChangeHost();
+  if (!moves) return null;
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size={props.size}
+      onClick={() => open({ chat, name: sourceTitle, pickedHostId: null })}
+    >
+      Change host
+    </Button>
+  );
+}
+
+function PoolChatActions(props: {
+  readonly compact?: boolean;
+  readonly model: ComposerSurfaceModel;
+  /** `null` where the line above it already offers the move, or nobody may. */
+  readonly changeHost: ReactNode;
 }): ReactNode {
   const { viewTabId, ownerHostId, composer } = props.model;
   const { currentEpicId, nodeId } = composer;
   return (
-    <PoolComposerActions
-      epicId={currentEpicId}
-      surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
-      watchPlacement={null}
-      originatingChatHostId={ownerHostId}
-      releaseNamedHost={() => {
-        releaseHeldNewBotHost(currentEpicId);
-        return true;
-      }}
-      releaseNamedHostOnConnect={null}
-      afterSandboxReady={null}
-      place={(hostId) => {
-        const tabs = useEpicCanvasStore.getState();
-        if (
-          tabs.openTabOrder.includes(viewTabId) &&
-          tabs.tabsById[viewTabId]?.epicId === currentEpicId
-        ) {
-          useSurfaceHostSelectionStore
-            .getState()
-            .setSelection(newBotSurfaceKey(currentEpicId), hostId);
-        }
-      }}
-    />
+    <div className="flex flex-wrap items-center gap-2">
+      {props.changeHost}
+      <PoolComposerActions
+        compact={props.compact === true}
+        epicId={currentEpicId}
+        surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
+        watchPlacement={null}
+        originatingChatHostId={ownerHostId}
+        releaseNamedHost={() => {
+          releaseHeldNewBotHost(currentEpicId);
+          return true;
+        }}
+        releaseNamedHostOnConnect={null}
+        afterSandboxReady={null}
+        place={(hostId) => {
+          const tabs = useEpicCanvasStore.getState();
+          if (
+            tabs.openTabOrder.includes(viewTabId) &&
+            tabs.tabsById[viewTabId]?.epicId === currentEpicId
+          ) {
+            useSurfaceHostSelectionStore
+              .getState()
+              .setSelection(newBotSurfaceKey(currentEpicId), hostId);
+          }
+        }}
+      />
+    </div>
   );
 }
 
@@ -2343,9 +2607,8 @@ function ViewerComposerSurface(props: {
       <AgentChatNotice
         topSpacing={layout.topSpacing}
         turn={null}
-        chat={noticeChatOf(model)}
+        model={model}
         workspace={model.composer.workspaceControls}
-        onRetryAccess={model.access.onRetryAccess}
       />
     );
   }
@@ -2358,20 +2621,32 @@ function ViewerComposerSurface(props: {
   }
   return (
     <ComposerSlotShell topSpacing={layout.topSpacing} bottomSpacing="normal">
-      <div className="flex flex-col gap-3">
+      <ComposerPlaceholder
+        reserve={model.access.reserveComposer ? model : null}
+      >
         <ReadOnlyComposerNotice
           notice={model.access.readOnlyNotice}
           actions={
-            assistantTask ||
-            model.access.readOnlyNotice === CHAT_COMPUTER_RETURN ? null : (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={model.composer.onClone}
-              >
-                Clone
-              </Button>
+            model.access.readOnlyNotice?.startsWith(CHAT_COMPUTER_RETURN) ===
+            true ? null : (
+              // Two buttons go under the sentence in a narrow bar, as a
+              // worker's do. One stays beside it.
+              <div className="flex shrink-0 justify-end gap-2 empty:hidden max-md:has-[button+button]:basis-full @max-[36rem]/read-only-notice:has-[button+button]:basis-full">
+                {model.access.noticeOffersMove === true &&
+                model.access.readOnlyNotice !== null ? (
+                  <ChatChangeHost model={model} size="xs" />
+                ) : null}
+                {assistantTask ? null : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    onClick={model.composer.onClone}
+                  >
+                    Clone
+                  </Button>
+                )}
+              </div>
             )
           }
         />
@@ -2380,7 +2655,7 @@ function ViewerComposerSurface(props: {
             workspaceSlot={model.composer.workspaceControls}
           />
         )}
-      </div>
+      </ComposerPlaceholder>
     </ComposerSlotShell>
   );
 }
@@ -2424,6 +2699,7 @@ function composerSendGate(
 type ChatLiveMoveComposerBanner =
   | {
       readonly kind: "moving";
+      readonly carriedSettings: ChatRunSettings | null;
       readonly targetLabel: string | null;
     }
   | {
@@ -2473,12 +2749,14 @@ function useChatLiveMoveComposerState(
   ) {
     return {
       kind: "moving",
+      carriedSettings: liveMove.carriedSettings,
       targetLabel: liveMove.targetLabel ?? hostLabel,
     };
   }
   if (remoteTransfer) {
     return {
       kind: "moving",
+      carriedSettings: null,
       targetLabel: hostLabel,
     };
   }
@@ -2607,6 +2885,7 @@ function ChatLiveMoveComposerNotice(props: {
 }
 
 function resolveComposerSendState(input: {
+  readonly draftOnly: boolean;
   readonly awaitsAccess: boolean;
   readonly sendGate: {
     readonly disabled: boolean;
@@ -2622,7 +2901,7 @@ function resolveComposerSendState(input: {
   readonly sendDisabledNotice: "toast" | "tooltip";
 } {
   const isLiveMoving = input.liveMoveBanner?.kind === "moving";
-  const locked = isLiveMoving;
+  const locked = isLiveMoving || input.draftOnly;
   let sendDisabledHint: string | null = null;
   if (input.liveMoveBanner?.kind === "moving") {
     sendDisabledHint = movingStatusCopy(input.liveMoveBanner.targetLabel);
@@ -2639,6 +2918,122 @@ function resolveComposerSendState(input: {
         ? "tooltip"
         : "toast",
   };
+}
+
+function AwayChatActions({
+  model,
+  visible,
+  onCloningChange,
+}: {
+  readonly model: ComposerSurfaceModel;
+  readonly visible: boolean;
+  readonly onCloningChange: (cloning: boolean) => void;
+}) {
+  const chat = offerSourceOf(model);
+  const { offer, sourceTitle, sourceOwnerUserId } = useChatCloneOffer(chat);
+  const moves = useMayMoveChat(chat, sourceOwnerUserId);
+  const open = useOpenChangeHost();
+  const changeHost = (): void =>
+    open({ chat, name: sourceTitle, pickedHostId: null });
+  useLayoutEffect(() => {
+    onCloningChange(offer.cloning);
+  }, [offer.cloning, onCloningChange]);
+  if (!visible) return model.composer.workspaceControls;
+  return (
+    // Match the host selector's seven spacing units and two borders.
+    <div className="col-span-full flex min-h-[calc(1.75rem+2px)] min-w-0 items-center">
+      {!offer.hasOtherComputer ? (
+        <PoolChatActions
+          model={model}
+          compact
+          changeHost={
+            moves ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={changeHost}
+              >
+                Change host
+              </Button>
+            ) : null
+          }
+        />
+      ) : (
+        <Button
+          type="button"
+          size="sm"
+          disabled={offer.cloning}
+          onClick={moves ? changeHost : offer.clone}
+        >
+          {moves ? "Change host" : "Clone"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function chatEditorState(
+  model: ComposerSurfaceModel,
+  chatKind: ChatTitleKind,
+  liveMoveBanner: ChatLiveMoveComposerBanner | null,
+  held: boolean,
+) {
+  // A move banner takes the status line, never the right to send.
+  const draftOnly = (model.access.awayDraft ?? null) !== null;
+  const away =
+    liveMoveBanner === null ? (model.access.awayDraft ?? null) : null;
+  const returning =
+    away !== null &&
+    model.access.readOnlyNotice?.startsWith(CHAT_COMPUTER_RETURN) === true;
+  const sendState = resolveComposerSendState({
+    draftOnly,
+    awaitsAccess: model.runtime.awaitsAccess !== undefined,
+    sendGate: composerSendGate(model, chatKind, held || draftOnly),
+    liveMoveBanner,
+    sandboxSendRefusal: model.access.sandboxSendRefusal,
+  });
+  return {
+    away,
+    returning: returning ? CHAT_COMPUTER_RETURN : null,
+    draftOnly,
+    showActions: away !== null && !returning,
+    sendState,
+  };
+}
+
+function useComposerWorkspaceControls(
+  model: ComposerSurfaceModel,
+  showActions: boolean,
+) {
+  // The target can still be creating the clone when the source returns.
+  // Keep the offer mounted until its reply, even under the normal controls.
+  const [cloning, setCloning] = useState(false);
+  if (!showActions && !cloning) return model.composer.workspaceControls;
+  return (
+    <AwayChatActions
+      model={model}
+      visible={showActions}
+      onCloningChange={setCloning}
+    />
+  );
+}
+
+function chatComposerSeed(
+  model: ComposerSurfaceModel,
+  liveMoveBanner: ChatLiveMoveComposerBanner | null,
+) {
+  // Only the locked box borrows the source picker. Even a blank destination
+  // snapshot supersedes it and chooses its own defaults.
+  const waitingForSettings =
+    !model.runtime.snapshotLoaded && model.runtime.opening !== true;
+  const settingsSeed =
+    model.queue.editingItem?.settings ??
+    model.composer.sessionSettingsSeed ??
+    (waitingForSettings && liveMoveBanner?.kind === "moving"
+      ? liveMoveBanner.carriedSettings
+      : null);
+  return { settingsSeed, waitingForSettings };
 }
 
 function LiveChatComposer(props: {
@@ -2660,25 +3055,30 @@ function LiveChatComposer(props: {
   const sandboxSays = useContext(ChatSandboxLineContext);
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const chatKind = useTileChatTitleKind();
-  const sendGate = composerSendGate(model, chatKind, props.heldForComposition);
+  const { away, returning, showActions, draftOnly, sendState } =
+    chatEditorState(model, chatKind, liveMoveBanner, props.heldForComposition);
+  const workspaceControls = useComposerWorkspaceControls(model, showActions);
   const accessWait = model.runtime.awaitsAccess;
-  const sendState = resolveComposerSendState({
-    awaitsAccess: accessWait !== undefined,
-    sendGate,
-    liveMoveBanner,
-    sandboxSendRefusal: model.access.sandboxSendRefusal,
-  });
   const chatId = model.composer.nodeId;
   const editingQueuedMessage = model.queue.editingItem !== null;
   const replyKey = useMemo(
     () => ({ hostId: tabHostId, chatId }),
     [chatId, tabHostId],
   );
-  const onSubmitMessage = useCourierComposerSubmit({
+  const requestsSlot = useContext(OpenRequestsShownContext);
+  const submit = useCourierComposerSubmit({
     replyKey,
     editingQueuedMessage,
     submit: model.composer.onSubmitMessage,
   });
+  // A message sent is the person going on with the chat, not its requests.
+  const onSubmitMessage = useCallback<ComposerSubmit>(
+    (input) =>
+      whenTaken(submit(input), () => {
+        if (!editingQueuedMessage) leaveRequests(requestsSlot);
+      }),
+    [editingQueuedMessage, requestsSlot, submit],
+  );
   // A queued reply's quote is held out of the message box while it is edited
   // and drawn above it; the tile's save puts it back.
   const queueEditReplyQuote = useMemo(
@@ -2738,7 +3138,8 @@ function LiveChatComposer(props: {
           ownerUserId={model.access.ownerUserId ?? undefined}
         />
         <ChatComposerDeliveryStatus
-          hideReconnecting={sandboxSays || isLiveMoving}
+          offlineComputer={away}
+          returning={returning}
         />
         <ChatComposerOpencodeLineHeld />
       </>
@@ -2747,7 +3148,8 @@ function LiveChatComposer(props: {
       accessPending,
       chatId,
       focusLayout,
-      isLiveMoving,
+      away,
+      returning,
       keptAutoLate,
       liveMoveBanner,
       model.access.ownerUserId,
@@ -2755,9 +3157,12 @@ function LiveChatComposer(props: {
       model.composer.currentEpicId,
       model.composer.onContinueOnTeamHosts,
       onRetryAccess,
-      sandboxSays,
       tabHostId,
     ],
+  );
+  const { settingsSeed, waitingForSettings } = chatComposerSeed(
+    model,
+    liveMoveBanner,
   );
   const composer = (
     <ChatComposerInSlot
@@ -2769,6 +3174,7 @@ function LiveChatComposer(props: {
       sendDisabledHint={sendState.sendDisabledHint}
       sendDisabledNotice={sendState.sendDisabledNotice}
       sandboxSendRefusal={model.access.sandboxSendRefusal}
+      tabBlockedRef={model.composer.tabBlockedRef}
       onStartSandbox={model.access.onStartSandbox}
       awaitsAccess={accessWait}
       mentionRoots={model.composer.mentionRoots}
@@ -2776,9 +3182,8 @@ function LiveChatComposer(props: {
       fallbackToGlobalMentionRoots={model.composer.fallbackToGlobalMentionRoots}
       currentEpicId={model.composer.currentEpicId}
       viewTabId={model.viewTabId}
-      settingsSeed={
-        model.queue.editingItem?.settings ?? model.composer.sessionSettingsSeed
-      }
+      settingsSeed={settingsSeed}
+      previewSettings={waitingForSettings}
       fallbackSettingsSeed={model.composer.fallbackSettingsSeed}
       defaultsSignedOutAccount={model.composer.defaultsSignedOutAccount}
       onSubmitMessage={sendState.locked ? null : onSubmitMessage}
@@ -2812,9 +3217,9 @@ function LiveChatComposer(props: {
       queueEditChangesWorkspace={model.queue.editChangesWorkspace}
       queueEditFoldersBlocked={model.queue.editFoldersBlocked}
       hasPendingApprovals={props.hasPendingApprovals}
-      stopDisabled={model.turn.stopDisabled}
-      onStopTurn={model.turn.onStopTurn}
-      workspaceControls={model.composer.workspaceControls}
+      stopDisabled={draftOnly || model.turn.stopDisabled}
+      onStopTurn={draftOnly ? null : model.turn.onStopTurn}
+      workspaceControls={workspaceControls}
       workspaceAvailability={model.composer.workspaceAvailability}
       providerFallback={model.providerFallback}
       topSpacing={props.topSpacing}
@@ -2824,7 +3229,12 @@ function LiveChatComposer(props: {
   );
   return (
     <QueueEditReplyQuoteContext value={queueEditReplyQuote}>
-      {composer}
+      <ChatReconnectClock
+        key={chatId}
+        hideReconnecting={sandboxSays || isLiveMoving}
+      >
+        {composer}
+      </ChatReconnectClock>
     </QueueEditReplyQuoteContext>
   );
 }

@@ -938,6 +938,7 @@ function buildFakeBridge(
       getSaveLogins: async () => true,
       setSaveLogins: async (enabled) => enabled,
       forgetLogins: async () => true,
+      registerDirectLoginRemoval: () => ({ dispose: () => undefined }),
       closeRealTabsOfTask: async () => undefined,
       clearSavedLoginSite: async () => true,
       onFindChange: (_handler) => ({ dispose: () => undefined }),
@@ -988,6 +989,7 @@ function buildFakeBridge(
       getHostControllerStatus: async () => {
         throw new Error("getHostControllerStatus not used in test");
       },
+      reopenForHostUpdate: vi.fn(async () => undefined),
       convergeReady: async () => {
         throw new Error("convergeReady not used in test");
       },

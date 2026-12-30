@@ -14,8 +14,8 @@ import type { TaskBotSummary } from "./task-bots-model";
 export interface TaskRailBots {
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly rowCount: number;
-  /** The last confirmed total during a refresh of this list. */
-  readonly lastCount: number | null;
+  /** A carried list keeps its count, without answering a search on the new host. */
+  readonly lastCount: number | "carried" | null;
   readonly frontBotId: string | null;
   readonly sessionHostId: string;
 }
@@ -67,14 +67,12 @@ export function useBotListPresentation(input: {
   );
   const last = use(TaskRailBotsContext)?.lastCount;
   if (chatPending) return { count: null, pending: true, failed: false };
-  const count = last ?? (incomplete && (waiting || !onlyBot) ? null : rowCount);
+  const count =
+    last === "carried"
+      ? rowCount
+      : (last ?? (incomplete && (waiting || !onlyBot) ? null : rowCount));
   if (opening !== null) return { count, pending: false, failed: false };
-  return botListState(
-    count,
-    status,
-    alone,
-    rowCount > 0 || hasContent === true,
-  );
+  return botListState(count, status, rowCount > 0 || hasContent === true);
 }
 
 // Archived rows and independent message searches can supply content
@@ -82,12 +80,12 @@ export function useBotListPresentation(input: {
 function botListState(
   count: number | null,
   status: BotListStatus,
-  alone: boolean,
   hasRows: boolean,
 ) {
   const pending = status === "pending" && !hasRows && count !== 0;
-  // A total known without the rest of the list doesn't hide that it failed.
-  const failed = status === "failed" && (alone || count === null);
+  // A live host can confirm this list is complete even when the
+  // teammate lookup fails. Losing that confirmation drops the count.
+  const failed = status === "failed" && count === null;
   return { count, pending, failed };
 }
 

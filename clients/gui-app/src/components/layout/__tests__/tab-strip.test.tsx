@@ -142,10 +142,6 @@ interface TestSetPinnedVariables {
   readonly pinned: boolean;
 }
 
-interface TestSetPinnedOptions {
-  readonly onSuccess: () => void;
-}
-
 interface TestToastOptions {
   readonly action: {
     readonly label: string;
@@ -157,12 +153,7 @@ const pinTestState = vi.hoisted(
   (): {
     pinnedByEpicId: Map<string, TaskPinnedState>;
     pendingEpicIds: Set<string>;
-    mutate: Mock<
-      (
-        variables: TestSetPinnedVariables,
-        options: TestSetPinnedOptions | undefined,
-      ) => void
-    >;
+    mutate: Mock<(variables: TestSetPinnedVariables) => void>;
     retryUnansweredTaskPinReading: Mock<(epicId: string) => void>;
   } => ({
     pinnedByEpicId: new Map(),
@@ -232,9 +223,17 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", async (importOriginal) => {
     await importOriginal<
       typeof import("@/hooks/epic/use-epic-set-pinned-mutation")
     >();
+  // One object for every render, as the real mutation keeps its functions.
+  const setPinned = {
+    mutate: pinTestState.mutate,
+    mutateAsync: (variables: TestSetPinnedVariables) => {
+      pinTestState.mutate(variables);
+      return Promise.resolve();
+    },
+  };
   return {
     epicPinDispatchAdmitted: actual.epicPinDispatchAdmitted,
-    useEpicSetPinned: () => ({ mutate: pinTestState.mutate }),
+    useEpicSetPinned: () => setPinned,
     usePendingSetPinnedEpicIds: () => pinTestState.pendingEpicIds,
   };
 });
@@ -1062,12 +1061,6 @@ describe("<TabStrip />", () => {
     pinTestState.pinnedByEpicId.clear();
     pinTestState.pendingEpicIds.clear();
     pinTestState.mutate.mockReset();
-    pinTestState.mutate.mockImplementation(
-      (
-        _variables: TestSetPinnedVariables,
-        options: TestSetPinnedOptions | undefined,
-      ) => options?.onSuccess(),
-    );
     pinTestState.retryUnansweredTaskPinReading.mockReset();
     toastTestState.messages.length = 0;
     toastTestState.actionLabel = null;
@@ -2750,8 +2743,9 @@ describe("<TabStrip />", () => {
       // the following client exactly as it did before the host rode along.
       hostId: null,
     });
-    expect(typeof firstCall[1]?.onSuccess).toBe("function");
-    expect(toastTestState.messages).toEqual(["Pinned “Alpha”"]);
+    await waitFor(() =>
+      expect(toastTestState.messages).toEqual(["Pinned “Alpha”"]),
+    );
     expect(toastTestState.actionLabel).toBe("Undo");
     expect(toastTestState.undo).not.toBeNull();
 
@@ -2957,6 +2951,7 @@ describe("<TabStrip />", () => {
         hostId: null,
       });
 
+      await waitFor(() => expect(toastTestState.undo).not.toBeNull());
       toastTestState.undo?.();
 
       expect(pinTestState.mutate).toHaveBeenNthCalledWith(2, {
@@ -3006,6 +3001,7 @@ describe("<TabStrip />", () => {
       });
 
       // Drop the reading, then Undo: the host must come from the closure.
+      await waitFor(() => expect(toastTestState.undo).not.toBeNull());
       pinTestState.pinnedByEpicId.delete(EPIC_A.id);
       toastTestState.undo?.();
 
@@ -3127,7 +3123,7 @@ describe("<TabStrip />", () => {
       );
 
       expect(pinTestState.mutate).toHaveBeenCalledTimes(1);
-      expect(toastTestState.undo).not.toBeNull();
+      await waitFor(() => expect(toastTestState.undo).not.toBeNull());
 
       // The toast outlives the click: the host the client is bound to rolls
       // back to the pre-local-home line before Undo is pressed.

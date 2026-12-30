@@ -112,6 +112,10 @@ export type ListChatRecordsRequest = z.infer<
  * `originHostId`, which names the MINTING host and answers a different
  * question than "may this host write the row". The host knows which of its
  * rows its outbox owns; that fact is what ships.
+ *
+ * One replica reads `own`: a chat of the viewer's team, which has no owner
+ * among its members. It is every member's alike, whoever started it and
+ * whichever computer serves the list.
  */
 export const chatRecordOriginSchema = lazySchema(() =>
   z.enum(["own", "foreign"]),
@@ -498,8 +502,8 @@ export type ChatRecordSummaryV14 = z.infer<typeof chatRecordSummaryV14Schema>;
 
 /**
  * Who the chat's work is attributed to: its recorded creator, else a person owner,
- * else `"system"`. Absent on a record saved before the field and on every foreign
- * replica row. Set with the record and never patched, so no list revision moves for it.
+ * else `"system"`. Absent on a record saved before the field and on the replica row
+ * of another person's own chat. Set with the record and never patched, so no list revision moves for it.
  */
 const chatRecordStarterUserIdSchema = lazySchema(() =>
   z.string().min(1).optional(),
@@ -636,7 +640,9 @@ const chatRecordBotFactsShapeV111 = {
  * negotiated minor ({@link CHAT_RECORD_PUBLIC_ID_LIST_MINOR}), not the value.
  * A stream frame below the minor parses at its own minor and keeps no key.
  */
-const chatRecordPublicIdSchema = lazySchema(() => z.string().min(1).nullable());
+export const chatRecordPublicIdSchema = lazySchema(() =>
+  z.string().min(1).nullable(),
+);
 
 /** The first `epic.listChatRecords` minor whose rows state `publicId`. */
 export const CHAT_RECORD_PUBLIC_ID_LIST_MINOR = 8;

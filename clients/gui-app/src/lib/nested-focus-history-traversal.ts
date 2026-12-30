@@ -4,10 +4,14 @@ import {
   type RouterHistory,
 } from "@tanstack/react-router";
 import { parseEpicTabHref } from "@/lib/history-navigation";
-import { parseNestedFocusTargetFromHref } from "@/lib/epic-nested-focus-route";
+import {
+  parseNestedFocusTargetFromHref,
+  type NestedFocusTarget,
+} from "@/lib/epic-nested-focus-route";
 import {
   markExplicitNestedFocusIntent,
   markReturnedToNestedFocusRequest,
+  nameExplicitlyChosenTile,
   nestedFocusRequestIdentity,
 } from "@/lib/nested-focus-navigation-intent";
 import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
@@ -25,7 +29,7 @@ import { normalizeEpicFocusSearch } from "@/routes/epic-route-search";
  */
 type TraversedFocusDecision =
   /** The destination names a tile. Landing on it is choosing it. */
-  | { readonly kind: "chose-tile" }
+  | { readonly kind: "chose-tile"; readonly target: NestedFocusTarget }
   /**
    * The destination carries the request itself and names no tile - the person
    * has come back TO the request.
@@ -66,9 +70,8 @@ function readFocusDestination(
   const epicTab = parseEpicTabHref(location.href);
   if (epicTab === null) return null;
   const decision = ((): TraversedFocusDecision => {
-    if (parseNestedFocusTargetFromHref(location.href) !== null) {
-      return { kind: "chose-tile" };
-    }
+    const target = parseNestedFocusTargetFromHref(location.href);
+    if (target !== null) return { kind: "chose-tile", target };
     // Read as the router hands the route its search, so the request named
     // here is the one the route carries once it commits.
     const request = nestedFocusRequestIdentity(
@@ -141,9 +144,9 @@ function entryIdentity(location: HistoryLocation): string {
  *    uncovered for exactly that reason, which left the defect live on the web.
  * 2. On that same plain history, the BROWSER's own back and forward - its
  *    buttons, its keyboard shortcut - move the stack without this app's
- *    commands being called at all. The desktop and phone gestures are NOT in
- *    this set: `DesktopHistorySwipes` and the mobile swipe both go through
- *    `goBack`/`goForward`, and the branded memory stack is not moved by the
+ *    commands being called at all. The desktop gesture and the phone's system
+ *    back are NOT in this set: `DesktopHistorySwipes` and `useSystemBack` both
+ *    go through `goBack`/`goForward`, and the branded memory stack is not moved by the
  *    browser's own navigation.
  *
  * Both are answered by reading what happened: the notification says whether
@@ -178,7 +181,9 @@ export function observeNestedFocusTraversals(
     if (destination === null) return;
     const { decision } = destination;
     if (decision.kind === "chose-tile") {
-      markExplicitNestedFocusIntent(destination.epicId, destination.tabId);
+      const { epicId, tabId } = destination;
+      markExplicitNestedFocusIntent(epicId, tabId);
+      nameExplicitlyChosenTile(epicId, tabId, decision.target);
       return;
     }
     if (decision.kind === "returned-to-request") {

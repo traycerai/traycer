@@ -1,3 +1,4 @@
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import { withRouter } from "@/__tests__/connector-router";
 import {
   ALL_METHODS,
@@ -11,7 +12,7 @@ import {
 } from "./environment-connectors-github-test-support";
 import { Fragment, createElement } from "react";
 import { act, render, waitFor, within } from "@testing-library/react";
-import { expect } from "vitest";
+import { expect, onTestFinished } from "vitest";
 import {
   CONNECTOR_CATALOGUE,
   type ConnectorCatalogueEntry,
@@ -60,6 +61,7 @@ import {
 import {
   connectorNamed,
   standingOf,
+  menuOf,
   offeredBy,
   rowButton,
   waitForOffer,
@@ -382,17 +384,22 @@ export async function settled(harness: TeamPageHarness): Promise<void> {
  */
 export function searchDrawn(harness: TeamPageHarness): Promise<void> {
   return new Promise((resolve) => {
+    const stop = (): void => {
+      observer.disconnect();
+      unsubscribe();
+    };
     const look = (): void => {
+      if (harness.queryClient.isFetching() !== 0) return;
       const box = document.body.querySelector(
         '[aria-label="Search connectors"]',
       );
-      if (box === null || harness.queryClient.isFetching() !== 0) return;
-      observer.disconnect();
-      unsubscribe();
+      if (box === null) return;
+      stop();
       resolve();
     };
     const observer = new MutationObserver(look);
     const unsubscribe = harness.queryClient.getQueryCache().subscribe(look);
+    onTestFinished(stop);
     observer.observe(document.body, { childList: true, subtree: true });
     look();
   });
@@ -402,8 +409,12 @@ export function searchDrawn(harness: TeamPageHarness): Promise<void> {
 export async function press(name: string, action: string): Promise<void> {
   await waitForOffer(() => {
     const row = connectorNamed(name);
-    expect(offeredBy(row)).toContain(action);
-    expect(rowButton(row, action)?.hasAttribute("disabled")).not.toBe(true);
+    const button = rowButton(row, action);
+    if (button !== undefined) {
+      expect(button.hasAttribute("disabled")).toBe(false);
+      return;
+    }
+    expect(menuOf(row)).toContain(action);
   });
   choose(connectorNamed(name), action);
 }
@@ -574,6 +585,8 @@ export class OneBotUsageClient implements BotConnectorSettingsClient {
   ): Promise<BotConnectorSettingsResult> {
     if (request.op !== "usage.list")
       return Promise.resolve({ kind: "not_found" });
+    if (request.part === "github")
+      return emptyConnectorUsage(request.environmentId);
     const usage: ConnectorUsageResponse = {
       environmentId: "env-a",
       installs: this.providers.map((provider) => ({

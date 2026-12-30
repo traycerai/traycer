@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
 
 import type { SubscribeImageRetry } from "@/lib/attachments/artifact-image-retry-context";
-import { canImageStillCome } from "@/lib/attachments/can-image-still-come";
+import {
+  canImageStillCome,
+  ChatImageMissingError,
+} from "@/lib/attachments/can-image-still-come";
 import {
   buildScopedImageCacheKey,
   imageBlobCache,
@@ -11,7 +14,12 @@ import {
 
 export type ImageBlobUrlState =
   | { readonly status: "loading"; readonly url: null }
-  | { readonly status: "unavailable"; readonly url: null }
+  | {
+      readonly status: "unavailable";
+      readonly url: null;
+      /** The computer has no such chat picture yet, and is soon asked again. */
+      readonly mayStillCome?: true;
+    }
   | {
       readonly status: "ready";
       readonly url: string;
@@ -27,6 +35,12 @@ export type ImageBlobUrlState =
 export const IMAGE_FETCH_RETRY_BASE_MS = 250;
 export const IMAGE_FETCH_RETRY_MAX_MS = 2_000;
 export const IMAGE_FETCH_MAX_ATTEMPTS = 4;
+const CHAT_IMAGE_RECOVERY_DELAYS_MS = [2_000, 4_000, 8_000, 16_000];
+/**
+ * How many times a chat picture is found missing before nothing suggests it is
+ * still on its way: about 16 seconds. One more check follows in the background.
+ */
+const CHAT_IMAGE_GONE_AFTER_MISSES = 7;
 const LASTING_IMAGE_RETRY_MAX_MS = 60_000;
 
 /**
@@ -54,8 +68,9 @@ export function useImageBlobUrl(
  * Only an answer makes an image unavailable. A pending fetch reads as loading
  * however long it takes, and so does one that found nobody to ask: it is
  * repeated without end. Every other failure spends a finite retry budget, then
- * rests in unavailable until a dependency change or remount starts a fresh
- * acquisition.
+ * rests in unavailable. A missing chat picture gets a few more background
+ * attempts and can also recover when another reader finds it. `mayStillCome`
+ * marks the first of those, for a reader that shows the picture as loading.
  */
 export function useImageBlobUrlState(
   hash: string | null,
@@ -97,6 +112,10 @@ function useImageBlobAcquisition(
   useEffect(() => {
     if (hash === null || identity === null) return;
     let active = true;
+    // A local lookup can settle after clear() has cancelled every registered
+    // retry but before this reader unmounts. Never register a new one then.
+    const generation = imageBlobCache.generation;
+    const current = () => active && imageBlobCache.generation === generation;
     let refusals = 0;
     let retryDelay = IMAGE_FETCH_RETRY_BASE_MS;
     let retryTimer: number | null = null;
@@ -104,6 +123,7 @@ function useImageBlobAcquisition(
     let currentLease: ImageBlobLease | null = null;
 
     const acquire = (): void => {
+      if (!current()) return;
       const lease = imageBlobCache.acquire(
         // The HASH, which is what the RPC is asked for. The subject still
         // scopes the cache entry - `acquire` serves a resolved or in-flight
@@ -122,7 +142,7 @@ function useImageBlobAcquisition(
       currentLease = lease;
       lease.promise
         .then((resolution) => {
-          if (!active || currentLease !== lease) return;
+          if (!current() || currentLease !== lease) return;
           unsubscribeRetry?.();
           unsubscribeRetry = undefined;
           setResolved({
@@ -135,16 +155,35 @@ function useImageBlobAcquisition(
           });
         })
         .catch((error: unknown) => {
-          if (!active || currentLease !== lease) return;
+          if (!current() || currentLease !== lease) return;
           const refused = !canImageStillCome(error);
           if (refused) refusals += 1;
           const budgetSpent = refusals >= IMAGE_FETCH_MAX_ATTEMPTS;
           if (refused && (subscribeRetry !== null || budgetSpent)) {
+            const mayStillCome =
+              subscribeRetry === null &&
+              error instanceof ChatImageMissingError &&
+              refusals < CHAT_IMAGE_GONE_AFTER_MISSES;
             setResolved({
               identity,
-              state: { status: "unavailable", url: null },
+              state: mayStillCome
+                ? { status: "unavailable", url: null, mayStillCome }
+                : { status: "unavailable", url: null },
             });
-            if (subscribeRetry === null) return;
+            if (subscribeRetry === null) {
+              if (!(error instanceof ChatImageMissingError)) return;
+              // The message can arrive before the image. Race a finite number
+              // of later checks with a successful read in this exact scope.
+              // Acquire our own lease so closing the viewer cannot revoke it.
+              unsubscribeRetry = imageBlobCache.retryWhenResolved(
+                identity,
+                CHAT_IMAGE_RECOVERY_DELAYS_MS.at(
+                  refusals - IMAGE_FETCH_MAX_ATTEMPTS,
+                ),
+                acquire,
+              );
+              return;
+            }
           }
           retryTimer = window.setTimeout(() => {
             retryTimer = null;

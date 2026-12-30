@@ -28,6 +28,14 @@ export const CHAT_TITLE_KIND_LABELS: Readonly<Record<ChatTitleKind, string>> = {
   chat: "Agent",
 };
 
+export function chatDeleteTitle(kind: ChatTitleKind, name: string) {
+  return {
+    prefix: `Delete ${CHAT_TITLE_KIND_LABELS[kind].toLowerCase()} "`,
+    name,
+    suffix: '"?',
+  };
+}
+
 /**
  * A chat of the open task by the role the task panel settles for it
  * (`settledTaskChatRole`): its stated kind, else its position.

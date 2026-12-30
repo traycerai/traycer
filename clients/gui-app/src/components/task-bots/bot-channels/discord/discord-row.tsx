@@ -32,10 +32,12 @@ import {
 export interface DiscordRow {
   readonly id: string;
   readonly state: DiscordRowState;
+  readonly skipChatLine: boolean;
   /** The bot's name in that server. */
   readonly name: string;
   readonly server: string | null;
   readonly serverId: string | null;
+  readonly installKey: string | null;
   /** What it can hear there. Null while it hears nothing there. */
   readonly hears: {
     readonly installKey: string;
@@ -133,6 +135,7 @@ function DiscordServiceRow(
   return (
     <ServiceRow
       provider="discord"
+      installKey={row.installKey}
       status={
         editor.pending ??
         (phone &&
@@ -319,6 +322,7 @@ function DiscordRowEnd(
     <div ref={end} className="-mr-1.5 -ml-1 flex items-center">
       {menu ? (
         <ServiceRowActions
+          installKey={row.installKey}
           provider="discord"
           handle={
             row.server === null
@@ -341,6 +345,7 @@ function DiscordRowEnd(
               label: "Remove from Discord",
               external: false,
               destructive: true,
+              asksRemoval: true,
               disabled: removeLocked || row.busy,
               onSelect: () => setAsking(true),
             },

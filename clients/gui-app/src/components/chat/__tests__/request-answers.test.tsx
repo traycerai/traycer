@@ -2,7 +2,10 @@ import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import { UserMessageBody } from "@/components/chat/chat-message-user-body";
+import { RequestPermissionCard } from "@/components/chat/segments/request-permission-card";
+import { formatFullTimestamp, formatMessageTime } from "@/lib/relative-time";
 import {
   RequestAnswerPlacementsContext,
   requestAnswerPlacements,
@@ -10,13 +13,14 @@ import {
 } from "@/components/chat/segments/request-answer-links";
 import { CourierSkinContext } from "@/components/courier/courier-skin-context";
 import { CourierThreadContext } from "@/components/courier/courier-thread-context";
-import { courierClockLabel } from "@/components/courier/courier-time-label";
+import {
+  courierBubbleTimeLabel,
+  courierClockLabel,
+} from "@/components/courier/courier-time-label";
 import { projectCourierTranscript } from "@/components/courier/courier-transcript-projection";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import type { ApprovalSegment } from "@/stores/composer/chat-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   answerRow,
   askingRow,
@@ -52,6 +56,7 @@ vi.mock("@/hooks/epics/use-collaborator-display-name", () => ({
 import { RequestQuestionCard } from "@/components/chat/segments/request-question-card";
 
 const SCOPE = {
+  transcriptJump: { tileInstanceId: "request-fixture-tile", publicId: null },
   epicId: REQUEST_IDS.epicId,
   chatId: REQUEST_IDS.chatId,
   hostId: "host-a",
@@ -80,7 +85,7 @@ beforeEach(() => {
   session = openRequestSession(true);
   mockSession.handle = session.handle;
   seatRequests(session, OWNER_ACCESS, []);
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
 });
 
 afterEach(() => {
@@ -189,6 +194,7 @@ describe("the answer message Traycer sends the agent", () => {
               afterRunEnd: new Set(),
               cardRunTime: new Map(),
               group: false,
+              botFace: false,
               authorStart: new Set(),
               otherPersonRows: new Map(),
               unreadFrom: null,
@@ -204,7 +210,7 @@ describe("the answer message Traycer sends the agent", () => {
       ),
     );
 
-    const time = screen.getByText(courierClockLabel(sentAt));
+    const time = screen.getByText(courierBubbleTimeLabel(sentAt, Date.now()));
     expect(time.tagName).toBe("TIME");
     expect(time.getAttribute("datetime")).toBe(new Date(sentAt).toISOString());
     const words = screen.getByText("Permission from today", { exact: false });
@@ -227,8 +233,8 @@ describe("the answer message Traycer sends the agent", () => {
     );
 
     const parked =
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        "request-fixture-tile"
       ];
     expect(parked?.target).toEqual({ kind: "block", blockId: "ask-block" });
   });
@@ -329,7 +335,20 @@ describe("which answer messages the transcript draws", () => {
 });
 
 describe("a settled card's link down to the answer", () => {
-  function settledCard(placement: "adjacent" | "apart" | "hidden"): ReactNode {
+  function localTimeBeforeNow(days: number, hours: number): number {
+    const at = new Date(NOW);
+    at.setDate(at.getDate() - days);
+    at.setHours(at.getHours() - hours);
+    return at.getTime();
+  }
+
+  function settledCard(
+    placement: "adjacent" | "apart" | "hidden",
+    options: {
+      readonly at: number | undefined;
+      readonly outcome: "answered" | "allowedOnce" | "skipped" | undefined;
+    },
+  ): ReactNode {
     return withScope(
       <RequestAnswerPlacementsContext.Provider
         value={new Map([["q1", placement]])}
@@ -340,6 +359,8 @@ describe("a settled card's link down to the answer", () => {
             "q1",
             CURRENCY,
             settlement({
+              at: options.at ?? NOW,
+              outcome: options.outcome ?? "answered",
               answers: [
                 {
                   fieldId: "currency",
@@ -354,28 +375,176 @@ describe("a settled card's link down to the answer", () => {
     );
   }
 
+  function permissionCard(at: number): ReactNode {
+    const stamp = stampOf(
+      "p1",
+      null,
+      settlement({ outcome: "allowedOnce", at }),
+    );
+    const segment: ApprovalSegment = {
+      id: "approval-p1",
+      kind: "approval",
+      toolName: "bash",
+      description: "Apply the migration",
+      inputSummary: "psql -f 0042.sql",
+      inputDetail: null,
+      decision: null,
+      request: stamp,
+    };
+    return withScope(
+      <RequestAnswerPlacementsContext.Provider
+        value={new Map([["p1", "apart"]])}
+      >
+        <RequestPermissionCard
+          subject={{ kind: "tool", segment }}
+          stamp={stamp}
+          forChild={null}
+        />
+      </RequestAnswerPlacementsContext.Provider>,
+      { kind: "attachment", value: SCOPE },
+    );
+  }
+
   it.each(["adjacent", "hidden"] as const)(
     "is absent when the answer is %s",
     (placement) => {
-      render(settledCard(placement));
-      expect(
-        screen.queryByRole("button", { name: /answered today/ }),
-      ).toBeNull();
+      render(settledCard(placement, { at: undefined, outcome: undefined }));
+      expect(screen.queryByRole("button", { name: /^answered/ })).toBeNull();
     },
   );
 
   it("parks a jump to the answer message when the answer sits apart", () => {
-    render(settledCard("apart"));
+    render(settledCard("apart", { at: undefined, outcome: undefined }));
 
-    fireEvent.click(screen.getByRole("button", { name: /answered today/ }));
+    const link = screen.getByRole("button", { name: /^answered / });
+    fireEvent.click(link);
 
     const parked =
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", REQUEST_IDS.chatId)
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        "request-fixture-tile"
       ];
     expect(parked?.target).toEqual({
       kind: "message",
       messageId: "request-answer:q1",
     });
   });
+
+  it.each([
+    ["today", 0],
+    ["yesterday", 1],
+    ["older", 10],
+  ] as const)(
+    "shows the settled time from %s in a worker chat",
+    (_case, daysAgo) => {
+      const at = localTimeBeforeNow(daysAgo, 3);
+      const deliveredAt = localTimeBeforeNow(0, 1);
+      if (daysAgo === 0) {
+        session.handle.store.setState({
+          messages: [
+            {
+              role: "user",
+              messageId: "request-answer:q1",
+              sender: { type: "user", userId: REQUEST_IDS.userId },
+              message: {
+                kind: "user",
+                content: paragraphOf({ type: "text", text: "US dollars" }),
+                browserAnnotations: [],
+              },
+              timestamp: deliveredAt,
+              sessionAnchor: null,
+            },
+          ],
+        });
+      }
+      render(settledCard("apart", { at, outcome: undefined }));
+      const workerTime = formatMessageTime(at, NOW);
+      const link = screen.getByRole("button", {
+        name: `answered ${workerTime}`,
+      });
+      expect(link.textContent).toContain(workerTime);
+      expect(link.textContent).not.toContain(
+        formatMessageTime(deliveredAt, NOW),
+      );
+      fireEvent.focus(link);
+      expect(screen.getByText(formatFullTimestamp(at))).toBeDefined();
+    },
+  );
+
+  it.each([
+    ["today", 0],
+    ["yesterday", 1],
+    ["older", 10],
+  ] as const)(
+    "shows the settled time from %s in a bot chat",
+    (_case, daysAgo) => {
+      const at = localTimeBeforeNow(daysAgo, 3);
+      const workerText = formatMessageTime(at, NOW);
+      const botText = courierBubbleTimeLabel(at, NOW);
+      render(
+        withScope(
+          <CourierSkinContext value>
+            {settledCard("apart", { at, outcome: undefined })}
+          </CourierSkinContext>,
+          { kind: "attachment", value: SCOPE },
+        ),
+      );
+      const link = screen.getByRole("button", { name: /^answered / });
+      expect(link.textContent).toContain(botText);
+      expect(botText).not.toBe(workerText);
+    },
+  );
+
+  it("shows the bot time on an adjacent settled row without a link", () => {
+    render(
+      withScope(
+        <CourierSkinContext value>
+          {settledCard("adjacent", {
+            at: localTimeBeforeNow(0, 0) - 5 * 60_000,
+            outcome: undefined,
+          })}
+        </CourierSkinContext>,
+        { kind: "attachment", value: SCOPE },
+      ),
+    );
+    const at = localTimeBeforeNow(0, 0) - 5 * 60_000;
+    const time = screen.getByText(courierBubbleTimeLabel(at, NOW));
+    expect(time.tagName).toBe("TIME");
+    fireEvent.focus(time);
+    expect(screen.getByText(formatFullTimestamp(at))).toBeDefined();
+    const toggle = screen.getByRole("button", { expanded: false });
+    fireEvent.click(time);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it.each([
+    ["permission", "allowedOnce", "allowed", "Allowed once"],
+    ["skipped question", "skipped", "skipped", "Skipped"],
+  ] as const)(
+    "keeps the %s link word and adds its time",
+    (_case, outcome, verb, frontWord) => {
+      if (outcome === "allowedOnce") {
+        render(permissionCard(localTimeBeforeNow(1, 3)));
+      } else {
+        render(
+          settledCard("apart", {
+            at: localTimeBeforeNow(1, 3),
+            outcome,
+          }),
+        );
+      }
+      expect(
+        screen.getByRole("button", { expanded: false }).textContent,
+      ).toContain(frontWord);
+      const at = localTimeBeforeNow(1, 3);
+      const time = formatMessageTime(at, NOW);
+      const link = screen.getByRole("button", {
+        name: new RegExp(`^${verb} `),
+      });
+      expect(link.textContent).toContain(time);
+    },
+  );
 });
+
+function paragraphOf(...content: JsonContent[]): JsonContent {
+  return { type: "doc", content: [{ type: "paragraph", content }] };
+}

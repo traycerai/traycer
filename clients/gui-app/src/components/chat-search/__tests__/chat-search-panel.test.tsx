@@ -328,6 +328,18 @@ describe("ChatSearchPanel: whose words are searched", () => {
       tiers: ["user"],
       roleFilter: "human",
     },
+    {
+      minor: 5,
+      filter: "event" as const,
+      tiers: ["user"],
+      roleFilter: "event",
+    },
+    {
+      minor: 4,
+      filter: "event" as const,
+      tiers: ["user", "reply"],
+      roleFilter: "person",
+    },
   ])(
     "asks a chat.search@1.$minor host under the $filter filter for $tiers as $roleFilter",
     ({ minor, filter, tiers, roleFilter }) => {
@@ -346,11 +358,18 @@ describe("ChatSearchPanel: whose words are searched", () => {
   );
 
   it.each([
-    { minor: 1, offered: true },
-    { minor: 0, offered: false },
+    {
+      minor: 5,
+      labels: ["All messages", "People", "Agent reply", "Connector event"],
+    },
+    {
+      minor: 4,
+      labels: ["All messages", "People and services", "Agent reply"],
+    },
+    { minor: 0, labels: ["All messages", "People and services"] },
   ])(
-    "offers the Agent reply filter on a chat.search@1.$minor host: $offered",
-    ({ minor, offered }) => {
+    "offers what a chat.search@1.$minor host can tell apart: $labels",
+    ({ minor, labels }) => {
       searchMinor.current = minor;
       serveStatus({ kind: "idle" });
 
@@ -360,10 +379,9 @@ describe("ChatSearchPanel: whose words are searched", () => {
         { key: "ArrowDown" },
       );
 
-      expect(screen.getByRole("option", { name: "You" })).toBeTruthy();
       expect(
-        screen.queryByRole("option", { name: "Agent reply" }) !== null,
-      ).toBe(offered);
+        screen.getAllByRole("option").map((option) => option.textContent),
+      ).toEqual(labels);
     },
   );
 });
@@ -544,13 +562,13 @@ describe("ChatSearchPanel: count line and filter vocabulary", () => {
     );
   });
 
-  it("labels the message filter with the same role words the rows use", () => {
+  it("shows the selected filter for people and services or agent replies", () => {
     serveStatus({ kind: "idle" });
     useChatSearchStore.getState().setRoleFilter("human");
     const { unmount } = render(<ChatSearchPanel onClose={vi.fn()} />);
     expect(
       screen.getByRole("combobox", { name: "Message filter" }).textContent,
-    ).toBe("You");
+    ).toBe("People and services");
     unmount();
 
     useChatSearchStore.getState().setRoleFilter("assistant");
@@ -724,6 +742,7 @@ describe("ChatSearchPanel: an expanded message hit", () => {
         hostId: "host-1",
         epicId: "epic-1",
         chatId: "c1",
+        ownerUserId: "user-1",
         messageId: "m0",
       },
       // The host that answered the search is the one the result opens on: a

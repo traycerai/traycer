@@ -43,8 +43,8 @@ function mark(attrs: Readonly<Record<string, unknown>>): TypeShape {
 
 const NULL_CELL = { colspan: 1, rowspan: 1, colwidth: null, align: null };
 
-// The document schema before the `mention` node was added.
-const SCHEMA_BEFORE_MENTION: Readonly<Record<string, TypeShape>> = {
+// The document schema without the `mention` node.
+const SCHEMA_WITHOUT_MENTION: Readonly<Record<string, TypeShape>> = {
   doc: node(null, "block+", NO_ATTRS, "plain"),
   paragraph: node("block", "inline*", NO_ATTRS, "plain"),
   blockquote: node("block", "block+", NO_ATTRS, "plain"),
@@ -70,6 +70,9 @@ const SCHEMA_BEFORE_MENTION: Readonly<Record<string, TypeShape>> = {
       alt: null,
       attachmentHash: null,
       mediaType: null,
+      href: null,
+      title: null,
+      linkTitle: null,
     },
     "plain",
   ),
@@ -148,9 +151,9 @@ function describeSchema(): Record<string, TypeShape> {
 }
 
 describe("artifact document schema", () => {
-  it("is the schema from before, plus one inline atom `mention` node", () => {
+  it("is the pinned schema, plus one inline atom `mention` node", () => {
     const expected: Record<string, TypeShape> = {
-      ...SCHEMA_BEFORE_MENTION,
+      ...SCHEMA_WITHOUT_MENTION,
       mention: node(
         "inline",
         null,

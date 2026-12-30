@@ -17,23 +17,30 @@ import { ExternalLinkIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { EpicNodeTabIcon } from "@/components/epic-canvas/epic-node-tab-icon";
-import { TaskChatTabIcon } from "@/components/task-bots/task-chat-mark-icon";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
-import type { CommGraphAgentNode } from "@/lib/comm-graph/comm-graph-model";
+import {
+  commGraphCardKind,
+  type CommGraphAgentNode,
+  type CommGraphForeignEndOf,
+} from "@/lib/comm-graph/comm-graph-model";
+import type { CommGraphShownFeed } from "@/lib/comm-graph/comm-graph-transport";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
+import { CommGraphAgentMark } from "@/components/epic-canvas/comm-graph/comm-graph-agent-mark";
 import { CommGraphDetailPanel } from "@/components/epic-canvas/comm-graph/comm-graph-detail-panel";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 
 export interface CommGraphAgentDetailPanelProps {
   readonly agent: CommGraphAgentNode;
   readonly epicId: string;
   readonly agentNames: ReadonlyMap<string, string>;
+  readonly foreignEndOf: CommGraphForeignEndOf;
+  readonly held: CommGraphShownFeed;
   /** Already filtered to this agent, in merged-array order. */
   readonly events: ReadonlyArray<CommGraphEvent>;
   readonly initialHistoryCaughtUp: boolean;
-  readonly canOpenAgentForEvent: (event: CommGraphEvent) => boolean;
   readonly canJump: (event: CommGraphEvent) => boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   /** Sender-side jump to the "Sent message" card - see `CommGraphJump`. */
@@ -42,9 +49,11 @@ export interface CommGraphAgentDetailPanelProps {
   /** Created-row jump to the child's transcript start - see `CommGraphJump`. */
   readonly canJumpToCreated: (event: CommGraphEvent) => boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
-  /** Opens an agent's tile with no scroll - an anchor-less heading link. */
-  readonly onOpenAgentId: (agentId: string) => void;
-  readonly onOpenAgent: (agent: CommGraphAgentNode) => void;
+  /**
+   * Opens an agent's tile with no scroll: the header's button, and a row's
+   * link that names no place in the chat.
+   */
+  readonly openerOf: CommGraphAgentOpener;
   readonly onClose: () => void;
 }
 
@@ -54,22 +63,40 @@ export function CommGraphAgentDetailPanel(
   const {
     agent,
     agentNames,
-    canOpenAgentForEvent,
     canJump,
     canJumpToCreated,
     canJumpToSender,
     epicId,
+    foreignEndOf,
+    held,
     initialHistoryCaughtUp,
     events,
     onClose,
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
-    onOpenAgentId,
+    openerOf,
   } = props;
-  const noun = chatNoun(useChatTitleKind(agent.id));
+  const recordedKind = useChatTitleKind(agent.id);
+  const noun = chatNoun(agent.card?.kind ?? recordedKind);
   const openLabel = `Open ${noun}`;
+  const onOpen = openerOf(agent.id);
+  const iconNode = {
+    id: agent.id,
+    instanceId: agent.id,
+    type: agent.kind,
+    name: agent.name,
+    hostId: agent.hostId ?? UNKNOWN_HOST_PLACEHOLDER,
+  };
+  const workerIcon = (
+    <EpicNodeTabIcon
+      node={iconNode}
+      epicId={epicId}
+      variant="live"
+      className="size-3.5 shrink-0"
+      defaultIcon={<WorkerMark className="size-3.5" />}
+    />
+  );
   return (
     <CommGraphDetailPanel
       ariaLabel={`Activity for ${agent.name}`}
@@ -78,38 +105,14 @@ export function CommGraphAgentDetailPanel(
         <>
           {/* Same icon renderer as the node and the nav surfaces, so an agent
               looks like itself wherever it appears. */}
-          <TaskChatTabIcon
-            tab={{
-              chatId: agent.id,
-              ownerUserId: null,
-              hostId: agent.hostId,
-            }}
-            mascotSize={14}
-            thread={null}
-            worker={
-              <EpicNodeTabIcon
-                node={{
-                  id: agent.id,
-                  instanceId: agent.id,
-                  type: agent.kind,
-                  name: agent.name,
-                  hostId: agent.hostId ?? UNKNOWN_HOST_PLACEHOLDER,
-                }}
-                epicId={epicId}
-                variant="live"
-                className="size-3.5 shrink-0"
-                defaultIcon={<WorkerMark className="size-3.5" />}
-              />
-            }
+          <CommGraphAgentMark
+            agentId={agent.id}
+            hostId={agent.hostId}
+            cardKind={commGraphCardKind(agent)}
+            worker={workerIcon}
             fallback={
               <EpicNodeTabIcon
-                node={{
-                  id: agent.id,
-                  instanceId: agent.id,
-                  type: agent.kind,
-                  name: agent.name,
-                  hostId: agent.hostId ?? UNKNOWN_HOST_PLACEHOLDER,
-                }}
+                node={iconNode}
                 epicId={epicId}
                 variant="live"
                 className="size-3.5 shrink-0"
@@ -121,37 +124,44 @@ export function CommGraphAgentDetailPanel(
         </>
       }
       actions={
-        <TooltipWrapper
-          label={openLabel}
-          side="bottom"
-          sideOffset={4}
-          align="end"
-        >
-          <Button
-            type="button"
-            size="icon-xs"
-            variant="muted"
-            aria-label={openLabel}
-            data-testid="comm-graph-agent-panel-open"
-            onClick={() => onOpenAgent(agent)}
+        onOpen === null ? null : (
+          <TooltipWrapper
+            label={openLabel}
+            side="bottom"
+            sideOffset={4}
+            align="end"
           >
-            <ExternalLinkIcon />
-          </Button>
-        </TooltipWrapper>
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="muted"
+              aria-label={openLabel}
+              data-testid="comm-graph-agent-panel-open"
+              onClick={onOpen}
+            >
+              <ExternalLinkIcon />
+            </Button>
+          </TooltipWrapper>
+        )
       }
       events={events}
       initialHistoryCaughtUp={initialHistoryCaughtUp}
       epicId={epicId}
       agentNames={agentNames}
+      foreignEndOf={foreignEndOf}
+      held={held}
       emptyLabel={`No captured activity for this ${noun} yet. The graph records messages between agents and broker notices.`}
-      canOpenAgentForEvent={canOpenAgentForEvent}
+      olderNote={
+        held.older === "more" ? "Earlier messages are not loaded" : null
+      }
+      olderPages={null}
       canJump={canJump}
       onJump={onJump}
       canJumpToSender={canJumpToSender}
       onJumpToSender={onJumpToSender}
       canJumpToCreated={canJumpToCreated}
       onJumpToCreated={onJumpToCreated}
-      onOpenAgentId={onOpenAgentId}
+      openerOf={openerOf}
       onClose={onClose}
     />
   );

@@ -10,9 +10,11 @@ vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useHostReachability: () => ({ status: "reachable" }),
 }));
 
+/** Whether the task holds a record of the hovered agent. */
+const task = vi.hoisted(() => ({ holdsRecord: true }));
+
 vi.mock("@/lib/epic-selectors", () => ({
-  useEpicNodeHostId: () => "host-a",
-  useEpicNodeOwnerKind: () => "chat",
+  useEpicNodeOwnerKind: () => (task.holdsRecord ? "chat" : null),
 }));
 
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -25,12 +27,13 @@ import type { OfficeHitRegion } from "@/lib/comm-graph/office/office-types";
 
 const RECT = { x: 40, y: 24, width: 16, height: 20 };
 
-function renderHover(onSelect: (agentId: string) => void) {
+function renderHover(hostId: string, onSelect: (agentId: string) => void) {
   return render(
     <OfficeAgentHover
       epicId="epic-1"
       agentId="agent-1"
       name="Reviewer"
+      hostId={hostId}
       screenRect={RECT}
       extraContent={
         <OfficeHoverSupplement
@@ -56,25 +59,25 @@ function tooltipProps(): Record<string, unknown> {
 /**
  * The claim under test is REUSE, not appearance: the office must hand the
  * hovered agent to the SAME component the sidebar and the graph use, with the
- * props resolved from the node id the same way. What that component then
+ * props the graph node hands it. What that component then
  * renders - worktree, branch, the harness/model header - is covered by its own
  * suites, and re-asserting it here would only pin a copy of them.
  */
 afterEach(() => {
   cleanup();
   agentHoverTooltipMock.mockClear();
+  task.holdsRecord = true;
 });
 
 describe("OfficeAgentHover", () => {
   it("renders the shared agent tooltip rather than a card of its own", () => {
-    renderHover(vi.fn());
+    renderHover("host-a", vi.fn());
 
     const props = tooltipProps();
     expect(props.epicId).toBe("epic-1");
     expect(props.nodeId).toBe("agent-1");
     expect(props.nodeName).toBe("Reviewer");
-    // Resolved from the node id inside the component, exactly as the graph
-    // node resolves them - the canvas hands over no description of its own.
+    // The canvas says where the agent runs; the kind comes from its record.
     expect(props.hostId).toBe("host-a");
     expect(props.ownerKind).toBe("chat");
     expect(props.ownerHostUnreachable).toBe(false);
@@ -82,8 +85,17 @@ describe("OfficeAgentHover", () => {
     expect(props.side).toBe("top");
   });
 
+  it("hands over the computer it was given for an agent with no record", () => {
+    task.holdsRecord = false;
+
+    renderHover("host-card", vi.fn());
+
+    expect(tooltipProps().hostId).toBe("host-card");
+    expect(tooltipProps().ownerKind).toBeNull();
+  });
+
   it("appends the floor's own reading under the shared card", () => {
-    renderHover(vi.fn());
+    renderHover("host-a", vi.fn());
 
     render(tooltipProps().extraContent as ReactElement);
     expect(
@@ -92,7 +104,7 @@ describe("OfficeAgentHover", () => {
   });
 
   it("puts the trigger exactly over the character it describes", () => {
-    renderHover(vi.fn());
+    renderHover("host-a", vi.fn());
 
     render(tooltipProps().trigger as ReactElement);
     const trigger = screen.getByTestId(
@@ -108,7 +120,7 @@ describe("OfficeAgentHover", () => {
 
   it("selects the agent when the trigger is clicked", () => {
     const onSelect = vi.fn();
-    renderHover(onSelect);
+    renderHover("host-a", onSelect);
 
     render(tooltipProps().trigger as ReactElement);
     fireEvent.click(

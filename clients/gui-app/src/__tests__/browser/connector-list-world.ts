@@ -226,6 +226,7 @@ export class ConnectorListWorld {
   /** The connection of bots' own Teams apps. Null: a server without them. */
   teams: TeamsConnection | null = null;
   readonly requests: string[] = [];
+  readonly prepares: { provider: string; selection: unknown }[] = [];
 
   constructor() {
     for (const { id } of CONNECTOR_LIST_SERVICES) {
@@ -471,7 +472,10 @@ export class ConnectorListWorld {
     if (!this.countsBots) return { kind: "unavailable" };
     switch (request.op) {
       case "usage.list":
-        return { kind: "ok", answer: { op: request.op, usage: this.usage() } };
+        return {
+          kind: "ok",
+          answer: { op: request.op, usage: this.usage(request.part) },
+        };
       case "bots.list":
         return {
           kind: "ok",
@@ -592,12 +596,12 @@ export class ConnectorListWorld {
     };
   }
 
-  usage(): ConnectorUsageResponse {
+  usage(part: "github" | "others"): ConnectorUsageResponse {
     return {
       environmentId: ENVIRONMENT_ID,
       installs: [
         ...[...this.bots].flatMap(([id, count]) =>
-          id === "webhook"
+          id === "webhook" || (id === "github") !== (part === "github")
             ? []
             : [
                 {
@@ -610,7 +614,7 @@ export class ConnectorListWorld {
                 },
               ],
         ),
-        ...(this.teams === null
+        ...(part === "github" || this.teams === null
           ? []
           : [
               {
@@ -620,7 +624,9 @@ export class ConnectorListWorld {
               },
             ]),
       ],
-      webhooks: this.countedBots(this.bots.get("webhook") ?? 0),
+      ...(part === "others" && {
+        webhooks: this.countedBots(this.bots.get("webhook") ?? 0),
+      }),
     };
   }
 
@@ -1187,7 +1193,13 @@ export class ConnectorListWorld {
     if (route[0] === "capabilities")
       return jsonEnvironmentAnswer({
         version: 1,
-        providers: ["github", "mcp", ...Object.values(EVENTS)],
+        providers: [
+          "github",
+          "mcp",
+          ...Object.entries(EVENTS).flatMap(([id, provider]) =>
+            this.service(id).events === null ? [] : [provider],
+          ),
+        ],
         fixedMcpCatalogueIds: CONNECTOR_CATALOGUE.filter(
           (entry) => entry.signIn === "browser_fixed_client",
         ).map((entry) => entry.id),
@@ -1200,6 +1212,7 @@ export class ConnectorListWorld {
     const body = Object.fromEntries(Object.entries(request.body ?? {}));
     const attemptId = String(body.attemptId ?? subject);
     if (operation === "prepare") {
+      this.prepares.push({ provider: subject, selection: body.selection });
       this.attempts.set(attemptId, subject);
       return jsonEnvironmentAnswer({
         attemptId,

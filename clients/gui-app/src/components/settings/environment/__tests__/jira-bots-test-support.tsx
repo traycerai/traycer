@@ -1,6 +1,18 @@
+import {
+  FIRST_AT,
+  SLACK_INSTALL_KEY,
+  SLACK_OWNERSHIP_GENERATION,
+  catalogueEntryById,
+  mountEnvPage,
+  serverDeclaration,
+  settled,
+  startedOAuthAuthnServer,
+} from "./environment-connectors-plain-row-support";
+import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
 import type { ReactNode } from "react";
 import { withRouter } from "@/__tests__/connector-router";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import type { Query } from "@tanstack/react-query";
 import { expect, vi } from "vitest";
 import type { ConnectorUsageResponse } from "@traycer/protocol/environment/connector-bindings";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
@@ -15,25 +27,20 @@ import {
   type BotConnectorSettingsClient,
   type BotConnectorSignIn,
 } from "@/hooks/bot-connectors/bot-connector-settings-client";
-import { historyTask } from "@/components/epics/__tests__/history-item-fixture";
 import { EnvironmentMcpServersPage } from "@/components/settings/environment/environment-mcp-servers";
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  CONNECTOR_SERVICES_PATH,
   EMPTY_ACTION_SNAPSHOT,
   SELECTED_TOOLS_SERVER_ID,
 } from "./environment-connectors-support";
 import { mountConnectorReturns } from "./connector-return-runtime-test-support";
 import {
-  FIRST_AT,
-  SLACK_INSTALL_KEY,
-  SLACK_OWNERSHIP_GENERATION,
-  catalogueEntryById,
-  mountEnvPage,
-  serverDeclaration,
-  settled,
-  startedOAuthAuthnServer,
-} from "./environment-connectors-plain-row-support";
-import { connectorNamed } from "./connector-list-test-support";
+  connectorNamed,
+  rowButton,
+  standingOf,
+} from "./connector-list-test-support";
 import {
   poolSource,
   type TeamPageHarness,
@@ -44,8 +51,10 @@ import {
 } from "@/components/settings/environment/configuration-source";
 
 // New bot asks for a task to work in, here always the same one.
-vi.mock("@/hooks/home/use-history-query", () => ({
-  useHistoryQuery: () => ({
+vi.mock("@/hooks/home/use-history-query", async () => {
+  const { historyTask } =
+    await import("@/components/epics/__tests__/history-item-fixture");
+  const result = {
     data: {
       items: [
         historyTask("task-release", "Ship the release", {
@@ -60,8 +69,11 @@ vi.mock("@/hooks/home/use-history-query", () => ({
     error: null,
     fetchNextPage: vi.fn<() => void>(),
     refetch: () => Promise.resolve(undefined),
-  }),
-}));
+  };
+  return {
+    useHistoryQuery: () => result,
+  };
+});
 
 vi.mock("@/components/task-bots/use-usage-bot-status", () => ({
   useHeldTaskStatus: () => "ready",
@@ -86,10 +98,16 @@ class JiraClient implements BotConnectorSettingsClient {
   /** Those on the shared connection's triggers; null fails that read. */
   onShared: readonly ConnectorUsageBot[] | null = null;
 
+  /** The shared connection's bots that its read only counts. */
+  onSharedUnnamed: number | undefined = undefined;
+
   jiraUsage: Pick<ConnectorUsageResponse, "jiraDisconnectTriggers"> | null =
     null;
 
-  constructor(readonly world: JiraAppWorld) {}
+  constructor(
+    readonly world: JiraAppWorld,
+    readonly usageAfter: Promise<void> | undefined,
+  ) {}
 
   subscribe(): () => void {
     return () => undefined;
@@ -107,8 +125,18 @@ class JiraClient implements BotConnectorSettingsClient {
     _origin: BotConnectorSignIn,
   ): Promise<BotConnectorSettingsResult> {
     this.requests.push(request);
+    if (request.op === "usage.list" && this.usageAfter !== undefined)
+      return this.usageAfter.then(() => ({
+        kind: "ok",
+        answer: {
+          op: "usage.list",
+          usage: { environmentId: request.environmentId, installs: [] },
+        },
+      }));
     if (this.botsFail && request.op === "jira-apps.list")
       return Promise.resolve({ kind: "unavailable" });
+    if (request.op === "usage.list" && request.part === "github")
+      return emptyConnectorUsage(request.environmentId);
     if (this.jiraUsage !== null && request.op === "usage.list")
       return Promise.resolve({
         kind: "ok",
@@ -126,7 +154,12 @@ class JiraClient implements BotConnectorSettingsClient {
         kind: "ok",
         answer: {
           op: "usage.list",
-          usage: sharedUsage(request.environmentId, this.onShared),
+          usage: {
+            ...sharedUsage(request.environmentId, this.onShared),
+            ...(this.onSharedUnnamed !== undefined && {
+              unnamedBots: { jira: this.onSharedUnnamed },
+            }),
+          },
         },
       });
     const answer =
@@ -233,6 +266,13 @@ export async function mountAtlassian(options: {
   readonly row: Atlassian;
   readonly world: JiraAppWorld;
   readonly role: "editor" | "viewer";
+  /** Makes the Jira app list answer unavailable before its first read. */
+  readonly botsFail?: boolean;
+  readonly usageAfter?: Promise<void> | undefined;
+  /** The shared Jira connection's bots, before the first usage read. */
+  readonly sharedBots?: readonly ConnectorUsageBot[];
+  /** How many more bots that read counts without naming them. */
+  readonly sharedUnnamed?: number;
 }): Promise<{
   readonly harness: TeamPageHarness;
   readonly client: JiraClient;
@@ -272,7 +312,14 @@ export async function mountAtlassian(options: {
   harness.queryClient.setQueryDefaults(["bot-connector-settings"], {
     retryDelay: 0,
   });
-  const client = new JiraClient(options.world);
+  harness.queryClient.setQueryDefaults(
+    connectorServicesEnvironmentKey("env-a"),
+    { retryDelay: 0 },
+  );
+  const client = new JiraClient(options.world, options.usageAfter);
+  client.botsFail = options.botsFail ?? false;
+  client.onShared = options.sharedBots ?? null;
+  client.onSharedUnnamed = options.sharedUnnamed;
   const source: ConfigurationSource = poolSource(options.role);
   render(
     <BotConnectorSettingsClientContext value={client}>
@@ -282,8 +329,10 @@ export async function mountAtlassian(options: {
     </BotConnectorSettingsClientContext>,
     { wrapper: withRouter(harness) },
   );
-  await waitFor(() => expect(() => connectorNamed(ROW)).not.toThrow());
-  await settled(harness);
+  await waitFor(() => expect(() => connectorNamed(ROW)).not.toThrow(), {
+    interval: 5,
+  });
+  if (options.usageAfter === undefined) await settled(harness);
   return { harness, client, prepares: wire.prepares };
 }
 
@@ -292,4 +341,29 @@ export async function prepared(
 ): Promise<unknown> {
   await waitFor(() => expect(prepares()).toHaveLength(1));
   return prepares()[0].body;
+}
+
+export const PICKER = "Which bot should be in Jira?";
+export const SERVICES_ROUTE = `GET ${CONNECTOR_SERVICES_PATH}`;
+export const TOOLS_ALONE = "No bot, just let chats use Jira and Confluence";
+export const NO_BOTS = { count: 0, siteUrls: [] };
+
+export function isServerList({ queryKey }: Pick<Query, "queryKey">): boolean {
+  return queryKey.includes("environment.configuration.mcpServers.list");
+}
+
+export function pressTile(): void {
+  const tile = rowButton(connectorNamed(ROW), "Connect");
+  if (tile === undefined) throw new Error("no tile");
+  act(() => tile.click());
+}
+
+/** Atlassian's row while it says `line`. */
+export async function waitingRow(line: string): Promise<HTMLElement> {
+  await waitFor(() => expect(standingOf(connectorNamed(ROW))).toContain(line));
+  return connectorNamed(ROW);
+}
+
+export function openPart(): string | null | undefined {
+  return screen.queryByRole("tab", { selected: true })?.textContent;
 }

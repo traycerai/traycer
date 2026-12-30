@@ -1,7 +1,9 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
   fireEvent,
+  render,
   renderHook,
   screen,
   within,
@@ -17,6 +19,17 @@ import type {
   ExternalMessageEvent,
   ExternalMessagePlace,
 } from "@traycer/protocol/persistence/epic/outside-conversation";
+import { OutsideActivityView } from "@/components/courier/outside-activity-view";
+import { CourierSkinContext } from "@/components/courier/courier-skin-context";
+import { ActivityGroupOpenStoreProvider } from "@/stores/chats/activity-group-open-store";
+import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  asListed,
+  drawRun,
+  outsideRow,
+  priya,
+} from "./courier-outside-folds-support";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
   useChatMessageActions,
@@ -53,7 +66,6 @@ import {
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useCourierGroupChatStore } from "@/stores/courier/courier-group-chat-store";
 import {
   readCourierReply,
   clearCourierReply,
@@ -116,7 +128,6 @@ afterEach(() => {
   cleanup();
   cleanUpOldHistoryEnvironment();
   useAuthStore.setState({ status: "signed-out", profile: null });
-  useCourierGroupChatStore.setState({ chatIds: {} });
   clearCourierReply({ hostId: HOST, chatId: BOT });
 });
 
@@ -151,7 +162,7 @@ describe("a bot's chat bubbles when another person writes in it", () => {
     expect(within(mine).queryByTestId("person-avatar")).toBeNull();
   });
 
-  it("shows no mascot or avatar in a chat only the viewer writes in", async () => {
+  it("draws the bot's mascot in a team's chat only the viewer has written in", async () => {
     mount(
       teamScene([
         userRow(0, "Is the deploy green?", 100),
@@ -160,8 +171,10 @@ describe("a bot's chat bubbles when another person writes in it", () => {
     );
     await settle();
 
-    expect(document.querySelector("[data-courier-author]")).toBeNull();
-    expect(document.querySelector(MASCOT)).toBeNull();
+    expect(rowOfMessage("message-1").querySelector(MASCOT)).not.toBeNull();
+    expect(
+      rowOfMessage("message-0").querySelector("[data-courier-author]"),
+    ).toBeNull();
     expect(screen.queryByTestId("person-avatar")).toBeNull();
   });
 
@@ -176,7 +189,6 @@ describe("a bot's chat bubbles when another person writes in it", () => {
     expect(document.querySelector("[data-courier-author]")).toBeNull();
     expect(document.querySelector(MASCOT)).toBeNull();
     expect(screen.queryByTestId("person-avatar")).toBeNull();
-    expect(useCourierGroupChatStore.getState().chatIds).not.toHaveProperty(BOT);
   });
 
   it("shows the faces once the chat is known to be a team environment's", async () => {
@@ -188,20 +200,6 @@ describe("a bot's chat bubbles when another person writes in it", () => {
 
     expect(document.querySelectorAll(MASCOT)).toHaveLength(2);
     expect(screen.getAllByTestId("person-avatar")).toHaveLength(1);
-  });
-
-  it("stays a group chat after the teammate's rows are gone from the list", async () => {
-    const mounted = mount(teamScene(GROUP_ROWS));
-    await settle();
-    expect(useCourierGroupChatStore.getState().chatIds).toHaveProperty(BOT);
-
-    mounted.update({
-      messages: GROUP_ROWS.filter((row) => row.senderUserId === undefined),
-    });
-    await settle();
-
-    expect(screen.queryByTestId("person-avatar")).toBeNull();
-    expect(document.querySelectorAll(MASCOT).length).toBeGreaterThan(0);
   });
 
   it("names the teammate as the author when the viewer replies to their bubble", async () => {
@@ -383,7 +381,7 @@ describe("a bot's chat becoming a group chat", () => {
       userRow(0, "Is the deploy green?", 100),
       bubbleRow(1, "Yes, it is green.", 110, false),
     ];
-    const mounted = mount(teamScene(before));
+    const mounted = mount(scene(null, before));
     await settle();
     const botBubble = rowOfMessage("message-1").querySelector(
       "[data-courier-bubble]",
@@ -403,6 +401,7 @@ describe("a bot's chat becoming a group chat", () => {
     expect(document.querySelector(MASCOT)).toBeNull();
 
     mounted.update({
+      teamChat: true,
       messages: [...before, teammateRow(2, "Can you also check staging?", 120)],
     });
     await settle();
@@ -658,14 +657,106 @@ function displayColumnOf(id: string): HTMLElement {
   return column;
 }
 
+async function openOutsideMessages(): Promise<void> {
+  const line = within(screen.getByTestId("outside-fold")).getByRole("button");
+  if (line.getAttribute("aria-expanded") === "false") {
+    fireEvent.click(line);
+    await settle();
+  }
+  const cards = within(screen.getByTestId("outside-activity-cards"));
+  for (const button of cards.getAllByRole("button")) {
+    if (button.getAttribute("aria-expanded") !== "true")
+      fireEvent.click(button);
+  }
+  await settle();
+}
+
+it("shows the outside writer's face, name and place on the left in the activity tab", async () => {
+  const drawn = drawRun(
+    [outsideRow(priya("message", 1))],
+    { events: [], activeTurn: null },
+    [],
+    asListed,
+  );
+  const [line] = drawn.lines.values();
+  const node = makeOutsideActivityTileRef({
+    epicId: EPIC_ID,
+    chatId: BOT,
+    hostId: HOST,
+    ownerUserId: VIEWER_ID,
+    courier: true,
+    lineId: line.id,
+    day: line.day,
+    place: null,
+    name: line.name,
+    filter: "all",
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <TabHostProvider hostId={HOST}>
+        <TooltipProvider>
+          <CourierSkinContext value>
+            <ActivityGroupOpenStoreProvider store={null}>
+              <OutsideActivityView
+                node={node}
+                line={line}
+                onFilter={vi.fn()}
+                onDemand={vi.fn()}
+              />
+            </ActivityGroupOpenStoreProvider>
+          </CourierSkinContext>
+        </TooltipProvider>
+      </TabHostProvider>
+    </QueryClientProvider>,
+  );
+  await settle();
+  fireEvent.click(screen.getByRole("button", { name: /Priya Shah/ }));
+  await settle();
+  expect(screen.getByTestId("person-avatar").textContent).toBe("PS");
+  expect(
+    screen.getByText(
+      (_, element) =>
+        element?.hasAttribute("data-chat-find-unit") === true &&
+        element.textContent === "Priya Shah · #eng",
+    ),
+  ).toBeTruthy();
+  expect(
+    document
+      .querySelector("[data-user-message-display]")
+      ?.classList.contains("items-start"),
+  ).toBe(true);
+});
+
 describe("messages from outside, in a bot's thread", () => {
-  it("gives a connection's note the bot's face", async () => {
+  it("shows no bot's face in a person's own chat, folded or open, only the writer's", async () => {
+    mount(
+      scene(null, [
+        ...rowsOf([
+          sentFromOutside(VIEWER_ID, "Dan Kim", 1),
+          changedAccount(connectionNoteId("install-1", "delivery-1"), 2),
+        ]),
+        bubbleRow(1, "Yes, it is green.", 110, false),
+      ]),
+    );
+    await settle();
+    expect(document.querySelector("[data-courier-author]")).toBeNull();
+    expect(document.querySelector(MASCOT)).toBeNull();
+
+    await openOutsideMessages();
+    expect(
+      [...document.querySelectorAll("[data-courier-author]")].map((mark) =>
+        mark.getAttribute("data-courier-author"),
+      ),
+    ).toEqual(["person"]);
+    expect(document.querySelector(MASCOT)).toBeNull();
+  });
+
+  it("gives a connection's note the bot's face in a team's chat", async () => {
     const id = connectionNoteId("install-1", "delivery-1");
     mount(
-      scene(
-        null,
+      teamScene(
         rowsOf([
-          sentFromOutside(VIEWER_ID, "Dan Kim", 1),
+          sentFromOutside("env_team", "Dan Kim", 1),
           changedAccount(id, 2),
         ]),
       ),
@@ -689,6 +780,7 @@ describe("messages from outside, in a bot's thread", () => {
       ),
     );
     await settle();
+    await openOutsideMessages();
 
     const dan = within(rowOfMessage("Dan Kim"));
     expect(dan.getByTestId("person-avatar").textContent).toBe("DK");
@@ -713,6 +805,7 @@ describe("messages from outside, in a bot's thread", () => {
     );
     ownChatBy(VIEWER_ID);
     await settle();
+    await openOutsideMessages();
 
     for (const [id, initials] of [
       ["Dan Kim", "DK"],
@@ -745,6 +838,7 @@ describe("messages from outside, in a bot's thread", () => {
   it("starts the line naming a writer and their place on their side", async () => {
     mount(scene(null, rowsOf([sentFromOutside(VIEWER_ID, "Dan Kim", 1)])));
     await settle();
+    await openOutsideMessages();
 
     const head = within(rowOfMessage("Dan Kim")).getByText(
       (_, element) =>
@@ -757,6 +851,7 @@ describe("messages from outside, in a bot's thread", () => {
   it("starts a line saying what happened there on that side too", async () => {
     mount(scene(null, rowsOf([reactedOutside("Dan Kim", 1)])));
     await settle();
+    await openOutsideMessages();
 
     const words = within(rowOfMessage("Dan Kim")).getByText(/^reacted 👍/);
     expect(words.closest(".justify-end")).toBeNull();
@@ -771,6 +866,7 @@ describe("messages from outside, in a bot's thread", () => {
       ]),
     );
     await settle();
+    await openOutsideMessages();
 
     expect(rowOfMessage("Dan Kim").textContent).toContain("Dan Kim reacted 👍");
     expect(document.querySelector("[data-courier-author]")).toBeNull();
@@ -791,6 +887,7 @@ describe("messages from outside, in a bot's thread", () => {
       ]),
     );
     await settle();
+    await openOutsideMessages();
 
     expect(rowOfMessage("brought").textContent).toContain(
       batch === null ? "TypeError in checkout" : "2 issues",
@@ -821,6 +918,7 @@ describe("messages from outside, in a bot's thread", () => {
       ]),
     );
     await settle();
+    await openOutsideMessages();
 
     expect(rowOfMessage("older-event").textContent).toContain("Sentry · Event");
     expect(document.querySelector("[data-courier-author]")).toBeNull();
@@ -835,6 +933,7 @@ describe("messages from outside, in a bot's thread", () => {
       const rows = rowsOf([sentToWebhook(ownerUserId, 1)]);
       mount(scene(null, rows));
       await settle();
+      await openOutsideMessages();
 
       expect(rowOfMessage("request").textContent).toContain("Disk is full");
       expect(document.querySelector("[data-courier-author]")).toBeNull();
@@ -868,7 +967,6 @@ describe("messages from outside, in a bot's thread", () => {
     await settle();
 
     expect(document.querySelector(MASCOT)).toBeNull();
-    expect(useCourierGroupChatStore.getState().chatIds).not.toHaveProperty(BOT);
     expect(
       buildReplyQuoteIndex(
         [{ ...webhookRows[0], senderLabel: null }],
@@ -929,6 +1027,8 @@ describe.each([
       }));
     });
     await settle();
+    if (record.chatKind === "agent") await openOutsideMessages();
+    else expect(screen.queryByTestId("outside-fold")).toBeNull();
     return mounted;
   }
 
@@ -1033,6 +1133,7 @@ describe.each([
     ]);
     mounted.update({ courierSkin: true });
     await settle();
+    await openOutsideMessages();
 
     expect(
       within(rowOfMessage("Dan Kim")).getAllByTestId("person-avatar"),
@@ -1058,6 +1159,7 @@ describe("messages from outside, read by somebody other than the bot's owner", (
     );
     ownChatBy(OWNER.userId);
     await settle();
+    await openOutsideMessages();
   }
 
   it("shows a webhook's request with no name and no picture beside what the owner wrote", async () => {
@@ -1080,9 +1182,6 @@ describe("messages from outside, read by somebody other than the bot's owner", (
     await read([sentToWebhook(OWNER.userId, 1)]);
 
     expect(document.querySelector("[data-courier-author]")).toBeNull();
-    expect(Object.keys(useCourierGroupChatStore.getState().chatIds)).toEqual(
-      [],
-    );
   });
 
   it("names the writer in another service, never the owner", async () => {

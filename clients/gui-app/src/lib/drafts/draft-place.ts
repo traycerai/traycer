@@ -1,3 +1,4 @@
+import { CLOUD_DRAFT_STORE_ID } from "./draft-numbering";
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   HostRpcError,
@@ -164,7 +165,7 @@ function hostDraftPlace(hostId: string, client: DraftPlaceClient): DraftPlace {
         result.outcome === "deleted" &&
         (!result.tombstone || result.tombstone.draftId === draft.draftId)
       )
-        throw new DraftSaveDeleted((result.tombstone?.revision ?? 0) > 0);
+        throw new DraftSaveDeleted(result.tombstone?.revision ?? 0);
       throw new DraftStoreUnavailable();
     },
     delete: (draftId, signal) =>
@@ -238,10 +239,9 @@ function unconfirmedDraftPlace(place: DraftPlace): DraftPlace {
   };
 }
 
-/** Names the cloud where a listing of a computer names its draft store. */
-export const CLOUD_DRAFT_STORE_ID = "5c0d1f5e-6d0b-4f0e-9a53-6b1d2f7c8e41";
+export { CLOUD_DRAFT_STORE_ID } from "./draft-numbering";
 
-function cloudDraftPlace(hostId: string): DraftPlace | null {
+export function cloudDraftPlace(hostId: string): DraftPlace | null {
   const client = cloudDraftClient();
   if (client === null) return null;
   return {
@@ -395,7 +395,7 @@ class DraftSaveConflict extends Error {
 }
 
 class DraftSaveDeleted extends Error {
-  constructor(readonly witnessed: boolean) {
+  constructor(readonly revision: number) {
     super();
   }
 }
@@ -406,7 +406,7 @@ export type DraftSaveRefusal =
   | { readonly kind: "unavailable" }
   | { readonly kind: "conflict"; readonly stored: DraftDocument }
   /** The id can take no save any more: the draft was deleted, above all. */
-  | { readonly kind: "spent" }
+  | { readonly kind: "spent"; readonly revision?: number }
   | { readonly kind: "missing" }
   /** The same content is refused again. */
   | { readonly kind: "invalid" }
@@ -419,7 +419,9 @@ export function draftSaveRefusal(
   if (error instanceof DraftSaveConflict)
     return { kind: "conflict", stored: error.stored };
   if (error instanceof DraftSaveDeleted)
-    return { kind: error.witnessed ? "spent" : "missing" };
+    return error.revision > 0
+      ? { kind: "spent", revision: error.revision }
+      : { kind: "missing" };
   if (error instanceof DraftStoreUnavailable) return { kind: "unavailable" };
   if (
     !cloud ||

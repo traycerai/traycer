@@ -64,6 +64,26 @@ describe("useAnchorPositionsStore", () => {
     ).toBe(9);
   });
 
+  it("commits a write that differs only in what is unread, and not an equal one", () => {
+    const publish = (unread: ReadonlySet<string>): void =>
+      useAnchorPositionsStore.getState().setForArtifact("epic-a", "art-1", {
+        ...makeMap([["t1", 5]]),
+        unread,
+      });
+    const published = () =>
+      useAnchorPositionsStore.getState().mapByKey["epic-a::art-1"];
+
+    publish(new Set(["t2"]));
+    const first = published();
+    publish(new Set(["t2"]));
+    expect(published()).toBe(first);
+
+    publish(new Set(["t3"]));
+    expect([...(published().unread ?? [])]).toEqual(["t3"]);
+    publish(new Set());
+    expect(published().unread?.size).toBe(0);
+  });
+
   it("clearForArtifact removes the entry only for the matching key", () => {
     useAnchorPositionsStore
       .getState()

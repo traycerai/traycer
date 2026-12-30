@@ -56,7 +56,11 @@ export function ArtifactVersionPicker<
     <DropdownMenu onOpenChange={(open) => readListAgain(version, open)}>
       <DropdownMenuTrigger asChild>
         <Button
-          variant={selectedVersion === null ? "ghost" : "warning-ghost"}
+          variant={
+            selectedVersion === null || version.undecided
+              ? "ghost"
+              : "warning-ghost"
+          }
           size={coarsePointer ? "touch" : "sm"}
           aria-label={`${kind.historyName}: ${label}`}
           disabled={versionChoice(version) === "disabled"}
@@ -117,6 +121,7 @@ type AnyVersionState = Pick<
   | "selectedVersion"
   | "selectedVersionNumber"
   | "currentVersionNumber"
+  | "undecided"
 >;
 
 /**
@@ -141,7 +146,8 @@ function versionChoice(
 function shownVersionLabel(version: AnyVersionState): string {
   const { selectedVersionNumber, currentVersionNumber } = version;
   if (version.selectedVersion === null) return "Latest";
-  if (selectedVersionNumber === null) return "Saved version";
+  if (version.undecided || selectedVersionNumber === null)
+    return "Saved version";
   return currentVersionNumber === null
     ? `v${selectedVersionNumber}`
     : `v${selectedVersionNumber} of ${currentVersionNumber}`;
@@ -211,14 +217,17 @@ function ArtifactVersionChoices<
               ? null
               : kind.capturedAt(currentCapture)
           }
+          shownInChat={currentCapture?.shownInChat === true}
           latest
         />
       </DropdownMenuRadioItem>
+      {/* A kept selection does not say whether it was shown in a chat. */}
       {selectedId === "selected" && selectedVersion !== null ? (
         <DropdownMenuRadioItem value="selected">
           <ArtifactVersionLabel
             versionNumber={selectedVersionNumber}
             capturedAt={kind.capturedAt(selectedVersion)}
+            shownInChat={false}
             latest={false}
           />
         </DropdownMenuRadioItem>
@@ -231,6 +240,7 @@ function ArtifactVersionChoices<
             <ArtifactVersionLabel
               versionNumber={item.versionNumber}
               capturedAt={kind.capturedAt(item)}
+              shownInChat={item.shownInChat === true}
               latest={false}
             />
           </DropdownMenuRadioItem>
@@ -242,6 +252,7 @@ function ArtifactVersionChoices<
 function ArtifactVersionLabel(props: {
   readonly versionNumber: number | null;
   readonly capturedAt: number | null;
+  readonly shownInChat: boolean;
   readonly latest: boolean;
 }) {
   let label = props.latest ? "Latest" : "Saved version";
@@ -259,6 +270,7 @@ function ArtifactVersionLabel(props: {
             hour: "numeric",
             minute: "2-digit",
           })}
+          {props.shownInChat ? " · Shown in chat" : null}
         </span>
       )}
     </span>

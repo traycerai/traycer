@@ -186,6 +186,8 @@ export function EnvironmentConnectorList(props: {
   readonly offersServices: boolean;
   /** Teams is left out of the listings until its connection is read. */
   readonly teams: TeamsListingRead | null;
+  /** Atlassian can still turn out to be a row, for a bot on its way into Jira. */
+  readonly jiraAwaited: boolean;
   /** How many connectors the page's own forms have saved. */
   readonly saved: number;
   readonly search: string;
@@ -207,7 +209,7 @@ export function EnvironmentConnectorList(props: {
   );
   const searched = search.trim() !== "";
   const telegram = useTelegramListing(environmentId);
-  const webhook = useWebhookBots(page.usage);
+  const webhook = useWebhookBots(page.usage, page.usageRefused);
   const usage = useLastUsage(page.usage);
   const webhookPicker = useWebhookPicker(
     webhook.settled,
@@ -237,7 +239,11 @@ export function EnvironmentConnectorList(props: {
     {
       read: listRead(
         props.offersServices,
-        ownListsRead(webhook.settled && telegram.settled, discord, props.teams),
+        ownListsRead(
+          webhook.settled && telegram.settled && !props.jiraAwaited,
+          discord,
+          props.teams,
+        ),
         entries,
       ),
       offersServices: props.offersServices,
@@ -491,7 +497,10 @@ function EntryRow(props: {
  * `settled` once the first read has answered or failed: until then a bot that
  * has one may still turn its tile into a row.
  */
-function useWebhookBots(usage: ConnectorUsageRead): {
+function useWebhookBots(
+  usage: ConnectorUsageRead,
+  refused: boolean,
+): {
   readonly bots: readonly ConnectorUsageBot[];
   readonly settled: boolean;
 } {
@@ -500,6 +509,7 @@ function useWebhookBots(usage: ConnectorUsageRead): {
   // Nothing is asked before the person's sign-in is ready.
   const { ready } = useBotConnectorViewer();
   const read = usage === "loading" ? null : webhookUsageBots(usage);
+  if (refused && known.length > 0) setKnown([]);
   if (read !== null && read !== known) setKnown(read);
   if (ready && usage !== "loading" && !settled) setSettled(true);
   return { bots: read ?? known, settled };
@@ -746,7 +756,7 @@ function tilePress(
 ): Entry["connect"] {
   if (!page.canEdit || page.environmentId === null) return null;
   if (jiraBotsOf(listing.service) !== undefined)
-    return (opener) => page.onAddJiraBot(listing, opener);
+    return (opener) => page.onAddJiraBot(listing, opener, null);
   return listing.blocked ? null : (opener) => page.onPress(listing, opener);
 }
 
@@ -1006,6 +1016,7 @@ function standingRank(
     standing === "lost" ||
     standing === "ended" ||
     standing === "stopped" ||
+    standing === "bot-waits" ||
     connectorApprovalEnded(service)
   )
     return NEEDS_THE_PERSON;

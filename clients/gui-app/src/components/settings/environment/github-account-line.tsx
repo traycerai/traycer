@@ -26,6 +26,7 @@ import {
   ConnectorActions,
   ConnectorLine,
   ConnectorMenu,
+  ConnectorText,
   type ConnectorMenuItem,
   type ConnectorTone,
 } from "./connector-list-row";
@@ -66,13 +67,13 @@ export function GithubLine(props: {
       <div className="relative flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 @max-[560px]:has-data-[connector-corner=menu]:**:data-connector-name:pr-8.5 @max-[560px]:**:data-connector-corner:absolute @max-[560px]:**:data-connector-corner:-top-1.25 @max-[560px]:**:data-[connector-corner=menu]:not-only:top-[clamp(--spacing(-1.25),(--spacing(13)-100%)*99,50%-(--spacing(3.5)))] @max-[560px]:**:data-connector-corner:size-7 @max-[560px]:**:data-connector-corner:after:absolute @max-[560px]:**:data-connector-corner:after:-inset-1 @max-[560px]:**:data-connector-corner:focus-visible:ring-inset @max-[560px]:**:data-connector-corner:right-0">
         {props.picture}
         <span className="flex min-w-0 flex-1 basis-40 flex-col">
-          <span
+          <ConnectorText
             id={props.nameId}
             data-connector-name=""
-            className="text-ui-sm font-medium wrap-anywhere"
+            className="text-ui-sm font-medium"
           >
             {props.name}
-          </span>
+          </ConnectorText>
           {tone === null ? null : (
             <span role="status">
               <ConnectorLine tone={tone}>{props.line}</ConnectorLine>
@@ -256,7 +257,10 @@ export function GithubAccountHeader(
     <>
       {props.children(
         <>
-          <span id={nameId}> · {name}</span>
+          <span id={nameId}>
+            {" "}
+            · <ConnectorText>{name}</ConnectorText>
+          </span>
           {repositories}
         </>,
         items,
@@ -495,7 +499,11 @@ function AccountWindows(
       return (
         <GithubDisconnectQuestion
           account={pressed}
-          usage={props.page.usage === "loading" ? undefined : props.page.usage}
+          usage={
+            props.page.githubUsage === "loading"
+              ? undefined
+              : props.page.githubUsage
+          }
           returnFocusTo={opener}
           onClose={onClose}
           onConfirm={() => {

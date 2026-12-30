@@ -1,3 +1,4 @@
+import type { TurnSelection } from "./turn-records";
 import {
   chatViewPersistenceIdentity,
   type ChatTabPersistenceIdentity,
@@ -9,8 +10,52 @@ interface Seat {
   readonly id: string;
   readonly ordinal: number;
 }
+// Link a captured row only to its own immutable selection. A reference to
+// the whole publication would pin every offscreen group across a reindex.
+interface SelectionPin {
+  readonly turnId: string;
+  readonly selection: WeakRef<TurnSelection>;
+}
+
+const turnOwners = new WeakMap<
+  NonNullable<TranscriptWindow["turnLayout"]>["rows"],
+  ReadonlyMap<string, string>
+>();
+
+export function publishedRowOwners(
+  rows: NonNullable<TranscriptWindow["turnLayout"]>["rows"],
+) {
+  let owners = turnOwners.get(rows);
+  if (!owners) {
+    owners = new Map(rows.map((row) => [row.rowId, row.turnId]));
+    turnOwners.set(rows, owners);
+  }
+  return owners;
+}
+
+function savedSelections(
+  window: TranscriptWindow | undefined,
+  ids: ReadonlySet<string>,
+) {
+  if (!window?.turns || !window.turnLayout) return undefined;
+  const { rows } = window.turnLayout;
+  const owners = publishedRowOwners(rows);
+  const result = new Map<string, SelectionPin>();
+  for (const id of ids) {
+    const turnId = owners.get(id);
+    if (!turnId) continue;
+    const selection = window.turns.published.get(turnId);
+    if (selection)
+      result.set(id, { turnId, selection: new WeakRef(selection) });
+  }
+  return result;
+}
+
 export interface DrawnScreen {
+  readonly selections?: ReadonlyMap<string, SelectionPin>;
+
   readonly token: object;
+  readonly hasActivity: boolean;
   readonly identity: ChatTabPersistenceIdentity;
   readonly seats: readonly Seat[];
   readonly atEnd: boolean;
@@ -147,6 +192,39 @@ export function screenFor(
   return screen && sameChat(screen.identity, identity) ? screen : undefined;
 }
 
+/** Each tile may finish a replacement and capture a new picture independently. */
+export function activityPictures(
+  scope: object | undefined,
+): ReadonlySet<object> | null {
+  const active = scope && screens.get(scope);
+  if (!active) return null;
+  let tokens: Set<object> | null = null;
+  for (const screen of active.values()) {
+    if (screen.hasActivity) (tokens ??= new Set()).add(screen.token);
+  }
+  return tokens;
+}
+
+export function releaseActivityPicture(
+  scope: object | undefined,
+  token: object,
+): boolean {
+  const active = scope && screens.get(scope);
+  if (!active) return false;
+  for (const [key, screen] of active) {
+    if (screen.token === token) return active.delete(key);
+  }
+  return false;
+}
+
+// Keep the tile's ownership and shown history across a failed replacement.
+export function releaseFailedActivity(scope: object | undefined): boolean {
+  const tokens = activityPictures(scope);
+  if (!tokens) return false;
+  for (const token of tokens) releaseActivityPicture(scope, token);
+  return true;
+}
+
 export function displayedIds(
   window: TranscriptWindow,
 ): ReadonlySet<string> | null {
@@ -160,6 +238,7 @@ export function displayedIds(
 }
 
 interface Capture {
+  window?: TranscriptWindow;
   rowStart?: ((key: string) => HeldRowStart) | null;
   pinned?: readonly string[];
   stream?: object | undefined;
@@ -237,7 +316,9 @@ export function rememberDrawnScreen(input: Capture): void {
   ownerFor(owner, identity);
   const map = screens.get(owner) ?? new Map<string, DrawnScreen>();
   map.set(key, {
+    selections: savedSelections(input.window, ids),
     token: {},
+    hasActivity: picture.some((row) => row.activity),
     identity,
     stream: input.stream,
     rows: picture,
@@ -301,6 +382,9 @@ export function retireDrawnRows(
   const active = scope && screens.get(scope);
   if (!active) return;
   for (const [key, screen] of active) {
+    // Only publication can retire a tagged picture. Index completion
+    // can precede the body, including on a rekey or deletion.
+    if (screen.selections) continue;
     const lost = new Set(
       screen.seats.filter((seat) => removed(seat.id)).map((seat) => seat.id),
     );

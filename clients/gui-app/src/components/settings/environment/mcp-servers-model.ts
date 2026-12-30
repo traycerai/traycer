@@ -61,16 +61,20 @@ export function useMcpProviders(): {
   return { providers, known: capable === undefined ? [] : providers };
 }
 
-/** The providers a server reaches: none while it is disabled. */
+/** Prefer providers with tool switches. Antigravity can list the shared
+ * environment tools read-only when nobody else uses this server. */
 export function providersUsing(
   server: EnvironmentMcpServer,
   providers: readonly ProviderId[],
 ): readonly ProviderId[] {
   const item = server.item;
   if (item === null) return [];
-  return providers.filter(
+  const enabled = providers.filter(
     (id) => !item.offFor.includes(providerIdToGuiHarnessId(id)),
   );
+  return enabled.length > 1
+    ? enabled.filter((id) => id !== "antigravity")
+    : enabled;
 }
 
 export type McpToolToggles = { [harness: string]: { [tool: string]: boolean } };

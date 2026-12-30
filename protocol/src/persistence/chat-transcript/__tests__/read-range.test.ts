@@ -19,9 +19,14 @@ import {
   TRANSCRIPT_RANGE_MAX_BYTES,
   TRANSCRIPT_TAIL_MAX_BYTES,
   buildTranscriptRecordLookup,
+  planTranscriptRange,
+  planTranscriptTail,
   sliceTranscriptRange,
   sliceTranscriptTail,
+  transcriptRecordSizesOf,
+  transcriptRowWindowOf,
   type TranscriptRangeSlice,
+  type TranscriptRecordSizes,
   type TranscriptTailSlice,
 } from "@traycer/protocol/persistence/chat-transcript/read-range";
 
@@ -357,6 +362,55 @@ describe("shared record sets", () => {
 
     expect(result.rowIds).toEqual(["m-0", "m-1"]);
     expect(result.messages.map((m) => m.messageId)).toEqual(["m-0"]);
+  });
+
+  it("re-measures a shared message on each plan as it grows or shrinks", () => {
+    const turnRows = sliceRows("t-1", ["m-0", "m-1"], 10);
+    const rangeRows = [...turnRows, userRow(M2)];
+    const tailRows = [userRow(M2), ...turnRows];
+    const states = [
+      M0,
+      makeUserMessage({
+        messageId: "m-0",
+        timestamp: 10,
+        text: "x".repeat(200),
+      }),
+      makeUserMessage({ messageId: "m-0", timestamp: 10, text: "x" }),
+    ];
+
+    for (const shared of states) {
+      const rangeExact = budgetFor([
+        { rowId: turnRows[0].rowId, records: [shared, M1] },
+        { rowId: turnRows[1].rowId, records: [] },
+        { rowId: "m-2", records: [M2] },
+      ]);
+      expect(
+        slice(rangeRows, [shared, M1, M2], [], {
+          fromOrdinal: 0,
+          toOrdinal: 2,
+          maxBytes: rangeExact,
+        }).rowIds,
+      ).toHaveLength(3);
+      expect(
+        slice(rangeRows, [shared, M1, M2], [], {
+          fromOrdinal: 0,
+          toOrdinal: 2,
+          maxBytes: rangeExact - 1,
+        }).rowIds,
+      ).toHaveLength(2);
+
+      const tailExact = tailBudgetFor([
+        { rowId: turnRows[1].rowId, records: [shared, M1] },
+        { rowId: turnRows[0].rowId, records: [] },
+        { rowId: "m-2", records: [M2] },
+      ]);
+      expect(
+        tail(tailRows, [shared, M1, M2], [], tailExact).rowIds,
+      ).toHaveLength(3);
+      expect(
+        tail(tailRows, [shared, M1, M2], [], tailExact - 1).rowIds,
+      ).toHaveLength(2);
+    }
   });
 });
 
@@ -987,6 +1041,25 @@ describe("assistant rows carry the events that decorate them", () => {
     );
   });
 
+  function countingSizes(): {
+    readonly sizes: TranscriptRecordSizes;
+    readonly calls: { readonly messages: string[]; readonly events: string[] };
+  } {
+    const inner = transcriptRecordSizesOf(
+      buildTranscriptRecordLookup([M0, M1], [STARTED, CHECKPOINT]),
+      null,
+    );
+    const messages: string[] = [];
+    const events: string[] = [];
+    return {
+      sizes: {
+        messageBytes: (id) => (messages.push(id), inner.messageBytes(id)),
+        eventBytes: (id) => (events.push(id), inner.eventBytes(id)),
+      },
+      calls: { messages, events },
+    };
+  }
+
   it("charges a turn's decorating events once across its slices", () => {
     // Both slices name the same ids; the dedup that makes a shared record set
     // free has to cover events too, or a heavily-split turn looks unfetchable.
@@ -1000,6 +1073,17 @@ describe("assistant rows carry the events that decorate them", () => {
 
     expect(result.rowIds).toHaveLength(2);
     expect(result.events).toHaveLength(2);
+
+    const counted = countingSizes();
+    planTranscriptRange(
+      transcriptRowWindowOf([...rows, userRow(M1)]),
+      counted.sizes,
+      { fromOrdinal: 0, toOrdinal: 2, maxBytes: TRANSCRIPT_RANGE_MAX_BYTES },
+    );
+    expect(counted.calls).toEqual({
+      messages: [M0.messageId, M1.messageId],
+      events: [STARTED.eventId, CHECKPOINT.eventId],
+    });
   });
 
   it("carries them in the snapshot tail too, not only in a range", () => {
@@ -1016,6 +1100,17 @@ describe("assistant rows carry the events that decorate them", () => {
       "e-started",
       "e-checkpoint",
     ]);
+
+    const counted = countingSizes();
+    planTranscriptTail(
+      transcriptRowWindowOf([userRow(M1), ...rows]),
+      counted.sizes,
+      TRANSCRIPT_TAIL_MAX_BYTES,
+    );
+    expect(counted.calls).toEqual({
+      messages: [M0.messageId, M1.messageId],
+      events: [STARTED.eventId, CHECKPOINT.eventId],
+    });
   });
 });
 

@@ -1,3 +1,5 @@
+import { segmentSources } from "@/stores/chats/segment-block-ids";
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { createContext } from "react";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import {
@@ -5,11 +7,12 @@ import {
   type SettledNoticeOnRow,
 } from "@/components/chat/fallback/settled-notice-on-row";
 import { failureWords } from "@/components/chat/segments/error-row-words";
-import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
+import { isCourierLine } from "@/components/courier/courier-lines";
 import {
   courierLocalDay,
   courierRowPlaces,
   courierRowTime,
+  waitsOnPerson,
 } from "@/components/courier/courier-transcript-projection";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
@@ -45,7 +48,7 @@ export function courierFailure(
   row: FailedRow,
   error: ErrorSegment,
 ): CourierFailure {
-  const isAnchor = error.id === row.manualRungAnchorId;
+  const isAnchor = segmentKey(error) === row.manualRungAnchorId;
   return {
     error,
     settled: isAnchor
@@ -140,9 +143,10 @@ export function joinFailuresAcrossRows(
 function failureAt(row: ChatMessage, index: 0 | -1): ErrorSegment | null {
   if (row.role !== "assistant" || row.runState !== null) return null;
   const segment = row.segments
-    .filter(({ id }) => id !== row.routingSettledNoticeId)
+    .filter((part) => segmentKey(part) !== row.routingSettledNoticeId)
     .at(index);
-  return segment?.kind === "error" && segment.id === row.manualRungAnchorId
+  return segment?.kind === "error" &&
+    segmentKey(segment) === row.manualRungAnchorId
     ? segment
     : null;
 }
@@ -160,7 +164,7 @@ function withoutOpeningFailure(row: ChatMessage): ChatMessage | null {
   if (held !== undefined) return held;
   const error = failureAt(row, 0);
   const segments = row.segments.filter(
-    ({ id }) => id !== error?.id && id !== row.routingSettledNoticeId,
+    (part) => part !== error && segmentKey(part) !== row.routingSettledNoticeId,
   );
   if (segments.length === 0) return null;
   const rest = { ...row, segments };
@@ -188,7 +192,13 @@ function rowOf(run: ReadonlyArray<ChatMessage>): ChatMessage {
     ...first,
     segments: first.segments.map((segment) => {
       if (segment !== opening) return segment;
-      const error = { ...opening };
+      const error = {
+        ...opening,
+        ...segmentSources(
+          segment,
+          failures.slice(1).map((f) => f.error),
+        ),
+      };
       runs.set(error, failures);
       return error;
     }),
@@ -209,20 +219,28 @@ export function failedRow(row: ChatMessage): FailedRow {
   };
 }
 
+const NO_JUDGING: ReadonlySet<string> = new Set();
+
 /**
  * The error a conversation ends on, quiet lines aside, or `null`: nothing the
  * bot or the person said came after it.
  */
 export function failureAtEnd(rows: ReadonlyArray<ChatMessage>): string | null {
-  const last = rows.findLast(
-    (row) => !isCourierLine(row) && !isLinesOnly(row.segments),
-  );
-  if (last?.role !== "assistant") return null;
-  const segment = last.segments.findLast(
-    (drawn) =>
-      !isCourierLine(drawn) && drawn.id !== last.routingSettledNoticeId,
-  );
-  return segment?.kind === "error" ? segment.id : null;
+  // The activity walk keeps pending cards as boundaries. A question or
+  // approval still in the dock does not mean the bot recovered.
+  for (let index = rows.length - 1; index >= 0; index--) {
+    const row = rows[index];
+    if (isCourierLine(row)) continue;
+    if (row.role !== "assistant" || row.stopped !== null) return null;
+    const last = row.segments.findLast(
+      (part) =>
+        segmentKey(part) !== row.routingSettledNoticeId &&
+        !isCourierLine(part) &&
+        !waitsOnPerson(part, NO_JUDGING),
+    );
+    if (last !== undefined) return last.kind === "error" ? last.id : null;
+  }
+  return null;
 }
 
 /** Whether the newest row of the transcript is among the loaded `messages`. */

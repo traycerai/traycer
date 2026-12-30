@@ -17,6 +17,7 @@ import type {
 import {
   OpeningBotContext,
   PublishedCloudChatHistoryContext,
+  useKeepsWholeText,
   useResolvedChatHistoryFact,
   type OpeningBot,
 } from "@/components/courier/chat-history-fact";
@@ -31,6 +32,8 @@ import {
   isNewTaskBotPending,
   useNewTaskBotsVersion,
 } from "@/lib/bots-in-tasks/new-task-bot";
+import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
+import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
 import { useHostRunsOlderTraycer } from "@/lib/bots-in-tasks/older-computer";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
@@ -122,28 +125,30 @@ export function useCourierNarrowPlaceholder(chatId: string): string | null {
  * conversation folds one, and only when its history fact is `unfolded` or
  * `folded`.
  */
-export function useDrawnOldHistory(
-  chatId: string,
-  courierSkin: boolean,
-): ChatOldHistory | null {
+export function useDrawnOldHistory(chatId: string, courierSkin: boolean) {
   const history = useResolvedChatHistoryFact(chatId);
-  if (!courierSkin || history === null) return null;
-  return history.state === "unfolded" || history.state === "folded"
-    ? history
-    : null;
+  const oldHistory: ChatOldHistory | null =
+    courierSkin &&
+    (history?.state === "unfolded" || history?.state === "folded")
+      ? history
+      : null;
+  return { oldHistory, historyState: history?.state };
 }
 
 /**
  * Whether this chat draws as a conversation: a bot's chat or thread this
  * device does not show in Detailed view, once its history is settled (`pending`
- * and `unavailable` select neither view).
+ * and `unavailable` select neither view). A worker that becomes one changes its
+ * view once, although the list, the role and the history come one by one and in
+ * any order.
  */
 export function useCourierChatSkin(chatId: string): boolean {
   const courierChat = useIsCourierChat(chatId);
+  const keepsWholeText = useKeepsWholeText(chatId);
   const detailed = useCourierDetailedView(chatId);
   const history = useResolvedChatHistoryFact(chatId);
   const chosen = useCourierViewChoice(chatId) !== null;
-  if (!viewSelectable(history, chosen)) return false;
+  if (keepsWholeText || !viewSelectable(history, chosen)) return false;
   return courierChat && !detailed;
 }
 
@@ -162,6 +167,41 @@ export function useChatViewPending(
       !courierChat && s.chatRecordListReaders > 0 && chatRowUntold(s, chatId),
     false,
   );
+}
+
+/**
+ * Whether a chat's loaded transcript stays off screen for the task's first
+ * list of chats (`pending`, {@link useChatViewPending}). The computer that
+ * serves the task also reads that list, so its own chats wait for the answer.
+ * A chat on another computer can load while the task's computer is slow or
+ * offline, so it waits two seconds from its first answer (`loaded`) at most,
+ * and stays on screen once it was let through. It waits for nothing where the
+ * person sees bots in Detailed view, which draws the same transcript.
+ */
+export function useTranscriptHeldForList(input: {
+  readonly chatId: string;
+  readonly pending: boolean;
+  readonly loaded: boolean;
+  readonly onTaskHost: boolean;
+}): boolean {
+  const { chatId, pending, loaded, onTaskHost } = input;
+  const [answered, setAnswered] = useState(false);
+  const [letThrough, setLetThrough] = useState(false);
+  const untold = useMaybeEpicStore((s) => chatRowUntold(s, chatId), false);
+  const choice = useCourierViewChoice(chatId);
+  const byDefault = useDefaultDetailedView();
+  const detailed = choice === "detailed" || (choice === null && byDefault);
+  if (loaded && !answered) setAnswered(true);
+  // Runs from the first answer through a retry that unloads the chat, and
+  // before the list has a reader: one can register just after this is drawn.
+  const late = useLoadDeadline(
+    answered && untold && !letThrough ? chatId : null,
+    CHAT_ANSWER_WAIT_MS,
+  );
+  const released = !untold || late || detailed;
+  if (loaded && released && !letThrough) setLetThrough(true);
+  const held = pending && !released && !letThrough;
+  return onTaskHost ? pending : held;
 }
 
 /**
@@ -216,11 +256,13 @@ export function useCourierViewSwitch(
   chatId: string,
 ): "enabled" | "disabled" | "hidden" {
   const courierChat = useIsCourierChat(chatId);
+  const keepsWholeText = useKeepsWholeText(chatId);
   const bot = useIsBotChat(chatId);
   const detailed = useCourierDetailedView(chatId);
   const history = useResolvedChatHistoryFact(chatId);
   const chosen = useCourierViewChoice(chatId) !== null;
-  if (!courierChat || !viewSelectable(history, chosen)) return "hidden";
+  if (!courierChat || keepsWholeText || !viewSelectable(history, chosen))
+    return "hidden";
   if (detailed || history?.state !== "unfolded") return "enabled";
   return bot ? "disabled" : "hidden";
 }

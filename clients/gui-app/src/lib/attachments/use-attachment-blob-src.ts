@@ -1,3 +1,4 @@
+import { withSentPictures } from "./sent-chat-pictures";
 import {
   use,
   useCallback,
@@ -319,56 +320,61 @@ export function useEpicImageFetcher(): ScopedImageBytesFetcher {
   const viewerUserId = useAuthStore(
     (state) => state.contextMetadata?.userId ?? null,
   );
+  const identitySignal = artifactImageReadIdentity.signal;
+  return useMemo(
+    () => epicImageFetcher(handle, scope, viewerUserId, { identitySignal }),
+    [handle, scope, viewerUserId, identitySignal],
+  );
+}
+
+export function epicImageFetcher(
+  handle: OpenEpicStoreHandle | null,
+  scope: ArtifactAttachmentScopeValue | null,
+  viewerUserId: string | null,
+  {
+    identitySignal,
+    limitHostRead,
+  }: {
+    identitySignal: AbortSignal;
+    limitHostRead?: (read: ImageBytesFetcher) => ImageBytesFetcher;
+  },
+): ScopedImageBytesFetcher {
   const persistenceScopeKey = epicAttachmentScopeKey(handle, scope);
   // Persistence already partitions by account. The in-memory blob cache and
   // download progress must share a key that includes the viewer.
   const viewerScopeKey = JSON.stringify([persistenceScopeKey, viewerUserId]);
-  const identitySignal = artifactImageReadIdentity.signal;
-  const fetch = useCallback<ImageBytesFetcher>(
-    async (h, signal) => {
+  const fetch: ImageBytesFetcher = async (h, signal) => {
+    const fromHost = await readArtifactAttachmentFromHost(
+      scope,
+      h,
+      buildScopedImageCacheKey(viewerScopeKey, h),
+      signal,
+    );
+    if (fromHost === null) {
+      throw new Error(`Image attachment ${h} unavailable`);
+    }
+    return fromHost;
+  };
+  const persisted = persistTranscriptImageBytes({
+    scopeKey: persistenceScopeKey,
+    fetch: limitHostRead?.(fetch) ?? fetch,
+  });
+  return {
+    scopeKey: viewerScopeKey,
+    fetch: async (hash, callerSignal) => {
       if (handle === null) {
         throw new ImageSourceNotReadyError(
           "Open the task to load this attachment.",
         );
       }
-      const fromHost = await readArtifactAttachmentFromHost(
-        scope,
-        h,
-        buildScopedImageCacheKey(viewerScopeKey, h),
-        signal,
-      );
-      if (fromHost === null) {
-        throw new Error(`Image attachment ${h} unavailable`);
+      const composed = signalUntilIdentityChanges(callerSignal, identitySignal);
+      try {
+        return await persisted.fetch(hash, composed.signal);
+      } finally {
+        composed.clear();
       }
-      return fromHost;
     },
-    [handle, scope, viewerScopeKey],
-  );
-  return useMemo<ScopedImageBytesFetcher>(() => {
-    const persisted = persistTranscriptImageBytes({
-      scopeKey: persistenceScopeKey,
-      fetch,
-    });
-    return {
-      scopeKey: viewerScopeKey,
-      fetch: async (hash, callerSignal) => {
-        if (handle === null) {
-          throw new ImageSourceNotReadyError(
-            "Open the task to load this attachment.",
-          );
-        }
-        const composed = signalUntilIdentityChanges(
-          callerSignal,
-          identitySignal,
-        );
-        try {
-          return await persisted.fetch(hash, composed.signal);
-        } finally {
-          composed.clear();
-        }
-      },
-    };
-  }, [handle, fetch, identitySignal, persistenceScopeKey, viewerScopeKey]);
+  };
 }
 
 /**
@@ -475,13 +481,17 @@ export function useChatAttachmentBlobSrc(
   mediaType: string,
   dataUrl: string | null,
 ): AttachmentBlobSrcState {
-  const fetcher = useChatImageFetcher(true);
+  const source = useChatImageFetcher(true);
+  const fetcher = useMemo(() => withSentPictures(source), [source]);
   const scope = useChatAttachmentScope();
   const blob = useImageBlobUrlState(hash, mediaType, fetcher);
   const message = hash === null ? null : chatImageWaitsFor(scope, blob.status);
-  return message === null
-    ? attachmentBlobSrcState(hash, mediaType, dataUrl, blob)
-    : { status: "computer-offline", src: null, message };
+  if (message !== null)
+    return { status: "computer-offline", src: null, message };
+  // A message can be on screen before the computer has its picture.
+  if (hash !== null && blob.status === "unavailable" && blob.mayStillCome)
+    return { status: "loading", src: null };
+  return attachmentBlobSrcState(hash, mediaType, dataUrl, blob);
 }
 
 function attachmentBlobSrcState(

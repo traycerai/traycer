@@ -364,6 +364,62 @@ function drawAndCount(
   );
 }
 
+it("says which tasks a Traycer proposal is for, without ids or keys", () => {
+  const traycer: TriggerProposalStamp = {
+    ...PROPOSAL,
+    catalogueId: "traycer",
+    scopeKey: "all",
+    scopeLabel: "Billing, Checkout",
+    eventKind: "notification",
+    filters: {
+      taskIds: ["t1", "t2"],
+      kinds: ["needs_action", "failure"],
+      throttleMs: 600_000,
+    },
+  };
+  drawAndCount(traycer);
+
+  screen.getByText("Billing, Checkout");
+  screen.getByText("Needs action, Failure");
+  screen.getByText("All categories");
+  screen.getByText(
+    "Groups notifications that arrive within 5 s, waits at most 1 min, and sends at most one message every 10 min",
+  );
+  expect(document.body.textContent).not.toMatch(
+    /t1|taskIds|startedByMe|throttleMs|debounceMs|maxWaitMs/,
+  );
+  cleanup();
+  drawAndCount({ ...traycer, filters: { startedByMe: true } });
+  screen.getByText("Tasks Tracy started");
+});
+
+it.each([
+  ["work", { changes: ["revised"] }, ["Revised"], "changes"],
+  ["task.created", {}, [], "new tasks"],
+])(
+  "says what a %s proposal is for and what to do, as Find counts it",
+  (eventKind, filters, chips, grouped) => {
+    const instruction = "Read the revision.\nSay what changed.";
+    const timings = `Groups ${grouped} that arrive within 5 s, waits at most 1 min, and sends at most one message every 5 min`;
+    const found = drawAndCount({
+      ...PROPOSAL,
+      catalogueId: "traycer",
+      scopeKey: "all",
+      scopeLabel: "all",
+      eventKind,
+      filters,
+      instruction,
+    });
+    const texts = ["All tasks you own", ...chips, timings];
+
+    for (const text of texts) screen.getByText(text);
+    expect(screen.getByText("What to do").nextElementSibling?.textContent).toBe(
+      instruction,
+    );
+    expect(found).toBe(["Traycer", ...texts, instruction].join("\n"));
+  },
+);
+
 function textsAfter(first: Element, skipped: number): ReadonlyArray<string> {
   return Array.from(first.parentElement?.children ?? [])
     .slice(skipped)

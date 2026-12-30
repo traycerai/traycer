@@ -318,36 +318,39 @@ function ProviderPluginsTabBody({
       if (!canEdit) return;
       setLocalError(null);
       if (trackId !== null) markPending(trackId, true);
-      mutate.mutate(
-        {
+      void mutate
+        .mutateAsync({
           providerId,
           environmentId: source.kind === "pool" ? source.environmentId : null,
           scope: effectiveScope,
           workspaceRoot: listWorkspaceRoot,
           account: activeAccount,
           mutation,
-          // This surface renders the failure inline via `setLocalError` below,
-          // so the hook's global toast would double-report the same error.
           suppressToast: true,
-        },
-        {
-          onSuccess: () => {
-            if (trackId !== null) markPending(trackId, false);
+        })
+        .then(
+          () => {
             setReloadHint(true);
-            setSourceDraft("");
-            setAddOpen(false);
-            setRemoveTarget(null);
+            if (mutation.action === "add") {
+              setSourceDraft("");
+              setAddOpen(false);
+            } else if (mutation.action === "remove") {
+              setRemoveTarget((current) =>
+                current?.id === mutation.id ? null : current,
+              );
+            }
           },
-          onError: (err) => {
-            if (trackId !== null) markPending(trackId, false);
+          (err: HostRpcError) => {
             setLocalError(
               err instanceof HostMethodVersionUnsatisfiedError
                 ? "Changing plugins needs an updated host."
                 : err.message,
             );
           },
-        },
-      );
+        )
+        .finally(() => {
+          if (trackId !== null) markPending(trackId, false);
+        });
     },
     [
       activeAccount,
@@ -771,8 +774,8 @@ function PluginRow({
         )}
       </div>
       <div className="flex max-w-1/2 min-w-0 items-center gap-2">
-        {/* Badge rides the trailing edge, matching the skills tab: names vary
-            in length, so status anchored here reads as a column. */}
+        {/* Badge rides the trailing edge: names vary in length, so status
+            anchored here reads as a column. */}
         {sourceBadge !== null ? (
           <TruncatedTextWithTooltip
             text={sourceBadge}

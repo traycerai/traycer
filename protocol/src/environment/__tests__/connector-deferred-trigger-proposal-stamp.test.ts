@@ -34,6 +34,7 @@ describe("deferredTriggerProposalStampSchema", () => {
     { scopeLabel: "checkout-web" },
     { installSnapshot: { state: "disconnected" } },
     { dismissed: false },
+    { instruction: "Label it." },
     { userId: "user-1" },
   ])("refuses a stamp changed by %j", (change) => {
     expect(

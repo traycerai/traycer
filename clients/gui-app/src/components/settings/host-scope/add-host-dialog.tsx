@@ -87,7 +87,7 @@ export function AddHostDialog(): ReactNode {
           `sm:max-w-sm`, so a lone `w-[…]` is dead weight — the panel painted at
           24rem while its grid track stretched to whatever the widest command
           needed, and every row rendered outside the box. Same pairing as the
-          other wide dialogs (chat-fork, provider-skill-*). */}
+          other wide dialogs (chat-fork). */}
       <DialogContent
         className="flex w-[min(92vw,30rem)] flex-col sm:max-w-[min(92vw,30rem)]"
         data-testid="add-host-dialog"

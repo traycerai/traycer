@@ -64,8 +64,8 @@ function personSend(
   };
 }
 
-function renderedRows(block: ToolCallBlock): ReadonlyArray<ChatMessage> {
-  const turn: AssistantMessage = {
+function assistantRecord(block: ToolCallBlock): AssistantMessage {
+  return {
     role: "assistant",
     messageId: "turn-1",
     sender: {
@@ -86,8 +86,18 @@ function renderedRows(block: ToolCallBlock): ReadonlyArray<ChatMessage> {
     envCredentialVar: null,
     imageResolutions: [],
   };
+}
+
+function renderedRows(block: ToolCallBlock): ReadonlyArray<ChatMessage> {
+  return renderRecords([assistantRecord(block)], null);
+}
+
+function renderRecords(
+  messages: AssistantMessage[],
+  recordView: "focused" | "detailed" | null,
+): ReadonlyArray<ChatMessage> {
   const { result } = renderHook(() =>
-    useRenderedMessages(renderedInput([turn]), DISPLAY),
+    useRenderedMessages({ ...renderedInput(messages), recordView }, DISPLAY),
   );
   return result.current;
 }
@@ -162,4 +172,92 @@ describe("a bot's send to the person in the courier transcript", () => {
 
     expect(bubblesOf(rows)).toEqual([]);
   });
+  it.each(["focused", "detailed", null] as const)(
+    "keeps a picture on its own reply when two messages in one turn use the same path (%s)",
+    (view) => {
+      const source = "/home/test/plot.png";
+      const entry = {
+        source,
+        canonicalSource: source,
+        state: "resolved",
+        attachmentHash: "a".repeat(64),
+        mediaType: "image/png",
+        width: 96,
+        height: 52,
+      } as const;
+      const remote = "https://example.org/chart.png";
+      const markdown = `![plot](${source}) ![remote](${remote})`;
+      const reply = (blockId: string) =>
+        assistantRecord({
+          ...personSend({ status: "completed", error: null }),
+          blockId,
+          toolName: "traycer_reply",
+          reading: "must_read",
+          agentMessageSend: {
+            receiverAgentId: COURIER_PERSON_RECIPIENT,
+            message: markdown,
+            responseId: null,
+            expectReply: false,
+          },
+        });
+      const first = reply("send-1");
+      const generated = {
+        ...personSend({ status: "completed", error: null }),
+        blockId: "generation",
+        toolName: "image_generation",
+        agentMessageSend: null,
+        imageResults: [
+          {
+            attachmentHash: entry.attachmentHash,
+            mediaType: entry.mediaType,
+            byteLength: 128,
+            width: null,
+            height: null,
+            alt: null,
+            revisedPrompt: null,
+            filePath: null,
+          },
+        ],
+      };
+      const rows = renderRecords(
+        [
+          {
+            ...first,
+            blocks: [generated, ...first.blocks],
+            messageId: "first",
+            imageResolutions: [
+              entry,
+              {
+                source: remote,
+                canonicalSource: remote,
+                state: "blocked",
+                width: null,
+                height: null,
+                mediaType: null,
+                attachmentHash: null,
+              },
+            ],
+          },
+          {
+            ...reply(view === null ? "send-2" : "send-1"),
+            messageId: "second",
+          },
+        ],
+        view,
+      );
+      const bubbles = bubblesOf(rows);
+      expect(bubbles).toHaveLength(2);
+      expect(bubbles[0]).toMatchObject({
+        kind: "text",
+        markdown,
+        assistantImageContext: {
+          sourceBlockId: "send-1",
+          resolutions: [{ messageId: "first", entry }],
+          deduplicatedTargetsBySource: new Map(),
+        },
+      });
+      expect(bubbles[1]).toMatchObject({ kind: "text", markdown });
+      expect(bubbles[1]).not.toHaveProperty("assistantImageContext");
+    },
+  );
 });

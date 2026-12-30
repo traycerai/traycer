@@ -1,3 +1,9 @@
+import {
+  hasReturningOwner,
+  canRetryOwnerRead,
+  computerReturnPossible,
+  markOwnerReadRetried,
+} from "@/stores/chats/chat-owner-return";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -92,18 +98,23 @@ import {
   describeLogError,
   describeLogErrorSummary,
 } from "@/lib/logger";
+import {
+  getChatLiveMove,
+  settleChatLiveMoveFromStream,
+} from "@/lib/chats/chat-live-move-state";
 import { CHAT_MOVE_FAILED } from "@/lib/chats/fatal-close-copy";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   accessRefusesSend,
   connectionChatAccessVerdict,
+  effectiveChatAccessVerdict,
   createChatSessionStore,
   type ChatSessionState,
   type ChatSessionStoreHandle,
   type ChatStreamClientFactory,
   type ChatStreamClientHandle,
+  type ProductionChatStream,
 } from "@/stores/chats/chat-session-store";
-import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   hydrateSkeletonForResume,
   primeDurableSkeletonsForResume,
@@ -251,7 +262,7 @@ const computerExpectationReaders = new WeakMap<
 type TestChatStreamClientFactory = (
   epicId: string,
   chatId: string,
-  callbacks: ChatStreamCallbacks,
+  callbacks: ProductionChatStream["callbacks"],
   servingHostId: string,
 ) => ChatStreamClientHandle;
 
@@ -424,9 +435,25 @@ function rebindChatStoreWatches(): void {
       ),
       unsubscribe: () => undefined,
     };
-    watch.unsubscribe = handle.store.subscribe(() => {
+    watch.unsubscribe = handle.store.subscribe((state, previous) => {
       const chat = chatOpenFromItsHost(handle);
       if (chat !== null) noteChatOpenOnItsHost(chat);
+      // Only a new outcome on the destination stream can settle this move.
+      // A cached failure may belong to an earlier attempt at the same host.
+      if (
+        (chat !== null &&
+          ownerStreamVerdict(previous, undefined) !== "snapshot") ||
+        (state.fatalClose?.code === CHAT_MOVE_FAILED &&
+          state.fatalClose !== previous.fatalClose)
+      ) {
+        const move = getChatLiveMove(handle.epicId, handle.chatId);
+        if (
+          move?.accepted &&
+          move.targetHostId === handle.servingHostId &&
+          move.targetHostId === registry.hostIdForHandle(handle)
+        )
+          settleChatLiveMoveFromStream(move, state.fatalClose);
+      }
       retryDeferredEpicParks();
       if (refreshChatCapEligibility(handle, watch)) {
         managedDataByteBudget.noteEligibilityChange();
@@ -1059,6 +1086,8 @@ function useChatSessionHandleInContainer(
   if (settledPhase !== phase) setPhase(settledPhase);
   const selected = usePool ? poolBinding : ownerBinding;
   const hostRefuses = useChatSessionFact(ownerHandle, hostRefusesChat);
+  // The selected reader may still be the pool while the owner answers.
+  const ownerRead = useCopyOwnerRead(ownerHandle, enabled);
   const retryRefusedOwner = useOwnerProbeStoreRefusal({
     hostId,
     epicId: input.epicId,
@@ -1084,8 +1113,10 @@ function useChatSessionHandleInContainer(
   }, [hostId, ownerHandle, expectedOwner, reacquireOwner, retryRefusedOwner]);
   return {
     ...selected,
+    ownerHandle,
     hostRefuses,
     hostCannotOpen,
+    ownerRead,
     retryOwnerProbe:
       expectedOwner !== undefined &&
       (input.ownerProbe === true || (usePool && enabled))
@@ -1146,41 +1177,24 @@ function useRememberChatReader(
   ]);
 }
 
-// Repeated refusals, focus events and remounts cannot spend the same
-// snapshot twice. A new ready lease or replacement host can still admit it.
-const retriedBaseline = new WeakMap<ChatSessionStoreHandle, number>();
-
-function hasReturningOwner(
-  handle: ChatSessionStoreHandle,
-  state: ChatSessionState,
+/** Presentation only. A loaded stream's own permission can outlive the
+ * legacy owner fields. Never use a retained answer to permit a send. */
+export function useLiveEditorCanWait(
+  handle: ChatSessionStoreHandle | null,
 ): boolean {
-  if (
-    !state.snapshotLoaded ||
-    state.subscriberMayAct !== true ||
-    state.access?.ownerUserId !== handle.userId
-  )
-    return false;
-  const fatal = state.fatalClose;
-  if (
-    fatal !== null &&
-    (fatal.doorReason !== undefined ||
-      (fatal.code !== TEAM_MEMBER_REMOVED_FATAL_CODE &&
-        fatal.code !== "UNAUTHORIZED" &&
-        fatal.code !== "EPIC_ACCESS_DENIED"))
-  )
-    return false;
-  return true;
-}
-
-function computerReturnPossible(
-  handle: ChatSessionStoreHandle,
-  state: ChatSessionState,
-): boolean {
-  return (
-    hasReturningOwner(handle, state) &&
-    (state.connectionStatus !== "closed" ||
-      retriedBaseline.get(handle) !== state.transcriptBaselineEpoch)
-  );
+  return useChatSessionFact(handle, (state) => {
+    if (
+      handle === null ||
+      !state.snapshotLoaded ||
+      state.poolChatIdentityMismatch
+    )
+      return false;
+    const verdict = effectiveChatAccessVerdict(state);
+    if (verdict.kind === "refused" || verdict.kind === "inapplicable")
+      return false;
+    if (state.fatalClose === null && verdict.kind === "allowed") return true;
+    return computerReturnPossible(handle, state);
+  });
 }
 
 export function useComputerReturnPossible(
@@ -1188,10 +1202,7 @@ export function useComputerReturnPossible(
 ): boolean {
   return useChatSessionFact(
     handle,
-    (state) =>
-      handle !== null &&
-      state.fatalClose?.code !== "EPIC_ACCESS_DENIED" &&
-      computerReturnPossible(handle, state),
+    (state) => handle !== null && computerReturnPossible(handle, state),
   );
 }
 
@@ -1204,7 +1215,7 @@ export function useAccessCheckAvailable(
       state.fatalClose?.code === "EPIC_ACCESS_DENIED" &&
       handle.servingHostId !== undefined &&
       handle.servingHostId !== POOL_HOST_ID &&
-      computerReturnPossible(handle, state),
+      canRetryOwnerRead(handle, state),
   );
 }
 
@@ -1380,7 +1391,7 @@ function reopenClosedOwnerRead(
   const eligible =
     signal === "return"
       ? hasReturningOwner(handle, state)
-      : computerReturnPossible(handle, state);
+      : canRetryOwnerRead(handle, state);
   if (code === "EPIC_ACCESS_DENIED") {
     if (
       (signal !== "check" && signal !== "return") ||
@@ -1397,7 +1408,7 @@ function reopenClosedOwnerRead(
     !canRestartOwnerRead(state, "automatic")
   )
     return;
-  retriedBaseline.set(handle, state.transcriptBaselineEpoch);
+  markOwnerReadRetried(handle, state);
   try {
     state.retryAfterComputerReturn();
   } catch (cause) {
@@ -1751,14 +1762,45 @@ function useChatSessionFact(
   handle: ChatSessionStoreHandle | null,
   read: (state: ChatSessionState) => boolean,
 ): boolean {
+  return useChatSessionValue(handle, read, false);
+}
+
+function useChatSessionValue<T>(
+  handle: ChatSessionStoreHandle | null,
+  read: (state: ChatSessionState) => T,
+  fallback: T,
+): T {
   return useSyncExternalStore(
     useCallback(
       (listener: () => void) =>
         handle === null ? () => undefined : handle.store.subscribe(listener),
       [handle],
     ),
-    () => handle !== null && read(handle.store.getState()),
+    () => (handle === null ? fallback : read(handle.store.getState())),
   );
+}
+
+export type CopyOwnerRead = "pending" | "missing" | "unknown";
+
+/** Only the chat's own computer can confirm that its live history is gone. */
+function useCopyOwnerRead(
+  handle: ChatSessionStoreHandle | null,
+  enabled: boolean,
+): CopyOwnerRead {
+  return useChatSessionValue<CopyOwnerRead>(
+    enabled && handle?.servingHostId !== POOL_HOST_ID ? handle : null,
+    copyOwnerRead,
+    "unknown",
+  );
+}
+
+function copyOwnerRead(state: ChatSessionState): CopyOwnerRead {
+  if (state.fatalClose?.code === "CHAT_NOT_VISIBLE") return "missing";
+  if (state.fatalClose !== null || state.connectionStatus === "closed")
+    return "unknown";
+  return ownerStreamVerdict(state, undefined) === "unproven"
+    ? "pending"
+    : "unknown";
 }
 
 type OwnerStreamVerdict =
@@ -1917,6 +1959,8 @@ interface ChatSessionPeerBinding {
 }
 
 interface SelectedChatSessionBinding extends ChatSessionPeerBinding {
+  /** Only this session can decide access for messages waiting behind a cloud copy. */
+  readonly ownerHandle: ChatSessionStoreHandle | null;
   /**
    * The chat's host was asked and refuses it, whether the tile shows the
    * host's session or the copy in Traycer cloud.
@@ -1924,6 +1968,7 @@ interface SelectedChatSessionBinding extends ChatSessionPeerBinding {
   readonly hostRefuses: boolean;
   /** The chat's running host was asked and says that it cannot open it now. */
   readonly hostCannotOpen: boolean;
+  readonly ownerRead: CopyOwnerRead;
   readonly retryOwnerProbe: (() => void) | null;
 }
 
@@ -2318,6 +2363,8 @@ function useChatSessionBinding(
         heldRecordsLine: () => result.client.heldRecordsLine(),
         requestTranscriptRange: (request) =>
           result.client.requestTranscriptRange(request),
+        requestTurn: (frame) => result.client.requestTurn(frame),
+        rejectRecordStream: () => result.client.rejectRecordStream(),
         requestResnapshot: () => result.client.requestResnapshot(),
         interviewSettlementActionsProtocolSupported: () =>
           result.client.interviewSettlementActionsProtocolSupported(),
@@ -2345,18 +2392,20 @@ function useChatSessionBinding(
           result.client.spokenSendProtocolSupported(),
         queuedWorktreeIntentProtocolSupported: () =>
           result.client.queuedWorktreeIntentProtocolSupported(),
+        sendCheckProtocolSupported: () =>
+          result.client.sendCheckProtocolSupported(),
         accessPublicationProtocolSupported: () =>
           result.client.accessPublicationProtocolSupported(),
         focusedIndexProtocolSupported: () =>
           result.client.focusedIndexProtocolSupported(),
-      };
+      } satisfies ProductionChatStream["client"];
     };
     const factory: ChatStreamClientFactory = (
       factoryEpicId,
       factoryChatId,
       storeCallbacks,
     ) => {
-      const callbacks: ChatStreamCallbacks = {
+      const callbacks: ProductionChatStream["callbacks"] = {
         ...storeCallbacks,
         onConnectionStatus: (status, reason, retryCause, continuity) => {
           // Before the store hears of it, which would tell the person. A
@@ -2464,6 +2513,18 @@ function useChatSessionBinding(
               redialHostForRetry(servingHostId);
             },
             fatalCloseNotification,
+            chatDeleted: (ownerUserId) => {
+              const epic = getOpenEpicRegistry().peek(factoryEpicId);
+              return (
+                epic !== null &&
+                epic.userId === userId &&
+                chatRetractionReason(epic.store.getState(), {
+                  chatId: factoryChatId,
+                  hostId,
+                  ownerUserId,
+                }) === "deleted"
+              );
+            },
             taskRefusesAccess: () => {
               const epic = getOpenEpicRegistry().peek(factoryEpicId);
               return epic === null || taskRefusesAccess(epic.store.getState());
@@ -2686,11 +2747,13 @@ export function useExistingChatSessionHandle(
 }
 
 export interface ChatSessionClosure {
+  readonly ownerRead: CopyOwnerRead;
   readonly fatalClose: FatalErrorDetails | null;
   readonly poolIdentityMismatch: boolean;
 }
 
 const NO_CHAT_SESSION_CLOSURE: ChatSessionClosure = {
+  ownerRead: "unknown",
   fatalClose: null,
   poolIdentityMismatch: false,
 };
@@ -2758,6 +2821,12 @@ export function useExistingChatSessionClosure(
     const state = getSnapshot();
     if (state === null) return NO_CHAT_SESSION_CLOSURE;
     return {
+      // The selected session can be a pool copy. Its refusal says nothing
+      // about the computer that owns the chat.
+      ownerRead:
+        handle?.servingHostId === hostId && hostId !== POOL_HOST_ID
+          ? copyOwnerRead(state)
+          : "unknown",
       fatalClose: state.fatalClose,
       poolIdentityMismatch:
         qualifiedOwner !== null &&

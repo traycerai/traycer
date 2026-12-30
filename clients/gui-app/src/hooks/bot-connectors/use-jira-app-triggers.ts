@@ -6,7 +6,10 @@ import {
 } from "@traycer/protocol/environment/connector-jira-app";
 import { isBotConnectorOutage } from "@/hooks/bot-connectors/bot-connector-settings-read";
 import { ALL_SCOPE } from "@/hooks/bot-triggers/bot-trigger-model";
-import { useBotConnectorBindings } from "@/hooks/bot-triggers/use-bot-connector-bindings";
+import {
+  useBotConnectorBindings,
+  type BotBindingsList,
+} from "@/hooks/bot-triggers/use-bot-connector-bindings";
 import { useBotTriggerScopeOptions } from "@/hooks/bot-triggers/use-bot-connector-options";
 
 /** One stored binding of the bot's own app in Jira, which pauses as a whole. */
@@ -32,14 +35,12 @@ export interface JiraTriggerBindings {
   readonly retry: () => void;
 }
 
-/** The triggers a bot has through its own app in Jira, off ones included. */
-export function useJiraAppTriggerBindings(
+/** The same project names are needed before opening a removal from Connectors. */
+export function useJiraTriggerProjects(
   bot: ConnectorBotKey,
-  /** Null until the app's installation is known. */
   installKey: string | null,
-): JiraTriggerBindings {
-  const { data, error, isError, isFetching, refetch } =
-    useBotConnectorBindings(bot);
+  data: BotBindingsList | undefined,
+) {
   const own = (data?.bindings ?? []).flatMap((binding) => {
     if (binding.provider !== "jira" || binding.installKey !== installKey)
       return [];
@@ -48,13 +49,28 @@ export function useJiraAppTriggerBindings(
       .filter(isJiraTriggerKind);
     return kinds.length === 0 ? [] : [{ binding, kinds }];
   });
-  const { options } = useBotTriggerScopeOptions({
+  const projects = useBotTriggerScopeOptions({
     bot,
     provider: "jira",
     installKey: installKey ?? "",
     scopeKind: "project",
     enabled: own.some(({ binding }) => binding.scopeKey !== ALL_SCOPE),
   });
+  return { own, projects };
+}
+
+/** The triggers a bot has through its own app in Jira, off ones included. */
+export function useJiraAppTriggerBindings(
+  bot: ConnectorBotKey,
+  /** Null until the app's installation is known. */
+  installKey: string | null,
+): JiraTriggerBindings {
+  const { data, error, isError, isFetching, refetch } =
+    useBotConnectorBindings(bot);
+  const {
+    own,
+    projects: { options },
+  } = useJiraTriggerProjects(bot, installKey, data);
   return {
     supportsPause: data?.supportsPause === true,
     answered: data !== undefined,

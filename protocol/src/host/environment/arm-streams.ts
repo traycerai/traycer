@@ -28,6 +28,7 @@ import {
   cloudChatSummarySchema,
   cloudChatSummaryV10Schema,
 } from "@traycer/protocol/host/epic/cloud-chat";
+import { chatRecordPublicIdSchema } from "@traycer/protocol/host/epic/chat-records";
 import {
   hostCommunicationGraphCloudFeedCursorSchema,
   hostCommunicationGraphCloudFeedEventSchema,
@@ -100,6 +101,32 @@ export const environmentChatsSubscribeV11 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 1 } as const,
   openRequestSchema: environmentChatsSubscribeOpenRequestSchema,
   serverFrameSchema: environmentChatsSubscribeServerFrameSchema,
+  clientFrameSchema: pingFrameSchema,
+});
+
+/**
+ * The 1.2 snapshot states each row's `publicId`, as an
+ * `epic.listCloudChats@1.7` row does.
+ */
+export const environmentChatsSubscribeServerFrameV12Schema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("snapshot"),
+      ...textFrameFields,
+      generation: generationSchema,
+      chats: z.array(
+        cloudChatSummarySchema.extend({ publicId: chatRecordPublicIdSchema }),
+      ),
+    }),
+    pongFrameSchema,
+  ]),
+);
+
+export const environmentChatsSubscribeV12 = defineStreamRpcContract({
+  method: "environment.chats.subscribe",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  openRequestSchema: environmentChatsSubscribeOpenRequestSchema,
+  serverFrameSchema: environmentChatsSubscribeServerFrameV12Schema,
   clientFrameSchema: pingFrameSchema,
 });
 

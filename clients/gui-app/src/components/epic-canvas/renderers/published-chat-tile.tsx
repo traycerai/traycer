@@ -49,6 +49,7 @@ import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useServingPeerHostId } from "@/lib/host/serving-decision";
+import type { CopyOwnerRead } from "@/lib/registries/chat-session-registry";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
@@ -60,6 +61,7 @@ import { forgetChatTileLoadEpisode } from "@/stores/chats/chat-tile-load-waits";
 import { CHAT_LOAD_DEADLINE_MS } from "./chat-pre-content";
 import {
   SubstitutedChatOccurrenceContext,
+  useBoundedOwnerRead,
   useChatLoadDeadline,
   useChatTileLoadWait,
 } from "./use-chat-tile-load-wait";
@@ -299,6 +301,7 @@ interface PublishedCopyOwnerFacts {
   readonly ownerIsReachable: boolean;
   readonly ownerRefusesStore: boolean;
   readonly ownerIsThisHost: boolean;
+  readonly ownerRead: CopyOwnerRead;
   readonly ownedByViewer: boolean;
   readonly environmentOwned: boolean;
   readonly ownerName: string | null;
@@ -402,6 +405,10 @@ function usePublishedChatOwner(
       ownerIsReachable: reachability.status === "reachable",
       ownerRefusesStore,
       ownerIsThisHost: ownerHostIsServingHost(node.ownerHostId, node.hostId),
+      ownerRead: useBoundedOwnerRead(
+        use(SubstitutedChatOccurrenceContext)?.ownerRead ?? "unknown",
+        node.instanceId,
+      ),
       ownerLabel: copyOwnerLabel(sandboxState, node.ownerHostId, hostName),
       unlabelled:
         listed !== null && isUnlabelledCloudChat(listed) && copyKind === "chat",
@@ -726,47 +733,29 @@ function useQualifiedReplicaCopy(
         (replicaOutcome.chat.userId !== node.ownerUserId ||
           replicaOutcome.chat.hostId !== node.ownerHostId ||
           replicaOutcome.chat.chatId !== node.chatId)));
-  const replicaConversion = useMemo(
-    () =>
-      !replicaMismatch && replicaOutcome?.status === "ok"
-        ? convertReplicaChat(replicaOutcome.messages, replicaOutcome.events)
-        : null,
-    [replicaMismatch, replicaOutcome],
-  );
-  const replicaHandle = useMemo(() => {
-    // Gated on `cloudUnpublished` explicitly, not just on the query having
-    // data: a stale cache entry from an EARLIER unpublished read must not
-    // render once the cloud read settles on a different refusal (or on
-    // `ready`) - the "only then" in this branch's whole reason for existing.
-    if (
-      !cloudUnpublished ||
-      replicaOutcome?.status !== "ok" ||
-      replicaConversion === null
-    ) {
+  const replicaCopy = useMemo(() => {
+    // An answer cached from an earlier unpublished read only applies while
+    // the cloud still says this chat has no published copy.
+    if (!cloudUnpublished || replicaMismatch || replicaOutcome?.status !== "ok")
       return null;
-    }
-    return createPublishedChatSessionHandle({
-      epicId: epicId,
-      chatId: node.chatId,
-      ownerUserId: replicaOutcome.chat.userId,
-      // No `?? node.name` fallback here unlike the published branch below:
-      // this outcome's `title` comes straight off the doc record
-      // (`ChatV200.title: z.string()`, never nullable), so a fallback would
-      // be dead code the repo's `no-unnecessary-condition` rule would flag.
-      title: replicaOutcome.chat.title,
-      createdAt: replicaOutcome.chat.createdAt,
-      updatedAt: replicaOutcome.chat.updatedAt,
-      conversion: replicaConversion,
-    });
-  }, [cloudUnpublished, replicaOutcome, replicaConversion, epicId, node]);
+    const { chat, messages, events } = replicaOutcome;
+    const conversion = convertReplicaChat(messages, events);
+    return {
+      handle: createPublishedChatSessionHandle({
+        epicId,
+        chatId: node.chatId,
+        ownerUserId: chat.userId,
+        title: chat.title,
+        createdAt: chat.createdAt,
+        updatedAt: chat.updatedAt,
+        conversion,
+      }),
+      ownerHostId: chat.hostId,
+      unreadableCount: conversion.unreadableCount,
+    };
+  }, [cloudUnpublished, replicaMismatch, replicaOutcome, epicId, node.chatId]);
 
-  return {
-    replicaQuery,
-    replicaHostId,
-    replicaMismatch,
-    replicaConversion,
-    replicaHandle,
-  };
+  return { replicaQuery, replicaHostId, replicaMismatch, replicaCopy };
 }
 
 /**
@@ -818,7 +807,7 @@ function usePublishedCopyLoad(
   const servingReachability = useHostReachability(servingHostId);
   const occurrence = use(SubstitutedChatOccurrenceContext);
   const identity = {
-    instanceId: occurrence ?? node.instanceId,
+    instanceId: occurrence?.instanceId ?? node.instanceId,
     epicId: props.epicId,
     chatId: node.chatId,
     hostId: node.ownerHostId,
@@ -941,17 +930,12 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
       matchingCloudChat !== null &&
       matchingCloudChat.headSha256 !== null,
   });
-  const {
-    replicaQuery,
-    replicaHostId,
-    replicaMismatch,
-    replicaConversion,
-    replicaHandle,
-  } = useQualifiedReplicaCopy(node, props.epicId, {
-    cloudUnpublished,
-    qualified,
-    retryId: props.retryId,
-  });
+  const { replicaQuery, replicaHostId, replicaMismatch, replicaCopy } =
+    useQualifiedReplicaCopy(node, props.epicId, {
+      cloudUnpublished,
+      qualified,
+      retryId: props.retryId,
+    });
   useLayoutEffect(() => {
     if (reportCloneListing === null) return;
     reportCloneListing(replicaMismatch ? null : cloneListing);
@@ -985,7 +969,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
   });
   const { load: boundedLoad, retry } = usePublishedCopyLoad(
     props,
-    handle ?? replicaHandle,
+    replicaCopy === null ? handle : replicaCopy.handle,
     copyPending,
   );
 
@@ -1019,7 +1003,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
     );
   }
 
-  if (replicaHandle !== null && replicaConversion !== null) {
+  if (replicaCopy !== null) {
     return (
       <div className="flex h-full min-h-0 flex-col" data-node-id={node.id}>
         {deadTileBanner(true)}
@@ -1042,11 +1026,11 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
               <ChatTileSessionView
                 cloudChat={cloneListing ?? matchingCloudChat ?? undefined}
                 onRetryPublishedRead={props.restartRead}
-                ownerHostId={node.ownerHostId}
+                ownerHostId={replicaCopy.ownerHostId}
                 ownerUserId={node.ownerUserId}
                 isLiveSession={false}
                 preContent={null}
-                handle={replicaHandle}
+                handle={replicaCopy.handle}
                 attachmentHostId={replicaHostId}
                 node={{
                   id: node.chatId,
@@ -1064,7 +1048,7 @@ function PublishedChatCopyTile(props: CopyReaderProps): ReactNode {
                   owner,
                   replicaChatLockReason({
                     ...owner.lockFacts,
-                    unreadableCount: replicaConversion.unreadableCount,
+                    unreadableCount: replicaCopy.unreadableCount,
                     chatKind,
                   }),
                 )}
@@ -1363,6 +1347,7 @@ function PublishedChatDeadTileBanner(props: {
       epicId={props.epicId}
       tabId={props.tabId}
       chatId={props.node.chatId}
+      publicId={props.node.publicId}
       sourceHostId={props.node.ownerHostId}
       hostLabel={hostName}
       reason="host-offline"

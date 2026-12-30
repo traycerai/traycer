@@ -35,6 +35,7 @@ import {
   type HostFleetEntry,
   type HostFleetRoute,
   type HostFleetSource,
+  type EditorRecovery,
   type HostLeaseSnapshot,
   type HostSignIn,
   type LiveSessionAnnouncement,
@@ -367,6 +368,11 @@ function dispositionCounts(disposition: DialDisposition): boolean {
   return disposition === "counted" || disposition === "counted-reached-death";
 }
 
+/** Registry reachability can change without changing the transport. */
+function usesRelay(route: HostFleetRoute): boolean {
+  return route !== "direct";
+}
+
 /** {@link compareAutomaticCandidates}'s order over routes. */
 const AUTOMATIC_ROUTE_ORDER: Readonly<Record<HostFleetRoute, number>> = {
   direct: 0,
@@ -582,8 +588,12 @@ interface HostEvidence {
    * stale claim.
    */
   provedAliveAtLeastOnce: boolean;
-  /** Set by a last session loss, never by discovery, selection or a dial. */
+  /** A clean idle release suspends the bound until a reader really dials.
+   * A real loss behind a sibling must still count when the last sibling leaves. */
+  relayWait: "idle" | "demand" | "lost-behind-sibling" | null;
   sessionDeadline: number | null;
+  /** A restarting local host may briefly be listed only by its relay route. */
+  sessionWasLocal: boolean;
   /** The host's last answer was that nobody is signed in on it. */
   nobodySignedIn: boolean;
 }
@@ -598,7 +608,9 @@ function emptyHostEvidence(): HostEvidence {
     finalStopEnsureHoldUntil: null,
     stoppedHostInstanceIds: new Set(),
     provedAliveAtLeastOnce: false,
+    relayWait: null,
     sessionDeadline: null,
+    sessionWasLocal: false,
     nobodySignedIn: false,
   };
 }
@@ -635,6 +647,7 @@ interface LocalEnsureToken {
 interface SelectionState {
   readonly departedHostIds?: readonly string[];
   readonly returnWatchHostIds?: readonly string[];
+  readonly editorRecoveries?: readonly EditorRecovery[];
   readonly fleetMembership?: SelectionFleetMembership;
   /**
    * The fleet's local host id, or null. An epic session's `targetHostId`
@@ -703,6 +716,11 @@ function selectionEquals(a: SelectionState, b: SelectionState): boolean {
   return (
     hostIdsEqual(a.departedHostIds, b.departedHostIds) &&
     hostIdsEqual(a.returnWatchHostIds, b.returnWatchHostIds) &&
+    a.editorRecoveries?.length === b.editorRecoveries?.length &&
+    (a.editorRecoveries?.every(
+      (entry, i) => entry === b.editorRecoveries?.[i],
+    ) ??
+      true) &&
     fleetMembershipEquals(a.fleetMembership, b.fleetMembership) &&
     a.targetHostId === b.targetHostId &&
     a.effectiveHostId === b.effectiveHostId &&
@@ -1088,11 +1106,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // The claim is consumed; the previous attachment is retired inside the
     // same synchronous call, and (on success) replaced before anything is
     // emitted - so no observer ever sees the reporter session-less.
-    this.retireAttachment(record);
     if (
       request.callerContractVersion !== SELECTION_AUTHORITY_CONTRACT_VERSION
     ) {
       // Terminal for that renderer load: retired, seq consumed, no replay.
+      this.replaceAttachment(record, null);
       this.commit("failover");
       return {
         ok: false,
@@ -1113,8 +1131,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       sessionOrdinals: new Map<string, Map<string, number>>(),
       evictedOrdinalFloor: new Map<string, number>(),
     };
-    record.attachment = attachment;
     this.installInventory(attachment, request.liveSessions);
+    this.replaceAttachment(record, attachment);
     // SEAL BEFORE DELIVERY. The result is captured between staging and
     // draining, so a listener that re-enters (an identity transition driven
     // from a lease callback, say) mints its `reattachRequired` at a revision
@@ -1135,7 +1153,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     if (record === null || !this.claimSeq(record, attachSeq)) {
       return false;
     }
-    record.attachment = null;
+    this.replaceAttachment(record, null);
     this.commit("failover");
     return true;
   }
@@ -1147,7 +1165,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // for the ceiling to retire.
     this.clearHandoverTimer(record);
     if (record.attachment === null) return;
-    this.retireAttachment(record);
+    this.replaceAttachment(record, null);
     this.commit("failover");
   }
 
@@ -1170,6 +1188,17 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     switch (report.kind) {
+      case "relay-demand": {
+        const evidence = this.evidence.get(report.hostId);
+        if (
+          evidence?.relayWait !== "idle" ||
+          this.hasLiveSession(report.hostId)
+        )
+          return;
+        evidence.relayWait = "demand";
+        this.recordLastSessionLoss(report.hostId);
+        break;
+      }
       case "dial":
         this.ingestDial(attachment, report);
         break;
@@ -1318,7 +1347,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
           "[selection-authority] attach handover expired; retiring the held attachment",
           { reporterId, attachSeq: record.latestIssuedSeq },
         );
-        this.retireAttachment(record);
+        this.replaceAttachment(record, null);
         this.commit("failover");
       },
     );
@@ -1479,10 +1508,42 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * One deadline per outage, shared by all windows. A sandbox has its own
    * lifecycle and a resting one may have no session for as long as it sleeps.
    */
-  private armPostSessionCeiling(hostId: string): void {
+  private armPostSessionCeiling(hostId: string, idle: boolean): void {
     // Draining sockets were already counted at the final stop.
-    if (this.evidence.get(hostId)?.awaitingAuthenticatedSession) return;
-    if (this.hasLiveSession(hostId)) return;
+    if (
+      hostId === POOL_HOST_ID ||
+      this.evidence.get(hostId)?.awaitingAuthenticatedSession
+    )
+      return;
+    const host = this.fleet.hosts.find((entry) => entry.hostId === hostId);
+    if (this.hasFleetAnswer && (!host || host.kind === "sandbox")) return;
+    const evidence = this.hostEvidence(hostId);
+    if (this.hasLiveSession(hostId)) {
+      if (!idle) evidence.relayWait = "lost-behind-sibling";
+      return;
+    }
+    const serving = this.selection.servingPeer;
+    // Ending our own healthy linger is not evidence that the computer went
+    // away. Ownership governs automatic selection, not relay health.
+    // Existing editor waits keep their own cutoffs in editorRecoveries.
+    if (
+      idle &&
+      evidence.relayWait === null &&
+      evidence.sessionDeadline === null &&
+      evidence.restartEpisodeEndsAt === null &&
+      !evidence.finalStop &&
+      !evidence.nobodySignedIn &&
+      this.selection.effectiveHostId !== hostId &&
+      serving?.kind === "computer" &&
+      serving.hostId !== hostId &&
+      this.hasFleetAnswer &&
+      host?.kind === "remote" &&
+      usesRelay(host.route)
+    ) {
+      evidence.relayWait = "idle";
+      return;
+    }
+    evidence.relayWait = null;
     this.recordLastSessionLoss(hostId);
   }
 
@@ -1495,24 +1556,34 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       if (host === undefined || host.kind === "sandbox") return;
     }
     const evidence = this.hostEvidence(hostId);
-    evidence.sessionDeadline ??=
+    if (evidence.sessionDeadline !== null) return;
+    if (hostId === this.fleet.localHostId) evidence.sessionWasLocal = true;
+    evidence.sessionDeadline =
       this.options.clock.now() + EFFECTIVE_HOST_POST_SESSION_CEILING_MS;
   }
 
-  /**
-   * A window can disappear without ever reporting its sessions lost.
-   * An attach rotation installs its replacement inventory before the commit.
-   */
-  private retireAttachment(record: ReporterRecord): void {
-    const attachment = record.attachment;
-    if (attachment === null) return;
+  // A handover can carry the same live sessions into the new attachment.
+  // Count only missing sessions as losses, with all survivors already visible.
+  private replaceAttachment(
+    record: ReporterRecord,
+    replacement: AttachmentRecord | null,
+  ): void {
+    const previous = record.attachment;
+    record.attachment = replacement;
+    if (previous === null) return;
     const hostIds = new Set<string>();
-    for (const session of attachment.sessions.values()) {
+    for (const [id, session] of previous.sessions) {
+      const restored = replacement?.sessions.get(id);
+      if (
+        restored?.hostId === session.hostId &&
+        restored.transportKind === session.transportKind &&
+        restored.hostInstanceId === session.hostInstanceId
+      )
+        continue;
       hostIds.add(session.hostId);
     }
-    record.attachment = null;
     for (const hostId of hostIds) {
-      this.armPostSessionCeiling(hostId);
+      this.armPostSessionCeiling(hostId, false);
     }
   }
 
@@ -1570,7 +1641,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // A dial or a successful local startup can precede the session or have
     // no session follow it. Neither extends an open chat's wait.
     if (sessionEstablished && !evidence.awaitingAuthenticatedSession) {
+      if (evidence.relayWait !== "lost-behind-sibling")
+        evidence.relayWait = null;
       evidence.sessionDeadline = null;
+      evidence.sessionWasLocal = hostId === this.fleet.localHostId;
     }
     evidence.nobodySignedIn = false;
     if (hostId !== this.fleet.localHostId) return true;
@@ -1778,7 +1852,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       const session = attachment.sessions.get(report.sessionId);
       if (session !== undefined) {
         attachment.sessions.delete(report.sessionId);
-        this.armPostSessionCeiling(session.hostId);
+        this.armPostSessionCeiling(
+          session.hostId,
+          report.idleRetirement === true &&
+            session.transportKind === "remote-relay" &&
+            report.hostId === session.hostId,
+        );
         return;
       }
       // `lost` before `established` (reordered delivery): tombstone the id so
@@ -2020,10 +2099,30 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const present = new Map(
       this.fleet.hosts.map((entry) => [entry.hostId, entry]),
     );
+    const previousEntries = new Map(
+      previous.hosts.map((entry) => [entry.hostId, entry]),
+    );
     for (const [hostId, evidence] of this.evidence) {
       const host = present.get(hostId);
       if (host === undefined) this.evidence.delete(hostId);
-      else if (host.kind === "sandbox") evidence.sessionDeadline = null;
+      else if (host.kind === "sandbox") {
+        evidence.sessionDeadline = null;
+        evidence.relayWait = null;
+      } else {
+        const old = previousEntries.get(hostId);
+        // Only dormancy belongs to the old route or owner. A listing
+        // cannot disprove a sibling loss or satisfy a waiting reader. Keep
+        // the demand tag with its deadline so it never pins an editor.
+        if (
+          evidence.relayWait === "idle" &&
+          old !== undefined &&
+          (old.kind !== host.kind ||
+            usesRelay(old.route) !== usesRelay(host.route) ||
+            old.teamOwned !== host.teamOwned)
+        ) {
+          evidence.relayWait = null;
+        }
+      }
     }
     for (const hostId of Array.from(this.seenTombstoneIds.keys())) {
       if (!present.has(hostId)) this.seenTombstoneIds.delete(hostId);
@@ -2031,9 +2130,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     for (const hostId of Array.from(this.dialStalls.keys())) {
       if (!present.has(hostId)) this.dialStalls.delete(hostId);
     }
-    const previousEntries = new Map(
-      previous.hosts.map((entry) => [entry.hostId, entry]),
-    );
     for (const { attachment } of this.reporters.values()) {
       if (attachment === null) continue;
       for (const [hostId, parkIds] of attachment.absentParks) {
@@ -2140,9 +2236,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     for (const record of this.reporters.values()) {
       // Generation high-waters survive (rule 4); only the attachment dies -
       // and with it any handover ceiling that was waiting to retire it. Plain
-      // null here, not `retireAttachment`: the evidence map is cleared two
-      // lines below, so a ceiling armed now would be wiped anyway, and the
-      // outgoing identity's hosts are not this identity's to judge.
+      // assignment avoids recording losses for the outgoing identity.
+      // Its evidence is cleared below.
       record.attachment = null;
       this.clearHandoverTimer(record);
     }
@@ -3735,6 +3830,55 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     return { admitted, returning };
   }
 
+  // Keep the original deadlines for windows that have not rediscovered
+  // their computer. A window already back on it can join a later outage
+  // without extending the first one's wait. Both use the authority timer.
+  private editorRecoveries(
+    leases: readonly HostLeaseSnapshot[],
+    now: number,
+  ): EditorRecovery[] {
+    const previous = this.selection.editorRecoveries ?? [];
+    return leases.flatMap((lease) => {
+      const { hostId } = lease;
+      const evidence = this.evidence.get(hostId);
+      if (
+        !evidence ||
+        evidence.nobodySignedIn ||
+        lease.dead?.reason === "incompatible"
+      )
+        return [];
+      if (
+        !evidence.sessionWasLocal &&
+        hostId !== this.fleet.localHostId &&
+        evidence.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK
+      )
+        return [];
+      // A sibling can reconnect and retire before this window gets its
+      // endpoint back. Neither that retirement nor a new reader's demand
+      // starts an editor wait or ends an existing one.
+      const deadline =
+        evidence.relayWait === "demand" ? null : evidence.sessionDeadline;
+      if (deadline === null && previous.length === 0) return [];
+      const active = previous.filter(
+        (entry) => entry.hostId === hostId && entry.deadline > now,
+      );
+      if (
+        active.length > 0 &&
+        this.fleet.hosts.some(
+          (entry) => entry.hostId === hostId && entry.kind === "sandbox",
+        )
+      )
+        return [];
+      if (
+        deadline !== null &&
+        deadline > now &&
+        active.at(-1)?.deadline !== deadline
+      )
+        active.push({ hostId, deadline });
+      return active;
+    });
+  }
+
   /** Earliest point when leases or selection may change without new evidence. */
   private nextDeadline(now: number): number | null {
     let earliest: number | null = null;
@@ -3746,12 +3890,15 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       const evidence = this.evidence.get(entry.hostId);
       const deadline = evidence?.sessionDeadline;
       if (deadline !== undefined && deadline !== null) consider(deadline);
+
       const endsAt = evidence?.restartEpisodeEndsAt;
       if (endsAt !== undefined && endsAt !== null) consider(endsAt);
       if (entry.kind === "local" && this.localOutageStartedAt !== null) {
         consider(this.localOutageStartedAt + LOCAL_EXPECTED_OUTAGE_CEILING_MS);
       }
     }
+    for (const recovery of this.selection.editorRecoveries ?? [])
+      consider(recovery.deadline);
     // A damped move completes on TIME, not on evidence: the target came back
     // and then went quiet, which is the normal shape of a recovery. Without
     // this the return-to-target window would only ever be checked when some
@@ -3922,8 +4069,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       derived.servingPeer,
       leases,
     );
+    const editorRecoveries = this.editorRecoveries(leases, now);
     const selection: SelectionState = {
       ...derived,
+      ...(editorRecoveries.length === 0 ? {} : { editorRecoveries }),
       ...(this.departures.size === 0
         ? {}
         : { departedHostIds: [...this.departures.keys()] }),

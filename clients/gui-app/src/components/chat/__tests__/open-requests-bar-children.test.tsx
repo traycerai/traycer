@@ -16,10 +16,7 @@ import { ResolvedThemeContext } from "@/providers/use-resolved-theme";
 import { disposeAllChatSessions } from "@/lib/registries/chat-session-registry";
 import { coolAllEpics } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { useChatDockOpenStore } from "@/stores/chats/chat-dock-open-store";
-import {
-  chatTranscriptJumpKey,
-  useChatTranscriptJumpStore,
-} from "@/stores/chats/chat-transcript-jump-store";
+import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import {
   choiceField,
   fileEditPermissionRequest,
@@ -30,12 +27,16 @@ import {
 import { __resetHostNotificationsStoreForTests } from "@/stores/notifications/host-notifications-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
+  approvalRow,
   EPIC,
   EpicSession,
   holdSession,
   PARENT,
   requestRow,
   seedRows,
+  setApprovals,
+  waitingCommand,
+  waitingEdit,
   warmTree,
 } from "./child-request-support";
 
@@ -44,10 +45,16 @@ const mocks = vi.hoisted(() => ({
   acquired: [] as Array<readonly [string, string, boolean]>,
   handles: new Map<string, ChatSessionStoreHandle>(),
   phone: false,
+  settingsHost: null as string | null,
 }));
 
 vi.mock("@/components/chat/segments/use-approval-settings-reach", () => ({
   useApprovalSettingsReach: () => ({ canOpenJudge: true, canDraftRule: true }),
+  useApprovalSettingsReachOn: (hostId: string) => {
+    const reached =
+      mocks.settingsHost === null || mocks.settingsHost === hostId;
+    return { canOpenJudge: reached, canDraftRule: reached };
+  },
 }));
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => mocks.phone,
@@ -85,15 +92,17 @@ import {
   createChatSurfaceAttention,
   type ChatSurfaceAttention,
 } from "@/components/chat/chat-surface-attention-context";
-import { ChildRequestStack } from "@/components/chat/open-requests-bar";
+import { ChildRequestSlot } from "@/components/chat/open-requests-bar";
 import { OpenRequestsReader } from "@/components/chat/open-requests-reader";
 import {
   OpenRequestsShownContext,
   useOpenRequestsShown,
   useOpenRequestsShownSlot,
+  useStandingChild,
 } from "@/components/chat/open-requests-shown";
 
 const SCOPE = {
+  transcriptJump: { tileInstanceId: "request-fixture-tile", publicId: null },
   epicId: EPIC,
   chatId: PARENT,
   hostId: "host-a",
@@ -111,15 +120,13 @@ const NO_PICK = inputRequest(
 );
 
 function SurfaceProbe(): ReactNode {
+  const standing = useStandingChild();
   const shown = useOpenRequestsShown();
   if (shown === null) return null;
-  const hasChildCards =
-    !mocks.phone &&
-    shown.line.list === null &&
-    shown.entries.some((entry) => entry.child !== null);
+  const child = shown.line.list === null ? standing : null;
   return (
     <>
-      {hasChildCards ? <ChildRequestStack entries={shown.entries} /> : null}
+      {child === null ? null : <ChildRequestSlot entry={child} />}
       <ChatDockLineSegment section={shown.line.section} wordsShown={false} />
       {shown.line.list}
     </>
@@ -183,7 +190,8 @@ beforeEach(() => {
   mocks.acquired.length = 0;
   mocks.handles.clear();
   mocks.phone = false;
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  mocks.settingsHost = null;
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   resetDockStore();
 });
 
@@ -215,18 +223,16 @@ describe("OpenRequestsReader with a child agent's request", () => {
     );
 
     fireEvent.click(chip);
-    expect(screen.queryByTestId("child-request-stack")).toBeNull();
-    const list = screen.getByTestId("open-requests-list");
-    fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
-    fireEvent.click(within(list).getByRole("button", { name: "Next request" }));
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    expect(screen.getByTestId("child-request-slot")).toBeDefined();
     expect(
-      within(list).getByRole("button", { name: "Allow once" }),
-    ).toBeDefined();
-    expect(
-      useChatTranscriptJumpStore.getState().requestsByChatId[
-        chatTranscriptJumpKey("host-a", PARENT)
-      ]?.target,
-    ).toMatchObject({ blockId: NO_PICK.blockId });
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        "request-fixture-tile"
+      ],
+    ).toBeUndefined();
   });
 
   it("on a phone draws no stack: the list's row for the child opens its card to decide from", () => {
@@ -238,7 +244,7 @@ describe("OpenRequestsReader with a child agent's request", () => {
     ]);
     renderSurface();
 
-    expect(screen.queryByTestId("child-request-stack")).toBeNull();
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
     expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
 
     fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
@@ -246,7 +252,7 @@ describe("OpenRequestsReader with a child agent's request", () => {
     fireEvent.click(
       within(list).getByRole("button", { name: /Permission · Builder/ }),
     );
-    fireEvent.click(within(list).getByRole("button", { name: "Allow once" }));
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
 
     expect(child.store.getState().decideRequest).toHaveBeenCalledWith(
       "child-perm",
@@ -255,30 +261,26 @@ describe("OpenRequestsReader with a child agent's request", () => {
     );
   });
 
-  it("draws Previous/Next and the child stack off a phone, and neither on one", () => {
+  it("shows the child's card at rest on desktop and the arrows on both layouts", () => {
     seedRows([asking("child")]);
     holdSession(PARENT, "host-a", [NO_PICK]);
     holdSession("child", "host-b", [permissionRequest("child-perm", {})]);
     const view = renderSurface();
 
-    expect(screen.getByTestId("child-request-stack")).toBeDefined();
+    expect(screen.getByTestId("child-request-slot")).toBeDefined();
     expect(screen.getByRole("button", { name: "Allow once" })).toBeDefined();
 
     fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
-    expect(screen.queryByTestId("child-request-stack")).toBeNull();
-    const list = screen.getByTestId("open-requests-list");
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
     expect(
-      within(list).getByRole("button", { name: "Previous request" }),
+      screen.getByRole("button", { name: "Previous request" }),
     ).toBeDefined();
-    expect(
-      within(list).getByRole("button", { name: "Next request" }),
-    ).toBeDefined();
-    fireEvent.click(
-      within(list).getByRole("button", { name: /Permission · Builder/ }),
-    );
-    expect(
-      within(list).getByRole("button", { name: "Allow once" }),
-    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Next request" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Previous request" }));
+    expect(screen.getByTestId("child-request-slot")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeDefined();
 
     view.unmount();
     resetDockStore();
@@ -287,11 +289,48 @@ describe("OpenRequestsReader with a child agent's request", () => {
 
     fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
     expect(
-      screen.queryByRole("button", { name: "Previous request" }),
-    ).toBeNull();
-    expect(screen.queryByRole("button", { name: "Next request" })).toBeNull();
-    expect(screen.queryByTestId("child-request-stack")).toBeNull();
+      screen.getByRole("button", { name: "Previous request" }),
+    ).toBeDefined();
+    expect(screen.getByRole("button", { name: "Next request" })).toBeDefined();
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
     expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();
+  });
+
+  it("starts the next request at the top of its scroll box", () => {
+    warmTree();
+    seedRows([asking("child")]);
+    holdSession(PARENT, "host-a", []);
+    const worker = holdSession("child", "host-b", [
+      permissionRequest("first-worker-permission", {}),
+      permissionRequest("next-worker-permission", {}),
+    ]);
+    mocks.handles.set("child", worker);
+    renderSurface();
+
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+    const list = screen.getByTestId("open-requests-list");
+    const firstRow = list.querySelector<HTMLElement>(
+      '[data-request-row="first-worker-permission"]',
+    );
+    if (firstRow === null)
+      throw new Error("the first worker request is missing");
+    fireEvent.click(firstRow);
+    const firstSlot = screen.getByTestId("child-request-slot");
+    expect(firstSlot.textContent).toContain("For Builder");
+    const firstBox = firstSlot.querySelector<HTMLElement>(":scope > div");
+    if (firstBox === null) throw new Error("the worker scroll box is missing");
+    firstBox.scrollTop = 80;
+    fireEvent.scroll(firstBox);
+    expect(firstBox.scrollTop).toBe(80);
+
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+
+    const nextSlot = screen.getByTestId("child-request-slot");
+    expect(nextSlot.textContent).toContain("For Builder");
+    const nextBox = nextSlot.querySelector<HTMLElement>(":scope > div");
+    if (nextBox === null)
+      throw new Error("the next worker scroll box is missing");
+    expect(nextBox.scrollTop).toBe(0);
   });
 
   it("decides on the child's session, not the parent's", () => {
@@ -402,14 +441,18 @@ describe("OpenRequestsReader with a child agent's request", () => {
     );
   });
 
-  it("keeps the earlier-request warning on a child card without a jump to it", () => {
+  it("keeps the earlier-request warning on a stepped-to worker card", () => {
     seedRows([asking("child")]);
-    holdSession(PARENT, "host-a", []);
+    holdSession(PARENT, "host-a", [NO_PICK]);
     holdSession("child", "host-b", [
       permissionRequest("earlier", {}),
       permissionRequest("later", { linkedRequestId: "earlier" }),
     ]);
     renderSurface();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
+    fireEvent.click(screen.getByRole("button", { name: "Next request" }));
 
     expect(
       screen.getByText(/another way to do something you have not answered/),
@@ -417,7 +460,7 @@ describe("OpenRequestsReader with a child agent's request", () => {
     expect(screen.queryByRole("button", { name: "Show it" })).toBeNull();
   });
 
-  it("V7: Escape in a child card's denial note returns to the card's choices and keeps the phone list open; a second Escape closes the list", () => {
+  it("Escape in a worker denial note closes the editor and keeps its reason for the next Deny", () => {
     mocks.phone = true;
     seedRows([asking("child")]);
     holdSession(PARENT, "host-a", []);
@@ -429,24 +472,149 @@ describe("OpenRequestsReader with a child agent's request", () => {
     fireEvent.click(
       within(list).getByRole("button", { name: /Permission · Builder/ }),
     );
-    fireEvent.click(within(list).getByRole("button", { name: "Deny…" }));
+    expect(screen.queryByTestId("open-requests-list")).toBeNull();
+    expect(screen.getByTestId("child-request-slot")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
 
-    const noteInput = within(list).getByRole("textbox");
+    const noteInput = screen.getByRole("textbox");
     fireEvent.change(noteInput, { target: { value: "not now" } });
     fireEvent.keyDown(noteInput, { key: "Escape" });
 
-    expect(screen.getByTestId("open-requests-list")).toBeDefined();
-    expect(within(list).queryByRole("textbox")).toBeNull();
-    expect(
-      within(list).getByRole("button", { name: "Allow once" }),
-    ).toBeDefined();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "Allow once" })).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Deny…" }));
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("not now");
+  });
+});
 
-    fireEvent.keyDown(
+describe("OpenRequestsReader with an approval a child agent's turn waits on", () => {
+  function holdWaitingChild() {
+    seedRows([approvalRow("child")]);
+    const parent = holdSession(PARENT, "host-a", []);
+    const child = holdSession("child", "host-b", []);
+    setApprovals(parent, [], []);
+    return { parent, child };
+  }
+
+  it("counts it, names the child, and sends the decision to the child's session alone", () => {
+    const { parent, child } = holdWaitingChild();
+    setApprovals(child, [waitingCommand("run", {})], []);
+    renderSurface();
+
+    expect(
+      screen.getByTestId("chat-dock-requests-chip").getAttribute("aria-label"),
+    ).toBe("1 needs you: 1 Permission");
+    expect(screen.getByText("For Builder")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Open Builder" }));
+    expect(mocks.openTile).toHaveBeenCalledWith(
+      expect.objectContaining({ node: { openedFor: "child" } }),
+      "user",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(child.store.getState().approvalDecision).toHaveBeenCalledWith(
+      "run",
+      { approved: true },
+    );
+    expect(parent.store.getState().approvalDecision).not.toHaveBeenCalled();
+  });
+
+  it("denies a child's command on the child's session", () => {
+    const { parent, child } = holdWaitingChild();
+    setApprovals(child, [waitingCommand("run", {})], []);
+    renderSurface();
+
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    expect(child.store.getState().approvalDecision).toHaveBeenCalledWith(
+      "run",
+      { approved: false },
+    );
+    expect(parent.store.getState().approvalDecision).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { reached: "the child's", settingsHost: "host-b", offered: true },
+    { reached: "the parent's", settingsHost: "host-a", offered: false },
+  ])(
+    "offers a rule for a child's command when only the Settings of $reached computer can be opened: $offered",
+    ({ settingsHost, offered }) => {
+      mocks.settingsHost = settingsHost;
+      const { child } = holdWaitingChild();
+      const reason = {
+        rule: "Force Push",
+        text: "This rewrites remote history.",
+        tier: "soft",
+      } as const;
+      setApprovals(child, [waitingCommand("run", { reason })], []);
+      renderSurface();
+
+      expect(screen.queryByTestId("approval-allow-from-now-on") !== null).toBe(
+        offered,
+      );
+    },
+  );
+
+  it("denies a child's file edit on the child's session", () => {
+    const { child } = holdWaitingChild();
+    setApprovals(child, [], [waitingEdit("edit", ["/repo/a.ts"])]);
+    renderSurface();
+
+    fireEvent.click(screen.getByRole("button", { name: "Deny" }));
+    expect(
+      child.store.getState().fileEditApprovalDecision,
+    ).toHaveBeenCalledWith("edit", { approved: false });
+  });
+
+  it("offers no decision while the child's computer is out of reach or lets nobody here act", () => {
+    const { child } = holdWaitingChild();
+    setApprovals(child, [waitingCommand("run", {})], []);
+    renderSurface();
+    const approve = () => screen.getByRole("button", { name: "Approve" });
+    expect(approve().hasAttribute("disabled")).toBe(false);
+
+    act(() => {
+      child.store.setState({ connectionStatus: "reconnecting" });
+    });
+    expect(approve().hasAttribute("disabled")).toBe(true);
+
+    act(() => {
+      child.store.setState({
+        connectionStatus: "open",
+        subscriberMayAct: false,
+      });
+    });
+    expect(approve().hasAttribute("disabled")).toBe(true);
+  });
+
+  it("goes when the child's session no longer waits", () => {
+    const { child } = holdWaitingChild();
+    setApprovals(child, [waitingCommand("run", {})], []);
+    renderSurface();
+    expect(screen.getByTestId("child-request-slot")).toBeDefined();
+
+    setApprovals(child, [], []);
+    expect(screen.queryByTestId("chat-dock-requests-chip")).toBeNull();
+    expect(screen.queryByTestId("child-request-slot")).toBeNull();
+  });
+
+  it("opens from its row in the list on a phone", () => {
+    mocks.phone = true;
+    const { child } = holdWaitingChild();
+    setApprovals(child, [waitingCommand("run", {})], []);
+    renderSurface();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+
+    fireEvent.click(screen.getByTestId("chat-dock-requests-chip"));
+    const list = screen.getByTestId("open-requests-list");
+    fireEvent.click(
       within(list).getByRole("button", { name: /Permission · Builder/ }),
-      {
-        key: "Escape",
-      },
     );
     expect(screen.queryByTestId("open-requests-list")).toBeNull();
+    const slot = screen.getByTestId("child-request-slot");
+    fireEvent.click(within(slot).getByRole("button", { name: "Approve" }));
+    expect(child.store.getState().approvalDecision).toHaveBeenCalledWith(
+      "run",
+      { approved: true },
+    );
   });
 });

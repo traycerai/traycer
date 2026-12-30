@@ -1,3 +1,4 @@
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { useMemo } from "react";
 import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
 import { useRegionShown } from "@/lib/layout-overrides";
@@ -5,7 +6,7 @@ import { buildChatActivityTimeline } from "@/components/chat/chat-activity-group
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { ChatRowStreamingContext } from "@/components/chat/chat-row-turn-context";
-import { distinctRenderKeys } from "@/components/chat/segment-render-keys";
+import { timelineRenderKeys } from "@/components/chat/segment-render-keys";
 import { ThinkingTokensSourceContext } from "@/components/chat/thinking-tokens-source";
 import type {
   SubagentChildSegment,
@@ -54,16 +55,7 @@ export function SubagentConversation(props: SubagentConversationProps) {
       }),
     [entries, turnState, hideReasoning],
   );
-  const keys = useMemo(
-    () =>
-      distinctRenderKeys(
-        timeline.map((item) => ({
-          id: item.id,
-          kind: item.kind === "segment" ? item.segment.kind : item.kind,
-        })),
-      ),
-    [timeline],
-  );
+  const keys = useMemo(() => timelineRenderKeys(timeline), [timeline]);
   if (timeline.length === 0) return null;
   return (
     // `useActiveThinkingTokensEstimate` reads the ACTIVE TURN's estimate, and
@@ -86,21 +78,28 @@ export function SubagentConversation(props: SubagentConversationProps) {
             if (item.kind === "worker_skills") return null;
             if (item.kind === "promoted_subagent") {
               return (
-                <ChatBlockNavigationAnchor key={key} blockId={item.segment.id}>
+                <ChatBlockNavigationAnchor
+                  key={key}
+                  segment={item.segment}
+                  blockId={item.segment.id}
+                >
                   <NestedSubagentCard segment={item.segment} />
                 </ChatBlockNavigationAnchor>
               );
             }
             return (
-              <ChatBlockNavigationAnchor key={key} blockId={item.id}>
+              <ChatBlockNavigationAnchor
+                key={key}
+                segment={item.segment}
+                blockId={item.id}
+              >
                 <AssistantSegment
                   id={item.id}
                   segment={item.segment}
                   backgroundToolBlockIds={NO_BACKGROUND_TOOL_BLOCK_IDS}
-                  // A subagent's prose offers no next-step chips, fork, or
+                  // A subagent's prose offers no next-step chips or
                   // turn-recovery actions: those act on the parent agent's turn.
                   nextStepActions={null}
-                  forkAction={null}
                   interviewDeliveryRetry={null}
                   harnessId={null}
                   turnId={null}
@@ -129,8 +128,10 @@ function NestedSubagentCard(props: { readonly segment: SubagentSegmentModel }) {
   return (
     <div className="border-l border-border/40 pl-3">
       <SubagentSegment
-        id={segment.id}
-        cardId={segment.id}
+        id={segmentKey(segment)}
+        savedId={segment.id}
+        cardId={segmentKey(segment)}
+        sourceMessageId={segment.sourceMessageId}
         toolImageResults={segment.toolImageResults}
         name={segment.name}
         agentType={segment.agentType}

@@ -23,8 +23,11 @@ import {
   MINIMUM_HOST_VERSION,
   hostVersionNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
-import { hostScopeNeedsUpdate } from "./host-scope-status";
-import { dialableHostEndpointFor } from "@/lib/host/transport-key";
+import {
+  dialableHostEndpointFor,
+  dialableEndpoint,
+  hostEndpointDecision,
+} from "@/lib/host/transport-key";
 import {
   hostNameFromLabel,
   UNNAMED_HOST_LABEL,
@@ -213,12 +216,13 @@ export function buildHostScopeOptions(
     const item = items.get(hostId) ?? null;
     const lease = leases.get(hostId) ?? null;
     const isLocalMachine = hostId === input.localHostId;
+    const route = hostEndpointDecision(entry, input.hasLiveSession(hostId));
     const host: HostScopeOption = {
       hostId,
       name: resolveHostName(hostId, entry, item),
       isLocalMachine,
       isActive: hostId === input.activeHostId,
-      connectable: isAdministrableRoute(entry, input.hasLiveSession(hostId)),
+      connectable: dialableEndpoint(route) !== null,
       ...localLaneFacts(isLocalMachine, input),
       registered: item !== null,
       platform: item?.platform ?? (isLocalMachine ? input.localPlatform : null),
@@ -242,7 +246,7 @@ export function buildHostScopeOptions(
         input.sandboxListFailed,
       ),
     };
-    return withComputerVersion(host, input.nowMs);
+    return withComputerVersion(host, input.nowMs, route === "update-required");
   });
   const listed = new Set(hostIds);
   const unenrolled = (input.sandboxes ?? [])
@@ -259,6 +263,7 @@ export function buildHostScopeOptions(
 function withComputerVersion(
   host: HostScopeOption,
   nowMs: number,
+  directoryNeedsUpdate: boolean,
 ): HostScopeOption {
   const { entry, item, health } = host;
   // The local controller can still be replacing the previous host.
@@ -268,7 +273,7 @@ function withComputerVersion(
   const tooOld =
     entry === null
       ? hostVersionNeedsUpdate(item?.status.appVersion, MINIMUM_HOST_VERSION)
-      : hostScopeNeedsUpdate(host);
+      : directoryNeedsUpdate;
   if (!tooOld) return host;
   const remote =
     entry !== null && isRemoteHostDirectoryEntry(entry)
@@ -594,6 +599,19 @@ function compareHostOptions(a: HostScopeOption, b: HostScopeOption): number {
   return a.name.localeCompare(b.name);
 }
 
+interface HostListStatus {
+  readonly listsResolved: boolean;
+  readonly listsFailed: boolean;
+}
+
+/** A directory snapshot can name this computer before the registry names the others. */
+function missingHostState(
+  lists: HostListStatus,
+): "connecting" | "unknown" | "vanished" {
+  if (!lists.listsResolved) return "connecting";
+  return lists.listsFailed ? "unknown" : "vanished";
+}
+
 export interface ScopeResolution {
   readonly host: HostScopeOption | null;
   /** The id that was picked but is no longer listed. Only ever a real verdict. */
@@ -640,20 +658,16 @@ export function resolveScopedHost(input: {
   if (input.scopedHostId !== null) {
     const picked = findHostOption(input.hosts, input.scopedHostId);
     if (picked !== null) return { host: picked, vanishedHostId: null };
-    // Keying on `hosts.length` got this wrong in both directions: a
-    // registry-only host was declared vanished the instant the directory
-    // resolved first, and deregistering your ONLY host emptied the union so the
-    // verdict could never fire at all.
-    if (!input.listsResolved) return { host: null, vanishedHostId: null };
-    // Withholding the verdict here resolves to the list-error notice instead,
-    // which offers a retry and claims nothing about the host.
-    if (input.listsFailed) return { host: null, vanishedHostId: null };
-    return { host: null, vanishedHostId: input.scopedHostId };
+    return {
+      host: null,
+      vanishedHostId:
+        missingHostState(input) === "vanished" ? input.scopedHostId : null,
+    };
   }
   const active = findHostOption(input.hosts, input.activeHostId);
   if (active !== null) return { host: active, vanishedHostId: null };
   const activeMayArrive =
-    input.activeHostId !== null && (!input.listsResolved || input.listsFailed);
+    input.activeHostId !== null && missingHostState(input) !== "vanished";
   if (activeMayArrive || !input.defaultsToFirstHost) {
     return { host: null, vanishedHostId: null };
   }
@@ -777,6 +791,28 @@ export function formatHostVersion(version: string | null): string | null {
   if (version === null || version.length === 0) return null;
   if (/^\d+\.\d+\.\d+/.test(version)) return `v${version}`;
   return "Preview build";
+}
+
+/** Use the same evidence as Settings for a pin absent from the merged list. */
+export function unlistedHostOption(
+  hostId: string,
+  name: string,
+  lists: HostListStatus & { readonly isLoading: boolean },
+): HostScopeOption {
+  const state = missingHostState(lists);
+  if (state === "connecting" && lists.isLoading) {
+    const row = connectingHostOption(hostId, null);
+    // The directory can supply a name early, but falls back to the host id.
+    return name === "Unavailable" ||
+      hostNameFromLabel(name, hostId) === UNNAMED_HOST_LABEL
+      ? row
+      : { ...row, name };
+  }
+  const row = unavailableHostOption(hostId, name);
+  if (state === "vanished") return row;
+  // A disabled registry (unverified sign-in) leaves the lists unresolved
+  // indefinitely. Like a failed read, it says nothing about connectivity.
+  return { ...row, health: { ...row.health, state: "unknown", label: "" } };
 }
 
 /**

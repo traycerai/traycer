@@ -277,6 +277,16 @@ export const readingPositionKeyPrefix = (accountId: string): string =>
     encodeURIComponent(scopeBucket(accountId)),
   )}:`;
 
+export const computerModelLookKey = (
+  viewer: string,
+  computer: string,
+  catalog: string,
+): string =>
+  scopedPersistKey(
+    "computer-model-look",
+    ...[viewer, computer, catalog].map(encodeURIComponent),
+  );
+
 // Host-scoped (not identity-scoped): the worktrees panel's warm-open snapshot
 // of per-path activity entries (worktrees-enrichment-persistence.ts). A host
 // id is always non-empty, so no `scopeBucket` collapse applies.
@@ -461,6 +471,7 @@ export const PERSIST_STORES = [
     leaf: "dashboard-preferences",
     kind: "static",
   },
+  { camelName: "workersView", leaf: "workers-view", kind: "static" },
   {
     camelName: "initialChatHandoff",
     leaf: "initial-chat-handoffs",
@@ -696,6 +707,13 @@ export const PERSIST_STORES = [
     leaf: "chat-greetings",
     kind: "static",
   },
+  // The page revision each comment attached to a message on this device was made
+  // on (`attached-comment-revision-store.ts`).
+  {
+    camelName: "attachedCommentRevisions",
+    leaf: "attached-comment-revisions",
+    kind: "static",
+  },
   // How far the person got in the What's new tour on this device, and the bot
   // they made in it (`whats-new-progress-store.ts`).
   {
@@ -768,6 +786,11 @@ export const PERSIST_STORES = [
   {
     camelName: "appLocalNotificationDisplayReceipt",
     leaf: "app-local-notification-display-receipt",
+    kind: "scoped",
+  },
+  {
+    camelName: "computerModelLook",
+    leaf: "computer-model-look",
     kind: "scoped",
   },
   // `worktree-activity-cache:<hostId>` — the worktrees panel's warm-open

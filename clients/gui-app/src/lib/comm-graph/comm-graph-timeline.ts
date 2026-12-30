@@ -27,7 +27,9 @@ import {
 import {
   commGraphAgentNodeId,
   commGraphEventNodes,
+  commGraphLocalEnds,
   commGraphPairId,
+  type CommGraphForeignEndOf,
 } from "@/lib/comm-graph/comm-graph-model";
 
 /**
@@ -108,10 +110,10 @@ export function commGraphEventsAsOfCursor(
 /**
  * Index of the first row strictly AFTER `cursor` in an array sorted by
  * `compareCommGraphEvents` (`events.length` when no such row exists). THE one
- * upper-bound search: the as-of slice, the playback "next" step, and the
- * transport's cursor index all step through this - the rationale above (tens
- * of thousands of rows, re-derived every playback tick) applies to each of
- * them equally, so none may fall back to a linear scan or fork its own copy.
+ * upper-bound search: the as-of slice, the rows around a position and the bar's
+ * cursor index all go through this - the rationale above (many rows, re-derived every playback
+ * tick) applies to each of them equally, so none may fall back to a linear scan
+ * or fork its own copy.
  */
 export function commGraphUpperBoundIndex(
   events: ReadonlyArray<CommGraphEvent>,
@@ -127,6 +129,32 @@ export function commGraphUpperBoundIndex(
   return low;
 }
 
+/** What is held on either side of a position. */
+export interface CommGraphRowsAround {
+  /** How many rows come before it, so the nearest of them is at one less. */
+  readonly before: number;
+  /** Where the rows after it begin, as an index. */
+  readonly after: number;
+}
+
+/**
+ * The rows on either side of `cursor`, `null` being live, which stands on the
+ * newest row. The position's own row is on neither side, and may be missing: a
+ * deleted message leaves its place behind. The held stretch counts the same way.
+ */
+export function commGraphRowsAround(
+  events: ReadonlyArray<CommGraphEvent>,
+  cursor: CommGraphTimeCursor | null,
+): CommGraphRowsAround {
+  if (cursor === null) {
+    return { before: Math.max(events.length - 1, 0), after: events.length };
+  }
+  const after = commGraphUpperBoundIndex(events, cursor);
+  const isHeld =
+    after > 0 && compareEventToCursor(events[after - 1], cursor) === 0;
+  return { before: isHeld ? after - 1 : after, after };
+}
+
 /**
  * The first captured creation row for each agent. The timeline array is already
  * in its canonical total order, so keeping the first row makes the map an exact
@@ -134,42 +162,26 @@ export function commGraphUpperBoundIndex(
  */
 export function commGraphCreationCursorByAgentId(
   events: ReadonlyArray<CommGraphEvent>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): ReadonlyMap<string, CommGraphTimeCursor> {
   const creationCursorByAgentId = new Map<string, CommGraphTimeCursor>();
   for (const event of events) {
     if (event.kind !== "agent_created") continue;
-    if (event.receiverAgentId === null) continue;
-    if (creationCursorByAgentId.has(event.receiverAgentId)) continue;
-    creationCursorByAgentId.set(
-      event.receiverAgentId,
-      commGraphCursorForEvent(event),
-    );
+    const created = commGraphLocalEnds(event, foreignEndOf).receiverAgentId;
+    if (created === null || creationCursorByAgentId.has(created)) continue;
+    creationCursorByAgentId.set(created, commGraphCursorForEvent(event));
   }
   return creationCursorByAgentId;
 }
 
-/** Every row an agent takes part in, at either end. */
+/** Every row one of this task's agents takes part in, at either end. */
 export function commGraphEventTouchesAgent(
   event: CommGraphEvent,
   agentId: string,
+  foreignEndOf: CommGraphForeignEndOf,
 ): boolean {
-  return event.senderAgentId === agentId || event.receiverAgentId === agentId;
-}
-
-/**
- * The next row strictly after `cursor`, or null at the end.
- *
- * There is no filtered variant any more: the log is A2A-only and the density
- * controls are gone with the sidebar panel, so playback steps through exactly
- * the array the canvas projects. One list, one order, nothing to disagree about.
- */
-export function nextCommGraphTimelineEvent(
-  events: ReadonlyArray<CommGraphEvent>,
-  cursor: CommGraphTimeCursor | null,
-): CommGraphEvent | null {
-  if (events.length === 0) return null;
-  if (cursor === null) return null;
-  return events[commGraphUpperBoundIndex(events, cursor)] ?? null;
+  const ends = commGraphLocalEnds(event, foreignEndOf);
+  return ends.senderAgentId === agentId || ends.receiverAgentId === agentId;
 }
 
 /**
@@ -203,7 +215,10 @@ export type CommGraphPulse =
   | {
       readonly kind: "agent";
       readonly agentId: string;
-      /** Who sent the message — may differ from `agentId` on half-edges. */
+      /**
+       * Who of this task sent the message, which can differ from `agentId` on a
+       * half-edge. `agentId` itself when the sender is in another task.
+       */
       readonly senderAgentId: string;
       /** The sender's node on the graph: a stand-in when in another task. */
       readonly senderNodeId: string;
@@ -218,11 +233,12 @@ function a2aPulseKind(event: CommGraphEvent): CommGraphPulseKind {
 export function commGraphPulseForEvent(
   event: CommGraphEvent | null,
   visibleAgentIds: ReadonlySet<string>,
+  foreignEndOf: CommGraphForeignEndOf,
 ): CommGraphPulse | null {
   if (event === null) return null;
   const { fromAgentId: sender, toAgentId: receiver } = commGraphEventDirection(
     event.kind,
-    event,
+    commGraphLocalEnds(event, foreignEndOf),
   );
   if (
     sender !== null &&
@@ -244,7 +260,7 @@ export function commGraphPulseForEvent(
   if (receiver !== null && visibleAgentIds.has(receiver)) {
     const { fromAgentId: senderNodeId } = commGraphEventDirection(
       event.kind,
-      commGraphEventNodes(event, visibleAgentIds),
+      commGraphEventNodes(event, foreignEndOf),
     );
     return {
       kind: "agent",

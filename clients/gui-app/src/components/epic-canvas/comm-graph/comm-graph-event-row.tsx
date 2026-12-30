@@ -9,6 +9,9 @@
  *   identity  SUBJECT ("Sender → Receiver", or the acting agent) …  time  [⌄]
  *   content   [KIND] primary text                  · muted qualifiers ·
  *
+ * In a low or a narrow panel the subject has the first line to itself, and the
+ * time ends the line of the badge.
+ *
  * SUBJECT LEADS. The timestamp used to hold the first line on its own, which
  * ranked the least identifying fact in the row above the only one a reader scans
  * for; it now trails the subject as a `<time>`, quiet and small.
@@ -41,9 +44,11 @@ import {
   useState,
   type ComponentType,
   type ReactNode,
+  type RefCallback,
 } from "react";
 import { ChevronDown } from "lucide-react";
 import { cn, formatSingleLine } from "@/lib/utils";
+import { useIsOneLine } from "@/components/epic-canvas/comm-graph/use-is-one-line";
 import { Badge } from "@/components/ui/badge";
 import {
   Collapsible,
@@ -62,8 +67,11 @@ import {
   CommGraphDirectionLabel,
   type CommGraphEndpointAction,
 } from "@/components/epic-canvas/comm-graph/comm-graph-direction-label";
+import type { CommGraphAgentOpener } from "@/components/epic-canvas/comm-graph/use-comm-graph-jump";
 import {
-  commGraphEventDirection,
+  commGraphAgentAt,
+  commGraphDirectionEnds,
+  type CommGraphEnd,
   type CommGraphEvent,
 } from "@/lib/comm-graph/comm-graph-events";
 import { commGraphEventRowId } from "@/lib/comm-graph/comm-graph-timeline";
@@ -82,9 +90,10 @@ export interface CommGraphEventRowProps {
   /** Scopes the per-row expand state, which is stored per epic. */
   readonly epicId: string;
   readonly agentNames: ReadonlyMap<string, string>;
+  /** Which end of `event` is in another task, or `null`. */
+  readonly foreignEnd: CommGraphEnd | null;
   /** Prefix for this surface's row test ids. */
   readonly testIdPrefix: string;
-  readonly canOpenAgent: boolean;
   readonly canJump: boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   /** Sender-side jump to the "Sent message" card - see `CommGraphJump`. */
@@ -94,7 +103,7 @@ export interface CommGraphEventRowProps {
   readonly canJumpToCreated: boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
   /** Open an endpoint's tile when this row has no transcript anchor for it. */
-  readonly onOpenAgent: (agentId: string) => void;
+  readonly openerOf: CommGraphAgentOpener;
 }
 
 type CommGraphRowKind = "request" | "reply" | "notice" | "created";
@@ -184,34 +193,34 @@ export const CommGraphEventRow = memo(function CommGraphEventRow(
 ) {
   const {
     agentNames,
-    canOpenAgent,
     canJump,
     canJumpToCreated,
     canJumpToSender,
     epicId,
     event,
+    foreignEnd,
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
+    openerOf,
     testIdPrefix,
   } = props;
   return (
     <CommGraphSectionedRow
       event={event}
       agentNames={agentNames}
+      foreignEnd={foreignEnd}
       epicId={epicId}
       kind={rowKind(event)}
       rowId={commGraphEventRowId(event)}
       testIdPrefix={testIdPrefix}
-      canOpenAgent={canOpenAgent}
       canJump={canJump}
       onJump={onJump}
       canJumpToSender={canJumpToSender}
       onJumpToSender={onJumpToSender}
       canJumpToCreated={canJumpToCreated}
       onJumpToCreated={onJumpToCreated}
-      onOpenAgent={onOpenAgent}
+      openerOf={openerOf}
     />
   );
 });
@@ -221,63 +230,66 @@ export const CommGraphEventRow = memo(function CommGraphEventRow(
  * that differs.
  */
 function CommGraphRowHeader(props: {
+  readonly namesRef: RefCallback<HTMLSpanElement>;
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
+  readonly foreignEnd: CommGraphEnd | null;
   readonly kind: CommGraphRowKind;
   readonly testIdPrefix: string;
   readonly rowId: string;
   readonly trailing: ReactNode;
-  readonly canOpenAgent: boolean;
   readonly canJump: boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   readonly canJumpToSender: boolean;
   readonly onJumpToSender: (event: CommGraphEvent) => void;
   readonly canJumpToCreated: boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
-  readonly onOpenAgent: (agentId: string) => void;
+  readonly openerOf: CommGraphAgentOpener;
 }) {
   const {
     agentNames,
-    canOpenAgent,
     canJump,
     canJumpToCreated,
     canJumpToSender,
     event,
+    foreignEnd,
     kind,
+    namesRef,
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
+    openerOf,
     rowId,
     testIdPrefix,
     trailing,
   } = props;
   const when = new Date(event.timestamp);
   return (
-    <div className="flex w-full min-w-0 flex-col gap-1">
-      <div className="flex min-w-0 items-center gap-2">
+    <div className="flex w-full min-w-0 flex-col gap-1 comm-graph-names-alone:flex-row comm-graph-names-alone:flex-wrap comm-graph-names-alone:items-center comm-graph-names-alone:gap-x-1.5">
+      <div className="flex min-w-0 items-center gap-2 comm-graph-names-alone:contents">
         <CommGraphSubject
+          namesRef={namesRef}
           event={event}
           agentNames={agentNames}
-          canOpenAgent={canOpenAgent}
+          foreignEnd={foreignEnd}
           canJump={canJump}
           onJump={onJump}
           canJumpToSender={canJumpToSender}
           onJumpToSender={onJumpToSender}
           canJumpToCreated={canJumpToCreated}
           onJumpToCreated={onJumpToCreated}
-          onOpenAgent={onOpenAgent}
+          openerOf={openerOf}
           testIdPrefix={`${testIdPrefix}-${rowId}`}
         />
         <time
           dateTime={when.toISOString()}
-          className="shrink-0 text-micro font-normal tabular-nums text-muted-foreground/60"
+          className="shrink-0 text-micro font-normal tabular-nums text-muted-foreground/60 comm-graph-names-alone:order-last comm-graph-names-alone:ml-auto"
         >
           {when.toLocaleTimeString()}
         </time>
         {trailing}
       </div>
-      <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex min-w-0 items-center gap-1.5 comm-graph-names-alone:contents">
         <CommGraphKindChip
           kind={kind}
           testId={`${testIdPrefix}-kind-${rowId}`}
@@ -293,7 +305,7 @@ function CommGraphRowHeader(props: {
 }
 
 const SUBJECT_CLASS =
-  "min-w-0 flex-1 text-ui-sm font-medium text-foreground/90";
+  "min-w-0 flex-1 text-ui-sm font-medium text-foreground/90 comm-graph-names-alone:basis-full";
 
 /**
  * WHICH ENDPOINT CAN SCROLL WHERE - the whole mapping, as data.
@@ -304,7 +316,7 @@ const SUBJECT_CLASS =
  * broker OBSERVED it going quiet, so nothing in its transcript is this row.
  *
  * `endpoint` names a RAW log field, not the arrow's side - a notice reverses
- * the two for display (`commGraphEventDirection`).
+ * the two for display (`commGraphDirectionEnds`).
  */
 interface CommGraphScrollClaim {
   readonly jump: CommGraphJumpKind;
@@ -339,6 +351,16 @@ const SCROLL_CLAIMS: ReadonlyArray<CommGraphScrollClaim> = [
 ];
 
 /**
+ * The end of a row an origin ref in `chatId` belongs to. The receiver's first:
+ * that is where one is captured, and the sender can have the receiver's id in
+ * another task.
+ */
+function anchorEnd(event: CommGraphEvent, chatId: string): CommGraphEnd | null {
+  if (chatId === event.receiverAgentId) return "receiver";
+  return chatId === event.senderAgentId ? "sender" : null;
+}
+
+/**
  * The two endpoints, each reachable in the way its transcript can support - see
  * `SCROLL_CLAIMS` for which is which, and `CommGraphDirectionLabel` for the two
  * link species.
@@ -346,56 +368,57 @@ const SCROLL_CLAIMS: ReadonlyArray<CommGraphScrollClaim> = [
  * A capability being on never by itself grants a claim: `canJump` is also true
  * for rows whose jump degrades to a plain tile open, so the claim must match
  * the ENDPOINT too. Claiming a landing the jump cannot deliver reads as broken
- * navigation, not honesty. An agent this epic does not project renders as plain
+ * navigation, not honesty. An agent the task holds no record of renders as plain
  * text - a dead-looking link is the one wrong answer.
  */
 function CommGraphSubject(props: {
+  readonly namesRef: RefCallback<HTMLSpanElement>;
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
-  readonly canOpenAgent: boolean;
+  readonly foreignEnd: CommGraphEnd | null;
   readonly canJump: boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   readonly canJumpToSender: boolean;
   readonly onJumpToSender: (event: CommGraphEvent) => void;
   readonly canJumpToCreated: boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
-  readonly onOpenAgent: (agentId: string) => void;
+  readonly openerOf: CommGraphAgentOpener;
   readonly testIdPrefix: string;
 }) {
   const {
     agentNames,
-    canOpenAgent,
     canJump,
     canJumpToCreated,
     canJumpToSender,
     event,
+    namesRef,
+    foreignEnd,
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
+    openerOf,
     testIdPrefix,
   } = props;
-  const { fromAgentId: senderId, toAgentId: receiverId } =
-    commGraphEventDirection(event.kind, event);
+  const { from, to } = commGraphDirectionEnds(event.kind);
   // An agent in another task has no name here, so its task stands for it.
-  const foreign = commGraphEventForeignAgent(event, agentNames);
-  const labelOf = (agentId: string | null): string =>
-    foreign !== null && agentId === foreign.agentId
+  const foreign = commGraphEventForeignAgent(event, foreignEnd);
+  const labelOf = (end: CommGraphEnd): string =>
+    foreign !== null && end === foreignEnd
       ? commGraphPeerTaskFallbackLabel(foreign.peerEpicId)
-      : commGraphAgentLabel(agentId, agentNames);
+      : commGraphAgentLabel(commGraphAgentAt(event, end), agentNames);
   const jumpTarget = canJump ? commGraphJumpTarget(event) : null;
-  // The table's two lookups. `anchor` is the chat the captured origin ref points
-  // at - null when the row has none, or when its jump degrades to a plain tile
-  // open, which is what keeps `canJump` alone from granting a claim.
-  const endpointIds: Readonly<
-    Record<CommGraphScrollClaim["endpoint"], string | null>
+  // The table's two lookups. `anchor` is the end whose chat the captured origin
+  // ref points at - null when the row has none, or when its jump degrades to a
+  // plain tile open, which is what keeps `canJump` alone from granting a claim.
+  const claimedEnds: Readonly<
+    Record<CommGraphScrollClaim["endpoint"], CommGraphEnd | null>
   > = {
     anchor:
       jumpTarget !== null && jumpTarget.kind !== "agent"
-        ? jumpTarget.chatId
+        ? anchorEnd(event, jumpTarget.chatId)
         : null,
-    sender: event.senderAgentId,
-    receiver: event.receiverAgentId,
+    sender: "sender",
+    receiver: "receiver",
   };
   const jumps: Readonly<
     Record<
@@ -410,28 +433,28 @@ function CommGraphSubject(props: {
     },
     sender: { enabled: canJumpToSender, open: () => onJumpToSender(event) },
   };
-  const endpointAction = (agentId: string | null): CommGraphEndpointAction => {
-    if (!canOpenAgent || agentId === null || !agentNames.has(agentId)) {
-      return { onOpen: null, scrollSuffix: null };
-    }
+  const endpointAction = (end: CommGraphEnd): CommGraphEndpointAction => {
+    const agentId = commGraphAgentAt(event, end);
+    const onOpen =
+      agentId === null || end === foreignEnd ? null : openerOf(agentId);
+    if (onOpen === null) return { onOpen: null, scrollSuffix: null };
     const claim = SCROLL_CLAIMS.find(
       (candidate) =>
         (candidate.rowKind === null || candidate.rowKind === event.kind) &&
         jumps[candidate.jump].enabled &&
-        endpointIds[candidate.endpoint] === agentId,
+        claimedEnds[candidate.endpoint] === end,
     );
-    if (claim === undefined) {
-      return { onOpen: () => onOpenAgent(agentId), scrollSuffix: null };
-    }
+    if (claim === undefined) return { onOpen, scrollSuffix: null };
     return { onOpen: jumps[claim.jump].open, scrollSuffix: claim.landing };
   };
   return (
     <CommGraphDirectionLabel
-      senderLabel={labelOf(senderId)}
-      receiverLabel={labelOf(receiverId)}
+      labelRef={namesRef}
+      senderLabel={labelOf(from)}
+      receiverLabel={labelOf(to)}
       className={SUBJECT_CLASS}
-      senderAction={endpointAction(senderId)}
-      receiverAction={endpointAction(receiverId)}
+      senderAction={endpointAction(from)}
+      receiverAction={endpointAction(to)}
       testIdPrefix={testIdPrefix}
     />
   );
@@ -445,6 +468,9 @@ function CommGraphSubject(props: {
  * saying which message they are in. The panel's own header is a sibling OUTSIDE
  * the scroll container, so it stays above these without a z-index fight, and
  * successive headers displace each other in the ordinary way.
+ * Only a heading whose names and time stand on one line, though: with more
+ * lines, as in a low or a narrow panel or with names that need one each, it could
+ * leave none to read in, and it scrolls with its message.
  *
  * The sticky header is deliberately OPAQUE (`bg-background`) rather than
  * carrying the notice row's amber wash: a translucent sticky element lets the
@@ -462,32 +488,32 @@ function CommGraphSubject(props: {
 function CommGraphSectionedRow(props: {
   readonly event: CommGraphEvent;
   readonly agentNames: ReadonlyMap<string, string>;
+  readonly foreignEnd: CommGraphEnd | null;
   readonly epicId: string;
   readonly kind: CommGraphRowKind;
   readonly rowId: string;
   readonly testIdPrefix: string;
-  readonly canOpenAgent: boolean;
   readonly canJump: boolean;
   readonly onJump: (event: CommGraphEvent) => void;
   readonly canJumpToSender: boolean;
   readonly onJumpToSender: (event: CommGraphEvent) => void;
   readonly canJumpToCreated: boolean;
   readonly onJumpToCreated: (event: CommGraphEvent) => void;
-  readonly onOpenAgent: (agentId: string) => void;
+  readonly openerOf: CommGraphAgentOpener;
 }) {
   const {
     agentNames,
-    canOpenAgent,
     canJump,
     canJumpToCreated,
     canJumpToSender,
     epicId,
     event,
+    foreignEnd,
     kind,
     onJump,
     onJumpToCreated,
     onJumpToSender,
-    onOpenAgent,
+    openerOf,
     rowId,
     testIdPrefix,
   } = props;
@@ -516,25 +542,12 @@ function CommGraphSectionedRow(props: {
   const collapsible =
     text !== null && (bodyIsCollapsible(text) || previewOverflows);
 
-  const header = (trailing: ReactNode) => (
-    <CommGraphRowHeader
-      event={event}
-      agentNames={agentNames}
-      kind={kind}
-      testIdPrefix={testIdPrefix}
-      rowId={rowId}
-      trailing={trailing}
-      canOpenAgent={canOpenAgent}
-      canJump={canJump}
-      onJump={onJump}
-      canJumpToSender={canJumpToSender}
-      onJumpToSender={onJumpToSender}
-      canJumpToCreated={canJumpToCreated}
-      onJumpToCreated={onJumpToCreated}
-      onOpenAgent={onOpenAgent}
-    />
-  );
-
+  const [namesRef, isOneLine] = useIsOneLine();
+  // It stays with the names and the time on one line. The style sheet knows where
+  // the names stand alone, with the time below them; elsewhere it is beside them.
+  const position = isOneLine
+    ? "sticky comm-graph-names-alone:static"
+    : "static";
   const body = hasBody ? (
     // Framed like chat's A2A body, so a long report reads as a quoted block
     // rather than as loose text abutting the next row. No max-height: the panel
@@ -566,44 +579,28 @@ function CommGraphSectionedRow(props: {
 
   // Nothing to collapse: the complete projected body fits in the rendered
   // preview. No chevron or toggle - the row is simply itself.
-  if (!collapsible) {
-    return (
-      <div
-        data-testid={`${testIdPrefix}-row-${rowId}`}
-        data-selected="false"
-        data-kind={event.kind}
-        data-collapsible="false"
-        className="w-full min-w-0 border-b border-border/60"
-      >
-        <div
-          className={cn(
-            "sticky top-0 z-10 flex min-w-0 items-stretch bg-background",
-            // Elevated only when a preview sits under it - a bodyless notice
-            // row has nothing to separate itself from.
-            hasBody && "border-b border-border/30 shadow-sm",
-          )}
-        >
-          <div className="min-w-0 flex-1 px-2.5 py-2">{header(null)}</div>
-        </div>
-        {preview}
-      </div>
-    );
-  }
+  const isOpen = collapsible && open;
 
   return (
+    // One element with a toggle or without, so that the list keeps the reader's
+    // place, and the row its focus, as the text comes in.
     <Collapsible
-      open={open}
+      open={isOpen}
       onOpenChange={handleOpenChange}
       data-testid={`${testIdPrefix}-row-${rowId}`}
       data-selected="false"
       data-kind={event.kind}
-      data-collapsible="true"
+      data-collapsible={collapsible}
       className="w-full min-w-0 border-b border-border/60"
     >
       <div
         className={cn(
-          "sticky top-0 z-10 flex min-w-0 items-stretch bg-background",
-          open && "border-b border-border/30 shadow-sm",
+          "top-0 z-10 flex min-w-0 items-stretch bg-background",
+          position,
+          // Elevated only when text that is not a preview to expand sits under
+          // it - a bodyless notice row has nothing to separate itself from.
+          (collapsible ? open : hasBody) &&
+            "border-b border-border/30 shadow-sm",
         )}
       >
         {/*
@@ -613,22 +610,44 @@ function CommGraphSectionedRow(props: {
           own control and the heading is plain content beside it - the smaller
           hit target is the price of the endpoints being reachable at all.
         */}
-        <div className="min-w-0 flex-1 px-2.5 py-2">{header(null)}</div>
-        <CollapsibleTrigger
-          data-testid={`${testIdPrefix}-toggle-${rowId}`}
-          aria-label={open ? "Collapse message" : "Expand message"}
-          className="group/comm-row flex shrink-0 items-start px-1.5 py-2.5 text-muted-foreground/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-        >
-          <ChevronDown
-            aria-hidden
-            className="size-3.5 shrink-0 transition-transform group-data-[state=open]/comm-row:rotate-180"
+        <div className="min-w-0 flex-1 px-2.5 py-2">
+          <CommGraphRowHeader
+            namesRef={namesRef}
+            event={event}
+            agentNames={agentNames}
+            foreignEnd={foreignEnd}
+            kind={kind}
+            testIdPrefix={testIdPrefix}
+            rowId={rowId}
+            trailing={null}
+            canJump={canJump}
+            onJump={onJump}
+            canJumpToSender={canJumpToSender}
+            onJumpToSender={onJumpToSender}
+            canJumpToCreated={canJumpToCreated}
+            onJumpToCreated={onJumpToCreated}
+            openerOf={openerOf}
           />
-        </CollapsibleTrigger>
+        </div>
+        {collapsible ? (
+          <CollapsibleTrigger
+            data-testid={`${testIdPrefix}-toggle-${rowId}`}
+            aria-label={open ? "Collapse message" : "Expand message"}
+            className="group/comm-row flex shrink-0 items-start px-1.5 py-2.5 text-muted-foreground/60 hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+          >
+            <ChevronDown
+              aria-hidden
+              className="size-3.5 shrink-0 transition-transform group-data-[state=open]/comm-row:rotate-180"
+            />
+          </CollapsibleTrigger>
+        ) : null}
       </div>
-      {open ? null : preview}
-      <CollapsibleContent className="overflow-hidden">
-        {body}
-      </CollapsibleContent>
+      {isOpen ? null : preview}
+      {collapsible ? (
+        <CollapsibleContent className="overflow-hidden">
+          {body}
+        </CollapsibleContent>
+      ) : null}
     </Collapsible>
   );
 }
@@ -668,7 +687,7 @@ function CommGraphQualifiers(props: {
 
   if (parts.length === 0) return null;
   return (
-    <span className="flex shrink-0 items-center gap-1 text-micro lowercase text-muted-foreground/65">
+    <span className="flex shrink-0 items-center gap-1 text-micro lowercase text-muted-foreground/65 comm-graph-names-alone:min-w-0 comm-graph-names-alone:shrink comm-graph-names-alone:*:shrink">
       {parts.map((part, index) => (
         <Fragment key={part.key}>
           {index === 0 ? null : (

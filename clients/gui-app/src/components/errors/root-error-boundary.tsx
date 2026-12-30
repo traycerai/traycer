@@ -2,6 +2,7 @@ import { reloadRendererWindow } from "@/lib/windows/browser-unload-protection";
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import type { AppRouter } from "@/router";
 import { AppErrorScreen } from "@/components/errors/app-error-screen";
+import { returnToStartPage } from "@/components/errors/return-to-start-page";
 import { appLogger } from "@/lib/logger";
 import {
   captureReportIssueError,
@@ -13,6 +14,7 @@ import type { IRendererCrashTelemetryHost } from "@traycer-clients/shared/platfo
 interface RootErrorBoundaryProps {
   /** Router instance used to navigate to the start page from outside `RouterProvider`. */
   readonly router: AppRouter;
+  readonly hasLocalHost?: boolean | undefined;
   readonly crashTelemetry?: IRendererCrashTelemetryHost | undefined;
   readonly children: ReactNode;
 }
@@ -80,7 +82,7 @@ export class RootErrorBoundary extends Component<
   }
 
   private handleReturnToStart = (): void => {
-    void this.props.router.navigate({ to: "/" });
+    returnToStartPage(this.props.router, this.props.hasLocalHost ?? true);
     this.setState({ error: null });
   };
 

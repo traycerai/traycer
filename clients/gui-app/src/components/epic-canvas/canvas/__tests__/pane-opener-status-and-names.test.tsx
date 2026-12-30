@@ -3,6 +3,10 @@
  * filtering and including working activity in chat option accessible names.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  beginChatLiveMove,
+  resetChatLiveMovesForTests,
+} from "@/lib/chats/chat-live-move-state";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { readSyncItems } from "@/lib/commands/__tests__/source-test-utils";
 import type { CommandContext, CommandItem } from "@/lib/commands/types";
@@ -57,7 +61,7 @@ function threadRow(args: {
     openerChatRow: {
       kind: "thread",
       chatId: args.id,
-      taskId: null,
+      taskId: "epic-1",
       appearance: null,
       ownerLabel: null,
       archived: false,
@@ -167,6 +171,7 @@ import { resetPaneOpenerFocusForTests } from "@/lib/canvas/focus-pane-opener";
 
 afterEach(() => {
   cleanup();
+  resetChatLiveMovesForTests();
   resetPaneOpenerFocusForTests();
   resetOpenerFixture();
   state.threadsStatus = null;
@@ -221,6 +226,33 @@ describe("PaneOpener loading and error notices while filtering", () => {
 });
 
 describe("PaneOpener working chat accessible names", () => {
+  it("names only the moving thread as Moving in the option and its spinner", () => {
+    beginChatLiveMove({
+      epicId: "epic-1",
+      chatId: "t-idle",
+      sourceHostId: "source",
+      targetHostId: "destination",
+      targetLabel: null,
+      carriedMessages: null,
+      carriedTranscriptWindow: null,
+      retry: null,
+    });
+    renderOpener("tab-moving");
+    fireEvent.click(screen.getByRole("option", { name: "Threads" }));
+    expect(
+      screen
+        .getByRole("option", {
+          name: "Changelog notes · Release helper · Moving",
+        })
+        .contains(screen.getByRole("status", { name: "Moving" })),
+    ).toBe(true);
+    expect(
+      screen.getByRole("option", {
+        name: "Live deploy · Release helper · Working",
+      }),
+    ).not.toBeNull();
+  });
+
   it("names turn and background threads with their activity on Threads and leaves idle threads unchanged", () => {
     renderOpener("tab-thread-names");
     fireEvent.click(screen.getByRole("option", { name: "Threads" }));

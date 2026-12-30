@@ -49,7 +49,10 @@ import {
   type MessengerFactory,
 } from "@/lib/host";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
-import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
+import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
+import { putTileInFront } from "@/lib/comments/__tests__/comment-tile-test-support";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
+import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { createAppQueryClient } from "@/lib/query-client";
 import { holdFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
@@ -260,6 +263,7 @@ for (const card of CARDS) threadsByArtifact[card.id] = [];
 epicHandle.store.setState({
   durabilityStatus: "local",
   recordsTransportStatus: "open",
+  hostTransportStatus: "open",
   artifacts: {
     byId: { ...projections },
     allIds: CARDS.map((card) => card.id),
@@ -280,6 +284,11 @@ let headCounter = 1;
 let failCreateOnce = false;
 let createdCount = 0;
 let stampCount = 0;
+/**
+ * The head a stamped page becomes. A host captures its own write after it has
+ * answered, so it waits for the comment the id was written for.
+ */
+let headAfterStamp: (() => void) | null = null;
 
 /** The artifact's head moves to `sha`, a new version in its history. */
 function moveHead(card: CardSpec, sha: string, bytes: Uint8Array): void {
@@ -333,9 +342,9 @@ interface ChatCardProbe {
   readonly failNextCreate: () => void;
   /**
    * Opens a comment thread on the artifact's heading, as a press on the thread
-   * elsewhere in the app does; `false` while no card can show it.
+   * elsewhere in the app does.
    */
-  readonly revealThread: (artifactId: string) => boolean;
+  readonly revealThread: (artifactId: string) => void;
   /** The ids of the artifacts that have a tile on a task's canvas. */
   readonly openedArtifacts: () => readonly string[];
 }
@@ -457,7 +466,16 @@ window.__chatCardProbe = {
       },
     ];
     publishThreads();
-    return revealCommentThreadAnchor(EPIC_ID, artifactId, threadId);
+    useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
+    requestCommentThreadAnchorReveal(
+      {
+        epicId: EPIC_ID,
+        artifactId,
+        viewTabId: VIEW_TAB_ID,
+        tileInstanceId: INSTANCE_ID,
+      },
+      threadId,
+    );
   },
   openedArtifacts: () =>
     Object.values(useEpicCanvasStore.getState().canvasByTabId).flatMap(
@@ -472,6 +490,12 @@ window.__chatCardProbe = {
 function readObject(
   request: EpicReadArtifactObjectRequest,
 ): EpicReadArtifactObjectResponse {
+  if (
+    PARAMS.has("hold") &&
+    request.sha256 === CARDS[0].sha &&
+    !document.body.hasAttribute("data-arrived")
+  )
+    return { kind: "unavailable", reason: "not-downloaded" };
   const bytes = bytesBySha.get(request.sha256);
   if (bytes === undefined) return { kind: "unavailable", reason: "missing" };
   if (request.want.kind === "text") {
@@ -601,7 +625,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         }
         stampCount += 1;
         bump("edits");
-        const tid = `comment-${String(stampCount)}`;
+        const tid = crypto.randomUUID();
         const edited = insertTid(
           new TextDecoder().decode(current),
           request.locator,
@@ -617,8 +641,8 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         const sha256After = stampCount.toString(16).padStart(64, "e");
         const stamped = new TextEncoder().encode(edited.text);
         bytesBySha.set(sha256After, stamped);
-        // The host's write moves the artifact's head to the stamped page.
-        moveHead(cardOf(request.artifactId), sha256After, stamped);
+        headAfterStamp = () =>
+          moveHead(cardOf(request.artifactId), sha256After, stamped);
         return {
           ok: true as const,
           tid,
@@ -627,6 +651,8 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
         };
       },
       "epic.createCommentThread": (request: CreateCommentThreadRequest) => {
+        headAfterStamp?.();
+        headAfterStamp = null;
         if (failCreateOnce) {
           failCreateOnce = false;
           throw new Error("The comment could not be saved.");
@@ -862,6 +888,13 @@ function Transcript(): ReactNode {
   );
 }
 
+/** The chat's tile, which holds its cards and is the one in front. */
+const CHAT_TILE = {
+  tileInstanceId: INSTANCE_ID,
+  registerAdapter: () => () => undefined,
+};
+putTileInFront(VIEW_TAB_ID, INSTANCE_ID);
+
 export function ChatArtifactCardFixture(): ReactNode {
   return (
     <QueryClientProvider client={queryClient}>
@@ -881,7 +914,9 @@ export function ChatArtifactCardFixture(): ReactNode {
                   <ChatAttachmentScopeContext.Provider value={scope}>
                     <TooltipProvider>
                       <div className="flex h-full w-full flex-col">
-                        <Transcript />
+                        <TileFindContext value={CHAT_TILE}>
+                          <Transcript />
+                        </TileFindContext>
                         {/* Outside the transcript, as a pending approval is. */}
                         <div className="flex shrink-0 items-center gap-2 border-t p-2">
                           <button

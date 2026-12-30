@@ -241,8 +241,8 @@ const SERVER_CALLS: ReadonlyArray<{
   { name: "listEnvironments", call: (h) => h.listEnvironments(BEARER) },
   { name: "listSandboxes", call: (h) => h.listSandboxes(BEARER) },
   { name: "getSandbox", call: (h) => h.getSandbox(BEARER, ID) },
-  { name: "getSandboxCost", call: (h) => h.getSandboxCost(BEARER, ID) },
-  { name: "getSandboxCosts", call: (h) => h.getSandboxCosts(BEARER) },
+  { name: "getSandboxCost", call: (h) => h.getSandboxCost(BEARER, ID, null) },
+  { name: "getSandboxCosts", call: (h) => h.getSandboxCosts(BEARER, null) },
   {
     name: "getSandboxCatalogue",
     call: (h) => h.getSandboxCatalogue(BEARER, null),

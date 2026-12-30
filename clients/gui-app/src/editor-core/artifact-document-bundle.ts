@@ -4,6 +4,13 @@ import {
   type AnyExtension,
   type JSONContent,
 } from "@tiptap/core";
+import {
+  type Attrs,
+  DOMParser,
+  DOMSerializer,
+  type Schema,
+} from "@tiptap/pm/model";
+import { Plugin } from "@tiptap/pm/state";
 import StarterKit from "@tiptap/starter-kit";
 import Link from "@tiptap/extension-link";
 import { Markdown, MarkdownManager } from "@tiptap/markdown";
@@ -29,7 +36,66 @@ import { ArtifactReferenceNode } from "./nodes/reference/artifact-reference-node
 
 const lowlight = createLowlight(common);
 
+function artifactLinkViews(schema: Schema): Plugin {
+  const links = new WeakMap<HTMLElement, Attrs>();
+  const render = DOMSerializer.fromSchema(schema).marks.link;
+  return new Plugin({
+    props: {
+      markViews: {
+        link(mark, view, inline) {
+          const anchor = DOMSerializer.renderSpec(
+            view.dom.ownerDocument,
+            render(mark, inline),
+          );
+          links.set(anchor.dom, mark.attrs);
+          return {
+            ...anchor,
+            destroy() {
+              links.delete(anchor.dom);
+            },
+            // The popover changes navigation and focus as editing becomes
+            // available. Text and selection changes must still reach the view.
+            ignoreMutation: (mutation) =>
+              mutation.type === "attributes" &&
+              mutation.target === anchor.dom &&
+              (mutation.attributeName === "tabindex" ||
+                mutation.attributeName === "href"),
+          };
+        },
+      },
+      // A DOM edit spanning several marks can force a full reparse. Restore
+      // our own anchors before Tiptap infers attributes from HTML (editable
+      // links have no href). Pasted anchors follow the usual schema rules.
+      domParser: new DOMParser(schema, [
+        {
+          tag: "a",
+          mark: "link",
+          getAttrs: (element) => links.get(element) ?? false,
+        },
+        ...DOMParser.fromSchema(schema).rules,
+      ]),
+    },
+  });
+}
+
 export const artifactLinkExtension = Link.extend({
+  addProseMirrorPlugins() {
+    const plugins = this.parent?.() ?? [];
+    for (const plugin of plugins) {
+      const paste = plugin.props.handlePaste?.bind(plugin);
+      if (!paste) continue;
+      // Link-on-paste sees only the text and would swallow a picture next to a URL.
+      plugin.props.handlePaste = (view, event, slice) => {
+        const found = { image: false };
+        slice.content.descendants((node) => {
+          if (node.type.name === "image") found.image = true;
+          return !found.image;
+        });
+        return !found.image && paste(view, event, slice);
+      };
+    }
+    return [...plugins, artifactLinkViews(this.editor.schema)];
+  },
   renderHTML({ HTMLAttributes }) {
     const rawHref =
       typeof HTMLAttributes.href === "string" ? HTMLAttributes.href : "";
@@ -63,13 +129,9 @@ export const artifactLinkExtension = Link.extend({
 /**
  * The Markdown extension configured with its own private `marked`.
  *
- * `@tiptap/markdown` registers one tokenizer per extension into whatever
- * `marked` it is given and never unregisters them, and its default is the
- * module-level singleton - so every editor built on the bare extension stayed
- * reachable for the life of the window (see `createIsolatedMarked`). Anything
- * that creates an editor or a manager must call this and get a FRESH instance;
- * the shared `extensions` array below is a schema template, not an editor
- * configuration.
+ * Tiptap seeds its default lexer from the module's registrations. Start
+ * each editor with only its own tokenizers, even if other renderers have
+ * already installed theirs. The shared extensions below are a schema template.
  */
 export function createArtifactMarkdownExtension(): AnyExtension {
   return Markdown.configure({ marked: createIsolatedMarked() });
@@ -123,29 +185,35 @@ function isJsonContent(value: unknown): value is JSONContent {
   return Array.isArray(value.content) && value.content.every(isJsonContent);
 }
 
+function snapshot(fragment: Y.XmlFragment): JSONContent {
+  let json: unknown;
+  try {
+    json = readArtifactDocument(fragment, schema, {
+      trackNode: undefined,
+      // The schema has a node for every element the host writes, the
+      // reference included, so export writes each one out.
+      omitElements: new Set(),
+    }).toJSON();
+  } catch (cause: unknown) {
+    throw new Error("Artifact document could not be serialized.", {
+      cause,
+    });
+  }
+  if (!isJsonContent(json)) {
+    throw new Error("Artifact document could not be serialized.");
+  }
+  return json;
+}
+
 export const artifactDocumentBundle = {
   extensions,
   schema,
   markdownManager,
+  snapshot,
+  isJsonContent,
   markdown: {
     serialize(fragment: Y.XmlFragment): string {
-      let json: unknown;
-      try {
-        json = readArtifactDocument(fragment, schema, {
-          trackNode: undefined,
-          // The schema has a node for every element the host writes, the
-          // reference included, so export writes each one out.
-          omitElements: new Set(),
-        }).toJSON();
-      } catch (cause: unknown) {
-        throw new Error("Artifact document could not be serialized.", {
-          cause,
-        });
-      }
-      if (!isJsonContent(json)) {
-        throw new Error("Artifact document could not be serialized.");
-      }
-      return markdownManager.serialize(json);
+      return markdownManager.serialize(snapshot(fragment));
     },
   },
 };

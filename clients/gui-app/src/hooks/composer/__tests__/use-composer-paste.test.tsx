@@ -168,7 +168,7 @@ describe("composer paste core - runPendingImageJob (landing in-place paste)", ()
         await new Promise<void>((resolve) => {
           gate.release = resolve;
         });
-      });
+      }, null);
     });
 
     expect(result.current.isIngestingImages).toBe(true);

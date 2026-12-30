@@ -2,7 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import type { EpicMigrationSlice } from "@/stores/epics/open-epic/store";
+import { installTabSyncCoordinator } from "@/lib/tab-sync/tab-sync-coordinator";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
+import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 
 interface EpicSelectorsMockState {
   migration: EpicMigrationSlice;
@@ -19,10 +22,20 @@ const epicSelectorsMockState = vi.hoisted((): EpicSelectorsMockState => ({
   retryMigration: vi.fn(),
 }));
 
+// The migration's Close action uses the same live strip as the tab header.
+installTabSyncCoordinator({ readyPromise: Promise.resolve() });
+
 const navigateMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@tanstack/react-router", () => ({
   useNavigate: () => navigateMock,
+  useRouter: () => ({
+    state: {
+      location: {
+        pathname: `/epics/epic-a/${useEpicCanvasStore.getState().activeTabId}`,
+      },
+    },
+  }),
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -33,6 +46,9 @@ vi.mock("@/lib/epic-selectors", () => ({
 vi.mock("@/components/migration-lesson/use-migration-lesson-window", () => ({
   useMigrationLessonWindow: () => null,
 }));
+
+const UNDER_A_MINUTE =
+  "This usually takes under a minute. Your chats still run on the same computers.";
 
 describe("<EpicMigrationModal />", () => {
   afterEach(() => {
@@ -46,6 +62,7 @@ describe("<EpicMigrationModal />", () => {
     };
     epicSelectorsMockState.retryMigration = vi.fn();
     navigateMock.mockReset();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
     useDesktopDialogStore.setState({ reportIssueAvailable: false });
   });
 
@@ -66,7 +83,7 @@ describe("<EpicMigrationModal />", () => {
           <div data-testid="epic-shell" data-epic-shell-root="true">
             <button type="button">Blocked shell action</button>
           </div>
-          <EpicMigrationModal tabId="tab-a" />
+          <EpicMigrationModal tabId="tab-a" cloudChats={PENDING_CLOUD_CHATS} />
         </div>
       </>,
     );
@@ -104,13 +121,13 @@ describe("<EpicMigrationModal />", () => {
     render(
       <div data-testid="epic-pane" className="relative">
         <div data-testid="epic-shell" data-epic-shell-root="true" />
-        <EpicMigrationModal tabId="tab-a" />
+        <EpicMigrationModal tabId="tab-a" cloudChats={PENDING_CLOUD_CHATS} />
       </div>,
     );
 
     expect(screen.getByText("Waiting for a connection")).toBeTruthy();
     expect(screen.getByText("Prepare")).toBeTruthy();
-    expect(screen.queryByText("This usually takes under a minute.")).toBeNull();
+    expect(screen.queryByText(UNDER_A_MINUTE)).toBeNull();
     expect(screen.getByTestId("epic-shell").getAttribute("inert")).toBe("");
   });
 
@@ -125,10 +142,14 @@ describe("<EpicMigrationModal />", () => {
     const removal = { ...running, waitingFor: "removal" } as const;
     const line = "Waiting for old data to be removed.";
     epicSelectorsMockState.migration = running;
-    const { rerender } = render(<EpicMigrationModal tabId="tab-a" />);
+    const { rerender } = render(
+      <EpicMigrationModal tabId="tab-a" cloudChats={PENDING_CLOUD_CHATS} />,
+    );
     const show = (migration: EpicMigrationSlice) => {
       epicSelectorsMockState.migration = migration;
-      rerender(<EpicMigrationModal tabId="tab-a" />);
+      rerender(
+        <EpicMigrationModal tabId="tab-a" cloudChats={PENDING_CLOUD_CHATS} />,
+      );
     };
     act(() => {
       vi.advanceTimersByTime(60_000);
@@ -151,7 +172,7 @@ describe("<EpicMigrationModal />", () => {
     act(() => {
       vi.advanceTimersByTime(59_999);
     });
-    expect(screen.getByText("This usually takes under a minute.")).toBeTruthy();
+    expect(screen.getByText(UNDER_A_MINUTE)).toBeTruthy();
     act(() => {
       vi.advanceTimersByTime(1);
     });
@@ -166,29 +187,34 @@ describe("<EpicMigrationModal />", () => {
       chunksDone: 0,
       chunksTotal: 1,
     } as const;
-    const usual = "This usually takes under a minute.";
     const longer =
       "This is taking longer than usual. You can work in other tasks meanwhile.";
     epicSelectorsMockState.migration = running;
-    const { rerender } = render(<EpicMigrationModal tabId="tab-a" />);
+    const { rerender } = render(
+      <EpicMigrationModal tabId="tab-a" cloudChats={PENDING_CLOUD_CHATS} />,
+    );
 
     act(() => {
       vi.advanceTimersByTime(59_999);
     });
-    expect(screen.getByText(usual)).toBeTruthy();
+    expect(screen.getByText(UNDER_A_MINUTE)).toBeTruthy();
     epicSelectorsMockState.migration = { ...running, phase: "upload" };
-    rerender(<EpicMigrationModal tabId="tab-a" />);
+    rerender(
+      <EpicMigrationModal tabId="tab-a" cloudChats={PENDING_CLOUD_CHATS} />,
+    );
     act(() => {
       vi.advanceTimersByTime(1);
     });
     expect(screen.getByText(longer)).toBeTruthy();
-    expect(screen.queryByText(usual)).toBeNull();
+    expect(screen.queryByText(UNDER_A_MINUTE)).toBeNull();
 
     epicSelectorsMockState.migration = {
       ...running,
       waitingForConnection: true,
     };
-    rerender(<EpicMigrationModal tabId="tab-a" />);
+    rerender(
+      <EpicMigrationModal tabId="tab-a" cloudChats={PENDING_CLOUD_CHATS} />,
+    );
     expect(screen.getByText("Waiting for a connection")).toBeTruthy();
     expect(screen.queryByText(longer)).toBeNull();
   });
@@ -219,7 +245,7 @@ describe("<EpicMigrationModal />", () => {
     render(
       <div data-testid="epic-pane" className="relative">
         <div data-testid="epic-shell" data-epic-shell-root="true" />
-        <EpicMigrationModal tabId="tab-a" />
+        <EpicMigrationModal tabId="tab-a" cloudChats={PENDING_CLOUD_CHATS} />
       </div>,
     );
 
@@ -250,7 +276,9 @@ describe("<EpicMigrationModal />", () => {
       failureCode,
     };
 
-    render(<EpicMigrationModal tabId="tab-a" />);
+    render(
+      <EpicMigrationModal tabId="tab-a" cloudChats={PENDING_CLOUD_CHATS} />,
+    );
 
     expect(screen.getByText(message)).toBeTruthy();
     expect(screen.queryByTestId("epic-migration-retry-button")).toBeNull();
@@ -265,10 +293,11 @@ describe("<EpicMigrationModal />", () => {
       chunksTotal: 0,
       failureCode: "TOO_LARGE",
     };
+    const tabId = useEpicCanvasStore.getState().openEpicTab("epic-a", "Task");
     const tree = () => (
       <div data-testid="epic-pane" className="relative">
         <div data-testid="epic-shell" data-epic-shell-root="true" />
-        <EpicMigrationModal tabId="tab-a" />
+        <EpicMigrationModal tabId={tabId} cloudChats={PENDING_CLOUD_CHATS} />
       </div>
     );
     const view = render(tree());
@@ -309,7 +338,7 @@ describe("<EpicMigrationModal />", () => {
     render(
       <div data-testid="epic-pane" className="relative">
         <div data-testid="epic-shell" data-epic-shell-root="true" />
-        <EpicMigrationModal tabId="tab-a" />
+        <EpicMigrationModal tabId="tab-a" cloudChats={PENDING_CLOUD_CHATS} />
       </div>,
     );
 
@@ -331,7 +360,7 @@ describe("<EpicMigrationModal />", () => {
         <div data-testid="epic-shell" data-epic-shell-root="true">
           <input aria-label="Composer" />
         </div>
-        <EpicMigrationModal tabId="tab-a" />
+        <EpicMigrationModal tabId="tab-a" cloudChats={PENDING_CLOUD_CHATS} />
       </div>
     );
     const view = render(tree());

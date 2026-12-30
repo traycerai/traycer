@@ -102,7 +102,7 @@ export interface LaneChainLink {
  * carries from its enqueue. Set once there and never filled in later.
  */
 export interface LaneWriteAdmission {
-  readonly pair: "state2Index1";
+  readonly pair: "state2Index1" | "state2Read1";
   /** The authority the session was answering for at enqueue. */
   readonly authorityEpoch: string;
   /** `null` where no raw row said what the field held: decides no supersession. */
@@ -196,6 +196,7 @@ export type EpicWriteCommandIntent =
   | {
       readonly kind: "delete-artifact";
       readonly artifactId: string;
+      readonly fromSelection?: true;
       readonly confirmedWitness?: DeleteAdoptionWitness | null;
     }
   | {
@@ -379,12 +380,19 @@ function readDeleteWriteIntent(
   artifactId: string,
 ): EpicWriteCommandIntent | null {
   const kind = "delete-artifact";
+  const selection: unknown = Reflect.get(value, "fromSelection");
+  if (selection !== undefined && selection !== true) return null;
+  const base = {
+    kind,
+    artifactId,
+    ...(selection === true ? { fromSelection: true as const } : {}),
+  } as const;
   const supplied: unknown = Reflect.get(value, "confirmedWitness");
-  if (supplied === undefined) return { kind, artifactId };
-  if (supplied === null) return { kind, artifactId, confirmedWitness: null };
+  if (supplied === undefined) return base;
+  if (supplied === null) return { ...base, confirmedWitness: null };
   const witness = readEpicWriteAdoptionBaseline(supplied);
   return witness?.kind === kind && witness.artifact.id === artifactId
-    ? { kind, artifactId, confirmedWitness: witness }
+    ? { ...base, confirmedWitness: witness }
     : null;
 }
 
@@ -440,6 +448,16 @@ function readDestinationChain(
   return links;
 }
 
+function matchesLaneBaselineIdentity(
+  identity: LaneArtifactIdentity | null,
+  baseline: LaneWriteBaseline | null,
+): boolean {
+  return (
+    baseline === null ||
+    (identity !== null && sameLaneIdentity(identity, baseline.identity))
+  );
+}
+
 /** An intent's `lane`: absent, well formed, or `"malformed"`, which refuses it. */
 function readLaneAdmission(
   value: object,
@@ -455,7 +473,7 @@ function readLaneAdmission(
     Reflect.get(lane, "destinationChain"),
   );
   if (
-    pair !== "state2Index1" ||
+    (pair !== "state2Index1" && pair !== "state2Read1") ||
     typeof authorityEpoch !== "string" ||
     destinationChain === "malformed"
   ) {
@@ -467,8 +485,7 @@ function readLaneAdmission(
     suppliedIdentity === null ? null : readLaneIdentity(suppliedIdentity);
   if (
     (suppliedIdentity !== null && identity === null) ||
-    (baseline !== null &&
-      (identity === null || !sameLaneIdentity(identity, baseline.identity)))
+    !matchesLaneBaselineIdentity(identity, baseline)
   ) {
     return "malformed";
   }
@@ -613,6 +630,8 @@ export function readWriteCommandIntent(
 export interface EpicWriteCommandSendReceipt {
   readonly hostId: string;
   readonly deleted?: boolean;
+  /** The Records sequence for a durable artifact write on the pool. */
+  readonly committedSeq?: number;
 }
 
 /** The host's receipt for a send, with main's sighting for a lane write. */

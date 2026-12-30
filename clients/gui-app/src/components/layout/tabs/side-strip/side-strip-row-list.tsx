@@ -81,7 +81,7 @@ export function SideStripRowList(props: {
       onKeyDown={moveFocusByArrow}
       className={cn(
         SIDE_STRIP_LIST_CLASS[variant],
-        "no-scrollbar min-h-0 flex-[0_1_auto] overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
+        "no-scrollbar min-h-0 flex-[0_1_auto] overflow-x-hidden overflow-y-auto overscroll-y-contain [-webkit-app-region:no-drag]",
         sectionedList && SIDE_STRIP_SECTIONED_SCROLL_PADDING_CLASS,
         sectionedList &&
           resolveMinimapRailMaskClassName(false, scroll.moreBelow),

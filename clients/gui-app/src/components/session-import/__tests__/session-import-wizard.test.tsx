@@ -185,7 +185,7 @@ import {
 
 /**
  * Stands in for the two real callers (`SessionImportDialog`,
- * `OnboardingPage`): both start their own `useSessionImportScan` and hand the
+ * `FirstRun`): both start their own `useSessionImportScan` and hand the
  * handle down as a prop, gated on the run store being idle exactly like the
  * dialog does. Routing through this keeps every test's scan-client mock
  * (`scanClient.callbacks`) working unchanged - only the wizard's own prop

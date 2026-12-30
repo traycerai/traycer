@@ -90,7 +90,7 @@ matchSource(
 );
 const DIVIDER = matchSource(
   "components/chat/chat-timeline.tsx",
-  /function CourierNewDivider\(\)[\s\S]*?\btext-([a-z]+-foreground)\b/,
+  /\bdata-unread-divider\b[^>]*\bclassName="[^"]*\btext-([a-z]+-foreground)\b/,
   "a text-<token>-foreground in CourierNewDivider",
 );
 

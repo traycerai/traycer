@@ -2015,6 +2015,18 @@ export const createArtifactRequestSchema = lazySchema(() =>
 );
 export type CreateArtifactRequest = z.infer<typeof createArtifactRequestSchema>;
 
+/**
+ * The final Records sequence of the batch this call sent that changed the
+ * list, whether this call or an earlier attempt at the same batch wrote it.
+ * A page whose published revision reaches it contains that change or a newer
+ * one for the same field. A deletion covers the artifact and its descendants.
+ * Null covers a repeat of a completed write, a delete that finds nothing,
+ * other writes that changed nothing, queued writes, and writes on a computer.
+ */
+const artifactWriteCommittedSequenceSchema = lazySchema(() =>
+  z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+);
+
 export const createArtifactResponseSchema = lazySchema(() =>
   z.object({
     artifactId: z.string(),
@@ -2023,6 +2035,12 @@ export const createArtifactResponseSchema = lazySchema(() =>
 export type CreateArtifactResponse = z.infer<
   typeof createArtifactResponseSchema
 >;
+
+export const createArtifactResponseSchemaV12 = lazySchema(() =>
+  createArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 export const deleteArtifactRequestSchema = lazySchema(() =>
   z.object({
@@ -2038,6 +2056,12 @@ export const deleteArtifactResponseSchema = lazySchema(() =>
 export type DeleteArtifactResponse = z.infer<
   typeof deleteArtifactResponseSchema
 >;
+
+export const deleteArtifactResponseSchemaV11 = lazySchema(() =>
+  deleteArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 // `updateArtifactStatus` is only valid for ticket and story artifacts - specs
 // and reviews have no status field.
@@ -2066,6 +2090,12 @@ export type UpdateArtifactStatusResponse = z.infer<
   typeof updateArtifactStatusResponseSchema
 >;
 
+export const updateArtifactStatusResponseSchemaV11 = lazySchema(() =>
+  updateArtifactStatusResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
+
 export const renameArtifactRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string(),
@@ -2081,6 +2111,12 @@ export const renameArtifactResponseSchema = lazySchema(() =>
 export type RenameArtifactResponse = z.infer<
   typeof renameArtifactResponseSchema
 >;
+
+export const renameArtifactResponseSchemaV11 = lazySchema(() =>
+  renameArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
 
 export const reparentArtifactRequestSchema = lazySchema(() =>
   z.object({
@@ -2102,25 +2138,23 @@ export type ReparentArtifactResponse = z.infer<
   typeof reparentArtifactResponseSchema
 >;
 
+export const reparentArtifactResponseSchemaV11 = lazySchema(() =>
+  reparentArtifactResponseSchema.extend({
+    committedSeq: artifactWriteCommittedSequenceSchema,
+  }),
+);
+
 // ─── Chat CRUD (epic.createChat / renameChat / deleteChat) ───────────────────
 
 export const createChatForkSourceSchema = lazySchema(() =>
   z.object({
     sourceChatId: z.string(),
     assistantMessageId: z.string(),
-    // Optional content-block boundary within the selected assistant message.
-    // Q&A actions pass the interview block id so a completed assistant turn can
-    // be forked at the question checkpoint instead of at the end of the row.
-    // Message-level forks leave this null/absent and retain the whole message.
+    // Legacy wire fields retained on frozen released `epic.createChat` schemas
+    // (`released-baseline-surface.json`). Newly constructed assistant-message
+    // forks send `null` and `"settled"`, and current hosts settle any pending
+    // interview blocks at the fork boundary unconditionally.
     interviewBlockId: z.string().nullish(),
-    // Disposition for interview (AskUserQuestion) blocks still pending at the
-    // fork boundary when forking mid-Q&A:
-    //  - "pending" - re-open each carried question in the fork as an answerable
-    //    detached pending (A/B fork: answer differently and proceed in parallel).
-    //  - "settled" - close each carried question as reference-only so the fork's
-    //    composer is immediately free (Cross Question fork: interrogate the
-    //    assistant instead of answering).
-    // null/absent defaults to "pending".
     carriedInterviews: z.enum(["pending", "settled"]).nullish(),
   }),
 );
@@ -3164,9 +3198,19 @@ const canvasPointAnchorSchemaPreNoteId = lazySchema(() =>
  * canvas's layout. `x` and `y` stay the spot that was clicked, which is all a
  * reader without the item, or without this field, has to go by.
  */
-const canvasPointAnchorSchema = lazySchema(() =>
+const canvasPointAnchorSchemaPreBoardSpot = lazySchema(() =>
   canvasPointAnchorSchemaPreNoteId.extend({ noteId: z.string().optional() }),
 );
+/**
+ * A spot on a board: its key under `boards` in the canvas's layout, and the
+ * offset from its top left corner, so that the spot moves with the board. `x`
+ * and `y` stay the spot that was clicked, for a reader without these fields.
+ */
+const boardSpotShape = {
+  board: z.string().optional(),
+  boardX: z.number().finite().optional(),
+  boardY: z.number().finite().optional(),
+};
 /**
  * 1.3 adds `canvas-point`: a spot pinned on a canvas page outside every
  * board, in canvas-space coordinates. 1.2 keeps its frozen anchor union.
@@ -3179,11 +3223,24 @@ const commentAnchorSchemaPreNoteId = lazySchema(() =>
     textAnchorSchema,
   ]),
 );
-/** The anchor a thread stores, with the drawn item a point is on. */
+/** The words on each side of a quote, "" at an end of the page. */
+const besideQuoteShape = {
+  before: z.string().optional(),
+  after: z.string().optional(),
+};
+/**
+ * The anchor a thread stores, with the drawn item or board a point is on. A comment on
+ * no element can name the HTML page it is about as `artboard`. With the words
+ * beside its quote it is marked there, for as long as the page has them once.
+ */
 export const commentAnchorSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("artifact") }),
-    canvasPointAnchorSchema,
+    z.object({
+      kind: z.literal("artifact"),
+      artboard: z.string().optional(),
+      ...besideQuoteShape,
+    }),
+    canvasPointAnchorSchemaPreBoardSpot.extend(boardSpotShape),
     elementAnchorSchema,
     textAnchorSchema,
   ]),
@@ -3289,13 +3346,14 @@ const createCommentThreadAnchorSchemaPreNoteId = lazySchema(() =>
   ]),
 );
 /**
- * The anchor a create sends: {@link commentAnchorSchema} plus `insert`.
+ * The anchor a create sends: {@link commentAnchorSchema} plus `insert`, and
+ * without the places that only a comment from the shared page has.
  * `insert` is an instruction for the call, never part of the stored anchor.
  */
 export const createCommentThreadAnchorSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("artifact") }),
-    canvasPointAnchorSchema,
+    canvasPointAnchorSchemaPreBoardSpot,
     insertableElementAnchorSchema,
     insertableTextAnchorSchema,
   ]),
@@ -3557,8 +3615,16 @@ const commentThreadDataSchemaPreNoteId = lazySchema(() =>
   }),
 );
 /** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
-export const commentThreadDataSchema = lazySchema(() =>
+const commentThreadDataSchemaPreBesideQuote = lazySchema(() =>
   commentThreadDataSchemaPreNoteId.extend({ noteId: z.string().optional() }),
+);
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+const commentThreadDataSchemaPreBoardSpot = lazySchema(() =>
+  commentThreadDataSchemaPreBesideQuote.extend(besideQuoteShape),
+);
+/** 1.6 adds the board a canvas-point anchor is on; 1.5 stays frozen. */
+export const commentThreadDataSchema = lazySchema(() =>
+  commentThreadDataSchemaPreBoardSpot.extend(boardSpotShape),
 );
 
 export const commentThreadWireSchemaPreAnchor = lazySchema(() =>
@@ -3578,6 +3644,16 @@ export const commentThreadWireSchemaPreCanvasPoint = lazySchema(() =>
 export const commentThreadWireSchemaPreNoteId = lazySchema(() =>
   commentThreadWireSchemaPreAnchor.extend({
     data: commentThreadDataSchemaPreNoteId,
+  }),
+);
+export const commentThreadWireSchemaPreBesideQuote = lazySchema(() =>
+  commentThreadWireSchemaPreAnchor.extend({
+    data: commentThreadDataSchemaPreBesideQuote,
+  }),
+);
+export const commentThreadWireSchemaPreBoardSpot = lazySchema(() =>
+  commentThreadWireSchemaPreAnchor.extend({
+    data: commentThreadDataSchemaPreBoardSpot,
   }),
 );
 export const commentThreadWireSchema = lazySchema(() =>
@@ -3619,6 +3695,18 @@ export const listCommentThreadsResponseSchemaPreNoteId = lazySchema(() =>
   }),
 );
 /** 1.4 adds the drawn item a canvas-point anchor is on; 1.3 stays frozen. */
+export const listCommentThreadsResponseSchemaPreBesideQuote = lazySchema(() =>
+  listCommentThreadsResponseSchemaPreAnchor.extend({
+    threads: z.array(commentThreadWireSchemaPreBesideQuote),
+  }),
+);
+/** 1.5 adds the words beside the quote of an artifact anchor; 1.4 stays frozen. */
+export const listCommentThreadsResponseSchemaPreBoardSpot = lazySchema(() =>
+  listCommentThreadsResponseSchemaPreAnchor.extend({
+    threads: z.array(commentThreadWireSchemaPreBoardSpot),
+  }),
+);
+/** 1.6 adds the board a canvas-point anchor is on; 1.5 stays frozen. */
 export const listCommentThreadsResponseSchema = lazySchema(() =>
   listCommentThreadsResponseSchemaPreAnchor.extend({
     threads: z.array(commentThreadWireSchema),

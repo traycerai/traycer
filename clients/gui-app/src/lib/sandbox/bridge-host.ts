@@ -1,3 +1,4 @@
+import type { PassagePlace } from "@traycer/html-source";
 import {
   parseCanvasPanGesture,
   parseCanvasZoomGesture,
@@ -14,6 +15,7 @@ import {
   parseCanvasScroll,
   parseCanvasTextSelection,
   type CanvasBox,
+  type CanvasElementPlace,
   type CanvasElement,
   type CanvasElementLocator,
   type CanvasImageState,
@@ -231,6 +233,7 @@ export interface SandboxServedPages {
   readonly onPageMissing: () => void;
   /** A page the artifact has, whose bytes the host would not hand over. */
   readonly onPageUnreachable: () => void;
+  readonly onPageWaiting?: (path: string) => void;
 }
 
 export interface SandboxBridgeHostOptions {
@@ -288,6 +291,8 @@ export const LOAD_TIMEOUT_MS = 15_000;
 export const PING_TIMEOUT_MS = 5_000;
 /** A page that hangs must not hold up the one that replaces it. */
 const SCROLL_POSITION_TIMEOUT_MS = 500;
+/** Nor a press on what is in it. */
+const KEEP_IN_VIEW_TIMEOUT_MS = 500;
 /**
  * A later page's ready follows its load within milliseconds. A load with no
  * ready after this long is a document without the prelude: a child
@@ -680,21 +685,35 @@ export class SandboxBridgeHost {
   }
 
   literalAncestor(
-    locator: CanvasElementLocator | { readonly selector: string },
+    locator: CanvasElementLocator,
   ): Promise<CanvasElement | null> {
     return this.canvasRequest("literal-ancestor", locator).then((result) =>
       canvasRecord(result) ? parseCanvasElement(result.element) : null,
     );
   }
 
-  textRangeRect(params: {
-    readonly tid: string;
-    readonly start: number;
-    readonly end: number;
-    readonly quotedText?: string;
-  }): Promise<CanvasBox | null> {
+  textRangeRect(
+    params: CanvasElementLocator & {
+      readonly start: number;
+      readonly end: number;
+      readonly quotedText?: string;
+    },
+  ): Promise<CanvasBox | null> {
     return this.canvasRequest("text-range-rect", params).then((result) =>
       canvasRecord(result) ? parseCanvasBox(result.box) : null,
+    );
+  }
+
+  /**
+   * Where a passage of the page's file is on show, brought into view with
+   * `reveal`. Null once the page has changed its element or the words beside it.
+   */
+  passageBox(
+    passage: PassagePlace,
+    reveal: boolean,
+  ): Promise<CanvasBox | null> {
+    return this.canvasRequest("passage-box", { ...passage, reveal }).then(
+      (result) => parseCanvasBox(result?.box),
     );
   }
 
@@ -704,15 +723,31 @@ export class SandboxBridgeHost {
     );
   }
 
+  /** `null` where the page gives no answer, which says nothing of the element. */
+  elementPlace(
+    locator: CanvasElementLocator,
+  ): Promise<CanvasElementPlace | null> {
+    return this.canvasRequest("element-box", locator).then(parseElementPlace);
+  }
+
   revealElement(locator: CanvasElementLocator): Promise<boolean> {
     return this.canvasRequest("reveal-element", locator).then(
       (result) => result?.revealed === true,
     );
   }
 
-  /** Brings an element into view only if some of it is out of it. */
-  async keepElementInView(locator: CanvasElementLocator): Promise<void> {
-    await this.canvasRequest("keep-element-in-view", locator);
+  /**
+   * Brings an element into view only if some of it is out of it, and answers
+   * with its place then. `null` where the page has not answered in time.
+   */
+  keepElementInView(
+    locator: CanvasElementLocator,
+  ): Promise<CanvasElementPlace | null> {
+    return this.canvasRequestWithin(
+      "keep-element-in-view",
+      locator,
+      KEEP_IN_VIEW_TIMEOUT_MS,
+    ).then(parseElementPlace);
   }
 
   /** Writes a source-inserted tid onto the live element, avoiding a reload. */
@@ -1727,6 +1762,20 @@ export class SandboxBridgeHost {
     return true;
   }
 
+  private reportPageLocation(
+    params: Record<string, unknown>,
+    pages: SandboxServedPages | null,
+  ): void {
+    const path =
+      pages === null ? null : pagePathFromUrl(params.url, pages.treePath);
+    // A waiting document proves its address but has no content. Reporting
+    // it as a successful navigation would reset the reader's retry delay.
+    if (params.waiting === true) {
+      if (path !== null && pages?.onPageWaiting) pages.onPageWaiting(path);
+      else this.reportPageAnswer((target) => target.onPageUnreachable());
+    } else if (pages !== null && path !== null) pages.onNavigate(path);
+  }
+
   private onDocumentReady(params: unknown): void {
     if (!isRecord(params) || params.nonce !== this.options.document.nonce) {
       this.rejectDocument();
@@ -1740,9 +1789,7 @@ export class SandboxBridgeHost {
     }
     this.phase = "ready";
     this.clearTimer(this.loadWatchdog);
-    const path =
-      pages === null ? null : pagePathFromUrl(params.url, pages.treePath);
-    if (pages !== null && path !== null) pages.onNavigate(path);
+    this.reportPageLocation(params, pages);
     if (this.crashed) {
       // Too late: the watchdog already reported this frame. Only a board opens
       // after all, since its files also come late after a silent break in the
@@ -1835,6 +1882,14 @@ export class SandboxBridgeHost {
     if (this.phase === "disposed") return;
     this.options.post(message);
   }
+}
+
+function parseElementPlace(
+  result: Record<string, unknown> | null,
+): CanvasElementPlace | null {
+  if (result === null) return null;
+  if (result.box === null) return "not-there";
+  return result.drawn === true ? parseCanvasBox(result.box) : "not-drawn";
 }
 
 /** `deltaMode` 1 is lines and 2 is pages; a page is read as a few lines. */

@@ -18,6 +18,7 @@ import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-trans
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { useHostStreamClientBindingFor } from "@/hooks/host/use-host-stream-client-for";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import { signInRecoveryForStream } from "@/lib/host/stream-presents-sign-in";
@@ -76,8 +77,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { useAuthService, useHostClient } from "@/lib/host";
-import { useNotificationsServingHostEntry } from "@/hooks/host/use-notifications-serving-host-entry";
-import { useReactiveLocalHostEntry } from "@/hooks/host/use-reactive-local-host-entry";
+import { useNotificationsServingHost } from "@/hooks/host/use-notifications-serving-host-entry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { rereadEndedGithubRequests } from "@/hooks/environment/github-reread";
 import { useNotificationShow } from "@/hooks/notifications/use-notifications";
@@ -251,23 +251,40 @@ function upsertTargetsActiveEntity(
   return notificationEntityMatchesPresence(entity, activeEntity.entity);
 }
 
-function useNotificationsBellComputer(
-  appServingHostId: string | null,
-): HostDirectoryEntry | null {
-  const computerEntry = useNotificationsServingHostEntry();
-  const localEntry = useReactiveLocalHostEntry();
-  return readProcessHostRpcTierPlan().pool === null ||
-    localEntry !== null ||
-    computerEntry?.hostId === appServingHostId
-    ? computerEntry
-    : null;
+function useNotificationsBellComputer() {
+  const appServingHostId = useServingPeerHostId();
+  const {
+    computer,
+    local,
+    cloudOnly: teamComputer,
+  } = useNotificationsServingHost();
+  const servingHostEntry =
+    readProcessHostRpcTierPlan().pool === null ||
+    local ||
+    computer?.hostId === appServingHostId
+      ? computer
+      : null;
+  const hostId = servingHostEntry?.hostId ?? null;
+  // A local restart drops the entry but retains the computer's identity.
+  // Hold only that id, never the old transport or a previous owner's entry.
+  const localHostId = useReactiveLocalHostId();
+  const currentTeamId = teamComputer ? hostId : null;
+  const [heldTeamId, setHeldTeamId] = useState(currentTeamId);
+  const restartingTeam =
+    computer === null && localHostId !== null && localHostId === heldTeamId;
+  const teamActivityHostId = restartingTeam ? localHostId : currentTeamId;
+  if (heldTeamId !== teamActivityHostId) setHeldTeamId(teamActivityHostId);
+  const bellHostId = teamComputer ? null : hostId;
+  const cloudOnly =
+    teamComputer ||
+    restartingTeam ||
+    (appServingHostId === POOL_HOST_ID && bellHostId === null);
+  return { servingHostEntry, bellHostId, cloudOnly, teamActivityHostId };
 }
 
 function useNotificationsFeedComposition(requestContextUserId: string | null) {
-  const appServingHostId = useServingPeerHostId();
-  const servingHostEntry = useNotificationsBellComputer(appServingHostId);
-  const bellHostId = servingHostEntry?.hostId ?? null;
-  const cloudOnly = appServingHostId === POOL_HOST_ID && bellHostId === null;
+  const { servingHostEntry, bellHostId, cloudOnly, teamActivityHostId } =
+    useNotificationsBellComputer();
   const streamAuth = useStreamAuthRevalidator();
   const streamBinding = useHostStreamClientBindingFor(
     servingHostEntry,
@@ -286,22 +303,23 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
     streamBinding.transportKey === servingOwnerIdentity
       ? streamBinding.client
       : null;
+  const bellClient = cloudOnly ? null : servingStreamClient;
   // A whole-origin cloud schema cannot join a computer's local partition,
   // even if the manifest advertises the method. Route that leg to the pool
   // before deciding the mode, so recovery and replica paint follow the
   // transport this composition can actually open on.
   const computerCloudProjection = useStreamMethodSchemaVersionFor(
-    servingStreamClient,
+    bellClient,
     "host.notifications.cloudFeed.subscribe",
   );
   const computerCloudSupport = useStreamMethodSupportFor(
-    servingStreamClient,
+    bellClient,
     "host.notifications.cloudFeed.subscribe",
   );
   const cloudFeed = useRoutedStreamClient(
     "host.notifications.cloudFeed.subscribe",
     bellHostId,
-    servingStreamClient,
+    bellClient,
     {
       userId: requestContextUserId,
       computerScope: "surface-computer",
@@ -327,7 +345,7 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
   );
   const cachedCloudFeedVersion = replicaFeed?.page.cloudFeedVersion ?? null;
   const negotiatedFeedMode = useNotificationFeedModeFor(
-    servingStreamClient,
+    bellClient,
     cloudFeedStreamClient,
     { hostId: bellHostId, cloudOnly },
     cachedCloudFeedVersion,
@@ -336,6 +354,7 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
     useHeldNotificationFeedMode(negotiatedFeedMode, bellHostId);
   return {
     servingHostEntry,
+    teamActivityHostId,
     servingStreamClient,
     cloudFeed,
     cloudOnly,
@@ -352,12 +371,9 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
  * users - the local notifications replica is reset so the incoming user
  * does not see the previous user's entries.
  *
- * On a shell that has a local host, notifications always come from that
- * host (the G8 decision) - never from whichever host happens to be active in
- * a composer/tab elsewhere in the app. A shell with no local host at all
- * falls back to the bound host, because otherwise nothing would ever serve
- * it; that choice lives entirely in `useNotificationsServingHostEntry()`,
- * which is also where the reasoning for the fallback's gate lives.
+ * A personal local computer serves the bell regardless of which tab is active.
+ * Relay-only shells use the bound computer. With a pool, a team computer
+ * leaves the bell to the person's cloud feed.
  *
  * The computer's lanes bind through its own transient client. The pool can
  * carry the personal cloud partition when the bell computer cannot serve it
@@ -392,6 +408,7 @@ export function NotificationsSessionProvider(
   const requestContextUserId = useRequestContextUserId(hostClient);
   const {
     servingHostEntry,
+    teamActivityHostId,
     servingStreamClient,
     cloudFeed,
     cloudOnly,
@@ -415,6 +432,7 @@ export function NotificationsSessionProvider(
           <NotificationsSessionBody
             navigate={props.navigate}
             servingHostEntry={servingHostEntry}
+            teamActivityHostId={teamActivityHostId}
             servingStreamClient={servingStreamClient}
             cloudFeed={cloudFeed}
             cloudOnly={cloudOnly}
@@ -431,10 +449,11 @@ export function NotificationsSessionProvider(
 
 interface NotificationsSessionBodyProps extends NotificationsSessionProviderProps {
   readonly servingHostEntry: HostDirectoryEntry | null;
+  readonly teamActivityHostId: string | null;
   readonly servingStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null;
   /** See `useNotificationFeedModeFor`'s `cloudFeedClient`. */
   readonly cloudFeed: RoutedStreamClient;
-  /** The pool serves the app and no computer serves the notifications. */
+  /** The pool alone serves this person's notifications. */
   readonly cloudOnly: boolean;
   readonly notificationFeedMode: NotificationFeedMode;
   /** The replica tier's feed for this account, painted until a snapshot,
@@ -445,8 +464,13 @@ interface NotificationsSessionBodyProps extends NotificationsSessionProviderProp
 function NotificationsSessionBody(
   props: NotificationsSessionBodyProps,
 ): ReactNode {
-  const servingHostEntry = props.servingHostEntry;
-  const servingStreamClient = props.servingStreamClient;
+  // The computer can serve activity even when only the pool serves the bell.
+  const servingHostEntry = props.cloudOnly ? null : props.servingHostEntry;
+  const servingStreamClient = props.cloudOnly
+    ? null
+    : props.servingStreamClient;
+  const { teamActivityHostId } = props;
+  const activityClient = props.servingStreamClient;
   const { client: cloudFeedStreamClient, peerHostId: cloudFeedPeerHostId } =
     props.cloudFeed;
   const cloudOnly = props.cloudOnly;
@@ -468,7 +492,7 @@ function NotificationsSessionBody(
   // frame, because the decision is made before a frame exists (see
   // `negotiatedActivityServesLocalOnly`).
   const activityStreamVersion = useStreamMethodSchemaVersionFor(
-    servingStreamClient,
+    activityClient,
     "agent.activity.subscribe",
   );
   const activityServesLocalOnly = negotiatedActivityServesLocalOnly(
@@ -909,6 +933,12 @@ function NotificationsSessionBody(
   // Losing cloud access must leave the local host feed open. Activity can
   // reopen on the local plane when the host supports that selection.
   const tearDownCloudLanes = useCallback((): void => {
+    // With no local feed, the cloud stream is the lease's only owner.
+    // Release it now so a computer joining while unverified gets its own.
+    if (hostDisposerRef.current === null) {
+      tearDown();
+      return;
+    }
     if (cloudDisposerRef.current !== null) {
       const disposer = cloudDisposerRef.current;
       cloudDisposerRef.current = null;
@@ -933,7 +963,7 @@ function NotificationsSessionBody(
     if (activityHostId !== null) {
       useAgentActivityStore.getState().resetHost(activityHostId);
     }
-  }, []);
+  }, [tearDown]);
 
   /**
    * Same recovery contract as `EpicSessionProvider`: an `UNAUTHORIZED`
@@ -949,39 +979,28 @@ function NotificationsSessionBody(
     void authService.revalidateCurrentContext();
   }, [authService]);
 
-  /**
-   * THE place the agent-activity lane is opened. Two callers reach it - the
-   * session opener below and the cloud-verdict LOSS edge - and it exists as
-   * one function because "which plane may this session ask for" is exactly
-   * the decision that must not be made twice.
-   *
-   * Two admissions, and they are different facts:
-   *  - a verdict holder opens on the released line with the plane left to the
-   *    host, exactly as before this selector existed;
-   *  - a session with no verdict opens ONLY where this connection negotiated
-   *    `agent.activity.subscribe@1.2`, and then asks for `local-only`, so the
-   *    host reads its own tracker and acquires no cloud room.
-   *
-   * The plane is derived from the SAME `cloudAuthorized` the admission is, so
-   * there is no path that admits an unverified session and then opens it with
-   * the plane left to the host.
-   *
-   * Idempotent on the lane's own ref: the loss edge runs inside an effect that
-   * also reaches the opener, and a second open would leave the first session
-   * unreferenced and unclosable.
-   */
+  // Both paths use the computer's reconnect policy and the same admission
+  // rule. Without a cloud verdict only a negotiated local plane may open.
+  const activityAuthorized = authorizesCloudCapability(status);
+  const activityAdmitted =
+    admitsLocalPlane(status) && (activityAuthorized || activityServesLocalOnly);
+  const openComputerActivity = useCallback(
+    (lease: HostConnectionLease) => {
+      if (!activityAdmitted || activityClient === null) return null;
+      return openAgentActivityStream({
+        hostId: lease.hostId,
+        reconnectEngine: lease.reconnect,
+        wsStreamClient: activityClient,
+        onAuthError: signInRecoveryForStream(lease.hostId, onStreamAuthError),
+        plane: activityAuthorized ? null : "local-only",
+      });
+    },
+    [activityClient, activityAuthorized, activityAdmitted, onStreamAuthError],
+  );
+
   const openActivityLane = useCallback(
     (cloudAuthorized: boolean): void => {
       if (activityDisposerRef.current !== null) return;
-      // BOTH admissions, in the opener rather than at its call sites. The
-      // cloud-verdict loss edge calls this from the top of the reopen effect,
-      // ABOVE that effect's own `admitsLocalPlane` guard - so without this
-      // line a `signing-in` session (which holds no plane at all, and whose
-      // verdict is also `false`) opened a lane for the instant before the
-      // guard below tore it down again. Caught by the suspension test, which
-      // counts subscriptions rather than final state.
-      if (!admitsLocalPlane(status)) return;
-      if (!cloudAuthorized && !activityServesLocalOnly) return;
       const lease = hostConnectionRef.current;
       const streamHostId = servingHostId;
       if (lease === null || servingStreamClient === null) return;
@@ -996,23 +1015,13 @@ function NotificationsSessionBody(
       // the teardown below the caller runs on this same pass and the session
       // opener reopens the lane against a lease acquired for the new host.
       if (lease.hostId !== streamHostId) return;
-      activityDisposerRef.current = openAgentActivityStream({
-        hostId: streamHostId,
-        reconnectEngine: lease.reconnect,
-        wsStreamClient: servingStreamClient,
-        onAuthError: signInRecoveryForStream(streamHostId, onStreamAuthError),
-        plane: cloudAuthorized ? null : "local-only",
-      });
+      const dispose = openComputerActivity(lease);
+      if (dispose === null) return;
+      activityDisposerRef.current = dispose;
       activityStreamHostIdRef.current = streamHostId;
       activityLanePinnedLocalOnlyRef.current = !cloudAuthorized;
     },
-    [
-      activityServesLocalOnly,
-      servingHostId,
-      servingStreamClient,
-      onStreamAuthError,
-      status,
-    ],
+    [servingHostId, servingStreamClient, openComputerActivity],
   );
 
   /**
@@ -1389,11 +1398,7 @@ function NotificationsSessionBody(
     ],
   );
 
-  // THE CLOUD-ONLY COMPOSITION: the pool serves the app and no computer serves
-  // this window's notifications, so the account's cloud feed opens alone on
-  // the peer it routes to - no host lane, no host presence fallback, nothing a
-  // computer would answer. With a computer serving, `openForCurrentUser` runs
-  // exactly as before the pool.
+  // With no personal computer serving the bell, open the account feed alone.
   const openCloudOnly = useCallback(
     (settledFeedMode: NotificationFeedMode, cloudAuthorized: boolean): void => {
       const openedAccountId =
@@ -1570,7 +1575,8 @@ function NotificationsSessionBody(
     ],
   );
 
-  // The last non-null host identifies the departed slice across a disconnect.
+  // A disconnect returns before this step. A move to the pool retires the
+  // departed computer once, even if its activity connection keeps changing.
   // A new stream client for that same host replaces its rows on the first
   // snapshot, so the rows stay visible during the reconnect.
   const reconcileServingHostMove = useCallback(
@@ -1578,9 +1584,7 @@ function NotificationsSessionBody(
       priorStreamClient: IHostStreamClient<HostStreamRpcRegistry> | null,
     ): void => {
       const priorServingHostId = previousServingHostIdRef.current;
-      if (servingHostId !== null) {
-        previousServingHostIdRef.current = servingHostId;
-      }
+      previousServingHostIdRef.current = servingHostId;
       if (priorServingHostId !== null && priorServingHostId !== servingHostId) {
         tearDown();
         resetHostReplica(priorServingHostId);
@@ -1773,6 +1777,34 @@ function NotificationsSessionBody(
       resetCloudEntityReadDriver();
     };
   }, [tearDown]);
+
+  // The team computer and the pool reconnect independently. Replacing the
+  // computer binding must leave the person's cloud stream and summary live.
+  useEffect(() => {
+    if (teamActivityHostId === null) return;
+    return () => useAgentActivityStore.getState().resetHost(teamActivityHostId);
+  }, [teamActivityHostId, activityAuthorized, userId]);
+
+  useEffect(() => {
+    if (teamActivityHostId === null || userId === null || !activityAdmitted)
+      return;
+    if (activityClient === null) {
+      markAgentActivityReconnecting();
+      return;
+    }
+    const lease = acquireHostConnection(teamActivityHostId);
+    const dispose = openComputerActivity(lease);
+    return () => {
+      dispose?.();
+      lease.release();
+    };
+  }, [
+    teamActivityHostId,
+    userId,
+    activityAdmitted,
+    activityClient,
+    openComputerActivity,
+  ]);
 
   return (
     <NotificationConsumptionContext.Provider value={consumeFocusedEntity}>

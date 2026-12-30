@@ -1,4 +1,5 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
+import { useChatPictureFailure } from "./chat-picture-failure";
 import { cn } from "@/lib/utils";
 import { useChatAttachmentBlobSrc } from "@/lib/attachments/use-attachment-blob-src";
 import { CHAT_IMAGE_MAX_EDGE } from "./chat-image-size";
@@ -8,6 +9,50 @@ import {
   type RecordedImageFrame,
 } from "./image-result-presentation";
 import { useSanitizedSvg } from "./use-sanitized-svg";
+
+const thumbnailLimits = {
+  maxHeight: CHAT_IMAGE_MAX_EDGE,
+  maxWidth: `min(100%, ${CHAT_IMAGE_MAX_EDGE})`,
+};
+
+// Give Markdown the intrinsic size of the forthcoming image, including
+// its normal margins. The recorded dimensions never constrain real pixels.
+function MarkdownImageLoading({
+  frame,
+}: {
+  readonly frame: RecordedImageFrame;
+}): ReactNode {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${frame.width}" height="${frame.height}"/>`;
+  return (
+    <span
+      className="relative my-3 block w-fit max-w-[min(100%,var(--image-max-edge))] overflow-hidden rounded-lg border border-border/70 bg-foreground/10 animate-pulse"
+      style={{ "--image-max-edge": CHAT_IMAGE_MAX_EDGE } as CSSProperties}
+    >
+      <span
+        inert
+        aria-hidden="true"
+        className="pointer-events-none invisible block w-fit max-w-full select-none"
+      >
+        <img
+          aria-hidden="true"
+          alt=""
+          draggable={false}
+          src={`data:image/svg+xml,${encodeURIComponent(svg)}`}
+          width={frame.width}
+          height={frame.height}
+          style={thumbnailLimits}
+          className="block h-auto w-auto max-w-full object-contain"
+        />
+      </span>
+      <span
+        role="status"
+        className="absolute inset-0 flex items-center justify-center text-ui-sm text-muted-foreground"
+      >
+        Loading image…
+      </span>
+    </span>
+  );
+}
 
 export function AttachmentImageLoading(props: {
   readonly label: string;
@@ -74,6 +119,7 @@ export function AttachmentImageFailure(props: {
   readonly alt: string;
   readonly reason: string;
 }): ReactNode {
+  useChatPictureFailure();
   return (
     <span
       className="my-2 inline-block max-w-full text-ui-sm leading-relaxed text-muted-foreground"
@@ -88,7 +134,42 @@ export function AttachmentImageFailure(props: {
   );
 }
 
+function useThumbnail(source: string, mediaType: string | null) {
+  const [status, setStatus] = useState<"loading" | "ready" | "error">(
+    "loading",
+  );
+  const sanitize = mediaType === "image/svg+xml" && !source.startsWith("data:");
+  const svg = useSanitizedSvg(source, sanitize);
+  return {
+    src: sanitize ? svg.src : source,
+    status: sanitize ? svg.status : status,
+    setStatus,
+  };
+}
+
+function failedThumbnail(props: {
+  readonly alt: string;
+  readonly mediaType: string | null;
+  readonly renderLink?: (thumbnail: ReactNode) => ReactNode;
+}): ReactNode {
+  const failure = (
+    <span className="inline-flex max-w-full items-center gap-2">
+      <AttachmentImageFailure
+        alt={props.alt}
+        reason={
+          props.mediaType === "image/svg+xml"
+            ? "Couldn't display this SVG."
+            : "Couldn't display this image."
+        }
+      />
+    </span>
+  );
+  return props.renderLink === undefined ? failure : props.renderLink(failure);
+}
+
 export function AttachmentImage(props: {
+  readonly loadingFrame?: RecordedImageFrame | null;
+  readonly renderLink?: (thumbnail: ReactNode) => ReactNode;
   readonly alt: string;
   readonly src: string;
   readonly mediaType: string | null;
@@ -97,36 +178,27 @@ export function AttachmentImage(props: {
   readonly width: number | null;
   readonly height: number | null;
 }): ReactNode {
-  const [status, setStatus] = useState<"loading" | "ready" | "error">(
-    "loading",
-  );
-  const shouldSanitizeSvg =
-    props.mediaType === "image/svg+xml" && !props.src.startsWith("data:");
-  const sanitizedSvg = useSanitizedSvg(props.src, shouldSanitizeSvg);
-  const effectiveStatus = shouldSanitizeSvg ? sanitizedSvg.status : status;
+  const { src, status, setStatus } = useThumbnail(props.src, props.mediaType);
   const frame = recordedImageFrame(props);
   const intrinsicSize = imageIntrinsicSize(frame);
   const unreserved = unreservedImageMarker(frame);
+  const linkedLoading = status === "loading" && props.renderLink !== undefined;
 
-  if (effectiveStatus === "error") {
-    return (
-      <span className="inline-flex max-w-full items-center gap-2">
-        <AttachmentImageFailure
-          alt={props.alt}
-          reason={
-            props.mediaType === "image/svg+xml"
-              ? "Couldn't display this SVG."
-              : "Couldn't display this image."
-          }
-        />
-      </span>
+  if (status === "error") {
+    return failedThumbnail(props);
+  }
+  if (props.renderLink !== undefined && src === null) {
+    return props.renderLink(
+      <AttachmentImageLoading label="Loading image…" {...props} />,
     );
   }
-  return (
+  const loadingFrame = status === "loading" ? props.loadingFrame : null;
+  const thumbnail = (
     <span
       className={cn(
         "group relative my-3 block overflow-hidden rounded-lg border border-border/70 bg-foreground/6",
         readyFrameWidthClass(props.fullWidth, frame),
+        loadingFrame && "hidden",
         frame !== null && "aspect-[var(--image-aspect)]",
       )}
       style={
@@ -137,17 +209,21 @@ export function AttachmentImage(props: {
         } as CSSProperties
       }
     >
-      {effectiveStatus === "loading" ? (
+      {status === "loading" && !loadingFrame ? (
         <span
           data-chat-image-unreserved={unreserved}
-          className="absolute inset-0 z-10 flex items-center justify-center bg-foreground/10 text-ui-sm text-muted-foreground"
+          className={cn(
+            "absolute inset-0 z-10 flex items-center justify-center bg-foreground/10 text-ui-sm text-muted-foreground",
+            { "pointer-events-none": linkedLoading },
+          )}
           role="status"
         >
           Loading image…
         </span>
       ) : null}
-      {shouldSanitizeSvg && sanitizedSvg.src === null ? null : (
+      {src === null ? null : (
         <ImageLightbox
+          renderTrigger={props.renderLink}
           src={props.src}
           alt={props.alt}
           mediaType={props.mediaType}
@@ -156,23 +232,19 @@ export function AttachmentImage(props: {
         >
           <img
             data-chat-image-unreserved={unreserved}
-            src={shouldSanitizeSvg ? (sanitizedSvg.src ?? "") : props.src}
+            src={src}
             alt={props.alt}
             width={intrinsicSize.width}
             height={intrinsicSize.height}
             className={cn(
               "block h-auto object-contain",
               props.fullWidth ? "w-full" : "w-auto max-w-full",
-              effectiveStatus === "loading" && "opacity-0",
+              {
+                "opacity-0": status === "loading",
+                "aspect-video": linkedLoading,
+              },
             )}
-            style={
-              props.fullWidth
-                ? undefined
-                : {
-                    maxHeight: CHAT_IMAGE_MAX_EDGE,
-                    maxWidth: `min(100%, ${CHAT_IMAGE_MAX_EDGE})`,
-                  }
-            }
+            style={props.fullWidth ? undefined : thumbnailLimits}
             draggable={false}
             onLoad={() => setStatus("ready")}
             onError={() => setStatus("error")}
@@ -181,9 +253,16 @@ export function AttachmentImage(props: {
       )}
     </span>
   );
+  return (
+    <>
+      {loadingFrame ? <MarkdownImageLoading frame={loadingFrame} /> : null}
+      {thumbnail}
+    </>
+  );
 }
 
 export function ResolvedImage(props: {
+  readonly loadingFrame?: RecordedImageFrame | null;
   readonly alt: string;
   readonly hash: string;
   readonly mediaType: string;
@@ -193,6 +272,8 @@ export function ResolvedImage(props: {
 }): ReactNode {
   const image = useChatAttachmentBlobSrc(props.hash, props.mediaType, null);
   if (image.status === "loading") {
+    if (props.loadingFrame)
+      return <MarkdownImageLoading frame={props.loadingFrame} />;
     return (
       <AttachmentImageLoading
         label="Loading image…"
@@ -213,6 +294,7 @@ export function ResolvedImage(props: {
   return (
     <AttachmentImage
       key={image.src}
+      loadingFrame={props.loadingFrame ?? null}
       src={image.src}
       // The resolved blob's OWN type, not `props.mediaType`: the latter is the
       // claim stored on the message, and `AttachmentImage` gates SVG

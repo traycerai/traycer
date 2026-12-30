@@ -16,6 +16,7 @@ import {
   useCloudProviderApiKeyQuery,
 } from "@/hooks/providers/use-cloud-provider-api-key-query";
 import { useEnvironmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
+import { hasUsableCredential } from "@/lib/rate-limit-providers";
 
 const STANDING_CACHE_IDENTITY = ["host-providers-standing"] as const;
 
@@ -33,7 +34,7 @@ export interface HostProviderAuthInput {
  * The same cloud standing the environment rail uses for one provider, without
  * scanning other computers. A profile count is null until items have arrived.
  * Local sign-in counts only when this host's already-fetched providers list
- * says this provider is signed in.
+ * says this provider is signed in, or lists a credential it could not check.
  */
 export function hostProviderHasExistingAuth(
   input: HostProviderAuthInput,
@@ -75,7 +76,6 @@ export function useHostProviderExistingAuth(args: {
   readonly liveReadable: boolean;
   readonly liveProviders: ProvidersListResponse["providers"] | undefined;
 }): {
-  readonly identityGeneration: number;
   readonly hasExistingAuth: (providerId: ProviderId) => boolean;
   readonly fetchingFor: (providerId: ProviderId | null) => boolean;
 } {
@@ -128,7 +128,6 @@ export function useHostProviderExistingAuth(args: {
     ],
   );
   return {
-    identityGeneration: keyScope.identityGeneration,
     hasExistingAuth,
     fetchingFor: (providerId) => {
       if (plansQuery.isFetching) return true;
@@ -190,5 +189,11 @@ function liveSignedIn(
 ): boolean {
   if (!liveReadable || providers === undefined) return false;
   const row = providers.find((entry) => entry.providerId === providerId);
-  return row?.localSignIn?.status === "signed-in";
+  return (
+    row?.localSignIn?.status === "signed-in" ||
+    row?.profiles.some(
+      (profile) =>
+        profile.kind === "ambient" && hasUsableCredential(profile.auth.status),
+    ) === true
+  );
 }

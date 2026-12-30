@@ -556,7 +556,7 @@ describe("merged notifications feed", () => {
       ),
     ).toMatchObject({
       title: "Roadmap",
-      body: "Alice invited you to a task",
+      body: "Alice invited you to collaborate",
     });
   });
 

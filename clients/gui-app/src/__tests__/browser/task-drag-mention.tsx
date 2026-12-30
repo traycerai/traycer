@@ -1056,6 +1056,7 @@ export function ChatPane(props: { readonly chatId: string }): ReactNode {
             coldRewrittenMessageIds={EMPTY_SET}
             backgroundItems={state.backgroundItems}
             scrollRequest={null}
+            onEndRequestTaken={sampleNoop}
             onScrollRequestSettled={sampleNoop}
             systemOverlayActive={false}
             getMessageActions={() => null}

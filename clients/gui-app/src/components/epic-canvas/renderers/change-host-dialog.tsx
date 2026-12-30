@@ -1,23 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { HostChoiceList } from "@/components/settings/host-scope/host-choice-list";
-import { hostChoiceConsequence } from "@/components/settings/host-scope/host-choice-consequence";
-import {
-  hostChoice,
-  type HostChoice,
-} from "@/components/settings/host-scope/host-choice-model";
+import { isSandboxTerminalState } from "@traycer-clients/shared/host-client/sandbox-control";
 import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
-import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { MoveDialog } from "./move-dialog";
+import { useMoveWorkspace } from "./use-move-workspace";
 import { useRegisteredHostsPollLiveness } from "@/hooks/auth/use-registered-hosts-query";
 import {
   useChatMove,
@@ -29,7 +17,13 @@ import {
   type ChatMoveDestinations,
 } from "@/hooks/chats/use-chat-move-destinations";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
+import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import {
+  openChatClone,
+  useChatCloneAvailable,
+} from "@/lib/chats/chat-clone-registry";
+import { useHostReportsOlderTraycer } from "@/lib/bots-in-tasks/older-computer-version";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { sandboxMutationKeys } from "@/lib/query-keys";
@@ -39,6 +33,8 @@ import {
   useChatOfferOwner,
   type ChatOfferSource,
 } from "./use-chat-clone-offer";
+
+const DISCOVERY_WAIT_MS = 5_000;
 
 interface ChangeHostDialogProps {
   readonly chat: ChatOfferSource;
@@ -50,12 +46,12 @@ interface ChangeHostDialogProps {
 
 /** What the dialog says, and which of its actions go with it. */
 interface ChangeHostStep {
-  readonly title: string;
   readonly description: string;
   readonly showsList: boolean;
   /** Stands under the list. */
   readonly note: string | null;
   readonly offersClone: boolean;
+  readonly offersFork: boolean;
   readonly offersRetry: boolean;
 }
 
@@ -70,21 +66,37 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const noun = chatNoun(useChatTitleKind(chat.chatId));
   const clones = !useIsAssistantTask(chat.epicId);
   const destinations = useChatMoveDestinations({
+    epicId: chat.epicId,
     sourceHostId: chat.sourceHostId,
     owner: useChatOfferOwner(chat),
   });
   const [pickedHostId, setPickedHostId] = useState(props.pickedHostId);
+  const sourceIsOlder = useHostReportsOlderTraycer(chat.sourceHostId);
   const target =
     destinations.hosts.find((host) => host.hostId === pickedHostId) ?? null;
   const beingWoken = useHostBeingWoken(pickedHostId ?? "");
-  const { move, waking, moving, refusal } = useChatMove({
+  const workspace = useChatFolders(chat, destinations, {
+    target,
+    pickedHostId,
+    allowFolders: clones,
+  });
+  const { move, waking, moving, refusal, rejectedFolders } = useChatMove({
+    worktreeIntent: workspace.intent,
     epicId: chat.epicId,
     chatId: chat.chatId,
     sourceHostId: chat.sourceHostId,
+    sourceTileInstanceId: chat.sourceTileInstanceId,
+    publicId: chat.publicId,
     name: props.name,
     target,
     refusalMessage: (reason) =>
-      refusalMessage(reason, { noun, target, destinations, clones }),
+      refusalMessage(reason, {
+        noun,
+        target,
+        destinations,
+        clones,
+        sourceIsOlder,
+      }),
     onClose,
   });
   const confirming =
@@ -92,77 +104,100 @@ export function ChangeHostDialog(props: ChangeHostDialogProps): ReactNode {
   const pickable =
     target !== null && (destinations.offered.includes(target) || beingWoken);
   const busy = waking || moving;
+  const late = useLoadDeadline(chat.chatId, DISCOVERY_WAIT_MS);
+  const forkAvailable = useChatCloneAvailable(chat);
   const step = confirming
-    ? confirmStep(target, pickable || busy, noun)
+    ? confirmStep(target, pickable || busy, noun, destinations.failed)
     : chooseStep({
         destinations,
         refusal,
         target,
         pickedHostId,
+        late,
+        forkAvailable,
         noun,
         clones,
+        sourceIsOlder,
       });
 
   const pick = (hostId: string): void => {
     const host = destinations.offered.find((row) => row.hostId === hostId);
     if (host === undefined) return;
+    if (hostId === pickedHostId) workspace.reset();
     setPickedHostId(hostId);
     wakeSandboxOnPick(host, null);
   };
 
   return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open && !moving) onClose();
-      }}
-    >
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>{step.title}</DialogTitle>
-          <DialogDescription>{step.description}</DialogDescription>
-        </DialogHeader>
-        {step.showsList ? (
-          <DestinationList
-            hosts={destinations.offered}
-            note={step.note}
-            onChoose={pick}
-            onDismiss={onClose}
-          />
-        ) : null}
-        <DialogFooter>
-          <Button variant="outline" disabled={moving} onClick={onClose}>
-            Cancel
-          </Button>
+    <MoveDialog
+      title={`Move ${noun}`}
+      description={
+        step.description +
+        (step.offersFork
+          ? " Fork to make a copy and keep the original here."
+          : "")
+      }
+      source={destinations.source}
+      target={target}
+      hosts={destinations.offered}
+      showPicker={step.showsList}
+      checking={destinations.isLoading}
+      note={step.note}
+      onChoose={pick}
+      workspace={workspace}
+      rejectedFolders={rejectedFolders}
+      moving={moving}
+      busy={busy}
+      move={confirming && pickable ? move : null}
+      onClose={onClose}
+      actions={
+        <>
           {step.offersRetry ? (
-            <Button variant="outline" onClick={destinations.retry}>
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={destinations.retry}
+            >
               Try again
             </Button>
           ) : null}
-          {step.offersClone ? (
-            <CloneButton chat={chat} onClose={onClose} />
-          ) : null}
-          {confirming ? (
-            <Button
-              disabled={!pickable || busy}
-              aria-busy={busy}
-              onClick={move}
-            >
-              {busy ? (
-                <AgentSpinningDots
-                  className="shrink-0"
-                  testId="chat-move-spinner"
-                  variant={undefined}
-                  tone={undefined}
-                />
-              ) : null}
-              Move
-            </Button>
-          ) : null}
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
+          <CopyAction step={step} chat={chat} onClose={onClose} />
+        </>
+      }
+    />
   );
+}
+
+function useChatFolders(
+  chat: ChatOfferSource,
+  destinations: ChatMoveDestinations,
+  {
+    target,
+    allowFolders,
+    pickedHostId,
+  }: {
+    target: HostScopeOption | null;
+    allowFolders: boolean;
+    pickedHostId: string | null;
+  },
+) {
+  return useMoveWorkspace({
+    epicId: chat.epicId,
+    chatId: chat.chatId,
+    sourceHostId: chat.sourceHostId,
+    // The route can still look connected after the sandbox has lost its disk.
+    online:
+      destinations.source !== null &&
+      hostAnswersNow(destinations.source) &&
+      !isSandboxTerminalState(destinations.source.sandbox?.state ?? null),
+    targetHostId: pickedHostId,
+    unavailable:
+      !allowFolders ||
+      destinations.sourceCannotGive ||
+      target === null ||
+      !hostAnswersNow(target) ||
+      !destinations.offered.includes(target),
+  });
 }
 
 /** A wake of this host runs in this window, or its lists still catch up. */
@@ -180,21 +215,44 @@ function confirmStep(
   target: HostScopeOption,
   available: boolean,
   noun: string,
+  offersRetry: boolean,
 ): ChangeHostStep {
   let description =
-    "If the current computer doesn’t respond, only saved messages will move.";
+    "Commands this chat is running on the current computer will stop. If that computer doesn’t respond, they may keep running and only saved messages will move.";
   if (!available)
     description = `This ${noun} can’t move to that computer right now.`;
   else if (!hostAnswersNow(target))
     description = `The move starts once ${target.name} is awake. ${description}`;
   return {
-    title: `Move to ${target.name}?`,
     description,
-    showsList: false,
+    showsList: true,
     note: null,
     offersClone: false,
-    offersRetry: false,
+    offersFork: false,
+    offersRetry,
   };
+}
+
+function CopyAction(props: {
+  readonly step: ChangeHostStep;
+  readonly chat: ChatOfferSource;
+  readonly onClose: () => void;
+}): ReactNode {
+  const { step, chat, onClose } = props;
+  if (step.offersFork) {
+    return (
+      <Button
+        onClick={() => {
+          if (openChatClone(chat)) onClose();
+        }}
+      >
+        Fork conversation
+      </Button>
+    );
+  }
+  return step.offersClone ? (
+    <CloneButton chat={chat} onClose={onClose} />
+  ) : null;
 }
 
 function chooseStep(input: {
@@ -202,61 +260,99 @@ function chooseStep(input: {
   readonly refusal: ChatMoveRefusal | null;
   readonly target: HostScopeOption | null;
   readonly pickedHostId: string | null;
+  readonly late: boolean;
+  readonly forkAvailable: boolean;
   readonly noun: string;
   readonly clones: boolean;
+  readonly sourceIsOlder: boolean;
 }): ChangeHostStep {
   const { destinations, refusal, pickedHostId, noun, clones } = input;
   const step: ChangeHostStep = {
-    title: "Change host",
-    description: `Choose a computer to continue this ${noun}.`,
+    description: `Choose where to move this ${noun}.`,
     showsList: false,
     note: null,
     offersClone: false,
+    offersFork: false,
     offersRetry: false,
   };
   if (refusal !== null) {
     return {
       ...step,
       description: refusalMessage(refusal, input),
-      offersClone:
-        clones && (refusal === "not-taken" || destinations.teamOwned),
+      offersClone: clones && refusalOffersClone(refusal, input),
     };
   }
+  const fork = clones && input.forkAvailable;
   if (destinations.sourceCannotGive) {
     return {
       ...step,
+      offersFork: fork,
       description: `Update Traycer on ${sourceName(destinations)} to move this ${noun}.`,
     };
   }
-  const empty = destinations.offered.length === 0;
-  // A host picked elsewhere is placed first, so its answer is not a list.
-  if (destinations.isLoading && (empty || pickedHostId !== null)) {
-    return { ...step, description: "Looking for computers…" };
+  const pickedId = pickedHostId ?? "";
+  const local = destinations.ownSettingsHostIds.includes(pickedId);
+  const reason = local
+    ? `That computer uses its own settings. ${receiversLine(destinations, noun)}`
+    : receiversLine(destinations, noun);
+  // One slow peer must not hide a verified destination or a known Local pick.
+  if (destinations.offered.length === 0) {
+    return emptyStep(step, {
+      destinations,
+      local,
+      reason,
+      late: input.late,
+      fork,
+      clones,
+    });
   }
-  if (destinations.failed && empty) {
+  if (input.late && destinations.pendingHostIds.includes(pickedId)) {
     return {
       ...step,
-      description: "Couldn’t load your computers.",
-      offersRetry: true,
+      description: `Couldn’t check the computer you picked in time. Choose another computer to move this ${noun}.`,
+      showsList: true,
+      offersRetry: destinations.failed,
+      offersFork: fork,
     };
   }
-  const listed = {
+  const explain = local || (pickedHostId !== null && !destinations.isLoading);
+  return {
     ...step,
-    showsList: !empty,
+    showsList: true,
     offersRetry: destinations.failed,
+    description: explain ? reason : step.description,
+    note: !explain && destinations.ownComputerLeftOut ? reason : null,
   };
-  if (!empty && pickedHostId === null) {
-    return {
-      ...listed,
-      note: destinations.ownComputerLeftOut
-        ? receiversLine(destinations, noun)
-        : null,
-    };
+}
+
+function emptyStep(
+  step: ChangeHostStep,
+  input: {
+    readonly destinations: ChatMoveDestinations;
+    readonly local: boolean;
+    readonly reason: string;
+    readonly late: boolean;
+    readonly fork: boolean;
+    readonly clones: boolean;
+  },
+): ChangeHostStep {
+  const { local, reason, late, fork, clones } = input;
+  const { isLoading, failed } = input.destinations;
+  let description = reason;
+  if (!local) {
+    if (failed) description = "Couldn’t load your computers.";
+    else if (isLoading) {
+      if (!late) return { ...step, description: "Looking for computers…" };
+      description =
+        "Couldn’t check which computers can receive this chat in time.";
+    }
   }
   return {
-    ...listed,
-    description: receiversLine(destinations, noun),
-    offersClone: clones && empty,
+    ...step,
+    description,
+    offersRetry: failed,
+    offersFork: fork,
+    offersClone: clones && !fork && !isLoading && !failed,
   };
 }
 
@@ -264,11 +360,27 @@ function receiversLine(
   destinations: ChatMoveDestinations,
   noun: string,
 ): string {
+  if (destinations.heldByTeamTask)
+    return `This task belongs to a team, so this ${noun} can’t move to your own computers.`;
   return `Only a computer in ${destinations.teamOwned ? "the team" : "Personal"} can receive this ${noun}.`;
 }
 
 function sourceName(destinations: ChatMoveDestinations): string {
   return destinations.source?.name ?? "the computer it is on";
+}
+
+function refusalOffersClone(
+  refusal: ChatMoveRefusal,
+  input: {
+    readonly destinations: ChatMoveDestinations;
+    readonly sourceIsOlder: boolean;
+  },
+): boolean {
+  return (
+    refusal === "not-taken" ||
+    input.destinations.teamOwned ||
+    input.sourceIsOlder
+  );
 }
 
 function refusalMessage(
@@ -278,6 +390,7 @@ function refusalMessage(
     readonly target: HostScopeOption | null;
     readonly noun: string;
     readonly clones: boolean;
+    readonly sourceIsOlder: boolean;
   },
 ): string {
   const { destinations, target, noun } = input;
@@ -291,48 +404,13 @@ function refusalMessage(
   const name = sourceName(destinations);
   const asleep =
     destinations.source !== null && isSleepingSandboxPick(destinations.source);
-  return `${asleep ? `Start ${name} and open this task there` : `Open this task on ${name}`} first. Then this ${noun} can move.`;
-}
-
-function DestinationList(props: {
-  readonly hosts: readonly HostScopeOption[];
-  readonly note: string | null;
-  readonly onChoose: (hostId: string) => void;
-  readonly onDismiss: () => void;
-}): ReactNode {
-  const choices = props.hosts.map((host) =>
-    hostChoice(host, {
-      inTask: false,
-      disabled: false,
-      immediate: true,
-      consequence: hostChoiceConsequence(host, "transfer"),
-      mode: "transfer",
-    }),
-  );
-  return (
-    <>
-      <HostChoiceList
-        choices={choices}
-        selectedId={null}
-        recentIds={[]}
-        heading=""
-        alwaysShowSearch={false}
-        onChoose={props.onChoose}
-        onDismiss={props.onDismiss}
-        renderRow={(choice: HostChoice) => {
-          const host = props.hosts.find((row) => row.hostId === choice.hostId);
-          return host === undefined ? null : (
-            <HostOptionRow host={host} choiceName={choice.name} />
-          );
-        }}
-        footer={null}
-        refreshControl={null}
-      />
-      {props.note === null ? null : (
-        <p className="text-ui-sm text-muted-foreground">{props.note}</p>
-      )}
-    </>
-  );
+  if (asleep)
+    return `Start ${name} and open this task there first. Then this ${noun} can move.${input.sourceIsOlder ? instead : ""}`;
+  // An older Traycer cannot record the chat's kind, so opening the task there
+  // would not be enough.
+  if (input.sourceIsOlder)
+    return `Update Traycer on ${name} and open this task there first. Then this ${noun} can move.${instead}`;
+  return `Open this task on ${name} first. Then this ${noun} can move.`;
 }
 
 /** Closes the dialog once the clone was made or refused. */

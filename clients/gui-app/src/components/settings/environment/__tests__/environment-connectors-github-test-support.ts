@@ -19,7 +19,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, expect, vi } from "vitest";
+import { afterEach, expect, onTestFinished, vi } from "vitest";
 import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
@@ -37,7 +37,11 @@ import { EnvironmentMcpServersPage } from "@/components/settings/environment/env
 import ConnectorSettingsVisit from "@/components/settings/environment/connector-settings-visit";
 import { deliverConnectorReturn } from "@/components/settings/environment/connector-return-broker";
 import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
-import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
+import {
+  declaredServer,
+  negotiateMethods,
+  reachableHost,
+} from "./mcp-skills-test-support";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
@@ -96,10 +100,30 @@ export function spinners(scope: HTMLElement): Element[] {
   return [...scope.querySelectorAll(SPINNER)];
 }
 
+export const savedGithubServer = declaredServer({
+  serverId: "srv-old-github",
+  name: "Old GitHub",
+  url: "https://api.githubcopilot.com/mcp",
+  credential: {
+    kind: "oauth",
+    secretId: null,
+    secretName: null,
+    owned: false,
+  },
+});
+
 /** One account GitHub has not connected yet: a request waiting for an owner. */
 export const WAITING_ACCOUNT = githubAccount(1, {
   status: "awaiting_approval",
   statusReason: "github_install_requested",
+});
+export const SUSPENDED_ACCOUNT = githubAccount(1, {
+  status: "disconnected",
+  reason: "suspended",
+});
+export const SIGN_IN_ENDED_ACCOUNT = githubAccount(1, {
+  status: "disconnected",
+  reason: "sign_in_ended",
 });
 /** One account a GitHub owner approved, not yet connected here. */
 export const APPROVED_ACCOUNT = githubAccount(1, {
@@ -227,6 +251,16 @@ export function environmentARead(harness: TeamPageHarness) {
   return reads[0];
 }
 
+/** Sign-in changes and refusals can cancel or reject these reads. */
+export async function settleServicesReads(harness: TeamPageHarness) {
+  const reads = harness.queryClient.getQueryCache().findAll({
+    queryKey: ["environment", "connector-services"],
+    fetchStatus: "fetching",
+  });
+  const pending = reads.map((read) => read.promise);
+  await Promise.allSettled(pending.filter((promise) => promise !== undefined));
+}
+
 /** Waits until the unobserved env-a read ended as denied, the state a remount must not trust. */
 export async function deniedUnobservedRead(
   harness: TeamPageHarness,
@@ -247,7 +281,10 @@ export function githubHeld(github: HTMLElement): boolean {
 
 /** Starts another account beside the ones held, or the first from the tile. */
 export function pressConnect(github: HTMLElement): void {
-  choose(github, isTile(github) ? "Connect" : CONNECT_ANOTHER);
+  if (isTile(github)) choose(github, "Connect");
+  else if (within(github).queryByRole("button", { name: CONNECT_ANOTHER }))
+    choose(github, CONNECT_ANOTHER);
+  else choose(github, "Use another account");
 }
 
 /** The other ways on that "Having trouble?" offers a waiting attempt. */
@@ -617,13 +654,30 @@ export function listing(row: EnvironmentDescriptorV11) {
   return { state, read };
 }
 
+const listKey = hostQueryKeys.methodScope(
+  ENVIRONMENT_CLOUD_QUERY_SCOPE,
+  "environment.list",
+);
+
 export async function rereadList(harness: TeamPageHarness) {
-  await harness.queryClient.refetchQueries({
-    queryKey: hostQueryKeys.methodScope(
-      ENVIRONMENT_CLOUD_QUERY_SCOPE,
-      "environment.list",
-    ),
+  await harness.queryClient.refetchQueries({ queryKey: listKey });
+}
+
+/** Observe the next list result, even when the previous read already failed. */
+export function nextListResult(harness: TeamPageHarness) {
+  const cache = harness.queryClient.getQueryCache();
+  const lists = cache.findAll({ queryKey: listKey });
+  expect(lists).toHaveLength(1);
+  const result = Promise.withResolvers<"success" | "error">();
+  const stop = cache.subscribe((event) => {
+    if (event.type !== "updated" || event.query !== lists[0]) return;
+    if (event.action.type === "error" || event.action.type === "success") {
+      stop();
+      result.resolve(event.action.type);
+    }
   });
+  onTestFinished(stop);
+  return result.promise;
 }
 
 /** The page under the real boundary, on this window's own host. */

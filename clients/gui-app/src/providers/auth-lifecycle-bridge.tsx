@@ -27,9 +27,9 @@ import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
 import { useConnectorLinkStore } from "@/stores/settings/connector-link-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useWatchHostStore } from "@/stores/host-scope/watch-host-store";
 import { dismissRetainedDraftToasts } from "@/lib/toast/retained-draft-toasts";
+import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { retireOnboardingReminder } from "@/lib/toast/onboarding-reminder-toast";
 import { clearImagePathForIdentityTeardown } from "@/lib/attachments/image-path-identity-teardown";
 import { clearAllBrowserPeekFrames } from "@/lib/browser-view/sessions/peek-frame-cache";
@@ -130,15 +130,6 @@ export function EpicSessionLifecycleBridge(
       // host B already owns is absent from that snapshot and gets announced as
       // the machine that just connected.
       useAddHostDialogStore.getState().closeDialog();
-      // The Providers deep-link intent is the third module-level store on this
-      // boundary, and the most dangerous of them: `focusHostId` names account
-      // A's machine and `startSignIn` asks Providers to begin a sign-in flow
-      // the moment it consumes the intent. Left armed, account B's Providers
-      // could select A's host id and then run A's pending profile sign-in on
-      // whichever host B lands on. `clearFocusHarnessId` drops the harness,
-      // host, profile and sign-in flag together; the tab half is separate.
-      useProvidersFocusStore.getState().clearFocusHarnessId();
-      useProvidersFocusStore.getState().clearFocusTab();
       // A link's environment is one the outgoing account may see.
       useConnectorLinkStore.getState().clear();
       // The move dialogs are module-level too, and each names the outgoing
@@ -186,6 +177,8 @@ export function EpicSessionLifecycleBridge(
       // The move reminder survives navigation, but its host belongs to the
       // outgoing identity. Retire the toast and any retained action callback.
       retireOnboardingReminder();
+      // The first task's guide lists the outgoing account's imported tasks.
+      useFirstTaskGuideStore.getState().prepare();
       // Chat/artifact blob-cache keys omit the account. Drop in-memory
       // maps so remount grace cannot join the outgoing fetch, then drop
       // the outgoing IndexedDB partition.

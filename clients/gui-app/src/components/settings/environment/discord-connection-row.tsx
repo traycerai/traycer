@@ -1,3 +1,4 @@
+import { withServiceActivity } from "./bot-activity";
 import { useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
@@ -369,7 +370,12 @@ export function DiscordServerRow(props: DiscordServerProps): ReactNode {
               installKey: server.install.installKey,
               connectedBy: null,
               connected: true,
-              bots: server.bots,
+              bots: withServiceActivity(
+                server.bots,
+                "discord",
+                page.usage,
+                environmentId,
+              ),
               more: Math.max(0, server.botCount - server.bots.length),
             }}
             catalogueId={DISCORD}

@@ -6,6 +6,7 @@ const boot = vi.hoisted(() => ({
   request: vi.fn(),
   onRender: null as (() => void) | null,
   hostOptions: [] as unknown[],
+  setSharingEnvironment: vi.fn(),
 }));
 const sentrySdk = vi.hoisted(() => {
   const workerIntegration = { name: "WebWorker" };
@@ -70,11 +71,14 @@ async function mockGuiAppWithRealWindowLineage(): Promise<{
     typeof import("@/lib/host/window-lineage")
   >("@/lib/host/window-lineage");
   vi.doMock("@traycer-clients/gui-app", () => ({
+    APP_FONT_WAIT_LIMIT_MS: 0,
+    waitForAppFonts: () => Promise.resolve(),
     DESKTOP_RETENTION_PROFILE: {},
     MOBILE_RETENTION_PROFILE: {},
     TraycerApp: () => null,
     hostRpcRegistry: {},
     initializeWindowLineage: lineage.initializeWindowLineage,
+    setArtifactSharingDogfoodEnvironment: boot.setSharingEnvironment,
     setCanvasPageOpener: vi.fn(),
     setMobileApp: vi.fn(),
     setMobileAppPlatform: vi.fn(),
@@ -86,10 +90,13 @@ async function mockGuiAppWithRealWindowLineage(): Promise<{
 }
 
 vi.mock("@traycer-clients/gui-app", () => ({
+  APP_FONT_WAIT_LIMIT_MS: 0,
+  waitForAppFonts: () => Promise.resolve(),
   DESKTOP_RETENTION_PROFILE: {},
   MOBILE_RETENTION_PROFILE: {},
   TraycerApp: () => null,
   hostRpcRegistry: {},
+  setArtifactSharingDogfoodEnvironment: vi.fn(),
   setCanvasPageOpener: vi.fn(),
   setMobileApp: vi.fn(),
   setMobileAppPlatform: vi.fn(),
@@ -148,6 +155,10 @@ vi.mock("../src/link-login-deep-links", () => ({
     start(): void {}
   },
 }));
+vi.mock("../src/covered-areas", () => ({
+  CoveredAreasNative: {},
+  startCoveredAreas: vi.fn(),
+}));
 vi.mock("../src/status-bar-tap", () => ({ MobileStatusBarTap: class {} }));
 vi.mock("../src/system-back", () => ({ MobileSystemBack: class {} }));
 vi.mock("../src/system-gesture-insets", () => ({
@@ -182,6 +193,7 @@ afterEach(() => {
   boot.onRender = null;
   boot.request.mockReset();
   boot.hostOptions = [];
+  boot.setSharingEnvironment.mockReset();
   window.sessionStorage.removeItem(WINDOW_LINEAGE_KEY);
   window.name = "";
   document.head.replaceChildren();
@@ -327,6 +339,9 @@ describe("a staging entry's runner host", () => {
     await import("../src/web/main");
     await rendered.rendered;
 
+    expect(boot.setSharingEnvironment).toHaveBeenCalledExactlyOnceWith(
+      "staging",
+    );
     expect(boot.hostOptions).toHaveLength(1);
     const options = boot.hostOptions[0];
     if (typeof options !== "object" || options === null) {

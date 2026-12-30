@@ -29,6 +29,7 @@ import { useTelegramPersonLinkMutation } from "@/hooks/bot-connectors/use-telegr
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { useWriteSlot } from "@/hooks/use-write-slot";
+import type { LinkKind } from "@/lib/links/link-kind";
 import { useOpenLink } from "@/lib/links/open-link";
 import { isMobileApp } from "@/lib/mobile-app";
 import { ChannelSwitch, ChannelTitle } from "./channel-row";
@@ -51,6 +52,7 @@ type Connected = Extract<TelegramStanding, { readonly kind: "connected" }>;
 /** A link for the phone to scan, null while it is made. */
 interface Scan {
   readonly url: string | null;
+  readonly kind: LinkKind;
 }
 
 interface ScanPanel {
@@ -78,22 +80,22 @@ function useInTelegram(
   const link = useTelegramPersonLinkMutation();
   const slot = useWriteSlot<"open">();
   const here = isMobileApp() || installed.data === true;
-  const show = (url: string | null): void => {
+  const show = (scan: Scan): void => {
     closeListening();
-    setScan({ url });
+    setScan(scan);
   };
   return {
     opening: slot.holder !== null,
     open: () => {
       const release = slot.take("open");
       if (release === null) return;
-      if (!here) show(null);
+      if (!here) show({ url: null, kind: "service" });
       link.mutate(connected.installKey, {
         onSuccess: (url) => {
           if (!alive()) return;
           if (here) void openLink(url, "service", null);
           // A panel closed meanwhile stays closed.
-          else setScan((now) => (now?.url === null ? { url } : now));
+          else setScan((now) => (now?.url === null ? { ...now, url } : now));
         },
         onError: () => {
           setScan((now) => (now?.url === null ? null : now));
@@ -105,7 +107,7 @@ function useInTelegram(
     addToGroup: () => {
       const url = `https://t.me/${connected.username}?startgroup=true`;
       if (here) void openLink(url, "auth", null);
-      else show(url);
+      else show({ url, kind: "auth" });
     },
   };
 }
@@ -138,9 +140,16 @@ function groupsText(groups: readonly string[]): string | null {
   return `${groups.slice(0, 2).join(", ")} and ${groups.length - 2} more`;
 }
 
-function removalText({ username, groups }: Connected): string {
+function removalText(
+  { username, groups, enabled }: Connected,
+  showSwitch: boolean,
+): string {
   const left = groupsText(groups);
-  return `@${username} stops answering${left === null ? "" : ` and leaves ${left}`}. It stays in your Telegram until you delete it there.`;
+  const keep =
+    showSwitch && enabled
+      ? ` To keep @${username}, switch it off instead.`
+      : "";
+  return `@${username} stops answering${left === null ? "" : ` and leaves ${left}`}. It stays in your Telegram until you delete it there. If you add the bot to Telegram again, it gets a new @name.${keep}`;
 }
 
 interface RowProps {
@@ -352,8 +361,9 @@ function ConnectedControls(
           onClose={() => panel.setScan(null)}
         >
           <TelegramScan
-            text="Scan to open it on your phone"
+            title="Continue in Telegram"
             url={panel.scan.url}
+            kind={panel.scan.kind}
           >
             {null}
           </TelegramScan>
@@ -401,9 +411,11 @@ function EditorControls(
   const handle = `@${connected.username}`;
   const open = rowAction(ArrowUpRight, "Open in Telegram", inTelegram.open);
   const add = rowAction(Plus, "Add to a group", inTelegram.addToGroup);
+  const showSwitch =
+    props.switched && (connected.enabled || !props.removalsOnly);
   return (
     <>
-      {props.switched && (connected.enabled || !props.removalsOnly) ? (
+      {showSwitch ? (
         <ChannelSwitch
           provider="telegram"
           checked={connected.enabled}
@@ -426,6 +438,7 @@ function EditorControls(
             {
               ...rowAction(Trash2, "Remove", () => setQuestion("asked")),
               destructive: true,
+              asksRemoval: true,
               disabled: locked || telegram.removing,
             },
           ]}
@@ -435,6 +448,7 @@ function EditorControls(
       <TelegramRemoveQuestion
         botName={props.botName}
         connected={connected}
+        showSwitch={showSwitch}
         telegram={telegram}
         opener={moreButton}
         question={question}
@@ -444,15 +458,20 @@ function EditorControls(
   );
 }
 
-export function TelegramRemoveQuestion(props: {
+function TelegramRemoveQuestion(props: {
   readonly botName: string;
   readonly connected: Connected;
+  readonly showSwitch: boolean;
   readonly telegram: BotTelegram;
   readonly opener: HTMLElement | null;
   readonly question: "closed" | "asked" | "confirmed";
   readonly setQuestion: (next: "closed" | "asked" | "confirmed") => void;
 }): ReactNode {
   const { connected, telegram, question, setQuestion } = props;
+  // A queued Remove can outlast a switch change or a refresh of the row.
+  const [confirmedText, setConfirmedText] = useState<string | null>(null);
+  if (question === "asked" && confirmedText !== null) setConfirmedText(null);
+  const description = confirmedText ?? removalText(connected, props.showSwitch);
   return (
     <ConfirmDestructiveDialog
       open={
@@ -460,7 +479,7 @@ export function TelegramRemoveQuestion(props: {
       }
       onOpenChange={(open) => setQuestion(open ? "asked" : "closed")}
       title={`Remove Telegram from ${props.botName}?`}
-      description={removalText(connected)}
+      description={description}
       cascadeSummary={null}
       actionLabel="Remove"
       isPending={telegram.removing}
@@ -468,6 +487,7 @@ export function TelegramRemoveQuestion(props: {
       blockedReason={null}
       returnFocusTo={props.opener}
       onConfirm={() => {
+        setConfirmedText(description);
         setQuestion("confirmed");
         telegram.remove();
       }}

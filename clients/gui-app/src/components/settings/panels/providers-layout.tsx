@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from "react";
+import { OwnSettingsLabel } from "@/components/settings/environment/host-value-source";
+import { useState, useRef, type ReactNode } from "react";
 import {
   PROVIDER_DISPLAY_NAMES,
   type ProviderId,
@@ -43,7 +44,6 @@ const PROVIDER_TAB_LABELS: Record<ProviderTabKey, string> = {
   env: "Env",
   mcp: "MCP",
   plugins: "Plugins",
-  skills: "Skills",
   modelProviders: "Model Providers",
 };
 
@@ -91,6 +91,7 @@ interface ProvidersPhoneNavigation {
   readonly revealKey: number | null;
   /** The open provider tapped again: the caller counts it as chosen. */
   readonly onReopen: () => void;
+  readonly onBack?: () => void;
 }
 
 export function ProvidersLayout({
@@ -109,6 +110,16 @@ export function ProvidersLayout({
   readonly children: ReactNode;
 }): ReactNode {
   const mobile = useIsMobileViewport();
+  const detail = useRef<HTMLDivElement>(null);
+  const focusSections = (): void => {
+    requestAnimationFrame(() =>
+      detail.current
+        ?.querySelector<HTMLElement>(
+          ':is([role="tab"][aria-selected="true"],[aria-label="Section"]):not([inert] *)',
+        )
+        ?.focus(),
+    );
+  };
   const { revealKey } = phone;
   const [showList, setShowList] = useState(revealKey === null);
   const [seen, setSeen] = useState({ revealKey, mobile });
@@ -130,9 +141,7 @@ export function ProvidersLayout({
   const visibleProviders = filterProviderRail(rows, railView);
   return (
     // The detail stays mounted across every width, so an unsaved edit
-    // survives a window crossing the phone breakpoint. Below md it lists
-    // `rows`, not the filtered `visibleProviders`: search is a pointer
-    // affordance and must never narrow what a phone can reach.
+    // survives a window crossing the phone breakpoint.
     <SettingsMasterDetail
       railLabel="Providers"
       railSize="default"
@@ -142,56 +151,68 @@ export function ProvidersLayout({
       mobileSelect={
         mobile ? (
           <ProvidersPhoneNav
+            onKeyboardSelect={focusSections}
             phone={phone}
+            searchable={!statusFilter && rows.length > 5}
             showList={showList}
             rows={rows}
             providerId={providerId}
             onSelect={onSelect}
             onOpenDetail={() => setShowList(false)}
-            onBack={() => setShowList(true)}
+            onBack={() => {
+              phone.onBack?.();
+              setShowList(true);
+            }}
           />
         ) : null
       }
       rail={
-        // The search row is a pinned SIBLING of the scroll box rather than the
-        // first child of a scrolling column - the same shape the tab rail uses
-        // below, and for the same reason: scrolling the list must never carry
-        // the control that filters it out of reach.
-        <>
-          <ProviderRailControls
-            view={railView}
-            onViewChange={setRailView}
-            resultCount={visibleProviders.length}
-            statusFilter={statusFilter}
-          />
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2">
-            {visibleProviders.length === 0 ? (
-              <p className="px-2.5 py-2 text-ui-xs text-muted-foreground">
-                No providers match.
-              </p>
-            ) : (
-              <ProviderRailList
-                providers={visibleProviders}
-                activeId={providerId}
-                // The open provider keeps its tab and drafts; the click still
-                // counts as choosing it.
-                onSelect={(id) => {
-                  if (id !== providerId) onSelect(id);
-                  else phone.onReopen();
-                }}
-              />
-            )}
-          </div>
-        </>
+        mobile && !statusFilter ? null : (
+          // The search row is a pinned SIBLING of the scroll box rather than the
+          // first child of a scrolling column - the same shape the tab rail uses
+          // below, and for the same reason: scrolling the list must never carry
+          // the control that filters it out of reach.
+          <>
+            <ProviderRailControls
+              view={railView}
+              onViewChange={setRailView}
+              resultCount={visibleProviders.length}
+              statusFilter={statusFilter}
+            />
+            <div className="min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-2">
+              {visibleProviders.length === 0 ? (
+                <p className="px-2.5 py-2 text-ui-xs text-muted-foreground">
+                  No providers match.
+                </p>
+              ) : (
+                <ProviderRailList
+                  onKeyboardSelect={focusSections}
+                  providers={visibleProviders}
+                  activeId={providerId}
+                  // The open provider keeps its tab and drafts; the click still
+                  // counts as choosing it.
+                  onSelect={(id) => {
+                    if (id !== providerId) onSelect(id);
+                    else phone.onReopen();
+                  }}
+                />
+              )}
+            </div>
+          </>
+        )
       }
     >
-      {children}
+      <div className="contents" ref={detail}>
+        {children}
+      </div>
     </SettingsMasterDetail>
   );
 }
 
 function ProvidersPhoneNav(props: {
   readonly phone: ProvidersPhoneNavigation;
+  readonly onKeyboardSelect: () => void;
+  readonly searchable: boolean;
   readonly showList: boolean;
   readonly rows: readonly ProviderNavigationRow[];
   readonly providerId: ProviderId;
@@ -200,18 +221,36 @@ function ProvidersPhoneNav(props: {
   readonly onBack: () => void;
 }): ReactNode {
   const { phone, rows, providerId, onSelect } = props;
+  const [view, setView] = useState(DEFAULT_PROVIDER_RAIL_VIEW);
   if (props.showList) {
+    const visible = props.searchable ? filterProviderRail(rows, view) : rows;
     return (
-      <ProviderRailList
-        providers={rows}
-        activeId={providerId}
-        onSelect={(next) => {
-          // The open provider keeps its tab and any unsaved edit.
-          if (next === providerId) phone.onReopen();
-          else onSelect(next);
-          props.onOpenDetail();
-        }}
-      />
+      <>
+        {props.searchable ? (
+          <ProviderRailControls
+            statusFilter={false}
+            view={view}
+            onViewChange={setView}
+            resultCount={visible.length}
+          />
+        ) : null}
+        {visible.length === 0 ? (
+          <p className="p-2 text-ui-xs text-muted-foreground">
+            No providers match.
+          </p>
+        ) : null}
+        <ProviderRailList
+          onKeyboardSelect={props.onKeyboardSelect}
+          providers={visible}
+          activeId={providerId}
+          onSelect={(next) => {
+            // The open provider keeps its tab and any unsaved edit.
+            if (next === providerId) phone.onReopen();
+            else onSelect(next);
+            props.onOpenDetail();
+          }}
+        />
+      </>
     );
   }
   return (
@@ -239,6 +278,7 @@ function ProvidersPhoneNav(props: {
 }
 
 function ProviderRailList(props: {
+  readonly onKeyboardSelect: () => void;
   readonly providers: readonly ProviderNavigationRow[];
   readonly activeId: ProviderId;
   readonly onSelect: (providerId: ProviderId) => void;
@@ -249,6 +289,7 @@ function ProviderRailList(props: {
         <ProviderRailButton
           key={state.providerId}
           state={state}
+          onKeyboardSelect={props.onKeyboardSelect}
           selected={state.providerId === props.activeId}
           onSelect={props.onSelect}
         />
@@ -258,6 +299,7 @@ function ProviderRailList(props: {
 }
 
 function ProviderRailButton(props: {
+  readonly onKeyboardSelect: () => void;
   readonly state: ProviderNavigationRow;
   readonly selected: boolean;
   readonly onSelect: (providerId: ProviderId) => void;
@@ -268,7 +310,10 @@ function ProviderRailButton(props: {
     <button
       type="button"
       aria-current={props.selected ? "true" : undefined}
-      onClick={() => props.onSelect(props.state.providerId)}
+      onClick={(event) => {
+        props.onSelect(props.state.providerId);
+        if (event.detail === 0) props.onKeyboardSelect();
+      }}
       data-settings-provider-id={props.state.providerId}
       data-settings-provider-enabled={props.state.enabled}
       className={railButtonClass(props.selected)}
@@ -282,7 +327,11 @@ function ProviderRailButton(props: {
       </span>
       {subtitle === null ? null : (
         <span className="min-w-0 whitespace-normal break-words pl-6 text-ui-xs text-muted-foreground">
-          {subtitle}
+          {subtitle === "Own" ? (
+            <OwnSettingsLabel>Own</OwnSettingsLabel>
+          ) : (
+            subtitle
+          )}
         </span>
       )}
     </button>
@@ -342,15 +391,15 @@ export function ProviderOffHint(props: {
 // not tell the truth about it: `general` lit up for every CLI-backed provider
 // (candidates are never empty) INCLUDING cursor/amp, whose tab rendered
 // nothing; `usage` lit up unconditionally for every rate-limit-capable
-// provider whether or not anything was configured; and mcp/plugins/skills -
-// the only three tabs that hold user-installed content - were hardcoded to
+// provider whether or not anything was configured; and mcp/plugins -
+// the only two tabs that hold user-installed content - were hardcoded to
 // never light up, so the tabs with real content were the ones that looked
 // empty. It also drew in `bg-primary`, reading as "needs attention" for what
 // was at best "is configured", using the same 1.5-unit dot the provider rail
 // already spends on "provider disabled".
 //
 // If a per-tab signal comes back, split the two meanings and keep them split:
-// a muted COUNT on mcp/plugins/skills once their list query is cached, and a
+// a muted COUNT on mcp/plugins once their list query is cached, and a
 // warning-toned dot reserved for genuine attention (expired auth, config
 // parse failure). Never one glyph for both.
 

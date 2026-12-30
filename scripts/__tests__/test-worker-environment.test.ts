@@ -28,6 +28,7 @@ const inheritedTestSpread = "    ...baseConfig.test,\n";
 const requiredGlobalSetups: string[] = [];
 const publicWorkerEnvironment = {
   TRAYCER_SEND_TIMING_REPRO: "1",
+  TRAYCER_REACT_COMPILER_CACHE_DIR: "/synthetic/react-compiler-cache",
   CI_TOOLS_MIRROR_BASE_URL: "https://mirror.fixture.invalid/tools",
   ELECTRON_MIRROR: "https://electron.fixture.invalid/",
   ELECTRON_CUSTOM_DIR: "42.11.12-fixture",

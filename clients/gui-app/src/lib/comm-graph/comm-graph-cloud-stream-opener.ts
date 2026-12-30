@@ -67,17 +67,21 @@ function openCommGraphCloudSubscription(
         handlers.onStatus("reconnecting");
       }
     });
-    session.onStatusChange((status, reason) => {
+    session.onStatusChange((status, reason, _retryCause, continuity) => {
       if (closed) return;
       if (status === "connecting") handlers.onStatus("connecting");
-      else if (status === "open") handlers.onStatus("live");
-      else if (status === "reconnecting") handlers.onStatus("reconnecting");
-      else if (reason !== null && reason.kind !== "caller") {
+      else if (status === "open")
+        handlers.onStatus(continuity === "continued" ? "continued" : "live");
+      else if (status === "reconnecting")
+        handlers.onStatus(continuity === "held" ? "held" : "reconnecting");
+      else {
         handlers.onStatus(
-          classifyCloudStreamClose(
-            client.getMethodSupport(COMM_GRAPH_CLOUD_METHOD),
-            reason,
-          ),
+          reason === null
+            ? "unreachable"
+            : classifyCloudStreamClose(
+                client.getMethodSupport(COMM_GRAPH_CLOUD_METHOD),
+                reason,
+              ),
         );
       }
     });
@@ -101,11 +105,16 @@ function openCommGraphCloudSubscription(
 export function classifyCloudStreamClose(
   methodSupport: StreamMethodSupport,
   reason: StreamCloseReason,
-): "unsupported" | "unreachable" {
+): "unsupported" | "unreachable" | "denied" {
   if (methodSupport === "unsupported") return "unsupported";
+  if (reason.kind !== "fatalError") return "unreachable";
+  const { code, doorReason } = reason.details;
   // Remote mux transports cannot cache per-method support, but they preserve
   // the logical stream's terminal compatibility result in the close reason.
-  return reason.kind === "fatalError" && reason.details.code === "INCOMPATIBLE"
-    ? "unsupported"
+  if (code === "INCOMPATIBLE") return "unsupported";
+  // With a door reason it is the host that refuses the app, not the cloud that
+  // refuses the person.
+  return code === "FORBIDDEN" && doorReason === undefined
+    ? "denied"
     : "unreachable";
 }

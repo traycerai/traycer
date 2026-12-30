@@ -1,5 +1,6 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 
+import { pasteHeldPicture } from "./support/held-picture.ts";
 import { fixture, nextFrames, recordTileCrashes } from "./support/fixtures.ts";
 
 /**
@@ -411,17 +412,56 @@ test("a changed model goes with the follow-up only", async ({ page }) => {
   expect(await page.evaluate("window.__newBotProbe.streamSendCount()")).toBe(1);
 });
 
-test("a pasted picture goes with its follow-up", async ({ page }) => {
-  await openNewBot(page);
-  await page.keyboard.press("Enter");
-  await page.waitForFunction("window.__newBotProbe.createRequested()");
+for (const createFirst of [true, false]) {
+  test(`New bot keeps Enter while reading a follow-up picture (${createFirst ? "create first" : "picture first"})`, async ({
+    page,
+  }) => {
+    await openNewBot(page);
+    await page.keyboard.press("Enter");
+    await page.waitForFunction("window.__newBotProbe.createRequested()");
+    const editor = page.locator(EDITOR);
+    await editor.click();
+    await page.keyboard.type(LATER_TEXT);
+    const finish = await pasteHeldPicture(editor, 1);
+    await page.keyboard.press("Enter");
+    await expect(editor).toHaveText(LATER_TEXT);
+    if (createFirst) {
+      await page.evaluate("window.__newBotProbe.answerCreate()");
+      await page.waitForFunction(
+        "window.__newBotProbe.createDelivered() || window.__newBotProbe.streamConnected()",
+      );
+    }
+    await finish("ready");
+    await expect(editor).toHaveText("");
+    if (createFirst)
+      await page.waitForFunction("window.__newBotProbe.streamConnected()");
+    else await answerCreate(page);
+    await deliverFirstSnapshot(page);
+    await expect
+      .poll(() =>
+        page.evaluate('window.__newBotProbe.streamSentAt(0,"image/png")'),
+      )
+      .toBe(true);
+    expect(await page.evaluate("window.__newBotProbe.streamSendCount()")).toBe(
+      1,
+    );
+  });
+}
+
+async function pastePicture(page: Page): Promise<void> {
   const editor = page.locator(EDITOR);
-  await editor.click();
-  await page.keyboard.type(LATER_TEXT);
   await editor.evaluate(async (node) => {
     const canvas = document.createElement("canvas");
-    canvas.width = 5;
-    canvas.height = 5;
+    canvas.width = 96;
+    canvas.height = 96;
+    const pen = canvas.getContext("2d");
+    if (!pen) throw new Error("No canvas");
+    pen.fillStyle = "#194458";
+    pen.fillRect(0, 0, 96, 96);
+    pen.fillStyle = "#fbce5a";
+    pen.beginPath();
+    pen.arc(48, 48, 28, 0, Math.PI * 2);
+    pen.fill();
     const image = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve),
     );
@@ -439,6 +479,39 @@ test("a pasted picture goes with its follow-up", async ({ page }) => {
   await expect(
     page.getByRole("button", { name: /Remove Image#1/ }),
   ).toBeVisible();
+}
+
+test("the first picture stays visible while the computer only has the message", async ({
+  page,
+}) => {
+  await openNewBot(page);
+  await pastePicture(page);
+  await page.keyboard.press("Enter");
+  await answerCreate(page);
+  await page.evaluate("window.__newBotProbe.deliverPictureSnapshot()");
+  await page.waitForFunction("window.__newBotProbe.openingRetired()");
+  const thumb = page.locator("[data-user-message-image-thumb]");
+  await expect(thumb).toHaveCount(1);
+  await nextFrames(page, 6);
+  const picture = thumb.locator("img");
+  await expect(picture).toBeVisible();
+  await expect(picture).toHaveAttribute("src", /^blob:/);
+  await expect(picture).toHaveJSProperty("naturalWidth", 96);
+  await thumb.click();
+  await expect(page.getByRole("dialog").getByRole("img")).toHaveJSProperty(
+    "naturalWidth",
+    96,
+  );
+});
+
+test("a pasted picture goes with its follow-up", async ({ page }) => {
+  await openNewBot(page);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction("window.__newBotProbe.createRequested()");
+  const editor = page.locator(EDITOR);
+  await editor.click();
+  await page.keyboard.type(LATER_TEXT);
+  await pastePicture(page);
   await page.keyboard.press("Enter");
   await expect(editor).toHaveText("");
   await answerCreate(page);

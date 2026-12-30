@@ -1,3 +1,4 @@
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import {
   isReplyBubble,
   isUnreadReply,
@@ -23,7 +24,7 @@ import {
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import { isCourierLine, isLinesOnly } from "@/components/courier/courier-lines";
 import {
-  courierClockLabel,
+  courierDayClockLabel,
   courierDayLabel,
 } from "@/components/courier/courier-time-label";
 import type { CourierUnseen } from "@/components/courier/use-courier-chat";
@@ -69,6 +70,11 @@ export interface CourierThreadMarks {
    * conversation between two chats, does a run show who wrote it.
    */
   readonly group: boolean;
+  /**
+   * Whether the bot's runs show its face: in a group chat, except a person's
+   * own one, where only a connected service brought another person's message.
+   */
+  readonly botFace: boolean;
   /** List key of the item each run of the bot or of another person opens on. */
   readonly authorStart: ReadonlySet<string>;
   /**
@@ -83,7 +89,7 @@ export interface CourierThreadMarks {
    * under that card. A run that ends on the running turn has none until it
    * ends.
    */
-  readonly cardRunTime: ReadonlyMap<string, string>;
+  readonly cardRunTime: ReadonlyMap<string, CourierBubbleTime>;
   /**
    * List key of the bot turn holding the first bubble the person had not
    * seen, which the New divider stands above; `null` for none.
@@ -117,9 +123,10 @@ const MARK_UNCHANGED: {
     sameBubbleTimes(a.personBubbleTime, b.personBubbleTime),
   afterRunEnd: (a, b) => shallow(a.afterRunEnd, b.afterRunEnd),
   group: (a, b) => a.group === b.group,
+  botFace: (a, b) => a.botFace === b.botFace,
   authorStart: (a, b) => shallow(a.authorStart, b.authorStart),
   otherPersonRows: (a, b) => shallow(a.otherPersonRows, b.otherPersonRows),
-  cardRunTime: (a, b) => shallow(a.cardRunTime, b.cardRunTime),
+  cardRunTime: (a, b) => sameBubbleTimes(a.cardRunTime, b.cardRunTime),
   unreadFrom: (a, b) => a.unreadFrom === b.unreadFrom,
   unreadReply: (a, b) => shallow(a.unreadReply, b.unreadReply),
   unreadCount: (a, b) => a.unreadCount === b.unreadCount,
@@ -157,15 +164,11 @@ export interface CourierMarksContext {
   /** When the greeting drawn above the first message was sent; `null` for none. */
   readonly greetedAt: number | null;
   /**
-   * Whether a team environment owns the chat. A personal fork keeps the
+   * Whether a team environment owns the chat, which any member can write in:
+   * it is a group chat whoever wrote so far. A personal fork keeps the
    * members' messages it copied, without showing them as a group.
    */
   readonly teamChat: boolean;
-  /**
-   * Whether this chat already showed another person's message, which may no
-   * longer be among the rows the list holds.
-   */
-  readonly group: boolean;
   /** The signed-in person, whose messages from Slack are their own. */
   readonly viewerUserId: string | null;
   /** Who owns the chat, which tells whose answer a request's settlement is. */
@@ -221,8 +224,9 @@ interface MutableMarks {
   readonly personBubbleTime: Map<string, CourierBubbleTime>;
   /** List key of the item each run ends on. */
   readonly runEnd: Set<string>;
-  readonly cardRunTime: Map<string, string>;
+  readonly cardRunTime: Map<string, CourierBubbleTime>;
   readonly group: boolean;
+  readonly botFace: boolean;
   readonly authorStart: Set<string>;
   readonly otherPersonRows: Map<string, string | null>;
   unreadFrom: string | null;
@@ -264,7 +268,9 @@ function isRequestItem(segment: MessageSegment): boolean {
  * its error's card says, whichever of the two the host wrote last.
  */
 function endsNoRun(segment: MessageSegment, row: ChatMessage): boolean {
-  return isCourierLine(segment) || segment.id === row.routingSettledNoticeId;
+  return (
+    isCourierLine(segment) || segmentKey(segment) === row.routingSettledNoticeId
+  );
 }
 
 /** Whether the row is a post's line alone, with no bubble to hold a time. */
@@ -305,9 +311,10 @@ function placeTime(
   times: Map<string, CourierBubbleTime>,
   key: string,
   at: number,
+  now: number,
 ): void {
   if (!hasRenderableMessageTime(at)) return;
-  times.set(key, { at, label: courierClockLabel(at) });
+  times.set(key, { at, label: courierDayClockLabel(at, now) });
 }
 
 /** The list key of the row drawn right after each of `keys`, in render order. */
@@ -325,13 +332,17 @@ function rowsAfter(
   return after;
 }
 
-function closeRun(run: OpenRun | null, marks: MutableMarks): void {
+function closeRun(run: OpenRun | null, marks: MutableMarks, now: number): void {
   if (run === null) return;
   marks.runEnd.add(run.anchor);
   // A person's runs end on their own bubbles or cards with their own times.
   if (!isBotSide(run.side) || run.endsOnBubble) return;
-  if (run.running || run.endsOnRequest || !Number.isFinite(run.time)) return;
-  marks.cardRunTime.set(run.anchor, courierClockLabel(run.time));
+  if (run.running || run.endsOnRequest || !hasRenderableMessageTime(run.time))
+    return;
+  marks.cardRunTime.set(run.anchor, {
+    at: run.time,
+    label: courierDayClockLabel(run.time, now),
+  });
 }
 
 function openRun(
@@ -354,6 +365,7 @@ function openRun(
 /** The open run and where the rows are read to, in render order. */
 interface Walk {
   run: OpenRun | null;
+  readonly now: number;
   readonly days: CourierDayWalk;
   /** The bubbles the person had not seen; `null` marks none. */
   readonly unseen: CourierUnseen | null;
@@ -457,24 +469,37 @@ function rowSettlements(
   return settlements;
 }
 
+const activityWriters = new WeakMap<object, boolean>();
+
 /**
- * Whether a row the list holds is another person's message, or the divider of
- * a fold that holds one. A line saying what happened in a place outside is
- * nobody's.
+ * Whether a row the list holds is another person's message from a connected
+ * service, or the divider of a fold that holds one. A line saying what happened
+ * in a place outside is nobody's.
  */
-function holdsOtherPersonMessage(
+function holdsOutsideMessage(
   row: TranscriptListRow,
   authorship: Authorship,
-  teamChat: boolean,
 ): boolean {
-  if (row.kind !== "hydrated" || row.model.role !== "user") return false;
-  if (row.outsideFold?.head?.written === true) return true;
-  // A fork can carry its source's members. A message from a connected service
-  // still has an outside author, even on a personal computer.
-  if (!teamChat && row.model.externalMessage === undefined) return false;
+  if (row.kind !== "hydrated") return false;
+  if (row.activity?.content.kind === "head") {
+    const { line } = row.activity;
+    const known = activityWriters.get(line);
+    if (known !== undefined) return known;
+    const written = line.conversations.some((group) =>
+      group.parts.some(
+        ({ arrival }) =>
+          arrival?.category === "message" || arrival?.category === "comment",
+      ),
+    );
+    activityWriters.set(line, written);
+    return written;
+  }
+  if (row.model.role !== "user") return false;
+  // A fork can carry its source's members, who make no group of it.
+  if (row.model.externalMessage === undefined) return false;
   return (
     !isExternalNoteLine(row.model) &&
-    row.model.externalMessage?.webhook === undefined &&
+    row.model.externalMessage.webhook === undefined &&
     personSide(row.model, authorship) !== "you"
   );
 }
@@ -501,7 +526,7 @@ function walkTurn(
   // the documents it changed stands between runs as a day does: it opens
   // none and shows no face.
   if (isLinesOnly(message.segments)) {
-    closeRun(walk.run, marks);
+    closeRun(walk.run, marks, walk.now);
     walk.run = null;
     return;
   }
@@ -513,9 +538,9 @@ function walkTurn(
     author !== null ||
     opensOnRunBreak(message)
   ) {
-    closeRun(walk.run, marks);
+    closeRun(walk.run, marks, walk.now);
     walk.run = openRun(side, rowKey, floor, message.id);
-    if (marks.group) marks.authorStart.add(rowKey);
+    if (marks.botFace) marks.authorStart.add(rowKey);
   }
   const run = walk.run;
   for (const segment of message.segments) {
@@ -525,6 +550,13 @@ function walkTurn(
     if (drawn?.has(segment) === false) continue;
     run.time = at;
     run.endsOnRequest = isRequestItem(segment);
+    const sentAt = courierReplyTime(segment, message);
+    if (sentAt !== null)
+      markUnread(
+        walk.unseen,
+        { rowKey, send: { blockId: segment.id, at: sentAt, rowKey } },
+        marks,
+      );
     if (!isReplyBubble(segment)) {
       run.endsOnBubble = false;
       continue;
@@ -534,14 +566,8 @@ function walkTurn(
       marks.botBubbleTime,
       courierSegmentKey(message.id, segment.id),
       at,
+      walk.now,
     );
-    const sentAt = courierReplyTime(segment, message);
-    if (sentAt !== null)
-      markUnread(
-        walk.unseen,
-        { rowKey, send: { blockId: segment.id, at: sentAt, rowKey } },
-        marks,
-      );
   }
   run.messageId = message.id;
   run.running = message.runState !== null;
@@ -588,7 +614,7 @@ function walkPersonRow(
   if (row.side !== "you")
     marks.otherPersonRows.set(row.key, sideMember(row.side));
   if (walk.run === null || walk.run.side !== row.side) {
-    closeRun(walk.run, marks);
+    closeRun(walk.run, marks, walk.now);
     walk.run = openRun(row.side, row.key, row.at, row.messageId);
     if (row.side !== "you") marks.authorStart.add(row.key);
   }
@@ -598,8 +624,8 @@ function walkPersonRow(
 
 /**
  * Whether the rows are drawn as a group chat: a conversation between two
- * chats, or a team environment's chat with another person's message, here or
- * shown before.
+ * chats, a team environment's chat, or a personal one with a message from a
+ * connected service.
  */
 function isGroupChat(
   rows: ReadonlyArray<TranscriptListRow>,
@@ -608,37 +634,40 @@ function isGroupChat(
 ): boolean {
   return (
     context.authors !== null ||
-    (context.teamChat && context.group) ||
-    rows.some((row) =>
-      holdsOtherPersonMessage(row, authorship, context.teamChat),
-    )
+    context.teamChat ||
+    rows.some((row) => holdsOutsideMessage(row, authorship))
   );
 }
 
 type HydratedRow = Extract<TranscriptListRow, { readonly kind: "hydrated" }>;
 
 function endRun(walk: Walk, marks: MutableMarks): void {
-  closeRun(walk.run, marks);
+  closeRun(walk.run, marks, walk.now);
   walk.run = null;
 }
 
-/**
- * Whether `row` is the divider of a closed fold, which draws no bubble. A
- * divider, closed or open, stands between runs as a day does.
- */
-function atClosedFold(
+function atActivityLine(
   walk: Walk,
   row: HydratedRow,
   marks: MutableMarks,
 ): boolean {
-  const head = row.outsideFold?.head ?? null;
-  if (head === null) return false;
+  const item = row.activity;
+  if (!item || item.content.kind === "thread") return false;
   endRun(walk, marks);
-  if (head.open) return false;
-  for (const send of head.sends) {
-    markUnread(walk.unseen, { rowKey: row.key, send }, marks);
-  }
+  if (item.content.kind === "head")
+    for (const send of item.content.sends)
+      markUnread(walk.unseen, { rowKey: row.key, send }, marks);
   return true;
+}
+
+function endsActivity(
+  row: HydratedRow,
+  next: TranscriptListRow | undefined,
+): boolean {
+  return (
+    row.activity !== undefined &&
+    (next?.kind !== "hydrated" || next.activity?.line !== row.activity.line)
+  );
 }
 
 /**
@@ -661,7 +690,7 @@ function drawnSegments(
     )) {
       drawn.add(segment);
     }
-    if (row.outsideFold?.end === true) break;
+    if (endsActivity(row, rows[at + 1])) break;
   }
   return drawn;
 }
@@ -702,7 +731,12 @@ function walkMessage(
   const side = marks.group ? personSide(message, authorship) : "you";
   walkPersonRow(walk, { key: row.key, at, messageId: message.id, side }, marks);
   if (isPersonBubble(message)) {
-    placeTime(marks.personBubbleTime, message.id, personBubbleTime(message));
+    placeTime(
+      marks.personBubbleTime,
+      message.id,
+      personBubbleTime(message),
+      walk.now,
+    );
   }
 }
 
@@ -734,13 +768,15 @@ export function courierThreadMarks(
     ownerUserId: context.ownerUserId,
     settlements: rowSettlements(rows),
   };
+  const group = isGroupChat(rows, context, authorship);
   const marks: MutableMarks = {
     dayBefore: new Map(),
     botBubbleTime: new Map(),
     personBubbleTime: new Map(),
     runEnd: new Set(),
     cardRunTime: new Map(),
-    group: isGroupChat(rows, context, authorship),
+    group,
+    botFace: context.authors !== null || context.teamChat,
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
@@ -750,6 +786,7 @@ export function courierThreadMarks(
   };
   const walk: Walk = {
     run: null,
+    now: context.now,
     days: {
       floor: Number.NEGATIVE_INFINITY,
       day:
@@ -759,45 +796,50 @@ export function courierThreadMarks(
     authors: context.authors,
   };
   const now = context.now;
-  let previousMessageId: string | null = null;
+  let previousMessage: ChatMessage | null = null;
   let afterFold = false;
 
   for (const [index, row] of rows.entries()) {
     if (afterFold) {
       endRun(walk, marks);
-      previousMessageId = null;
+      previousMessage = null;
     }
-    afterFold = row.kind === "hydrated" && row.outsideFold?.end === true;
+    afterFold = row.kind === "hydrated" && endsActivity(row, rows[index + 1]);
     if (row.kind !== "hydrated") {
       endRun(walk, marks);
-      previousMessageId = null;
+      previousMessage = null;
       marks.unreadMore = true;
       continue;
     }
     const message = row.model;
-    if (message.id === previousMessageId) {
-      // A later part of the message the previous item started.
+    if (
+      message === previousMessage ||
+      (message.id === previousMessage?.id && row.part !== null)
+    ) {
+      // Long-turn parts share their full model. Activity pieces instead
+      // carry only the segments they draw, even with the same message id.
       if (walk.run?.messageId === message.id) walk.run.anchor = row.key;
       continue;
     }
-    previousMessageId = message.id;
+    previousMessage = message;
     const floor = walk.days.floor;
     const opened = dayAbove(walk.days, row, index);
     if (opened !== null) {
       marks.dayBefore.set(row.key, courierDayLabel(opened, now));
       endRun(walk, marks);
     }
-    if (atClosedFold(walk, row, marks)) continue;
+    if (atActivityLine(walk, row, marks)) continue;
     const drawn = drawnSegments(row, rows, index);
     walkMessage(walk, { row, drawn, floor, authorship }, marks);
   }
-  closeRun(walk.run, marks);
+  closeRun(walk.run, marks, walk.now);
   return {
     dayBefore: marks.dayBefore,
     botBubbleTime: marks.botBubbleTime,
     personBubbleTime: marks.personBubbleTime,
     afterRunEnd: rowsAfter(rows, marks.runEnd),
     group: marks.group,
+    botFace: marks.botFace,
     authorStart: marks.authorStart,
     otherPersonRows: marks.otherPersonRows,
     cardRunTime: marks.cardRunTime,

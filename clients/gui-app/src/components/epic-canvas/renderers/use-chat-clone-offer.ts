@@ -1,3 +1,5 @@
+import { useKnownOwnedByViewer } from "@/hooks/chats/use-owned-by-viewer";
+import { useTeamEnvironmentOwnership } from "@/hooks/environment/use-team-environment-ownership";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
 import {
   useCloneSourceProjection,
@@ -19,6 +21,8 @@ export interface ChatOfferSource {
   readonly tabId: string;
   readonly chatId: string;
   readonly sourceHostId: string;
+  /** Only this pane can open its whole-chat fork dialog. */
+  readonly sourceTileInstanceId?: string | undefined;
   /**
    * The source chat's owner, when the mounting surface already carries it
    * (the published tile's ref does). Bypasses the cloud-list lookup below,
@@ -29,6 +33,7 @@ export interface ChatOfferSource {
    */
   readonly sourceOwnerUserId?: string;
   readonly publishedSourceListing?: CloudChatSummary | null;
+  readonly publicId?: string | null | undefined;
 }
 
 export function useChatOfferOwner(props: ChatOfferSource): CloneSourceOwner {
@@ -113,4 +118,18 @@ export function useChatCloneOffer(props: ChatOfferSource) {
     environmentOwned,
     offer,
   };
+}
+
+/**
+ * Whether the viewer is known to be one who may move the chat: it is theirs,
+ * or a team's of theirs. The clone offer's own facts read as the viewer's
+ * until the owner is told apart.
+ */
+export function useMayMoveChat(
+  chat: ChatOfferSource,
+  ownerUserId: string | null,
+): boolean {
+  const owned = useKnownOwnedByViewer(ownerUserId, chat.chatId);
+  const ownership = useTeamEnvironmentOwnership(ownerUserId, chat.sourceHostId);
+  return owned || ownership === "team";
 }

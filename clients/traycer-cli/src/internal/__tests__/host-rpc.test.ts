@@ -603,7 +603,8 @@ describe("agent command capability", () => {
 
     expect(error).toMatchObject({
       code: CLI_ERROR_CODES.AUTH_NO_CREDENTIALS,
-      message: "traycer: not signed in - run `traycer login` to authenticate.",
+      message:
+        "traycer: this shell is missing the agent session credential.\nRun it from the agent's Traycer chat. Task and agent IDs alone don’t grant access.",
     });
     expect(agentEnvironment.names).toEqual([
       "TRAYCER_AGENT_SESSION_CAPABILITY",
@@ -2815,8 +2816,6 @@ describe("versioned stream frame schemas in commands", () => {
   // a `ZodType<...>` compile-time constraint would not reject. A command that
   // needs one pairs it with an identity assertion like the suites below.
   it("scans commands/*.ts for hand-picked ServerFrameSchemaV<N> usage", () => {
-    // Paired in "canonical stream frame pairing (notification feeds)".
-    const paired = ["notifications-follow.ts"];
     const versionedFrameSchemaPattern = /[A-Za-z]+ServerFrameSchemaV\d+/;
     const offenders: string[] = [];
     for (const file of readdirSync(COMMANDS_DIR)) {
@@ -2829,7 +2828,7 @@ describe("versioned stream frame schemas in commands", () => {
       `${offenders.join(", ")} reference a versioned *ServerFrameSchemaV<N> ` +
         "directly. Confirm it is the registry's canonical latest for that " +
         "stream method with an identity assertion in this file.",
-    ).toEqual(paired);
+    ).toEqual([]);
   });
 });
 

@@ -138,10 +138,17 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason: "The desktop's own browser-session stream bookkeeping",
     },
-  "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::addressed":
+  "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::routes":
     {
       class: "NOT-AN-ANSWER",
-      reason: "The desktop's own browser-session stream bookkeeping",
+      reason:
+        "For one Remove all request, main groups the account's original connections by computer. Before writing it rechecks the account, owner, client and uninterrupted open period.",
+    },
+  "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::results":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Local write outcomes for one Remove all request prevent a second send to the same computer, even if ownership changes. They contain no host acknowledgement.",
     },
   "desktop/src/electron-main/browser-sessions/browser-sessions-owner.ts::homes":
     {
@@ -159,6 +166,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
       class: "NOT-AN-ANSWER",
       reason:
         "Directory rows (registry) by host id, not a host answer: replaced whole by each adopted registry read, and a key signal only upgrades a row's K or removes the row",
+    },
+  "desktop/src/electron-main/browser-sessions/direct-login-removals.ts::assignments":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "Each Remove all request selects at most one original connection per computer across windows and tasks. The window rechecks the account used to connect and the exact open stream.",
     },
   "desktop/src/electron-main/host/host-key-pins.ts::pendingReplacements": {
     class: "NOT-AN-ANSWER",
@@ -408,6 +421,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Host ids from dead offline leases in one selection snapshot. The return watch rebuilds this set on each reconciliation and consumes it synchronously to hold setup. No host or mint response is retained in it.",
   },
+  "gui-app/src/lib/host/return-watch.ts::pending": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Rebuilt on every reportDemand call from connecting leases and live readers waiting for a session. It replaces reported to deduplicate local demand until the next call and is cleared on attachment, auth epoch or user change. It holds no host or mint answer.",
+  },
   "gui-app/src/lib/host/return-watch.ts::wanted": {
     class: "NOT-AN-ANSWER",
     reason:
@@ -645,6 +663,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "shared/host-transport/remote/active-remote-sessions.ts::hostIds": {
     class: "NOT-AN-ANSWER",
     reason: "The host ids of the active remote sessions, derived from them",
+  },
+  "shared/host-transport/remote/active-remote-sessions.ts::hosts": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Rebuilt on every waitingRemoteSessionHostIds call from current session entries with a reader awaiting a grant or handshake for this user and auth epoch. The caller checks membership against live leases and discards the set.",
   },
   "shared/host-transport/remote/active-remote-sessions.ts::lastReadyHostIds": {
     class: "NOT-AN-ANSWER",

@@ -129,20 +129,28 @@ describe("chat role change registered contracts", () => {
     }
   });
 
-  it("requires the selected bot for worker and thread places", () => {
+  it("requires the bot of a worker place, and the bot and parent of a thread place", () => {
     for (const contract of [preview, change]) {
       const base = contract === preview ? validChange : changeRequest;
-      for (const kind of ["agent", "thread"] as const) {
+      for (const place of [
+        { kind: "agent" },
+        { kind: "thread", parentChatId: "bot-1" },
+        { kind: "thread", botChatId: "bot-1" },
+        { kind: "thread", botChatId: "bot-1", parentChatId: "" },
+      ]) {
         expect(
-          contract.requestSchema.safeParse({ ...base, place: { kind } })
-            .success,
+          contract.requestSchema.safeParse({ ...base, place }).success,
         ).toBe(false);
-        expect(
-          contract.requestSchema.safeParse({
-            ...base,
-            place: { kind, botChatId: "bot-1" },
-          }).success,
-        ).toBe(true);
+      }
+      for (const place of [
+        { kind: "agent", botChatId: "bot-1" },
+        { kind: "thread", botChatId: "bot-1", parentChatId: "bot-1" },
+        { kind: "thread", botChatId: "bot-1", parentChatId: "thread-1" },
+      ]) {
+        expect(contract.requestSchema.parse({ ...base, place })).toEqual({
+          ...base,
+          place,
+        });
       }
     }
   });
@@ -694,20 +702,37 @@ describe("chat role change registered contracts", () => {
   });
 
   it("keeps whole-request circles consistent in either requested order", () => {
-    for (const reason of ["under-itself", "picked-together"] as const) {
-      const destination = reason === "under-itself" ? "bot-under-A" : "A";
+    for (const { reason, place } of [
+      {
+        reason: "under-itself",
+        place: { kind: "agent", botChatId: "bot-under-A" },
+      },
+      { reason: "picked-together", place: { kind: "agent", botChatId: "A" } },
+      {
+        reason: "under-itself",
+        place: {
+          kind: "thread",
+          botChatId: "bot-1",
+          parentChatId: "thread-under-A",
+        },
+      },
+      {
+        reason: "picked-together",
+        place: { kind: "thread", botChatId: "bot-1", parentChatId: "A" },
+      },
+    ]) {
       expect(
         preview.requestSchema.parse({
           kind: "change",
           epicId: "epic-1",
           chatIds: ["A", "W"],
-          place: { kind: "agent", botChatId: destination },
+          place,
         }),
       ).toEqual({
         kind: "change",
         epicId: "epic-1",
         chatIds: ["A", "W"],
-        place: { kind: "agent", botChatId: destination },
+        place,
       });
       const answer = change.responseSchema.parse({
         stopped: { reason, connections: [] },

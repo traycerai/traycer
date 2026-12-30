@@ -349,10 +349,14 @@ export interface DesktopPreloadBridge {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
-  getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
+  getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult>;
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult>;
   getSandbox(
     bearerToken: string,
@@ -611,8 +615,12 @@ export interface DesktopFileDropsBridge {
  * every method. The desktop preload composes this via
  * `buildHostManagementBridge()`.
  */
-export interface DesktopHostManagementBridge {
+export interface DesktopHostManagementBridge extends Pick<
+  IHostManagement,
+  "getHostStartStatus" | "startStoppedHost" | "openHostLoginItems"
+> {
   getHostControllerStatus(): Promise<HostControllerStatus>;
+  reopenForHostUpdate(): Promise<void>;
   convergeReady(force: boolean): Promise<MutationOutcome<ConvergeReadyOk>>;
   applyStaged(
     trigger: ApplyStagedTrigger,
@@ -1046,6 +1054,9 @@ export class DesktopRunnerHost implements IRunnerHost {
   // The renderer's own clipboard takes images, and where a MIME type defeats
   // it the main-process nativeImage bridge picks the write up.
   readonly canCopyImages: boolean = true;
+  // The main process grants the app's own frame `clipboard-read`
+  // (`ALLOWED_PERMISSIONS` in `electron-main/app/security.ts`).
+  readonly readsClipboardQuietly: boolean = true;
 
   readonly secureStorage: ISecureStorage;
   readonly tokenStore: ITokenStore;
@@ -1620,15 +1631,19 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.skillsRequest(bearerToken, route, body);
   }
 
-  getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult> {
-    return this.bridge.getSandboxCosts(bearerToken);
+  getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult> {
+    return this.bridge.getSandboxCosts(bearerToken, timezone);
   }
 
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult> {
-    return this.bridge.getSandboxCost(bearerToken, sandboxId);
+    return this.bridge.getSandboxCost(bearerToken, sandboxId, timezone);
   }
 
   getSandbox(
@@ -1991,7 +2006,20 @@ function buildDesktopHostManagement(
   managementBridge: DesktopHostManagementBridge,
 ): IHostManagement {
   return {
+    ...(managementBridge.getHostStartStatus !== undefined &&
+    managementBridge.startStoppedHost !== undefined &&
+    managementBridge.openHostLoginItems !== undefined
+      ? {
+          getHostStartStatus:
+            managementBridge.getHostStartStatus.bind(managementBridge),
+          startStoppedHost:
+            managementBridge.startStoppedHost.bind(managementBridge),
+          openHostLoginItems:
+            managementBridge.openHostLoginItems.bind(managementBridge),
+        }
+      : {}),
     getHostControllerStatus: () => managementBridge.getHostControllerStatus(),
+    reopenForHostUpdate: () => managementBridge.reopenForHostUpdate(),
     convergeReady: (force) => managementBridge.convergeReady(force),
     applyStaged: (trigger, force) =>
       managementBridge.applyStaged(trigger, force),

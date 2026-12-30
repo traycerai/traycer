@@ -337,22 +337,11 @@ export type AnalyticsSessionAgeBucket =
  * 4 GB old-space ceiling with room to still report before an OOM. */
 export type AnalyticsResourcePressureTier = "elevated" | "high" | "critical";
 
-/** Every act id either tour can show, desktop and mobile alike. Mirrors
- * `OnboardingActId` - a step the union does not carry is dropped by the
- * allowed-values pinning below. */
+/** The steps of the setup, as the usage numbers name them. A step the union
+ * does not carry is dropped by the allowed-values pinning below. */
 export type AnalyticsOnboardingStep =
-  | "agent-guide"
-  | "command-theme"
-  | "login-import"
-  | "mobile-switcher"
-  | "mobile-tasks"
-  | "navigation"
   | "providers"
   | "session-import"
-  | "task-context"
-  | "task-tabs"
-  // The installed mobile app's whole tour is the welcome screen, so that is
-  // the step it finishes on. No act follows it there.
   | "welcome";
 
 /** Which surface opened the import wizard - onboarding act or Settings. */
@@ -409,6 +398,7 @@ export type AnalyticsSetting =
   | "catalogProbeTimeout"
   | "catalogProbeTimeoutSameForAll"
   | "claudeSessionName"
+  | "closeMigrationWindowWhenDone"
   | "codeFontFamily"
   | "codeFontSize"
   | "contextIndicatorStyle"
@@ -1320,7 +1310,6 @@ export const POSTHOG_CONFIG = {
   disable_session_recording: true,
   disable_surveys: true,
   disable_surveys_automatic_display: true,
-  disable_product_tours: true,
   disable_web_experiments: true,
   advanced_disable_flags: true,
   advanced_disable_feature_flags: true,
@@ -1567,6 +1556,7 @@ const ANALYTICS_SETTINGS = new Set<string>(
     catalogProbeTimeout: true,
     catalogProbeTimeoutSameForAll: true,
     claudeSessionName: true,
+    closeMigrationWindowWhenDone: true,
     codeFontFamily: true,
     codeFontSize: true,
     contextIndicatorStyle: true,
@@ -1639,15 +1629,8 @@ const ANALYTICS_THEMES = new Set<string>([
 ]);
 
 const ANALYTICS_ONBOARDING_STEPS = new Set<string>([
-  "agent-guide",
-  "command-theme",
-  "mobile-switcher",
-  "mobile-tasks",
-  "navigation",
   "providers",
   "session-import",
-  "task-context",
-  "task-tabs",
   "welcome",
 ]);
 

@@ -12,7 +12,7 @@ import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtu
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
-import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import { CommandPaletteRouterContext } from "@/components/command-palette/command-palette-context";
 import { PaneOpener } from "@/components/epic-canvas/canvas/pane-opener";
@@ -233,8 +233,8 @@ const CHATS: ReadonlyArray<ChatProjection> = [
 function cloudRow(
   chatId: string,
   title: string,
-  extra: Partial<CloudChatSummaryV13>,
-): CloudChatSummaryV13 {
+  extra: Partial<CloudChatSummaryV17>,
+): CloudChatSummaryV17 {
   return {
     identity: { taskId: EPIC_ID, chatId, ownerUserId: TEAMMATE_ID },
     ownerHostId: "teammate-host",
@@ -250,12 +250,13 @@ function cloudRow(
     publishedAt: NOW - 90_000,
     throughRecordSeq: null,
     isOwnedByViewer: false,
+    publicId: null,
     ...extra,
   };
 }
 
 /** What the task's cloud list adds: a teammate's chats and the viewer's own from elsewhere. */
-const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV13> = [
+const CLOUD_ROWS: ReadonlyArray<CloudChatSummaryV17> = [
   cloudRow("cloud-roadmap", "Roadmap helper", { chatKind: "bot" }),
   cloudRow("cloud-question", "Which quarter first?", {
     chatKind: "thread",

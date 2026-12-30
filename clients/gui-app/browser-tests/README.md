@@ -44,8 +44,11 @@ does, and is the first thing to try when a spec is red on CI and green locally.
   or two worktrees can go at once. Without `--output` they share
   `test-results/`, which Playwright empties at the start of every run.
 - `support/fixtures.ts` holds the helpers every spec may use: `fixture`,
-  `centreOf`, `nextFrames` (the wait for "laid out and painted") and
-  `chromeLaunchOptions` (extra Chrome flags that keep `CHROME_BIN`).
+  `centreOf`, `nextFrames` (the wait for "laid out and painted"),
+  `waitForFiniteAnimations` and `settledLayer` (waiting out an opened overlay's
+  entry motion before measuring or pressing by coordinates), and
+  `chromeLaunchOptions` (a spec's extra Chrome flags, on top of what every
+  test's Chrome starts with).
 
 - `support/electron-app.ts` opens a fixture page in the desktop package's own
   Electron instead, for claims about the engine the app ships: Electron's zoom

@@ -299,7 +299,6 @@ import {
   type ComposerToolbarStore,
 } from "@/stores/composer/composer-toolbar-store";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useProviderProfileAddFlowStore } from "@/stores/settings/provider-profile-add-flow-store";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -769,7 +768,6 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     useKeybindingStore.getState().resetAll();
     useComposerHarnessMemoryStore.getState().resetForTests();
     useProviderProfileAddFlowStore.getState().close();
-    useProvidersFocusStore.getState().clearFocusHarnessId();
     systemTabModalMock.openSettings.mockReset();
     systemTabModalMock.openHistory.mockReset();
     systemTabModalMock.close.mockReset();
@@ -785,7 +783,6 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     useKeybindingStore.getState().resetAll();
     useComposerHarnessMemoryStore.getState().resetForTests();
     useProviderProfileAddFlowStore.getState().close();
-    useProvidersFocusStore.getState().clearFocusHarnessId();
   });
 
   it("fetches models on mount (it feeds the UI) but issues zero commands prewarm calls on mount", async () => {
@@ -1167,18 +1164,18 @@ describe("<HarnessModelPicker /> real-RPC intent edges", () => {
     });
 
     fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
-    expect(systemTabModalMock.openSettings).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHostId: targetHostId,
-      focusTargetHostId: targetHostId,
-      startSignIn: true,
-    });
+
+    expect(systemTabModalMock.openSettings.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: targetHostId,
+          provider: {
+            startSignIn: true,
+          },
+        },
+      ],
+    ]);
     expect(fixture.calls.listProviders).toHaveLength(2);
   });
 
