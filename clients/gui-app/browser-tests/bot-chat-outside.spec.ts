@@ -6,7 +6,13 @@ import {
   type TestInfo,
 } from "@playwright/test";
 
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { expectActionsShown } from "./support/courier-bubble-line.ts";
+import {
+  boxOf,
+  fixture,
+  isHitAtCentre,
+  nextFrames,
+} from "./support/fixtures.ts";
 
 // A bot's conversation with people in Slack or Teams or on GitHub, in dark, at
 // 1280 and 390 wide: nothing runs past the column, and on a phone an open
@@ -613,9 +619,12 @@ for (const [view, writer, question] of [
         await expect(actions.locator("[data-courier-action-dots]")).toHaveCount(
           0,
         );
-        await expect(
-          actions.getByRole("button", { name: "Copy text" }),
-        ).toBeVisible();
+        await expectActionsShown(actions);
+        const copy = actions.getByRole("button", { name: "Copy text" });
+        expect(await isHitAtCentre(copy)).toBe(true);
+        const pill = await boxOf(actions);
+        expect(pill.y).toBeLessThan(frame.y);
+        expect(pill.y + pill.height).toBeGreaterThan(frame.y);
         expect(
           await bubble.evaluate((el) =>
             getComputedStyle(el).getPropertyValue("--courier-dots-inset"),
