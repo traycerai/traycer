@@ -320,6 +320,29 @@ function deferredPreviews(): DeferredPreviews {
 }
 
 describe("MembersView", () => {
+  it("keeps the invite form mounted for its closing animation", async () => {
+    const user = userEvent.setup();
+    const computed = window.getComputedStyle.bind(window);
+    using _styles = vi
+      .spyOn(window, "getComputedStyle")
+      .mockImplementation((element, pseudo) => {
+        const style = computed(element, pseudo);
+        Object.defineProperty(style, "animationName", {
+          configurable: true,
+          get: () =>
+            element.getAttribute("data-state") === "closed"
+              ? "closing"
+              : "none",
+        });
+        return style;
+      });
+    renderView({ ...BASE, viewerRole: "admin", members: [ADMIN, EDITOR] });
+    await user.click(screen.getByRole("button", { name: "Invite" }));
+    const email = await screen.findByTestId("members-invite-email");
+    await user.keyboard("{Escape}");
+    expect(email.closest('[data-state="closed"]')?.isConnected).toBe(true);
+  });
+
   it("shows an admin the header, seats link, Invite, role selects and Remove", () => {
     renderView({
       ...BASE,
