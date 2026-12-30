@@ -207,15 +207,9 @@ export function ImagePreview(props: ImagePreviewProps) {
   const setImgRef = useCallback((el: HTMLImageElement | null): void => {
     imgRef.current = el;
   }, []);
-  // Incremented before every transform this component issues itself,
-  // decremented when its own `onTransform` callback is consumed - a COUNT,
-  // not a per-call identity, so it's correct only when each issued call
-  // delivers exactly one synchronous callback: true at `animationMs=0`
-  // against the pinned `react-zoom-pan-pinch` 4.0.4 (proved by the
-  // sync-delivery contract test), NOT true for a nonzero `animationMs`
-  // (the library calls `onTransform` once per animation frame, so only the
-  // first frame consumes the slot) - inert today since the only nonzero-
-  // `animationMs` caller never reads `onTransformChange`.
+  // Each zero-duration command delivers one synchronous onTransform.
+  // Consume it before forwarding user gestures. Animated commands report
+  // every frame, so only viewers without onTransformChange use them.
   const pendingProgrammaticCountRef = useRef(0);
   const [isPanning, setIsPanning] = useState(false);
   // The single source of truth for "where is this image right now" -
@@ -382,7 +376,7 @@ export function ImagePreview(props: ImagePreviewProps) {
     );
     if (!wasFitted) return;
     pendingProgrammaticCountRef.current += 1;
-    ref.centerView(fitScaleFor(stageSize, natural), 0);
+    void ref.centerView(fitScaleFor(stageSize, natural), 0);
   }, [stageSize, readNaturalSize, transformRef]);
 
   // Plain (not `useCallback`-wrapped) - each reads `transformRef.current` at
@@ -404,28 +398,28 @@ export function ImagePreview(props: ImagePreviewProps) {
     const natural = readNaturalSize();
     if (ref === null || container === null || natural === null) return;
     pendingProgrammaticCountRef.current += 1;
-    ref.centerView(fitScaleFor(container, natural), animationMs);
+    void ref.centerView(fitScaleFor(container, natural), animationMs);
   }
 
   function handleActualSize(): void {
     const ref = transformRef.current;
     if (ref === null) return;
     pendingProgrammaticCountRef.current += 1;
-    ref.centerView(1, animationMs);
+    void ref.centerView(1, animationMs);
   }
 
   function handleZoomIn(): void {
     const ref = transformRef.current;
     if (ref === null) return;
     pendingProgrammaticCountRef.current += 1;
-    ref.zoomIn(ZOOM_STEP, animationMs);
+    void ref.zoomIn(ZOOM_STEP, animationMs);
   }
 
   function handleZoomOut(): void {
     const ref = transformRef.current;
     if (ref === null) return;
     pendingProgrammaticCountRef.current += 1;
-    ref.zoomOut(ZOOM_STEP, animationMs);
+    void ref.zoomOut(ZOOM_STEP, animationMs);
   }
 
   function handleZoomTo(percent: number): void {

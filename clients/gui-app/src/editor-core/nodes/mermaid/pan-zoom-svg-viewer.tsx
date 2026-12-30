@@ -131,11 +131,11 @@ export function PanZoomSvgViewer(props: PanZoomSvgViewerProps) {
   const scale = transform?.scale ?? 1;
 
   const handleZoomIn = useCallback((): void => {
-    transformRef.current?.zoomIn(ZOOM_STEP, ANIMATION_MS);
+    void transformRef.current?.zoomIn(ZOOM_STEP, ANIMATION_MS);
   }, []);
 
   const handleZoomOut = useCallback((): void => {
-    transformRef.current?.zoomOut(ZOOM_STEP, ANIMATION_MS);
+    void transformRef.current?.zoomOut(ZOOM_STEP, ANIMATION_MS);
   }, []);
 
   const handleZoomTo = useCallback((percent: number): void => {
@@ -162,7 +162,7 @@ export function PanZoomSvgViewer(props: PanZoomSvgViewerProps) {
             intrinsic.height,
           )
         : fit;
-      ref.setTransform(
+      void ref.setTransform(
         next.positionX,
         next.positionY,
         next.scale,

@@ -100,10 +100,16 @@ export function ZoomableImageDialogBody(props: {
               report.state.scale > report.minScale + SCALE_EPSILON
             }
             onZoomIn={() => {
-              transformRef.current?.zoomIn(ZOOM_STEP, DEFAULT_ANIMATION_MS);
+              void transformRef.current?.zoomIn(
+                ZOOM_STEP,
+                DEFAULT_ANIMATION_MS,
+              );
             }}
             onZoomOut={() => {
-              transformRef.current?.zoomOut(ZOOM_STEP, DEFAULT_ANIMATION_MS);
+              void transformRef.current?.zoomOut(
+                ZOOM_STEP,
+                DEFAULT_ANIMATION_MS,
+              );
             }}
             onZoomTo={(percent) => {
               const instance = transformRef.current;
@@ -115,7 +121,7 @@ export function ZoomableImageDialogBody(props: {
             onFit={handleFit}
             actualSizeActive={report?.isActualSize ?? false}
             onActualSize={() => {
-              transformRef.current?.centerView(1, DEFAULT_ANIMATION_MS);
+              void transformRef.current?.centerView(1, DEFAULT_ANIMATION_MS);
             }}
             stepGroupClassName={undefined}
             anchorGroupClassName={undefined}

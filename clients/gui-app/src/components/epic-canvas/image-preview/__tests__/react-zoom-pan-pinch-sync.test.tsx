@@ -82,7 +82,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("react-zoom-pan-pinch 4.0.4 timing contract", () => {
+describe("react-zoom-pan-pinch timing contract", () => {
   it("delivers zero-duration setTransform and centerView callbacks in the same tick", () => {
     const transformRef = createRef<ReactZoomPanPinchRef>();
     let callbackCount = 0;
@@ -112,12 +112,12 @@ describe("react-zoom-pan-pinch 4.0.4 timing contract", () => {
     if (ref === null) throw new Error("TransformWrapper ref was not mounted");
 
     callbackObservedBeforeReturn = false;
-    ref.setTransform(0, 0, 1.25, 0);
+    void ref.setTransform(0, 0, 1.25, 0);
     expect(callbackObservedBeforeReturn).toBe(true);
     expect(callbackCount).toBe(1);
 
     callbackObservedBeforeReturn = false;
-    ref.centerView(1.5, 0);
+    void ref.centerView(1.5, 0);
     expect(callbackObservedBeforeReturn).toBe(true);
     expect(callbackCount).toBe(2);
   });
