@@ -44,7 +44,17 @@ import { recordSandboxWakes } from "@/stores/sandboxes/woken-sandbox-store";
 
 // A retry can resume after the account has changed and changed back.
 // TanStack keeps this failure only until the next independent fetch.
-const retryIsCurrent = new WeakMap<Error, () => boolean>();
+const failedListReads = new WeakMap<
+  Error,
+  { readonly current: () => boolean; readonly sequence: number }
+>();
+
+/** A failed fallback still spent a list read. A join shares its original dispatch. */
+export function failedSandboxListReadSequence(error: unknown): number | null {
+  return error instanceof Error
+    ? (failedListReads.get(error)?.sequence ?? null)
+    : null;
+}
 
 const listReadStarts = new WeakMap<
   SandboxListResponse,
@@ -196,7 +206,7 @@ export function sandboxListQueryOptions(
       if (
         previous instanceof Error &&
         (userId !== signedInUserId() ||
-          retryIsCurrent.get(previous)?.() === false)
+          failedListReads.get(previous)?.current() === false)
       )
         return null;
       const sentAt = Date.now();
@@ -208,7 +218,7 @@ export function sandboxListQueryOptions(
           error instanceof Error
             ? error
             : new Error("Could not load sandboxes.", { cause: error });
-        retryIsCurrent.set(failure, read.current);
+        failedListReads.set(failure, read);
         if (read.current()) forgetListedSandboxStates();
         throw failure;
       });
@@ -242,7 +252,7 @@ export function sandboxListQueryOptions(
       // sandbox is gone", and the pickers and host list treat a missing
       // answer as unknown (they fail closed), which is the truth here.
       const failure = new Error(sandboxFailureMessage(result));
-      retryIsCurrent.set(failure, read.current);
+      failedListReads.set(failure, read);
       forgetListedSandboxStates();
       throw failure;
     },
