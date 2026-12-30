@@ -305,3 +305,100 @@ it("keeps the first run of headings, lists and cells", () => {
   };
   roundTrip({ type: "doc", content: [table] });
 });
+
+it("keeps references distinct from adjacent escapes, ampersands and digits", () => {
+  for (const mark of marks) {
+    for (const count of [0, 1, 2, 3, 4]) {
+      const prefix = "x" + "\\".repeat(count);
+      const marked = text(prefix + " ", mark);
+      roundTrip(paragraph(marked));
+      roundTrip(paragraph(marked, text("a1;")));
+      roundTrip(paragraph(text(prefix + "a"), text("!", mark)));
+    }
+    roundTrip(paragraph(text("x& ", mark), text("a1;")));
+    roundTrip(paragraph(text("&a"), text("!", mark), text("b1;")));
+  }
+});
+
+function storedRun(doc: JsonContent, expected: string | undefined) {
+  const md = bytes(doc);
+  if (expected !== undefined) expect(md).toBe(expected);
+  for (const reader of READERS) {
+    const stored = reader.stored(md);
+    expect(stored).toEqual(doc);
+    expect(bytes(stored)).toBe(md);
+  }
+}
+it("pairs the whole sequence of closing and reopening marks through storage", () => {
+  storedRun(
+    paragraph(
+      text("a", "bold"),
+      text("!", "italic"),
+      text("b", "bold", "strike"),
+      text("c", "italic"),
+    ),
+    undefined,
+  );
+  const run = paragraph(
+    text("a"),
+    text("!", "bold"),
+    text("b", "italic", "strike"),
+  );
+  storedRun(
+    run,
+    bytes(
+      paragraph(text("a"), text("!", "bold"), text("b", "strike", "italic")),
+    ),
+  );
+  const moved = paragraph(text("!"), text("x", "bold", "link"), text("b"));
+  expect(bytes(moved)).toBe("\\![**x**](h)b");
+  for (const reader of READERS)
+    expect(bytes(reader.stored(bytes(moved)))).toBe(bytes(moved));
+  tied("x", ["italic", "strike", "bold", "link"], "a***~~[x](h)~~***");
+});
+
+it("keeps a long chain of overlapping marks paired across punctuation", () => {
+  const cycle = [["bold"], ["italic"], ["bold", "strike"], ["italic"]];
+  storedRun(
+    paragraph(
+      ...Array.from({ length: 24 }, (_, i) =>
+        text(i % 3 === 1 ? "!" : "a", ...cycle[i % cycle.length]),
+      ),
+    ),
+    undefined,
+  );
+});
+
+it("keeps working combined runs and preserves the whole edge at excluded controls", () => {
+  storedRun(
+    paragraph(text("a"), text("x", "bold", "italic"), text("b", "strike")),
+    "a***x***~~b~~",
+  );
+  for (const char of ["\0", "\u0080"]) {
+    expect(bytes(paragraph(text(char), text("!", "strike", "bold")))).toBe(
+      char + "~~**!**~~",
+    );
+    expect(bytes(paragraph(text("!", "strike", "bold"), text(char)))).toBe(
+      "~~**!**~~" + char,
+    );
+  }
+});
+
+it("preserves opaque neighbours and starts a fresh run after a hard break", () => {
+  const mark = text("!", "bold");
+  const mention = {
+    type: "mention",
+    attrs: {
+      contextType: "spec",
+      id: "s",
+      epicId: "e",
+      relPath: "dir/file.md",
+    },
+  };
+  const image = { type: "image", attrs: { src: "assets/a.png", alt: "plot" } };
+  expect(bytes(paragraph(mention, mark))).toBe("@dir/file.md**!**");
+  expect(bytes(paragraph(image, mark))).toBe("![plot](assets/a.png)**!**");
+  expect(bytes(paragraph(mention, { type: "hardBreak" }, mark))).toBe(
+    "@dir/file.md\\\n**!**",
+  );
+});
