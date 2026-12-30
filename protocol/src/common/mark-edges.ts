@@ -283,6 +283,27 @@ export function protectMarkEdges(
     return copy.join("");
   }
   const original = join(parts);
+  const markdown = checkedSpelling(
+    segments,
+    parts,
+    ends,
+    budget,
+    inline,
+    original,
+    join,
+  );
+  return { markdown, repaired: markdown !== original };
+}
+
+function checkedSpelling(
+  segments: Segment[],
+  parts: string[],
+  ends: Map<number, number>,
+  budget: MarkBudget,
+  inline: (source: string) => string,
+  original: string,
+  join: (parts: string[]) => string,
+) {
   // Containers trim line ends, expand tabs and can read a final
   // backslash or spaces as a break before inline parsing begins.
   if (

@@ -9,7 +9,6 @@ import type { ImageBytesResult } from "@/lib/attachments/image-blob-cache";
 import { sniffImageMimeType } from "@/lib/attachments/image-mime-signature";
 import { sniffImageDimensions } from "@/lib/composer/composer-image-preparation-session";
 import { sanitizeUntrustedSvg } from "@/lib/images/untrusted-svg";
-import type * as Y from "yjs";
 import type { JSONContent } from "@tiptap/core";
 import type {
   Content,
@@ -266,17 +265,7 @@ function archivePaths(
   return paths;
 }
 
-/**
- * The body of one artifact, as the export format wants it.
- *
- * Exported because the read and the build are now separate steps: the caller
- * serializes each artifact while it holds that one lease, and hands the text
- * on. Same serializer the builder used inline before, so the bytes are
- * unchanged.
- */
-export function serializeArtifactMarkdown(fragment: Y.XmlFragment): string {
-  return artifactDocumentBundle.markdown.serialize(fragment);
-}
+export { serializeArtifactMarkdown } from "./export-markdown";
 
 let pdfMakePromise: Promise<typeof import("pdfmake")> | null = null;
 
