@@ -1,3 +1,4 @@
+import { postWakeStatus } from "./post-wake-status";
 import {
   hostRegistrationSignature,
   observeHostRegistration,
@@ -52,19 +53,26 @@ export function useSandboxSettingsStatus(
   reading: boolean,
 ) {
   const hostId = sandbox?.hostId ?? null;
-  const directory = useHostBinding()?.directory ?? null;
+  const binding = useHostBinding();
+  const directory = binding?.directory ?? null;
   const host = useHostDirectoryEntry(hostId);
   const client = useHostClientForHostId(hostId);
   const userId = useRequestContextUserId(client);
-  const cache = useQueryClient().getQueryCache();
+  const queryClient = useQueryClient();
+  const cache = queryClient.getQueryCache();
   const stamp = useSetupAfter((setup) => setup.get(hostId ?? "")?.stamp);
   const registrationEpoch = useHostRegistrationEpoch(hostId, directory, host);
+  const scope = postWakeStatus(
+    { binding, host, client: queryClient, userId, epoch: registrationEpoch },
+    sandbox,
+  );
   const episode = useSettingsEpisode({
     sandbox,
     host,
     userId,
     stamp,
     registrationEpoch,
+    scope,
   });
   const asks = reading && episode.awake && hostId !== null;
   const supported = useHostMethodSupport(hostId, "environment.status");
@@ -83,6 +91,10 @@ export function useSandboxSettingsStatus(
       poll: true,
       staleTime: 0,
       gcTime: 0,
+      refetchOnMount: (entry) =>
+        !scope?.proof.has(entry.state) ||
+        !entry.state.data ||
+        !sandboxSettingsReadiness(entry.state.data).ready,
     },
   });
   const legacyReady = supported === false && capability.data !== undefined;
@@ -109,7 +121,8 @@ export function useSandboxSettingsStatus(
   // A receipt can change in the cache before React renders the next poll, and a
   // setup or registration change since this render begins an episode this receipt does not answer.
   function statusNow(): SandboxSettingsStatusNow {
-    if (episodeNow() !== episode.identity) return "pending";
+    if ((scope && !scope.current()) || episodeNow() !== episode.identity)
+      return "pending";
     if (supported !== true) return legacyReady ? "ready" : "pending";
     const current = cache.get<typeof query.data>(query.entryHash)?.state.data;
     if (current === undefined) return "pending";
@@ -179,6 +192,10 @@ export function sandboxSettingsEpisode(
 
 /** Cache identity fences both a prior mount's evidence and requests from an earlier wake. */
 function useSettingsEpisode(input: {
+  readonly scope: {
+    readonly identity: readonly unknown[];
+    readonly share: () => boolean;
+  } | null;
   readonly sandbox: SandboxSummary | null;
   readonly host: HostRegistrationFields | null;
   readonly userId: string | null;
@@ -193,15 +210,27 @@ function useSettingsEpisode(input: {
     { stamp: input.stamp, registrationEpoch: input.registrationEpoch },
   );
   const mountId = useId();
-  const [episode, setEpisode] = useState(() => ({ identity, generation: 0 }));
+  const scopeKey = JSON.stringify(input.scope?.identity);
+  const start = (generation: number) => ({
+    identity,
+    generation,
+    scopeKey,
+    shared: input.scope?.share() ? input.scope.identity : null,
+  });
+  const [episode, setEpisode] = useState(() => start(0));
   let current = episode;
-  if (episode.identity !== identity) {
-    current = { identity, generation: episode.generation + 1 };
+  if (episode.identity !== identity || episode.scopeKey !== scopeKey) {
+    current = start(episode.generation + 1);
     setEpisode(current);
   }
   return {
     awake,
     identity,
-    cacheIdentity: ["sandbox-settings", mountId, identity, current.generation],
+    cacheIdentity: current.shared ?? [
+      "sandbox-settings",
+      mountId,
+      identity,
+      current.generation,
+    ],
   };
 }

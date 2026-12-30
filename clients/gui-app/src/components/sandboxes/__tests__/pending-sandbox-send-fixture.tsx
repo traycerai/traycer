@@ -731,6 +731,8 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
   resolveNamedHostClient: () => ({
+    getRequestContextUserId: () =>
+      useAuthStore.getState().contextMetadata?.userId ?? null,
     request: () =>
       Promise.resolve(mocks.stagedReceipt ?? READY_SETTINGS_STATUS),
   }),

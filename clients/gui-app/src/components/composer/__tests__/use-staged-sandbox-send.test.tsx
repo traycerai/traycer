@@ -1,3 +1,4 @@
+import { LEGACY_READY_SETTINGS } from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import {
@@ -44,6 +45,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -59,7 +61,12 @@ import {
   type SandboxSummary,
   type SandboxVerbGesture,
 } from "@traycer/protocol/host/sandbox-control";
-import { useSetupAfter } from "@/hooks/sandboxes/use-sandbox-setup-held";
+import {
+  useSetupAfter,
+  recordSetupRead,
+  nextListRead,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
+import { useSandboxSettingsStatus } from "@/hooks/sandboxes/use-sandbox-settings-status";
 import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   offlineSandboxHost,
@@ -224,12 +231,36 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/host/binding-host-client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/binding-host-client")>()),
-  resolveNamedHostClient: () => ({
-    request: (method: string) =>
-      method === "environment.status"
-        ? mocks.environmentStatus()
-        : Promise.reject(new Error(`unexpected ${method}`)),
-  }),
+  resolveNamedHostClient: () => statusHostClient,
+}));
+const statusHostClient = vi.hoisted(() => {
+  const request = (method: string) =>
+    method === "environment.status"
+      ? mocks.environmentStatus()
+      : Promise.reject(new Error(`unexpected ${method}`));
+  return {
+    getActiveHostId: () => NEW_HOST,
+    getActiveHost: () => mocks.findById(NEW_HOST),
+    getRequestContextUserId: () => "user-1",
+    request,
+    requestWithSignal: request,
+  };
+});
+vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
+  useHostClientForHostId: () => statusHostClient,
+}));
+vi.mock("@/hooks/host/use-host-directory-entry", () => ({
+  useHostDirectoryEntry: (hostId: string | null) =>
+    hostId === NEW_HOST ? mocks.findById(hostId) : null,
+}));
+vi.mock("@/hooks/host/use-host-supports-method", () => ({
+  useHostMethodSupport: () => true,
+}));
+vi.mock("@/hooks/host/use-request-context-user-id", () => ({
+  useRequestContextUserId: () => "user-1",
+}));
+vi.mock("@/hooks/host/use-host-capability-probe", () => ({
+  useHostCapabilityProbe: () => ({ data: undefined }),
 }));
 vi.mock("@/lib/sandboxes/staged-sandbox-run", async (importOriginal) => ({
   ...(await importOriginal<
@@ -295,7 +326,8 @@ const hostBinding = vi.hoisted(() => {
     directory: { refresh: () => Promise.resolve(), findById: mocks.findById },
   };
 });
-vi.mock("@/lib/host", () => ({
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => hostBinding,
 }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
@@ -695,6 +727,94 @@ describe("useStagedSandboxSend's setup line", () => {
       expect(await deps.readSettings(NEW_HOST)).toBe("unsupported");
       expect(mocks.environmentStatus).toHaveBeenCalledTimes(2);
     });
+
+    it.each([
+      "in flight",
+      "answered",
+      "other environment",
+      "reconnected",
+      "superseded",
+    ] as const)(
+      "shares only the exact post-wake receipt with the mounted consumer (%s)",
+      async (mode) => {
+        const previousAuth = useAuthStore.getState();
+        onTestFinished(() => useAuthStore.setState(previousAuth, true));
+        useAuthStore.setState({
+          contextMetadata: { userId: "user-1", username: "user-1" },
+        });
+        const deps = runDeps();
+        const entry = sandboxHostEntry(NEW_HOST, null);
+        const sandbox = sandboxSummaryFixture({
+          id: "sbx-1",
+          hostId: NEW_HOST,
+          state: "awake",
+          guestConfigured: true,
+          phase: "ready",
+          lastTransitionAt: 7,
+          environmentId: "env-personal",
+        });
+        mocks.findById.mockImplementation((hostId) =>
+          hostId === NEW_HOST ? entry : null,
+        );
+        observeSandboxSetup([entry], new Set());
+        recordSetupRead([sandbox], nextListRead());
+
+        const asked = Promise.withResolvers<void>();
+        const answer = Promise.withResolvers<unknown>();
+        mocks.environmentStatus.mockImplementation(() => {
+          asked.resolve(undefined);
+          return answer.promise;
+        });
+        const runnerRead = deps.readSettings(NEW_HOST);
+        await asked.promise;
+
+        if (mode === "answered") {
+          answer.resolve(LEGACY_READY_SETTINGS);
+          await runnerRead;
+        }
+        if (mode === "reconnected") {
+          observeSandboxSetup(
+            [{ ...entry, websocketUrl: "wss://relay-e2.invalid/attach" }],
+            new Set(),
+          );
+          observeSandboxSetup([entry], new Set());
+        }
+        if (mode === "superseded") {
+          await deps.queryClient.invalidateQueries({
+            queryKey: hostQueryKeys.methodScope(NEW_HOST, "environment.status"),
+            refetchType: "none",
+          });
+        }
+        const observed =
+          mode === "other environment"
+            ? { ...sandbox, environmentId: "env-team" }
+            : sandbox;
+        const mounted = renderHook(
+          () => useSandboxSettingsStatus(observed, true),
+          {
+            wrapper: ({ children }) => (
+              <QueryClientProvider client={deps.queryClient}>
+                {children}
+              </QueryClientProvider>
+            ),
+          },
+        );
+        await act(async () => {
+          answer.resolve(LEGACY_READY_SETTINGS);
+          await runnerRead;
+        });
+        await waitFor(() => expect(mounted.result.current.ready).toBe(true));
+        expect(mounted.result.current.readyNow()).toBe(true);
+        expect(await runnerRead).toBe(
+          mode === "reconnected" || mode === "superseded"
+            ? null
+            : LEGACY_READY_SETTINGS,
+        );
+        expect(mocks.environmentStatus).toHaveBeenCalledTimes(
+          mode === "in flight" || mode === "answered" ? 1 : 2,
+        );
+      },
+    );
 
     it.each(["E1 -> E2", "E1 -> E2 -> E1"] as const)(
       "discards an in-flight settings answer when host registration moves %s during the read",

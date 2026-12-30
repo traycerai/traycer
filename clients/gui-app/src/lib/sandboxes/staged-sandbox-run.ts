@@ -1776,7 +1776,9 @@ function watchProgress({ started, deps }: SandboxSettlement) {
   const progress = Promise.withResolvers<RowTrigger>();
   let waiting = false;
   let registration = false;
-  let status = false;
+  let status: object | null = null;
+  const externalStatus = () =>
+    status && !setup.setupFor(hostId)?.proof?.has(status);
   let stamp: number | undefined;
   const returned = () => {
     registration = true;
@@ -1805,7 +1807,7 @@ function watchProgress({ started, deps }: SandboxSettlement) {
       event.query.getObserversCount() > 0 &&
       matchQuery({ queryKey }, event.query)
     ) {
-      status = true;
+      status = event.query.state;
       if (waiting) progress.resolve("status");
     }
   });
@@ -1826,7 +1828,9 @@ function watchProgress({ started, deps }: SandboxSettlement) {
         dialableHostEndpoint(deps.directory.findById(hostId)) !== null
       )
         return "stamp";
-      if (status && trigger !== "status" && reason !== "host") return "status";
+      // An observed query can now be the runner's own first check.
+      if (externalStatus() && trigger !== "status" && reason !== "host")
+        return "status";
       waiting = true;
       return (await Promise.race([pause(reason), progress.promise])) ?? "sleep";
     },

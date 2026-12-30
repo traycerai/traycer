@@ -1,3 +1,7 @@
+import {
+  runnerStatus,
+  canJoinStatus,
+} from "@/hooks/sandboxes/post-wake-status";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import {
   observeHostDirectory,
@@ -216,6 +220,16 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
                 hostId,
                 entryBefore,
               );
+              const sharing = runnerStatus(
+                {
+                  binding,
+                  host: entryBefore,
+                  client: queryClient,
+                  userId,
+                  epoch: startedRegistration.epoch,
+                },
+                hostId,
+              );
               const requestSettings = async () => {
                 const entryAtSend = binding.directory.findById(hostId) ?? null;
                 const sendRegistration = observeHostRegistration(
@@ -232,13 +246,26 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
                 }
                 const client = resolveNamedHostClient(binding, hostId);
                 if (client === null) throw new Error("Host unavailable");
-                return client.request("environment.status", {});
+                if (
+                  sharing &&
+                  (!sharing.current() ||
+                    client.getRequestContextUserId() !== userId)
+                )
+                  throw new Error("Settings session changed");
+                const result = await client.request("environment.status", {});
+                if (
+                  sharing &&
+                  (!sharing.current() ||
+                    !canJoinStatus(queryClient, sharing.key))
+                )
+                  throw new Error("Settings read superseded");
+                return result;
               };
               const answer = await queryClient
                 .fetchQuery(
                   queryOptions({
                     // A staged wake must not join a status read begun before it.
-                    queryKey: [
+                    queryKey: sharing?.key ?? [
                       ...hostQueryKeys.method<
                         HostRpcRegistry,
                         "environment.status"
@@ -276,6 +303,8 @@ function useStagedSandboxRunDeps(): StagedSandboxRunDeps | null {
               ) {
                 return null;
               }
+              if (sharing && (!sharing.current() || !sharing.accept(answer)))
+                return null;
               return answer;
             },
             wake: (hostId: string, gesture: SandboxVerbGesture) =>
