@@ -1,5 +1,6 @@
 import {
   CONTEXT_USAGE_REGION,
+  MESSAGE_BUTTONS_REGION,
   MINIMAP_REGION,
   THINKING_REGION,
   TIMESTAMPS_REGION,
@@ -48,7 +49,7 @@ import type { RegionId } from "@/lib/layout/region-id";
  * entries.
  *
  * An index rather than a table: each surface states its own regions in its own
- * file, and this map is where the thirty are joined so a caller holding
+ * file, and this map is where the regions are joined so a caller holding
  * an id can look one up. A region missing from here is a compile error, which is
  * what keeps the five per-surface files from drifting into a partial registry.
  *
@@ -61,11 +62,12 @@ export const LAYOUT_REGIONS: {
   tracyTab: TRACY_TAB_REGION,
   usageLimits: USAGE_LIMITS_REGION,
   resourceMonitor: RESOURCE_MONITOR_REGION,
-  // The transcript's own three in the order a turn draws them, then the
+  // The transcript's regions in the order a turn draws them, then the
   // two readings at its edges; the Chat area lists them in this order.
   toolActivity: TOOL_ACTIVITY_REGION,
   thinking: THINKING_REGION,
   timestamps: TIMESTAMPS_REGION,
+  messageButtons: MESSAGE_BUTTONS_REGION,
   minimap: MINIMAP_REGION,
   contextUsage: CONTEXT_USAGE_REGION,
   messageQueue: MESSAGE_QUEUE_REGION,

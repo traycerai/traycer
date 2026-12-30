@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -163,6 +164,18 @@ export function createFixtureSessionHostClient(input: {
 
 /** Renders `page` at `/` under a memory router into the page's `#root`. */
 export function mountFixturePage(page: () => ReactNode): void {
+  const messageButtons = new URLSearchParams(window.location.search).get(
+    "messageButtons",
+  );
+  if (
+    messageButtons === "above" ||
+    messageButtons === "beside" ||
+    messageButtons === "below"
+  ) {
+    useLayoutStore
+      .getState()
+      .setRegionValues("messageButtons", { position: messageButtons });
+  }
   const rootRoute = createRootRoute({ component: page });
   const indexRoute = createRoute({
     getParentRoute: () => rootRoute,

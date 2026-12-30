@@ -70,6 +70,7 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
   toolActivity: { size: "chip" },
   thinking: { shown: "shown", size: "chip" },
   timestamps: { shown: "shown" },
+  messageButtons: { position: "above" },
   // Every composer element that can fold ships as its chip, which keeps every
   // verb the full row has. Detailed spells them out.
   messageQueue: { size: "chip" },
@@ -228,6 +229,7 @@ export function effectiveLayoutValues(
     toolActivity: { ...base.toolActivity, ...overrides.toolActivity },
     thinking: { ...base.thinking, ...overrides.thinking },
     timestamps: { ...base.timestamps, ...overrides.timestamps },
+    messageButtons: { ...base.messageButtons, ...overrides.messageButtons },
     messageQueue: { ...base.messageQueue, ...overrides.messageQueue },
     runningAgents: { ...base.runningAgents, ...overrides.runningAgents },
     changedFiles: { ...base.changedFiles, ...overrides.changedFiles },
