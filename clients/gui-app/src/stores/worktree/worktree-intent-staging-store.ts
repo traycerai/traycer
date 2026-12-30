@@ -11,6 +11,7 @@ import {
   accountPreferenceStorage,
   accountPreferencesServedByMainProcess,
   applyAccountWrite,
+  captureAccountWriteLifetime,
   withPreferenceOperation,
   withPreferenceOperationOutcome,
   type PreferenceSendResult,
@@ -71,15 +72,8 @@ import {
  * host there are no resolved folders to pick), and exists so a surface can key
  * a slot before its host settles.
  *
- * MOST `owner` slots' `ownerId` implies one host for life, so their host
- * segment is redundant for isolation - it is carried anyway so the purge can
- * scope by host without asking each slot's owner which host it belongs to.
- *
- * The fork-chat scratch slot is the exception, and the reason this is worded as
- * "most" rather than "every": the fork dialog lets the user retarget another
- * machine while it is open, so that slot's host is a live choice rather than a
- * property of its owner, and the segment is its ONLY isolation. Treat a new
- * scratch slot as this case unless its owner id is minted per host.
+ * A moved chat keeps its owner id across computers. The host segment also
+ * isolates fork choices while the person switches the target computer.
  */
 export type WorktreeStagingKey =
   | {
@@ -136,13 +130,6 @@ export function newConversationModalStagingKey(
  * Scratch slot for the fork-chat dialog, which configures a worktree for a chat
  * that does not exist yet (its id is minted on submit). Scoped by the epic the
  * fork lands in, so folders staged for one epic never show in another.
- *
- * This is the one `owner` slot whose host segment is NOT redundant. The type's
- * own doc notes that an `ownerId` usually implies one host for life — true of
- * every other owner slot, and false here: the fork dialog lets the user retarget
- * another machine while it is open, so this slot's host is a live choice rather
- * than a property of its owner. The host coordinate is what keeps folders staged
- * against one machine out of a submit against another.
  */
 export function pendingForkChatStagingKey(
   hostId: string | null,
@@ -1979,6 +1966,38 @@ export function applyWorktreeStagingWrite(
   return applyAccountWrite(lifetime, () => {
     write(useWorktreeIntentStagingStore.getState());
   });
+}
+
+/** A choice left from a previous stay must not override the move on first send. */
+export function captureMovedChatStaging(input: {
+  readonly epicId: string;
+  readonly chatId: string;
+  readonly targetHostId: string;
+}): (() => void) | null {
+  const key: WorktreeStagingKey = {
+    surface: "owner",
+    hostId: input.targetHostId,
+    epicId: input.epicId,
+    ownerKind: "chat",
+    ownerId: input.chatId,
+  };
+  const slot = worktreeStagingKeyString(key);
+  const observed = useWorktreeIntentStagingStore.getState();
+  if (observed.intentByKey[slot] === undefined) return null;
+  const release = guardedStagingSet(observed, slot, null, null);
+  const revision = stagedWorktreeIntentRevision(key);
+  const lifetime = captureAccountWriteLifetime();
+  return () => {
+    applyWorktreeStagingWrite(lifetime, () => {
+      if (stagedWorktreeIntentRevision(key) !== revision) return;
+      // Another window may have changed or consumed the pick during the move.
+      stageOperation(
+        release,
+        (state) => clearStagingSlots(state, [slot]),
+        null,
+      );
+    });
+  };
 }
 
 /**

@@ -81,7 +81,14 @@ export interface NumberedChatStay {
   readonly ownerEpoch: number;
 }
 
+interface ChatArrival {
+  readonly targetHostId: string;
+  readonly release: () => void;
+  readonly streamSeen: boolean;
+}
+
 interface NumberedChatMove {
+  readonly arrival: ChatArrival | null;
   readonly press: number;
   readonly operationId: string;
   /** Only a numbered answer can make records override the ordinary owner lookup. */
@@ -150,6 +157,7 @@ function useMoveSubscription(epicId: string | null, chatId: string) {
  * host on its own route until the live stream arrives or the move clears.
  */
 export function beginChatLiveMove(input: {
+  readonly onArrival?: (() => void) | null;
   readonly epicId: string;
   readonly chatId: string;
   readonly operationId?: string | null;
@@ -171,6 +179,14 @@ export function beginChatLiveMove(input: {
     numbered.set(input.chatId, {
       press,
       operationId,
+      arrival:
+        input.onArrival && input.sourceHostId !== input.targetHostId
+          ? {
+              targetHostId: input.targetHostId,
+              release: input.onArrival,
+              streamSeen: false,
+            }
+          : null,
       answered: previous?.answered ?? false,
       waitEnded: false,
       confirmed: previous?.confirmed ?? null,
@@ -327,6 +343,27 @@ export function completeChatLiveMoveRequest(input: {
   notify(input.epicId, key);
 }
 
+// An open stream can prove arrival even if the RPC answer was lost.
+// Either can arrive first, and the stream may already have removed the banner.
+function endNumberedWait(
+  epicId: string,
+  chatId: string,
+  operationId: string | null | undefined,
+  outcomeUnknown: boolean,
+): void {
+  const numbered = taskMoves.get(epicId)?.numbered;
+  const move = numbered?.get(chatId);
+  if (!numbered || !move || move.operationId !== operationId) return;
+  const ended = { ...move, waitEnded: true, pending: null };
+  if (outcomeUnknown && move.arrival?.streamSeen)
+    finishArrival(numbered, chatId, ended);
+  else
+    numbered.set(chatId, {
+      ...ended,
+      arrival: outcomeUnknown ? move.arrival : null,
+    });
+}
+
 /**
  * Releases the destination host hold and records a clean inline failure state
  * with retry/change-host actions when a live move fails.
@@ -335,6 +372,7 @@ export function completeChatLiveMoveRequest(input: {
  * or a move the user already dismissed.
  */
 export function failChatLiveMove(input: {
+  readonly outcomeUnknown?: boolean;
   readonly epicId: string;
   readonly chatId: string;
   readonly operationId?: string | null;
@@ -346,8 +384,13 @@ export function failChatLiveMove(input: {
 }): void {
   const key = keyOf(input.epicId, input.chatId);
   const existing = entries.get(key);
+  endNumberedWait(
+    input.epicId,
+    input.chatId,
+    input.operationId,
+    input.outcomeUnknown === true,
+  );
   if (!matchesOperation(existing, input.operationId)) return;
-  endPendingChatMove(input.epicId, input.chatId, input.operationId);
   existing?.releaseHostHold?.();
   entries.set(key, {
     state: {
@@ -380,6 +423,22 @@ export function settleChatLiveMoveFromStream(
   if (failure !== null) {
     failChatLiveMove({ ...move, errorMessage: failure.reason });
     return;
+  }
+  const numbered = taskMoves.get(epicId)?.numbered;
+  const current = numbered?.get(chatId);
+  if (
+    numbered &&
+    current &&
+    current.operationId === move.operationId &&
+    current.arrival?.targetHostId === targetHostId
+  ) {
+    if (move.accepted || move.phase === "failed")
+      finishArrival(numbered, chatId, current);
+    else
+      numbered.set(chatId, {
+        ...current,
+        arrival: { ...current.arrival, streamSeen: true },
+      });
   }
   clearChatLiveMove(epicId, chatId);
   clearMovedChatStreamFailures({
@@ -434,10 +493,7 @@ export function endPendingChatMove(
   chatId: string,
   operationId: string | null | undefined,
 ): void {
-  const numbered = taskMoves.get(epicId)?.numbered;
-  const move = numbered?.get(chatId);
-  if (move === undefined || move.operationId !== operationId) return;
-  numbered?.set(chatId, { ...move, waitEnded: true, pending: null });
+  endNumberedWait(epicId, chatId, operationId, false);
 }
 
 /** The numbered wait can outlive the destination's move banner. */
@@ -523,6 +579,45 @@ export function readNumberedChatMove(
   return taskMoves.get(epicId)?.numbered.get(chatId);
 }
 
+function finishArrival(
+  numbered: Map<string, NumberedChatMove>,
+  chatId: string,
+  move: NumberedChatMove,
+): void {
+  numbered.set(chatId, { ...move, arrival: null });
+  move.arrival?.release();
+}
+
+/** The record and answer can arrive in either order. Only the same stay confirms the move. */
+function reconcileArrival(
+  numbered: Map<string, NumberedChatMove>,
+  chatId: string,
+  move: NumberedChatMove & { readonly confirmed: NumberedChatStay },
+  answer: NumberedChatStay,
+): boolean {
+  const record = move.confirmed;
+  const matches =
+    record.ownerEpoch === answer.ownerEpoch &&
+    record.ownerHostId === answer.ownerHostId;
+  if (matches && record.ownerUserId === answer.ownerUserId)
+    finishArrival(numbered, chatId, move);
+  else numbered.set(chatId, { ...move, arrival: null });
+  return matches;
+}
+
+// An already-moved reply opens the chat too, but it did not apply this press.
+function answeredMove(
+  move: NumberedChatMove,
+  stay: NumberedChatStay,
+  redirected: boolean,
+): NumberedChatMove {
+  const arrival =
+    !redirected && move.arrival?.targetHostId === stay.ownerHostId
+      ? move.arrival
+      : null;
+  return { ...move, answered: true, arrival };
+}
+
 /** A successful reply can promise a future stay or state an existing one. */
 export function recordNumberedChatAnswer(input: {
   readonly epicId: string;
@@ -531,6 +626,7 @@ export function recordNumberedChatAnswer(input: {
   readonly press: number;
   readonly stay: NumberedChatStay;
   readonly confirmed: boolean;
+  readonly redirected?: boolean;
 }): boolean {
   const { epicId, chatId, operationId, press, stay, confirmed } = input;
   const numbered = taskMoves.get(epicId)?.numbered;
@@ -541,25 +637,25 @@ export function recordNumberedChatAnswer(input: {
     move.operationId !== operationId
   )
     return false;
-  const answered = { ...move, answered: true };
+  const answered = answeredMove(move, stay, input.redirected === true);
   if (!confirmed && move.waitEnded) {
     numbered.set(chatId, answered);
     return false;
   }
   const prior = move.confirmed;
-  if (prior !== null && prior.ownerEpoch >= stay.ownerEpoch) {
-    numbered.set(chatId, answered);
-    return (
-      prior.ownerEpoch === stay.ownerEpoch &&
-      prior.ownerHostId === stay.ownerHostId
+  if (prior !== null && prior.ownerEpoch >= stay.ownerEpoch)
+    return reconcileArrival(
+      numbered,
+      chatId,
+      { ...answered, confirmed: prior },
+      stay,
     );
-  }
-  numbered.set(
-    chatId,
-    confirmed
-      ? { ...answered, confirmed: stay, pending: null }
-      : { ...answered, pending: { ...stay, press } },
-  );
+  const next = confirmed
+    ? { ...answered, confirmed: stay, pending: null }
+    : { ...answered, pending: { ...stay, press } };
+  if (confirmed || answered.arrival?.streamSeen)
+    finishArrival(numbered, chatId, next);
+  else numbered.set(chatId, next);
   return true;
 }
 
@@ -574,12 +670,12 @@ export function observeNumberedChatRecord(
   if (numbered === undefined || move === undefined) return;
   const { confirmed, pending } = move;
   if (confirmed !== null && confirmed.ownerEpoch >= stay.ownerEpoch) return;
-  numbered.set(chatId, {
-    ...move,
-    confirmed: stay,
-    pending:
-      pending !== null && pending.ownerEpoch > stay.ownerEpoch ? pending : null,
-  });
+  const observed = { ...move, confirmed: stay };
+  if (pending === null || pending.ownerEpoch > stay.ownerEpoch) {
+    numbered.set(chatId, observed);
+    return;
+  }
+  reconcileArrival(numbered, chatId, { ...observed, pending: null }, pending);
 }
 
 /** Records an unnumbered owner host for ordinary redirects and legacy moves. */

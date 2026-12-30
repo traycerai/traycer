@@ -8,7 +8,10 @@ import {
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
-import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  mayHaveReachedHost,
+  type HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { hostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -42,6 +45,7 @@ import { wakeSandboxOnPickAndReach } from "@/lib/sandboxes/sandbox-wake";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
+import { captureMovedChatStaging } from "@/stores/worktree/worktree-intent-staging-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
@@ -369,6 +373,7 @@ export function useChatMove(args: {
             press: variables.press,
             stay: { ownerHostId, ownerUserId, ownerEpoch },
             confirmed: answer.kind !== "accepted",
+            redirected: answer.kind === "refused",
           })
         ) {
           clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
@@ -471,6 +476,7 @@ export function useChatMove(args: {
           toastFromHostError(error, `Couldn't continue this ${noun} here.`);
         }
         failChatLiveMove({
+          outcomeUnknown: mayHaveReachedHost(error),
           epicId,
           chatId,
           operationId: variables.operationId,
@@ -492,6 +498,7 @@ export function useChatMove(args: {
       // An id is sent once: a press after a lost answer is a new request.
       const operationId = crypto.randomUUID();
       const press = beginChatLiveMove({
+        onArrival: captureMovedChatStaging({ epicId, chatId, targetHostId }),
         epicId,
         chatId,
         operationId,

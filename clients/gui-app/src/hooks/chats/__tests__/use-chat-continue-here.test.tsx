@@ -1,3 +1,9 @@
+import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
+import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import {
+  createLegacyChatSessionHarness,
+  emitLegacySnapshot,
+} from "@/stores/chats/__tests__/chat-session-test-support";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import { writeTransferDraft } from "@/lib/drafts/__tests__/chat-transfer-draft.fixture";
@@ -57,6 +63,8 @@ import {
   failChatLiveMove,
   getChatLiveMove,
   readNumberedChatMove,
+  observeNumberedChatRecord,
+  settleChatLiveMoveFromStream,
   resetChatLiveMovesForTests,
 } from "@/lib/chats/chat-live-move-state";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -103,6 +111,11 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import {
+  readStagedWorktreeIntent,
+  useWorktreeIntentStagingStore,
+  type WorktreeStagingKey,
+} from "@/stores/worktree/worktree-intent-staging-store";
 import { chatMoveClient, MOVED_STAY } from "./chat-move-hosts-fixture";
 
 /**
@@ -117,6 +130,17 @@ const TARGET_HOST_ID = "host-target";
 const MOVED_TO_HOST_ID = "host-elsewhere";
 const VIEWER_ID = "viewer-1";
 const OPERATION_ID = "5f0b1d1e-5c3a-4a55-9b52-2f1e0c9a7d11";
+const SOURCE_STAGING_KEY: WorktreeStagingKey = {
+  surface: "owner",
+  hostId: SOURCE_HOST_ID,
+  epicId: "epic-1",
+  ownerKind: "chat",
+  ownerId: "chat-1",
+};
+const TARGET_STAGING_KEY: WorktreeStagingKey = {
+  ...SOURCE_STAGING_KEY,
+  hostId: TARGET_HOST_ID,
+};
 
 const harness = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
@@ -234,6 +258,7 @@ beforeEach(() => {
   harness.client = null;
   harness.clientHostIds.length = 0;
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useWorktreeIntentStagingStore.getState().resetForTests();
   queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
   });
@@ -242,6 +267,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useWorktreeIntentStagingStore.getState().resetForTests();
   resetChatLiveMovesForTests();
   __getChatSessionRegistryForTests().disposeAll();
 });
@@ -289,7 +315,167 @@ describe("a move in flight", () => {
     ],
   };
 
+  it.each([
+    ["an explicit Local choice", selectedFolder],
+    ["no supplied folder choice", undefined],
+  ] as const)(
+    "clears the destination's prior staged worktree after a successful move with %s",
+    async (_label, worktreeIntent) => {
+      const stale: WorktreeIntent = {
+        entries: [
+          {
+            kind: "worktree",
+            workspacePath: "/work/app",
+            repoIdentifier: null,
+            isPrimary: true,
+            scripts: null,
+            branch: {
+              type: "new",
+              name: "stale-after-move",
+              source: "main",
+              carryUncommittedChanges: false,
+            },
+          },
+        ],
+      };
+      const sourceStage = newWorktree("source-only");
+      useWorktreeIntentStagingStore
+        .getState()
+        .stageIntent(TARGET_STAGING_KEY, stale);
+      useWorktreeIntentStagingStore
+        .getState()
+        .stageIntent(SOURCE_STAGING_KEY, sourceStage);
+
+      const ready = { ...accepted, kind: "ready" } as const;
+      harness.client = Object.assign(clientAnswering(ready), {
+        requestWithSignalRequiringHostMethodVersion: () =>
+          Promise.resolve(ready),
+      });
+      const view = renderHook(() => useMoveToTarget(worktreeIntent), {
+        wrapper,
+      });
+      act(() => view.result.current.move());
+      await waitFor(() => expect(harness.closed).toHaveBeenCalledTimes(1));
+      const identity = {
+        ...destination,
+        snapshotHostId: TARGET_HOST_ID,
+        userId: VIEWER_ID,
+      };
+      const session = createLegacyChatSessionHarness(identity);
+      onTestFinished(() => session.handle.dispose());
+      emitLegacySnapshot(session.callbacks(), identity, {
+        pendingFallback: undefined,
+        pendingReturn: undefined,
+      });
+      const content = {
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "hello" }] },
+        ],
+      };
+      session.handle.store.getState().sendMessage({
+        content: sendable(content),
+        sender: { type: "user", userId: VIEWER_ID },
+        settings: PRESTART_SETTINGS,
+        attachments: buildAttachmentsFromJSONContent(content),
+        deliveryPolicy: "auto",
+        restore: { content, browserAnnotations: [] },
+      });
+      const frame = session.sent.at(-1);
+      if (frame?.kind !== "send") throw new Error("Expected a send frame");
+      expect(frame.worktreeIntent).toBeNull();
+      expect(readStagedWorktreeIntent(SOURCE_STAGING_KEY)).toEqual(sourceStage);
+
+      const nextChoice = newWorktree("chosen-after-move");
+      useWorktreeIntentStagingStore
+        .getState()
+        .stageIntent(TARGET_STAGING_KEY, nextChoice);
+      const move = getChatLiveMove(destination.epicId, destination.chatId);
+      if (!move) throw new Error("Expected the destination stream to settle");
+      settleChatLiveMoveFromStream(move, null);
+      expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toEqual(nextChoice);
+    },
+  );
+
+  it("keeps a newer pick made while a move is finishing", async () => {
+    const staging = useWorktreeIntentStagingStore.getState();
+    staging.stageIntent(TARGET_STAGING_KEY, newWorktree("prior"));
+    const reply = heldReply();
+    const view = renderMove();
+    act(() => view.result.current.move());
+    const next = newWorktree("newer");
+    staging.stageIntent(TARGET_STAGING_KEY, next);
+    reply.resolve({ ...accepted, kind: "ready" });
+    await waitFor(() => expect(harness.closed).toHaveBeenCalledOnce());
+    expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toEqual(next);
+  });
+
+  it("waits for the answer when a live destination stream opens first", async () => {
+    const stale = newWorktree("prior");
+    useWorktreeIntentStagingStore
+      .getState()
+      .stageIntent(TARGET_STAGING_KEY, stale);
+    const reply = heldReply();
+    const view = renderMove();
+    act(() => view.result.current.move());
+    const move = getChatLiveMove(destination.epicId, destination.chatId);
+    if (!move) throw new Error("Expected an active move");
+    settleChatLiveMoveFromStream(move, null);
+    expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toEqual(stale);
+    reply.resolve(accepted);
+    await waitFor(() => expect(harness.closed).toHaveBeenCalledOnce());
+    expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toBeNull();
+  });
+
+  it.each(["before", "after"])(
+    "waits for the destination record arriving %s acceptance",
+    async (order) => {
+      const stale = newWorktree("stale");
+      useWorktreeIntentStagingStore
+        .getState()
+        .stageIntent(TARGET_STAGING_KEY, stale);
+      const reply = heldReply();
+      const view = renderMove();
+      act(() => view.result.current.move());
+      const confirm = () =>
+        observeNumberedChatRecord("epic-1", "chat-1", accepted);
+      if (order === "before") confirm();
+      expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toEqual(stale);
+      reply.resolve(accepted);
+      await waitFor(() => expect(harness.closed).toHaveBeenCalledOnce());
+      if (order === "after") {
+        expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toEqual(stale);
+        confirm();
+      }
+      expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toBeNull();
+    },
+  );
+
+  it.each([TARGET_HOST_ID, MOVED_TO_HOST_ID])(
+    "keeps staged choices when another press already moved the chat to %s",
+    async (ownerHostId) => {
+      const staged = newWorktree("prior");
+      useWorktreeIntentStagingStore
+        .getState()
+        .stageIntent(TARGET_STAGING_KEY, staged);
+      await pressContinue({
+        kind: "refused",
+        reason: "already-moved",
+        ownerHostId,
+        ...MOVED_STAY,
+      });
+      const move = getChatLiveMove(destination.epicId, destination.chatId);
+      if (!move) throw new Error("Expected a redirect");
+      settleChatLiveMoveFromStream(move, null);
+      expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toEqual(staged);
+    },
+  );
+
   it("leaves a rejected folder choice open for correction before handover", async () => {
+    const staged = newWorktree("earlier-stay");
+    useWorktreeIntentStagingStore
+      .getState()
+      .stageIntent(TARGET_STAGING_KEY, staged);
     harness.client = Object.assign(clientAnswering(accepted), {
       requestWithSignalRequiringHostMethodVersion: () =>
         Promise.reject(rpcError("E_INVALID_ARGUMENT")),
@@ -301,6 +487,7 @@ describe("a move in flight", () => {
     await waitFor(() => expect(result.current.rejectedFolders).toBe(true));
     expect(harness.closed).not.toHaveBeenCalled();
     expect(getChatLiveMove("epic-1", "chat-1")).toBeNull();
+    expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toEqual(staged);
   });
 
   const imported: WorktreeIntent = {
@@ -425,7 +612,11 @@ describe("a move in flight", () => {
     expect(second.operationId).not.toBe(first.operationId);
   });
 
-  it("reports a lost connection without waiting for the worktree timeout", async () => {
+  it("reports a lost connection and releases the previous pick only on live recovery", async () => {
+    const staged = newWorktree("before-disconnect");
+    useWorktreeIntentStagingStore
+      .getState()
+      .stageIntent(TARGET_STAGING_KEY, staged);
     const failure = new HostTransportFailureError({
       code: "RPC_ERROR",
       message: "Connection dropped",
@@ -447,12 +638,22 @@ describe("a move in flight", () => {
       failure,
       expect.any(String),
     );
+    expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toEqual(staged);
+    const move = getChatLiveMove(destination.epicId, destination.chatId);
+    if (!move) throw new Error("Expected the failed move");
+    settleChatLiveMoveFromStream(move, null);
+    expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toBeNull();
   });
 
   it.each(["snapshot", "failed"] as const)(
     "settles from the warm destination stream after the tile closes (%s)",
     async (outcome) => {
+      const stale = newWorktree("prior-stay");
+      useWorktreeIntentStagingStore
+        .getState()
+        .stageIntent(TARGET_STAGING_KEY, stale);
       await pressContinue(accepted);
+      expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toEqual(stale);
       const registry = getChatSessionRegistry();
       const streams: ChatStreamCallbacks[] = [];
       const chat = registry.acquire(
@@ -497,6 +698,9 @@ describe("a move in flight", () => {
       const move = getChatLiveMove(destination.epicId, destination.chatId);
       noteHostListRead(TARGET_HOST_ID, destination.epicId, new Set());
       expect(isChatContinuingOnItsHost(destination)).toBe(false);
+      expect(readStagedWorktreeIntent(TARGET_STAGING_KEY)).toEqual(
+        outcome === "snapshot" ? null : stale,
+      );
       if (outcome === "snapshot") expect(move).toBeNull();
       else {
         expect(move?.phase).toBe("failed");
