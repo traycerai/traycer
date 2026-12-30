@@ -3361,6 +3361,29 @@ function waitingForTurnDecision(state: ChatSessionState): boolean {
   );
 }
 
+// The ACK releases the next send in this session. Keep the saved retry
+// for recovery until the host shows that it delivered the message.
+function retryAcknowledged(
+  state: Pick<ChatSessionState, "acceptedActions" | "pendingUserMessages">,
+  message: UnsentMessage,
+): boolean {
+  const id = message.unconfirmedActionId;
+  if (!id || message.reason !== null || message.editing) return false;
+  if (Object.hasOwn(state.acceptedActions, id)) {
+    const accepted = state.acceptedActions[id];
+    return (
+      accepted.action === "send" && accepted.messageId === message.messageId
+    );
+  }
+  // A pending transcript row can outlive the accepted action.
+  return state.pendingUserMessages.some(
+    (row) =>
+      row.hostAcknowledged &&
+      row.clientActionId === id &&
+      row.messageId === message.messageId,
+  );
+}
+
 function reconnectRelease(input: {
   readonly first: ParkedEvictedSend;
   readonly waitingForEarlier: boolean;
@@ -8604,6 +8627,7 @@ function useChatTileSessionViewModel(
         message.epicId === currentEpicId &&
         message.chatId === node.id &&
         !message.spoken &&
+        !retryAcknowledged(state, message) &&
         !parkedEvictedSends?.some(
           ({ row }) => row.messageId === message.messageId,
         ),
