@@ -3,7 +3,11 @@ title: "Webhook"
 description: "Give a bot a webhook address, test a POST request, and check whether a delivery reached the bot."
 ---
 
+import BotNeedsPersonal from "/snippets/bot-needs-personal.mdx";
+
 Use a webhook when another service can send an HTTP POST request. For example, a build service can tell a bot that a build failed. Give each webhook a name so you can tell the senders apart.
+
+<BotNeedsPersonal />
 
 <Steps>
   <Step title="Create the webhook">
@@ -17,7 +21,7 @@ Use a webhook when another service can send an HTTP POST request. For example, a
   </Step>
 </Steps>
 
-## If a Request Doesn't Arrive
+## If a request doesn't arrive
 
 Check that the sender uses POST, that the request fits within 1 MB, and that the key matches. If the webhook uses **The tool’s own secret**, test from the sending service. Under **Recent requests**, look for **Paused** or a reason such as **Wrong key**, **Not a POST** or **Over 1 MB**.
 
