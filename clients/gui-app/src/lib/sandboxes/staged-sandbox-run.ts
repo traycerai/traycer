@@ -58,6 +58,8 @@ import {
 } from "@/lib/sandboxes/pending-stage-storage";
 import {
   dropSandboxCreateTiming,
+  recordLandingPost,
+  sandboxTimingNow,
   finishSandboxCreateTiming,
   recordStartTiming,
   markSandboxCreate,
@@ -1608,7 +1610,9 @@ function createSandbox(
           pendingId === null
             ? undefined
             : draftCreates.get(run.clientRequestId);
+        let joinedAt: number | null = null;
         if (draft !== undefined) {
+          joinedAt = sandboxTimingNow();
           if (
             !sandboxSessionCurrent(draft.session, auth) ||
             !jsonValuesEqual(draft.request, request)
@@ -1627,7 +1631,19 @@ function createSandbox(
             rememberDraftCreate(run, request, answer);
           result = await answer;
         } else result = await auth.createSandbox(request);
-        if (result.kind === "ok") missingRowAfter = sandboxListReadBoundary();
+        if (result.kind === "ok") {
+          missingRowAfter = sandboxListReadBoundary();
+          if (
+            pendingId === run.clientRequestId &&
+            result.httpTiming !== undefined
+          )
+            recordLandingPost(
+              pendingId,
+              readStagedSandbox(run.surfaceKey),
+              result.httpTiming,
+              joinedAt,
+            );
+        }
         return result;
       },
       onSettled: (result) => {

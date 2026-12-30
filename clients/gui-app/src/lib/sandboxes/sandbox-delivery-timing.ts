@@ -1,3 +1,4 @@
+import type { SandboxCreateHttpTiming } from "@traycer-clients/shared/host-client/sandbox-control";
 import { appLogger } from "@/lib/logger";
 import type { PendingSendFacts } from "@/lib/sandboxes/pending-sandbox-send-transition";
 import type { StartTiming } from "./new-sandbox-start";
@@ -72,6 +73,7 @@ interface SandboxDelivery {
     | "executable"
     | Exclude<AgentGate, "waiting" | "pending-executable">;
   start?: StartTiming;
+  landing?: LandingStart;
   readonly startedAt: number;
   /** When each step was first reached, in ms since the start. */
   readonly reached: Map<SandboxDeliveryStep, number>;
@@ -143,6 +145,12 @@ export function markSandboxDeliveryReadiness(
   markSandboxDelivery(pendingId, "handoff");
   const delivery = deliveries.get(pendingId);
   const lineage = stagedSandboxLineage(stage);
+  const landing = landingStarts.get(lineage);
+  if (delivery && landing) {
+    landing.readyAt = readNow();
+    delivery.landing = landing;
+    landingStarts.delete(lineage);
+  }
   const timing = starts.get(lineage);
   if (delivery && timing) {
     delivery.start = timing;
@@ -180,6 +188,11 @@ export function finishSandboxDelivery(
   const delivery = deliveries.get(pendingId);
   if (delivery === undefined) return;
   deliveries.delete(pendingId);
+  const landing = delivery.landing;
+  if (landing && outcome === "delivered") {
+    const deliveredAt = readNow();
+    setTimeout(() => emitLandingStart(landing, deliveredAt), 0);
+  }
   appLogger.info("[sandbox-delivery]", {
     pendingId,
     outcome,
@@ -258,6 +271,53 @@ type SandboxCreateStep =
 interface SandboxCreateTiming {
   readonly startedAt: number;
   readonly reached: Map<SandboxCreateStep | "catalogue", number>;
+}
+
+// Keep the press and the actual HTTP exchange with the same stage lineage
+// as readiness. Abandoned stages take their measurements with them.
+interface LandingStart {
+  readonly create: SandboxCreateTiming;
+  readonly http: SandboxCreateHttpTiming;
+  readonly joinedAt: number | null;
+  readyAt: number | null;
+}
+const landingStarts = new WeakMap<StagedSandboxLineage, LandingStart>();
+
+export function recordLandingPost(
+  pendingId: string,
+  stage: StagedSandbox | null,
+  http: SandboxCreateHttpTiming,
+  joinedAt: number | null,
+): void {
+  const create = creates.get(pendingId);
+  if (stage === null || !create?.reached.has("handed")) return;
+  landingStarts.set(stagedSandboxLineage(stage), {
+    create,
+    http,
+    joinedAt,
+    readyAt: null,
+  });
+}
+
+function emitLandingStart(start: LandingStart, deliveredAt: number): void {
+  const { create, http, joinedAt, readyAt } = start;
+  const { reached, startedAt } = create;
+  const pressEpoch = performance.timeOrigin + startedAt;
+  appLogger.info("[sandbox-press]", {
+    pressMs: 0,
+    handoffMs: reached.get("handed") ?? null,
+    httpIssueMs: Math.round(http.issuedAt - pressEpoch),
+    accepted202Ms:
+      http.acceptedAt === null
+        ? null
+        : Math.round(http.acceptedAt - pressEpoch),
+    flushMs: reached.get("draftFlushed") ?? null,
+    taskCommitMs: reached.get("taskCreated") ?? null,
+    driverMs: reached.get("run") ?? null,
+    joinMs: joinedAt === null ? null : Math.round(joinedAt - startedAt),
+    readyMs: readyAt === null ? null : Math.round(readyAt - startedAt),
+    deliveredMs: Math.round(deliveredAt - startedAt),
+  });
 }
 
 const creates = new Map<string, SandboxCreateTiming>();

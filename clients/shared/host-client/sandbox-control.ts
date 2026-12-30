@@ -169,8 +169,18 @@ export type SandboxFetchResult =
   | { readonly kind: "ok"; readonly sandbox: SandboxSummary }
   | SandboxControlFailure;
 
+/** Main and the renderer have distinct time origins. Carry only epoch milliseconds. */
+export interface SandboxCreateHttpTiming {
+  readonly issuedAt: number;
+  readonly acceptedAt: number | null;
+}
+
 export type SandboxCreateFetchResult =
-  | { readonly kind: "ok"; readonly accepted: SandboxCreateAccepted }
+  | {
+      readonly kind: "ok";
+      readonly accepted: SandboxCreateAccepted;
+      readonly httpTiming?: SandboxCreateHttpTiming;
+    }
   | (SandboxControlFailure & {
       /** A failed or interrupted create can still name the row it made. */
       readonly createdSandbox?: {
@@ -264,6 +274,7 @@ function sandboxesUrl(serverBaseUrl: string, path: string): string {
 type RawCall =
   | {
       readonly kind: "response";
+      readonly httpTiming?: SandboxCreateHttpTiming;
       readonly status: number;
       readonly body: unknown;
     }
@@ -339,6 +350,11 @@ async function callWithSignal(
   signal: AbortSignal,
 ): Promise<RawCall> {
   let response: Response;
+  // Only an ordinary Create sends an explicit null candidate proof.
+  const issuedAt =
+    init.candidateProof === null
+      ? performance.timeOrigin + performance.now()
+      : null;
   try {
     response = await untilAborted(
       fetchServer(url, {
@@ -354,6 +370,10 @@ async function callWithSignal(
   } catch (error: unknown) {
     return neverCompleted(error);
   }
+  const acceptedAt =
+    issuedAt !== null && response.status === 202
+      ? performance.timeOrigin + performance.now()
+      : null;
   if (isRedirectAnswer(response.status)) {
     await response.body?.cancel().catch(() => undefined);
     return { kind: "response", status: response.status, body: null };
@@ -370,7 +390,12 @@ async function callWithSignal(
     if (signal.aborted) return neverCompleted(error);
     body = null;
   }
-  return { kind: "response", status: response.status, body };
+  return {
+    kind: "response",
+    status: response.status,
+    body,
+    ...(issuedAt === null ? {} : { httpTiming: { issuedAt, acceptedAt } }),
+  };
 }
 
 function neverCompleted(
@@ -955,7 +980,11 @@ function parseCreate(raw: RawCall): SandboxCreateFetchResult {
       detail: "the create answer did not match the contract",
     };
   }
-  return { kind: "ok", accepted: parsed.data };
+  return {
+    kind: "ok",
+    accepted: parsed.data,
+    ...(raw.httpTiming === undefined ? {} : { httpTiming: raw.httpTiming }),
+  };
 }
 
 /**

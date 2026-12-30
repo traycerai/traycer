@@ -4,6 +4,11 @@ import { holdPendingSandboxSendOwnership } from "@/lib/sandboxes/pending-sandbox
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
   beginSandboxCreateTiming,
+  finishSandboxDelivery,
+  markSandboxDeliveryReadiness,
+  markSandboxCreate,
+  recordLandingPost,
+  dropSandboxCreateTiming,
   setSandboxDeliveryClockForTests,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
 import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
@@ -241,4 +246,62 @@ describe("the [sandbox-create] line", () => {
     expect(gated.auth.requests).toEqual([]);
     expect(gated.lines()).toEqual([]);
   });
+});
+it("emits one deferred, anonymous press line with the POST and its later join on separate clocks", async () => {
+  vi.useFakeTimers();
+  const info = vi.spyOn(appLogger, "info").mockImplementation(() => undefined);
+  onTestFinished(() => {
+    info.mockRestore();
+    vi.useRealTimers();
+  });
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage === null) throw new Error("no stage");
+  at = 250;
+  beginSandboxCreateTiming(sendId, 0);
+  at = 400;
+  markSandboxCreate(sendId, "draftFlushed");
+  at = 700;
+  markSandboxCreate(sendId, "taskCreated");
+  at = 800;
+  markSandboxCreate(sendId, "run");
+  recordLandingPost(
+    sendId,
+    stage,
+    {
+      issuedAt: performance.timeOrigin + 260,
+      acceptedAt: performance.timeOrigin + 900,
+    },
+    810,
+  );
+  at = 1500;
+  markSandboxDeliveryReadiness(
+    sendId,
+    { settingsReady: true, agentReady: true, modelReady: true },
+    { agents: true, providers: true },
+    stage,
+  );
+  at = 1600;
+  finishSandboxDelivery(sendId, "delivered");
+  const lines = () =>
+    info.mock.calls.filter(([name]) => name === "[sandbox-press]");
+  expect(lines()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(lines()).toEqual([
+    [
+      "[sandbox-press]",
+      {
+        pressMs: 0,
+        handoffMs: 250,
+        httpIssueMs: 260,
+        accepted202Ms: 900,
+        flushMs: 400,
+        taskCommitMs: 700,
+        driverMs: 800,
+        joinMs: 810,
+        readyMs: 1500,
+        deliveredMs: 1600,
+      },
+    ],
+  ]);
+  dropSandboxCreateTiming(sendId);
 });

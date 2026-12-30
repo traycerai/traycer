@@ -1900,6 +1900,40 @@ describe("the other sandbox routes parse or fail the same way", () => {
     });
   });
 
+  it("times the actual Create and the HTTP 202 response", async () => {
+    let fetched = 0;
+    stubFetch(() => {
+      fetched = performance.timeOrigin + performance.now();
+      return Promise.resolve(
+        jsonResponse(202, {
+          sandboxId: ULID,
+          hostId: SUMMARY.hostId,
+          sandbox: SUMMARY,
+        }),
+      );
+    });
+    const result = await createSandboxViaHttp(BASE, BEARER, null, {
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: null,
+      region: "us-east",
+      displayName: "build-box",
+      idleMinutes: 30,
+      burst: false,
+      createdByHostId: null,
+      createdByAgentId: null,
+      environmentId: null,
+      destroyAfterRestingMinutes: 4_320,
+      createdByTaskId: null,
+      clientRequestId: "request-1",
+    });
+
+    if (result.kind !== "ok") throw new Error(result.kind);
+    expect(result.httpTiming?.issuedAt).toBeLessThanOrEqual(fetched);
+    expect(result.httpTiming?.acceptedAt).toBeGreaterThanOrEqual(fetched);
+  });
+
   it("create: retains the failure code and row identity on a failed provider create", async () => {
     stubFetch(async () =>
       jsonResponse(502, {

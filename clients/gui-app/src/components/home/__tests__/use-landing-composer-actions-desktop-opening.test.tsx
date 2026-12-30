@@ -41,9 +41,13 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import * as held from "@/lib/epics/held-landing-sends";
 import * as drafts from "@/stores/home/landing-draft-store";
 import { pendingSendSurfaceKey } from "@/stores/sandboxes/pending-sandbox-send-store";
-import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import {
+  retireStagedCreatesBeforeSignOut,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
 import {
   created as accepted,
   PERSONAL_NEW,
@@ -418,6 +422,84 @@ describe("a desktop Send opens the new task on its first message", () => {
     expect(run.createSandbox).not.toHaveBeenCalled();
     expect(run.destroySandbox).not.toHaveBeenCalled();
   });
+
+  for (const outcome of [
+    "landed",
+    "deadline-absent",
+    "deadline-given-up",
+  ] as const) {
+    it(`uses the original host and task on a lost task reply (${outcome})`, async ({
+      signal,
+    }) => {
+      const lookup = vi
+        .spyOn(held, "decideAtDeadline")
+        .mockResolvedValue(outcome);
+      onTestFinished(() => lookup.mockRestore());
+      const run = await blockedPress(signal, SEND_ID);
+      run.sandbox.resolve(accepted);
+      run.flush.resolve();
+      await run.createAsked.promise;
+      await act(async () => {
+        run.refuse.reject(new Error("reply lost"));
+        await run.pressed.done;
+      });
+      expect(lookup).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          epicId: sentEpicId,
+          hostId: landingMocks.getActiveHostId(),
+          accountId: "user-landing",
+        }),
+        expect.anything(),
+        expect.any(Number),
+      );
+      expect(run.desktop.confirmAccepted).toHaveBeenCalledTimes(
+        outcome === "landed" ? 1 : 0,
+      );
+      expect(run.desktop.recoverUnissued).toHaveBeenCalledTimes(
+        outcome === "deadline-absent" ? 1 : 0,
+      );
+      expect(run.createSandbox).toHaveBeenCalledTimes(1);
+      expect(run.destroySandbox).toHaveBeenCalledTimes(
+        outcome === "deadline-absent" ? 1 : 0,
+      );
+    });
+  }
+
+  for (const action of ["sign-out", "clear", "cancel"] as const) {
+    it(`destroys the known unused sandbox once on ${action} even if the launch then fails`, async ({
+      signal,
+    }) => {
+      const run = await blockedPress(signal, SEND_ID);
+      await act(async () => {
+        run.sandbox.resolve(accepted);
+        await run.sandbox.promise;
+      });
+      act(() => {
+        if (action === "sign-out") retireStagedCreatesBeforeSignOut();
+        else if (action === "clear")
+          usePendingSandboxSendStore.setState({ sends: {} });
+        else
+          usePendingSandboxSendStore.setState(({ sends }) => ({
+            sends: {
+              [SEND_ID]: {
+                ...sends[SEND_ID],
+                returnRequested: { saveInDrafts: true, destination: null },
+              },
+            },
+          }));
+      });
+      expect(run.destroySandbox).toHaveBeenCalledExactlyOnceWith(
+        accepted.accepted.sandboxId,
+        false,
+        true,
+      );
+      await act(async () => {
+        run.flush.reject(new Error("withdrawn"));
+        await run.pressed.done;
+      });
+      expect(run.destroySandbox).toHaveBeenCalledTimes(1);
+    });
+  }
 
   it("shows the opening tile with its record before the create answers, and takes both away when the host refuses the task", async ({
     signal,
