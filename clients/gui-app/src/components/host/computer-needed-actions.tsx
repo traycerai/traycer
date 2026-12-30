@@ -1,3 +1,4 @@
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ReactNode } from "react";
 import {
@@ -550,7 +551,7 @@ function refreshSandboxCreateLists(
   result: SandboxCreateFetchResult,
 ): void {
   void directory.refresh();
-  void queryClient.invalidateQueries({
+  void invalidateListAfterMutation(queryClient, {
     queryKey: authQueryKeys.registeredHostsAll(),
   });
   if (
