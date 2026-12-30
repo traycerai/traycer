@@ -486,9 +486,12 @@ export function useChatAttachmentBlobSrc(
   const scope = useChatAttachmentScope();
   const blob = useImageBlobUrlState(hash, mediaType, fetcher);
   const message = hash === null ? null : chatImageWaitsFor(scope, blob.status);
-  return message === null
-    ? attachmentBlobSrcState(hash, mediaType, dataUrl, blob)
-    : { status: "computer-offline", src: null, message };
+  if (message !== null)
+    return { status: "computer-offline", src: null, message };
+  // A message can be on screen before the computer has its picture.
+  if (hash !== null && blob.status === "unavailable" && blob.mayStillCome)
+    return { status: "loading", src: null };
+  return attachmentBlobSrcState(hash, mediaType, dataUrl, blob);
 }
 
 function attachmentBlobSrcState(
