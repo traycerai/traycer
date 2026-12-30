@@ -1,3 +1,4 @@
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
 /**
@@ -33,7 +34,7 @@ export function routingSettledNoticeSegmentId(
   for (const segment of segments) {
     if (segment.kind !== "provider_notice") continue;
     if (segment.parentId !== null || segment.receipt === null) continue;
-    last = segment.id;
+    last = segmentKey(segment);
   }
   return last;
 }

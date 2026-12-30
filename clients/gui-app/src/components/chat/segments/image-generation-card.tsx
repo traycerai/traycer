@@ -27,6 +27,7 @@ interface ImageGenerationCardProps {
   readonly isStreaming: boolean;
   readonly endState: SegmentEndState;
   readonly stopped: boolean;
+  readonly sourceMessageId?: string;
   readonly imageResults: ReadonlyArray<ImageGenerationResult>;
 }
 
@@ -68,7 +69,11 @@ export function ImageGenerationCard(
       {props.imageResults.length === 0 ? (
         cell(null)
       ) : (
-        <ToolPictures id={props.id} results={props.imageResults}>
+        <ToolPictures
+          id={props.id}
+          sourceMessageId={props.sourceMessageId}
+          results={props.imageResults}
+        >
           {cell}
         </ToolPictures>
       )}
