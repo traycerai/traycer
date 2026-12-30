@@ -919,6 +919,17 @@ export class HostDirectoryService implements IHostDirectoryService {
     return this.refreshInFlight !== null;
   }
 
+  /** A retired transport may remain pending long after rotation freed the
+   * slot. Only this exact promise in the caller's era could still be joined. */
+  canJoinRefresh(request: Promise<readonly HostDirectoryEntry[]>): boolean {
+    const current = this.refreshInFlight;
+    return (
+      current?.request === request &&
+      current.era.identity === this.authContextId() &&
+      current.era.credentialGeneration === this.credentialGeneration()
+    );
+  }
+
   onRefreshStateChange(listener: (refreshing: boolean) => void): Disposable {
     this.refreshStateListeners.add(listener);
     return {

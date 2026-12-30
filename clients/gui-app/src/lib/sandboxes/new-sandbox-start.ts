@@ -1,3 +1,4 @@
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import type { SandboxStartObservation } from "./sandbox-start-observation";
 import { directoryStep } from "@/lib/host/directory-timing";
@@ -46,7 +47,8 @@ export class NewSandboxStart {
   private readonly createdAt: number;
   private readyAt: number | undefined;
   private checkedDirectory = false;
-  private early: "unused" | "pending" | "settled" = "unused";
+  // Undefined until the first eligible observation, null once spent.
+  private early: Promise<readonly HostDirectoryEntry[]> | null | undefined;
   private lastGate: DialGate | "none" = "none";
   readonly timing: StartTiming = { settingsChecks: [] };
   private readonly now: () => number;
@@ -87,20 +89,20 @@ export class NewSandboxStart {
     directory: HostDirectoryService,
   ): void {
     if (
-      this.early !== "unused" ||
+      this.early !== undefined ||
       this.readyAt !== undefined ||
       row.guestConfigured === false ||
       !this.earlyAllowed()
     )
       return;
-    this.early = "settled";
+    this.early = null;
     if (dialableHostEndpoint(directory.findById(row.hostId)) !== null) return;
-    this.early = "pending";
     directoryStep(directory, "awake");
+    this.early = directory.refresh();
     const settled = () => {
-      this.early = "settled";
+      this.early = null;
     };
-    void directory.refresh().then(settled, settled);
+    void this.early.then(settled, settled);
   }
 
   /** The normal paced read counts. An exception never moves the shared clock. */
@@ -111,10 +113,14 @@ export class NewSandboxStart {
   ): void {
     if (this.readyAt === undefined) return;
     this.lastGate = gate;
-    // This promise includes both the directory and Auth reads. While either
-    // is pending a paced call would only join it. Let the next normal round
-    // recheck proof and registration before spending the ready exception.
-    if (this.checkedDirectory || this.early === "pending") return;
+    if (this.checkedDirectory) return;
+    // A join spends the one early opportunity. Preserve the ready read for
+    // a miss, including when the joined transport has since been retired.
+    if (
+      this.early &&
+      (!this.earlyAllowed() || directory.canJoinRefresh(this.early))
+    )
+      return;
     this.checkedDirectory = true;
     if (!refreshed) {
       directoryStep(directory, gate);

@@ -3,6 +3,7 @@ import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-clie
 import type { SandboxFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { HostDirectoryService } from "@/lib/host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
 import {
@@ -70,19 +71,23 @@ const listed = (): RemoteHostDirectoryEntry[] => [
  */
 async function heldDirectory() {
   const reads: ListingRead[] = [];
+  /** The credential generation each read was issued under. */
+  const starts: number[] = [];
+  let generation = 0;
   let started = false;
   const directory = new HostDirectoryService({
     runnerHost: createFakeRunnerHost({}),
-    remoteFetcher: () =>
+    remoteFetcher: (era) =>
       new Promise((resolve) => {
         const answer: ListingRead = (entries) =>
           resolve({ kind: "hosts", entries });
+        starts.push(era.credentialGeneration);
         reads.push(answer);
         if (!started) answer(MISSING);
       }),
     onRegistryPollTick: null,
     authContextId: null,
-    credentialGeneration: null,
+    credentialGeneration: () => generation,
     localHostIdSeeder: () => Promise.resolve(null),
   });
   onTestFinished(() => directory.dispose());
@@ -90,7 +95,19 @@ async function heldDirectory() {
   started = true;
   return {
     directory,
+    starts,
+    generation: () => generation,
+    /** Same account, new bearer: the app retires the read in flight. */
+    rotate: () => {
+      generation += 1;
+      directory.invalidateInFlightRefresh();
+    },
     readCount: () => reads.length,
+    held: (): ListingRead => {
+      const latest = reads.at(-1);
+      if (latest === undefined) throw new Error("No listing read to answer");
+      return latest;
+    },
     answer: async (entries: RemoteHostDirectoryEntry[]): Promise<void> => {
       const latest = reads.at(-1);
       if (latest === undefined) throw new Error("No listing read to answer");
@@ -110,9 +127,13 @@ async function start(options: {
   readonly resume?: boolean;
   readonly openTerminal?: boolean;
   readonly draftStart?: boolean;
+  readonly userId?: string;
 }) {
   const listing = await heldDirectory();
   const base = harness({}, true, 0);
+  vi.spyOn(base.auth, "getCredentialGeneration").mockImplementation(
+    listing.generation,
+  );
   const surfaceKey = options.surfaceKey ?? composerSurfaceKey("first-awake");
   const draftStart = options.draftStart ?? false;
   const openTerminal = options.openTerminal ?? false;
@@ -153,6 +174,7 @@ async function start(options: {
     { taskId: null, resume: options.resume ?? false },
     {
       ...base.deps,
+      userId: options.userId ?? null,
       directory: listing.directory,
       readSettings,
       now: () => Date.now(),
@@ -228,30 +250,23 @@ it("reads again at the ready row when the awake row's read missed", async () => 
   expect(run.readSettings).not.toHaveBeenCalled();
 });
 
-it.each([
-  { pending: "the Create answer's read", settledBeforeWake: false },
-  { pending: "the awake row's read", settledBeforeWake: true },
-])(
-  "reads exactly once more after $pending misses a ready row",
-  async ({ settledBeforeWake }) => {
-    const run = await start({});
-    if (settledBeforeWake) await run.listing.answer(MISSING);
-    await run.showRow(ATTACHING);
-    await run.showRow(READY);
-    const joined = run.listing.readCount();
+it("reads exactly once more after the Create answer's read misses a ready row", async () => {
+  const run = await start({});
+  await run.showRow(ATTACHING);
+  await run.showRow(READY);
+  const joined = run.listing.readCount();
 
-    await run.listing.answer(MISSING);
-    // Short of the next paced read, so only the owed one can have left.
-    await vi.advanceTimersByTimeAsync(500);
-    expect(run.listing.readCount()).toBe(joined + 1);
+  await run.listing.answer(MISSING);
+  // Short of the next paced read, so only the owed one can have left.
+  await vi.advanceTimersByTimeAsync(500);
+  expect(run.listing.readCount()).toBe(joined + 1);
 
-    await run.listing.answer(MISSING);
-    await vi.advanceTimersByTimeAsync(500);
-    expect(run.listing.readCount()).toBe(joined + 1);
-    expect(run.readSettings).not.toHaveBeenCalled();
-    expect(run.phase()).toBe("creating");
-  },
-);
+  await run.listing.answer(MISSING);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(run.listing.readCount()).toBe(joined + 1);
+  expect(run.readSettings).not.toHaveBeenCalled();
+  expect(run.phase()).toBe("creating");
+});
 
 it("adds no read when the pending one lists the host after the ready row", async () => {
   const run = await start({});
@@ -339,4 +354,98 @@ it("adds no read for an awake row that answers after the account changed", async
   await run.showRow(ATTACHING);
 
   expect(run.listing.readCount()).toBe(before);
+});
+
+it("a retired speculative read cannot delay the ready read for the new credential", async () => {
+  const run = await start({});
+  const { listing } = run;
+  await listing.answer(MISSING);
+  await run.showRow(ATTACHING);
+  expect(listing.directory.isRefreshing()).toBe(true);
+  const old = listing.held();
+  // Another paced caller joins the speculative read. The 2 s pace is spent.
+  expect(refreshDirectoryPaced(listing.directory, Date.now())).toBe(true);
+  const boundary = listing.starts.length;
+  listing.rotate();
+  expect(listing.directory.isRefreshing()).toBe(false);
+  try {
+    await run.showRow(READY);
+    expect(setup.setupFor(NEW_HOST_ID)?.stamp).toBeDefined();
+    expect(listing.starts.slice(boundary)).toEqual([1]);
+    await listing.answer(listed());
+    await vi.advanceTimersByTimeAsync(250);
+    expect(run.phase()).toBe("handoff");
+  } finally {
+    old(MISSING);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(listing.directory.findById(NEW_HOST_ID)?.hostId).toBe(NEW_HOST_ID);
+});
+
+it("a still-owned speculative read stays shared through ready and gets one follow-up on a miss", async () => {
+  const run = await start({});
+  const { listing } = run;
+  await listing.answer(MISSING);
+  await run.showRow(ATTACHING);
+  expect(listing.directory.isRefreshing()).toBe(true);
+  const boundary = listing.starts.length;
+  await run.showRow(READY);
+  expect(setup.setupFor(NEW_HOST_ID)?.stamp).toBeDefined();
+  expect(listing.starts.slice(boundary)).toEqual([]);
+  await listing.answer(MISSING);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(listing.starts.slice(boundary)).toEqual([0]);
+  await listing.answer(listed());
+  await vi.advanceTimersByTimeAsync(250);
+  expect(run.phase()).toBe("handoff");
+});
+
+it.each([
+  "its Send is cancelled",
+  "its account signs out",
+  "another stage replaces its own",
+  "the sandbox is bound to another host",
+])("sends no follow-up for a held read once %s", async (change) => {
+  const userId = change === "its account signs out" ? "user-1" : undefined;
+  if (userId !== undefined) {
+    useAuthStore
+      .getState()
+      .setSignedIn(
+        { userId, userName: "U", email: "u@example.com" },
+        { userId, username: "U" },
+        [],
+      );
+    onTestFinished(() => useAuthStore.getState().setSignedOut());
+  }
+  const run = await start({ userId });
+  await run.listing.answer(MISSING);
+  await run.showRow(ATTACHING);
+  await run.showRow(READY);
+  expect(run.listing.directory.isRefreshing()).toBe(true);
+
+  switch (change) {
+    case "its Send is cancelled":
+      useStagedSandboxStore.getState().cancel(run.surfaceKey);
+      break;
+    case "its account signs out": {
+      const generation = run.auth.getAccountGeneration();
+      vi.spyOn(run.auth, "getAccountGeneration").mockReturnValue(
+        generation + 1,
+      );
+      useAuthStore.getState().setSignedOut();
+      break;
+    }
+    case "another stage replaces its own":
+      useStagedSandboxStore.getState().stage(run.surfaceKey, PERSONAL_NEW);
+      break;
+    case "the sandbox is bound to another host":
+      await run.showRow({ ...READY, hostId: "host-other" });
+      break;
+  }
+  const before = run.listing.readCount();
+  await run.listing.answer(MISSING);
+  await vi.advanceTimersByTimeAsync(500);
+
+  expect(run.listing.readCount()).toBe(before);
+  expect(run.readSettings).not.toHaveBeenCalled();
 });
