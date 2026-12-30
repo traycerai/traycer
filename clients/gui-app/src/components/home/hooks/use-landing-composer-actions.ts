@@ -3585,14 +3585,16 @@ export function useLandingComposerActions(
         }
       };
       const openTask = (): boolean => {
-        let opened = false;
         try {
-          if (!placeTask()) return false;
+          if (!placeTask()) {
+            dropSandboxCreateTiming(handed.sendId);
+            return false;
+          }
           showNewTaskOpening(handed.sendId, tabId);
-          opened = true;
           return true;
-        } finally {
-          if (!opened) dropSandboxCreateTiming(handed.sendId);
+        } catch (error) {
+          dropSandboxCreateTiming(handed.sendId);
+          throw error;
         }
       };
       if (!openTask()) return null;
