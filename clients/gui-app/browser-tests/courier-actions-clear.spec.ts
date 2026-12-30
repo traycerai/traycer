@@ -51,6 +51,10 @@ async function openEye(
     `${fixture("courier-old-chat-eye")}?history=new&find=1&uneven=120&w=760`,
   );
   await page.waitForFunction(() => window.__eyeProbe?.ready === true);
+  // The probe is there before the page has drawn the chat.
+  await expect(
+    page.locator(SCROLLER).locator("[data-row-key]").first(),
+  ).toBeVisible();
   await page.evaluate((input) => {
     window.__eyeProbe?.setMinimapSide(input.minimapSide);
     if (input.find) window.__eyeProbe?.openFind();

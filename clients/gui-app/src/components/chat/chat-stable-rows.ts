@@ -156,6 +156,8 @@ export const CHAT_MESSAGE_FIELD_UNCHANGED: {
     sameSplitOrder(a.splitTurnRowIds, b.splitTurnRowIds),
   // Rebuilt by every fold pass, so compared by content.
   sendRecordIds: (a, b) => sameSendRecordIds(a.sendRecordIds, b.sendRecordIds),
+  imageRecordIds: (a, b) =>
+    sameSendRecordIds(a.imageRecordIds, b.imageRecordIds),
   // Rebuilt by every fold pass, so compared by content.
   savedReactions: (a, b) =>
     sameSavedReactions(a.savedReactions, b.savedReactions),
@@ -457,10 +459,10 @@ export function computeStableTranscriptListRows(
   return previous.byKey === byKey ? previous : { result: prior, byKey };
 }
 
-/** Whether two rows' send-record maps hold the same entries. */
-export function sameSendRecordIds(
-  a: ReadonlyMap<string, string> | undefined,
-  b: ReadonlyMap<string, string> | undefined,
+/** Whether two rows’ record maps hold the same entries. */
+export function sameSendRecordIds<Key>(
+  a: ReadonlyMap<Key, string> | undefined,
+  b: ReadonlyMap<Key, string> | undefined,
 ): boolean {
   if (a === b) return true;
   if (a === undefined || b === undefined || a.size !== b.size) return false;
