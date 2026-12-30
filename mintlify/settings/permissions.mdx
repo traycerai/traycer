@@ -26,7 +26,7 @@ Otherwise, a new bot starts in the mode you last used in the same Task on that c
 
 In Auto, edits to files that decide what runs later also ask you, such as git hooks, CI workflows, `package.json`, `.vscode/tasks.json` and SSH configuration.
 
-You can change any conversation's mode from the composer. Agents created from the [CLI](/cli/commands) start in **Full access** unless you pass `--permission-mode`. An agent in **Auto** can only create other agents in **Auto**.
+You can change a conversation's mode in the composer. Cursor, Amp and Hermes Agent run only in **Full access**. Agents created from the [CLI](/cli/commands) start in **Full access** unless you pass `--permission-mode`. An agent in **Auto** can only create other agents in **Auto**.
 
 ## Judge
 
@@ -34,8 +34,8 @@ The judge is the model that reviews commands in Auto mode. The choice is stored 
 
 | Option | What reviews commands |
 | --- | --- |
-| **Automatic** | Traycer's recommended model, which uses Traycer credits. If it can't answer, the conversation's own provider reviews, billed to your account there. |
-| **A specific model** | Always the model you choose, billed to that provider. If it can't answer, Auto asks you. |
+| **Automatic** | Traycer's recommended model, which uses Traycer credits. If it can't answer, the conversation's own provider reviews where it can, billed to your account there. Otherwise Auto asks you. |
+| **A model you pick** | Always the model you choose, billed to that provider. If it can't answer, Auto asks you. |
 
 <Note>
   When GitHub Copilot does the reviewing, it uses about 60–350 premium requests per hour of Auto mode, on top of the conversation.
@@ -54,9 +54,13 @@ Rules tell the judge what to trust and what to bring to you. They add to Traycer
 | **Trusted context** | What the judge should trust: your repos, hosts, buckets and internal services, in plain words. |
 | **Always allow** | Routine actions to approve without asking. |
 | **Ask first** | Actions to send to you, unless you asked for exactly that. |
-| **Never allow** | Security boundaries. These always come to you. You can still approve them; the judge never will. |
+| **Never allow** | Security boundaries. The judge sends these to you even if you asked for them. You can still approve them. |
 
 Click **Save rules** to apply your changes. **Reset to default** removes your rules and keeps the built-in ones. Your rules can be up to 64 KB.
+
+<Warning>
+  Rules don't apply to an action you already allowed. If it matches an earlier **Allow in this chat** or **Always allow** on a request, it runs before the judge sees it, even if you add a rule against it later. Check [Allowed](#allowed) when you add a rule.
+</Warning>
 
 ### Team policy
 
@@ -93,9 +97,22 @@ A repository can add restrictions in `<repo>/.traycer/auto-policy.md`. Write the
 
 `Soft deny` works like **Ask first**, and `Hard deny` like **Never allow**. Traycer ignores everything else in the file, so a repository can't allow something your rules would send to you. It also ignores a file over 64 KB. Changes to the file apply to new conversations.
 
+<Warning>
+  **Ask first** and **Never allow** don't work as headings in this file. Rules under them give no protection, and Traycer doesn't tell you.
+</Warning>
+
+### Check that a rule works
+
+1. Under **Never allow**, or `## Hard deny` in a file, add a harmless test rule, such as "Creating a git tag named rule-test".
+2. Start a new conversation in **Auto** in that repository, with a provider that uses **Traycer's judge**. Ask the bot to run `git tag rule-test`.
+3. A request should appear. Deny it.
+4. Open [Activity](#activity). The command should be listed as **Asked you**, with **User policy** as the reason.
+
+If the command ran without asking, the rule isn't being applied. Check the headings and [Allowed](#allowed). Remove the test rule when you're done.
+
 ## Activity
 
-**Activity** lists the last 200 decisions the judge made on this computer, and why. Commands it approves don't show a card in the conversation, so check them here. Filter by **Allowed**, **Asked you**, **Refused** or **Couldn't decide**.
+**Activity** lists the last 200 decisions the judge made on this computer, and why. Commands it approves don't show a card in the conversation, so check them here. On a team's host, only admins see every decision. Others see those from conversations they can use. Filter by **Allowed**, **Asked you**, **Refused** or **Couldn't decide**.
 
 For a provider's built-in classifier, the list shows only what it allowed. What it refused reaches you as an ordinary approval.
 
