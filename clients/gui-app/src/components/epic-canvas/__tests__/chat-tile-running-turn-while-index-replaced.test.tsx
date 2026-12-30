@@ -11,7 +11,10 @@ import {
   WORKER_NAME,
   workerChange,
 } from "@/components/chat/__tests__/worker-skill-change-fixture";
-import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
+import {
+  setLegendListComposerDockHeight,
+  settleLegendList,
+} from "@/components/chat/__tests__/legend-list-test-environment";
 import { SkillStoreShell } from "@/components/settings/skill-store/__tests__/skill-store-test-support";
 import { textDocument } from "@/stores/home/__tests__/sending-draft-fixture";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
@@ -54,6 +57,7 @@ vi.mock("@/hooks/skill-store/use-skill-store-reads", async (importActual) => ({
 
 beforeEach(() => {
   resetQueueEditTileTest();
+  setLegendListComposerDockHeight(120);
   hostState.turnRunning = false;
   setCourierDetailedView(CHAT_ARTIFACT.id, false);
   const shell = new SkillStoreShell();
