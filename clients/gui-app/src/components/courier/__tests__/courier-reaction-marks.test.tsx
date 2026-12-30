@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,6 +11,7 @@ import {
 import { toast } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChatSendOffReasonContext } from "@/components/chat/chat-send-off-reason-context";
+import { CourierActionPlacementContext } from "@/components/courier/use-courier-action-room";
 import { CourierActionLineContext } from "@/components/courier/use-courier-touch-line";
 import {
   CourierBotReactionCallLine,
@@ -702,6 +704,48 @@ describe("CourierReactionPicker", () => {
     );
     expect(onPick).toHaveBeenCalledExactlyOnceWith(null);
   });
+
+  it.each(["picker", "Layout"])(
+    "keeps focus with %s when the message buttons move",
+    async (from) => {
+      vi.useFakeTimers();
+      try {
+        const draw = (position: "above" | "below") => (
+          <TooltipProvider>
+            <button type="button">Layout</button>
+            <CourierActionPlacementContext value={position}>
+              <CourierReactionPicker
+                blockId="block-1"
+                current={null}
+                onPick={vi.fn()}
+              />
+            </CourierActionPlacementContext>
+          </TooltipProvider>
+        );
+        const view = render(draw("above"));
+        const trigger = screen.getByRole("button", { name: "React" });
+        const layout = screen.getByRole("button", { name: "Layout" });
+        openPicker();
+        const row = screen.getByTestId("courier-reaction-row");
+        expect(row.contains(document.activeElement)).toBe(true);
+        act(() => {
+          if (from === "Layout") layout.focus();
+          expect(row.isConnected).toBe(true);
+          view.rerender(draw("below"));
+        });
+        // Radix returns focus on a timer after the popup unmounts.
+        await act(async () => {
+          await vi.runOnlyPendingTimersAsync();
+        });
+        expect(row.isConnected).toBe(false);
+        expect(document.activeElement).toBe(
+          from === "picker" ? trigger : layout,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("returns focus to React on Escape and after a pick", async () => {
     renderPicker(null, vi.fn());

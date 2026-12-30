@@ -1,6 +1,7 @@
 import {
   memo,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ComponentProps,
@@ -49,6 +50,7 @@ import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierReactionChoices } from "@/components/courier/courier-reaction-choices";
 import { CourierFocusReactions } from "@/components/courier/courier-focus-menu";
 import {
+  useCourierActionPlacement,
   useCourierActionPopup,
   useCourierDotsMenu,
 } from "@/components/courier/use-courier-action-room";
@@ -318,7 +320,7 @@ export function CourierReactionPicker(props: {
 
 /**
  * How a row of reactions closed, for where the focus goes: back to React
- * after a pick or Escape, on along the page's order after Tab (`"next"`) or
+ * after a pick, Escape or a position change, along the page after Tab or
  * Shift+Tab (`"previous"`), and nowhere after anything else (a scroll of the
  * list, a click elsewhere, the message or React going away).
  */
@@ -343,6 +345,13 @@ function CourierReactionRow(props: {
   const picked = useRef(false);
   const closing = useRef<RowClose>(null);
   const [open, setOpen] = useCourierActionPopup(size);
+  const placement = useCourierActionPlacement();
+  // A position change closes the picker without a dismissal event. Check
+  // focus before the row leaves the DOM, while Layout may already hold it.
+  useLayoutEffect(() => {
+    if (rowRef.current?.contains(document.activeElement))
+      closing.current = "back";
+  }, [placement]);
   // The part of the conversation the row stays inside, found as it opens:
   // the list, so it flips under the button rather than covering the pane's
   // header, and keeps 8px from the list's edges.
@@ -445,8 +454,7 @@ function CourierReactionRow(props: {
           const trigger = buttonRef.current;
           if (trigger === null || how === null) return;
           if (how === "back") {
-            // After a pick or Escape, focus goes back to React with its
-            // label shut, and the list stays where it is.
+            // Keep the label shut and the list where it is.
             returnFocusInPlace(trigger);
             return;
           }
