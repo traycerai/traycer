@@ -1610,7 +1610,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
             name: "wiki",
             transport: "http",
             url: "https://wiki.example",
-            enabledByHarness: { codex: false },
+            enabledByHarness: { claude: true, codex: false },
           },
         ],
         modelProviders: [

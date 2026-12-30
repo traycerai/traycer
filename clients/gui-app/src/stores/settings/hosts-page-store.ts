@@ -6,7 +6,7 @@ import {
   type ScopedSettingsSection,
 } from "@/stores/settings/settings-scope-store";
 import { create } from "zustand";
-import type { ConfigurationPick } from "@/lib/settings-environment-pages";
+import type { ResolvedEnvironmentPick } from "@/components/settings/environments/environments-page-model";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
@@ -162,7 +162,7 @@ export function openHostSettings(input: {
 export function openHostPage(
   target: HostPageTarget & {
     readonly confirmedPlacement?: {
-      readonly configuration: ConfigurationPick;
+      readonly configuration: ResolvedEnvironmentPick;
       readonly hostName: string;
     };
   },

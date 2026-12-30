@@ -170,12 +170,31 @@ interface ReviewContext {
 const providerOrder: readonly string[] =
   PROVIDER_ID_VALUES.map(harnessIdOfProvider);
 
+function installedCli(id: string, context: ReviewContext): string {
+  return `the ${harnessLabel(id)} installed on ${context.computer}`;
+}
+
+function removedCliLine(
+  value: string,
+  id: string,
+  context: ReviewContext,
+): string {
+  if (value === "PATH") return `No longer uses ${installedCli(id, context)}`;
+  if (value === "Managed" || value === "Managed · Latest")
+    return "No longer uses the managed version";
+  if (value.startsWith("Managed · "))
+    return `No longer uses version ${value.slice("Managed · ".length)}`;
+  return `No longer uses ${value}`;
+}
+
 function cliLine(
   row: MoveRow,
   id: string,
   context: ReviewContext,
 ): string | null {
   const value = row.after ?? row.before;
+  if (row.category === "depart" && value !== null)
+    return removedCliLine(value, id, context);
   if (value === "Managed") return null;
   // A PATH-only provider has no managed alternative to call out.
   if (
@@ -190,7 +209,7 @@ function cliLine(
     value === "PATH" ||
     (installed && (row.category === "stay" || row.category === "keep"))
   )
-    return `Uses the ${harnessLabel(id)} installed on ${context.computer}`;
+    return `Uses ${installedCli(id, context)}`;
   return value === null ? row.label : `Uses ${value}`;
 }
 
