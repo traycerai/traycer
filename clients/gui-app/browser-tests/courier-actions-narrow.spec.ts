@@ -1,5 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  expectFixtureMessageButtonsPosition,
+  fixture,
+  nextFrames,
+} from "./support/fixtures.ts";
 import { groupOf } from "./support/courier-bubble-line.ts";
 
 test.setTimeout(15_000);
@@ -17,6 +22,7 @@ async function open(
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
+  await expectFixtureMessageButtonsPosition(page, "beside");
   await page.evaluate(() => window.__courierBubbleLineRoom?.setEditable(true));
 }
 
