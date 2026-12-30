@@ -124,7 +124,7 @@ export interface WaitList extends Pick<
   "beganIn" | "computer" | "view"
 > {
   readonly chats: readonly BeforeNowChat[];
-  /** Whether both lists have answered this try, with what each chat becomes. */
+  /** Whether this try has all the chats, with what each becomes. */
   readonly isWhole: boolean;
   readonly onViewChange: (view: BeforeNowState) => void;
 }
@@ -143,9 +143,9 @@ export type MigrationWindow =
 
 /**
  * What the big window of a migration shows over the task in front, `null` while
- * there is none: a migration then has the small window. It shows the wait when
- * the host expects a lesson, and turns into that lesson at the end. The lesson
- * alone opens on the host's fresh word, with a list that is whole, and over
+ * there is none (`migrationWindow`). It shows the wait, and turns into the lesson
+ * at the end where the host has one that the tick does not hide. The lesson alone
+ * opens on the host's fresh word, with a list that is whole, and over
  * nobody who is writing. Mount it once, with the task that is in front.
  *
  * `cloudChats` and the task's computer give the wait its names, and nothing else
@@ -352,9 +352,14 @@ function useWaitList(
     cloudChats,
     beganIn,
     isNewTry ? Infinity : triedIn,
-    wait !== null,
+    // A new try is kept first: only a read asked for after that is of it.
+    wait !== null && !isNewTry,
   );
-  const { isAnswered: rolesCount, ...computer } = useComputerChats(held, {
+  const {
+    isAnswered: rolesCount,
+    hasNoList,
+    ...computer
+  } = useComputerChats(held, {
     tries: held.tries + (isNewTry ? 1 : 0),
     failures: cloudChats.errorUpdateCount,
     mayAsk: now.computerIsAtIt,
@@ -377,7 +382,11 @@ function useWaitList(
     beganIn,
     computer,
     chats,
-    isWhole: isAnswered && rolesCount && rolesAreKnown(chats),
+    // The server's empty list stands where the computer has none to add.
+    isWhole:
+      isAnswered &&
+      (rolesCount || (hasNoList && chats.length === 0)) &&
+      rolesAreKnown(chats),
     view,
     onViewChange: (next) => {
       if (place !== null) changeWait(place, next);
@@ -524,7 +533,6 @@ function useOpenWhenDue(
   const place = useLessonPlace();
   const due = useDueLesson();
   const migratedAt = due?.migratedAt ?? null;
-  const hideForOthers = due?.hideForOtherTasks === "unset";
   const wasClosed = useLessonWasClosed(place, migratedAt);
   const listIsWhole = useEpicStore((state) => wholeChatList(state) !== null);
   const gone = useEpicStore(lessonIsGone);
@@ -541,7 +549,7 @@ function useOpenWhenDue(
     keepLessonRows(handle, rows);
     forgetDoneChange(handle.epicId);
     openLesson(
-      { place, migratedAt, hideForOthers },
+      { place, migratedAt },
       session,
       viewOfWait === null
         ? null
@@ -554,7 +562,7 @@ function useOpenWhenDue(
             sought: null,
           },
     );
-  }, [mayOpen, place, migratedAt, hideForOthers, session, viewOfWait, handle]);
+  }, [mayOpen, place, migratedAt, session, viewOfWait, handle]);
 }
 
 /** `view`, with what the lit chat is folded away in open in `pairs`. */

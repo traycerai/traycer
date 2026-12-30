@@ -177,6 +177,22 @@ describe("Atlassian with bots in Jira", () => {
     ]);
   });
 
+  it("says so once the tools are connected too", async () => {
+    await mountAtlassian({
+      row: {
+        jiraBots: { count: 2, siteUrls: [SITE] },
+        tools: "connected",
+        shared: "none",
+      },
+      world: worldWithBots([SITE, SITE]),
+      role: "editor",
+    });
+
+    expect(standingOf(connectorNamed(ROW))).toBe(
+      "Jira and tools connected · acme",
+    );
+  });
+
   it("counts the bots with their own name on the row's button", async () => {
     await mountAtlassian({
       row: {

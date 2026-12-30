@@ -224,6 +224,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <DismissableLayer.Branch
       data-slot="toaster-branch"
       onClick={activateNotificationToastSurface}
+      onMouseDown={keepFocusOffPressedToastButton}
       onPointerDownCapture={allowErrorToastTextSelection}
     >
       <Sonner
@@ -273,6 +274,18 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // the drawer's own task list raises notices with buttons to press (`overMenu`).
   return mobileApp ? createPortal(toaster, document.body) : toaster;
 };
+
+// A pressed button takes focus and then leaves with its toast, and Sonner hands
+// focus back only once no toast is left. Someone who clicks Undo goes on typing
+// where they were.
+function keepFocusOffPressedToastButton(
+  event: React.MouseEvent<HTMLDivElement>,
+): void {
+  const target = event.target;
+  if (target instanceof Element && target.closest("button") !== null) {
+    event.preventDefault();
+  }
+}
 
 function allowErrorToastTextSelection(
   event: React.PointerEvent<HTMLDivElement>,

@@ -10,7 +10,7 @@ import {
 } from "vitest";
 import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
 import { FrameFullscreenContext } from "@/components/comments/frame-comment-surface-context";
-import type { CommentArtifactKind } from "@/lib/comments/artifact-comment-kind";
+import { putTileInFront } from "@/lib/comments/__tests__/comment-tile-test-support";
 import { registerCommentEditor } from "@/lib/comments/comment-editor-registry";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
@@ -32,17 +32,14 @@ vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   isMobileViewport: () => viewport.isMobile,
 }));
 
-function activate(
-  artifactType: CommentArtifactKind | undefined,
-  fullscreen: HTMLElement | null,
-): void {
+function activate(fullscreen: HTMLElement | null): void {
   const { result } = renderHook(
     () =>
       useActivateCommentThread({
         epicId: EPIC_ID,
         artifactId: ARTIFACT_ID,
         viewTabId: TAB_ID,
-        ...(artifactType === undefined ? {} : { artifactType }),
+        tileInstanceId: "tile-1",
       }),
     {
       wrapper: ({ children }) => (
@@ -92,7 +89,7 @@ describe("useActivateCommentThread", () => {
   it("opens the task's drawer on Comments for a phone", () => {
     // The phone has no sidebar mounted, so selecting the panel alone would write
     // a selection nothing on screen reads - the anchor tap would look inert.
-    activate(undefined, null);
+    activate(null);
 
     expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_ID);
     expect(useMobileSwitcherStore.getState().openTabId).toBeNull();
@@ -106,7 +103,7 @@ describe("useActivateCommentThread", () => {
     try {
       useMobileTaskPanelStore.getState().setOpen(TAB_ID, true);
 
-      activate(undefined, null);
+      activate(null);
 
       expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_ID);
       expect(useMobileTaskPanelStore.getState().openedFrom).toBeNull();
@@ -120,7 +117,7 @@ describe("useActivateCommentThread", () => {
   });
 
   it("selects and flashes the thread so the panel opens on it", () => {
-    activate(undefined, null);
+    activate(null);
 
     const state = useCommentThreadsStore.getState();
     expect(state.activeByEpicId[EPIC_ID]).toBe(THREAD_ID);
@@ -130,7 +127,7 @@ describe("useActivateCommentThread", () => {
   it("leaves the drawer closed on a desktop viewport, where the sidebar holds the panel", () => {
     viewport.isMobile = false;
 
-    activate(undefined, null);
+    activate(null);
 
     expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
     expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
@@ -138,37 +135,21 @@ describe("useActivateCommentThread", () => {
     );
   });
 
-  it.each(["spec", "ticket", "story", "review"] as const)(
-    "keeps the sidebar behaviour for a %s artifact",
-    (artifactType) => {
-      activate(artifactType, null);
-
-      expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_ID);
-      expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
-        "comments",
-      );
-    },
-  );
-
-  describe("for html and canvas artifacts", () => {
-    // Their threads live in pins on the frame, but a pick still brings the
-    // shared sidebar forward - a pin has no list or popover of its own any
-    // more - using the frame's own anchor-reveal path (a pending reveal
-    // retried against the registered editor/bridge) rather than the
-    // Markdown editor registry's plain lookup.
+  describe("with a surface in the named tile", () => {
     function activateAndReveal(
-      artifactType: "html" | "canvas",
       fullscreen: HTMLElement | null,
     ): Mock<(threadId: string) => boolean> {
       const reveal = vi.fn<(threadId: string) => boolean>(() => true);
+      putTileInFront(TAB_ID, "tile-1");
       const unregister = registerCommentEditor({
         epicId: EPIC_ID,
         artifactId: ARTIFACT_ID,
-        tileId: "tile-1",
+        tileInstanceId: "tile-1",
         isActive: true,
+        isOnScreen: true,
         reveal,
       });
-      activate(artifactType, fullscreen);
+      activate(fullscreen);
       unregister();
       const threads = useCommentThreadsStore.getState();
       expect(threads.activeByEpicId[EPIC_ID]).toBe(THREAD_ID);
@@ -177,47 +158,37 @@ describe("useActivateCommentThread", () => {
       return reveal;
     }
 
-    it.each(["html", "canvas"] as const)(
-      "opens the sheet on a narrow viewport with no fullscreen surface, for a %s artifact",
-      (artifactType) => {
-        viewport.isMobile = true;
-        activateAndReveal(artifactType, null);
+    it("opens the sheet on a narrow viewport with no fullscreen surface", () => {
+      viewport.isMobile = true;
+      activateAndReveal(null);
 
-        expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_ID);
-        expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
-          "comments",
-        );
-      },
-    );
+      expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_ID);
+      expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
+        "comments",
+      );
+    });
 
-    it.each(["html", "canvas"] as const)(
-      "opens the sheet on a narrow viewport even while a board is fullscreen, for a %s artifact",
-      (artifactType) => {
-        // The sheet is the only comments surface a narrow viewport mounts,
-        // so fullscreen must not route the activation to the unmounted
-        // desktop panel (the in-tile fullscreen pane that once covered this
-        // is gone).
-        viewport.isMobile = true;
-        activateAndReveal(artifactType, document.createElement("div"));
+    it("opens the sheet on a narrow viewport even while a board is fullscreen", () => {
+      // The sheet is the only comments surface a narrow viewport mounts, so
+      // fullscreen must not route the activation to the unmounted desktop
+      // panel.
+      viewport.isMobile = true;
+      activateAndReveal(document.createElement("div"));
 
-        expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_ID);
-        expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
-          "comments",
-        );
-      },
-    );
+      expect(useMobileTaskPanelStore.getState().openTabId).toBe(TAB_ID);
+      expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
+        "comments",
+      );
+    });
 
-    it.each(["html", "canvas"] as const)(
-      "expands the left panel and leaves the sheet closed on a desktop viewport, for a %s artifact",
-      (artifactType) => {
-        viewport.isMobile = false;
-        activateAndReveal(artifactType, null);
+    it("expands the left panel and leaves the sheet closed on a desktop viewport", () => {
+      viewport.isMobile = false;
+      activateAndReveal(null);
 
-        expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
-        expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
-          "comments",
-        );
-      },
-    );
+      expect(useMobileTaskPanelStore.getState().openTabId).toBeNull();
+      expect(useLeftPanelStore.getState().getActivePanelId(TAB_ID)).toBe(
+        "comments",
+      );
+    });
   });
 });

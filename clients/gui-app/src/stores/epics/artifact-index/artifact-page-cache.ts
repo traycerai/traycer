@@ -1,7 +1,4 @@
-import {
-  EPIC_INDEX_MAX_IDS,
-  type EpicIndexArtifact,
-} from "@traycer/protocol/host/epic/index-shapes";
+import { type EpicIndexArtifact } from "@traycer/protocol/host/epic/index-shapes";
 import type { DrawnPinAnswer } from "./artifact-index-store";
 import type { ArtifactIndexMemory } from "./artifact-index-memory";
 import {
@@ -1243,6 +1240,7 @@ export function artifactPageReadIsCoherent(
   answer: {
     readonly revision: ArtifactPageRevision;
     readonly windows: readonly ArtifactPageWindow[];
+    readonly idBatchSize: number;
   },
 ): boolean {
   const { revision } = answer;
@@ -1271,7 +1269,7 @@ export function artifactPageReadIsCoherent(
   }
   // A task can hold more ids than one answer fits. Proof for the remaining
   // ids is withdrawn by their revision until the following batches arrive.
-  if (demand.ids.length <= EPIC_INDEX_MAX_IDS) {
+  if (demand.ids.length <= answer.idBatchSize) {
     for (const held of next.ids.values())
       if (
         held.kind === "answer" &&

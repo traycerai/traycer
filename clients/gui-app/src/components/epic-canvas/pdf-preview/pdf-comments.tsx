@@ -13,6 +13,7 @@ import {
   FrameCommentsUnavailable,
 } from "@/components/comments/frame-comments";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
 import { Button } from "@/components/ui/button";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import {
@@ -218,11 +219,13 @@ export function PdfComments({
   const supported = useFrameCommentsEnabled();
   const threads = useFrameCommentThreads(epicId, artifactId, "file");
   const pendingStatuses = usePendingCommentStatuses(epicId, artifactId);
-  const activate = useActivateCommentThread({ ...scope, artifactType: "file" });
-  const openComments = useOpenArtifactComments(scope);
+  const place = { ...scope, tileInstanceId: tileId };
+  const activate = useActivateCommentThread(place);
+  const openComments = useOpenArtifactComments(place);
   const active = useActiveThreadId(epicId);
   const inActiveTile = useIsActiveTileOwner(tileId);
   const focused = usePaneFocused();
+  const isOnScreen = useTileBodyVisible();
   const [requested, setRequested] = useState(false);
   const [drawing, setDrawing] = useState(false);
   const [hasText, setHasText] = useState(false);
@@ -254,24 +257,27 @@ export function PdfComments({
 
   useEffect(() => {
     const report = openArtifactAnchorReporter(epicId, artifactId);
-    report.report({
-      positions: new Map(
-        Array.from(targets, ([id, { page, box }]) => [
-          id,
-          page * 10_001 + box.top,
-        ]),
-      ),
-    });
+    if (ready)
+      report.report({
+        positions: new Map(
+          Array.from(targets, ([id, { page, box }]) => [
+            id,
+            page * 10_001 + box.top,
+          ]),
+        ),
+      });
     const unregister = registerCommentEditor({
       epicId,
       artifactId,
-      tileId,
+      tileInstanceId: tileId,
       draftOwner: { tileId },
       isActive: focused && inActiveTile,
+      isOnScreen,
       reveal(threadId) {
         const anchor = targets.get(threadId);
         const container = containerRef.current;
-        if (anchor === undefined || container === null) return false;
+        // The number of pages is known before the pages are there.
+        if (!ready || anchor === undefined || container === null) return false;
         const page = findPage(container, anchor.page);
         if (page === null) return false;
         setRequested(true);
@@ -303,8 +309,10 @@ export function PdfComments({
     tileId,
     focused,
     inActiveTile,
+    isOnScreen,
     targets,
     containerRef,
+    ready,
     rotation,
   ]);
 

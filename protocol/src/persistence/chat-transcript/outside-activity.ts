@@ -187,7 +187,11 @@ export function outsideArrival(
           (incident ? incidentId : messageId)),
     category,
     count: followUp ? 0 : (event?.batch?.count ?? 1),
-    replyable: message.replyable,
+    // A post to the place can answer a direct message, mention or assignment
+    // even when the service has no direct reply route.
+    replyable:
+      message.replyable ||
+      (place?.asked === true && isWrittenByPerson(category)),
     // Trigger deliveries also have IDs, but only held place messages get an end mark.
     activity:
       activity === "active" && (!place || event || webhook || note)

@@ -130,3 +130,6 @@ export const CHAT_SUBSCRIBE_SEND_CHECK_MINOR = 80;
 
 /** turn.completed can carry provider readings without token counts. */
 export const CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR = 81;
+
+/** Permission requests can show the original approval for a relayed allow. */
+export const CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR = 82;

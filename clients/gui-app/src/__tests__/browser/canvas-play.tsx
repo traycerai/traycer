@@ -99,6 +99,9 @@ import {
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { showTiles } from "@/lib/comments/__tests__/comment-tile-test-support";
+import { makeSelectActiveTileRef } from "@/stores/epics/canvas/canvas-selectors";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { DEFAULT_UI_FONT_SIZE } from "@/stores/settings/settings-store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -1009,6 +1012,24 @@ if (query.has("inPane")) {
   store.seedEpic(EPIC_ID, { tabId: VIEW_TAB_ID, name: "Play" }, []);
   store.ensureEmptyPaneInTab(VIEW_TAB_ID);
 }
+/** The canvas tiles the fixture draws outside a split view. */
+const TILES = query.has("twoPanes")
+  ? ["play-tile", "play-tile-second"]
+  : ["play-tile"];
+function putInFront(tileInstanceId: string): void {
+  if (!query.has("inPane")) showTiles(VIEW_TAB_ID, TILES, tileInstanceId);
+}
+if (query.has("inPane")) {
+  useEpicCanvasStore.getState().openTileInTab(VIEW_TAB_ID, {
+    id: ARTIFACT_ID,
+    instanceId: "play-tile",
+    type: "canvas",
+    name: "Play",
+    hostId: HOST_ID,
+  });
+} else {
+  putInFront("play-tile");
+}
 const canvasPaneId =
   useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]?.root?.id ?? null;
 
@@ -1405,6 +1426,8 @@ function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   ) : null;
 }
 
+const selectFrontTile = makeSelectActiveTileRef(VIEW_TAB_ID);
+
 /**
  * The rail comments panel, as the app's left panel mounts it: a sibling of
  * the canvas tile, shown while the left-panel store has Comments selected
@@ -1417,6 +1440,7 @@ function RailCommentsSidebar(): ReactNode {
   const selected = useLeftPanelStore(
     (s) => s.getActivePanelId(VIEW_TAB_ID) === "comments",
   );
+  const front = useEpicCanvasStore(selectFrontTile);
   if (!selected) return null;
   return (
     <aside
@@ -1425,6 +1449,8 @@ function RailCommentsSidebar(): ReactNode {
     >
       <CommentSidebarPanel
         epicId={EPIC_ID}
+        viewTabId={VIEW_TAB_ID}
+        tileInstanceId={front?.instanceId ?? "play-tile"}
         activeArtifactId={ARTIFACT_ID}
         activeArtifactType="canvas"
       />
@@ -1443,21 +1469,34 @@ function CanvasTile({
     (state) => state.artifacts.byId[ARTIFACT_ID] ?? artifact,
   );
   return (
-    <CanvasSelectionProvider
-      draftOwner={draftOwner}
-      epicId={EPIC_ID}
-      artifactId={ARTIFACT_ID}
-      artifactTitle={artifact.title}
-      artifactType="canvas"
-      hostId={HOST_ID}
-      viewTabId={VIEW_TAB_ID}
+    // A press puts its pane in front, as it does in the app.
+    <div
+      style={{ display: "contents" }}
+      onPointerDownCapture={() => putInFront(draftOwner)}
     >
-      <CanvasArtifactSurface
-        epicId={EPIC_ID}
-        artifactId={ARTIFACT_ID}
-        artifact={shown}
-      />
-    </CanvasSelectionProvider>
+      <TileFindContext
+        value={{
+          tileInstanceId: draftOwner,
+          registerAdapter: () => () => undefined,
+        }}
+      >
+        <CanvasSelectionProvider
+          draftOwner={draftOwner}
+          epicId={EPIC_ID}
+          artifactId={ARTIFACT_ID}
+          artifactTitle={artifact.title}
+          artifactType="canvas"
+          hostId={HOST_ID}
+          viewTabId={VIEW_TAB_ID}
+        >
+          <CanvasArtifactSurface
+            epicId={EPIC_ID}
+            artifactId={ARTIFACT_ID}
+            artifact={shown}
+          />
+        </CanvasSelectionProvider>
+      </TileFindContext>
+    </div>
   );
 }
 
@@ -1513,7 +1552,8 @@ function CanvasStage(): ReactNode {
   const documentKind = query.get("document");
   if (documentKind === "pdf" || documentKind === "pptx")
     return <DocumentTile kind={documentKind} />;
-  if (canvas === undefined) return <CanvasTile draftOwner="play-tile" />;
+  if (!query.has("inPane") || canvas === undefined)
+    return <CanvasTile draftOwner="play-tile" />;
   return (
     <SplitContainer
       root={canvas.root}

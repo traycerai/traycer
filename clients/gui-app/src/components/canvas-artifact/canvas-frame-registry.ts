@@ -3,7 +3,7 @@ import type {
   CanvasDrawnItems,
   CanvasTool,
   PlacedBoard,
-  PlacedNote,
+  PlacedCanvasItems,
 } from "./canvas-model";
 import type { StackedPin } from "@/lib/comments/stack-comment-pins";
 import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
@@ -21,6 +21,11 @@ export interface CanvasSelectionFrame {
     readonly bridge: SandboxBridgeHost;
   } | null;
   readonly bridge: SandboxBridgeHost | null;
+  /**
+   * Which of the documents `bridge` served answers now, `null` while one loads
+   * and once it has stopped working.
+   */
+  readonly readyDocument: number | null;
   readonly frame: HTMLIFrameElement | null;
   readonly sha256: string | null;
   /**
@@ -47,6 +52,7 @@ const EMPTY_FRAME: CanvasSelectionFrame = {
   source: null,
   retype: null,
   bridge: null,
+  readyDocument: null,
   frame: null,
   sha256: null,
   adoptedText: null,
@@ -99,11 +105,18 @@ export interface CanvasCommentView {
   /** The page of each item drawn on the canvas, by the item's id. */
   readonly notePages: ReadonlyMap<string, string>;
   /** A page's drawn items where they are now, someone else's drag included. */
-  readonly placedNotesOn: (page: string) => ReadonlyMap<string, PlacedNote>;
+  readonly placedOn: (page: string) => PlacedCanvasItems;
   /** Each drawn board by its path, where the canvas's layout has it. */
   readonly placedBoards: ReadonlyMap<string, PlacedBoard>;
-  /** Shows a page and centers a pin of the canvas itself on it, once. */
-  readonly revealCanvasPin: (page: string, pin: StackedPin) => boolean;
+  /**
+   * Shows a page and centers a pin of the canvas itself on it, once. `board` is
+   * the one the pin is on, if any.
+   */
+  readonly revealCanvasPin: (
+    page: string,
+    pin: StackedPin,
+    board: string | null,
+  ) => boolean;
   /** Deselects boards and notes; the editor owns those node flags. */
   readonly clearNodeSelection: () => void;
 }

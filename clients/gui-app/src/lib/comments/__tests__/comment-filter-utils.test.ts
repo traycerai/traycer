@@ -192,7 +192,7 @@ describe("sortThreadsByDocumentOrder", () => {
       threads,
       deriveFrameCommentPositions(
         threads,
-        [{ path: board, source }],
+        [{ path: board, source, reading: false }],
         new Set(),
         new Map(),
       ),

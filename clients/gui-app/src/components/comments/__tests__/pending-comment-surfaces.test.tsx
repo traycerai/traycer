@@ -184,6 +184,7 @@ const sidebar = () => (
     laneDroppedAt={null}
     commentRoomAvailability={{ kind: "available" }}
     anchorPositions={{ positions: new Map() }}
+    anchorsRead
     currentUserId="viewer"
     canModerate
     onActivateThread={() => undefined}
@@ -681,6 +682,7 @@ function TaskSidebar() {
       laneDroppedAt={useEpicLaneCommentThreadsDroppedAt()}
       commentRoomAvailability={{ kind: "available" }}
       anchorPositions={{ positions: new Map() }}
+      anchorsRead
       currentUserId="viewer"
       canModerate
       onActivateThread={() => undefined}
