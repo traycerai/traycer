@@ -1,4 +1,6 @@
-import { useEffect, useMemo } from "react";
+import { withListTrigger } from "@/lib/list-reads";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffectEvent, useEffect, useMemo } from "react";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { useSandboxEnds } from "@/hooks/sandboxes/use-sandbox-end-query";
 import {
@@ -82,9 +84,14 @@ export function useSandboxPresences(
     .map((row) => row.sandboxId)
     .join(" ");
   const { refetch } = list;
+  const client = useQueryClient();
+  const reread = useEffectEvent((start: () => Promise<unknown>) =>
+    withListTrigger(client, "sandbox-query:mismatch", start),
+  );
   useEffect(() => {
     // A joined read can answer with an older send time and still owe a refresh.
-    if (predatedIds !== "") void refetch({ cancelRefetch: false });
+    if (predatedIds !== "")
+      void reread(() => refetch({ cancelRefetch: false }));
   }, [predatedIds, readSentAt, refetch]);
   // A row itself is asked for only once the list has answered without it and
   // nothing here already says how it ended.

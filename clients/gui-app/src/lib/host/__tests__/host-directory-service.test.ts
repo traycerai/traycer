@@ -2808,7 +2808,9 @@ describe("HostDirectoryService", () => {
     it("a push with a MATCHING identityKey drives both refresh() and onRegistryPollTick()", async () => {
       const { host, push } = makeHostWithRegistryPush(null);
       let fetchCalls = 0;
-      const fetcher: RemoteHostFetcher = () => {
+      const reads: string[] = [];
+      const fetcher: RemoteHostFetcher = (_era, read) => {
+        reads.push(read ?? "");
         fetchCalls += 1;
         return Promise.resolve({ kind: "hosts", entries: [] });
       };
@@ -2829,6 +2831,7 @@ describe("HostDirectoryService", () => {
 
       expect(fetchCalls).toBe(fetchCallsAfterStart + 1);
       expect(onRegistryPollTick).toHaveBeenCalledTimes(1);
+      expect(reads.at(-1)).toBe("registry-directory:ring");
     });
 
     it("a push arriving while the window is HIDDEN is held, and acted on once when the window becomes visible", async () => {
@@ -2838,7 +2841,9 @@ describe("HostDirectoryService", () => {
       // main's ticks - the fetch the removed per-window timer used to skip.
       const { host, push } = makeHostWithRegistryPush(null);
       let fetchCalls = 0;
-      const fetcher: RemoteHostFetcher = () => {
+      const reads: string[] = [];
+      const fetcher: RemoteHostFetcher = (_era, read) => {
+        reads.push(read ?? "");
         fetchCalls += 1;
         return Promise.resolve({ kind: "hosts", entries: [] });
       };
@@ -2868,6 +2873,7 @@ describe("HostDirectoryService", () => {
       await flushPromises();
       expect(fetchCalls).toBe(fetchCallsAfterStart + 1);
       expect(onRegistryPollTick).toHaveBeenCalledTimes(1);
+      expect(reads.at(-1)).toBe("registry-directory:focus");
 
       // A resume with nothing missed does nothing.
       document.dispatchEvent(new Event("visibilitychange"));

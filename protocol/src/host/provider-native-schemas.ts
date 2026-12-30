@@ -930,7 +930,13 @@ export const providerMcpServerSchema = lazySchema(() =>
     origin: providerMcpOriginSchema.nullable().default(null).optional(),
   }),
 );
-export type ProviderMcpServer = z.infer<typeof providerMcpServerSchema>;
+const discoveryServerSchema = lazySchema(() =>
+  providerMcpServerSchema.extend({
+    // A host listing shared by providers. Null while discovery cannot start.
+    discoveryId: z.string().nullable().optional(),
+  }),
+);
+export type ProviderMcpServer = z.infer<typeof discoveryServerSchema>;
 
 // ── Plugins / skills rows ──────────────────────────────────────────────────
 
@@ -1403,12 +1409,15 @@ export const nativeListResultSchema = lazySchema(() =>
 );
 export type NativeListResult = z.infer<typeof nativeListResultSchema>;
 
-function nativeListResultWithReadOnly<Skill extends z.ZodType>(skill: Skill) {
+function nativeListResultWithReadOnly<
+  Skill extends z.ZodType,
+  Server extends z.ZodType,
+>(skill: Skill, server: Server) {
   const success = z.discriminatedUnion("kind", [
     z.object({
       ok: z.literal(true),
       kind: z.literal("mcp"),
-      servers: z.array(providerMcpServerSchema),
+      servers: z.array(server),
       notices: z.array(providerMcpNoticeSchema).default([]).optional(),
       coverage: providerMcpCoverageSchema.nullable().default(null).optional(),
     }),
@@ -1430,7 +1439,7 @@ function nativeListResultWithReadOnly<Skill extends z.ZodType>(skill: Skill) {
     z.object({
       ok: z.literal(true),
       kind: z.literal("mcpDiscover"),
-      server: providerMcpServerSchema,
+      server,
     }),
     z.object({
       ok: z.literal(true),
@@ -1442,12 +1451,18 @@ function nativeListResultWithReadOnly<Skill extends z.ZodType>(skill: Skill) {
 }
 
 export const nativeListResultSchemaV1016 = lazySchema(() =>
-  nativeListResultWithReadOnly(providerSkillSchemaV1021Preimage),
+  nativeListResultWithReadOnly(
+    providerSkillSchemaV1021Preimage,
+    providerMcpServerSchema,
+  ),
 );
 export type NativeListResultV1016 = z.infer<typeof nativeListResultSchemaV1016>;
 
 export const nativeListResultSchemaV1022 = lazySchema(() =>
-  nativeListResultWithReadOnly(providerSkillSchema),
+  nativeListResultWithReadOnly(providerSkillSchema, providerMcpServerSchema),
+);
+export const nativeListResultSchemaV1025 = lazySchema(() =>
+  nativeListResultWithReadOnly(providerSkillSchema, discoveryServerSchema),
 );
 export type NativeListResultV1022 = z.infer<typeof nativeListResultSchemaV1022>;
 
