@@ -576,40 +576,42 @@ const FORK: SideConversation = { kind: "fork" };
  * explicit Fork ({@link forkDestinationOf}), except that two are refused
  * rather than forked without a word: the person's own bot asked from another
  * computer than its own or from a chat that is not that person's, and a
- * team's chat whose bot the task's list does not have, since a team's bot is
- * every member's and its side chat is a thread of it.
+ * chat whose bot the task's list does not have, unless it is known to be one
+ * person's: a team's bot is every member's and its side chat is a thread of it,
+ * and a chat still loading may be a team's.
  */
 export function sideConversationOf(
   taskId: string,
   chatId: string,
   hostId: string,
-  /** The chat's owner as its own session names it, `null` when unsaid. */
+  /** The chat's owner as its own session names it, `null` while unsaid. */
   ownerUserId: string | null,
 ): SideConversation {
   const side = threadOrForkOf(taskId, chatId, hostId, "side");
   return side.kind === "fork" &&
-    ownerUserId?.startsWith("env_") === true &&
+    (ownerUserId === null || ownerUserId.startsWith("env_")) &&
     !botIsListed(taskId, chatId)
-    ? { kind: "refused", message: TEAM_BOT_NOT_LISTED_MESSAGE }
+    ? { kind: "refused", message: BOT_NOT_LISTED_MESSAGE }
     : side;
 }
 
-const TEAM_BOT_NOT_LISTED_MESSAGE =
+const BOT_NOT_LISTED_MESSAGE =
   "This bot isn't in the task's list yet. Try again in a moment.";
 
 /**
  * Whether the task's list has the chat, and for a thread also its bot. The
- * app's own stand-in for a chat it just made states no kind, and is not it.
+ * app's own stand-in for a chat it just made is no row of the list.
  */
 function botIsListed(taskId: string, chatId: string): boolean {
   const state = getOpenEpicRegistry().peek(taskId)?.store.getState();
-  const chats = state?.chats.byId;
-  if (chats === undefined || !Object.hasOwn(chats, chatId)) return false;
+  if (state === undefined) return false;
+  const chats = state.chats.byId;
+  const listed = (id: string): boolean =>
+    Object.hasOwn(chats, id) &&
+    !state.recordStandIns.pendingChatIds.includes(id);
+  if (!listed(chatId)) return false;
   const { chatKind, threadOf } = chats[chatId];
-  if (chatKind === undefined && state?.holdsPendingChatCreations) return false;
-  return (
-    chatKind !== "thread" || (!!threadOf && Object.hasOwn(chats, threadOf))
-  );
+  return chatKind !== "thread" || (!!threadOf && listed(threadOf));
 }
 
 /**

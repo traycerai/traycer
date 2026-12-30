@@ -9,6 +9,7 @@ import {
   boot,
   installStartThreadLifecycle,
   OTHER_HOST_ID,
+  OWNER_ID,
 } from "./start-thread-harness";
 
 installStartThreadLifecycle();
@@ -103,7 +104,7 @@ describe("sideConversationOf", () => {
       await import("@/lib/bots-in-tasks/start-thread");
 
     expect(
-      sideConversationOf("no-such-task", BOT_ID, app.taskHostId, null),
+      sideConversationOf("no-such-task", BOT_ID, app.taskHostId, OWNER_ID),
     ).toEqual({ kind: "fork" });
   });
 
@@ -207,6 +208,39 @@ describe("sideConversationOf", () => {
         message:
           "This bot isn't in the task's list yet. Try again in a moment.",
       });
+  });
+
+  it("a chat still loading is refused until the list has it, then starts a thread of its bot", async () => {
+    const app = await boot();
+    const refused = {
+      kind: "refused",
+      message: "This bot isn't in the task's list yet. Try again in a moment.",
+    };
+    expect(app.loadingSideConversationOf(BOT_ID, app.taskHostId)).toEqual(
+      refused,
+    );
+    app.standIn(BOT_ID, null);
+    await vi.waitFor(() => {
+      expect(app.taskChatIds()).toContain(BOT_ID);
+    });
+    expect(app.loadingSideConversationOf(BOT_ID, app.taskHostId)).toEqual(
+      refused,
+    );
+
+    app.putRows([
+      (hostId) =>
+        chatRow(
+          BOT_ID,
+          { ownerUserId: "env_team", starterUserId: OWNER_ID },
+          hostId,
+        ),
+    ]);
+    await vi.waitFor(() => {
+      expect(app.loadingSideConversationOf(BOT_ID, app.taskHostId)).toEqual({
+        kind: "thread",
+        botChatId: BOT_ID,
+      });
+    });
   });
 
   it("a teammate's bot is forked", async () => {

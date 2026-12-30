@@ -101,6 +101,11 @@ export interface App {
     chatId: string,
     hostId: string,
   ) => SideConversation;
+  /** The same for a chat whose own session has named no owner yet. */
+  readonly loadingSideConversationOf: (
+    chatId: string,
+    hostId: string,
+  ) => SideConversation;
   /**
    * The account's hosts and the computer that serves, as the rule reads them.
    * `ready` hosts have a live lease; the others have none.
@@ -298,9 +303,11 @@ async function bootApp(): Promise<App> {
       });
     },
     sideConversationOf: (chatId, chatHostId) =>
-      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, null),
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, OWNER_ID),
     teamSideConversationOf: (chatId, chatHostId) =>
       startThread.sideConversationOf(TASK_ID, chatId, chatHostId, "env_team"),
+    loadingSideConversationOf: (chatId, chatHostId) =>
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, null),
     listHosts,
     putRows: (rows) => {
       const state = epic.store.getState();
