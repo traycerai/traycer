@@ -1933,11 +1933,9 @@ function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]): {
 }
 
 /**
- * The box's part of `TextOnlyBoxGate`: while it takes text only, nothing in
- * it responds but its editor and the button that queues a follow-up or says
- * why Send is off (`useTextOnlyAllowList`), the editor holds lines of plain
- * text and nothing else (`text-only-guard-extension.ts`), a paste inserts its
- * plain text, nothing is dropped on it, and its dictation hotkey is off.
+ * In `TextOnlyBoxGate`, the editor, Send and the existing call's controls
+ * remain actionable (`useTextOnlyAllowList`). The editor takes plain text,
+ * including from a paste, and ignores file drops and the dictation hotkey.
  */
 function useTextOnlyBox(
   pickerStore: ComposerPickerStore,

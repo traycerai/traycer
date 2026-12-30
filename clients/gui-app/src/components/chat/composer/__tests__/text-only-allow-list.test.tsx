@@ -84,6 +84,40 @@ afterEach(() => {
   Object.values(heard).forEach((listener) => listener.mockClear());
 });
 
+function CallAndModel(): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  const handlers = useTextOnlyAllowList(true, box, null);
+  return (
+    <div ref={box} {...handlers}>
+      <button
+        type="button"
+        data-testid="model-next-to-call"
+        onClick={heard.toolbar}
+      >
+        Model
+      </button>
+      <button
+        type="button"
+        data-call-bar-control=""
+        data-testid="call-end"
+        onClick={heard.queue}
+      >
+        End
+      </button>
+    </div>
+  );
+}
+
+it("lets a call control act while a neighboring model control stays inert", () => {
+  render(<CallAndModel />);
+  expect(pick("model-next-to-call").closest("[inert]")).not.toBeNull();
+  expect(pick("call-end").closest("[inert]")).toBeNull();
+  fireEvent.click(pick("model-next-to-call"));
+  fireEvent.click(pick("call-end"));
+  expect(heard.toolbar).not.toHaveBeenCalled();
+  expect(heard.queue).toHaveBeenCalledOnce();
+});
+
 describe("a box's allow-list while it takes text only", () => {
   it("makes inert, at the highest level, whatever holds neither the editor nor the queue button", () => {
     render(<Box on banners={null} />);

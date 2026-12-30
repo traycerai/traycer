@@ -225,6 +225,7 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
       type="button"
       variant="outline"
       size="sm"
+      data-call-bar-control=""
       data-testid="composer-call-end"
       disabled={driver === null}
       onClick={() => driver?.end("ended")}
@@ -258,6 +259,7 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
         <ToolbarIconButton
           aria-label="Mute"
           aria-pressed={state.muted}
+          data-call-bar-control=""
           data-testid="composer-call-mute"
           disabled={driver === null || state.phase !== "live"}
           onClick={() => driver?.setMuted(!state.muted)}
@@ -278,6 +280,7 @@ function CallBar(props: { readonly compact: boolean }): ReactNode {
         <ToolbarIconButton
           aria-label="Captions"
           aria-pressed={state.captions}
+          data-call-bar-control=""
           data-testid="composer-call-captions"
           className={cn(state.captions && "bg-foreground/8 text-foreground")}
           onClick={() => setCaptions(!state.captions)}

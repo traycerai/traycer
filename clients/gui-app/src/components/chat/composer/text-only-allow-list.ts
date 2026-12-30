@@ -6,11 +6,11 @@ import {
 } from "react";
 
 /**
- * All that responds in a box that takes text only: its editor, the button
- * that queues what the editor holds, and a Send that says why it is off.
+ * The controls that respond while the box takes text only: its editor and
+ * Send, plus the controls of an existing call.
  */
 const RESPONDS =
-  "[data-composer-editor], [data-queues-follow-up], [data-send-off]";
+  "[data-composer-editor], [data-queues-follow-up], [data-send-off], [data-call-bar-control]";
 
 export type TextOnlyAllowListProps = Pick<
   HTMLAttributes<HTMLElement>,

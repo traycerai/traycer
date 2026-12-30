@@ -1576,13 +1576,13 @@ export function CallController(): ReactNode {
       const authority = auth.captureVoiceCallAuthority();
       if (authority === null) {
         refuseLocal("unavailable");
-        return { current, authority, sessionToken, signIn };
+        return { current, authority, signIn };
       }
       callAccountRef.current = signedInAccount();
       callAuthorityRef.current = authority;
       firstOpeningRef.current = true;
       shortSessionsRef.current = 0;
-      return { current, authority, sessionToken, signIn };
+      return { current, authority, signIn };
     },
     [auth, end, refuseLocal],
   );
@@ -1669,7 +1669,7 @@ export function CallController(): ReactNode {
       const replay = (): void => {
         if (!prepared || chat === null || !call.current()) return;
         landingChatRef.current = chat;
-        useVoiceSessionStore.setState({ focus: chat.target });
+        useVoiceSessionStore.getState().focusLandingChat(chat.target);
         landingReadyTimerRef.current = window.setTimeout(() => {
           if (call.current()) refuseLocal("unavailable");
         }, CALL_AWAY_LIMIT_MS);
@@ -1683,9 +1683,7 @@ export function CallController(): ReactNode {
           const state = useVoiceSessionStore.getState();
           const current = call.current();
           const refused =
-            state.sessionToken === call.sessionToken + 1 &&
-            state.refusal !== null &&
-            state.signIn === call.signIn;
+            state.refusal !== null && state.signIn === call.signIn;
           if (state.landingDraftId !== draftId || (!current && !refused))
             return;
           if (destination === null) {

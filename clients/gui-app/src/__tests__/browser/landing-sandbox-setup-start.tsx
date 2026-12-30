@@ -1,3 +1,6 @@
+import type { LandingCallChat } from "@/stores/voice/voice-session-store";
+import { OpeningChatRecordDock } from "@/components/epic-canvas/surface-host/opening-chat-record";
+import { useDraftTaskReservation } from "@/stores/home/pending-task";
 import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
 import {
@@ -109,6 +112,7 @@ interface RpcCall {
 interface FixtureProbe {
   readonly sandboxCreates: readonly SandboxCreateRequest[];
   readonly calls: readonly RpcCall[];
+  readonly opened: readonly (LandingCallChat | null)[];
   readonly restoredDraft: {
     readonly id: string;
     readonly settings: unknown;
@@ -122,6 +126,7 @@ declare global {
     __landingSandboxSetupStart?: {
       readonly snapshot: () => FixtureProbe;
       readonly hideCall: () => void;
+      readonly releaseCreate: () => void;
     };
   }
 }
@@ -129,6 +134,9 @@ declare global {
 const callPreview = new URLSearchParams(window.location.search).has(
   "callPreview",
 );
+const heldCall = new URLSearchParams(window.location.search).has("heldCall");
+const createRelease = Promise.withResolvers<void>();
+const opened: (LandingCallChat | null)[] = [];
 const mode =
   new URLSearchParams(window.location.search).get("mode") === "resubmit"
     ? "resubmit"
@@ -362,10 +370,13 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
         : [providerRow("codex", { status: "installed" })],
     native: null,
   }),
-  "epic.create": (params) => ({
-    roomInfo: null,
-    initialTurnStarted: params.chat !== undefined && params.chat !== null,
-  }),
+  "epic.create": async (params) => {
+    if (heldCall) await createRelease.promise;
+    return {
+      roomInfo: null,
+      initialTurnStarted: params.chat !== undefined && params.chat !== null,
+    };
+  },
   "epic.createChat": () => ({
     chatId: "receiving-first-chat",
     initialTurnStarted: true,
@@ -451,10 +462,19 @@ if (callPreview) {
     availability: "live",
     driver: {
       start: () => undefined,
-      startLanding: (id) =>
+      startLanding: (id, empty, submit) => {
         useVoiceSessionStore
           .getState()
-          .sessionConnecting(id, DEFAULT_CALLED_BOT),
+          .sessionConnecting(id, DEFAULT_CALLED_BOT);
+        if (heldCall)
+          submit({
+            empty,
+            current: () => useVoiceSessionStore.getState().phase !== "idle",
+            opened: (destination) => {
+              opened.push(destination);
+            },
+          });
+      },
       end: () => useVoiceSessionStore.getState().sessionEnded(null),
       setMuted: () => undefined,
     },
@@ -485,6 +505,35 @@ function LandingDraft(): ReactNode {
   );
 }
 
+function CallOpening(): ReactNode {
+  const reservation = useDraftTaskReservation(DRAFT_ID);
+  if (reservation === null) return <LandingDraft />;
+  return (
+    <OpeningChatRecordDock
+      opening={{
+        chat: {
+          userId: reservation.userId,
+          hostId: reservation.hostId,
+          epicId: reservation.epicId,
+          chatId: reservation.chatId,
+        },
+        tile: {
+          epicId: reservation.epicId,
+          chatId: reservation.chatId,
+          viewTabId: reservation.tabId,
+          tileInstanceId: "held-call-tile",
+        },
+      }}
+      environment={null}
+      presented
+      focused
+      composing={false}
+    >
+      {null}
+    </OpeningChatRecordDock>
+  );
+}
+
 function callSnapshot(): RpcCall[] {
   return messengers.flatMap((messenger) =>
     messenger.calls.map((call) => ({
@@ -502,6 +551,7 @@ function probeSnapshot(): FixtureProbe {
   return {
     sandboxCreates,
     calls: callSnapshot(),
+    opened: [...opened],
     restoredDraft:
       restored === undefined
         ? null
@@ -534,7 +584,7 @@ const rootRoute = createRootRoute({
                 <main className="mx-auto flex max-w-prose flex-col gap-3 bg-background p-4 text-foreground">
                   <PendingSandboxSendsDriver />
                   <AccountPreferencesGate>
-                    <LandingDraft />
+                    {heldCall ? <CallOpening /> : <LandingDraft />}
                   </AccountPreferencesGate>
                 </main>
               </TabHostContext>
@@ -571,6 +621,7 @@ export function FixtureApp(): ReactNode {
   useEffect(() => {
     window.__landingSandboxSetupStart = {
       snapshot: probeSnapshot,
+      releaseCreate: () => createRelease.resolve(),
       hideCall: () =>
         useLayoutStore.getState().setRegionValues("call", { shown: "hidden" }),
     };

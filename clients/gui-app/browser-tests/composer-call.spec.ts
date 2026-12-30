@@ -407,3 +407,63 @@ for (const width of [1280, 390]) {
     await expectNoSidewaysScroll(page);
   });
 }
+
+test("End works in the text-only opening box while a typed task create is held", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(
+    `${fixture("landing-sandbox-setup-start")}?callPreview=1&heldCall=1`,
+  );
+  const landing = page.locator(BOX);
+  await landing.locator("[data-composer-editor]").fill("Check the build");
+  await landing.getByTestId("composer-call").click();
+  await page.waitForFunction(
+    "window.__landingSandboxSetupStart.snapshot().calls.some((call) => call.method === 'epic.create')",
+  );
+  const opening = page.locator("[data-opening-chat-composer]");
+  const openingChatId = await opening.getAttribute(
+    "data-opening-chat-composer",
+  );
+  expect(openingChatId).not.toBeNull();
+  const end = opening.getByTestId("composer-call-end");
+  await expect(end).toBeVisible();
+  await end.click();
+  await expect(opening.getByTestId("composer-call-bar")).toHaveCount(0);
+  await expect(opening.getByTestId("composer-call")).toBeVisible();
+  await page.evaluate("window.__landingSandboxSetupStart.releaseCreate()");
+  await page.waitForFunction(
+    "window.__landingSandboxSetupStart.snapshot().opened.length === 1",
+  );
+  const result: unknown = await page.evaluate(`(() => {
+    const snapshot = window.__landingSandboxSetupStart.snapshot();
+    const calls = snapshot.calls.filter((call) => call.method === "epic.create");
+    const destination = snapshot.opened[0];
+    const request = calls[0]?.params;
+    return {
+      count: calls.length,
+      opened: destination != null,
+      chatId: destination?.target.chatId,
+      matchesRequest: destination != null &&
+        destination.target.epicId === request?.epic?.id &&
+        destination.target.chatId === request?.chat?.chatId &&
+        destination.target.hostId === request?.chat?.hostId,
+      content: request?.chat?.initialMessage?.content,
+    };
+  })()`);
+  expect(result).toEqual({
+    count: 1,
+    opened: true,
+    chatId: openingChatId,
+    matchesRequest: true,
+    content: {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text", text: "Check the build" }],
+        },
+      ],
+    },
+  });
+});

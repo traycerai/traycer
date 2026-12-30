@@ -216,6 +216,7 @@ export interface VoiceSessionState {
     title: string,
   ) => void;
   readonly placeLandingChat: (target: CallTarget) => void;
+  readonly focusLandingChat: (target: CallTarget) => void;
   /** The engine is being replaced under the same call: a new generation only. */
   readonly engineReplacing: () => void;
   readonly sessionLive: (session: VoiceSessionRecord) => void;
@@ -338,6 +339,7 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
     });
   },
   placeLandingChat: (placedFrom) => set({ placedFrom, landingDraftId: null }),
+  focusLandingChat: (focus) => set({ focus }),
   engineReplacing: () =>
     set({
       phase: "connecting",
