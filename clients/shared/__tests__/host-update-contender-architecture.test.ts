@@ -188,7 +188,9 @@ async function walkSourceFiles(
       // Follow symlinks deliberately: a repo-committed symlinked source file
       // or directory remains in coverage. Broken links and special files are
       // skipped; realpath-based directory tracking prevents symlink cycles.
-      const info = await stat(path).catch(() => null);
+      const info = entry.isSymbolicLink()
+        ? await stat(path).catch(() => null)
+        : entry;
       if (info === null) return [];
       if (info.isDirectory()) {
         return walkSourceFiles(path, extensions, ancestry);
@@ -3214,50 +3216,29 @@ function referencesContenderModule(
     true,
     scriptKindFor(fromFileAbsPath),
   );
-  let found = false;
+  return moduleSpecifiers(file).some((specifier) =>
+    resolvesToContenderModule(specifier, fromFileAbsPath),
+  );
+}
+
+function moduleSpecifiers(file: ts.SourceFile): string[] {
+  const specifiers: string[] = [];
   function visit(node: ts.Node): void {
-    if (found) return;
-    if (ts.isImportDeclaration(node)) {
-      const specifier = stringLiteralText(node.moduleSpecifier);
-      if (
-        specifier !== null &&
-        resolvesToContenderModule(specifier, fromFileAbsPath)
-      ) {
-        found = true;
-        return;
-      }
-    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier) {
-      const specifier = stringLiteralText(node.moduleSpecifier);
-      if (
-        specifier !== null &&
-        resolvesToContenderModule(specifier, fromFileAbsPath)
-      ) {
-        found = true;
-        return;
-      }
+    let specifier: string | null = null;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      specifier = stringLiteralText(node.moduleSpecifier);
     } else if (
       ts.isCallExpression(node) &&
       node.expression.kind === ts.SyntaxKind.ImportKeyword
     ) {
-      // `collapsedStringLiteral` (not `stringLiteralText`) so a split-string
-      // dynamic specifier - `import("@traycer-clients/shared/host-update/"
-      // + "contender")` - still resolves. Ticket 03 third revalidation, P1:
-      // `stringLiteralText` returns `null` for a `BinaryExpression`, so this
-      // branch previously missed every split dynamic import outright even
-      // though the caller's own text prefilter let the source through.
-      const specifier = collapsedStringLiteral(node.arguments[0], file);
-      if (
-        specifier !== null &&
-        resolvesToContenderModule(specifier, fromFileAbsPath)
-      ) {
-        found = true;
-        return;
-      }
+      // Fold split dynamic paths such as import("./sto" + "re").
+      specifier = collapsedStringLiteral(node.arguments[0], file);
     }
+    if (specifier !== null) specifiers.push(specifier);
     ts.forEachChild(node, visit);
   }
   visit(file);
-  return found;
+  return specifiers;
 }
 
 /**
@@ -4299,15 +4280,16 @@ async function namedExportProvenanceUsers(
     const users: string[] = [];
     return { target, prefilter, users };
   });
-  for (const path of files) {
+  async function scan(path: string): Promise<void> {
     const relativePath = relative(root, path).split(sep).join("/");
-    if (relativePath.split("/").includes("__tests__")) continue;
-    if (relativePath.split("/").includes("__fixtures__")) continue;
-    if (relativePath.split("/").includes("fixtures")) continue;
+    if (relativePath.split("/").includes("__tests__")) return;
+    if (relativePath.split("/").includes("__fixtures__")) return;
+    if (relativePath.split("/").includes("fixtures")) return;
     const user = `${packageName}/${relativePath}`;
     const source = await readFile(path, "utf8");
     const dynamic = mayContainDynamicImport(source);
     let file: ts.SourceFile | undefined;
+    let specifiers: string[] | undefined;
     for (const { target, prefilter, users } of scans) {
       if (path === target.moduleAbsPath) {
         users.push(user);
@@ -4328,8 +4310,22 @@ async function namedExportProvenanceUsers(
       )
         continue;
       file ??= parseExportSource(source, path);
+      // Local bindings can only originate from an import or re-export
+      // resolving to the target. Check that once before tracing aliases.
+      specifiers ??= moduleSpecifiers(file);
+      if (
+        !specifiers.some((specifier) =>
+          resolvesToNamedExportModule(specifier, path, target),
+        )
+      )
+        continue;
       if (reachesNamedExportInFile(file, path, target)) users.push(user);
     }
+  }
+  // Keep reads in flight without opening the whole tree at once.
+  const batchSize = 32;
+  for (let i = 0; i < files.length; i += batchSize) {
+    await Promise.all(files.slice(i, i + batchSize).map(scan));
   }
   return scans.map(({ users }) => users.sort());
 }
