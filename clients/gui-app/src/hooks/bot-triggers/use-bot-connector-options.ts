@@ -338,22 +338,17 @@ export function useBotTriggerScopeOptions(input: {
     stamp,
   });
   const pageGenerationRef = useRef(0);
-  const committedPageKeyRef = useRef<string | null>(null);
   useLayoutEffect(() => {
-    // A cached first page can restore this stamp. Retire the page that started earlier.
-    if (
-      committedPageKeyRef.current !== null &&
-      committedPageKeyRef.current !== stamp
-    ) {
-      pageGenerationRef.current += 1;
-    }
-    committedPageKeyRef.current = stamp;
     pageWatchRef.current = {
       client: viewer.client,
       requestKey,
       stamp,
     };
-  });
+    return () => {
+      // A reopened menu can reuse the same first page and stamp.
+      pageGenerationRef.current += 1;
+    };
+  }, [viewer.client, requestKey, stamp]);
   if (extra.stamp !== stamp) {
     setExtra({ stamp, options: [], nextCursor: null, paged: false });
     if (loadingMore) setLoadingMore(false);

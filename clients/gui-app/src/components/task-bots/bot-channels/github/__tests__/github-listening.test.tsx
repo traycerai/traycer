@@ -272,6 +272,50 @@ describe("where the bot listens", () => {
     await rowSaying(`${ADDRESS} · only in acme/kiosk`);
   });
 
+  it("ignores the closed menu's last page when it answers before the reopened menu's page", async () => {
+    const server = githubServer([ACME], {
+      mentions: limitedTo(4),
+      moreOptions: [{ key: "repo:4", label: "acme/older" }],
+    });
+    const user = userEvent.setup();
+    const panel = await openPanel(
+      world,
+      user,
+      server,
+      `${ADDRESS} · only in Repository 4`,
+    );
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const askForMore = async (gate: Promise<void>) => {
+      const menu = await openRepositories(user, panel, "Repository 4");
+      const more = await within(menu).findByRole("menuitem", {
+        name: "Show more",
+      });
+      server.state.optionsGate = gate;
+      await user.click(more);
+      return menu;
+    };
+
+    await askForMore(first.promise);
+    await user.keyboard("{Escape}");
+    const reopened = await askForMore(second.promise);
+    expect(
+      opsOf(server, "options.list").map(({ query }) => query.cursor),
+    ).toEqual([undefined, "page-2", "page-2"]);
+
+    await act(async () => {
+      first.resolve();
+      await first.promise;
+    });
+    server.state.moreOptions = [{ key: "repo:4", label: "acme/newer" }];
+    second.resolve();
+    await within(reopened).findByRole("menuitemcheckbox", {
+      name: "acme/newer",
+    });
+    await user.keyboard("{Escape}");
+    await rowSaying(`${ADDRESS} · only in acme/newer`);
+  });
+
   it("keeps a refreshed first page when the previous final page arrives before the menu redraws", async () => {
     const server = githubServer([ACME], {
       mentions: limitedTo(3),
