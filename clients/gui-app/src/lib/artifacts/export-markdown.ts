@@ -32,6 +32,131 @@ function exportPolicy(parent: JSONContent): TextRunEscaping {
   };
 }
 
+function matchesBlock(block: JSONContent, md: string) {
+  const prefix =
+    block.type === "heading" && typeof block.attrs?.level === "number"
+      ? "#".repeat(block.attrs.level) + " "
+      : "";
+  const blocks = base.parse(prefix + md).content;
+  return (
+    blocks?.length === 1 &&
+    bundle.schema.nodeFromJSON(block).eq(bundle.schema.nodeFromJSON(blocks[0]))
+  );
+}
+
+function separateStacks(left: JSONContent | undefined, right: JSONContent) {
+  const previous = left?.marks;
+  if (!previous?.length || !right.marks?.length) return false;
+  return !right.marks.some((mark) =>
+    previous.some(
+      (other) =>
+        other.type === mark.type &&
+        (mark.type !== "link" ||
+          (mark.attrs?.href === other.attrs?.href &&
+            mark.attrs?.title === other.attrs?.title)),
+    ),
+  );
+}
+
+// Keep each connected mark stack together with its plain text boundaries.
+// If two stacks share a single unmarked scalar, neither owns it alone.
+function separateRuns(nodes: JSONContent[]) {
+  const groups: JSONContent[][] = [[]];
+  for (const [i, node] of nodes.entries()) {
+    if (separateStacks(nodes[i - 1], node)) groups.push([]);
+    const current = groups[groups.length - 1];
+    if (i === 0 || i === nodes.length - 1 || node.marks?.length) {
+      current.push(node);
+      continue;
+    }
+    const chars = Array.from(node.text ?? "");
+    const space = chars.findIndex((c) => /\s/.test(c));
+    if (space < 0 && chars.length < 2) return null;
+    const cut = space < 0 ? 1 : space;
+    if (cut) current.push({ ...node, text: chars.slice(0, cut).join("") });
+    let right = cut;
+    while (right < chars.length && /\s/.test(chars[right])) right++;
+    if (right > cut)
+      groups.push([{ ...node, text: chars.slice(cut, right).join("") }]);
+    groups.push(
+      right < chars.length
+        ? [{ ...node, text: chars.slice(right).join("") }]
+        : [],
+    );
+  }
+  return groups;
+}
+
+function repairText(
+  block: JSONContent,
+  original: string,
+  inTableCell: boolean,
+  checks: MarkBudget,
+) {
+  const nodes = block.content ?? [];
+  const policy = exportPolicy(block);
+  const context = {
+    inTableCell,
+    inHeading: block.type === "heading",
+    inListItem: false,
+    checks,
+  };
+  const render = (content: JSONContent[]) => {
+    const linked =
+      inTableCell &&
+      content.some((n) => n.marks?.some((m) => m.type === "link"));
+    // Try the original link spelling for a formatting repair. A destination
+    // needs the page writer's table escapes only when that cannot work.
+    if (
+      !linked ||
+      content.some((n) =>
+        n.marks?.some((m) => m.type !== "link" && m.type !== "code"),
+      )
+    ) {
+      const run = serializeTextRunWith(content, policy, context);
+      if (run.repaired) return run.markdown;
+      if (!linked) return null;
+    }
+    return serializeTextRunWith(content, artifactTableCellEscaping, context)
+      .markdown;
+  };
+  // The full run owns the scope checks and the page allowance. Its spelling
+  // can be used directly only when there is one connected group of marks.
+  const candidate = render(nodes);
+  if (candidate === null || candidate === original) return original;
+  const groups = separateRuns(nodes);
+  if (!groups) return original;
+  if (groups.length === 1) return candidate;
+  const before = groups.map((group) => base.renderNodes(group, block));
+  if (before.join("") !== original) return original;
+  const replacements = groups.map((content, i) =>
+    content.some((n) => n.marks?.length)
+      ? (render(content) ?? before[i])
+      : before[i],
+  );
+  // If only one run differs, the enclosing table or paragraph decides whether
+  // that edit is necessary. A tick can break a row even if it parses alone.
+  const changes = replacements.filter((value, i) => value !== before[i]);
+  if (
+    changes.length === 1 &&
+    (!inTableCell ||
+      before.every(
+        (value, i) =>
+          value !== replacements[i] || cellText(value) === value.trim(),
+      ))
+  )
+    return replacements.join("");
+  if (inTableCell && cellText(original) !== original) return original;
+  return replacements
+    .map((value, i) =>
+      value !== before[i] &&
+      matchesBlock({ ...block, content: groups[i] }, before[i])
+        ? before[i]
+        : value,
+    )
+    .join("");
+}
+
 function cellText(raw: string) {
   return raw
     .replace(/[ \t]*\r?\n[ \t]*/g, "<br>")
@@ -58,28 +183,9 @@ function cellFields(cell: JSONContent, table: JSONContent, checks: MarkBudget) {
       const prior = cellText(original[i]);
       if (block.type === "image")
         return serializeImage(block, { inTableCell: true, escapeText: true });
-      const nodes = block.content;
-      if (
-        block.type !== "paragraph" ||
-        !nodes?.length ||
-        nodes.some((node) => node.type !== "text")
-      )
-        return prior;
-      const link = nodes.some((node) =>
-        node.marks?.some((mark) => mark.type === "link"),
-      );
-      const run = serializeTextRunWith(
-        nodes,
-        link ? artifactTableCellEscaping : exportPolicy(block),
-        {
-          inTableCell: true,
-          inHeading: false,
-          inListItem: false,
-          checks,
-        },
-      );
-      if (link) return run.markdown;
-      return run.repaired ? cellText(run.markdown) : prior;
+      if (blocks.length > 1 && matchesBlock(block, prior)) return prior;
+      const candidate = repairText(block, original[i], true, checks);
+      return candidate === original[i] ? prior : candidate;
     })
     .join("<br>");
   return { before, after };
@@ -94,6 +200,7 @@ function sameCell(
   parsed: JSONContent,
   pictures: JSONContent[],
 ) {
+  if (cell.type !== parsed.type) return false;
   const children: JSONContent[] = [];
   for (const block of cell.content ?? []) {
     if (children.length) children.push({ type: "hardBreak" });
@@ -149,76 +256,130 @@ function samePictureLinks(md: string, pictures: JSONContent[]) {
   );
 }
 
-// A tick can hide the next cell separator. Keep the row in its original
-// position: a header with the wrong cell count falls back to another tokenizer.
-function sameRow(cells: JSONContent[], fields: string[]) {
-  const header = cells.some((cell) => cell.type === "tableHeader");
-  const divider = rowLine(fields.map(() => "---"));
-  const md = header
-    ? rowLine(fields) + "\n" + divider
-    : rowLine(fields.map(() => "")) + "\n" + divider + "\n" + rowLine(fields);
-  const doc = base.parse(md);
-  const rows = doc.content?.[0]?.content;
-  const read = rows?.at(-1)?.content;
+// The file schema drops alignment, the table reader synthesizes missing
+// headers and adjacent paragraphs become a single paragraph with a break.
+// Only a block picture between paragraphs restores their separation.
+function stableCell(cell: JSONContent, header: boolean) {
   if (
-    doc.content?.length !== 1 ||
-    doc.content[0].type !== "table" ||
-    rows?.length !== (header ? 1 : 2) ||
-    read?.length !== cells.length
+    cell.type !== (header ? "tableHeader" : "tableCell") ||
+    cell.attrs?.align ||
+    (cell.attrs?.colspan ?? 1) !== 1 ||
+    (cell.attrs?.rowspan ?? 1) !== 1
   )
     return false;
-  const pictures: JSONContent[] = [];
-  return (
-    cells.every((cell, i) => sameCell(cell, read[i], pictures)) &&
-    (!pictures.length || samePictureLinks(md, pictures))
+  const blocks = cell.content ?? [];
+  return blocks.every(
+    (block, i) =>
+      block.type === "image" ||
+      (block.type === "paragraph" &&
+        blocks[i - 1]?.type !== "paragraph" &&
+        block.content?.every(
+          (node) =>
+            node.type === "text" &&
+            // The file reader resolves raw references in unlinked text, even in code.
+            (node.marks?.some((mark) => mark.type === "link") ||
+              !/[a-z]:\S/.test(node.text ?? "")),
+        )),
   );
 }
 
-function repairedTable(table: JSONContent, checks: MarkBudget): string | null {
-  const rows = table.content;
-  if (!rows?.length) return null;
-  const widths: number[] = [];
-  const align: string[] = [];
-  let changed = false;
-  const body: string[][] = [];
-  for (const row of rows) {
-    const cells = row.content ?? [];
-    const fields = cells.map((cell) => cellFields(cell, table, checks));
-    const before = fields.map((f) => f.before);
-    const after = fields.map((f) => f.after);
-    let selected = before;
-    if (
-      fields.some((f) => f.before !== f.after) &&
-      !sameRow(cells, before) &&
-      sameRow(cells, after)
-    ) {
-      selected = after;
-      changed = true;
-    }
-    for (const [i, value] of selected.entries()) {
-      widths[i] = Math.max(3, widths[i] ?? 0, value.length);
-      align[i] ||= cells[i].attrs?.align;
-    }
-    body.push(selected);
-  }
-  if (!changed) return null;
-  if (!rows[0].content?.some((cell) => cell.type === "tableHeader"))
-    body.unshift([]);
-  const lines = body.map((fields) =>
-    rowLine(widths.map((w, i) => (fields[i] ?? "").padEnd(w))),
+function layout(fields: string[][]) {
+  const widths = fields[0].map(() => 3);
+  for (const row of fields)
+    for (const [i, value] of row.entries())
+      widths[i] = Math.max(widths[i], value.length);
+  const lines = fields.map((row) =>
+    rowLine(row.map((value, i) => value.padEnd(widths[i]))),
   );
-  lines.splice(
-    1,
-    0,
-    rowLine(
-      widths.map((w, i) => {
-        const left = align[i] === "left" || align[i] === "center";
-        const right = align[i] === "right" || align[i] === "center";
-        return (left ? ":" : "") + "-".repeat(w) + (right ? ":" : "");
-      }),
-    ),
-  );
+  lines.splice(1, 0, rowLine(widths.map((w) => "-".repeat(w))));
   return "\n" + lines.join("\n") + "\n";
+}
+
+function parseTable(md: string) {
+  const blocks = base.parse(md).content;
+  return blocks?.length === 1 && blocks[0].type === "table"
+    ? blocks[0].content
+    : undefined;
+}
+
+function workingCell(
+  cell: JSONContent,
+  parsed: JSONContent | undefined,
+  field: string,
+) {
+  if (!parsed) return false;
+  const pictures: JSONContent[] = [];
+  return (
+    sameCell(cell, parsed, pictures) &&
+    (!pictures.length ||
+      samePictureLinks(rowLine([field]) + "\n| --- |", pictures))
+  );
+}
+
+function repairedTable(
+  table: JSONContent,
+  original: string,
+  checks: MarkBudget,
+) {
+  const rows = table.content;
+  if (!rows?.length) return original;
+  const cells = rows.map((row) => row.content ?? []);
+  const width = cells[0].length;
+  if (
+    !width ||
+    !cells.every(
+      (row, i) =>
+        row.length === width && row.every((cell) => stableCell(cell, i === 0)),
+    )
+  )
+    return original;
+  const fields = cells.map((row) =>
+    row.map((cell) => cellFields(cell, table, checks)),
+  );
+  if (!fields.some((row) => row.some((f) => f.after !== f.before)))
+    return original;
+  // Refuse to change a table when our layout differs from the exporter's.
+  if (layout(fields.map((row) => row.map((f) => f.before))) !== original)
+    return original;
+  const before = parseTable(original);
+  if (before?.length !== cells.length) return original;
+  const selected = fields.map((row, i) => {
+    let changed = false;
+    return row.map(({ before: prior, after }, j) => {
+      const cell = cells[i][j];
+      if (prior === after || workingCell(cell, before[i].content?.[j], prior))
+        return prior;
+      // A broken field can swallow later columns. Keep their original bytes
+      // when they work alone, then verify their positions in the full table.
+      if (changed) {
+        const single = layout(i === 0 ? [[prior]] : [["column"], [prior]]);
+        if (workingCell(cell, parseTable(single)?.at(-1)?.content?.[0], prior))
+          return prior;
+      }
+      changed = true;
+      return after;
+    });
+  });
+  const candidate = layout(selected);
+  if (candidate === original) return original;
+  const parsed = parseTable(candidate);
+  const pictures: JSONContent[] = [];
+  // Check every cell in the actual padded table, including untouched columns.
+  // Matching the stored nodes in schema order makes the next export identical.
+  if (
+    parsed?.length !== cells.length ||
+    !cells.every((row, i) => {
+      const actual = parsed[i].content;
+      return (
+        actual?.length === width &&
+        row.every((cell, j) => sameCell(cell, actual[j], pictures))
+      );
+    })
+  )
+    return original;
+  return !pictures.length || samePictureLinks(candidate, pictures)
+    ? candidate
+    : original;
 }
 
 class ExportManager extends MarkdownManager {
@@ -237,8 +398,10 @@ class ExportManager extends MarkdownManager {
   ): string {
     const [node] = args;
     if (node.type === "table")
-      return (
-        repairedTable(node, this.checks) ?? base.renderNodeToMarkdown(...args)
+      return repairedTable(
+        node,
+        base.renderNodeToMarkdown(...args),
+        this.checks,
       );
     return super.renderNodeToMarkdown(...args);
   }
@@ -253,34 +416,13 @@ class ExportManager extends MarkdownManager {
       nodes.every((node) => node.type === "text") &&
       nodes.some((node) => node.marks?.length)
     ) {
-      const run = serializeTextRunWith(nodes, exportPolicy(parent), {
-        inTableCell: false,
-        inHeading: parent.type === "heading",
-        inListItem: false,
-        checks: this.checks,
-      });
-      if (run.repaired) {
-        const original = super.renderNodes(...args);
-        const prefix =
-          parent.type === "heading"
-            ? "#".repeat(
-                typeof parent.attrs?.level === "number"
-                  ? parent.attrs.level
-                  : 1,
-              ) + " "
-            : "";
-        const stored = bundle.schema.nodeFromJSON(parent);
-        const matches = (md: string) => {
-          const blocks = base.parse(prefix + md).content;
-          return (
-            blocks?.length === 1 &&
-            stored.eq(bundle.schema.nodeFromJSON(blocks[0]))
-          );
-        };
-        return !matches(original) && matches(run.markdown)
-          ? run.markdown
-          : original;
-      }
+      const original = super.renderNodes(...args);
+      const candidate = repairText(parent, original, false, this.checks);
+      return candidate !== original &&
+        !matchesBlock(parent, original) &&
+        matchesBlock(parent, candidate)
+        ? candidate
+        : original;
     }
     return super.renderNodes(...args);
   }

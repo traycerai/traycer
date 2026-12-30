@@ -96,3 +96,27 @@ it("preserves working spellings and out-of-scope blocks from attached documents"
     createHash("sha256").update(JSON.stringify(output)).digest("hex"),
   ).toBe("2fcd3489fdc299dfc4c8ffefff825ddf934659d3ab2ac58e923071dfcdbefda9");
 });
+
+it("leaves the order and destination of a working bold link beside a repair intact", () => {
+  const block = paragraph(
+    ...edge,
+    text(" and "),
+    {
+      type: "text",
+      text: "text",
+      marks: [{ type: "bold" }, { type: "link", attrs: { href: "a(b)" } }],
+    },
+    text("b"),
+  );
+  const md = exported(block);
+  expect(md).toBe("&#97;**!** and [**text**](a(b))b");
+  for (const reader of READERS) {
+    const stored = reader.stored(md);
+    expect(
+      bundle.schema
+        .nodeFromJSON(stored)
+        .eq(bundle.schema.nodeFromJSON({ type: "doc", content: [block] })),
+    ).toBe(true);
+    expect(exported(...(stored.content ?? []))).toBe(md);
+  }
+});
