@@ -126,9 +126,9 @@ async function jumpToRow(
 }
 
 /**
- * Jumps through `indexes`, several so no row is still drawn for having just
- * been on screen, and waits until `gone` is not drawn: what is left of the
- * rows around it is left for another reason.
+ * Jumps through `indexes` and waits until `gone` is not drawn: what is left of
+ * the rows around it is left for another reason. Three jumps or more, because
+ * the list keeps the rows of its last two draws and a jump is sure of only one.
  */
 async function scrollFar(
   scroller: Locator,
@@ -640,7 +640,7 @@ test("a row dragged with the mouse stays through Tab, a far scroll and a touch e
   await row(page, sourcePath(405)).dispatchEvent("pointerdown", {
     pointerType: "touch",
   });
-  await scrollFar(scroller, list, [200, 250], row(page, sourcePath(405)));
+  await scrollFar(scroller, list, [200, 250, 300], row(page, sourcePath(405)));
   await expect(held).toHaveCount(1);
   await page.mouse.up();
 
