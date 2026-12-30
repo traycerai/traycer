@@ -95,7 +95,10 @@ function decoded(value: string) {
     return reference(c) === c ? s : c;
   });
 }
-function matches(source: string, expected: Run[]) {
+function compareInline(source: string, expected: Run[]) {
+  // A mismatch can precede an unsupported token. Visit the rest of the
+  // spelling before deciding that we can try a different one.
+  let mismatch = false;
   let index = 0,
     offset = 0;
   function visit(
@@ -130,10 +133,19 @@ function matches(source: string, expected: Run[]) {
             : token.type === "em"
               ? flags.italic
               : flags.strike;
-        if (bits & bit || !visit(token.tokens, bits | bit, href, title))
-          return false;
+        if (bits & bit) mismatch = true;
+        if (!visit(token.tokens, bits | bit, href, title)) return false;
         continue;
       }
+      let value: string;
+      if (token.type === "text") {
+        if (/&(?:#x|amp;|lt;|gt;|quot;)/i.test(token.text)) return false;
+        value = decoded(token.text);
+      } else if (token.type === "escape" || token.type === "codespan")
+        value = token.text;
+      else if (token.type === "br") value = "\n";
+      else return false;
+      if (mismatch) continue;
       const run = expected[index];
       const mask =
         token.type === "codespan"
@@ -145,18 +157,12 @@ function matches(source: string, expected: Run[]) {
         !run ||
         run.flags !== mask ||
         run.href !== href ||
-        run.title !== title
-      )
-        return false;
-      let value: string;
-      if (token.type === "text") {
-        if (/&(?:#x|amp;|lt;|gt;|quot;)/i.test(token.text)) return false;
-        value = decoded(token.text);
-      } else if (token.type === "escape" || token.type === "codespan")
-        value = token.text;
-      else if (token.type === "br") value = "\n";
-      else return false;
-      if (!run.text.startsWith(value, offset)) return false;
+        run.title !== title ||
+        !run.text.startsWith(value, offset)
+      ) {
+        mismatch = true;
+        continue;
+      }
       offset += value.length;
       if (offset === run.text.length) {
         index++;
@@ -165,51 +171,32 @@ function matches(source: string, expected: Run[]) {
     }
     return true;
   }
-  return (
-    visit(new Lexer({ gfm: true }).inlineTokens(source), 0, null, null) &&
-    index === expected.length
-  );
+  if (!visit(new Lexer({ gfm: true }).inlineTokens(source), 0, null, null))
+    return "unsupported";
+  return !mismatch && index === expected.length ? "exact" : "mismatch";
 }
 
 const emphasisMarks = new Set(["bold", "italic", "strike"]);
-const flankingPunctuation = Lexer.rules.inline.gfm.punctuation;
-const delimiterOrEscape = /[*_~`\\\r\n\u2028\u2029]/;
+const wordEdge = /^[\p{L}\p{N}]/u;
 
-function touchesSyntax(segment: Segment | undefined, left: boolean) {
-  if (!segment) return false;
-  return (
-    segment.break ||
-    segment.marks.length > 0 ||
-    delimiterOrEscape.test(segment.text[left ? segment.text.length - 1 : 0])
-  );
-}
-
-// Stars and tildes flank a nonspace, nonpunctuation inner edge regardless of outside prose.
-// Marked excludes * and _ from its punctuation test. Treat those and adjacent syntax separately.
-export function needsMarkCheck(
-  text: string,
-  marks: Segment["marks"],
-  left: Segment | undefined,
-  right: Segment | undefined,
-) {
-  if (!marks.length) return false;
-  if (marks.length > 1) return marks.some((m) => emphasisMarks.has(m.type));
-  if (!emphasisMarks.has(marks[0].type)) return false;
+// Isolated words have no edge space, punctuation or touching delimiters
+// to repair. Keep their existing spelling regardless of surrounding syntax.
+export function needsMarkCheck(segments: Segment[]) {
   if (
-    touchesSyntax(left, true) ||
-    touchesSyntax(right, false) ||
-    // A closing angle can cause Marked to mask the entire span.
-    (left?.text.endsWith("<") && right?.text.includes(">"))
+    !segments.some(({ marks }) => marks.some((m) => emphasisMarks.has(m.type)))
   )
-    return true;
-  const last = lastScalar(text);
-  return (
-    flankingPunctuation.test(text) ||
-    flankingPunctuation.test(last) ||
-    delimiterOrEscape.test(text[0]) ||
-    delimiterOrEscape.test(last) ||
-    /[\r\n\u2028\u2029]/.test(text)
-  );
+    return false;
+  return segments.some(({ marks, text }, i) => {
+    if (/[\n\r\u2028\u2029]/.test(text)) return true;
+    if (!marks.length) return false;
+    return (
+      marks.length !== 1 ||
+      !emphasisMarks.has(marks[0].type) ||
+      (i > 0 && segments[i - 1].marks.length > 0) ||
+      !wordEdge.test(text) ||
+      !wordEdge.test(lastScalar(text))
+    );
+  });
 }
 
 export class MarkBudget {
@@ -296,19 +283,9 @@ export function protectMarkEdges(
     return copy.join("");
   }
   const original = join(parts);
-  if (!fits(original)) return original;
-  // With a single ASCII punctuation mark following ordinary words,
-  // the opener cannot flank. Only the last letter needs protection.
-  if (
-    parts.length === 4 &&
-    ends.get(1) === 3 &&
-    emphasis.test(parts[1]) &&
-    /^[a-zA-Z0-9][a-zA-Z0-9 ]*$/.test(parts[0]) &&
-    /[a-zA-Z0-9]$/.test(parts[0]) &&
-    /^[!?.,:]$/.test(parts[2]) &&
-    original.length + 5 <= maxInlineUnits
-  )
-    return protect(parts[0], true) + original.slice(parts[0].length);
+  // Lists expand tabs before inline parsing. Even an earlier reference
+  // can shift a tab stop in a later link destination or code span.
+  if (!fits(original) || original.includes("\t")) return original;
   const expected: Run[] = [];
   let units = 0;
   for (const s of segments) {
@@ -366,19 +343,22 @@ export function protectMarkEdges(
   }
   // Each spelling is checked once, including when both schemas choose the same order.
   const seen = new Set<string>();
-  function check(md: string) {
-    if (seen.has(md) || !fits(md)) return false;
+  // Only a supported mismatch allows another attempt.
+  function check(md: string): string | null {
+    if (seen.has(md)) return null;
+    if (!fits(md)) return original;
     seen.add(md);
     const body = inline(md);
-    return (
-      body.length <= limit &&
-      fits(body) &&
-      !/(^|[^\\])\n/.test(body) &&
-      matches(body, expected)
-    );
+    if (body.length > limit || !fits(body)) return original;
+    const result = compareInline(body, expected);
+    if (result === "unsupported") return original;
+    if (result === "mismatch") return null;
+    // The readers disagree about bare line feeds. A repair can encode
+    // one as marked whitespace but cannot leave one in the new spelling.
+    return /(^|[^\\])\n/.test(body) ? original : md;
   }
   function attempt() {
-    if (check(original)) return original;
+    if (check(original) !== null) return original;
     let canonical = parts;
     for (const order of [
       ["**", "*", "~~", "["],
@@ -400,15 +380,15 @@ export function protectMarkEdges(
           sorted[j - k] = parts[j - (from - i)];
         }
       }
-      const md = join(sorted);
-      if (check(md)) return md;
+      const accepted = check(join(sorted));
+      if (accepted !== null) return accepted;
       if (order[0] === "**") canonical = sorted;
     }
     for (let v = 0; v < 5; v++) {
       const next = canonical.slice();
       repair(next, ends, leaves, v);
-      const md = join(next);
-      if (check(md)) return md;
+      const accepted = check(join(next));
+      if (accepted !== null) return accepted;
     }
     return original;
   }

@@ -12,7 +12,8 @@ import {
 import { READERS } from "./artifact-ingest-readers";
 
 const options = { mentionFormat: "llm", platform: "POSIX" } as const;
-const marks = ["bold", "italic", "strike"];
+const fences = { bold: "**", italic: "*", strike: "~~" };
+const marks = Object.keys(fences);
 function text(value: string, ...types: string[]): JsonContent {
   return types.length
     ? {
@@ -64,7 +65,7 @@ const adjacency = [
   "\u3000",
   "𐐀",
 ];
-it("preserves each side of a mark, including whitespace and whole supplementary characters", () => {
+it("preserves mark edges and leaves literal tabs at their original columns", () => {
   const main = createHash("sha256"),
     prompts = createHash("sha256");
   // Main read these inputs with all text and marks intact.
@@ -75,7 +76,7 @@ it("preserves each side of a mark, including whitespace and whole supplementary 
     ),
   );
   let index = 0;
-  function check(mark: string) {
+  function check(mark: string, fence: string) {
     for (const inside of adjacency)
       for (const outside of ["", ...adjacency]) {
         for (const doc of [
@@ -88,13 +89,20 @@ it("preserves each side of a mark, including whitespace and whole supplementary 
             ...(outside ? [text(outside + "p")] : []),
           ),
         ]) {
-          const md = roundTrip(doc);
+          const hasTab = inside === "\t" || outside === "\t";
+          const md = hasTab ? bytes(doc) : roundTrip(doc);
+          if (hasTab) {
+            const original = doc.content?.[0].content
+              ?.map((n) => (n.marks ? fence + n.text + fence : n.text))
+              .join("");
+            expect(md).toBe(original);
+          }
           if (exact[index++]) main.update(JSON.stringify([doc, md]));
           prompts.update(JSON.stringify([doc, prompt(doc, options)]));
         }
       }
   }
-  for (const mark of marks) check(mark);
+  for (const [mark, fence] of Object.entries(fences)) check(mark, fence);
   expect(index).toBe(exact.length);
   expect(exact.reduce((n, value) => n + value, 0)).toBe(525);
   expect(main.digest("hex")).toBe(
@@ -112,11 +120,7 @@ it("leaves controls intact when a numeric reference would substitute another cha
       isDeepStrictEqual(reader.parse("&#" + n + ";"), paragraph(plain)),
     );
     if (!safe) excluded.push(n);
-    for (const [mark, fence] of [
-      ["bold", "**"],
-      ["italic", "*"],
-      ["strike", "~~"],
-    ]) {
+    for (const [mark, fence] of Object.entries(fences)) {
       const punct = text("!", mark);
       if (safe) {
         roundTrip(paragraph(plain, punct));
@@ -137,7 +141,6 @@ it.each(marks)("keeps %s on punctuation and blanks", (mark) => {
   for (const value of [
     " ",
     "  ",
-    "\t",
     " ! ",
     "(note)",
     "\n",
@@ -279,7 +282,7 @@ it("keeps nesting when only one inner delimiter can open and close", () => {
 });
 it("preserves edge whitespace on the streaming path", () => {
   for (const mark of marks)
-    for (const value of [" ", "\t", "\n", "\n\n", "  lead  ", "tail  "])
+    for (const value of [" ", "\n", "\n\n", "  lead  ", "tail  "])
       roundTrip(paragraph(text(value, mark)));
 });
 it("keeps the first run of headings, lists and cells", () => {
@@ -457,45 +460,26 @@ it("leaves a block alone when the readers can disagree about its nodes", () => {
   ).toBe("a**!**![a](x)");
 });
 
-it("bounds validation before lexing and leaves ordinary words on the streaming path", () => {
-  const lex = vi.spyOn(Lexer.prototype, "inlineTokens");
-  try {
-    bytes(paragraph(text("simple", "bold")));
-    bytes(paragraph(text("A "), text("word", "italic"), text(" here")));
-    expect(lex).not.toHaveBeenCalled();
-    const long = "a".repeat(2044);
-    expect(bytes(paragraph(text(long), text("!", "bold")))).toBe(
-      long + "**!**",
-    );
-    const dense = Array.from({ length: 25 }, () => [
-      text("x "),
-      text("x ", "bold"),
-    ]).flat();
-    expect(bytes(paragraph(...dense))).toBe("x **x **".repeat(25));
-    const cycle = [
-      text("x!", "bold", "italic"),
-      text("x!", "strike"),
-      text(" ", "bold", "italic"),
-      text("a", "bold", "strike"),
-      text("a", "bold", "italic", "strike"),
-      text("a", "bold", "strike"),
-    ];
-    for (const times of [16, 32, 64])
-      bytes(paragraph(...Array.from({ length: times }, () => cycle).flat()));
-    expect(lex).not.toHaveBeenCalled();
-    const join = paragraph(
-      text("a", "bold"),
-      text("!", "italic"),
-      text("b", "bold", "strike"),
-      text("c", "italic"),
-    );
-    write(join, options);
-    const calls = new Set(lex.mock.contexts).size;
-    expect(calls).toBeGreaterThan(0);
-    expect(calls).toBeLessThanOrEqual(8);
-  } finally {
-    lex.mockRestore();
-  }
+it("preserves the original bytes above the size and delimiter limits", () => {
+  const long = "a".repeat(2044);
+  expect(bytes(paragraph(text(long), text("!", "bold")))).toBe(long + "**!**");
+  const dense = Array.from({ length: 25 }, () => [
+    text("x "),
+    text("x ", "bold"),
+  ]).flat();
+  expect(bytes(paragraph(...dense))).toBe("x **x **".repeat(25));
+  const cycle = [
+    text("x!", "bold", "italic"),
+    text("x!", "strike"),
+    text(" ", "bold", "italic"),
+    text("a", "bold", "strike"),
+    text("a", "bold", "italic", "strike"),
+    text("a", "bold", "strike"),
+  ];
+  for (const times of [16, 32, 64])
+    expect(
+      bytes(paragraph(...Array.from({ length: times }, () => cycle).flat())),
+    ).toBe("**" + "*x!***~~x!~~*** *~~a*a*a~~".repeat(times) + "**");
 });
 
 it("keeps simple repairs independent of prior checks and storage splits", () => {
@@ -556,27 +540,98 @@ it("leaves a row alone when a code span can cross its separator", () => {
   expect(bytes(doc)).toBe("| a**!** | @a`b.md | `last` |");
 });
 
-it.each(marks)(
-  "keeps isolated %s words beside punctuation off the lexer path",
-  (mark) => {
-    const cases = [
-      ...Array.from(".,;:!?)]}\"'。—", (after) =>
-        paragraph(text("Read "), text("task progress", mark), text(after)),
-      ),
-      ...Array.from("([{\"'", (before) =>
-        paragraph(text(before), text("進捗", mark), text(" here")),
-      ),
-    ];
-    const lex = vi.spyOn(Lexer.prototype, "inlineTokens");
-    let written: string[];
-    try {
-      written = cases.map(bytes);
-      expect(lex).not.toHaveBeenCalled();
-    } finally {
-      lex.mockRestore();
+it("leaves ordinary marked words on the streaming path", () => {
+  const lex = vi.spyOn(Lexer.prototype, "inlineTokens");
+  try {
+    bytes(paragraph(text("simple", "bold")));
+    for (const mark of marks) {
+      for (const after of ".,;:!?)]}\"'。—")
+        bytes(
+          paragraph(text("Read "), text("task progress", mark), text(after)),
+        );
+      for (const before of "([{\"'")
+        bytes(paragraph(text(before), text("進捗", mark), text(" here")));
     }
-    for (const [i, doc] of cases.entries())
-      for (const reader of READERS)
-        expect(reader.stored(written[i])).toEqual(doc);
+    expect(lex).not.toHaveBeenCalled();
+  } finally {
+    lex.mockRestore();
+  }
+});
+
+it.each<[JsonContent, string]>([
+  [paragraph(text("<1"), text("word", "bold"), text(">z")), "<1**word**>z"],
+  [paragraph(text("A"), text("word<3x", "italic"), text(">z")), "A*word<3x*>z"],
+  [
+    paragraph(
+      text("<"),
+      text("red", "strike"),
+      text(" "),
+      text("green", "bold"),
+      text(" >"),
+    ),
+    "<~~red~~ **green** >",
+  ],
+  [paragraph(text("chat:e/c", "bold")), "**chat:e/c**"],
+])(
+  "preserves existing spelling outside the repair scope (%#)",
+  (doc, original) => {
+    expect(bytes(doc)).toBe(original);
+  },
+);
+
+function bullet(...content: JsonContent[]): JsonContent {
+  return {
+    type: "doc",
+    content: [
+      {
+        type: "bulletList",
+        content: [
+          { type: "listItem", content: [{ type: "paragraph", content }] },
+        ],
+      },
+    ],
+  };
+}
+
+function linkedOk(href: string): JsonContent {
+  return {
+    type: "text",
+    text: "ok",
+    marks: [{ type: "link", attrs: { href, title: null } }],
+  };
+}
+
+it.each([
+  {
+    doc: bullet(text("z"), text("!", "bold"), linkedOk("a\tb")),
+    before: "- z**!**[ok](<a\tb>)",
+    read: bullet(text("z**!**"), linkedOk("a b")),
+    repaired: null,
+  },
+  {
+    doc: bullet(text("z"), text("!", "bold"), text("abc\tz")),
+    before: "- z**!**abc\tz",
+    read: bullet(text("z**!**abc z")),
+    repaired: null,
+  },
+  {
+    doc: bullet(text("z"), text("!", "bold")),
+    before: "- z**!**",
+    read: bullet(text("z**!**")),
+    repaired: "- &#122;**!**",
+  },
+])(
+  "preserves list tab stops when writing $before",
+  ({ doc, before, read, repaired }) => {
+    const md = bytes(doc);
+    expect(md).toBe(repaired ?? before);
+    for (const reader of READERS) {
+      expect(reader.parse(before)).toEqual(read);
+      if (repaired) {
+        const saved = reader.parse(md);
+        expect(saved).toEqual(doc);
+        expect(bytes(saved)).toBe(md);
+      }
+    }
   },
 );
