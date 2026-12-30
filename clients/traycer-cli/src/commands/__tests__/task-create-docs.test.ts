@@ -43,14 +43,12 @@ describe("cli/commands.mdx: traycer task create", () => {
     const create = task?.commands.find((child) => child.name() === "create");
     if (create === undefined)
       throw new Error("traycer task create is not registered");
-    const own = create.options
-      .map((option) => option.long)
-      .filter(
-        (long): long is string => long !== undefined && !RUNNER_FLAGS.has(long),
-      );
+    const own = create.options.filter(({ long }) => !RUNNER_FLAGS.has(long));
     expect(own.length).toBeGreaterThan(0);
     const documented = optionsUnder("Task create options");
-    const missing = own.filter((long) => !documented.includes(`| \`${long}`));
+    const missing = own
+      .map(({ long, required }) => `${long}${required ? " <" : "`"}`)
+      .filter((flag) => !documented.includes(`\n| \`${flag}`));
     expect(
       missing,
       `undocumented task create options: ${missing.join(", ")}`,
@@ -65,7 +63,7 @@ describe("cli/commands.mdx: traycer task create", () => {
 
   it("documents the host option for listing a harness's models", () => {
     expect(COMMANDS_MDX).toMatch(
-      /^\| `traycer agent list-harness-models <harness>` \|[^|]*`--host`/m,
+      /^\| `traycer agent list-harness-models <harness>` \|[^|]* Takes `--host <name-or-id>`/m,
     );
   });
 });
