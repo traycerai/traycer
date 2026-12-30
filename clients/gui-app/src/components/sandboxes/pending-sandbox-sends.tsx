@@ -1,3 +1,5 @@
+import { useSignInLifetimeWhile } from "@/hooks/auth/use-verified-session";
+import { signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
@@ -2382,9 +2384,11 @@ function stageRestedAt(
 const readyStamp = (row: SandboxSummary | null) =>
   row && setup.setupFor(row.hostId)?.stamp;
 
-/** The row's setup stamp as a render input: a new admission or a dropped guard re-renders. */
-const useReadyStamp = (row: SandboxSummary | null) =>
-  setup.useSetupAfter((setups) => row && setups.get(row.hostId)?.stamp);
+/** The same row object can be admitted again under a different guard. */
+function useAdmission(row: SandboxSummary | null) {
+  const guard = setup.useSetupAfter((setups) => row && setups.get(row.hostId));
+  return { stamp: guard?.stamp, proof: guard?.proof ?? null };
+}
 
 /** Confirming settings episode per send id on this page only; cleared when the claim ends. */
 const confirmedClaimEpisodes = new Map<string, string>();
@@ -2480,12 +2484,25 @@ function useOpeningScope(
   row: PendingSandboxRowFacts,
   send: PendingSandboxSend | null,
   stage: StagedSandbox | null,
-  settings: { readonly episode: string; readonly episodeNow: () => string },
+  admission: {
+    readonly stamp: number | undefined;
+    readonly proof: WeakSet<object> | null;
+    readonly episode: string;
+    readonly episodeNow: () => string;
+  },
 ): PendingOpeningScope | null {
   const binding = useHostBinding();
   const target = row.row;
+  const { stamp, proof, episode, episodeNow } = admission;
+  const signIn = useSignInLifetimeWhile(
+    !!stamp &&
+      !!proof &&
+      send?.request.kind === "chat" &&
+      send.accountFollowsDefault === true,
+  );
   if (
     !binding ||
+    !signIn ||
     !send?.userId ||
     !target?.environmentId ||
     !row.ready ||
@@ -2494,23 +2511,20 @@ function useOpeningScope(
     !setup.admitted(target)
   )
     return null;
-  const stamp = readyStamp(target);
-  if (!stamp) return null;
-  const generation = binding.auth.getAccountGeneration();
-  const { episode, episodeNow } = settings;
   return {
     environmentId: target.environmentId,
     identity: JSON.stringify([
       send.userId,
-      generation,
+      signIn,
       target.id,
       target.environmentId,
+      stamp,
       episode,
     ]),
     current: () =>
-      binding.auth.getAccountGeneration() === generation &&
+      signInLifetimeKey(binding.auth) === signIn &&
       useAuthStore.getState().profile?.userId === send.userId &&
-      readyStamp(target) === stamp &&
+      admittedSettingsProof(target, stamp) === proof &&
       episodeNow() === episode,
   };
 }
@@ -2537,7 +2551,7 @@ function useWatchedSandboxRow(
   );
   const settings = useSandboxSettingsStatus(row.row, true);
   const rowState = row.row?.state ?? null;
-  const stamp = useReadyStamp(row.row);
+  const { stamp, proof } = useAdmission(row.row);
   const { episode, episodeNow, failureNow } = settings;
 
   const renderedFailure = settings.isError ? null : settings.failure;
@@ -2632,7 +2646,12 @@ function useWatchedSandboxRow(
     ready: row.ready,
     refetch: row.refetch,
     environment,
-    opening: useOpeningScope(row, send, stage, settings),
+    opening: useOpeningScope(row, send, stage, {
+      stamp,
+      proof,
+      episode,
+      episodeNow,
+    }),
     confirmedStart: () =>
       environment.host === "awake" &&
       !environment.frozen &&

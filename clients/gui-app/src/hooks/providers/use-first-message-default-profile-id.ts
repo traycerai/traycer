@@ -309,8 +309,9 @@ function useScopedProvider(input: FirstMessageAccountInput, expired: boolean) {
       : undefined;
   if (
     opening &&
-    scopedEnvironment !== undefined &&
-    scopedEnvironment !== opening.environmentId
+    (!opening.current() ||
+      (scopedEnvironment !== undefined &&
+        scopedEnvironment !== opening.environmentId))
   )
     return { provider: undefined, scoped };
   if (input.providers !== undefined && provider !== undefined) {
