@@ -28,36 +28,68 @@ function memorySecureStorage(): ISecureStorage {
 }
 
 describe("secure storage host tokens", () => {
+  const signIn = unsignedJwt({ familyId: "mobile-family-8df1" });
+  const credentials = {
+    token: signIn,
+    refreshToken: "refresh",
+    savedAt: new Date(0).toISOString(),
+    user: { id: USER_ID, name: "A", email: "a@example.test" },
+  };
+  const grant = (hostId: string) => ({
+    token: `host-token:${hostId}`,
+    expiresAtMs: 2_000_000_000_000,
+  });
+  function open(
+    storage: ISecureStorage,
+    mint: HostTokenMint,
+    current: boolean,
+  ) {
+    const source = createHostTokenSource({
+      persistence: createSecureStorageHostTokenPersistence(
+        storage,
+        STORAGE_KEY,
+        (run) => run(current ? credentials : null),
+      ),
+      mint,
+      signIn: null,
+      now: () => 1_900_000_000_000,
+    });
+    source.bindSignIn((user) => (user === USER_ID ? signIn : null));
+    return source;
+  }
+
+  it.each([false, true])(
+    "keeps a mint in memory on cache read failure only for a current sign-in (current: %s)",
+    async (current) => {
+      const storage = memorySecureStorage();
+      const token = grant(HOST_A);
+      const source = open(
+        storage,
+        async () => {
+          storage.get = async () => {
+            throw new Error("cache unavailable");
+          };
+          return { kind: "ok", token };
+        },
+        current,
+      );
+      const outcome = await source.obtain(USER_ID, HOST_A, true, {
+        signal: null,
+        owner: null,
+      });
+      expect(outcome).toEqual(
+        current ? { kind: "ok", token } : { kind: "superseded" },
+      );
+      expect(source.current(USER_ID, HOST_A)).toEqual(current ? token : null);
+    },
+  );
+
   it("keeps held hosts when another host token is saved and after reload", async () => {
     const storage = memorySecureStorage();
-    const signIn = unsignedJwt({ familyId: "mobile-family-8df1" });
-    function open(mint: HostTokenMint) {
-      const source = createHostTokenSource({
-        persistence: createSecureStorageHostTokenPersistence(
-          storage,
-          STORAGE_KEY,
-          (run) =>
-            run({
-              token: signIn,
-              refreshToken: "refresh",
-              savedAt: new Date(0).toISOString(),
-              user: { id: USER_ID, name: "A", email: "a@example.test" },
-            }),
-        ),
-        mint,
-        signIn: null,
-        now: () => 1_900_000_000_000,
-      });
-      source.bindSignIn((user) => (user === USER_ID ? signIn : null));
-      return source;
-    }
-
-    const grant = (hostId: string) => ({
-      token: `host-token:${hostId}`,
-      expiresAtMs: 2_000_000_000_000,
-    });
-    const source = open((hostId) =>
-      Promise.resolve({ kind: "ok", token: grant(hostId) }),
+    const source = open(
+      storage,
+      (hostId) => Promise.resolve({ kind: "ok", token: grant(hostId) }),
+      true,
     );
     for (const host of [HOST_A, HOST_B]) {
       await expect(
@@ -65,7 +97,11 @@ describe("secure storage host tokens", () => {
       ).resolves.toEqual({ kind: "ok", token: grant(host) });
     }
 
-    const reloaded = open(() => Promise.resolve({ kind: "no-sign-in" }));
+    const reloaded = open(
+      storage,
+      () => Promise.resolve({ kind: "no-sign-in" }),
+      true,
+    );
     await reloaded.whenLoaded();
     const expected = new Map([
       [HOST_A, grant(HOST_A)],

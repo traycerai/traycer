@@ -240,7 +240,11 @@ import { config } from "../../config";
 import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
 import { invalidateAsideDir } from "../aside-dirs";
 import { cliLogPath } from "../../store/paths";
-import { purgeHostStage, reconcileHostStage } from "../stage-reconcile";
+import {
+  purgeHostStage,
+  reconcileHostStage,
+  requireSafeStageMutation,
+} from "../stage-reconcile";
 
 const ENV: Environment = "production";
 const testMutationVerifier = async (): Promise<void> => undefined;
@@ -671,6 +675,35 @@ describe("reconcileHostStage", () => {
     const result = await reconcileHostStage(ENV);
     expect(result.stageDeletedReason).toBe("platform-arch-mismatch");
     expect(existsSync(stagedDirFor(ENV))).toBe(false);
+  });
+
+  it("finds neither a stage nor its asides beneath a non-directory", async () => {
+    const initial = await reconcileHostStage(ENV);
+    mkdirSync(join(sandboxRoot, "host"), { recursive: true });
+    writeFileSync(hostHomeFor(ENV), "not a directory");
+    await expect(
+      requireSafeStageMutation(ENV, { ...initial, stageChecked: false }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("discards a stage when a file blocks the path to the executable", async () => {
+    await writeInstall("1.0.0", {});
+    const dir = stagedDirFor(ENV);
+    await writeStagedAt(dir, "2.0.0", { executablePath: "bin/traycer-host" });
+    writeFileSync(join(dir, "bin"), "not a directory");
+    const result = await reconcileHostStage(ENV);
+    expect(result.stageDeletedReason).toBe("executable-missing");
+    expect(existsSync(dir)).toBe(false);
+  });
+
+  it("recovers a valid aside when a regular file occupies the stage directory", async () => {
+    await writeInstall("1.0.0", {});
+    const dir = stagedDirFor(ENV);
+    await writeStagedAt(`${dir}.old-123`, "2.0.0", {});
+    writeFileSync(dir, "not a directory");
+    const result = await reconcileHostStage(ENV);
+    expect(result.stagedAsideOutcome).toBe("restored");
+    expect(await readHostStagedRecord(ENV)).toMatchObject({ version: "2.0.0" });
   });
 
   it("deletes a stage whose executable is missing", async () => {

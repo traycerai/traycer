@@ -159,6 +159,12 @@ export async function readHostStagedRecordAt(
   return readHostStagedRecordForMutationAt(stagedDir).catch(() => null);
 }
 
+/** A non-directory component rules out every path beneath it. */
+export function isMissingInstallationPath(error: unknown): boolean {
+  const code = readErrorCode(error);
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 /** Before replacing or deleting a stage, propagate disk errors to the caller. */
 export async function readHostStagedRecordForMutationAt(
   stagedDir: string,
@@ -168,7 +174,12 @@ export async function readHostStagedRecordForMutationAt(
     hostStagedRecordSchema,
   ).catch((error: unknown) => {
     // A bad sidecar can be discarded. A failed disk read proves nothing.
-    if (error instanceof SyntaxError || error instanceof z.ZodError)
+    if (
+      isMissingInstallationPath(error) ||
+      readErrorCode(error) === "EISDIR" ||
+      error instanceof SyntaxError ||
+      error instanceof z.ZodError
+    )
       return null;
     throw error;
   });

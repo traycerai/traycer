@@ -47,9 +47,13 @@ export function createSecureStorageHostTokenPersistence(
         const current =
           stored?.user.id === userId &&
           readAccessTokenFamilyId(stored.token) === familyId;
-        const table = await update((latest) =>
-          current ? change(latest) : latest,
-        );
+        // A cache error normally permits a live-only pass. A known sign-out
+        // must still reach the source as a refusal.
+        const table = current
+          ? await update(change)
+          : await update((latest) => latest).catch(
+              (): HostTokenTable => new Map(),
+            );
         return { table, current };
       }),
   };

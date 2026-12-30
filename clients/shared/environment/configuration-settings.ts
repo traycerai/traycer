@@ -1073,9 +1073,12 @@ export async function setConfigurationMcpServerEnabled(
       ),
     );
     if (kept.outcome !== "saved") return itemUntouched(kept);
+    // Keep the source of the saved switches until all other deletes succeed,
+    // so a retry cannot replace them with a different alias's switches.
+    const ordered = [...aliases.filter((item) => item !== held), held];
+    const byKey = new Map(ordered.map((item) => [item.key, item]));
     // Moving credentials can mark several aliases. Keep the held revision
     // for changed values so a concurrent edit is refused by its DELETE.
-    const byKey = new Map(aliases.map((item) => [item.key, item]));
     let refreshed: McpServerItem[] = [];
     try {
       refreshed = installations(

@@ -878,7 +878,46 @@ describe("setConfigurationMcpServerEnabled switching off aliases", () => {
     expect([...rows.keys()]).toEqual([ITEM_KEY, added.key]);
   });
 
-  it("refuses a later alias delete when its switches changed", async () => {
+  it("keeps the preferred tool switches when disabling is retried after a failed delete", async () => {
+    const preferred = { ...mcpServerRow(3), key: named };
+    const { rows, transport } = authnHolding(preferred, () => undefined, false);
+    const other = { ...mcpServerRow(8), key: "second" };
+    other.value.toolToggles = { claude: { search: false } };
+    rows.set(other.key, other);
+    const patches: unknown[] = [];
+    let failed = false;
+    const send: EnvironmentTransport = async (request) => {
+      if (new URL(request.url).pathname === SERVERS_PATH) {
+        return {
+          status: 200,
+          text: JSON.stringify({
+            servers: [{ ...MCP_SERVER_BODY.server, name: serverName }],
+          }),
+        };
+      }
+      if (request.method === "PATCH") patches.push(request.body);
+      if (
+        !failed &&
+        request.method === "DELETE" &&
+        deleteBodySchema.parse(request.body).key === other.key
+      ) {
+        failed = true;
+        return {
+          status: 409,
+          text: JSON.stringify({ code: "revision_conflict", current: other }),
+        };
+      }
+      return transport(request);
+    };
+    expect(await switchOff(send, FENCE)).toMatchObject({ outcome: "refused" });
+    expect(await switchOff(send, FENCE)).toMatchObject({ outcome: "saved" });
+    expect(rows.size).toBe(0);
+    expect(patches).toEqual(
+      Array(2).fill({ toolToggles: preferred.value.toolToggles, ...FENCE }),
+    );
+  });
+
+  it("keeps the held alias when another alias changed", async () => {
     const { rows, transport } = authnHolding(
       mcpServerRow(3),
       (row) => {
@@ -895,7 +934,7 @@ describe("setConfigurationMcpServerEnabled switching off aliases", () => {
       reason: "revision_conflict",
       itemWritten: null,
     });
-    expect([...rows.keys()]).toEqual(["second"]);
+    expect([...rows.keys()]).toEqual([ITEM_KEY, "second"]);
   });
 });
 

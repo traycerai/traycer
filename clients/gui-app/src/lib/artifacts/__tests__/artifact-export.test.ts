@@ -2,6 +2,7 @@ import { installPdfCanvas, tablePictureRequest } from "./pdf-canvas";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { prosemirrorJSONToYXmlFragment } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
+import type { JSONContent } from "@tiptap/core";
 import { serializeArtifactMarkdown } from "@/lib/artifacts/artifact-export";
 import { artifactDocumentBundle } from "@/editor-core";
 import { createArtifactExport } from "@/lib/artifacts";
@@ -411,7 +412,184 @@ describe("createArtifactExport", () => {
     expect(signature).toBe("%PDF-");
   });
 
-  it.each(["wide", "tall", "list", "quote"] as const)(
+  const paragraph = (text: string) => ({
+    type: "paragraph",
+    content: [{ type: "text", text }],
+  });
+  const cell = (text: string) => ({
+    type: "tableCell",
+    content: [paragraph(text)],
+  });
+  const row = (...content: JSONContent[]) => ({ type: "tableRow", content });
+  const table = (...content: JSONContent[]) => ({ type: "table", content });
+
+  function hostedPage(...content: JSONContent[]) {
+    return {
+      id: "page",
+      title: "Page",
+      parentId: null,
+      markdown: null,
+      pdfBody: JSON.stringify({ type: "doc", content }),
+    };
+  }
+
+  async function readPdfText(data: Uint8Array) {
+    const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const task = pdfjs.getDocument({ data });
+    try {
+      const doc = await task.promise;
+      const items: { text: string; x: number; y: number }[] = [];
+      for (let i = 1; i <= doc.numPages; i++) {
+        const page = await doc.getPage(i);
+        const text = await page.getTextContent();
+        for (const item of text.items) {
+          if ("str" in item && item.str.trim()) {
+            items.push({
+              text: item.str,
+              x: Number(item.transform[4]),
+              y: Number(item.transform[5]),
+            });
+          }
+        }
+      }
+      return items;
+    } finally {
+      await task.destroy();
+    }
+  }
+
+  async function pdfText(...content: JSONContent[]) {
+    const { blob } = await createArtifactExport({
+      artifacts: [hostedPage(...content)],
+      format: "pdf",
+      archive: false,
+      archiveTitle: "ignored",
+    });
+    return readPdfText(new Uint8Array(await blob.arrayBuffer()));
+  }
+
+  it("keeps a sibling PDF and aligns merged headers and body cells in the ZIP", async () => {
+    const header = (text: string) => ({ ...cell(text), type: "tableHeader" });
+    const page = hostedPage(
+      table(
+        row(header("A"), header("B"), header("C")),
+        row(
+          { ...cell("Merged"), attrs: { colspan: 2, rowspan: 3 } },
+          cell("Upper"),
+        ),
+        row({ type: "tableCell", content: [table(row(cell("Lower")))] }),
+      ),
+      table(
+        row({ ...header("Heading"), attrs: { colspan: 2 } }),
+        row({ ...cell("Both"), attrs: { rowspan: 2 } }, cell("One")),
+        row(cell("Two")),
+        row({ ...cell("Footer"), attrs: { colspan: 2 } }),
+      ),
+    );
+    const { blob } = await createArtifactExport({
+      artifacts: [
+        { id: "good", title: "Good", parentId: null, markdown: "Sibling" },
+        page,
+      ],
+      format: "pdf",
+      archive: true,
+      archiveTitle: "Pages",
+      skipUnreadable: true,
+    });
+    const files = unzipSync(new Uint8Array(await blob.arrayBuffer()));
+    expect(await readPdfText(files["Good.pdf"])).toMatchObject([
+      { text: "Sibling" },
+    ]);
+    const items = await readPdfText(files["Page.pdf"]);
+    expect(items.map((item) => item.text)).toEqual([
+      "A",
+      "B",
+      "C",
+      "Merged",
+      "Upper",
+      "Lower",
+      "Heading",
+      "Both",
+      "One",
+      "Two",
+      "Footer",
+    ]);
+    expect(items[4].x).toBeCloseTo(items[2].x);
+    expect(items[5].x).toBeCloseTo(items[2].x);
+    expect(items[9].x).toBeCloseTo(items[8].x);
+  });
+
+  it("preserves an inline code example but describes unmarked unresolved pictures", async () => {
+    const text = "![diagram](chart.png)";
+    const items = await pdfText(
+      {
+        type: "paragraph",
+        content: [{ type: "text", text, marks: [{ type: "code" }] }],
+      },
+      paragraph(text),
+    );
+    expect(items.map((item) => item.text)).toEqual([text, "diagram"]);
+  });
+
+  it("keeps later columns when the first row is short and skips empty tables", async () => {
+    const items = await pdfText(
+      table(),
+      table(row()),
+      table(row(cell("First")), row(cell("Left"), cell("Right")), row()),
+    );
+    expect(items.map((item) => item.text)).toEqual(["First", "Left", "Right"]);
+  });
+
+  it("keeps the cell contents when the span cannot fit even the column gutters", async () => {
+    const items = await pdfText(
+      table(
+        row({ ...cell("Label"), attrs: { colspan: Number.MAX_SAFE_INTEGER } }),
+        row(cell("Left"), cell("Right")),
+      ),
+    );
+    expect(items.map((item) => item.text)).toEqual(["Label", "Left", "Right"]);
+  });
+
+  it("exports a header taller than a page even without pictures", async () => {
+    const items = await pdfText(
+      table(
+        row({ ...cell("Long heading ".repeat(600)), type: "tableHeader" }),
+        row(cell("Body")),
+      ),
+    );
+    expect(items.at(-1)?.text).toBe("Body");
+  });
+
+  it("starts each paragraph in a hosted table cell on its own line", async () => {
+    const items = await pdfText(
+      table(
+        row({
+          type: "tableCell",
+          content: [paragraph("First"), paragraph("Second")],
+        }),
+      ),
+    );
+    expect(items.map((item) => item.text)).toEqual(["First", "Second"]);
+    expect(items[1].y).toBeLessThan(items[0].y);
+  });
+
+  it("retains descriptions and nested text from unfamiliar PDF nodes", async () => {
+    const items = await pdfText(
+      { type: "futureBlock", attrs: { alt: "Diagram" } },
+      { type: "futureContainer", content: [paragraph("Nested")] },
+      {
+        type: "paragraph",
+        content: [{ type: "futureInline", attrs: { label: "Reference" } }],
+      },
+    );
+    expect(items.map((item) => item.text)).toEqual([
+      "Diagram",
+      "Nested",
+      "Reference",
+    ]);
+  });
+
+  it.each(["wide", "tall", "list", "quote", "merged"] as const)(
     "paints a %s table picture and describes a truncated picture in a PDF archive",
     async (layout) => {
       const canvas = installPdfCanvas();
@@ -440,6 +618,7 @@ describe("createArtifactExport", () => {
       const nested = [caption, diagram];
       const cells = {
         wide: [diagram],
+        merged: [diagram],
         tall: [diagram],
         list: [
           {
@@ -457,12 +636,19 @@ describe("createArtifactExport", () => {
             content: [
               {
                 type: "tableRow",
-                content: ["Left", "Right"].map((text) => ({
-                  type: "tableHeader",
-                  content: [
-                    { type: "paragraph", content: [{ type: "text", text }] },
-                  ],
-                })),
+                content:
+                  layout === "merged"
+                    ? [
+                        {
+                          type: "tableHeader",
+                          attrs: { colspan: 2 },
+                          content: [caption],
+                        },
+                      ]
+                    : ["Left", "Right"].map((text) => ({
+                        type: "tableHeader",
+                        content: [paragraph(text)],
+                      })),
               },
               {
                 type: "tableRow",

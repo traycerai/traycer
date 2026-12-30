@@ -2,8 +2,11 @@ import { access, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { compareHostVersions } from "@traycer-clients/shared/host-version/compare-host-versions";
 import { encodeStageFingerprint } from "@traycer-clients/shared/host-version/stage-fingerprint";
-import type { HostInstallRecord } from "@traycer/protocol/config/installation";
-import { CLI_ERROR_CODES, cliError, isErrnoException } from "../runner/errors";
+import {
+  isMissingInstallationPath,
+  type HostInstallRecord,
+} from "@traycer/protocol/config/installation";
+import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { Environment } from "../runner/environment";
 import { createCliLogger, type ILogger } from "../logger";
 import { readHostInstallRecord } from "../manifest/host-install";
@@ -82,7 +85,7 @@ export async function installPathExists(path: string): Promise<boolean> {
     await access(path);
     return true;
   } catch (error) {
-    if (isErrnoException(error) && error.code === "ENOENT") return false;
+    if (isMissingInstallationPath(error)) return false;
     throw error;
   }
 }
@@ -102,7 +105,7 @@ async function stagedExecutableIsFile(
     const st = await stat(join(stagedDirLikePath, executablePath));
     return st.isFile();
   } catch (error) {
-    if (isErrnoException(error) && error.code === "ENOENT") return false;
+    if (isMissingInstallationPath(error)) return false;
     throw error;
   }
 }

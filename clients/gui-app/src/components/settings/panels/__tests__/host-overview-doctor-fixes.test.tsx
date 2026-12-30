@@ -578,12 +578,12 @@ describe("Overview doctor — a local fix re-runs Doctor only when applied", () 
     });
 
     await openHostOverviewMenu();
-    fireEvent.click(screen.getByTestId("host-overview-run-doctor"));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Run doctor" }));
     fireEvent.click(
-      await screen.findByTestId("host-doctor-fix-SERVICE_NOT_REGISTERED"),
+      await screen.findByRole("button", { name: "Register service" }),
     );
     fireEvent.click(
-      await screen.findByTestId("host-doctor-fix-CLI_UPGRADE_PENDING"),
+      await screen.findByRole("button", { name: "Install host" }),
     );
     await waitFor(() => expect(repairs).toBe(2));
     await act(async () => {

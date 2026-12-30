@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { readdir, rm, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { isErrnoException } from "../runner/errors";
+import { isMissingInstallationPath } from "@traycer/protocol/config/installation";
 import type { ILogger } from "../logger";
 import { renameWithRetry } from "./rename-retry";
 
@@ -33,7 +33,7 @@ export async function listAsideDirsNewestFirst(
   try {
     names = await readdir(parent);
   } catch (error) {
-    if (isErrnoException(error) && error.code === "ENOENT") return [];
+    if (isMissingInstallationPath(error)) return [];
     throw error;
   }
   return names

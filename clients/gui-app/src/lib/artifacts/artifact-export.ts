@@ -338,11 +338,24 @@ function textDecoration(
   return undefined;
 }
 
+function pdfLeafText(node: JSONContent): string {
+  return (
+    node.text ||
+    stringAttribute(node, "alt") ||
+    stringAttribute(node, "label") ||
+    stringAttribute(node, "title") ||
+    `[${node.type}]`
+  );
+}
+
 function inlineNodePdfContent(node: JSONContent): Content[] {
   if (node.type === "mention") return [artifactReferenceText(node.attrs ?? {})];
   if (node.type === "image") return [stringAttribute(node, "alt")];
   if (node.type === "hardBreak") return ["\n"];
-  if (node.type !== "text") return inlinePdfContent(node.content);
+  if (node.type !== "text")
+    return node.content?.length
+      ? inlinePdfContent(node.content)
+      : [pdfLeafText(node)];
 
   const href = markAttribute(node, "link", "href");
   const isLink = typeof href === "string";
@@ -400,12 +413,58 @@ function taskListPdfContent(node: JSONContent, nested: boolean): Content[] {
   ];
 }
 
+function tableSpan(value: unknown): number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 1
+    ? value
+    : 1;
+}
+
+// lightHorizontalLines pads both sides of each interior boundary by 8pt.
+const PDF_COLUMN_GUTTER = 16;
+
+// ProseMirror omits covered cells. pdfmake measures every row using the
+// first row's width, including slots occupied by spans from earlier rows.
+function pdfTableGrid(
+  rows: JSONContent[],
+  width: number,
+): JSONContent[] | null {
+  const grid: JSONContent[][] = rows.map(() => []);
+  let columns = 0;
+  for (const [index, row] of rows.entries()) {
+    const slots = grid[index];
+    let column = 0;
+    for (const cell of row.content ?? []) {
+      const colspan = tableSpan(cell.attrs?.colspan);
+      const rowspan = Math.min(
+        tableSpan(cell.attrs?.rowspan),
+        rows.length - index,
+      );
+      while (slots.slice(column, column + colspan).some(Boolean)) column++;
+      // The layout's 16pt gutters alone would consume the entire page.
+      // Keep the blocks in reading order without expanding an unbounded span.
+      if ((column + colspan - 1) * PDF_COLUMN_GUTTER >= width) return null;
+      for (let r = index; r < index + rowspan; r++)
+        for (let c = column; c < column + colspan; c++) grid[r][c] = {};
+      slots[column] = { ...cell, attrs: { colspan, rowspan } };
+      column += colspan;
+      columns = Math.max(columns, column);
+    }
+  }
+  return grid.map((slots) => ({
+    type: "tableRow",
+    content: Array.from({ length: columns }, (_, i) => slots[i] ?? {}),
+  }));
+}
+
 function tableCellPdfContent(node: JSONContent): TableCell {
   const children = node.content ?? [];
+  if (!node.type) return { text: "" };
   return {
-    ...(children.some((child) => child.type !== "paragraph")
-      ? { stack: blockPdfContent(children) }
-      : { text: children.flatMap((child) => inlinePdfContent(child.content)) }),
+    ...(children.length === 1 && children[0].type === "paragraph"
+      ? { text: inlinePdfContent(children[0].content) }
+      : { stack: blockPdfContent(children) }),
+    colSpan: tableSpan(node.attrs?.colspan),
+    rowSpan: tableSpan(node.attrs?.rowspan),
     bold: node.type === "tableHeader" || undefined,
     fillColor: node.type === "tableHeader" ? "#f3f4f6" : undefined,
   };
@@ -440,6 +499,7 @@ function orderedListPdfContent(node: JSONContent): Content[] {
 function tablePdfContent(node: JSONContent): Content[] {
   const rows = node.content ?? [];
   const columnCount = rows[0]?.content?.length ?? 0;
+  if (!columnCount) return [];
   return [
     {
       table: {
@@ -570,9 +630,10 @@ function blockNodePdfContent(node: JSONContent): Content[] {
       ];
     case "table":
       return tablePdfContent(node);
-    default:
-      if (node.text !== undefined) return [{ text: node.text }];
-      return blockPdfContent(node.content);
+    default: {
+      const blocks = blockPdfContent(node.content);
+      return blocks.length ? blocks : [pdfLeafText(node)];
+    }
   }
 }
 
@@ -643,7 +704,7 @@ function imageDescription(alt: string): string {
   return alt.trim() ? alt : "Image unavailable";
 }
 
-async function preparePictures(
+async function preparePdfContent(
   root: JSONContent,
   artifactId: string,
   { readImage: read, signal }: ArtifactExportRequest,
@@ -683,6 +744,39 @@ async function preparePictures(
     node.attrs.maxWidth = Math.max(1, width);
     node.attrs.maxHeight = height;
   }
+  async function visitTable(
+    node: JSONContent,
+    width: number,
+    height: number,
+  ): Promise<void> {
+    const children = node.content ?? [];
+    const rows = pdfTableGrid(children, width);
+    if (!rows) {
+      node.type = "doc";
+      node.content = children.flatMap((row) =>
+        (row.content ?? []).flatMap((cell) => cell.content ?? []),
+      );
+      return visit(node, width, height);
+    }
+    node.content = rows;
+    const cells = rows[0]?.content ?? [];
+    // A header spanning into the body cannot repeat independently.
+    const repeatHeader =
+      cells.some((cell) => cell.type === "tableHeader") &&
+      cells.every((cell) => tableSpan(cell.attrs?.rowspan) === 1);
+    node.attrs = { repeatHeader };
+    if (repeatHeader) repeatingTables.push(node);
+    const columnWidth = width / Math.max(1, cells.length);
+    for (const row of rows) {
+      for (const cell of row.content ?? []) {
+        if (!cell.content) continue;
+        const cellWidth =
+          columnWidth * tableSpan(cell.attrs?.colspan) - PDF_COLUMN_GUTTER;
+        await visit(cell, cellWidth, Math.max(1, height - 64));
+      }
+    }
+  }
+
   async function visit(
     node: JSONContent,
     width: number,
@@ -691,22 +785,19 @@ async function preparePictures(
     if (node.type === "image") return prepareImage(node, width, height);
     const children = node.content ?? [];
     const only = children[0];
-    if (node.type === "paragraph" && children.length === 1 && only.text) {
+    if (
+      node.type === "paragraph" &&
+      children.length === 1 &&
+      only.type === "text" &&
+      only.text &&
+      !only.marks?.length
+    ) {
       const image = decodeUnresolvedArtifactImageText(only.text);
       if (image)
         node.content = [{ type: "text", text: imageDescription(image.alt) }];
       return;
     }
-    // Equal star columns with lightHorizontalLines have 8pt of padding per side.
-    if (node.type === "table") {
-      const cells = children[0]?.content ?? [];
-      const repeatHeader = cells.some((cell) => cell.type === "tableHeader");
-      node.attrs = { repeatHeader };
-      if (repeatHeader) repeatingTables.push(node);
-      width = width / Math.max(1, cells.length) - 16;
-      // Leave space for cell padding and up to three lines of repeated heading.
-      height = Math.max(1, height - 64);
-    }
+    if (node.type === "table") return visitTable(node, width, height);
     if (
       node.type === "listItem" ||
       node.type === "blockquote" ||
@@ -732,7 +823,7 @@ async function pdfBytes(
       : JSON.parse(body);
   if (!artifactDocumentBundle.isJsonContent(doc))
     throw new Error("Invalid PDF document");
-  const { pictures, repeatingTables } = await preparePictures(
+  const { pictures, repeatingTables } = await preparePdfContent(
     doc,
     artifact.id,
     request,
@@ -750,16 +841,21 @@ async function pdfBytes(
   try {
     blob = await render();
   } catch (error) {
-    if (!pictures.length || request.signal?.aborted) throw error;
-    // A large header may leave too little room for a body picture even
-    // on a new page. Rebuild from the snapshot because pdfmake mutates its input.
+    if (
+      request.signal?.aborted ||
+      (!pictures.length && !repeatingTables.length)
+    )
+      throw error;
+    // A repeating header can exceed a page on its own or crowd out a
+    // picture. Rebuild from the snapshot because pdfmake mutates its input.
     if (repeatingTables.length) {
       for (const table of repeatingTables)
         table.attrs = { repeatHeader: false };
       try {
         blob = await render();
-      } catch {
+      } catch (retryError) {
         request.signal?.throwIfAborted();
+        if (!pictures.length) throw retryError;
       }
     }
   }
