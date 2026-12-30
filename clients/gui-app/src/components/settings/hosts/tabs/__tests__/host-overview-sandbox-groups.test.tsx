@@ -262,6 +262,7 @@ function overview(
       environmentName="Personal"
       isTeamEnvironment={false}
       isLocalSettingsHost={false}
+      onOpenOwnSettings={null}
       retryInventory={null}
       sandbox={sandbox}
       running={hostRunningState({

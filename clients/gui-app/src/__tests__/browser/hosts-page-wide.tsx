@@ -200,6 +200,7 @@ export function DetailPane(): ReactNode {
         onSelectTab={setTab}
         isMobile={isMobile}
         badges={NO_HOST_OVERVIEW_TAB_BADGES}
+        notices={null}
         bodies={BODIES}
       />
     </div>

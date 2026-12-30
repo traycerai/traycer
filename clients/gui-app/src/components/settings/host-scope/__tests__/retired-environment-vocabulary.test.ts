@@ -211,6 +211,16 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/panels/host-overview-panel.tsx",
     texts: ["Local"],
   },
+  // The Environment row's value under the host's own name, where Personal and a
+  // team's name also stand alone, so the row keeps to one line.
+  {
+    file: "components/settings/panels/host-overview-settings-card.tsx",
+    texts: ["Local"],
+  },
+  {
+    file: "components/settings/hosts/tabs/host-overview-main-tab.tsx",
+    texts: ["Local"],
+  },
   // Approved Environments UX prototype copy: the model-provider source column
   // names a source that lives on the computer.
   {
