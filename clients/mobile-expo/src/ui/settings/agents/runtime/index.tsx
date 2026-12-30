@@ -13,7 +13,6 @@ import { StreamRuntimeContext } from "@/lib/host/stream-runtime-context";
 import { queryClient } from "@/lib/query-client";
 import { ProvidersChangedStreamMount } from "@/providers/providers-changed-stream-mount";
 import { RunnerHostContext } from "@/providers/runner-host-context";
-import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { runnerHost, useSession } from "../../../auth/session";
 import { useSettings } from "../../frame";
 import {
@@ -50,7 +49,7 @@ export function ReferenceRuntime() {
 function Running() {
   useAppFocus();
   return (
-    <RunnerHostProvider runnerHost={runnerHost}>
+    <RunnerHostContext.Provider value={runnerHost}>
       <QueryClientProvider client={queryClient}>
         <HostRuntimeProvider
           registry={hostRpcRegistry}
@@ -69,7 +68,7 @@ function Running() {
           </HostStreamProvider>
         </HostRuntimeProvider>
       </QueryClientProvider>
-    </RunnerHostProvider>
+    </RunnerHostContext.Provider>
   );
 }
 
@@ -89,7 +88,7 @@ function RunningSample({ computer }: { computer: ComputerClient }) {
   const messenger = useMemo(() => () => sampleMessenger(computer), [computer]);
   if (!open) return null;
   return (
-    <RunnerHostProvider runnerHost={sampleShell}>
+    <RunnerHostContext.Provider value={sampleShell}>
       <QueryClientProvider client={sampleQueries}>
         <HostRuntimeProvider
           registry={hostRpcRegistry}
@@ -104,7 +103,7 @@ function RunningSample({ computer }: { computer: ComputerClient }) {
           <Publish queries={sampleQueries} />
         </HostRuntimeProvider>
       </QueryClientProvider>
-    </RunnerHostProvider>
+    </RunnerHostContext.Provider>
   );
 }
 
