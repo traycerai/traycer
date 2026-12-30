@@ -76,8 +76,10 @@ vi.mock("../use-artboard-edit", async () =>
 vi.mock("@/components/ui/agent-spinning-dots", () => ({
   AgentSpinningDots: () => null,
 }));
+// Off, the bar holds Send to alone.
+const comments = vi.hoisted(() => ({ enabled: false }));
 vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
-  useFrameCommentsEnabled: () => false,
+  useFrameCommentsEnabled: () => comments.enabled,
 }));
 
 interface AttachInput {
@@ -256,6 +258,7 @@ function select(selection: CanvasSelection): void {
 }
 
 beforeEach(() => {
+  comments.enabled = false;
   useNewConversationModalStore.getState().resetForTests();
   useAuthStore
     .getState()
@@ -291,6 +294,24 @@ afterEach(() => {
   vi.restoreAllMocks();
   useCanvasSelectionStore.getState().clear();
 });
+
+/** What can happen to the action bar while its element stays selected. */
+const MEANWHILE = [
+  {
+    meanwhile: "the board goes off show and comes back",
+    happens: () => {
+      act(() => registry.setView(viewOfPage("second")));
+      act(() => registry.setView(viewOfPage("first")));
+    },
+  },
+  {
+    meanwhile: "a press lands outside the bar",
+    happens: () => {
+      fireEvent.pointerDown(document.body);
+      fireEvent.pointerUp(document.body);
+    },
+  },
+];
 
 /**
  * jsdom runs no animations, and hands Radix a snapshot of the list's style, so
@@ -435,6 +456,57 @@ describe("a selected range's action bar", () => {
     expect(bar()?.classList.contains("invisible")).toBe(false);
     expect(screen.getByRole("button", SEND_TO_CHAT_ONE)).toBeDefined();
   });
+});
+
+describe("what the action bar says became of Comment", () => {
+  const message = (): HTMLElement | null =>
+    screen.queryByText("The page changed. Select the element again.");
+  const comment = { name: "Comment" };
+
+  /** The bar over a selected element, saying that Comment on it failed. */
+  async function failToComment(): Promise<void> {
+    comments.enabled = true;
+    const bridge = mountOverlay();
+    vi.spyOn(bridge, "describeElement").mockRejectedValueOnce(
+      new Error("the page is gone"),
+    );
+    select(LITERAL);
+    await userEvent.click(await screen.findByRole("button", comment));
+    await waitFor(() => {
+      expect(message()).not.toBeNull();
+    });
+  }
+
+  it.each([
+    {
+      picked: "another element of the board",
+      next: quotedSelection("Hello big world", 0, 5, {
+        tid: "u",
+        tagName: "p",
+        marker: 1,
+      }),
+    },
+    // What the message asks for.
+    { picked: "the same element again", next: LITERAL },
+  ])("says it no longer once $picked is picked", async ({ next }) => {
+    await failToComment();
+
+    select(next);
+
+    expect(screen.getByRole("button", comment)).toBeDefined();
+    expect(message()).toBeNull();
+  });
+
+  it.each(MEANWHILE)(
+    "still says it when, meanwhile, $meanwhile",
+    async ({ happens }) => {
+      await failToComment();
+
+      happens();
+
+      expect(message()).not.toBeNull();
+    },
+  );
 });
 
 describe("a change that only the registry tells", () => {
@@ -635,22 +707,7 @@ describe("attaching a selected range to a chat", () => {
     ).toHaveLength(1);
   });
 
-  it.each([
-    {
-      meanwhile: "the board goes off show and comes back",
-      happens: () => {
-        act(() => registry.setView(viewOfPage("second")));
-        act(() => registry.setView(viewOfPage("first")));
-      },
-    },
-    {
-      meanwhile: "a press lands outside the bar",
-      happens: () => {
-        fireEvent.pointerDown(document.body);
-        fireEvent.pointerUp(document.body);
-      },
-    },
-  ])(
+  it.each(MEANWHILE)(
     "moves the unsent card to the next chat chosen when, meanwhile, $meanwhile",
     async ({ happens }) => {
       outside.attach.mockImplementation((input) => {

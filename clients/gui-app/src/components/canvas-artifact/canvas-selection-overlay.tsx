@@ -166,6 +166,7 @@ export function CanvasSelectionOverlay(props: {
       ? state.selection
       : null,
   );
+  const generation = useCanvasSelectionStore((state) => state.generation);
   const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
   const capturing = useCanvasSelectionStore((state) => state.capturing);
   const gesture = useRef<{
@@ -488,13 +489,13 @@ export function CanvasSelectionOverlay(props: {
       )}
       <CanvasSelectionPaint
         selection={selection}
+        generation={generation}
         box={box}
         frame={frame}
         hideAction={Boolean(props.hideAction)}
         // Out of the way of a press. And every view has the one selection, while
         // the bar stands over the whole canvas: a view that has the board out of
-        // sight must not offer it. Concealed, it keeps the chat its send
-        // remembers for as long as the element is selected.
+        // sight must not offer it. Concealed, it keeps what it remembers.
         concealAction={Boolean(props.concealAction) || pointerDown || !isOnShow}
         capturing={capturing}
         scope={props.scope}
@@ -509,6 +510,8 @@ export function CanvasSelectionOverlay(props: {
 
 function CanvasSelectionPaint(props: {
   readonly selection: CanvasSelection | null;
+  /** Another one for each selection made, also of the same element. */
+  readonly generation: number;
   readonly box: CanvasBox | null;
   readonly frame: HTMLIFrameElement | null;
   readonly hideAction: boolean;
@@ -538,13 +541,15 @@ function CanvasSelectionPaint(props: {
       {props.capturing ? null : <SelectionOutline box={props.box} />}
       {props.hideAction || props.frame === null ? null : (
         <SelectionActionBar
+          // What it remembers, the chat a card went to and what became of
+          // Comment, is of this selection, in this revision of the page.
+          key={`${props.generation}:${props.selection.servedSha256}:${props.selection.textRange?.start ?? ""}:${props.selection.textRange?.end ?? ""}`}
           frame={props.frame}
           box={props.box}
           hidden={props.capturing || props.concealAction}
         >
           {props.actionControls}
           <CanvasSelectionAction
-            key={`${props.selection.servedSha256}:${props.selection.element.tid ?? ""}:${props.selection.element.marker ?? props.selection.element.selector}:${props.selection.textRange?.start ?? ""}:${props.selection.textRange?.end ?? ""}`}
             scope={props.scope}
             selection={props.selection}
             captureRect={props.captureRect}
