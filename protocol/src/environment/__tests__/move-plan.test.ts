@@ -11,8 +11,6 @@ import {
 import {
   computeMovePlan,
   computeMovePlanHash,
-  HOST_OVERRIDE_NATIVE_OFF,
-  HOST_OVERRIDE_NATIVE_ON,
   keepMoveRowOperation,
   isLaunchSensitiveEnvName,
   MOVE_DIRECTIONS,
@@ -1272,110 +1270,161 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
     );
   });
 
-  it("uses the native switch under an imported override, falling back to the snapshot on older hosts", () => {
-    const machine = {
-      scope: "machine_only",
-      harnessId: "codex",
-      transport: "stdio",
-      command: "tool",
-    } as const;
-    const plan = computeMovePlan(
-      makeDeclarative({
+  it("uses the native switch on Personal return and leaves it unknown when only import origin is available", () => {
+    const snapshot = makeHostSnapshot(
+      {
         providerEnabled: { codex: true },
         mcpServers: [
           {
-            ...machine,
-            name: "legacy",
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "edited-native",
             sourceLabel: "host_override",
+            transport: "stdio",
+            command: "edited",
             enabled: true,
           },
           {
-            ...machine,
-            name: "native-off",
-            sourceLabel: HOST_OVERRIDE_NATIVE_OFF,
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "deleted-import",
+            sourceLabel: "host_override",
+            transport: "stdio",
+            command: "deleted",
             enabled: true,
-          },
-          {
-            ...machine,
-            name: "native-on",
-            sourceLabel: HOST_OVERRIDE_NATIVE_ON,
-            enabled: false,
           },
         ],
-      }),
-      null,
-      makeContext({
-        direction: "personal_to_local",
-        sourceEnvironmentId: "env-personal",
-        providerConnectorKeys: new Set([
-          "codex:legacy",
-          "codex:native-off",
-          "codex:native-on",
-        ]),
-      }),
+      },
+      {
+        nativeMcpServers: {
+          codex: { "edited-native": false, "native-on": true },
+        },
+      },
+      {
+        hostId: "host-1",
+        hostOs: "linux",
+        bindingKind: "personal",
+        environmentId: "env-personal",
+        teamId: null,
+        sharingGeneration: 1,
+      },
     );
+    const context = makeContext({
+      direction: "personal_to_local",
+      sourceEnvironmentId: "env-personal",
+      providerConnectorKeys: new Set(["codex:deleted-import"]),
+    });
+    const plan = parsePlan(computeMovePlan(snapshot, null, context));
     expect(plan.rows.map(({ id, label, after }) => [id, label, after])).toEqual(
       [
-        ["keep:xconn:codex::legacy", "legacy", "On"],
-        ["keep:xconn:codex::native-off", "native-off · Off", "Off"],
+        ["depart:xconn:codex::deleted-import", "deleted-import", null],
+        ["keep:xconn:codex::edited-native", "edited-native · Off", "Off"],
         ["keep:xconn:codex::native-on", "native-on", "On"],
       ],
     );
+    const empty = computeMovePlan(
+      {
+        ...snapshot,
+        telemetry: makeTelemetry({ nativeMcpServers: { codex: {} } }),
+      },
+      null,
+      context,
+    );
+    expect(empty.rows.map((row) => row.category)).toEqual(["depart", "depart"]);
+    for (const missing of [{}, { nativeMcpServers: {} }]) {
+      const fallback = computeMovePlan(
+        { ...snapshot, telemetry: makeTelemetry(missing) },
+        null,
+        context,
+      );
+      expect(
+        fallback.rows.find((row) => row.key === "xconn:codex::deleted-import"),
+      ).toMatchObject({
+        category: "keep",
+        before: null,
+        after: null,
+      });
+    }
   });
 
-  it("restores the native name on Local without promoting a hidden definition on another cloud move", () => {
-    const source = makeDeclarative({
-      providerEnabled: { claude: true },
-      mcpServers: [
-        {
-          scope: "environment",
-          name: "same-name",
-          transport: "stdio",
-          command: "shared",
-          enabledByHarness: { claude: true },
+  it("uses active native names to suppress shared connectors and never keeps connectors on Team departure", () => {
+    const snapshot = makeHostSnapshot(
+      {
+        providerEnabled: { claude: true, codex: false },
+        mcpServers: [
+          {
+            scope: "environment",
+            name: "active-native-name",
+            transport: "stdio",
+            command: "shared",
+            enabledByHarness: { claude: true },
+          },
+          {
+            scope: "environment",
+            name: "disabled-native-name",
+            transport: "stdio",
+            command: "shared",
+            enabledByHarness: { codex: true },
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "manual",
+            sourceLabel: "host_override",
+            transport: "stdio",
+            command: "manual",
+            enabled: true,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "deleted-import",
+            sourceLabel: "host_override",
+            transport: "stdio",
+            command: "deleted",
+            enabled: false,
+          },
+        ],
+      },
+      {
+        nativeMcpServers: {
+          claude: { "active-native-name": false },
+          codex: { "disabled-native-name": true },
         },
-        {
-          scope: "machine_only",
-          harnessId: "claude",
-          name: "same-name",
-          sourceLabel: "native_config",
-          transport: "stdio",
-          command: "native",
-          enabled: true,
-        },
-      ],
-    });
-    const local = computeMovePlan(
-      source,
-      null,
-      makeContext({
-        direction: "personal_to_local",
-        sourceEnvironmentId: "env-personal",
-      }),
-    );
-    expect(local.rows.map((row) => row.id)).toEqual([
-      "keep:xconn:claude::same-name",
-    ]);
-    const team = computeMovePlan(
-      source,
-      makeCloudSnapshot({
-        kind: "team",
+      },
+      {
+        hostId: "host-1",
+        hostOs: "linux",
+        bindingKind: "team",
         environmentId: "env-team",
         teamId: "team-a",
-      }),
-      makeContext({
-        direction: "personal_to_team",
-        sourceEnvironmentId: "env-personal",
-      }),
+        sharingGeneration: 1,
+      },
+    );
+    const teamToLocal = parsePlan(
+      computeMovePlan(
+        snapshot,
+        null,
+        makeContext({
+          direction: "team_to_local",
+          sourceEnvironmentId: "env-team",
+          sourceTeamId: "team-a",
+        }),
+      ),
     );
     expect(
-      team.rows.some((row) => row.settingKind === "machine_connector"),
-    ).toBe(false);
-    expect(
-      team.operations.some(
-        (op) => op.op === "put_host_override" && op.kind === "host_mcp_server",
-      ),
-    ).toBe(false);
+      teamToLocal.rows
+        .filter(
+          (row) =>
+            row.settingKind === "connector" ||
+            row.settingKind === "machine_connector",
+        )
+        .map((row) => row.id),
+    ).toEqual([
+      "depart:xconn:claude::deleted-import",
+      "depart:conn:disabled-native-name",
+      "depart:xconn:claude::manual",
+    ]);
   });
 
   it("personal_to_local: keeps explicitly saved Managed paths and a selected custom path outside a full list", () => {
@@ -3438,6 +3487,7 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
           )
           .map((r) => r.key),
       ).toEqual([
+        "conn:same-name",
         "xconn:claude::same-name",
         "xconn:codex::same-name",
         "conn:z-conn",
