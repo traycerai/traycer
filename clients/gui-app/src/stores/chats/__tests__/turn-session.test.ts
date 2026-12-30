@@ -5,6 +5,7 @@ import type {
   TurnFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import { createTurnSession } from "../turn-session";
+import { servedWhole } from "./range-record-fixtures";
 import {
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
@@ -235,4 +236,51 @@ it("retries a refused release of a margin row before replacing it and keeps the 
     { kind: "releaseTurn", turnId: "t/0" },
     { kind: "readTurn", request: { turnId: "t/8" } },
   ]);
+});
+
+it("pairs an unavailable turn row with its ordinal only until its body arrives", () => {
+  const h = open();
+  h.plan();
+  h.reply(h.denied());
+  expect(h.window.unavailableRowIds).toEqual(["assistant:x"]);
+  expect(h.window.unavailableRowOrdinals).toEqual([0]);
+  h.reply(turn([left(x)], x));
+  expect(h.window.unavailableRowIds).toEqual([]);
+  expect(h.window.unavailableRowOrdinals).toEqual([]);
+});
+
+it("does not let an answer for a retired request mark a new read unavailable", () => {
+  const h = open();
+  h.plan();
+  const old = h.denied();
+  h.reopen();
+  h.plan();
+  h.reply(old);
+  expect(h.window.unavailableRowIds).toEqual([]);
+});
+
+it("marks only missing rows of a partial range and clears the pair on publication", () => {
+  const h = open();
+  h.reply(turn([left(x)], x));
+  const rowIds = ["assistant:x", "assistant:y"];
+  const range = {
+    ...servedWhole({ requestId: "r", messages: [], events: [], tag: "old" }),
+    rowIds,
+    incompleteRowIds: rowIds,
+  };
+  const result = h.adapter.range(h.window, range, null);
+  expect(result?.unavailableRowIds).toEqual(["assistant:y"]);
+  expect(result?.unavailableRowOrdinals).toEqual([1]);
+  if (!result) throw new Error("Missing window");
+  const next = h.adapter.range(
+    result,
+    {
+      ...range,
+      ...bodies(y),
+      incompleteRowIds: [],
+    },
+    null,
+  );
+  expect(next?.unavailableRowIds).toEqual([]);
+  expect(next?.unavailableRowOrdinals).toEqual([]);
 });

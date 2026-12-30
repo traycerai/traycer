@@ -11,6 +11,7 @@ import { createTurnReadPlanner } from "./turn-record-reads";
 import {
   installTurnPublication,
   skeletonOrdinalByRowId,
+  withUnavailableTurnRows,
   type TranscriptWindow,
   type OrdinalRange,
 } from "./transcript-window";
@@ -103,10 +104,18 @@ export function createTurnSession(
     const pins =
       frame.kind === "turn" && frame.answer ? reads.answered(frame) : [];
     if (pins === null) return null;
-    const next = apply(window, frame);
-    return pins.length
-      ? apply(next, { kind: "offerPinned", entries: pins })
-      : next;
+    let next = apply(window, frame);
+    if (pins.length) next = apply(next, { kind: "offerPinned", entries: pins });
+    if (frame.kind !== "turn" || frame.answer?.status !== "unavailable")
+      return next;
+    const id = frame.answer.turnId;
+    const target = next.turns?.targets?.get(id);
+    if (
+      target?.manifest.placement.epoch !== next.epoch ||
+      !reads.denied(id, target.missing)
+    )
+      return next;
+    return withUnavailableTurnRows(next, target.manifest.placement.rows);
   }
   function range(
     window: TranscriptWindow,
@@ -116,10 +125,19 @@ export function createTurnSession(
     if (reconnect) return window;
     const verified = validateTurnRange(range, decl);
     if (!verified) return null;
-    const next = apply(window, { kind: "offer", bodies: verified.bodies });
-    return verified.entries.length
-      ? apply(next, { kind: "offerPinned", entries: verified.entries })
-      : next;
+    let next = apply(window, { kind: "offer", bodies: verified.bodies });
+    if (verified.entries.length)
+      next = apply(next, { kind: "offerPinned", entries: verified.entries });
+    if (!range.incompleteRowIds?.length) return next;
+    const incomplete = new Set(range.incompleteRowIds);
+    return withUnavailableTurnRows(
+      next,
+      range.rowIds.flatMap((rowId, offset) =>
+        incomplete.has(rowId)
+          ? [{ rowId, ordinal: range.fromOrdinal + offset, hidden: false }]
+          : [],
+      ),
+    );
   }
   function groups(window: TranscriptWindow, range: OrdinalRange): Set<string> {
     const ids = new Set<string>();

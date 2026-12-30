@@ -500,7 +500,7 @@ function seatTurnPublication(
     eventOwners,
   };
   return {
-    ...window,
+    ...clearPublishedDenials(window, rows),
     turns,
     turnLayout,
     messageUpdate: undefined,
@@ -2434,6 +2434,42 @@ function withUnavailableRows(
   }
   return fenceRetainedAssistantSiblings(
     withUnavailableDeclarations(window, declarations),
+  );
+}
+
+// A turn can still have a frozen picture while its replacement is denied.
+// Never cover a painted row, even when the range and turn arrive out of order.
+function clearPublishedDenials(
+  window: TranscriptWindow,
+  rows: readonly PublishedRow[],
+): TranscriptWindow {
+  if (!window.unavailableRowIds.length) return window;
+  const shown = new Set(rows.map((row) => row.rowId));
+  const occupied = new Set(rows.map((row) => row.ordinal));
+  return retainUnavailableRows(
+    window,
+    window.unavailableRowOrdinals.flatMap((ordinal, i) =>
+      occupied.has(ordinal) || shown.has(window.unavailableRowIds[i])
+        ? []
+        : [i],
+    ),
+  );
+}
+
+export function withUnavailableTurnRows(
+  window: TranscriptWindow,
+  rows: readonly Pick<PublishedRow, "ordinal" | "rowId" | "hidden">[],
+): TranscriptWindow {
+  const declarations = new Map<number, UnavailableDeclaration>();
+  for (const { ordinal, rowId, hidden } of rows) {
+    if (hidden || ordinal === null || ordinal >= window.rowCount) continue;
+    const named = window.skeleton[ordinal];
+    if (named && named.rowId !== rowId) continue;
+    declarations.set(ordinal, { rowId, proofWithheld: false });
+  }
+  return clearPublishedDenials(
+    withUnavailableDeclarations(window, declarations),
+    window.turnLayout?.rows ?? [],
   );
 }
 

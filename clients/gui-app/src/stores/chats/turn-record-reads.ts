@@ -93,6 +93,7 @@ export function createTurnReadPlanner(
   scope: Pick<ReadTurnFrame, "epicId" | "chatId">,
 ): TurnReadPlanner & {
   readonly pins: readonly RangeDeclaration[];
+  denied(turnId: string, missing: readonly RecordRef[]): boolean;
   plan(state: TurnReduction, demand: Demand): readonly RequestFrame[];
   sendFailed(frame: RequestFrame): void;
 } {
@@ -274,6 +275,12 @@ export function createTurnReadPlanner(
   return {
     plan,
     answered,
+    denied(turnId, missing) {
+      const denied = unavailable.get(turnId);
+      return (
+        !!denied && missing.some((ref) => denied.get(key(ref)) === ref.tag)
+      );
+    },
     sendFailed(frame) {
       if (frame.kind === "releaseTurn") {
         const read = outgoingReleases.get(frame);
