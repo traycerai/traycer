@@ -69,7 +69,15 @@ function NoneConfirmBody(props: { readonly onClose: () => void }): ReactNode {
 
 function BoundNoneConfirm(props: { readonly onClose: () => void }): ReactNode {
   const status = useLocalHostQuitStatus(true);
-  return <NoneConfirm status={status} onClose={props.onClose} />;
+  return (
+    <NoneConfirm
+      key={
+        status.localHostId === null ? "unbound" : `host:${status.localHostId}`
+      }
+      status={status}
+      onClose={props.onClose}
+    />
+  );
 }
 
 /**

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { layoutFindResults } from "../region-filter-match";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 import {
   regionFacts,
@@ -60,6 +61,20 @@ function contextFor(shell: Shell): LayoutFormContext {
     facts: { voiceInputEnabled: true },
   };
 }
+
+it("offers the footer setting only where the phone layout is drawn", () => {
+  const hasFooter = (shell: Shell) => {
+    const context = contextFor(shell);
+    return layoutFindResults(
+      "footer",
+      DEFAULT_LAYOUT_SNAPSHOT,
+      context.facts,
+      context.shell,
+    ).some((row) => row.key === "mobileFooter");
+  };
+  expect(hasFooter(DESKTOP)).toBe(false);
+  expect(hasFooter(INSTALLED_APP)).toBe(true);
+});
 
 /** A region's detail row of one kind, by `key` where it has several. */
 function dependencyOf(

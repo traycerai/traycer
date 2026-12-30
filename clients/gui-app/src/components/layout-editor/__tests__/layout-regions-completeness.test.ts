@@ -151,9 +151,12 @@ const MOVED_ARRANGEMENT = {
 
 /** Whether `query` finds `id` through Find a setting - by name, option, state or keyword. */
 function findsRegion(query: string, id: RegionId): boolean {
-  return layoutFindResults(query, DEFAULT_LAYOUT_SNAPSHOT, FACTS).some(
-    (result) => result.region === id,
-  );
+  return layoutFindResults(
+    query,
+    DEFAULT_LAYOUT_SNAPSHOT,
+    FACTS,
+    undefined,
+  ).some((result) => result.region === id);
 }
 
 /** Which value keys a region's grammar rows can write. */

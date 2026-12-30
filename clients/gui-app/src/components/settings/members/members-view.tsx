@@ -536,14 +536,16 @@ export function MembersView(props: {
           onRetry={onRetryMembers}
         />
       ) : null}
-      <InviteDialog
-        open={inviteOpen}
-        teamName={teamName}
-        busy={invitePending}
-        seatLine={<InviteSeatLine environmentId={environmentId} />}
-        onOpenChange={setInviteOpen}
-        onInvite={onInvite}
-      />
+      {inviteOpen ? (
+        <InviteDialog
+          open
+          teamName={teamName}
+          busy={invitePending}
+          seatLine={<InviteSeatLine environmentId={environmentId} />}
+          onOpenChange={setInviteOpen}
+          onInvite={onInvite}
+        />
+      ) : null}
       <RemovePreviewDialog
         environmentId={environmentId}
         open={removing !== null}

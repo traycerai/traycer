@@ -790,7 +790,7 @@ describe("<HostLifecycleSettingsSection /> - the 'none' option and the subscript
     });
   });
 
-  it("a stop-refused (host-busy) result shows curated copy (never the raw CLI text), and the NEXT Stop sends force", async () => {
+  async function refusedIdleStop(): Promise<LifecycleHostFixture> {
     hostBindingMock.current = { directory: { getLocalEntry: () => null } };
     localHostQuitStatusMock.current = idleVerdict("host-a");
     let attempt = 0;
@@ -818,6 +818,11 @@ describe("<HostLifecycleSettingsSection /> - the 'none' option and the subscript
         HOST_BUSY_STOP_REFUSED_COPY,
       );
     });
+    return fixture;
+  }
+
+  it("offers force after disclosing the busy refusal on the same host", async () => {
+    const fixture = await refusedIdleStop();
     expect(screen.getByTestId("host-quit-detail").textContent).not.toContain(
       "--force",
     );
@@ -831,6 +836,56 @@ describe("<HostLifecycleSettingsSection /> - the 'none' option and the subscript
       expect(fixture.setMock).toHaveBeenLastCalledWith({
         mode: "none",
         stop: "force",
+      });
+    });
+  });
+
+  it("requires a fresh idle check before stopping a replacement local host", async () => {
+    const fixture = await refusedIdleStop();
+    localHostQuitStatusMock.current = {
+      localHostId: "host-b",
+      verdict: { kind: "checking" },
+      liveLocalHostIdNow: () => "host-b",
+      recheck: vi.fn(),
+    };
+    fixture.pushChange(
+      view({
+        desired: {
+          mode: "background",
+          rev: 2,
+          updatedBy: null,
+          updatedAt: null,
+        },
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByTestId<HTMLButtonElement>("host-quit-stop").disabled,
+      ).toBe(true),
+    );
+
+    localHostQuitStatusMock.current = idleVerdict("host-b");
+    fixture.pushChange(
+      view({
+        desired: {
+          mode: "background",
+          rev: 3,
+          updatedBy: null,
+          updatedAt: null,
+        },
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByTestId<HTMLButtonElement>("host-quit-stop").disabled,
+      ).toBe(false),
+    );
+    fireEvent.click(screen.getByTestId("host-quit-stop"));
+
+    await waitFor(() => {
+      expect(fixture.setMock).toHaveBeenLastCalledWith({
+        mode: "none",
+        stop: "if-idle",
       });
     });
   });

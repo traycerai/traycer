@@ -641,7 +641,8 @@ function SessionImportPhoneToolbar(
   // Expanded on request and collapsed again on blur, but only while it is
   // EMPTY: a field the user typed into is the state of the list behind it, and
   // hiding it behind an icon would leave that state unexplained.
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [requestedOpen, setRequestedOpen] = useState(false);
+  const searchOpen = requestedOpen || query.trim().length > 0;
   return (
     <div className="onboarding-import-bar flex shrink-0 items-center gap-2">
       {props.hostPicker}
@@ -652,7 +653,7 @@ function SessionImportPhoneToolbar(
           aria-expanded={searchOpen}
           data-testid="session-import-search-toggle"
           className="onboarding-import-bar-button"
-          onClick={() => setSearchOpen(true)}
+          onClick={() => setRequestedOpen(true)}
         >
           <Search aria-hidden className="size-4" />
         </button>
@@ -663,7 +664,7 @@ function SessionImportPhoneToolbar(
           tone={tone}
           query={query}
           onQueryChange={onQueryChange}
-          onCollapse={() => setSearchOpen(false)}
+          onCollapse={() => setRequestedOpen(false)}
         />
       ) : null}
     </div>
@@ -710,12 +711,7 @@ function SessionImportPhoneSearch(props: {
         onKeyDown={(event) => {
           if (event.key === "Escape") onCollapse();
         }}
-        // Collapses only while EMPTY: a field the user typed into is the state
-        // of the list behind it, and folding that back behind an icon would
-        // leave a narrowed list with nothing on screen explaining it.
-        onBlur={() => {
-          if (query.trim().length === 0) onCollapse();
-        }}
+        onBlur={onCollapse}
         className="h-11 w-full pl-10"
       />
     </div>
