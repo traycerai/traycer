@@ -71,6 +71,7 @@ function discordRefusal(server: DiscordServer, bot: DiscordBot): string {
     failed: null,
     attempt: null,
     askedName: null,
+    newName: null,
   }).status.text;
 }
 

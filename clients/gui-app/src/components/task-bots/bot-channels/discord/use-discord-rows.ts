@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type { DiscordServer } from "@traycer/protocol/environment/connector-discord-bots";
+import { normalizeConnectorMentionName } from "@traycer/protocol/environment/connector-mention-text";
 import { attemptPhase } from "@/components/settings/environment/connector-attempt-status";
 import {
   returnActions,
@@ -18,6 +19,10 @@ import {
 import { useDiscordPage } from "@/hooks/bot-connectors/use-discord-page";
 import { useConnectorServices } from "@/hooks/environment/use-connector-services";
 import { useOpenLink } from "@/lib/links/open-link";
+import {
+  useBotRenameStore,
+  useRecentBotRename,
+} from "@/stores/task-bots/bot-rename-store";
 import {
   botInServer,
   discordRowState,
@@ -169,6 +174,9 @@ export function useDiscordRows(args: {
 }): DiscordRows {
   const { bot, botName, canEdit } = args;
   const query = useBotDiscordQuery(bot);
+  const rename = useRecentBotRename(bot.taskId, bot.botChatId);
+  const namedSince = useBotRenameStore((state) => state.namedSince);
+  const noteRowName = useBotRenameStore((state) => state.noteRowName);
   const read = query.data ?? null;
   const environmentId = read?.environmentId ?? null;
   const services = useConnectorServices(environmentId);
@@ -209,6 +217,10 @@ export function useDiscordRows(args: {
     name,
     onAnswered: null,
   });
+  const newName = (entry: BotInDiscord): string | null =>
+    rename === null || namedSince.get(entry.id) === rename
+      ? null
+      : normalizeConnectorMentionName(rename.title);
   /** A bot keeps the name it was given in a server. */
   const again = (entry: BotInDiscord) =>
     request(
@@ -288,6 +300,7 @@ export function useDiscordRows(args: {
         pending,
         failed: mine?.state === "failed" ? mine.kind : null,
         askedName: askedName(entry),
+        newName: newName(entry),
         attempt: onTrip ? attempt : null,
       });
       const heard = hearing.find(({ id }) => id === entry.id);
@@ -315,7 +328,10 @@ export function useDiscordRows(args: {
             : null,
         busy,
         press: (pressed) => press(entry, pressed),
-        addAs: (name) => connect.add(request(entry, name)),
+        addAs: (name) => {
+          if (rename !== null) noteRowName(entry.id, rename);
+          connect.add(request(entry, name));
+        },
         leave: () => leave(entry),
         anotherServer: (menu) => {
           if (servers.length === 0) {
