@@ -95,17 +95,6 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
       return label;
     };
 
-    // Fixed chrome the canvas names without it being a setting: the
-    // Message queue says it is always there, and a press on it selects nothing.
-    let cue: HTMLElement | null = null;
-    const setCue = (next: HTMLElement | null): void => {
-      if (next === cue) return;
-      cue?.removeAttribute("data-layout-anchor");
-      cue = next;
-      cue?.setAttribute("data-layout-anchor", "hover");
-      paint();
-    };
-
     const paint = (): void => {
       const state = useLayoutEditorStore.getState();
       const hoveredRegion = decoratedHoverRegion(state);
@@ -113,13 +102,7 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
         hoveredRegion === null
           ? null
           : preferredRegionInstance(state, hoveredRegion);
-      if (hoveredRegion === null && cue !== null)
-        chip.show({
-          label: cue.getAttribute("data-layout-cue") ?? "",
-          node: cue,
-          placement: "above",
-        });
-      else if (hoveredRegion === null || hovered === null) chip.hide();
+      if (hoveredRegion === null || hovered === null) chip.hide();
       else
         chip.show({
           label: labelFor(hoveredRegion),
@@ -151,7 +134,6 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
       const state = useLayoutEditorStore.getState();
       if (regionNode !== null) state.setPointed(regionNode);
       state.setHovered(regionId);
-      setCue(regionId === null ? cueNodeUnder(target, column) : null);
     };
 
     // The one owner of "this press starts a drag". The firewall swallows
@@ -188,7 +170,6 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
     // set it too, and the pointer is already over one by the time this fires.
     const onPointerLeave = (): void => {
       useLayoutEditorStore.getState().setHovered(null);
-      setCue(null);
     };
 
     paint();
@@ -219,19 +200,11 @@ export function useLayoutCanvas(column: HTMLElement | null): void {
       // the transform it put on an element the app owns all go with the
       // session, and it writes nothing on the way out.
       cancelLayoutDrag();
-      setCue(null);
       chip.destroy();
       ring.destroy();
       column.removeAttribute("data-layout-editing");
     };
   }, [column, live]);
-}
-
-/** The fixed-chrome cue under the pointer, if any (`data-layout-cue`). */
-function cueNodeUnder(target: Node, column: HTMLElement): HTMLElement | null {
-  const element = target instanceof Element ? target : target.parentElement;
-  const node = element?.closest("[data-layout-cue]") ?? null;
-  return node instanceof HTMLElement && column.contains(node) ? node : null;
 }
 
 /**

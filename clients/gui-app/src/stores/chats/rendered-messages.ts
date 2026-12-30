@@ -324,10 +324,9 @@ export interface RenderedMessagesInput extends RecordProjection {
    */
   readonly unansweredSendIds?: ReadonlySet<string>;
   /**
-   * In a bot's or a thread's chat, the person's messages sent while a turn
-   * ran and not delivered yet (`splitWaitingPersonSends`): each is drawn as a
-   * sent message with its status ("Sent · waiting for" its bot), where
-   * the queue panel used to list it. Absent: none.
+   * The queued items the transcript draws rather than the queue panel
+   * (`splitWaitingPersonSends`): reactions, and in a bot's conversation its
+   * waiting service messages. Absent: none.
    */
   readonly waitingPersonSends?: ReadonlyArray<OpenChatQueuedPromptItem>;
   /**

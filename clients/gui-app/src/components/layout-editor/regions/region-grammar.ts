@@ -229,6 +229,12 @@ export const DOCK_DISPLAY_OPTIONS: ReadonlyArray<SegmentOption> = [
   { value: "hidden", label: "Hidden" },
 ];
 
+/** The Message queue's `size`, which has no Hidden. */
+export const MESSAGE_QUEUE_DISPLAY_OPTIONS: ReadonlyArray<SegmentOption> = [
+  { value: "full", label: "Full row" },
+  { value: "chip", label: "Chip" },
+];
+
 /** Access's `size`, which has no Hidden. */
 export const ACCESS_DISPLAY_OPTIONS: ReadonlyArray<SegmentOption> = [
   { value: "full", label: "Icon and label" },

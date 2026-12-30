@@ -646,6 +646,7 @@ export function Fixture(): ReactElement {
               folded={chrome.folded}
               dockOrder={chrome.dockOrder}
               hotspots={chrome.hotspots}
+              queueRegion={chrome.queueRegion}
               backgroundItems={[]}
               runningManagedCommandCount={0}
               heldManagedCommandCount={0}

@@ -77,7 +77,7 @@ import {
   COMPLETE_TEST_LANE_MANIFEST,
   installPoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -134,9 +134,11 @@ import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/s
 import { useTabsStore } from "@/stores/tabs/store";
 import { pane as canvasPane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 describe("<ChatTile />", () => {
   installChatTileSuiteHooks();
+  beforeEach(drawQueueAsRows);
 
   it("keeps draft input but blocks sending after the app moves a writable chat to the pool", async () => {
     poolChatRoutingTestState.enabled = true;
