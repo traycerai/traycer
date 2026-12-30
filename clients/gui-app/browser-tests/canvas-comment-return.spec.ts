@@ -270,34 +270,44 @@ test.describe("the keyboard on coming back to a comment", () => {
       expect(asked).toEqual([]);
     });
 
-  test("keeps the caret inside a word on a quick return by the keys", async ({
-    page,
-  }) => {
-    await open(page, "");
-    await comment(page);
-    await page.keyboard.press("ArrowLeft");
+  for (const change of ["move", "extend", "clear"] as const) {
+    test(`keeps the selection on a quick return by the keys (${change})`, async ({
+      page,
+    }) => {
+      await open(page, "");
+      await comment(page);
+      await page.keyboard.press("End");
+      if (change === "clear") {
+        await page.keyboard.press("ArrowLeft");
+        await nextFrames(page, 2);
+      }
 
-    // Turn both ways in one task so Chromium has no chance to blur the
-    // hidden box first. It can drop the native selection in between.
-    await field(page).evaluate(async (box) => {
-      // Let the editor read the ArrowLeft before leaving.
-      document.dispatchEvent(new Event("selectionchange"));
-      const turn = (code: string) =>
-        window.dispatchEvent(
-          new KeyboardEvent("keydown", { code, altKey: true }),
-        );
-      turn("Digit2");
-      await Promise.resolve();
-      if (box.getClientRects().length !== 0)
-        throw new Error("Comment still visible");
-      document.getSelection()?.removeAllRanges();
-      turn("Digit1");
+      // Turn both ways in one task. Chrome can hide the box before delivering
+      // selectionchange, or clear the range before it blurs the hidden box.
+      await field(page).evaluate(async (box, change) => {
+        const turn = (code: string) =>
+          window.dispatchEvent(
+            new KeyboardEvent("keydown", { code, altKey: true }),
+          );
+        const selection = document.getSelection();
+        if (!selection) throw new Error("No comment selection");
+        if (change === "clear") selection.removeAllRanges();
+        else selection.modify(change, "backward", "character");
+        turn("Digit2");
+        await Promise.resolve();
+        if (box.getClientRects().length !== 0)
+          throw new Error("Comment still visible");
+        selection.removeAllRanges();
+        turn("Digit1");
+      }, change);
+
+      await expect(field(page)).toBeFocused();
+      await page.keyboard.type("smith");
+      await expect(field(page)).toHaveText(
+        change === "extend" ? "wordsmith" : "wordsmiths",
+      );
     });
-
-    await expect(field(page)).toBeFocused();
-    await page.keyboard.type("smith");
-    await expect(field(page)).toHaveText("wordsmiths");
-  });
+  }
 
   for (const way of [
     { by: "its tab", back: (page: Page) => pressTab(page, "play-tile") },
