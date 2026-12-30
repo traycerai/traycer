@@ -60,11 +60,10 @@ export async function reconnectWithOlderMessage(waitForGrant: boolean) {
   return result;
 }
 
-export async function openOlderMessage(
+export function openOlderTail(
   stream: (typeof streams)[number],
   first: Parameters<typeof asSnapshotMessage>[0],
   waitForGrant: boolean,
-  jump: boolean,
 ) {
   const { callbacks } = stream;
   const messages = [
@@ -103,6 +102,17 @@ export async function openOlderMessage(
     undefined,
     TEAM_CREATOR_CHAT_SOURCE.ownerUserId,
   );
+  return chat;
+}
+
+export async function openOlderMessage(
+  stream: (typeof streams)[number],
+  first: Parameters<typeof asSnapshotMessage>[0],
+  waitForGrant: boolean,
+  jump: boolean,
+) {
+  const { callbacks } = stream;
+  const chat = openOlderTail(stream, first, waitForGrant);
   await screen.findByText(warning);
   const handle = __getChatSessionRegistryForTests().peek(
     CHAT_ADDRESS.epicId,
