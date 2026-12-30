@@ -13,9 +13,13 @@ description: "Choose whether links open in Traycer or your default browser, and 
 | **In default browser** | Opens it in your computer's default browser. |
 | **Per link type** | Lets you choose for each kind: **Markdown** (messages, artifacts and previews), **Terminal**, **GitHub** (pull requests and commits) and **Images**. |
 
-In the mobile app, web links always open in the phone's browser.
+Buttons that open a connected service, such as the one for the Slack thread a message came from, use your default browser until you change this setting.
 
-To choose for one link, right-click it.
+A `localhost` link from a Task on another computer or a sandbox always opens in Traycer, because only that computer can reach it.
+
+In the mobile app, other web links open in the phone's browser.
+
+To choose for one link in a message or artifact, right-click it.
 
 ## Tile placement
 
@@ -27,7 +31,9 @@ To choose for one link, right-click it.
 | **Agents & terminals** | In this pane |
 | **Side conversations** (started with `/btw` or `/side`) | In a new split |
 
-Browser tabs have [their own placement](/settings/browser#browser-placement). Narrow windows open everything in the current pane.
+**In a new split** uses an empty pane, or one that already has the same kind of tile, if there is one. Otherwise it adds a pane on the right.
+
+With **Per tile type**, browser tabs have [their own placement](/settings/browser#browser-placement). Otherwise they open like every other tile. Narrow windows open everything in the current pane.
 
 ## Modifier clicks
 
@@ -36,8 +42,8 @@ These override the settings for one click:
 | Click | What it does |
 | --- | --- |
 | <kbd>Cmd</kbd>-click / <kbd>Ctrl</kbd>-click | Opens a link in your default browser. |
-| <kbd>Opt</kbd>-click / <kbd>Alt</kbd>-click | Opens a link the other way from your **Open links** setting. |
-| <kbd>Shift</kbd>-click | Opens a tile in a new split. |
+| <kbd>Opt</kbd>-click / <kbd>Alt</kbd>-click | Opens a link the other way from your **Open links** setting, or a tile the other way between this pane and a new split. |
+| <kbd>Shift</kbd>-click | Opens a tile as **In a new split** does. |
 | Middle-click | Opens a tile in the background. |
 
 For how panes, tabs and splits work, see [Panels](/panels).
