@@ -1,7 +1,11 @@
-import { sandboxRowQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  sandboxRowQueryOptions,
+  sandboxListQueryOptions,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   harness,
+  listOf,
   DIALABLE,
   LEGACY_READY_SETTINGS,
   NEW_HOST_ID,
@@ -480,4 +484,94 @@ it("does not spend a ring by joining a mounted reader's pre-ring request", async
   expect(await fresh.promise).toBe(releasedAt);
   expect(stageOf().phase).toBe("handoff");
   expect(getSandbox).toHaveBeenCalledTimes(3);
+});
+
+it.each(["list-only", "failed row"])(
+  "does not spend a ring on a pre-ring list joined after %s",
+  async (source) => {
+    const { base, getSandbox, asleep, run, readSettings } = startRun({
+      answers: [waitingRow()],
+    });
+    onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+    vi.spyOn(base.directory, "findById").mockReturnValue(DIALABLE);
+    await asleep;
+    if (source === "list-only") {
+      Object.defineProperty(base.auth, "getSandbox", {
+        value: undefined,
+        configurable: true,
+      });
+    } else {
+      getSandbox.mockRejectedValue(new Error("row unavailable"));
+    }
+    const release = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const fresh = Promise.withResolvers<number>();
+    const list = vi
+      .spyOn(base.auth, "listSandboxes")
+      .mockImplementationOnce(async () => {
+        started.resolve();
+        await release.promise;
+        return listOf(waitingRow());
+      })
+      .mockImplementationOnce(() => {
+        fresh.resolve(Date.now());
+        return Promise.resolve(listOf(confirmedRow()));
+      });
+    const client = base.deps.queryClient;
+    const options = sandboxListQueryOptions(base.auth, null, true);
+    const mounted = client.fetchQuery(options);
+    await started.promise;
+    const join = vi.spyOn(client, "fetchQuery");
+    ringCloudRecoveryHolds(client, NEW_HOST_ID);
+    await vi.waitFor(() =>
+      expect(join).toHaveBeenCalledWith(
+        expect.objectContaining({ queryKey: options.queryKey }),
+      ),
+    );
+    expect(readSettings).not.toHaveBeenCalled();
+    const releasedAt = Date.now();
+    release.resolve();
+    await mounted;
+    await vi.advanceTimersByTimeAsync(2000);
+    await run;
+    expect(await fresh.promise).toBe(releasedAt);
+    expect(stageOf().phase).toBe("handoff");
+    expect(list).toHaveBeenCalledTimes(2);
+  },
+);
+
+it("spends the ring on a fresh unready row even with an older list pending", async () => {
+  const { base, getSandbox, asleep, run } = startRun({
+    answers: [waitingRow(), waitingRow(), confirmedRow()],
+  });
+  onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+  vi.spyOn(base.directory, "findById").mockReturnValue(DIALABLE);
+  await asleep;
+  const release = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  vi.spyOn(base.auth, "listSandboxes").mockImplementationOnce(async () => {
+    started.resolve();
+    await release.promise;
+    return listOf(waitingRow());
+  });
+  const client = base.deps.queryClient;
+  const mounted = client.fetchQuery(
+    sandboxListQueryOptions(base.auth, null, true),
+  );
+  await started.promise;
+  const read = getSandbox.getMockImplementation();
+  if (!read) throw new Error("Missing row reader");
+  const times: number[] = [];
+  getSandbox.mockImplementation((...args) => {
+    times.push(Date.now());
+    return read(...args);
+  });
+  const ringAt = Date.now();
+  ringCloudRecoveryHolds(client, NEW_HOST_ID);
+  await vi.advanceTimersByTimeAsync(2000);
+  await run;
+  release.resolve();
+  await mounted;
+  expect(times).toEqual([ringAt, ringAt + 2000]);
+  expect(stageOf().phase).toBe("handoff");
 });

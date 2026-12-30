@@ -1877,6 +1877,7 @@ async function settle(
 
 interface ArrivalWatch {
   beforeRead(key: readonly unknown[]): void;
+  answered(sequence: number | null): void;
   race(
     row: SandboxSummary | null | undefined,
     poll: Promise<void>,
@@ -1891,30 +1892,51 @@ function watchArrival({
   deps,
   surfaceKey,
 }: SandboxSettlement): ArrivalWatch {
-  let owed = false;
+  let owed: { boundary: number; checkList: boolean } | null = null;
   let wake: (() => void) | null = null;
   const stop = readStagedSandbox(surfaceKey)?.sendTaken
     ? ringHoldsFor(deps.queryClient).watch(started.hostId, () => {
         if (!isDocumentVisible()) return;
-        owed = true;
+        owed = { boundary: sandboxListReadBoundary(), checkList: true };
         wake?.();
       })
     : null;
   return {
     beforeRead(key: readonly unknown[]) {
-      if (
-        owed &&
-        (deps.queryClient.getQueryState(key)?.fetchStatus ?? "idle") === "idle"
-      )
-        owed = false;
       wake = null;
+      if (
+        !owed ||
+        (deps.queryClient.getQueryState(key)?.fetchStatus ?? "idle") !== "idle"
+      )
+        return;
+      // A fresh row query may still join a pre-ring list, including when
+      // the single read fails. Reserve one follow-up until the actual
+      // answer proves it was dispatched after the ring.
+      if (owed.checkList) {
+        const listKey = sandboxListQueryOptions(
+          deps.auth,
+          deps.userId,
+          true,
+        ).queryKey;
+        if (
+          (deps.queryClient.getQueryState(listKey)?.fetchStatus ?? "idle") !==
+          "idle"
+        ) {
+          owed.checkList = false;
+          return;
+        }
+      }
+      owed = null;
+    },
+    answered(sequence) {
+      if (owed && sequence !== null && sequence > owed.boundary) owed = null;
     },
     race(
       row: SandboxSummary | null | undefined,
       poll: Promise<void>,
     ): Promise<void | RowTrigger> {
       if (!stop || row?.state === "awake") return poll;
-      if (owed) return Promise.resolve("recovered");
+      if (owed !== null) return Promise.resolve("recovered");
       const ring = Promise.withResolvers<RowTrigger>();
       wake = () => ring.resolve("recovered");
       return Promise.race([poll, ring.promise]);
@@ -2165,6 +2187,7 @@ async function readRow(
   );
   if (selected === null) return undefined;
   const { row, sentAt, sequence } = selected;
+  arrival.answered(sequence);
   if (
     row?.hostId === started.hostId &&
     setup.needsSetup(row) &&
