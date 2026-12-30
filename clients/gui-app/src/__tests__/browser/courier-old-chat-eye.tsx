@@ -2,6 +2,7 @@ import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   outsideRow,
+  post,
   posted,
   priya,
   reply,
@@ -719,7 +720,11 @@ if (savedPage) {
       ),
     ),
     outsideTurn("post", NEW_AT + 200, [
-      posted("confirm", NEW_AT + 201, "event"),
+      post("pending", NEW_AT + 201, "event", {
+        status: "checking",
+        cause: null,
+        dismissed: false,
+      }),
       reply("send", NEW_AT + 202, null),
     ]),
     ...Array.from({ length: 100 }, (_, i) =>

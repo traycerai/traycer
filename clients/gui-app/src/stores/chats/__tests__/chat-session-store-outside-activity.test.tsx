@@ -2,6 +2,7 @@ import {
   outsideRow,
   priya,
   turn,
+  post,
   posted,
   reply,
   drawWorker,
@@ -23,7 +24,7 @@ import {
 } from "@traycer/protocol/persistence/chat-transcript/read-range";
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
-import { activityReplyReads } from "@/stores/chats/activity-reply-reads";
+import { checkingPostReads } from "@/stores/chats/checking-post-reads";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { useStore } from "zustand";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -84,13 +85,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function postedPair() {
+function checkingPost(at: number, target: string) {
+  return post("post", at, target, {
+    status: "checking",
+    cause: null,
+    dismissed: false,
+  });
+}
+
+function checkingPair() {
   return [
     outsideRow(priya("u-0", 0)),
     outsideRow(priya("u-1", 1)),
     ...[2, 3].map((i) =>
       turn("t-" + String(i), i, [
-        posted("post", i, "u-" + String(i - 2)),
+        checkingPost(i, "u-" + String(i - 2)),
         reply("send", i, null),
       ]),
     ),
@@ -123,7 +132,7 @@ function coldChat(
     mixed === "posts"
       ? hostChat(
           [
-            ...postedPair(),
+            ...checkingPair(),
             ...Array.from({ length: size - 4 }, (_, i) =>
               userMessage("u-" + String(i + 4), i + 4),
             ),
@@ -943,7 +952,7 @@ it("gives scroll reads priority and stops searching after unmount", () => {
   const chat = coldChat("focused", "bot", current, [3, 16, 23, 31, 42, 71]);
   chat.prime(0, undefined);
   chat.chunk(0, 80);
-  const release = chat.state().watchActivityReplies(10, ["u-10"]);
+  const release = chat.state().watchCheckingPosts(10, ["u-10"]);
   expect(chat.asked()).toEqual([]);
   vi.advanceTimersByTime(100);
   expect(chat.asked()).toEqual([[16, 16]]);
@@ -956,10 +965,10 @@ it("gives scroll reads priority and stops searching after unmount", () => {
   chat.answer(0);
   vi.advanceTimersByTime(100);
   expect(chat.asked()).toHaveLength(2);
-  const detach = chat.state().watchActivityReplies(10, ["u-10"]);
+  const detach = chat.state().watchCheckingPosts(10, ["u-10"]);
   vi.advanceTimersByTime(100);
   expect(chat.asked().slice(2)).toEqual([[23, 23]]);
-  const earlier = chat.state().watchActivityReplies(0, ["u-0"]);
+  const earlier = chat.state().watchCheckingPosts(0, ["u-0"]);
   chat.answer(2);
   vi.advanceTimersByTime(100);
   expect(chat.asked().at(-1)).toEqual([3, 3]);
@@ -973,7 +982,7 @@ it.each([2, 3])(
     const chat = coldChat("focused", "bot", current, [2, 3]);
     chat.prime(0, undefined);
     chat.chunk(0, 80);
-    const unwatch = chat.state().watchActivityReplies(0, ["u-0"]);
+    const unwatch = chat.state().watchCheckingPosts(0, ["u-0"]);
     vi.advanceTimersByTime(100);
     const release = chat.state().holdTranscriptOrdinal(at);
     expect(chat.asked()).toEqual([[2, 3]]);
@@ -989,11 +998,11 @@ it.each([2, 3])(
   },
 );
 
-it("retries a lost answer search only on a fresh connection", () => {
+it("retries a lost check for pending posts only on a fresh connection", () => {
   const chat = coldChat("focused", "bot", current, [2, 4, 7, 11]);
   chat.prime(0, undefined);
   chat.chunk(0, 80);
-  const unwatch = chat.state().watchActivityReplies(0, ["u-0"]);
+  const unwatch = chat.state().watchCheckingPosts(0, ["u-0"]);
   vi.advanceTimersByTime(100);
   chat.answer(0);
   vi.advanceTimersByTime(100);
@@ -1012,7 +1021,7 @@ it("reads 2,048 consecutive mixed rows by page without retaining their bodies", 
   const chat = coldChat("focused", "bot", current, 2048);
   chat.prime(2048, undefined);
   chat.chunk(0, 2069);
-  const unwatch = chat.state().watchActivityReplies(0, ["u-0"]);
+  const unwatch = chat.state().watchCheckingPosts(0, ["u-0"]);
   let peak = 0;
   for (let from = 1; from <= 2048; from += MAX_HISTORY_READ_ROWS) {
     vi.advanceTimersByTime(100);
@@ -1050,7 +1059,7 @@ it("checks each digest a bounded number of times across 10,000 scattered gaps", 
       : undefined,
   );
   const large = { ...window, skeleton, rowCount: skeleton.length, spans: [] };
-  const search = activityReplyReads(() => undefined);
+  const search = checkingPostReads(() => undefined);
   const release = search.watch(0, ["arrival"]);
   for (let i = 1; i < skeleton.length; i += 2) {
     expect(search.next(large, 1)).toEqual({ fromOrdinal: i, toOrdinal: i + 1 });
@@ -1060,7 +1069,7 @@ it("checks each digest a bounded number of times across 10,000 scattered gaps", 
   release();
 });
 
-it("splits consecutive answer rows at the wire byte limit", () => {
+it("splits consecutive mixed rows at the wire byte limit", () => {
   const chat = coldChat("focused", "bot", current, [2, 3, 4]);
   chat.prime(0, undefined);
   chat.chunk(0, 80);
@@ -1069,7 +1078,7 @@ it("splits consecutive answer rows at the wire byte limit", () => {
     (entry) =>
       entry && { ...entry, byteLength: TRANSCRIPT_RANGE_MAX_BYTES / 2 },
   );
-  const search = activityReplyReads(() => undefined);
+  const search = checkingPostReads(() => undefined);
   const release = search.watch(0, ["arrival"]);
   const large = { ...window, skeleton };
   expect(search.next(large, 1)).toEqual({ fromOrdinal: 2, toOrdinal: 4 });
@@ -1081,7 +1090,7 @@ it("does not retry unavailable or timed-out rows on remount", () => {
   const chat = coldChat("focused", "bot", current, [2, 4, 7]);
   chat.prime(0, undefined);
   chat.chunk(0, 80);
-  const release = chat.state().watchActivityReplies(0, ["u-0"]);
+  const release = chat.state().watchCheckingPosts(0, ["u-0"]);
   vi.advanceTimersByTime(100);
   chat.unavailable();
   vi.advanceTimersByTime(HYDRATION_REQUEST_TIMEOUT_MS + 200);
@@ -1092,7 +1101,7 @@ it("does not retry unavailable or timed-out rows on remount", () => {
   ]);
   chat.serve();
   release();
-  const remount = chat.state().watchActivityReplies(0, ["u-0"]);
+  const remount = chat.state().watchCheckingPosts(0, ["u-0"]);
   vi.advanceTimersByTime(100);
   expect(chat.asked()).toHaveLength(3);
   remount();
@@ -1114,7 +1123,7 @@ function indexRows(skeleton: TranscriptWindow["skeleton"]) {
   );
 }
 
-const answerCases = [false, true].flatMap((raised) =>
+const checkingCases = [false, true].flatMap((raised) =>
   ["complete", "cut", "lost", "refused", "unavailable"].flatMap((outcome) =>
     ["mounted", "unmounted", "evicted", "kept"].flatMap((mount) =>
       (raised && outcome === "cut" ? [2, 3] : [3]).map((held) => ({
@@ -1126,13 +1135,13 @@ const answerCases = [false, true].flatMap((raised) =>
     ),
   ),
 );
-it.each(answerCases)(
-  "keeps delivery credit on $outcome when $mount (raised $raised, held $held)",
+it.each(checkingCases)(
+  "keeps posts in progress on $outcome when $mount (raised $raised, held $held)",
   ({ raised, outcome, mount, held }) => {
     const chat = coldChat("focused", "bot", current, "posts");
     chat.prime(0, undefined);
     chat.chunk(0, 80);
-    const watch = () => chat.state().watchActivityReplies(0, ["u-0", "u-1"]);
+    const watch = () => chat.state().watchCheckingPosts(0, ["u-0", "u-1"]);
     let release = watch();
     vi.advanceTimersByTime(100);
     expect(chat.asked()).toEqual([[2, 3]]);
@@ -1167,15 +1176,15 @@ it.each(answerCases)(
       turnEvents: new Map(),
       opened: new Set<string>(),
     };
-    const answered = () => {
+    const active = () => {
       const [line] = project({
         ...input,
-        activityReplies: chat.state().transcriptWindow.activityReplies,
+        checkingPosts: chat.state().transcriptWindow.checkingPosts,
       }).lines.values();
-      return line.answered;
+      return line.active;
     };
-    const [fresh] = drawWorker(postedPair(), []).lines.values();
-    expect(fresh.answered).toBe(2);
+    const [fresh] = drawWorker(checkingPair(), []).lines.values();
+    expect(fresh.active).toBe(2);
     const evict = () =>
       chat.store.setState(({ transcriptWindow }) => ({
         transcriptWindow: evictTranscriptWindowToBudget(
@@ -1186,24 +1195,24 @@ it.each(answerCases)(
         ),
       }));
     if (mount === "evicted" || mount === "kept") {
-      expect(answered()).toBe(fresh.answered);
+      expect(active()).toBe(fresh.active);
       if (mount === "evicted") release();
       evict();
       expect(chat.state().transcriptWindow.records.messages.size).toBe(20);
       if (mount === "evicted") release = watch();
       vi.advanceTimersByTime(100);
     }
-    expect(answered()).toBe(fresh.answered);
+    expect(active()).toBe(fresh.active);
     expect(chat.asked()).toHaveLength(outcome === "complete" ? 1 : 2);
     release();
   },
 );
 
-it("reveals an offscreen credit when the reader reaches its line without another read", () => {
+it("reveals an offscreen checking post when the reader reaches its line without another read", () => {
   const chat = coldChat("focused", "bot", current, "posts");
   chat.prime(0, undefined);
   chat.chunk(0, 80);
-  const release = chat.state().watchActivityReplies(0, ["u-0"]);
+  const release = chat.state().watchCheckingPosts(0, ["u-0"]);
   vi.advanceTimersByTime(100);
   chat.shortAnswer();
   const before = chat.state().transcriptWindow;
@@ -1211,18 +1220,18 @@ it("reveals an offscreen credit when the reader reaches its line without another
   chat.serve();
   expect(chat.state().transcriptWindow).toBe(before);
   release();
-  const stop = chat.state().watchActivityReplies(1, ["u-1"]);
+  const stop = chat.state().watchCheckingPosts(1, ["u-1"]);
   vi.advanceTimersByTime(100);
-  const { skeleton, activityReplies } = chat.state().transcriptWindow;
-  expect(activityReplies).not.toBe(before.activityReplies);
+  const { skeleton, checkingPosts } = chat.state().transcriptWindow;
+  expect(checkingPosts).not.toBe(before.checkingPosts);
   const [line] = foldOutsideActivity({
     skeleton,
-    activityReplies,
+    checkingPosts,
     rows: indexRows(skeleton),
     turnEvents: new Map(),
     opened: new Set(),
   }).lines.values();
-  expect(line.answered).toBe(2);
+  expect(line.active).toBe(2);
   expect(chat.asked()).toEqual([
     [2, 3],
     [3, 3],
@@ -1230,7 +1239,7 @@ it("reveals an offscreen credit when the reader reaches its line without another
   stop();
 });
 
-it("reads an unloaded mixed post for a late watch on a retried delivery", () => {
+it("shows an ended delivery in progress when a late watch finds a checking post in an unloaded mixed row", () => {
   const originalDeliveryId = "original-delivery";
   const retryRowId = "retry-row";
   const source = outsideRow(priya(retryRowId, 0));
@@ -1249,7 +1258,13 @@ it("reads an unloaded mixed post for a late watch on a retried delivery", () => 
       retry,
       userMessage("boundary", 1),
       turn("answer", 2, [
-        posted("post", 2, originalDeliveryId),
+        checkingPost(2, originalDeliveryId),
+        posted("confirmed", 2, retryRowId),
+        post("failed", 2, retryRowId, {
+          status: "failed",
+          cause: "no_answer",
+          dismissed: false,
+        }),
         reply("send", 2, null),
       ]),
     ],
@@ -1270,7 +1285,7 @@ it("reads an unloaded mixed post for a late watch on a retried delivery", () => 
     rowCount: skeleton.length,
     spans: [],
   };
-  const search = activityReplyReads(() => undefined);
+  const search = checkingPostReads(() => undefined);
   const release = search.watch(0, [retryRowId]);
   const gap = search.next(window, window.epoch);
   if (!gap) throw new Error("Expected an unloaded mixed post");
@@ -1290,12 +1305,12 @@ it("reads an unloaded mixed post for a late watch on a retried delivery", () => 
   const revealed = search.reveal(next, [originalDeliveryId]);
   const [line] = foldOutsideActivity({
     skeleton,
-    activityReplies: revealed.activityReplies,
+    checkingPosts: revealed.checkingPosts,
     rows: indexRows(skeleton),
     turnEvents: new Map(),
     opened: new Set(),
   }).lines.values();
-  expect(line.answered).toBe(1);
+  expect(line.counts).toEqual(["1 message", "1 in progress"]);
   release();
 });
 
@@ -1309,7 +1324,7 @@ it.each(
 )(
   "only revisits gaps for watched deliveries across $count pages ($target)",
   ({ count, target }) => {
-    function answerTarget(i: number): string {
+    function postTarget(i: number): string {
       if (i === count - 1 || target === "watched") return "arrival";
       if (i === 0 || target === "unrelated") return "unrelated-" + String(i);
       return target === "repeated" ? "event-1" : "event-" + String(i);
@@ -1325,7 +1340,7 @@ it.each(
             ? userMessage("person-0", 1)
             : outsideRow(priya("event-" + String(i), 2 * i + 1)),
           turn("t-" + String(i), 2 * i + 2, [
-            posted("post", 2 * i + 2, answerTarget(i)),
+            checkingPost(2 * i + 2, postTarget(i)),
             reply("send", 2 * i + 2, null),
           ]),
         ]).flat(),
@@ -1339,7 +1354,7 @@ it.each(
       rowCount: skeleton.length,
       spans: [],
     };
-    const search = activityReplyReads(() => undefined);
+    const search = checkingPostReads(() => undefined);
     const release = search.watch(0, ["arrival"]);
     const project = createActivityProjection();
     const input = {
@@ -1363,15 +1378,12 @@ it.each(
       };
       const answer = hostAnswer(host, request, window.epoch);
       const next = search.accept(window, answer.range, CHAT_ID, gap.toOrdinal);
-      if (
-        next.activityReplies !== window.activityReplies &&
-        next.activityReplies
-      ) {
+      if (next.checkingPosts !== window.checkingPosts && next.checkingPosts) {
         publications++;
-        const spy = vi.spyOn(next.activityReplies, "get");
+        const spy = vi.spyOn(next.checkingPosts, "get");
         currentDraw = project({
           ...input,
-          activityReplies: next.activityReplies,
+          checkingPosts: next.checkingPosts,
         });
         reads += spy.mock.calls.length;
         spy.mockRestore();
@@ -1379,7 +1391,7 @@ it.each(
       window = next;
     }
     const [line] = currentDraw.lines.values();
-    expect(line.answered).toBe(1);
+    expect(line.active).toBe(1);
     expect(reads).toBe(count);
     expect(publications).toBe(1);
     release();

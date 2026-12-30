@@ -38,7 +38,7 @@ import {
 } from "./outside-fold-open";
 import {
   activityLine,
-  canHaveActivityReply,
+  canHaveCheckingPost,
   deliveries,
   groupPostedAnswers,
   hasReplyFor,
@@ -82,11 +82,11 @@ interface Interval {
   id: string;
   day: number;
   parts: OutsidePart[];
-  replySearchAfter: number | null;
+  checkPostsAfter: number | null;
   complete: boolean;
 }
 interface Inputs {
-  readonly activityReplies?: TranscriptWindow["activityReplies"];
+  readonly checkingPosts?: TranscriptWindow["checkingPosts"];
   readonly focused?: boolean;
   readonly rows: readonly TranscriptListRow[];
   readonly turnEvents: OutsideTurnEvents;
@@ -204,7 +204,7 @@ type Decision = (
 };
 
 interface Walk {
-  readonly activityReplies?: TranscriptWindow["activityReplies"];
+  readonly checkingPosts?: TranscriptWindow["checkingPosts"];
   readonly index: Delivery;
   readonly pieces: Map<string, readonly Loaded[]>;
   readonly order: (TranscriptListRow | Interval)[];
@@ -240,7 +240,7 @@ function addPart(walk: Walk, part: OutsidePart): void {
       id: activityId(day, lineAnchor(walk, part)),
       day,
       parts: [],
-      replySearchAfter: null,
+      checkPostsAfter: null,
       complete: !walk.uncertain,
     };
     // The gap can extend this interval, but cannot cross the next day boundary.
@@ -249,11 +249,11 @@ function addPart(walk: Walk, part: OutsidePart): void {
     walk.order.push(walk.current);
   }
   if (
-    walk.current.replySearchAfter === null &&
+    walk.current.checkPostsAfter === null &&
     part.arrival &&
-    canHaveActivityReply(part.arrival)
+    canHaveCheckingPost(part.arrival)
   )
-    walk.current.replySearchAfter = part.row.ordinal;
+    walk.current.checkPostsAfter = part.row.ordinal;
   walk.current.parts.push(part);
   if (part.arrival) {
     walk.index.arrivals.set(part.arrival.messageId, part);
@@ -270,9 +270,9 @@ function noteMixedGap(
   ordinal: number,
 ): void {
   walk.lastMixedGap = Math.max(walk.lastMixedGap, ordinal);
-  const reply = walk.activityReplies?.get(entry.rowId);
-  if (reply && reply.bodyDigest === entry.bodyDigest) {
-    for (const credit of reply.credits) recordDelivery(walk.index, credit);
+  const checking = walk.checkingPosts?.get(entry.rowId);
+  if (checking && checking.bodyDigest === entry.bodyDigest) {
+    for (const target of checking.targets) walk.index.checking.add(target);
   }
 }
 
@@ -853,7 +853,7 @@ function waitingServiceDeliveries(decisions: readonly Decision[]) {
 
 function groupRows(input: Inputs, decisions: readonly Decision[]): Walk {
   const walk: Walk = {
-    activityReplies: input.activityReplies,
+    checkingPosts: input.checkingPosts,
     pieces: new Map(),
     index: deliveries(),
     order: [],
@@ -958,7 +958,7 @@ function reuseInterval(
   if (
     !previous ||
     previous.interval.complete !== item.complete ||
-    previous.interval.replySearchAfter !== item.replySearchAfter ||
+    previous.interval.checkPostsAfter !== item.checkPostsAfter ||
     previous.interval.parts.length !== item.parts.length
   )
     return false;
@@ -1136,7 +1136,7 @@ function patchable(old: Decision, next: Decision): boolean {
 
 function sameLayout(input: Inputs, before: Inputs): boolean {
   return (
-    input.activityReplies === before.activityReplies &&
+    input.checkingPosts === before.checkingPosts &&
     input.focused === before.focused &&
     input.rows.length === before.rows.length &&
     input.awaitingIndex === before.awaitingIndex &&
@@ -1217,10 +1217,10 @@ function assemble(next: Revision, prior: Projection | null): Projection {
     }
     if (!item.parts.length) continue;
     if (
-      item.replySearchAfter !== null &&
-      item.replySearchAfter >= walk.lastMixedGap
+      item.checkPostsAfter !== null &&
+      item.checkPostsAfter >= walk.lastMixedGap
     )
-      item.replySearchAfter = null;
+      item.checkPostsAfter = null;
     const previous = prior?.intervals.get(item.id);
     const reusable =
       previous &&

@@ -115,7 +115,7 @@ const LINE: ActivityLine = {
   active: 0,
   failed: 0,
   complete: true,
-  replySearchAfter: null,
+  checkPostsAfter: null,
 };
 
 function wrapper(tabId: string) {

@@ -1,4 +1,4 @@
-import { useActivityReplies } from "./use-activity-replies";
+import { useCheckingPosts } from "./use-checking-posts";
 import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 import { useCourierChatScope } from "./courier-chat-scope";
 import type { ChatMessage } from "@/stores/composer/chat-store";
@@ -59,7 +59,7 @@ function phoneCountOrder(count: string): string {
 
 function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
   const { open, line } = item;
-  useActivityReplies(line);
+  useCheckingPosts(line);
   const setOpen = useSetActivityGroupOpen();
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
@@ -115,7 +115,7 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
               );
             })}
             {line.complete &&
-            line.replySearchAfter !== null &&
+            line.checkPostsAfter !== null &&
             !line.answered ? (
               <span
                 aria-hidden

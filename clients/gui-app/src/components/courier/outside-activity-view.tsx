@@ -5,7 +5,7 @@ import { useChatById, useMaybeOpenEpicId } from "@/lib/epic-selectors";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { displayTitle } from "@/lib/display-title";
-import { useActivityReplies } from "./use-activity-replies";
+import { useCheckingPosts } from "./use-checking-posts";
 import { useEffect, useMemo, type ReactNode } from "react";
 import { LegendList } from "@legendapp/list/react";
 import { ChatTranscriptPlaceholderRow } from "@/components/chat/chat-transcript-placeholder-row";
@@ -228,7 +228,7 @@ export function OutsideActivityView(props: {
     () => atPlace(props.line, node.place),
     [props.line, node.place],
   );
-  useActivityReplies(props.line);
+  useCheckingPosts(props.line);
   const { instanceId } = node;
   const filter =
     node.filter === "failed" && line?.complete && !line.failed

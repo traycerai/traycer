@@ -335,68 +335,72 @@ it("counts actual Discord deliveries without treating silent messages as unanswe
   ).toEqual(["discord"]);
 });
 
-it.each([
-  { provider: "discord", unanswered: 0 },
-  { provider: "gitlab", unanswered: 1 },
-])("finds a $provider answer in a mixed row", ({ provider, unanswered }) => {
-  const incoming = priya("incoming", DAY_ONE);
-  const answer = posted("post", DAY_ONE + 2, "incoming");
-  if (!answer.connectorPost) throw new Error("expected connector post");
-  const messages = [
-    placeArrival({
-      ...incoming,
-      provider,
-      place:
-        provider === "gitlab"
-          ? gitlabPlace("issue-9")
-          : { ...incoming.place, asked: false },
-    }),
-    ownerRow("human", DAY_ONE + 1),
-    turn("later", DAY_ONE + 2, [
-      { ...answer, connectorPost: { ...answer.connectorPost, provider } },
-      reply("send", DAY_ONE + 3, null),
-    ]),
-  ];
-  const skeleton = rowSkeletonOf("chat", messages);
-  const input = {
-    skeleton,
-    rows: skeleton.map((entry, ordinal) => ({
-      kind: "placeholder" as const,
-      key: entry.rowId,
-      ordinal,
-      entry,
-      provenance: "index" as const,
-    })),
-    turnEvents: new Map(),
-    opened: new Set<string>(),
-  };
-  const project = createActivityProjection();
-  const [pending] = project(input).lines.values();
-  expect(pending).toMatchObject({
-    answered: 0,
-    unanswered,
-    replySearchAfter: 0,
-  });
-  const mixed = skeleton.find((entry) => entry.outside?.kind === "mixed");
-  if (!mixed) throw new Error("expected a mixed row");
-  const credited = project({
-    ...input,
-    activityReplies: {
-      get: (id) =>
-        id === mixed.rowId
-          ? {
-              bodyDigest: mixed.bodyDigest,
-              credits: [{ answers: "incoming", status: "posted" }],
-            }
-          : undefined,
-    },
-  });
-  expect(credited.lines.get(pending.id)).toMatchObject({
-    answered: 1,
-    unanswered: 0,
-    replySearchAfter: null,
-  });
-});
+it.each(["discord", "gitlab"])(
+  "finds a checking %s post in a mixed row",
+  (provider) => {
+    const incoming = priya("incoming", DAY_ONE);
+    const pendingPost = post("post", DAY_ONE + 2, "incoming", {
+      status: "checking",
+      cause: null,
+      dismissed: false,
+    });
+    if (!pendingPost.connectorPost) throw new Error("expected connector post");
+    const messages = [
+      placeArrival({
+        ...incoming,
+        provider,
+        place:
+          provider === "gitlab"
+            ? gitlabPlace("issue-9")
+            : { ...incoming.place, asked: false },
+      }),
+      ownerRow("human", DAY_ONE + 1),
+      turn("later", DAY_ONE + 2, [
+        {
+          ...pendingPost,
+          connectorPost: { ...pendingPost.connectorPost, provider },
+        },
+        reply("send", DAY_ONE + 3, null),
+      ]),
+    ];
+    const skeleton = rowSkeletonOf("chat", messages);
+    const input = {
+      skeleton,
+      rows: skeleton.map((entry, ordinal) => ({
+        kind: "placeholder" as const,
+        key: entry.rowId,
+        ordinal,
+        entry,
+        provenance: "index" as const,
+      })),
+      turnEvents: new Map(),
+      opened: new Set<string>(),
+    };
+    const project = createActivityProjection();
+    const [pending] = project(input).lines.values();
+    expect(pending).toMatchObject({
+      active: 0,
+      checkPostsAfter: 0,
+    });
+    const mixed = skeleton.find((entry) => entry.outside?.kind === "mixed");
+    if (!mixed) throw new Error("expected a mixed row");
+    const checking = project({
+      ...input,
+      checkingPosts: {
+        get: (id) =>
+          id === mixed.rowId
+            ? {
+                bodyDigest: mixed.bodyDigest,
+                targets: ["incoming"],
+              }
+            : undefined,
+      },
+    });
+    expect(checking.lines.get(pending.id)).toMatchObject({
+      active: 1,
+    });
+  },
+);
 
 it("keeps a restored tab's mixed boundaries without fetching earlier turns", () => {
   const input = inputFor([

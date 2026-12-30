@@ -65,7 +65,7 @@ export interface ActivityLine {
   readonly active: number;
   readonly failed: number;
   readonly complete: boolean;
-  readonly replySearchAfter: number | null;
+  readonly checkPostsAfter: number | null;
 }
 
 export interface Delivery {
@@ -332,7 +332,7 @@ function priority(group: Conversation): number {
 }
 
 // A channel post can answer a message even when direct replies are unavailable.
-export function canHaveActivityReply(arrival: OutsideArrival): boolean {
+export function canHaveCheckingPost(arrival: OutsideArrival): boolean {
   return arrival.replyable || arrival.category === "message";
 }
 
@@ -367,7 +367,7 @@ interface Interval {
   id: string;
   day: number;
   parts: readonly OutsidePart[];
-  replySearchAfter: number | null;
+  checkPostsAfter: number | null;
   complete: boolean;
 }
 
@@ -512,7 +512,7 @@ function activityCounts(
 }
 
 export function activityLine(
-  { id, day, parts, complete, replySearchAfter }: Interval,
+  { id, day, parts, complete, checkPostsAfter }: Interval,
   index: Delivery,
 ): ActivityLine {
   const { groups, places, kinds, posted, postsOnly } = collect(parts, index);
@@ -533,8 +533,7 @@ export function activityLine(
     providers,
     name: lineName(places, providers, postsOnly ? posted : 0, complete),
     ...totals,
-    replySearchAfter:
-      totals.answered === totals.count ? null : replySearchAfter,
+    checkPostsAfter: totals.answered === totals.count ? null : checkPostsAfter,
     conversations,
     complete,
   };
