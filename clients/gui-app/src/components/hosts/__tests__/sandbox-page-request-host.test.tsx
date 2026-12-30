@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
+import { QueryObserver } from "@tanstack/react-query";
 import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
 import { SandboxPageRequestHost } from "@/components/hosts/sandbox-page-request-host";
 import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
@@ -38,6 +39,7 @@ import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtu
 import {
   sandboxListQueryOptions,
   sandboxListReadBoundary,
+  sandboxRowQueryOptions,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -698,7 +700,13 @@ describe("a sandbox's page, asked for by its id", () => {
     if (change === "pending send")
       account.sandboxes = [row({ state: "suspended" })];
     const list = sandboxListQueryOptions(auth, "user-me", true);
-    await queryClient.fetchQuery(list);
+    const replacement = deferred();
+    const started = deferred();
+    let stop: (() => void) | undefined;
+    if (change === "first read") {
+      account.holdSandboxList = deferred();
+      stop = new QueryObserver(queryClient, list).subscribe(() => undefined);
+    } else await queryClient.fetchQuery(list);
     const serverBaseUrl = "https://server.test";
     const text = JSON.stringify({ sandboxes: [sandbox] });
     const answer = { kind: "response", status: 200, hint: null, text } as const;
@@ -724,6 +732,10 @@ describe("a sandbox's page, asked for by its id", () => {
                 contextMetadata: { userId: "other", username: "other" },
               });
           }
+          if (change === "first read" && credentialGeneration === 2) {
+            started.resolve();
+            return replacement.promise.then(() => answer);
+          }
           return Promise.resolve(answer);
         },
         finish: (_id, outcome) => {
@@ -732,30 +744,81 @@ describe("a sandbox's page, asked for by its id", () => {
         },
       };
     });
-    return { harness, outcomes };
+    return { harness, outcomes, started, replacement, stop };
   }
+
+  const operationId = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
+  const waiting = row({
+    state: "resuming",
+    capacityWaitSupported: true,
+    wakeOperationId: operationId,
+    capacityWait: { operationId, since: 1_791_000_020_000 },
+  });
+
+  function pressCancel(harness: TeamPageHarness, summary: SandboxSummary) {
+    vi.spyOn(harness.auth, "supportsCapacityWait").mockReturnValue(true);
+    const cancel = vi
+      .spyOn(harness.auth, "cancelSandboxWake")
+      .mockResolvedValue({ kind: "ok" });
+    render(
+      <harness.Wrapper>
+        <SandboxCapacityWait summary={summary} />
+      </harness.Wrapper>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    return cancel;
+  }
+
+  it("joins the second catch-up read started while Cancel retires the first", async () => {
+    const harness = mountAccount();
+    const { auth, queryClient } = harness;
+    const reads = vi.spyOn(auth, "listSandboxes");
+    account.sandboxes = [row({ state: "suspended" })];
+    await queryClient.fetchQuery(
+      sandboxListQueryOptions(auth, "user-me", true),
+    );
+    const first = deferred();
+    account.holdSandboxList = first;
+    vi.spyOn(auth, "getSandbox").mockResolvedValue({
+      kind: "ok",
+      sandbox: waiting,
+    });
+    await queryClient.fetchQuery(
+      sandboxRowQueryOptions(auth, "user-me", SANDBOX_ID, true),
+    );
+    expect(reads).toHaveBeenCalledTimes(2);
+    account.holdSandboxList = null;
+    account.sandboxes = [waiting];
+    const cancel = pressCancel(harness, waiting);
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    first.resolve();
+    expect(reads).toHaveBeenCalledTimes(3);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, operationId);
+  });
+
+  it("awaits the active observer's replacement after rotation during Cancel with no cached list", async () => {
+    const { harness, started, replacement, stop, outcomes } =
+      await rotatingList(waiting, "first read");
+    const cancel = pressCancel(harness, waiting);
+    await act(() => started.promise);
+    if (!stop) throw new Error("Missing list observer");
+    stop();
+    expect(harness.queryClient.isMutating()).toBe(1);
+    replacement.resolve();
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(outcomes).toEqual(["discard", "accept"]);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, operationId);
+  });
 
   it.each(["same sign-in", "pending send", "new sign-in", "different account"])(
     "checks a new wait across a credential rotation during Cancel (%s)",
     async (change) => {
-      const operationId = "0b1f6a52-9d0e-4c53-8a57-2f4f2d7a9c11";
-      const sandbox = row({
-        state: "starting",
-        capacityWaitSupported: true,
-        wakeOperationId: operationId,
-        capacityWait: { operationId, since: 1_791_000_020_000 },
-      });
-      const { harness, outcomes } = await rotatingList(sandbox, change);
-      vi.spyOn(harness.auth, "supportsCapacityWait").mockReturnValue(true);
-      const cancel = vi
-        .spyOn(harness.auth, "cancelSandboxWake")
-        .mockResolvedValue({ kind: "ok" });
-      render(
-        <harness.Wrapper>
-          <SandboxCapacityWait summary={sandbox} />
-        </harness.Wrapper>,
-      );
-      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      const summary =
+        change === "pending send"
+          ? waiting
+          : row({ ...waiting, state: "starting" });
+      const { harness, outcomes } = await rotatingList(summary, change);
+      const cancel = pressCancel(harness, summary);
       await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
       if (change === "same sign-in" || change === "pending send") {
         expect(cancel).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, operationId);

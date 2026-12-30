@@ -94,7 +94,11 @@ function cachedSandboxListQuery(client: QueryClient, queryKey: QueryKey) {
   return client.getQueryCache().get<SandboxListResponse | null>(queryHash);
 }
 
-const retiredReads = new WeakMap<Promise<unknown>, () => boolean>();
+interface RetiredRead {
+  current: () => boolean;
+  replacement: Promise<void> | null;
+}
+const retiredReads = new WeakMap<Promise<unknown>, RetiredRead>();
 
 /** A one-shot press needs an observation, even when TanStack resolves a
  * reverted fetch with stale data. Follow only its own credential retirement,
@@ -113,18 +117,24 @@ export async function readSandboxListForPress(
   const result = read();
   const key = sandboxQueryKeys.list(auth, userId);
   const pending = cachedSandboxListQuery(client, key)?.promise;
+  if (!pending) {
+    await result;
+    return;
+  }
   try {
     await result;
   } catch (error) {
     // Without an earlier answer the same revert rejects instead.
-    if (!pending || !retiredReads.has(pending)) throw error;
+    if (!retiredReads.has(pending)) throw error;
   }
+  const retired = retiredReads.get(pending);
+  if (!retired || signedInUserId() !== userId || !auth.signInCurrent(chosen))
+    return;
+  // A first read with observers has already started its replacement.
+  if (retired.replacement) return retired.replacement;
   if (
-    pending &&
-    retiredReads.get(pending)?.() &&
+    retired.current() &&
     cachedSandboxListQuery(client, key)?.promise === pending &&
-    signedInUserId() === userId &&
-    auth.signInCurrent(chosen) &&
     auth.beginSandboxListQuery(userId)?.current()
   )
     await read();
@@ -335,7 +345,11 @@ export function sandboxListQueryOptions(
         // Resolving null would advance freshness and stop a row-driven poll.
         // Cancel only this fetch, keeping invalidations made while it ran.
         const invalidated = query.state.isInvalidated;
-        if (pending) retiredReads.set(pending, read.current);
+        const retired: RetiredRead = {
+          current: read.current,
+          replacement: null,
+        };
+        if (pending) retiredReads.set(pending, retired);
         void query.cancel({ revert: true });
         if (invalidated) query.invalidate();
         // A first read has no rows to drive another tick. Reask the active
@@ -346,11 +360,14 @@ export function sandboxListQueryOptions(
           read.current() &&
           auth?.beginSandboxListQuery?.(userId)?.current()
         ) {
-          void withListTrigger(context.client, "account-refresh:retry", () =>
-            context.client.refetchQueries(
-              { predicate: (item) => item === query },
-              { cancelRefetch: false },
-            ),
+          retired.replacement = withListTrigger(
+            context.client,
+            "account-refresh:retry",
+            () =>
+              context.client.refetchQueries(
+                { predicate: (item) => item === query },
+                { cancelRefetch: false },
+              ),
           );
         }
       }

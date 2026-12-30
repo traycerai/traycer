@@ -86,10 +86,11 @@ export function useSandboxCancelWake(
       const stillQueued = (): boolean => current() && !replaced();
       /** Retires older reads, then reads this account's list afresh. */
       const reread = async (): Promise<boolean> => {
+        // Cancelling a row's catch-up can start its second pass before we resume.
+        const boundary = sandboxListReadBoundary();
         await client.cancelQueries({ queryKey, exact: true });
         if (!current()) return false;
         noteListJoin(client, queryKey, "capacity-wake:mutation");
-        const boundary = sandboxListReadBoundary();
         const options = {
           ...sandboxListQueryOptions(
             auth,
