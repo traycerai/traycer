@@ -224,14 +224,15 @@ export function useCanvasCommentedSurface({
       const on = onCanvas(draft);
       const stage = stageRef.current;
       if (on === null || stage === null) return;
+      const board = draft.selection?.boardPath;
+      const isInFullView = fullscreenBoard !== null && board !== undefined;
+      // The canvas underneath goes to the comment's page, however little there
+      // is to do in full view itself.
+      if (isInFullView) canvas.current.revealBoard(board);
       const where = locate(draft);
       const at = typeof where === "string" ? null : where.pressed;
       if (at !== null && showsWhole(at, stage)) return;
-      const board = draft.selection?.boardPath;
-      if (
-        typeof on.at !== "string" &&
-        (fullscreenBoard === null || board === undefined)
-      ) {
+      if (typeof on.at !== "string" && !isInFullView) {
         const { x, y, width, height } = on.at.pressed;
         canvas.current.revealPoint(on.page, {
           box: { x: x + width / 2, y: y + height / 2 },
@@ -243,7 +244,8 @@ export function useCanvasCommentedSurface({
           top: at.y + at.height / 2 - stage.clientHeight / 2,
           behavior: "smooth",
         });
-      else if (board !== undefined) canvas.current.revealBoard(board);
+      else if (board !== undefined && !isInFullView)
+        canvas.current.revealBoard(board);
     };
     return {
       pane: () => stageRef.current,
