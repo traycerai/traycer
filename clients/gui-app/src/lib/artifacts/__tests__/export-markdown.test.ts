@@ -184,7 +184,7 @@ it.each([
       ],
     });
     const bytes = new TextEncoder().encode(original);
-    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(bytes);
+    expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([...bytes]);
     expect(await blob.text()).toBe(new TextDecoder().decode(bytes));
   },
 );
