@@ -1,9 +1,11 @@
+import { TEST_TEAM_A_ID } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import {
   act,
   fireEvent,
   render,
   renderHook,
   screen,
+  within,
   waitFor,
 } from "@testing-library/react";
 import { it, expect, vi } from "vitest";
@@ -14,6 +16,9 @@ import {
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   machine,
+  members,
+  saveTeamPick,
+  showsMac,
   mountShell,
   savePersonalChoice,
   findSettingsElement,
@@ -21,6 +26,11 @@ import {
 import {
   WINDOW_HOST_ID,
   OTHER_HOST_ID,
+  deferred,
+  PERSONAL_ENV,
+  TEAM_ID,
+  watchPage,
+  OTHER_HOST_NAME,
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
 
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
@@ -176,3 +186,105 @@ it("does not show the claimant's pending join under a different account", async 
   await refresh();
   await waitFor(() => expect(page.result.current.placement).toBeNull());
 });
+
+vi.mock("@/components/settings/team/claim-running-chats", () => ({
+  useClaimRunningChats: () => ({ kind: "counted", chats: 0 }),
+}));
+
+it.each(["personal", "refused"] as const)(
+  "shows the confirmed claim through a missing list row, Local and %s",
+  async (outcome) => {
+    let generation = 23;
+    const { tree, harness, refresh, readPlacement } = mountShell(
+      () => generation,
+    );
+    saveTeamPick();
+    const cloud = harness.auth.environmentCloud();
+    harness.auth.currentAuthEra = () => ({
+      identity: "user-me",
+      credentialGeneration: 1,
+    });
+    harness.auth.readHostOwnership = (hostId) =>
+      Promise.resolve({
+        kind: "ok",
+        host: {
+          hostId,
+          kind: "personal",
+          sharingGeneration: generation,
+          environmentId: generation === 23 ? TEAM_ID : null,
+          owner:
+            generation === 23
+              ? { kind: "team", id: TEST_TEAM_A_ID, name: "Team T" }
+              : { kind: "user", id: "user-me" },
+        },
+      });
+    const join = deferred();
+    const restart = deferred();
+    harness.auth.environmentCloud = () => ({
+      ...cloud,
+      transport: async (req) => {
+        if (req.url.includes("/team-release?"))
+          return { status: 200, text: JSON.stringify({ personalAt: 23 }) };
+        if (req.url.endsWith("/team-release/join")) {
+          await join.promise;
+          return {
+            status: 200,
+            text: JSON.stringify({ state: outcome, generation }),
+          };
+        }
+        if (req.method === "POST" && req.url.endsWith("/team-release")) {
+          machine.restart = restart;
+          members.set(TEAM_ID, []);
+          generation = 24;
+          return { status: 204, text: "" };
+        }
+        return cloud.transport(req);
+      },
+    });
+    render(tree());
+    await showsMac("team");
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Claim this computer" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: /^Claim /u });
+    await within(dialog).findByRole("radio", {
+      name: "Personal",
+      checked: true,
+    });
+    const frames = watchPage();
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Claim this computer" }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole("radio", { name: "Personal" })).toBeNull(),
+    );
+    await refresh();
+    expect(frames.notices()).toEqual([]);
+    expect(await screen.findByText("Moving to Personal")).toBeTruthy();
+    expect(
+      screen.getByText("Getting your accounts, connectors and variables."),
+    ).toBeTruthy();
+
+    machine.place = { kind: "local" };
+    restart.resolve();
+    await readPlacement();
+    expect(screen.getByText("Moving to Personal")).toBeTruthy();
+    if (outcome === "personal") {
+      generation = 25;
+      members.set(PERSONAL_ENV, [WINDOW_HOST_ID, OTHER_HOST_ID]);
+      machine.place = { kind: "personal" };
+    }
+    join.resolve();
+    await readPlacement();
+    if (outcome === "personal") {
+      await showsMac("in Personal");
+      await screen.findAllByText("From Personal");
+    } else {
+      await screen.findByText(/couldn't join Personal/);
+      await screen.findByRole("button", { name: "Move to Personal…" });
+    }
+    expect(screen.queryByText("Moving to Personal")).toBeNull();
+    expect(frames.notices()).toEqual([]);
+    expect(frames.hostNames()).not.toContain(OTHER_HOST_NAME);
+  },
+);

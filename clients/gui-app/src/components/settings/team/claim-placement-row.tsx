@@ -7,15 +7,7 @@ export function ClaimPlacementRow(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { placement, keep } = useClaimPlacement(props.hostId);
-  if (placement?.state === "personal")
-    return (
-      <span>
-        Moving to Personal
-        <span className="block text-ui-sm text-muted-foreground">
-          Getting your accounts, connectors and variables.
-        </span>
-      </span>
-    );
+  if (placement?.state === "personal") return <ClaimJoining />;
   if (placement?.state === "wanted")
     return (
       <>
@@ -44,5 +36,16 @@ export function ClaimPlacementRow(props: {
       ) : null}
       {props.children}
     </>
+  );
+}
+
+export function ClaimJoining(): ReactNode {
+  return (
+    <span>
+      Moving to Personal
+      <span className="block text-ui-sm text-muted-foreground">
+        Getting your accounts, connectors and variables.
+      </span>
+    </span>
   );
 }

@@ -86,6 +86,7 @@ export function TeamComputerClaimDialog(props: {
               targetEnvironmentId: null,
               act: picks.startMove(hostId),
               commitGeneration: personalAt + 1,
+              joiningClaim: !local && running.kind === "counted",
             });
             toast.success(
               "This computer is now yours. The team can no longer run work on it.",
