@@ -23,6 +23,8 @@ import { useRefreshSpinner } from "@/hooks/use-refresh-spinner";
 const HISTORY_REFRESH_TIMEOUT_MS = 10_000;
 
 interface PanelFilterControls {
+  readonly visible?: boolean;
+  readonly onVisibilityChange?: (visible: boolean) => void;
   readonly active: boolean;
   readonly onClear: () => void;
 }

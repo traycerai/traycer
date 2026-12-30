@@ -389,7 +389,9 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   // The split destination picker reads once, on open, for all it shows.
   const [opening] = useState(() => (variant === "picker" ? {} : null));
   usePickerListRefresh({ opening, showsTasks: onScreen, list: history });
+  const [filtersOpen, setFiltersOpen] = useState(false);
   useOnScreenHistoryRefresh({
+    filtersOpen: filtersOpen && !selectionMode,
     onScreen: variant !== "picker" && onScreen,
     ticks: !selectionMode,
     history,
@@ -439,7 +441,12 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     focusOnMount: props.autoFocusSearch,
   };
   const controls: HistoryTaskControlsProps = {
-    filters: { active: hasActiveFilters, onClear: handleClear },
+    filters: {
+      active: hasActiveFilters,
+      onClear: handleClear,
+      visible: onScreen && filtersOpen && !selectionMode,
+      onVisibilityChange: setFiltersOpen,
+    },
     showSelection: selectionEnabled,
     selection: selectionControls,
     sort,

@@ -86,6 +86,7 @@ import { subscribeDocumentVisibility } from "@/lib/dom/document-visibility";
 import { historyReadCrossedDelete } from "@/lib/cloud-epic-tasks-query/history-read-fence";
 import {
   readFirstPageUnasked,
+  readingRowsOnly,
   type UnaskedReader,
 } from "@/lib/cloud-epic-tasks-query/unasked-first-page-read";
 import { queryKeys, uiQueryKeys } from "@/lib/query-keys";
@@ -250,7 +251,10 @@ export interface CloudEpicTasksQueryResult {
    * else reads it, which is accepted on purpose: a read would put the person
    * back on the first page.
    */
-  readonly refetchOnScreen: (minAgeMs: number) => Promise<unknown>;
+  readonly refetchOnScreen: (
+    minAgeMs: number,
+    reason: "tick" | "filters" | "list",
+  ) => Promise<unknown>;
   /**
    * The local-first revalidation leg is outstanding: the rendered first page is
    * a renderable LOCAL snapshot whose cloud half has not landed.
@@ -1296,16 +1300,19 @@ export function useCloudEpicTasksQueryForClient(
     [readPageUnasked],
   );
   const refetchOnScreen = useCallback(
-    (minAgeMs: number) => {
-      const held =
-        hostId === null || userId === null
-          ? undefined
-          : queryClient.getQueryState<ListTasksResponse>(
-              cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
-            );
+    (minAgeMs: number, reason: "tick" | "filters" | "list") => {
+      if (hostId === null || userId === null) return Promise.resolve(undefined);
+      const page = queryClient.getQueryCache().find<ListTasksResponse>({
+        queryKey: cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
+        exact: true,
+      });
+      const held = page?.state;
       const isReplaceable =
         held?.data !== undefined &&
-        held.fetchStatus === "idle" &&
+        (held.fetchStatus === "idle" ||
+          (reason === "filters" &&
+            page !== undefined &&
+            readingRowsOnly(page))) &&
         !isPendingLocalFirstResponse(held.data) &&
         Date.now() - Math.max(held.dataUpdatedAt, held.errorUpdatedAt) >=
           minAgeMs;
@@ -1313,7 +1320,7 @@ export function useCloudEpicTasksQueryForClient(
         hasInFlightCloudEpicTasksNextPage(identity) ||
         (!keepsPages && hasCloudEpicTasksCursorPages(identity));
       return isReplaceable && !losesPages
-        ? readPageUnasked("list", Date.now())
+        ? readPageUnasked(reason === "tick" ? "tick" : "list", Date.now())
         : Promise.resolve(undefined);
     },
     [
