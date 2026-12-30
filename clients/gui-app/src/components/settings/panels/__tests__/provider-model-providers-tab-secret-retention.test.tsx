@@ -470,9 +470,15 @@ function fillCustomProviderForm(key: string, header: string): void {
 }
 
 describe("custom provider form submitted inputs", () => {
-  it.each(["absent", "declared", "collision", "unavailable"])(
-    "retries a failed declaration with catalog result %s",
-    async (result) => {
+  it.each([
+    { result: "absent" },
+    { result: "declared", change: "Provider ID" },
+    { result: "declared", change: "Display name" },
+    { result: "collision" },
+    { result: "unavailable" },
+  ])(
+    "retries a failed declaration after catalog refresh %o",
+    async ({ result, change }) => {
       const queryClient = createAppQueryClient();
       queryClients.push(queryClient);
       const actions: { action: string; modelProviderId: string }[] = [];
@@ -491,8 +497,19 @@ describe("custom provider form submitted inputs", () => {
           env: [],
         },
       });
+      const refreshing = Promise.withResolvers<void>();
+      const refreshed = Promise.withResolvers<void>();
+      const other = {
+        ...provider,
+        id: "second-gateway",
+        name: "Second gateway",
+      };
       createModelProviderRpcHarness(queryClient, {
-        "providers.listModelProviders": () => {
+        "providers.listModelProviders": async () => {
+          if (actions.length > 0 && change) {
+            refreshing.resolve();
+            await refreshed.promise;
+          }
           if (actions.length > 0 && result === "unavailable") {
             return {
               result: {
@@ -506,7 +523,9 @@ describe("custom provider form submitted inputs", () => {
             result: {
               ok: true as const,
               providers:
-                actions.length === 0 || result === "absent" ? [] : [provider],
+                actions.length === 0 || result === "absent"
+                  ? [other]
+                  : [other, provider],
             },
           };
         },
@@ -531,7 +550,15 @@ describe("custom provider form submitted inputs", () => {
       renderProviderTabWith(queryClient, ["createCustom", "updateCustom"]);
       await screen.findByRole("button", { name: "Add custom provider" });
       fillCustomProviderForm("test-key", "test-header");
+      if (change) {
+        await refreshing.promise;
+        fireEvent.change(screen.getByLabelText(change), {
+          target: { value: change === "Provider ID" ? other.id : other.name },
+        });
+        refreshed.resolve();
+      }
       await screen.findByRole("alert");
+      if (change) expect(hasInputValue("Provider ID", provider.id)).toBe(true);
       expect(
         screen.getByLabelText("Provider ID").hasAttribute("disabled"),
       ).toBe(result === "declared");

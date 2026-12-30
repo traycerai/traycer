@@ -118,10 +118,18 @@ export function ProviderCustomModelProviderDialog(props: {
 }): ReactNode {
   const initialValues = props.initial;
   const editing = initialValues !== null;
-  const [draft, setDraft] = useState<CustomProviderDraft>(() =>
+  const [localDraft, setDraft] = useState<CustomProviderDraft>(() =>
     initialValues === null
       ? emptyCustomProviderDraft()
       : customProviderDraftFrom(initialValues),
+  );
+  // A create can become an edit after the user changed the draft ID mid-refresh.
+  const draft = useMemo(
+    () =>
+      initialValues === null
+        ? localDraft
+        : { ...localDraft, providerId: initialValues.modelProviderId },
+    [initialValues, localDraft],
   );
   const [idPinned, setIdPinned] = useState(false);
 
