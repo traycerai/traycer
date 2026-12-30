@@ -26,7 +26,7 @@ import type { ResolvedUpdateFileInfo } from "electron-updater/out/types";
  *
  * The Windows/AppImage disarm, the macOS standing refusal, and custom-key
  * survival of `compatibilityEpoch` are not our code - they are facts about
- * 6.8.9. A bump that quietly drops the quit-handler re-read, starts staging
+ * 6.8.12. A bump that quietly drops the quit-handler re-read, starts staging
  * on macOS even with the flag down, or starts projecting channel-file keys
  * would compile and pass every other suite while making recovery lie.
  *
@@ -129,12 +129,12 @@ function customKey(value: object): unknown {
   return record["compatibilityEpoch"];
 }
 
-describe("electron-updater 6.8.9 vendored contracts", () => {
+describe("electron-updater 6.8.12 vendored contracts", () => {
   it("pins the dependency this suite is describing", () => {
     const pkg: unknown = JSON.parse(readFileSync(DESKTOP_PACKAGE_JSON, "utf8"));
     expect(
       readStringField(readField(pkg, "dependencies"), "electron-updater"),
-    ).toBe("^6.8.9");
+    ).toBe("6.8.12");
   });
 
   it("BaseUpdater re-reads autoInstallOnAppQuit INSIDE the registered quit callback", () => {
