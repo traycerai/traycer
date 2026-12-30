@@ -5,7 +5,6 @@ import { sniffImageDimensions } from "@/lib/composer/composer-image-preparation-
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import { decodeBitmap } from "@/lib/images/bitmap-codec";
 import { CANVAS_PICTURE } from "@/lib/sandbox/canvas-bridge";
-import { abortedAfter, untilAborted } from "@/lib/until-aborted";
 import { frameLocator } from "./canvas-element-locator";
 import type { CanvasSelectionFrame } from "./canvas-frame-registry";
 import type { CanvasSelection } from "./canvas-selection-store";
@@ -105,8 +104,11 @@ export function drawPickedElement(
   mounted: () => Pick<CanvasSelectionFrame, "frame" | "bridge" | "sha256">,
   selection: CanvasSelection,
 ): Promise<ImageBytes | null> {
-  return untilAborted(
-    drawingBy(mounted, selection),
-    abortedAfter(CANVAS_PICTURE.timeoutMs),
-  ).catch(() => null);
+  const tooLate = new Promise<null>((resolve) => {
+    window.setTimeout(() => resolve(null), CANVAS_PICTURE.timeoutMs);
+  });
+  return Promise.race([
+    drawingBy(mounted, selection).catch(() => null),
+    tooLate,
+  ]);
 }

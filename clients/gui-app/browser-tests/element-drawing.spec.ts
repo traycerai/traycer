@@ -1,6 +1,12 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { expect, test, type FrameLocator, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type CDPSession,
+  type FrameLocator,
+  type Page,
+} from "@playwright/test";
 
 import type { DrawingFixture } from "../src/__tests__/browser/element-drawing-fixture.ts";
 import { fixture } from "./support/fixtures.ts";
@@ -1140,77 +1146,6 @@ test("a file that never comes ends the drawing at the page's limit, and its requ
   await expect.poll(() => abandoned).toContain("fetch");
 });
 
-/**
- * Makes the board's page an engine of some versions ago: it does not know the
- * backdrop filter and the mask by their names of today, only by WebKit's, and
- * its `checkVisibility` knows only the older names of what it is asked.
- */
-const OLDER_ENGINE = `<script>
-const unknown = ["backdrop-filter", "mask-image"];
-const computed = getComputedStyle;
-window.getComputedStyle = (node, pseudo) =>
-  new Proxy(computed(node, pseudo), {
-    get: (style, name) => {
-      if (name === "backdropFilter" || name === "maskImage") return undefined;
-      if (name === "getPropertyValue")
-        return (property) =>
-          unknown.includes(property)
-            ? ""
-            : style.getPropertyValue(property.replace("-webkit-backdrop", "backdrop"));
-      const value = Reflect.get(style, name);
-      return typeof value === "function" ? value.bind(style) : value;
-    },
-  });
-const visible = Element.prototype.checkVisibility;
-Element.prototype.checkVisibility = function ({ opacityProperty, visibilityProperty, ...known }) {
-  return visible.call(this, known);
-};
-</script>`;
-
-test("an engine of some versions ago is asked by the names it knows", async ({
-  page,
-}) => {
-  const drawOlder = async (html: string): Promise<string | null> => {
-    const { draw } = await openPage(page, {
-      html: alone(`${OLDER_ENGINE}${html}`),
-      kind: "board",
-      limit: "unhurried",
-      size: { width: 600, height: 420 },
-      files: {
-        "half.svg": {
-          type: "image/svg+xml",
-          body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120"><rect width="100" height="120"/></svg>',
-        },
-      },
-    });
-    return draw("t", "div");
-  };
-
-  // Neither frame is seen, so neither is something a copy cannot show.
-  const plain = await drawOlder(
-    `<div style="height:120px;background:#f00;-webkit-mask-image:linear-gradient(90deg,#000 50%,transparent 50%)"><iframe style="width:40px;height:30px;visibility:hidden"></iframe><iframe style="width:40px;height:30px;opacity:0"></iframe></div>`,
-  );
-  expect(
-    await read(page, plain, {
-      shown: inPicture(50, 60),
-      masked: inPicture(150, 60),
-    }),
-  ).toEqual({
-    size: size(200 + 2 * MARGIN, 120 + 2 * MARGIN),
-    shown: "#ff0000",
-    masked: "#282828",
-  });
-
-  expect(
-    await drawOlder(`<div style="${BOX};backdrop-filter:blur(4px)"></div>`),
-  ).toBeNull();
-  expect(
-    await drawOlder(
-      `<div style="${BOX};-webkit-mask-image:url(half.svg)"></div>`,
-    ),
-  ).toBeNull();
-});
-
 test("a heavy photo outside the picture is neither weighed nor asked for", async ({
   page,
 }) => {
@@ -1541,67 +1476,6 @@ test("a file of another site is never asked for, at whatever path", async ({
   expect(await draw("t", "div")).toBeNull();
   // The page's own request, and none by the drawing.
   expect(askedAs).toEqual(["image"]);
-});
-
-/** The one thing by which the drawing tells WebKit from another engine. */
-const ONLY_WEBKIT_KNOWS = 'filter(url("a"), opacity(1))';
-
-// This pins our side of the path WebKit takes, not the engine: Chromium is told
-// it is WebKit, and `createImageBitmap` is stood in for, since Chromium does not
-// let a canvas be read after its own bitmap of a drawing.
-test("WebKit's way to a picture gives the right pixels", async ({ page }) => {
-  const { frame, draw } = await openPage(page, {
-    html: `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0}div{position:absolute;left:100px;width:200px;height:60px}</style></head><body><div data-tid="t" style="top:100px;background:url(back.png)"><div style="left:0;top:0;width:40px;height:20px;background:#0f0"></div></div></body></html>`,
-    kind: "board",
-    limit: "unhurried",
-    size: { width: 600, height: 420 },
-    files: { "back.png": await colourFile(page, "#a05") },
-  });
-  await frame.locator("body").evaluate((_body, onlyWebKit) => {
-    const supports = CSS.supports.bind(CSS);
-    Reflect.set(
-      CSS,
-      "supports",
-      (property: string, value: string) =>
-        value === onlyWebKit || supports(property, value),
-    );
-    type AsCalled = [
-      image: CanvasImageSource,
-      left: number,
-      top: number,
-      width: number,
-      height: number,
-      resized: { resizeWidth: number; resizeHeight: number },
-    ];
-    Reflect.set(window, "createImageBitmap", (...asked: AsCalled) => {
-      const [image, left, top, width, height, resized] = asked;
-      const bitmap = document.createElement("canvas");
-      bitmap.width = resized.resizeWidth;
-      bitmap.height = resized.resizeHeight;
-      const to = [0, 0, bitmap.width, bitmap.height] as const;
-      bitmap
-        .getContext("2d")
-        ?.drawImage(image, left, top, width, height, ...to);
-      document.body.dataset.bitmap = "made";
-      return Promise.resolve(bitmap);
-    });
-  }, ONLY_WEBKIT_KNOWS);
-
-  const picture = await draw("t", "div");
-
-  await expect(frame.locator("body")).toHaveAttribute("data-bitmap", "made");
-  expect(
-    await read(page, picture, {
-      inFront: inPicture(20, 10),
-      behind: inPicture(120, 30),
-      around: inPicture(-10, -10),
-    }),
-  ).toEqual({
-    size: size(200 + 2 * MARGIN, 60 + 2 * MARGIN),
-    inFront: "#00ff00",
-    behind: "#aa0055",
-    around: "#282828",
-  });
 });
 
 test("a form group picked itself is drawn, with the page around it", async ({
@@ -2657,24 +2531,44 @@ test("a line under rows that a picture makes taller gets no picture, and one und
   expect(await short.draw("t", "div")).not.toBeNull();
 });
 
+/**
+ * A script that registers a property, which is not there in the copy: what uses
+ * it lands elsewhere there. No rule of the page sets it.
+ */
+const registered = (name: string): string =>
+  `<script>CSS.registerProperty({name:"${name}",syntax:"<length>",inherits:false,initialValue:"40px"})</script>`;
+
+/** A page, by name, with where it is scrolled to and the tag of its element `t`. */
+type Asked = readonly [
+  name: string,
+  tagName: string,
+  scrolledTo: number,
+  html: string,
+];
+
+/** Whether each page's element gets a picture, by the page's name. */
+async function answersFor(
+  page: Page,
+  pages: readonly Asked[],
+): Promise<Record<string, string>> {
+  const answers: Record<string, string> = {};
+  for (const [name, tagName, scrolledTo, html] of pages) {
+    const { frame, draw } = await openBare(page, html, {});
+    await scrollDownTo(frame, scrolledTo);
+    answers[name] = (await draw("t", tagName)) === null ? "refused" : "drawn";
+  }
+  return answers;
+}
+
 test("an element that stands elsewhere in the copy than on the page gets no picture, also where the picture's edge or the view's would hide it", async ({
   page,
 }) => {
-  // A property that only a script registered is not there in the copy, where
-  // what uses it lands elsewhere. No rule of these pages sets one.
-  const registered = (name: string): string =>
-    `<script>CSS.registerProperty({name:"${name}",syntax:"<length>",inherits:false,initialValue:"40px"})</script>`;
   const above = `${registered("--above")}<div style="height:var(--above)"></div>`;
   const box = (width: string): string =>
     `<div data-tid="t" style="width:${width};margin:40px auto;height:80px;background:#07c"></div>`;
   const lines = "a line of code\n".repeat(60);
   const rows = '<p style="margin:0;height:30px">A row</p>'.repeat(40);
-  const pages: readonly (readonly [
-    name: string,
-    tagName: string,
-    scrolledTo: number,
-    html: string,
-  ])[] = [
+  const pages: readonly Asked[] = [
     [
       "a box wider to both sides",
       "div",
@@ -2714,14 +2608,7 @@ test("an element that stands elsewhere in the copy than on the page gets no pict
     ],
   ];
 
-  const answers: Record<string, string> = {};
-  for (const [name, tagName, scrolledTo, html] of pages) {
-    const { frame, draw } = await openBare(page, html, {});
-    await scrollDownTo(frame, scrolledTo);
-    answers[name] = (await draw("t", tagName)) === null ? "refused" : "drawn";
-  }
-
-  expect(answers).toEqual({
+  expect(await answersFor(page, pages)).toEqual({
     "a box wider to both sides": "refused",
     "a part wider to one side": "refused",
     "a bar of a chart that stands higher": "refused",
@@ -2732,29 +2619,155 @@ test("an element that stands elsewhere in the copy than on the page gets no pict
   });
 });
 
-test("a page that shows text at another size than it asks for gets no picture, and is left as it was", async ({
+test("a part that the copy does not show, or a picked shape that moved in its drawing, refuses the picture, and parts that are only hard to look for do not", async ({
   page,
 }) => {
-  // Android's web view does that for a larger or a smaller text of the system.
-  // Only a web view does it for real, so here the page's own script says so.
-  const shownAt = (times: number): string =>
-    `<script>const read=window.getComputedStyle.bind(window);window.getComputedStyle=(...asked)=>{const style=read(...asked);return new Proxy(style,{get:(_,key)=>{const value=Reflect.get(style,key);if(key==="fontSize")return parseFloat(value)*${String(times)}+"px";return typeof value==="function"?value.bind(style):value}})}</script><div data-tid="t" style="margin:40px;width:300px;background:#eee"><p>Card</p></div>`;
+  const card = (inner: string): string =>
+    `<div data-tid="t" style="margin:40px;width:300px;position:relative;background:#eee">${inner}</div>`;
+  const chart = (inner: string, style: string): string =>
+    `<svg width="390" height="165" viewBox="0 0 390 165" style="display:block;margin:60px 0 0 50px;${style}"><rect width="390" height="165" fill="#eee"/>${inner}</svg>`;
+  const dot =
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP8z8DAwMDAxAADCBYAFQYCAS0n2mEAAAAASUVORK5CYII=";
+  const pages: readonly Asked[] = [
+    [
+      "a badge gone out of its card",
+      "div",
+      0,
+      `${registered("--badge")}<div data-tid="t" style="position:relative;margin:60px 0 0 50px;width:300px;height:145px;background:#eee;overflow:hidden"><div style="position:absolute;left:var(--badge,415px);top:30px;width:82px;height:39px;background:#ed1837">Paid</div><div style="position:absolute;left:190px;top:45px;width:82px;height:45px;background:#047b51">Balance</div></div>`,
+    ],
+    [
+      "a bar moved inside its chart",
+      "rect",
+      0,
+      `${registered("--bar")}${chart('<rect data-tid="t" x="80" y="55" width="56" height="64" fill="#ed1837" style="x:var(--bar,300px)"/>', "")}`,
+    ],
+    [
+      "a table with columns of their own",
+      "div",
+      0,
+      card(
+        '<table style="width:100%"><colgroup><col style="width:30%"><col></colgroup><tr><td>a</td><td>b</td></tr><tr><td><b>c</b></td><td>d</td></tr></table>',
+      ),
+    ],
+    [
+      "a part wholly under another",
+      "div",
+      0,
+      card(
+        '<p>Under</p><div style="position:absolute;inset:0;background:#0008"></div>',
+      ),
+    ],
+    [
+      "a faded row",
+      "div",
+      0,
+      card(
+        '<div style="opacity:.5"><p>Old</p><span>row</span></div><p>New</p>',
+      ),
+    ],
+    [
+      // It lies over its own colour, and the outline of its box over its outline.
+      "a picture that fills its box",
+      "div",
+      0,
+      `<div data-tid="t" style="margin:40px;width:300px;height:120px"><img src="${dot}" style="display:block;width:100%;height:100%"></div>`,
+    ],
+    [
+      "parts cut by a box around them",
+      "div",
+      0,
+      card(
+        '<div style="height:20px;overflow:hidden"><p style="margin:0">One</p><p style="margin:0">Two</p><p style="margin:0">Three</p></div><p style="margin:60px 0 0">Below</p>',
+      ),
+    ],
+    [
+      "a wide line",
+      "line",
+      0,
+      chart(
+        '<line data-tid="t" x1="0" y1="80" x2="390" y2="80" stroke="#f00" stroke-width="20"/>',
+        "",
+      ),
+    ],
+    [
+      "a shape used again",
+      "use",
+      0,
+      chart(
+        '<defs><g id="s"><rect width="40" height="40" fill="#000"/></g></defs><use data-tid="t" href="#s" x="60" y="40"/>',
+        "",
+      ),
+    ],
+    [
+      "a shape cut by a clip path",
+      "rect",
+      0,
+      chart(
+        '<clipPath id="c"><rect x="60" y="20" width="100" height="100"/></clipPath><g clip-path="url(#c)"><rect data-tid="t" x="100" y="20" width="200" height="140" fill="#0a7"/></g>',
+        "",
+      ),
+    ],
+    [
+      "a shape in a drawing with round corners",
+      "rect",
+      0,
+      `<div style="width:390px;margin-left:50px;border-radius:24px;overflow:hidden">${chart('<rect data-tid="t" x="60" y="40" width="40" height="40" fill="#07c"/>', "margin-left:0")}</div>`,
+    ],
+  ];
+
+  expect(await answersFor(page, pages)).toEqual({
+    "a badge gone out of its card": "refused",
+    "a bar moved inside its chart": "refused",
+    "a table with columns of their own": "drawn",
+    "a part wholly under another": "drawn",
+    "a faded row": "drawn",
+    "a picture that fills its box": "drawn",
+    "parts cut by a box around them": "drawn",
+    "a wide line": "drawn",
+    "a shape used again": "drawn",
+    "a shape cut by a clip path": "drawn",
+    "a shape in a drawing with round corners": "drawn",
+  });
+});
+
+/** A DevTools session of the framed page, which has a process of its own. */
+async function frameSession(page: Page): Promise<CDPSession> {
+  const framed = page.frame({ url: `${OWN}/page.html` });
+  if (framed === null) throw new Error("no page is framed");
+  return page.context().newCDPSession(framed);
+}
+
+test("a page whose text grows with the system's gets no picture", async ({
+  page,
+}) => {
+  // By this tag its text is larger in its frame than an image has it, here a
+  // word in a box that stays as it is.
+  const pages = [
+    ["it asks for that", '<meta name="text-scale" content="scale">', "28.8px"],
+    ["it does not", "", "18px"],
+  ] as const;
 
   const answers: Record<string, string> = {};
-  for (const times of [1, 1.15, 0.85]) {
-    const { frame, draw } = await openBare(page, shownAt(times), {});
-    const head = (): Promise<string> =>
-      frame.locator("head").evaluate((element) => element.innerHTML);
-    const before = await head();
-    answers[`at ${String(times)}`] =
-      (await draw("t", "div")) === null ? "refused" : "drawn";
-    expect(await head()).toBe(before);
+  for (const [name, asked, shownAt] of pages) {
+    const { frame, draw } = await openPage(page, {
+      html: `<!doctype html><html><head><meta charset="utf-8">${asked}</head><body style="margin:0"><div data-tid="t" style="margin:40px;width:300px;height:80px;background:#eee;font-size:large">Word</div></body></html>`,
+      kind: "page",
+      limit: "unhurried",
+      size: { width: 600, height: 420 },
+      files: {},
+    });
+    const browser = await frameSession(page);
+    await browser.send("Emulation.setEmulatedOSTextScale", { scale: 1.5 });
+    await expect(frame.locator('[data-tid="t"]')).toHaveCSS(
+      "font-size",
+      shownAt,
+    );
+    answers[name] = (await draw("t", "div")) === null ? "refused" : "drawn";
   }
 
   expect(answers).toEqual({
-    "at 1": "drawn",
-    "at 1.15": "refused",
-    "at 0.85": "refused",
+    "it asks for that": "refused",
+    "it does not": "drawn",
   });
 });
 
@@ -2766,10 +2779,7 @@ test("a browser set to larger text by default still gets its picture", async ({
     '<div data-tid="t" style="margin:40px;width:300px;background:#eee"><p>Card</p></div>',
     {},
   );
-  // The frame has a process of its own, which is told on its own.
-  const framed = page.frame({ url: `${OWN}/page.html` });
-  if (framed === null) throw new Error("no page is framed");
-  const browser = await page.context().newCDPSession(framed);
+  const browser = await frameSession(page);
   await browser.send("Page.setFontSizes", {
     fontSizes: { standard: 24, fixed: 20 },
   });

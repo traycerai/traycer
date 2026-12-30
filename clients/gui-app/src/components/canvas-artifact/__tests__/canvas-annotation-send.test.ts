@@ -39,16 +39,13 @@ import {
   type MountedTestBoard,
 } from "./canvas-edit-test-support";
 
-const { idb, idbStringKey, idbKeyvalMock } = await vi.hoisted(
+const { idb, idbKeyvalMock } = await vi.hoisted(
   async () => import("@/lib/composer/__tests__/fake-idb-keyval"),
 );
 vi.mock("idb-keyval", () => idbKeyvalMock);
 
-/** What a test makes the picture's preparation wait for, and hears it begin. */
-const preparation = vi.hoisted(() => ({
-  held: Promise.resolve(),
-  began: vi.fn(),
-}));
+/** Hears the picture's preparation begin. */
+const preparation = vi.hoisted(() => ({ began: vi.fn() }));
 vi.mock("@/lib/composer/composer-image-preparation", async (importOriginal) => {
   const original =
     await importOriginal<
@@ -63,7 +60,6 @@ vi.mock("@/lib/composer/composer-image-preparation", async (importOriginal) => {
       mimeType: string,
     ) => {
       preparation.began();
-      await preparation.held;
       return original.prepareComposerImageBytesOrRefuse(
         session,
         bytes,
@@ -121,11 +117,6 @@ function press(mounted: MountedTestBoard): CanvasAnnotationCapture {
   };
 }
 
-/** As on a phone: there is no window to photograph. */
-function withoutWindow(): void {
-  vi.stubGlobal("runnerHost", undefined);
-}
-
 function send(capture: CanvasAnnotationCapture): Promise<unknown> {
   return captureAndAttachCanvasAnnotation({
     ...capture,
@@ -172,7 +163,6 @@ function nextDurableWrite(
 beforeEach(() => {
   idb.clear();
   idbKeyvalMock.set.mockReset();
-  preparation.held = Promise.resolve();
   preparation.began.mockReset();
   useAuthStore
     .getState()
@@ -284,31 +274,6 @@ describe("a send with a window to photograph", () => {
   });
 
   it.each([
-    ["its preparation", "preparation"],
-    ["its write", "write"],
-  ])("arrives though %s takes longer than a second", async (_name, slow) => {
-    vi.useFakeTimers();
-    const mounted = board();
-    const released = Promise.withResolvers<void>();
-    if (slow === "preparation") preparation.held = released.promise;
-    else
-      void nextDurableWrite(async (key, value, store) => {
-        await released.promise;
-        idb.dataFor(store).set(idbStringKey(key), value);
-      });
-    const done = vi.fn();
-    const sending = send(press(mounted)).then(done);
-
-    await vi.advanceTimersByTimeAsync(1_500);
-    expect(done).not.toHaveBeenCalled();
-    released.resolve();
-    await sending;
-
-    expect([...idb.images().values()]).toEqual([PHOTOGRAPH]);
-    expect(sentPictures()).toEqual([...idb.images().keys()]);
-  });
-
-  it.each([
     {
       fails: "cannot be stored",
       message: "Full",
@@ -340,123 +305,4 @@ describe("a send with a window to photograph", () => {
       expect(sentPictures()).toBeUndefined();
     },
   );
-});
-
-describe("where no window can be photographed", () => {
-  /**
-   * A board whose page draws a picture `across` pixels wide. Each test draws
-   * its own: a write still under way is joined by any write of the same bytes.
-   */
-  function drawingBoard(across: number): MountedTestBoard {
-    withoutWindow();
-    const mounted = board();
-    mounted.draw.mockResolvedValue(
-      drawingOf(pngBytesWithHeader(across, 10, 64)),
-    );
-    return mounted;
-  }
-
-  it("does not hold the card past the second that began at the press", async () => {
-    vi.useFakeTimers();
-    const mounted = drawingBoard(11);
-    mounted.draw.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          window.setTimeout(
-            () => resolve(drawingOf(pngBytesWithHeader(11, 10, 64))),
-            400,
-          );
-        }),
-    );
-    const asked = nextDurableWrite(never);
-    const done = vi.fn();
-    void send(press(mounted)).then(done);
-    await vi.advanceTimersByTimeAsync(400);
-    await asked;
-
-    // 999 ms from the press, of which the drawing took 400.
-    await vi.advanceTimersByTimeAsync(599);
-    expect(done).not.toHaveBeenCalled();
-
-    await vi.advanceTimersByTimeAsync(1);
-    expect(done).toHaveBeenCalledOnce();
-    expect(sentPictures()).toEqual([null]);
-  });
-
-  it("places the card without a drawing still being decoded after its half second, and no other when it is", async () => {
-    vi.useFakeTimers();
-    const mounted = drawingBoard(15);
-    const decoded = Promise.withResolvers<ImageBitmap>();
-    vi.spyOn(globalThis, "createImageBitmap").mockReturnValueOnce(
-      decoded.promise,
-    );
-    const done = vi.fn();
-    void send(press(mounted)).then(done);
-
-    await vi.advanceTimersByTimeAsync(499);
-    expect(done).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(done).toHaveBeenCalledOnce();
-    expect(sentPictures()).toEqual([null]);
-
-    decoded.resolve({ width: 15, height: 10, close: () => undefined });
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(sentPictures()).toEqual([null]);
-    expect(idb.images().size).toBe(0);
-  });
-
-  it("leaves the card without the picture after a second whose preparation never ends", async () => {
-    vi.useFakeTimers();
-    const mounted = drawingBoard(14);
-    preparation.held = never();
-    const done = vi.fn();
-    void send(press(mounted)).then(done);
-
-    await vi.advanceTimersByTimeAsync(999);
-    expect(done).not.toHaveBeenCalled();
-
-    await vi.advanceTimersByTimeAsync(1);
-    expect(done).toHaveBeenCalledOnce();
-    expect(sentPictures()).toEqual([null]);
-  });
-
-  it("leaves the card without the picture, and the send goes on, when the disk is full", async () => {
-    vi.useFakeTimers();
-    const mounted = drawingBoard(12);
-    const asked = nextDurableWrite(() =>
-      Promise.reject(new DOMException("Full", "QuotaExceededError")),
-    );
-
-    await expect(send(press(mounted))).resolves.toMatchObject({
-      imageHash: null,
-      imageFileName: null,
-    });
-
-    await asked;
-    expect(sentPictures()).toEqual([null]);
-  });
-
-  it("sweeps what was stored only after the card was placed without it", async () => {
-    vi.useFakeTimers();
-    const mounted = drawingBoard(13);
-    const released = Promise.withResolvers<void>();
-    const asked = nextDurableWrite(async (key, value, store) => {
-      await released.promise;
-      idb.dataFor(store).set(idbStringKey(key), value);
-    });
-    const sending = send(press(mounted));
-    await asked;
-    await vi.advanceTimersByTimeAsync(1_000);
-    await sending;
-    expect(sentPictures()).toEqual([null]);
-    // Past any sweep the card's arrival asked for: the next is the write's.
-    await vi.advanceTimersByTimeAsync(1_000);
-
-    released.resolve();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(idb.images().size).toBe(1);
-
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(idb.images().size).toBe(0);
-  });
 });

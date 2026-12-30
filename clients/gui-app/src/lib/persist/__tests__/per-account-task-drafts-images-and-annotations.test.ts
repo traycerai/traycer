@@ -612,7 +612,6 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-a-put", "Stale put A", null),
       crop: captureBytes,
-      limit: null,
       lifetime: draftOwnerMod.captureDraftOwnerLifetime(),
     });
 
@@ -643,7 +642,6 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-signed-out-2", "No owner", null),
       crop: captureBytes,
-      limit: null,
       lifetime: draftOwnerMod.captureDraftOwnerLifetime(),
     });
     expect(signedOutDirect).toBeNull();

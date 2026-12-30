@@ -12,7 +12,6 @@ import {
 } from "@/lib/composer/composer-image-preparation";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { startImageWrite } from "@/lib/composer/landing-image-store";
-import { abortedAfter, untilAborted } from "@/lib/until-aborted";
 import {
   draftOwnerLifetimeCurrent,
   type DraftOwnerLifetime,
@@ -170,68 +169,21 @@ export async function attachCanvasAnnotation(input: {
   readonly address: ChatDraftAddress;
   readonly record: CanvasAnnotationRecord;
   readonly crop: ImageBytes | null;
-  readonly limit: AbortSignal | null;
   readonly lifetime: DraftOwnerLifetime | null;
 }): Promise<CanvasAnnotationRecord | null> {
   const { lifetime } = input;
   if (lifetime === null || !draftOwnerLifetimeCurrent(lifetime)) return null;
-  return placeCanvasAnnotationPicture({
-    record: input.record,
-    crop: input.crop,
-    limit: input.limit,
-    place: (record) => {
+  return placeCanvasAnnotationCrop(
+    input.record,
+    input.crop,
+    (record) => {
       useComposerDraftStore
         .getState()
         .addBrowserAnnotation(input.address, record);
       return record;
     },
-    isCurrent: () => draftOwnerLifetimeCurrent(lifetime),
-  });
-}
-
-/** How long a card waits for a picture where it could go without one before. */
-const PICTURE_LIMIT_MS = 1_000;
-
-/**
- * Begun at the press, where the window cannot be photographed, as on a phone:
- * there a card had no picture until its page could draw one, and must not wait
- * long for it. `null` where it can: a photograph takes as long as it takes.
- */
-export function pictureLimit(): AbortSignal | null {
-  return canvasWindowCaptureBridge() === null
-    ? abortedAfter(PICTURE_LIMIT_MS)
-    : null;
-}
-
-/**
- * Places the card with its picture. With a `limit`, a picture that cannot be
- * kept, or not by then, is left out and the card goes without.
- */
-export function placeCanvasAnnotationPicture<Placed>({
-  record,
-  crop,
-  limit,
-  place,
-  isCurrent,
-}: {
-  readonly record: CanvasAnnotationRecord;
-  readonly crop: ImageBytes | null;
-  readonly limit: AbortSignal | null;
-  readonly place: (record: CanvasAnnotationRecord) => Placed;
-  readonly isCurrent: () => boolean;
-}): Promise<Placed | null> {
-  if (limit === null)
-    return placeCanvasAnnotationCrop(record, crop, place, isCurrent);
-  return untilAborted(
-    placeCanvasAnnotationCrop(
-      record,
-      crop,
-      place,
-      // One that is done later places no second card.
-      () => isCurrent() && !limit.aborted,
-    ),
-    limit,
-  ).catch(() => (isCurrent() ? place(record) : null));
+    () => draftOwnerLifetimeCurrent(lifetime),
+  );
 }
 
 /**

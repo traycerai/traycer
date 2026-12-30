@@ -16,13 +16,10 @@ import {
 } from "@/lib/host/read-negotiated-method-version";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
+import { placeCanvasAnnotationCrop } from "./canvas-annotation-attach";
 import {
-  pictureLimit,
-  placeCanvasAnnotationPicture,
-} from "./canvas-annotation-attach";
-import {
-  takeElementPicture,
   type CanvasAnnotationCapture,
+  captureCanvasAnnotationCrop,
 } from "./canvas-annotation-send";
 
 export interface CanvasAnnotationNewChat {
@@ -70,14 +67,12 @@ export function useCanvasAnnotationNewChat(
       const stillCurrent = () =>
         signedInUserId() === userId && accountWriteLifetimeCurrent(lifetime);
       // Capture first, before the modal opens over the element.
-      const limit = pictureLimit();
-      const crop = await takeElementPicture(input, limit);
+      const crop = await captureCanvasAnnotationCrop(input);
       if (!stillCurrent()) return false;
-      const placed = await placeCanvasAnnotationPicture({
-        record: input.record,
+      const placed = await placeCanvasAnnotationCrop(
+        input.record,
         crop,
-        limit,
-        place: (record) => {
+        (record) => {
           if (!stillCurrent()) return false;
           setNewConversationAnnotations(epicId, userId, [
             ...readNewConversationAnnotations(epicId),
@@ -85,8 +80,8 @@ export function useCanvasAnnotationNewChat(
           ]);
           return true;
         },
-        isCurrent: stillCurrent,
-      });
+        stillCurrent,
+      );
       if (placed !== true) return false;
       openModal({
         epicId,

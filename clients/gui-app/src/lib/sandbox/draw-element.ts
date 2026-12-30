@@ -192,9 +192,6 @@ export async function drawElement(
     node.checkVisibility({
       opacityProperty: true,
       visibilityProperty: true,
-      // The names of the two before Chrome 121.
-      checkOpacity: true,
-      checkVisibilityCSS: true,
     }),
   );
   /** A filter with a length, or one of the page's own, shows far from its box. */
@@ -289,11 +286,6 @@ export async function drawElement(
 
   // What no copy can show.
 
-  /** Told by a function that only it knows. */
-  const isWebKit = CSS.supports(
-    "background-image",
-    'filter(url("a"), opacity(1))',
-  );
   const checkPage = (): void => {
     // Whatever moves can move something into the picture, or out of it.
     const isInMotion =
@@ -313,17 +305,12 @@ export async function drawElement(
     )
       refuse("a ground that is not the copy's");
     // What a search in the page found is marked by the app.
-    const marks = "highlights" in CSS ? Array.from(CSS.highlights.keys()) : [];
+    const marks = Array.from(CSS.highlights.keys());
     if (marks.some((name) => !name.startsWith("traycer-")))
       refuse("a text that a script marked");
-    // The system can have text shown larger than the page asks for, as Android's
-    // web view does. An image has it as large as asked for.
-    const probe = document.createElement("i");
-    probe.style.setProperty("font-size", "100px", "important");
-    document.head.append(probe);
-    const textSize = Number.parseFloat(getComputedStyle(probe).fontSize);
-    probe.remove();
-    if (Math.round(textSize) !== 100) refuse("text of another size");
+    // By it a page has its text grow with the system's. An image does not.
+    if (document.querySelector('meta[name="text-scale" i]') !== null)
+      refuse("text of the system's size");
     const pixels = Array.from(inPicture)
       .filter((node) => node instanceof HTMLCanvasElement)
       .reduce((sum, { width, height }) => sum + width * height, 0);
@@ -384,14 +371,9 @@ export async function drawElement(
       ? !node.multiple && node.size < 2 && node.selectedIndex === -1
       : node instanceof HTMLInputElement &&
         (node.validity.badInput || node.validity.customError);
-  /**
-   * Its blur runs over its edges in an image. Asked for by name, a property that
-   * the engine does not know is empty: before Safari 18 that is the first.
-   */
+  /** Its blur runs over its edges in an image. */
   const blursWhatIsBehind = (node: Element): boolean =>
-    ["backdrop-filter", "-webkit-backdrop-filter"].some((name) =>
-      getComputedStyle(node).getPropertyValue(name).includes("("),
-    );
+    getComputedStyle(node).backdropFilter.includes("(");
   const isBeyondACopy = (node: Element): boolean =>
     node.shadowRoot !== null ||
     customElements.get(node.localName) !== undefined ||
@@ -695,19 +677,8 @@ export async function drawElement(
       .map(([, address]) => address.replace(/\\(.)/g, "$1"));
   const withoutFiles = (value: string): string =>
     value.replace(ADDRESS, (said) => (said.startsWith("url") ? "" : said));
-  /**
-   * WebKit decodes a large picture after the image that needs it was drawn, and
-   * says nothing when it is done. One it has to blend with another it decodes
-   * at once.
-   */
-  const isDecodedLate = (address: string): boolean =>
-    isWebKit && /^data:image\/(?!svg)/.test(address);
-  const inStyle = (file: string): string => {
-    const said = `url("${file.replace(/["\\]/g, "\\$&")}")`;
-    return isDecodedLate(file)
-      ? `-webkit-cross-fade(${said}, url("${blankImage(1, 1)}"), 0%)`
-      : said;
-  };
+  const inStyle = (file: string): string =>
+    `url("${file.replace(/["\\]/g, "\\$&")}")`;
   const withFiles = async (value: string, base: string): Promise<string> => {
     const held = await Promise.all(
       addressesIn(value).map((address) => dataOf(new URL(address, base).href)),
@@ -845,22 +816,19 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
     canvas.width = Math.max(1, Math.round(width * scale));
     canvas.height = Math.max(1, Math.round(height * scale));
     const context = canvas.getContext("2d");
-    if (isWebKit) {
-      // On a canvas it draws every shadow as if nothing were scaled.
-      const pixels = await createImageBitmap(drawn, left, top, width, height, {
-        resizeWidth: canvas.width,
-        resizeHeight: canvas.height,
-      });
-      context?.drawImage(pixels, 0, 0);
-    } else {
-      // Drawn larger than it is, an image is laid out anew for a larger view.
-      context?.scale(scale, scale);
-      context?.drawImage(drawn, -left, -top);
-    }
+    // Drawn larger than it is, an image is laid out anew for a larger view.
+    context?.scale(scale, scale);
+    context?.drawImage(drawn, -left, -top);
     return canvas;
   };
   const PLACED = "data-traycer-placed";
+  const PICKED = "data-traycer-picked";
   const INNERMOST = "data-traycer-innermost";
+  const holds = (around: Area, part: Area): boolean =>
+    around.left <= part.left + 1 &&
+    around.top <= part.top + 1 &&
+    around.right >= part.right - 1 &&
+    around.bottom >= part.bottom - 1;
   /** Where on a canvas each of its colours is. */
   const areasByColour = (canvas: HTMLCanvasElement): Map<number, Area> => {
     const { width, height } = canvas;
@@ -884,13 +852,25 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
       }
     return areas;
   };
+  const parts = Array.from(placed.querySelectorAll("*"));
+  /** What shows the parts in it in other colours, in a shape, or behind it. */
+  const veils = parts.filter((node) => {
+    const style = getComputedStyle(node);
+    return (
+      `${style.opacity} ${style.filter} ${style.clipPath} ${style.maskImage} ${style.mixBlendMode}` !==
+        "1 none none none normal" || style.zIndex.startsWith("-")
+    );
+  });
   /** What holds no other element and is whole in the picture. */
-  const innermost = Array.from(placed.querySelectorAll("*"))
+  const innermost = parts
     .filter(
       (node) =>
         node instanceof HTMLElement &&
         node.childElementCount === 0 &&
-        inPicture.has(node),
+        // Its cells lie over it.
+        !node.matches("col") &&
+        inPicture.has(node) &&
+        !veils.some((veil) => veil.contains(node)),
     )
     .map((node) => ({ node, place: node.getBoundingClientRect() }))
     .filter(
@@ -901,6 +881,8 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
         place.right <= shown.right &&
         place.bottom <= shown.bottom,
     )
+    // One that a list cuts off is not looked for.
+    .filter(({ node, place }) => holds(partShown(node, shown), place))
     // As many as there are colours that a soft edge does not make of others. The
     // last, as what is off by a little in each row is so most at the end.
     .slice(-32 * 32)
@@ -916,16 +898,18 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
    * The element, and the innermost parts of it, stand in the copy within 5 px of
    * where they stand on the page. An image can lay a page out a little
    * differently, by a pixel for each row of a table on a sharp screen, and what
-   * comes after it would be cut off, or the picture be of what is beside.
+   * comes after it would be cut off, or the picture be of what is beside. So
+   * does a part of a drawing that was picked in it.
    */
   const checkPlaces = async (): Promise<void> => {
     copyOf.get(placed)?.setAttribute(PLACED, "");
     for (const { node, colour } of innermost)
       copyOf.get(node)?.setAttribute(INNERMOST, colour);
+    copyOf.get(element)?.setAttribute(PICKED, "");
     const filledWith = (colour: string): string =>
-      `visibility:visible!important;opacity:1!important;background:${colour}!important;color:transparent!important;box-shadow:inset 0 0 0 9999px ${colour}!important;outline:2px solid ${colour}!important;outline-offset:-2px!important;border-color:${colour}!important;border-radius:0!important;clip-path:none!important;-webkit-mask:none!important;filter:none!important`;
+      `visibility:visible!important;opacity:1!important;background:${colour}!important;color:transparent!important;box-shadow:inset 0 0 0 9999px ${colour}!important;outline:2px solid ${colour}!important;outline-offset:-2px!important;border-color:${colour}!important;border-radius:0!important;clip-path:none!important;-webkit-mask:none!important;filter:none!important;object-fit:none!important;object-position:9999px!important`;
     const filled = await paint(
-      `[${ROOT}],[${ROOT}] *,::before,::after{visibility:hidden!important}[${PLACED}],[${PLACED}] :is(td,th){${filledWith("#000")}}[${PLACED}] [${INNERMOST}]{${filledWith("var(--traycer-colour)")}}[${PLACED}]::marker{color:transparent!important}${innermost.map(({ colour }) => `[${INNERMOST}="${colour}"]{--traycer-colour:${colour}}`).join("")}`,
+      `[${ROOT}],[${ROOT}] *,::before,::after{visibility:hidden!important}[${PLACED}],[${PLACED}] :is(td,th){${filledWith("#000")}}[${PLACED}] [${INNERMOST}]{${filledWith("var(--traycer-colour)")}}[${PLACED}]::marker{color:transparent!important}${innermost.map(({ colour }) => `[${INNERMOST}="${colour}"]{--traycer-colour:${colour}}`).join("")}svg[${PLACED}] *{opacity:1!important;filter:none!important;clip-path:none!important;-webkit-mask:none!important}svg[${PLACED}] [${PICKED}],svg[${PLACED}] [${PICKED}] *{visibility:visible!important;fill:#fff!important;stroke:#fff!important}`,
       surroundings,
       1,
     );
@@ -933,6 +917,7 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
     for (const { node } of innermost)
       copyOf.get(node)?.removeAttribute(INNERMOST);
     copyOf.get(placed)?.removeAttribute(PLACED);
+    copyOf.get(element)?.removeAttribute(PICKED);
     const areas = areasByColour(filled);
     /** How far each side of one lies outside of its place, or less than 0. */
     const outBy = (drawn: Area, place: Area): readonly number[] => [
@@ -941,20 +926,47 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
       place.top - (surroundings.top + drawn.top),
       surroundings.top + drawn.bottom - place.bottom,
     ];
-    const whole = Array.from(areas)
-      .filter(([colour]) => colour >>> 24 > 127)
-      .map(([, area]) => area)
-      .reduce(
-        (all, area) => ({
-          left: Math.min(all.left, area.left),
-          top: Math.min(all.top, area.top),
-          right: Math.max(all.right, area.right),
-          bottom: Math.max(all.bottom, area.bottom),
-        }),
-        { left: filled.width, top: filled.height, right: 0, bottom: 0 },
-      );
+    /** Where all that is drawn in such colours is. */
+    const drawnIn = (isMeant: (colour: number) => boolean): Area =>
+      Array.from(areas)
+        .filter(([colour]) => isMeant(colour))
+        .map(([, area]) => area)
+        .reduce(
+          (all, area) => ({
+            left: Math.min(all.left, area.left),
+            top: Math.min(all.top, area.top),
+            right: Math.max(all.right, area.right),
+            bottom: Math.max(all.bottom, area.bottom),
+          }),
+          { left: filled.width, top: filled.height, right: 0, bottom: 0 },
+        );
+    const whole = drawnIn((colour) => colour >>> 24 > 127);
     if (outBy(whole, shown).some((by) => Math.abs(by) > 5))
       refuse("a box out of its place");
+    const isPickedElsewhere = (): boolean => {
+      // Black is the drawing it is in, soft where that has round corners.
+      const picked = drawnIn(
+        (colour) =>
+          colour > 0xff000000 &&
+          !innermost.some(({ pixel }) => pixel === colour),
+      );
+      const [left, right, top, bottom] = outBy(
+        picked,
+        partShown(element, shown),
+      );
+      // A wide line goes past its box by as much on all sides.
+      return (
+        isEmpty(picked) ||
+        Math.abs(left - right) > 10 ||
+        Math.abs(top - bottom) > 10
+      );
+    };
+    // Html in a drawing has parts of its own.
+    const isShape =
+      placed !== element &&
+      !element.matches("foreignObject, :has(foreignObject)");
+    if (isShape && isPickedElsewhere())
+      refuse("a picked part out of its place");
     const isOutOfPlace = (drawn: Area, place: Area): boolean => {
       const [left, right, top, bottom] = outBy(drawn, place);
       // Another can lie over one side of it: then less of it is seen, not more.
@@ -964,10 +976,14 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
         Math.max(top, bottom) < -5
       );
     };
-    // Another can also lie over all of one.
+    const isUnder = (place: Area): boolean =>
+      innermost.some(
+        (other) => other.place !== place && holds(other.place, place),
+      );
     const seen = innermost.flatMap(({ place, pixel }) => {
       const drawn = areas.get(pixel);
-      return drawn === undefined ? [] : [{ drawn, place }];
+      if (drawn !== undefined) return [{ drawn, place }];
+      return isUnder(place) ? [] : refuse("a part that is gone");
     });
     if (seen.some(({ drawn, place }) => isOutOfPlace(drawn, place)))
       refuse("a part out of its place");

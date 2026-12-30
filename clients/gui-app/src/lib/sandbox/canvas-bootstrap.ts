@@ -121,11 +121,7 @@ export function canvasBootstrap(
     (hasSize(rectOf(element)) || hasSize(contentsRect(element))) &&
     // Inherited, so what an element with no box contains goes by its own.
     getComputedStyle(element).visibility === "visible" &&
-    isVisible(element, {
-      opacityProperty: true,
-      // Its name before Chrome 121.
-      checkOpacity: true,
-    });
+    isVisible(element, { opacityProperty: true });
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
   const pathOf = (element: Element, maxDepth: number): string => {

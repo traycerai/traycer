@@ -786,74 +786,72 @@ describe("the comment draft box's Send to", () => {
   });
 });
 
+interface Desktop {
+  readonly captureRegion: Mock<() => Promise<ArrayBuffer>>;
+  readonly draw: MockInstance<SandboxBridgeHost["drawElement"]>;
+  readonly drawing: PromiseWithResolvers<string | null>;
+  /** Where the board's left edge is in the window, and at what zoom. */
+  readonly showAt: (x: number, scale: number) => void;
+  readonly resize: (width: number) => void;
+  readonly laterBoard: HTMLElement;
+  readonly surface: AnchoredDraftSendToChatSurface;
+}
+
+/**
+ * A desktop with the draft's board mounted, a later board over part of it, and
+ * a page whose drawing a test settles. The element is at (40, 100), 200 by 24,
+ * on a board of 640 by 360.
+ */
+function desktop(): Desktop {
+  const canvas = document.createElement("div");
+  const [own, later] = [0, 1].map((order) => {
+    const node = document.createElement("div");
+    node.className = "react-flow__node-board";
+    node.style.zIndex = String(order);
+    canvas.append(node);
+    return node;
+  });
+  later.getBoundingClientRect = () => new DOMRect(0, 0, 320, 360);
+  const frame = document.createElement("iframe");
+  own.append(frame);
+  document.body.append(canvas);
+  onTestFinished(() => canvas.remove());
+  let shown = { x: 0, scale: 1 };
+  let width = 640;
+  Object.defineProperty(frame, "clientWidth", { get: () => width });
+  Object.defineProperty(frame, "clientHeight", { value: 360 });
+  frame.getBoundingClientRect = () =>
+    new DOMRect(shown.x, 0, width * shown.scale, 360 * shown.scale);
+  const captureRegion = vi.fn(() =>
+    Promise.resolve(pngBytesWithHeader(10, 10, 64).buffer),
+  );
+  vi.stubGlobal("runnerHost", { platform: { window: { captureRegion } } });
+  const bridge = realBridge();
+  const drawing = Promise.withResolvers<string | null>();
+  const draw = vi.spyOn(bridge, "drawElement").mockReturnValue(drawing.promise);
+  const registry = registryServing(bridge, "sha-served");
+  registry.update(BOARD_PATH, { frame });
+  return {
+    captureRegion,
+    draw,
+    drawing,
+    showAt: (x, scale) => {
+      shown = { x, scale };
+    },
+    resize: (to) => {
+      width = to;
+    },
+    laterBoard: later,
+    surface: {
+      scope: SCOPE,
+      frameFor: (path) => registry.get(path).frame,
+      authorityFor: () => null,
+      mountedBoard: (path) => registry.get(path),
+    },
+  };
+}
+
 describe("the comment draft box's Send to, where the window can be photographed", () => {
-  interface Desktop {
-    readonly captureRegion: Mock<() => Promise<ArrayBuffer>>;
-    readonly draw: MockInstance<SandboxBridgeHost["drawElement"]>;
-    readonly drawing: PromiseWithResolvers<string | null>;
-    /** Where the board's left edge is in the window, and at what zoom. */
-    readonly showAt: (x: number, scale: number) => void;
-    readonly resize: (width: number) => void;
-    readonly laterBoard: HTMLElement;
-    readonly surface: AnchoredDraftSendToChatSurface;
-  }
-
-  /**
-   * A desktop with the draft's board mounted, a later board over part of it, and
-   * a page whose drawing a test settles. The element is at (40, 100), 200 by 24,
-   * on a board of 640 by 360.
-   */
-  function desktop(): Desktop {
-    const canvas = document.createElement("div");
-    const [own, later] = [0, 1].map((order) => {
-      const node = document.createElement("div");
-      node.className = "react-flow__node-board";
-      node.style.zIndex = String(order);
-      canvas.append(node);
-      return node;
-    });
-    later.getBoundingClientRect = () => new DOMRect(0, 0, 320, 360);
-    const frame = document.createElement("iframe");
-    own.append(frame);
-    document.body.append(canvas);
-    onTestFinished(() => canvas.remove());
-    let shown = { x: 0, scale: 1 };
-    let width = 640;
-    Object.defineProperty(frame, "clientWidth", { get: () => width });
-    Object.defineProperty(frame, "clientHeight", { value: 360 });
-    frame.getBoundingClientRect = () =>
-      new DOMRect(shown.x, 0, width * shown.scale, 360 * shown.scale);
-    const captureRegion = vi.fn(() =>
-      Promise.resolve(pngBytesWithHeader(10, 10, 64).buffer),
-    );
-    vi.stubGlobal("runnerHost", { platform: { window: { captureRegion } } });
-    const bridge = realBridge();
-    const drawing = Promise.withResolvers<string | null>();
-    const draw = vi
-      .spyOn(bridge, "drawElement")
-      .mockReturnValue(drawing.promise);
-    const registry = registryServing(bridge, "sha-served");
-    registry.update(BOARD_PATH, { frame });
-    return {
-      captureRegion,
-      draw,
-      drawing,
-      showAt: (x, scale) => {
-        shown = { x, scale };
-      },
-      resize: (to) => {
-        width = to;
-      },
-      laterBoard: later,
-      surface: {
-        scope: SCOPE,
-        frameFor: (path) => registry.get(path).frame,
-        authorityFor: () => null,
-        mountedBoard: (path) => registry.get(path),
-      },
-    };
-  }
-
   /** Sends, moves the board while the drawing is pending, and has it refused. */
   async function sendAndMove(desk: Desktop, move: () => void): Promise<void> {
     storeDraft({});
@@ -925,6 +923,39 @@ describe("the comment draft box's Send to, where the window can be photographed"
     });
     expect(widened).toHaveBeenCalledOnce();
   });
+});
+
+describe("the comment draft box's Send to, where no window can be photographed", () => {
+  it.each([
+    ["out of view", -2000, 1],
+    ["in view", 0, 0.5],
+  ])(
+    "sends the card without a picture at once, asking its page nothing, of an element %s",
+    async (_name, x, scale) => {
+      const desk = desktop();
+      desk.showAt(x, scale);
+      // As in a browser or on a phone.
+      vi.stubGlobal("runnerHost", undefined);
+      const sent = Promise.withResolvers<void>();
+      attach.mockImplementation((input) => {
+        sent.resolve();
+        return Promise.resolve(input.record);
+      });
+      storeDraft({});
+      renderPopover(desk.surface, null);
+      // No time passes: a send that waited for anything would not arrive.
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+
+      fireEvent.click(sendButton());
+      await act(() => sent.promise);
+
+      expect(desk.draw).not.toHaveBeenCalled();
+      expect(attach.mock.calls[0][0].crop).toBeNull();
+    },
+  );
 });
 
 describe("the comment draft box while a send or a save is under way", () => {

@@ -8,7 +8,6 @@ import {
   draftOwnerLifetimeCurrent,
 } from "@/lib/persist/draft-owner";
 import { insertedText } from "@/lib/comments/board-file-order";
-import { untilAborted } from "@/lib/until-aborted";
 import { rememberAttachedCommentRevision } from "@/stores/comments/attached-comment-revision-store";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import {
@@ -16,7 +15,6 @@ import {
   canvasAnnotationElement,
   canvasWindowCaptureBridge,
   captureCanvasRegionWithoutChrome,
-  pictureLimit,
 } from "./canvas-annotation-attach";
 import type { CanvasElementDrawing } from "./canvas-element-drawing";
 import type { CanvasSelection } from "./canvas-selection-store";
@@ -85,13 +83,18 @@ export interface CanvasAnnotationCapture {
  * with the selection chrome hidden, so neither ends up in the card.
  *
  * An element that would not show well is drawn meanwhile. A refused drawing
- * changes nothing for the photograph but when it is taken.
+ * changes nothing for the photograph but when it is taken. A phone and a browser
+ * draw none either: they can show a page as no drawing is checked for, such as
+ * with larger text.
  */
 export async function captureCanvasAnnotationCrop(
   capture: CanvasAnnotationCapture,
 ): Promise<ImageBytes | null> {
   const bridge = canvasWindowCaptureBridge();
-  const drawing = capture.drawing.showsWell() ? null : capture.drawing.draw();
+  const drawing =
+    bridge === null || capture.drawing.showsWell()
+      ? null
+      : capture.drawing.draw();
   // Whether there is anything on screen to photograph is decided now; the
   // rectangle itself is measured again right before the capture.
   if (bridge === null || capture.captureRect() === null) return drawing;
@@ -110,19 +113,6 @@ export async function captureCanvasAnnotationCrop(
 }
 
 /**
- * The picture of a send's element. On a phone or in a browser no window can be
- * photographed: there it is a drawing, or none once `limit` ends.
- */
-export function takeElementPicture(
-  capture: CanvasAnnotationCapture,
-  limit: AbortSignal | null,
-): Promise<ImageBytes | null> {
-  return limit === null
-    ? captureCanvasAnnotationCrop(capture)
-    : untilAborted(capture.drawing.draw(), limit).catch(() => null);
-}
-
-/**
  * Captures the selected region and attaches the record to a chat's composer
  * draft. The capture happens here, on the explicit send, before anything else
  * moves on screen: the selection bar and the comment draft box both route
@@ -136,14 +126,12 @@ export async function captureAndAttachCanvasAnnotation(
 ): Promise<CanvasAnnotationRecord | null> {
   const lifetime = captureDraftOwnerLifetime();
   if (lifetime === null) return null;
-  const limit = pictureLimit();
-  const crop = await takeElementPicture(input, limit);
+  const crop = await captureCanvasAnnotationCrop(input);
   if (!draftOwnerLifetimeCurrent(lifetime)) return null;
   return attachCanvasAnnotation({
     address: input.address,
     record: input.record,
     crop,
-    limit,
     lifetime,
   });
 }

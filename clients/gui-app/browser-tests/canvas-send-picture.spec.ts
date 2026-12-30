@@ -1072,19 +1072,19 @@ test.describe("on a screen of two pixels for one", () => {
       expect(await drawingsAsked(page)).toBe(0);
     });
 
-    test(`an element given ${style} before Send to goes without a picture where no window can be photographed`, async ({
+    test(`an element given ${style} before Send to, panned out of view, gets no picture`, async ({
       page,
     }) => {
+      await countDrawings(page);
       await open(page, "");
-      await page.evaluate(() =>
-        Reflect.deleteProperty(globalThis, "runnerHost"),
-      );
       await commentOnElement(page);
       await hide(page, style);
+      await panBy(page, TO_LOOKALIKE, 0);
 
       await send(page);
 
       await expectSentWithoutPicture(page);
+      expect(await drawingsAsked(page)).toBe(1);
     });
   }
 
@@ -1219,18 +1219,6 @@ test.describe("on a screen of two pixels for one", () => {
     await expectSentPhotographed(page);
   });
 
-  test("an element in full view is drawn where no window can be photographed", async ({
-    page,
-  }) => {
-    await open(page, "");
-    await page.evaluate(() => Reflect.deleteProperty(window, "runnerHost"));
-    await commentOnElement(page);
-
-    await send(page);
-
-    await expectSentDrawn(page);
-  });
-
   test("of two alike cards that a script made, the picked one is photographed", async ({
     page,
   }) => {
@@ -1269,17 +1257,23 @@ test.describe("on a screen of two pixels for one", () => {
     expect(await cardPicture(page)).toMatchObject({ middle: RIGHT_COLOUR });
   });
 
-  test("two cards that a script made swap places before Send to, with no window to photograph: the picked one is drawn", async ({
+  /** The card went with its page's drawing, of a card of this colour. */
+  async function expectCardDrawn(page: Page, colour: string): Promise<void> {
+    await expectSent(page);
+    expect((await sent(page)).captures).toEqual([]);
+    expect(await cardPicture(page)).toMatchObject({ middle: colour });
+  }
+
+  test("two cards that a script made swap places before Send to, seen too small to photograph well: the picked one is drawn", async ({
     page,
   }) => {
     await open(page, "?alike");
-    await page.evaluate(() => Reflect.deleteProperty(window, "runnerHost"));
     await pickThenSwap(page);
+    await zoomFarOut(page);
 
     await sendPicked(page);
 
-    await expectSent(page);
-    expect(await cardPicture(page)).toMatchObject({ middle: LEFT_COLOUR });
+    await expectCardDrawn(page, LEFT_COLOUR);
   });
 
   test("a hidden sibling is put before two cards that a script made: the picked card is drawn", async ({
@@ -1287,9 +1281,9 @@ test.describe("on a screen of two pixels for one", () => {
   }) => {
     await stepInAtDrawing(page);
     await open(page, "?alike");
-    await page.evaluate(() => Reflect.deleteProperty(window, "runnerHost"));
     await flattenCards(page);
     await pick(page, RIGHT_CARD);
+    await zoomFarOut(page);
     // Put there as the drawing is asked, or the selection would follow first.
     await firstPage(page).evaluate((body) => {
       (window as AskedWindow).__whenAsked = () => {
@@ -1301,8 +1295,7 @@ test.describe("on a screen of two pixels for one", () => {
 
     await sendPicked(page);
 
-    await expectSent(page);
-    expect(await cardPicture(page)).toMatchObject({ middle: RIGHT_COLOUR });
+    await expectCardDrawn(page, RIGHT_COLOUR);
   });
 
   test("a picked card that is taken out of the page is not drawn as the other one", async ({
@@ -1310,9 +1303,9 @@ test.describe("on a screen of two pixels for one", () => {
   }) => {
     await stepInAtDrawing(page);
     await open(page, "?alike");
-    await page.evaluate(() => Reflect.deleteProperty(window, "runnerHost"));
     await flattenCards(page);
     await pick(page, LEFT_CARD);
+    await zoomFarOut(page);
     await firstPage(page).evaluate(() => {
       (window as AskedWindow).__whenAsked = () =>
         document.querySelector('[data-card="Ana"]')?.remove();
@@ -1320,7 +1313,12 @@ test.describe("on a screen of two pixels for one", () => {
 
     await sendPicked(page);
 
-    await expectSentWithoutPicture(page);
+    // Its page draws nothing, so the window is photographed: the empty place.
+    await expectSentPhotographed(page);
+    expect(await cardPicture(page)).toMatchObject({ middle: "#111111" });
+    await expect(
+      page.frameLocator('iframe[title="first"]').locator('[data-card="Ana"]'),
+    ).toHaveCount(0);
   });
 
   /**
