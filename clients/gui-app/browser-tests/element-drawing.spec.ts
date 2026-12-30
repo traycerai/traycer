@@ -2628,19 +2628,16 @@ test("a part that the copy does not show, or a picked shape that moved in its dr
     `<svg width="390" height="165" viewBox="0 0 390 165" style="display:block;margin:60px 0 0 50px;${style}"><rect width="390" height="165" fill="#eee"/>${inner}</svg>`;
   const dot =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP8z8DAwMDAxAADCBYAFQYCAS0n2mEAAAAASUVORK5CYII=";
+  const badge = `${registered("--badge")}<div data-tid="t" style="position:relative;margin:60px 0 0 50px;width:300px;height:145px;background:#eee;overflow:hidden"><div style="position:absolute;left:var(--badge,415px);top:30px;width:82px;height:39px;background:#ed1837">Paid</div><div style="position:absolute;left:190px;top:45px;width:82px;height:45px;background:#047b51">Balance</div></div>`;
+  const bar = `${registered("--bar")}${chart('<rect data-tid="t" x="80" y="55" width="56" height="64" fill="#ed1837" style="x:var(--bar,300px)"/>', "")}`;
+  // A mark under a veil is looked for all the same.
+  const faded = (what: string): string =>
+    `<section style="opacity:.8">${what}</section>`;
   const pages: readonly Asked[] = [
-    [
-      "a badge gone out of its card",
-      "div",
-      0,
-      `${registered("--badge")}<div data-tid="t" style="position:relative;margin:60px 0 0 50px;width:300px;height:145px;background:#eee;overflow:hidden"><div style="position:absolute;left:var(--badge,415px);top:30px;width:82px;height:39px;background:#ed1837">Paid</div><div style="position:absolute;left:190px;top:45px;width:82px;height:45px;background:#047b51">Balance</div></div>`,
-    ],
-    [
-      "a bar moved inside its chart",
-      "rect",
-      0,
-      `${registered("--bar")}${chart('<rect data-tid="t" x="80" y="55" width="56" height="64" fill="#ed1837" style="x:var(--bar,300px)"/>', "")}`,
-    ],
+    ["a badge gone out of its card", "div", 0, badge],
+    ["a badge gone out of its card, faded", "div", 0, faded(badge)],
+    ["a bar moved inside its chart", "rect", 0, bar],
+    ["a bar moved inside its chart, faded", "rect", 0, faded(bar)],
     [
       "a table with columns of their own",
       "div",
@@ -2717,7 +2714,9 @@ test("a part that the copy does not show, or a picked shape that moved in its dr
 
   expect(await answersFor(page, pages)).toEqual({
     "a badge gone out of its card": "refused",
+    "a badge gone out of its card, faded": "refused",
     "a bar moved inside its chart": "refused",
+    "a bar moved inside its chart, faded": "refused",
     "a table with columns of their own": "drawn",
     "a part wholly under another": "drawn",
     "a faded row": "drawn",
@@ -2728,6 +2727,206 @@ test("a part that the copy does not show, or a picked shape that moved in its dr
     "a shape cut by a clip path": "drawn",
     "a shape in a drawing with round corners": "drawn",
   });
+});
+
+test("an element gets its picture under a veil over it, and with parts too small to look for", async ({
+  page,
+}) => {
+  const card = (inner: string): string =>
+    `<div data-tid="t" style="margin:40px;width:260px;padding:10px;background:#eee">${inner}</div>`;
+  const orders = card(
+    '<h2 style="margin:0;background:#9ab2de">Paid orders</h2><span style="display:block;width:90px;margin-top:12px;background:#ed1837">Paid</span>',
+  );
+  const chart =
+    '<svg width="300" height="120" style="display:block;margin:40px"><rect width="300" height="120" fill="#eee"/><rect data-tid="t" x="60" y="30" width="40" height="60" fill="#07c"/></svg>';
+  const section = (style: string, what: string): string =>
+    `<section style="${style}">${what}</section>`;
+  const pages: readonly Asked[] = [
+    [
+      "a card in a section at opacity .8",
+      "div",
+      0,
+      section("opacity:.8", orders),
+    ],
+    [
+      "a card in a section at opacity .3",
+      "div",
+      0,
+      section("opacity:.3", orders),
+    ],
+    [
+      "a bar of a chart in a faded section",
+      "rect",
+      0,
+      section("opacity:.8", chart),
+    ],
+    [
+      "a card in a grey section",
+      "div",
+      0,
+      section("filter:grayscale(1)", orders),
+    ],
+    [
+      "a bar of a chart in an inverted section",
+      "rect",
+      0,
+      section("filter:invert(1)", chart),
+    ],
+    [
+      "words for a screen reader",
+      "div",
+      0,
+      card(
+        '<p style="margin:0">Paid orders</p><div style="padding:8px 0;height:20px"><span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Close</span></div>',
+      ),
+    ],
+    [
+      "a part made small",
+      "div",
+      0,
+      card(
+        '<div style="transform:scale(.4);transform-origin:0 0"><p style="margin:0">Small</p><i style="display:block;height:6px;background:red"></i></div>',
+      ),
+    ],
+    [
+      "a blended part",
+      "div",
+      0,
+      card(
+        '<p style="margin:0">Paid orders</p><div style="mix-blend-mode:multiply"><p style="margin:8px 0;background:#ed1837">Paid</p></div>',
+      ),
+    ],
+    [
+      "a part tucked behind its card",
+      "div",
+      0,
+      card(
+        '<p style="margin:0">Paid orders</p><div style="position:relative;z-index:-1;margin-top:8px"><p style="margin:0">Tucked</p></div>',
+      ),
+    ],
+    [
+      "words clipped away",
+      "div",
+      0,
+      card(
+        '<p style="margin:0">Paid orders</p><div style="padding:8px 0;height:30px"><span style="position:absolute;width:40px;height:20px;overflow:hidden;clip:rect(0,0,0,0)">Close</span></div>',
+      ),
+    ],
+    [
+      "a bar that a mask fades out in its chart",
+      "rect",
+      0,
+      '<svg width="390" height="165" style="display:block;margin:60px 0 0 50px"><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset=".4" stop-color="#fff"/><stop offset=".7" stop-color="#000"/></linearGradient><mask id="fade"><rect width="390" height="165" fill="url(#g)"/></mask><rect width="390" height="165" fill="#eee"/><g mask="url(#fade)"><rect data-tid="t" x="80" y="55" width="56" height="64" fill="#ed1837"/></g></svg>',
+    ],
+  ];
+
+  expect(await answersFor(page, pages)).toEqual({
+    "a card in a section at opacity .8": "drawn",
+    "a card in a section at opacity .3": "drawn",
+    "a bar of a chart in a faded section": "drawn",
+    "a card in a grey section": "drawn",
+    "a bar of a chart in an inverted section": "drawn",
+    "words for a screen reader": "drawn",
+    "a part made small": "drawn",
+    "a blended part": "drawn",
+    "a part tucked behind its card": "drawn",
+    "words clipped away": "drawn",
+    "a bar that a mask fades out in its chart": "drawn",
+  });
+});
+
+test("a box turned away, or piled in depth, gets no picture, and one that is only tilted or turned flat gets one", async ({
+  page,
+}) => {
+  const card = (inner: string, style: string): string =>
+    `<div data-tid="t" style="margin:40px;width:300px;height:160px;position:relative;background:#eee;${style}">${inner}</div>`;
+  const face = (words: string, ground: string, style: string): string =>
+    `<div style="position:absolute;inset:0;background:${ground};color:#fff;${style}"><h2 style="margin:10px">${words}</h2></div>`;
+  const hidden = "backface-visibility:hidden;";
+  /** A word in a box of its own, under another. */
+  const word = (style: string): string =>
+    card(
+      `<p>Here</p><b style="display:block;width:80px;background:#fc0;${style}">Word</b>`,
+      "",
+    );
+  const pages: readonly Asked[] = [
+    [
+      "a card to turn over, its front shown",
+      "div",
+      0,
+      card(
+        face("Front", "#07c", hidden) +
+          face("Back", "#c40", `${hidden}transform:rotateY(180deg)`),
+        "transform-style:preserve-3d",
+      ),
+    ],
+    ["a box turned away", "div", 0, word(`${hidden}transform:rotateY(180deg)`)],
+    ["a box turned away by rotate", "div", 0, word(`${hidden}rotate:y 180deg`)],
+    [
+      "a nearer face before a farther one",
+      "div",
+      0,
+      card(
+        face("Near", "#07c", "transform:translateZ(40px)") +
+          face("Far", "#c40", "transform:translateZ(-10px)"),
+        "transform-style:preserve-3d",
+      ),
+    ],
+    ["a box that hides its back", "div", 0, word(hidden)],
+    [
+      "one that is also moved by nothing in depth",
+      "div",
+      0,
+      word(`${hidden}transform:translateZ(0)`),
+    ],
+    [
+      "one that is turned flat",
+      "div",
+      0,
+      word(`${hidden}transform:rotate(5deg)`),
+    ],
+    [
+      "a box tilted in perspective",
+      "div",
+      0,
+      card(
+        '<div style="margin:20px;height:100px;background:#07c;color:#fff;transform:perspective(400px) rotateY(35deg)"><h2 style="margin:0">Tilted</h2></div>',
+        "",
+      ),
+    ],
+  ];
+
+  expect(await answersFor(page, pages)).toEqual({
+    "a card to turn over, its front shown": "refused",
+    "a box turned away": "refused",
+    "a box turned away by rotate": "refused",
+    "a nearer face before a farther one": "refused",
+    "a box that hides its back": "drawn",
+    "one that is also moved by nothing in depth": "drawn",
+    "one that is turned flat": "drawn",
+    "a box tilted in perspective": "drawn",
+  });
+});
+
+test("a chart that goes on changing while it is drawn gets the picture of its bar as it was picked", async ({
+  page,
+}) => {
+  // Its script moves the bar each time a picture is decoded, as a drawing's are.
+  const { frame, draw } = await openBare(
+    page,
+    `<svg width="390" height="165" style="display:block;margin:60px 0 0 50px"><rect width="390" height="165" fill="#eee"/><rect data-tid="t" x="80" y="55" width="56" height="64" fill="#ed1837"/></svg><script>const bar=document.querySelector("[data-tid]");const decode=HTMLImageElement.prototype.decode;HTMLImageElement.prototype.decode=async function(){await decode.call(this);bar.setAttribute("x",String(Number(bar.getAttribute("x"))+100))}</script>`,
+    {},
+  );
+
+  const picture = await draw("t", "rect");
+
+  await expect(frame.locator('[data-tid="t"]')).not.toHaveAttribute("x", "80");
+  expect(
+    await read(page, picture, {
+      bar: inPicture(28, 32),
+      beside: inPicture(-10, 32),
+    }),
+  ).toEqual({ size: size(96, 104), bar: "#ed1837", beside: "#eeeeee" });
 });
 
 /** A DevTools session of the framed page, which has a process of its own. */
