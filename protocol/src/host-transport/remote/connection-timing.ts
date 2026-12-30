@@ -71,6 +71,8 @@ type DialMark = Boundary | "connectMs" | "socketQueuedMs" | "socketCreatedMs" |
 type Result = "accepted" | "failed" | "withheld" | "superseded" | "closed";
 type Dial = Partial<Record<DialMark, number>> & {
   dial: number;
+  mint?: number;
+  runtime?: number;
   leg: "fresh" | "claim";
   result?: Result;
   endMs?: number;
@@ -123,6 +125,7 @@ export function dialDemanded(hostId: string, caller: Caller, method: string | nu
 }
 
 export interface DialTimingObserver {
+  linkMint(mint: number): void;
   mark(key: DialMark): void;
   created(at: number): void;
   end(result: Result): void;
@@ -151,6 +154,12 @@ export function beginDialTiming(
     detach.get(timing)?.add(() => targets.delete(target));
   }
   return {
+    linkMint(mint: number) {
+      for (const { dial } of targets) {
+        dial.mint = mint;
+        dial.runtime = performance.timeOrigin;
+      }
+    },
     mark(key: DialMark) {
       const at = Date.now();
       for (const { start, dial } of targets) dial[key] ??= at - start;

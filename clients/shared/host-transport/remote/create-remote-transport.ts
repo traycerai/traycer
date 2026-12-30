@@ -1,3 +1,4 @@
+import { followMint, MintTiming } from "@traycer/protocol/host-transport/remote/mint-timing";
 import type {
   FirstPartyClientIdentity,
   VersionedRpcRegistry,
@@ -491,8 +492,9 @@ export function createRemoteHostTransport<
               canProvideBearer(source)
             );
           };
-          const send = (bearer: string): Promise<RelayPassMintOutcome> =>
-            options.mintSignal === undefined
+          const send = (bearer: string): Promise<RelayPassMintOutcome> => {
+            const startedMs = Date.now();
+            const request = options.mintSignal === undefined
               ? mintRelayPassWithHostTokenViaHttp(
                   options.authnBaseUrl,
                   options.hostId,
@@ -504,6 +506,9 @@ export function createRemoteHostTransport<
                   bearer,
                   options.mintSignal,
                 );
+            MintTiming.post(stillAsked, source, startedMs, request);
+            return request;
+          };
           const outcome = await (options.sendGrant === undefined
             ? send(token)
             : options.sendGrant(
@@ -649,6 +654,7 @@ export function createRemoteHostTransport<
           // The attempt is false once its sequence's owner is no longer current.
           const stillAsked = (): boolean =>
             !sessionClosed && attempt.current() && identityAdmitted();
+          followMint(attempt.current, stillAsked);
           // Every refusal by `stillAsked` is the client's own: the host was
           // not dialed, so it is no evidence about the host.
           const withhold = (): AttachGrantWithheld => ({

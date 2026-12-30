@@ -1,3 +1,4 @@
+import { followMint } from "@traycer/protocol/host-transport/remote/mint-timing";
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
 import {
   revalidateStream,
@@ -516,8 +517,10 @@ function trackAttaches(
         };
       const sequence =
         attempt.leg === "admitted" ? legSequence() : liveSequence();
+      const current = () => attempt.current() && sequence.owner === owners.current();
+      followMint(attempt.current, current);
       return grantProvider(sequence, {
-        current: () => attempt.current() && sequence.owner === owners.current(),
+        current,
         leg: attempt.leg,
       });
     },

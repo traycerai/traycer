@@ -1,3 +1,4 @@
+import { watchTiming } from "@traycer/protocol/host-transport/remote/mint-timing";
 import { dialDemanded } from "@traycer/protocol/host-transport/remote/connection-timing";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -209,11 +210,13 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       context === null
         ? new Map<string, WantedWatch>()
         : wantedWatches(context);
+    const timing = watchTiming(retryFatal);
     for (const [hostId, watch] of held) {
       const ended =
         watch.session.isClosed() &&
         (retryFatal || watch.session.terminalFatal() === null);
       if (!ended && wanted.get(hostId)?.key === watch.key) continue;
+      timing.ending(hostId, ended, watch.session);
       held.delete(hostId);
       watch.session.close();
     }
@@ -224,7 +227,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       if (session === null) continue;
       held.set(hostId, { key, session });
       dialDemanded(hostId, "return-watch", null);
-      session.start();
+      timing.start(hostId, session);
     }
   };
 

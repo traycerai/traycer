@@ -1,3 +1,4 @@
+import { MintTiming, mintTrigger, startTrigger, type MintTrigger } from "./mint-timing";
 import { connectionBoundary, settingsBoundary, beginDialTiming, dialDemanded, type DialTimingObserver } from "./connection-timing";
 import { WithdrawableStreamWrites } from "./withdrawable-stream-writes";
 import {
@@ -2198,7 +2199,7 @@ export class RemoteSession<
           this.waitingForPermit ||
           (this.feedHostAbsent && demand.read() === "interactive")
         ) {
-          this.beginConnectGuarded();
+          this.beginConnectGuarded("permit");
         }
       });
     }
@@ -2219,7 +2220,7 @@ export class RemoteSession<
   /** Kicks off the first connect if the session is idle. Idempotent. */
   start(): void {
     if (this.phase === "idle") {
-      this.beginConnectGuarded();
+      this.beginConnectGuarded(startTrigger(this.options.hostId));
     }
   }
 
@@ -3247,7 +3248,7 @@ export class RemoteSession<
   /** See {@link IRemoteSession.wake}. */
   wake(reason: string, probe: WakeProbeTuning | null): void {
     if (this.feedHostAbsent) {
-      this.beginConnectGuarded();
+      this.beginConnectGuarded(mintTrigger(reason, "resume"));
       return;
     }
     if (this.phase === "closed" || this.phase === "idle") {
@@ -3285,7 +3286,7 @@ export class RemoteSession<
   /** See {@link IRemoteSession.forceReconnect}. */
   forceReconnect(reason: string): void {
     if (this.feedHostAbsent) {
-      this.beginConnectGuarded();
+      this.beginConnectGuarded(mintTrigger(reason, "forced"));
       return;
     }
     if (this.phase === "closed") return;
@@ -3341,7 +3342,7 @@ export class RemoteSession<
   /** See {@link IRemoteSession.redialIfWaiting}. */
   redialIfWaiting(reason: string): void {
     if (this.feedHostAbsent) {
-      this.beginConnectGuarded();
+      this.beginConnectGuarded("retry");
       return;
     }
     this.pullRedialToNow(reason);
@@ -3634,7 +3635,7 @@ export class RemoteSession<
 
   // ---- Connect / attach / handshake / open ------------------------------- //
 
-  private async beginConnect(): Promise<void> {
+  private async beginConnect(trigger: MintTrigger): Promise<void> {
     if (this.phase === "closed") {
       return;
     }
@@ -3650,6 +3651,7 @@ export class RemoteSession<
       : undefined;
     if (relinking?.relinking === true && dial.kind === "relay") {
       this.beginClaimDial(
+        trigger,
         relinking,
         dial.grantProvider,
         dial.attachBaseUrl,
@@ -3703,67 +3705,74 @@ export class RemoteSession<
       generation === this.connectGeneration && !this.isClosed();
     trace?.mark("grantMs");
     connectionBoundary(this.options.hostId, "grantMs");
-    const provision = await dial.grantProvider({
-      current: attachCurrent,
-      leg: "dial",
-    });
-    trace?.mark("grantEndMs");
-    connectionBoundary(this.options.hostId, "grantEndMs");
-    if (!attachCurrent()) {
-      return;
-    }
-    if (this.dialDemand?.read() === "waiting") {
-      this.onGrantNotIssued(generation, IDENTITY_WITHHELD);
-      return;
-    }
-    if (provision.kind !== "ok") {
-      this.onGrantNotIssued(generation, provision);
-      return;
-    }
-    this.withheldDetail = null;
-    const grant = provision.grant;
-    const grantExpiresAt = attachGrantExpiresAt(grant, grantRequestedAt);
-
-    const noise = await NoiseChannel.begin(
-      dial.hostStaticPublicKey,
-      dial.hostStaticPqPublicKey,
-    );
-    if (generation !== this.connectGeneration || this.isClosed()) {
-      noise.wipe();
-      return;
-    }
-    const priority = this.dialDemand?.read();
-    if (priority === "waiting" || !dial.identityAdmitted()) {
-      noise.wipe();
-      this.onGrantNotIssued(generation, IDENTITY_WITHHELD);
-      return;
-    }
-
-    let relaySocket: RelaySocket;
+    const mint = new MintTiming(attachCurrent, this.options.hostId, this, "fresh", trigger, this.options.dialInitiator?.());
+    trace?.linkMint(mint.mint);
     try {
-      trace?.mark("socketQueuedMs");
-      relaySocket = new RelaySocket({
-        priority: priority ?? "interactive",
-        attachBaseUrl: dial.attachBaseUrl,
-        grantJws: grant.grant,
-        previousLeg: this.replacedLeg,
-        resumeClaim: null,
-        webSocketFactory: this.options.webSocketFactory,
-        handlers: this.socketHandlers((): RelaySocket => relaySocket),
+      const provision = await dial.grantProvider({
+        current: attachCurrent,
+        leg: "dial",
       });
-    } catch (error) {
-      // No connection owns the channel yet, so no teardown will wipe it.
-      noise.wipe();
-      throw error;
+      trace?.mark("grantEndMs");
+      connectionBoundary(this.options.hostId, "grantEndMs");
+      if (!attachCurrent()) {
+        return;
+      }
+      if (this.dialDemand?.read() === "waiting") {
+        this.onGrantNotIssued(generation, IDENTITY_WITHHELD);
+        return;
+      }
+      if (provision.kind !== "ok") {
+        this.onGrantNotIssued(generation, provision);
+        return;
+      }
+      this.withheldDetail = null;
+      const grant = provision.grant;
+      const grantExpiresAt = attachGrantExpiresAt(grant, grantRequestedAt);
+
+      const noise = await NoiseChannel.begin(
+        dial.hostStaticPublicKey,
+        dial.hostStaticPqPublicKey,
+      );
+      if (generation !== this.connectGeneration || this.isClosed()) {
+        noise.wipe();
+        return;
+      }
+      const priority = this.dialDemand?.read();
+      if (priority === "waiting" || !dial.identityAdmitted()) {
+        noise.wipe();
+        this.onGrantNotIssued(generation, IDENTITY_WITHHELD);
+        return;
+      }
+
+      let relaySocket: RelaySocket;
+      try {
+        trace?.mark("socketQueuedMs");
+        relaySocket = new RelaySocket({
+          priority: priority ?? "interactive",
+          attachBaseUrl: dial.attachBaseUrl,
+          grantJws: grant.grant,
+          previousLeg: this.replacedLeg,
+          resumeClaim: null,
+          webSocketFactory: this.options.webSocketFactory,
+          handlers: this.socketHandlers((): RelaySocket => relaySocket),
+        });
+      } catch (error) {
+        // No connection owns the channel yet, so no teardown will wipe it.
+        noise.wipe();
+        throw error;
+      }
+      if (trace) relaySocket.observeCreation(trace.created);
+      mint.socket(grant, relaySocket);
+      this.installConnection(
+        generation,
+        grant,
+        grantExpiresAt,
+        relaySocket,
+        noise,
+      );
+    } finally {
+      mint.finish();
     }
-    if (trace) relaySocket.observeCreation(trace.created);
-    this.installConnection(
-      generation,
-      grant,
-      grantExpiresAt,
-      relaySocket,
-      noise,
-    );
   }
 
   /**
@@ -3863,7 +3872,7 @@ export class RemoteSession<
     this.backoffCollapsed = false;
     this.backoffFollowsAdmittedLoss = false;
     const now = Date.now();
-    this.armBackoffTimer(now, RECONNECT_INITIAL_BACKOFF_MS, now);
+    this.armBackoffTimer(now, RECONNECT_INITIAL_BACKOFF_MS, now, "withheld");
     this.notifyBackoffEntered();
     if (this.withheldDetail === detail) {
       return;
@@ -3885,6 +3894,7 @@ export class RemoteSession<
    * successor may have recovered the session.
    */
   private beginClaimDial(
+    trigger: MintTrigger,
     connection: ActiveConnection,
     grantProvider: AttemptGrantProvider,
     attachBaseUrl: string,
@@ -3909,35 +3919,42 @@ export class RemoteSession<
       const trace = this.measuredDial;
       trace?.mark("grantMs");
       connectionBoundary(this.options.hostId, "grantMs");
-      const provision = await grantProvider({
-        current: ownsSession,
-        leg: "admitted",
-      });
-      trace?.mark("grantEndMs");
-      connectionBoundary(this.options.hostId, "grantEndMs");
-      if (!ownsSession()) {
-        return;
-      }
-      if (
-        this.dialDemand?.read() === "waiting" ||
-        (provision.kind === "ok" && !identityAdmitted())
-      ) {
+      const mint = new MintTiming(ownsSession, this.options.hostId, this, "claim", trigger, this.options.dialInitiator?.());
+      trace?.linkMint(mint.mint);
+      try {
+        const provision = await grantProvider({
+          current: ownsSession,
+          leg: "admitted",
+        });
+        trace?.mark("grantEndMs");
+        connectionBoundary(this.options.hostId, "grantEndMs");
+        if (!ownsSession()) {
+          return;
+        }
+        if (
+          this.dialDemand?.read() === "waiting" ||
+          (provision.kind === "ok" && !identityAdmitted())
+        ) {
+          connection.activeClaimDial = null;
+          this.onGrantNotIssued(generation, IDENTITY_WITHHELD);
+          return;
+        }
+        if (provision.kind === "ok") {
+          this.withheldDetail = null;
+          this.dialClaim(
+            connection,
+            attachBaseUrl,
+            provision.grant,
+            grantRequestedAt,
+          );
+          mint.socket(provision.grant, connection.socket);
+          return;
+        }
         connection.activeClaimDial = null;
-        this.onGrantNotIssued(generation, IDENTITY_WITHHELD);
-        return;
+        this.onGrantNotIssued(generation, provision);
+      } finally {
+        mint.finish();
       }
-      if (provision.kind === "ok") {
-        this.withheldDetail = null;
-        this.dialClaim(
-          connection,
-          attachBaseUrl,
-          provision.grant,
-          grantRequestedAt,
-        );
-        return;
-      }
-      connection.activeClaimDial = null;
-      this.onGrantNotIssued(generation, provision);
     })().catch((cause: unknown) => {
       if (ownsSession()) {
         this.onClaimDialFailed(
@@ -7423,7 +7440,7 @@ export class RemoteSession<
         return;
       }
     }
-    this.beginConnectGuarded();
+    this.beginConnectGuarded(cause);
   }
 
   private onPeerGone(generation: number, reason: RelayKillReason): void {
@@ -8635,7 +8652,7 @@ export class RemoteSession<
     this.backoffCollapsed = false;
     this.backoffFollowsAdmittedLoss = false;
     const now = Date.now();
-    this.armBackoffTimer(now, delay, now);
+    this.armBackoffTimer(now, delay, now, immediate ? "link-loss" : "backoff");
     return delay;
   }
 
@@ -8686,7 +8703,7 @@ export class RemoteSession<
    * 999ms timer, which the reattach-duration log then reported and the ladder
    * tests caught.
    */
-  private armBackoffTimer(armedAt: number, delayMs: number, now: number): void {
+  private armBackoffTimer(armedAt: number, delayMs: number, now: number, trigger: MintTrigger): void {
     this.finishDial();
     if (this.credentialWake === "waiting") this.credentialWake = "available";
     this.backoffArmedAt = armedAt;
@@ -8694,7 +8711,7 @@ export class RemoteSession<
     this.backoffTimer = setTimeout(
       () => {
         this.backoffTimer = null;
-        this.beginConnectGuarded();
+        this.beginConnectGuarded(trigger);
       },
       Math.max(0, armedAt + delayMs - now),
     );
@@ -8753,7 +8770,7 @@ export class RemoteSession<
     console.info(
       `[remote-session] remote session (host ${this.options.hostId}) redialing early (${reason}) in ${wokenDelayMs}ms - ${Math.round(armedRemainingMs)}ms of backoff left`,
     );
-    this.armBackoffTimer(now, wokenDelayMs, now);
+    this.armBackoffTimer(now, wokenDelayMs, now, mintTrigger(reason, "resume"));
   }
 
   /**
@@ -8892,7 +8909,7 @@ export class RemoteSession<
       `[remote-session] remote session (host ${this.options.hostId}) redialing now (${reason})`,
     );
     const now = Date.now();
-    this.armBackoffTimer(now, 0, now);
+    this.armBackoffTimer(now, 0, now, mintTrigger(reason, "forced"));
   }
 
   /**
@@ -8910,7 +8927,7 @@ export class RemoteSession<
    * settles the parked callers as retryable (nothing was sent) and hands the
    * loop back to the normal backoff.
    */
-  private beginConnectGuarded(): void {
+  private beginConnectGuarded(trigger: MintTrigger): void {
     // Initial attach, backoff, wake and relink all enter here. Waiting is
     // neither a failed dial nor an excuse to start a second retry timer.
     if (this.isClosed() || this.backoffTimer !== null) return;
@@ -8932,7 +8949,7 @@ export class RemoteSession<
     // `beginConnect` ever learns to reject before incrementing, this capture
     // stops naming this attempt and the guard silently compares against
     // someone else's generation.
-    const attempt = this.beginConnect();
+    const attempt = this.beginConnect(trigger);
     const generation = this.connectGeneration;
     void attempt.catch((cause: unknown) =>
       this.onConnectPathThrew(generation, cause),
@@ -9015,16 +9032,22 @@ export class RemoteSession<
     const legCurrent = (): boolean =>
       this.isLegCurrent(connection, leg) &&
       (this.phase === "ready" || this.isParkedBeforeReady());
-    const provision = await dial.grantProvider({
-      current: legCurrent,
-      leg: "admitted",
-    });
-    if (!legCurrent()) {
-      return;
-    }
-    // A grant minted for an identity retired meanwhile is not sent.
-    if (provision.kind === "ok" && dial.identityAdmitted()) {
-      connection.socket.sendReauth(provision.grant.grant);
+    const mint = new MintTiming(legCurrent, this.options.hostId, this, "reauth", "renewal", this.options.dialInitiator?.());
+    try {
+      const provision = await dial.grantProvider({
+        current: legCurrent,
+        leg: "admitted",
+      });
+      if (!legCurrent()) {
+        return;
+      }
+      // A grant minted for an identity retired meanwhile is not sent.
+      if (provision.kind === "ok" && dial.identityAdmitted()) {
+        if (connection.socket.sendReauth(provision.grant.grant))
+          mint.reauthorized(provision.grant);
+      }
+    } finally {
+      mint.finish();
     }
     // Re-arm regardless. A failed mint (`unavailable`) retries at the next
     // cadence, which lands PAST the relay's 60-min client-leg deadline: the

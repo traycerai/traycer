@@ -1,3 +1,4 @@
+import { MintTiming } from "@traycer/protocol/host-transport/remote/mint-timing";
 import { z } from "zod";
 import { attachGrantResponseSchema } from "@traycer/protocol/host/attach-grant";
 import { hostSessionGrantResponseSchema } from "@traycer/protocol/host/session-grant";
@@ -290,15 +291,23 @@ async function mintAttachGrantForPurpose(
   // `request-abort.ts`. Cleared once the body is read, which the timeout also
   // bounds.
   const abort = composeRequestAbort(signal, GRANT_FETCH_TIMEOUT_MS);
+  const leg = purpose === "local" ? "local" : "legacy";
+  const timing = new MintTiming(abort, hostId, null, leg, "start", undefined);
+  const post = timing.record(Date.now());
+  post.use = leg;
   try {
-    return await mintAttachGrantWithSignal(
+    const result = await mintAttachGrantWithSignal(
       authnBaseUrl,
       hostId,
       bearerToken,
       purpose,
       abort.signal,
     );
+    post.outcome = result.kind;
+    return result;
   } finally {
+    post.elapsedMs = Date.now() - post.startedMs;
+    timing.finish();
     abort.clear();
   }
 }

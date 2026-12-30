@@ -221,6 +221,21 @@ export type RelaySocketOptions =
   | LocalLegOptions;
 
 export class RelaySocket {
+  // A queued socket can be withdrawn without ever resolving dialStarted.
+  private dialObserver: ((dialed: boolean) => void) | null = null;
+
+  observeDial(record: (dialed: boolean) => void): void {
+    this.dialObserver = record;
+    if (this.socket === null || (this.socket.hasDialStarted?.() ?? true))
+      this.recordDial();
+  }
+
+  private recordDial(): void {
+    const observer = this.dialObserver;
+    this.dialObserver = null;
+    observer?.(this.socket !== null && (this.socket.hasDialStarted?.() ?? true));
+  }
+
   observeCreation(record: (at: number) => void): void {
     if (this.socket) observeSocketCreation(this.socket, record);
   }
@@ -342,6 +357,7 @@ export class RelaySocket {
       if (socket !== this.socket) {
         return;
       }
+      this.recordDial();
       this.dialTimer = setTimeout(() => {
         this.dialTimer = null;
         if (!this.opened) {
@@ -551,6 +567,7 @@ export class RelaySocket {
     this.closed = true;
     this.teardownTimers();
     const socket = this.socket;
+    this.recordDial();
     this.socket = null;
     if (socket === null) {
       return;
@@ -977,6 +994,7 @@ export class RelaySocket {
     }
     this.closed = true;
     this.teardownTimers();
+    this.recordDial();
     this.socket = null;
     this.handlers.onClose({ code, reason });
   }
