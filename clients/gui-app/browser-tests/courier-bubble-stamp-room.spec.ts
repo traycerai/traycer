@@ -153,9 +153,12 @@ async function holdFont(page: Page): Promise<{
 /** Opens the fixture without waiting for the font, which is held. */
 async function openHeld(page: Page, query: string): Promise<void> {
   // Not waiting for `load`: the held font keeps the page from finishing it.
-  await page.goto(`${fixture("courier-bubble-time")}${query}`, {
-    waitUntil: "commit",
-  });
+  await page.goto(
+    `${fixture("courier-bubble-time")}${query}&messageButtons=beside`,
+    {
+      waitUntil: "commit",
+    },
+  );
   await page.waitForFunction(() => window.__bubbleTime?.ready === true);
   await page.evaluate(() => {
     document.documentElement.classList.add("dark");
@@ -279,7 +282,7 @@ test("a message that fits exactly after the font loads loses Show more", async (
 }) => {
   const font = await holdFont(page);
   await page.goto(
-    `${fixture("courier-bubble-line-room")}?scene=widths&width=670`,
+    `${fixture("courier-bubble-line-room")}?scene=widths&width=670&messageButtons=beside`,
     { waitUntil: "commit" },
   );
   await page.waitForFunction(
