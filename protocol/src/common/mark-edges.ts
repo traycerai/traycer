@@ -19,7 +19,11 @@ function reference(char: string): string {
 }
 
 function lastScalar(text: string) {
-  return /.$/su.exec(text.slice(-2))?.[0] ?? "";
+  const end = text.length - 1;
+  const unit = text.charCodeAt(end);
+  if (unit >= 0xdc00 && unit <= 0xdfff)
+    return /.$/su.exec(text.slice(-2))?.[0] ?? "";
+  return text.charAt(end);
 }
 function firstScalar(text: string) {
   const code = text.codePointAt(0);
@@ -168,13 +172,43 @@ function matches(source: string, expected: Run[]) {
 }
 
 const emphasisMarks = new Set(["bold", "italic", "strike"]);
-export function needsMarkCheck(text: string, marks: Segment["marks"]) {
+const flankingPunctuation = Lexer.rules.inline.gfm.punctuation;
+const delimiterOrEscape = /[*_~`\\\r\n\u2028\u2029]/;
+
+function touchesSyntax(segment: Segment | undefined, left: boolean) {
+  if (!segment) return false;
   return (
-    marks.length > 0 &&
-    marks.some((m) => emphasisMarks.has(m.type)) &&
-    (marks.length !== 1 ||
-      !(/^[a-zA-Z0-9]/.test(text) && /[a-zA-Z0-9]$/.test(text)) ||
-      /[\r\n\u2028\u2029]/.test(text))
+    segment.break ||
+    segment.marks.length > 0 ||
+    delimiterOrEscape.test(segment.text[left ? segment.text.length - 1 : 0])
+  );
+}
+
+// Stars and tildes flank a nonspace, nonpunctuation inner edge regardless of outside prose.
+// Marked excludes * and _ from its punctuation test. Treat those and adjacent syntax separately.
+export function needsMarkCheck(
+  text: string,
+  marks: Segment["marks"],
+  left: Segment | undefined,
+  right: Segment | undefined,
+) {
+  if (!marks.length) return false;
+  if (marks.length > 1) return marks.some((m) => emphasisMarks.has(m.type));
+  if (!emphasisMarks.has(marks[0].type)) return false;
+  if (
+    touchesSyntax(left, true) ||
+    touchesSyntax(right, false) ||
+    // A closing angle can cause Marked to mask the entire span.
+    (left?.text.endsWith("<") && right?.text.includes(">"))
+  )
+    return true;
+  const last = lastScalar(text);
+  return (
+    flankingPunctuation.test(text) ||
+    flankingPunctuation.test(last) ||
+    delimiterOrEscape.test(text[0]) ||
+    delimiterOrEscape.test(last) ||
+    /[\r\n\u2028\u2029]/.test(text)
   );
 }
 

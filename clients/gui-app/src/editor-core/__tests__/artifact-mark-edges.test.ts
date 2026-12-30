@@ -555,3 +555,28 @@ it("leaves a row alone when a code span can cross its separator", () => {
   const doc = { type: "doc", content: [{ type: "table", content: [row] }] };
   expect(bytes(doc)).toBe("| a**!** | @a`b.md | `last` |");
 });
+
+it.each(marks)(
+  "keeps isolated %s words beside punctuation off the lexer path",
+  (mark) => {
+    const cases = [
+      ...Array.from(".,;:!?)]}\"'。—", (after) =>
+        paragraph(text("Read "), text("task progress", mark), text(after)),
+      ),
+      ...Array.from("([{\"'", (before) =>
+        paragraph(text(before), text("進捗", mark), text(" here")),
+      ),
+    ];
+    const lex = vi.spyOn(Lexer.prototype, "inlineTokens");
+    let written: string[];
+    try {
+      written = cases.map(bytes);
+      expect(lex).not.toHaveBeenCalled();
+    } finally {
+      lex.mockRestore();
+    }
+    for (const [i, doc] of cases.entries())
+      for (const reader of READERS)
+        expect(reader.stored(written[i])).toEqual(doc);
+  },
+);

@@ -816,22 +816,9 @@ function serializeTextRunWith(
   const risky =
     checks &&
     segments.length <= maxDelimiterCharacters + 1 &&
-    segments.some(({ text, marks }, i) => {
-      if (needsMarkCheck(text, marks)) return true;
-      if (
-        !marks.length ||
-        !["bold", "italic", "strike"].includes(marks[0].type)
-      )
-        return false;
-      return (
-        (i > 0 &&
-          (segments[i - 1].marks.length > 0 ||
-            !/\s$/.test(segments[i - 1].text))) ||
-        (i + 1 < segments.length &&
-          (segments[i + 1].marks.length > 0 ||
-            !/^\s/.test(segments[i + 1].text)))
-      );
-    });
+    segments.some(({ text, marks }, i) =>
+      needsMarkCheck(text, marks, segments[i - 1], segments[i + 1]),
+    );
   const ends = risky ? new Map<number, number>() : null;
   const indices: number[] = [];
   let open: RenderableMark[] = [];
@@ -2786,7 +2773,7 @@ function markdownSerializer(
       const marks = renderableMarks(asAutolink(only, false).marks);
       if (
         (only.text.length > maxInlineUnits ||
-          !needsMarkCheck(only.text, marks)) &&
+          !needsMarkCheck(only.text, marks, undefined, undefined)) &&
         !marks.some(
           (mark) =>
             mark.type === "autolink" ||
