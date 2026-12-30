@@ -747,6 +747,8 @@ function useDeletedPages(props: {
   const client = useTabHostClient();
   const visible = useTileBodyVisible();
   const queryClient = useQueryClient();
+  // Page notices do not name restores. Refresh when the tab is shown again.
+  const readsPages = useArtifactIndexSession()?.pages !== undefined;
   const { generation, hostId, canReadNow } = props;
   const projected = useEpicStore((state) =>
     generation === null && state.snapshotLoaded ? state.deletedArtifacts : null,
@@ -790,7 +792,7 @@ function useDeletedPages(props: {
     responseTimeoutMs: null,
     enabled: props.canRead && visible && (generation?.stated ?? true),
     subscribed: visible,
-    freshness: {},
+    freshness: readsPages ? { staleTime: 0 } : {},
   });
   const outdated =
     projected !== null &&
