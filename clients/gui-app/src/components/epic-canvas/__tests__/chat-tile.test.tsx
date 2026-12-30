@@ -11346,7 +11346,7 @@ describe("<ChatTile />", () => {
       expect(retry).toHaveBeenCalledTimes(1);
 
       fireEvent.click(screen.getByTestId("chat-live-move-change-host"));
-      expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
+      expect(screen.getByRole("dialog", { name: "Move bot" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(screen.getByText("Couldn't move to Studio.")).toBeTruthy();
@@ -11396,9 +11396,7 @@ describe("<ChatTile />", () => {
         fireEvent.click(screen.getByTestId("chat-live-move-retry"));
 
         expect(retry).not.toHaveBeenCalled();
-        expect(
-          screen.getByRole("dialog", { name: "Change host" }),
-        ).toBeTruthy();
+        expect(screen.getByRole("dialog", { name: "Move bot" })).toBeTruthy();
       },
     );
 
@@ -11422,9 +11420,7 @@ describe("<ChatTile />", () => {
         fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
         expect(retry).not.toHaveBeenCalled();
-        expect(
-          screen.getByRole("dialog", { name: "Change host" }),
-        ).toBeTruthy();
+        expect(screen.getByRole("dialog", { name: "Move bot" })).toBeTruthy();
         expect(
           useChangeHostDialogStore.getState().byTabId[CHAT_TILE_TAB_ID]?.chat,
         ).toMatchObject({
@@ -11471,7 +11467,7 @@ describe("<ChatTile />", () => {
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
       expect(retry).toHaveBeenCalledTimes(1);
-      expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
+      expect(screen.getByRole("dialog", { name: "Move bot" })).toBeTruthy();
       expect(
         useChangeHostDialogStore.getState().byTabId[CHAT_TILE_TAB_ID]?.chat,
       ).toMatchObject({
@@ -11500,15 +11496,16 @@ describe("<ChatTile />", () => {
 
       act(() => workspaceSelectorTestState.moveToHost?.(target.hostId));
 
+      const dialog = screen.getByRole("dialog", { name: "Move bot" });
       expect(
-        screen.getByRole("dialog", { name: "Move to Studio?" }),
-      ).toBeTruthy();
+        within(dialog).getByRole("button", { name: "Move to" }).textContent,
+      ).toContain("Studio");
       expect(
         useChangeHostDialogStore.getState().byTabId[CHAT_TILE_TAB_ID]?.chat,
       ).toMatchObject({ chatId: CHAT_ARTIFACT.id, sourceHostId: HOST_ID });
     });
 
-    it("keeps the Change host dialog open while a new move starts and is refused", async () => {
+    it("keeps the move dialog open while a new move starts and is refused", async () => {
       openThisChatTab();
       renderChatTile();
       await waitForChatTileLoaded();
@@ -11529,13 +11526,13 @@ describe("<ChatTile />", () => {
           retry: null,
         });
       });
-      expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
+      expect(screen.getByRole("dialog", { name: "Move bot" })).toBeTruthy();
 
       // A refused move leaves no move behind.
       act(() => {
         clearChatLiveMove(EPIC_ID, CHAT_ARTIFACT.id);
       });
-      expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
+      expect(screen.getByRole("dialog", { name: "Move bot" })).toBeTruthy();
     });
 
     it("drops a failed move's banner on Dismiss", async () => {

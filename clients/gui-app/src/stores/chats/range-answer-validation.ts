@@ -133,17 +133,23 @@ function pins(
 export function validateTurnRange(
   range: OpenChatRangeResponse,
   declaration: RangeDeclaration | null,
-): { bodies: TurnBodies; entries: readonly TaggedLedgerEntry[] } | null {
+): {
+  bodies: TurnBodies;
+  entries: readonly TaggedLedgerEntry[];
+  complete: OpenChatRangeResponse;
+} | null {
   const { messages, events, recordTags } = range;
   if (!recordTags || range.heldTurn) return null;
   const bodies = { messages, events, recordTags };
-  if (
-    !exactTags(bodies) ||
-    !validateRangeAnswer(range, declaration, CHAT_SUBSCRIBE_RECORDS_MINOR)
-  )
-    return null;
+  if (!exactTags(bodies)) return null;
+  const complete = validateRangeAnswer(
+    range,
+    declaration,
+    CHAT_SUBSCRIBE_RECORDS_MINOR,
+  );
+  if (!complete) return null;
   const entries = pins(range.omitted ?? [], declaration);
-  return entries && { bodies, entries };
+  return entries && { bodies, entries, complete };
 }
 
 function requestedTags(
