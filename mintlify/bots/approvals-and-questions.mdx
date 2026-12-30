@@ -20,7 +20,7 @@ Read the action and its target before you decide. For a comment on a pull reques
 | --- | --- |
 | **Allow once** | Let the bot do this one thing. |
 | **Allow in this chat** | Let it do the same thing again in this chat without asking. For an edit, that covers any later change to the same files. Agents working with it may not be asked either. |
-| **Always allow** | Let agents do the same thing in this repository from now on. It takes effect as soon as you click. |
+| **Always allow** | Let agents do this exact thing in this repository from now on, in every conversation. It takes effect as soon as you click, and [can reach further than this computer](#how-far-always-allow-reaches). |
 | **Deny…** | Stop the action. You can tell the bot why. |
 
 A card shows only the choices that fit the action. **Allow in this chat** and **Always allow** appear only for requests [Auto](/bots/chat#auto-mode) sent to you, and **Always allow** only for lower-risk ones. For a post to a connected service, the button names the action. A [trigger proposal](/bots/triggers-and-schedules) can offer **Allow** and **Not now**.
@@ -28,6 +28,13 @@ A card shows only the choices that fit the action. **Allow in this chat** and **
 Some requests appear above the message box as **Approval needed** or **File edit approval**, with **Approve** and **Deny**. Expand **Full command** or **Full input** to read all of it. When several are waiting, **Approve all** can leave out the ones that need a closer look.
 
 To see or remove what you allowed, or to change when agents ask, go to [Permissions](/settings/permissions).
+
+### How far Always allow reaches
+
+- **Your own conversations:** the rule usually applies on all your computers. It stays on this computer if the repository has no remote, such as one on GitHub, or if the action names a path on this computer.
+- **A team's bots:** the rule applies to the whole team's conversations with those bots on that computer. Any member who can approve can save one.
+
+In a personal conversation, only the person who started it can choose **Always allow**. To see how far each rule reaches, or to remove one, open [Settings › Permissions › Allowed](/settings/permissions#allowed).
 
 ## Answer a question
 
