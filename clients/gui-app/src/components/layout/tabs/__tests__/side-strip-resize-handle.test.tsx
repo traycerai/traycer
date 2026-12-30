@@ -264,6 +264,16 @@ describe("SideStripResizeHandle", () => {
     expect(handle.getAttribute("aria-valuenow")).toBe("218");
   });
 
+  it("preserves the saved width when a grow key cannot exceed the viewport cap", () => {
+    useSideTabStripStore.setState({ widthPx: 400 });
+    render(<Harness edge="left" minWidthPx={undefined} maxWidthPx={320} />);
+    const handle = screen.getByTestId("side-tab-strip-resize-handle");
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+
+    expect(useSideTabStripStore.getState().widthPx).toBe(400);
+    expect(handle.getAttribute("aria-valuenow")).toBe("320");
+  });
+
   it("nudges from the capped rendered width and announces the result", () => {
     useSideTabStripStore.setState({ widthPx: 400 });
     render(<Harness edge="left" minWidthPx={undefined} maxWidthPx={320} />);

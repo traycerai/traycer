@@ -4,8 +4,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type Dispatch,
-  type SetStateAction,
 } from "react";
 import {
   infiniteQueryOptions,
@@ -106,6 +104,12 @@ function uniqueOptions<T extends BotTriggerScopeOption>(
   return unique;
 }
 
+// The closed GitHub row reads the complete list. A newly opened menu still
+// needs the original cursor to read later pages again.
+type ScopeOptionsPage = ConnectorBindingOptionsResponse & {
+  readonly firstPage?: ConnectorBindingOptionsResponse;
+};
+
 export function scopeOptionsQuery(input: {
   readonly viewer: BotConnectorViewer;
   readonly bot: ConnectorBotKey;
@@ -115,7 +119,7 @@ export function scopeOptionsQuery(input: {
   readonly enabled: boolean;
 }) {
   const { viewer, bot, provider, installKey, scopeKind, enabled } = input;
-  return queryOptions<ConnectorBindingOptionsResponse>({
+  return queryOptions<ScopeOptionsPage>({
     queryKey: botConnectorQueryKeys.options(viewer, bot, {
       provider,
       installKey,
@@ -248,7 +252,7 @@ async function loadLaterPage(input: {
   readonly watch: PageWatch;
   readonly generationRef: { current: number };
   readonly watchRef: { readonly current: PageWatch };
-  readonly setExtra: Dispatch<SetStateAction<ExtraOptionPages>>;
+  readonly onPage: (page: ConnectorBindingOptionsResponse) => void;
   readonly setLoadingMore: (loading: boolean) => void;
   readonly setLaterClosed: (closed: boolean) => void;
   readonly setMoreFailed: (failed: boolean) => void;
@@ -272,9 +276,7 @@ async function loadLaterPage(input: {
     // A stale page, a replaced client, or a refreshed first page is dropped.
     if (!current()) return;
     if (liveSignIn(viewer.client, viewer.signIn) === null) return;
-    input.setExtra((currentExtra) =>
-      appendPage(currentExtra, captured.stamp, answer.page),
-    );
+    input.onPage(answer.page);
   } catch (error) {
     if (!current()) return;
     if (liveSignIn(viewer.client, viewer.signIn) === null) return;
@@ -362,7 +364,8 @@ export function useBotTriggerScopeOptions(input: {
     if (laterClosed) setLaterClosed(false);
   }
   const pageClosed = laterClosed && closedStamp === stamp;
-  const page = query.status === "success" ? query.data : null;
+  const page =
+    query.status === "success" ? (query.data.firstPage ?? query.data) : null;
   const extraCurrent =
     extra.stamp === stamp
       ? extra
@@ -378,39 +381,39 @@ export function useBotTriggerScopeOptions(input: {
     laterClosed: pageClosed,
   });
   const nextPage = status === "ready" ? nextCursor : null;
-  // The closed GitHub row reads the same query. Only a complete list can
-  // tell it which repositories are no longer connected.
-  useEffect(() => {
+  const onPage = (later: ConnectorBindingOptionsResponse): void => {
+    setExtra((current) => appendPage(current, stamp, later));
     if (
       input.provider !== "github" ||
       input.scopeKind !== "repo" ||
-      status !== "ready" ||
       page === null ||
-      page.nextCursor === null ||
-      !extraCurrent.paged ||
-      nextCursor !== null
+      later.nextCursor !== null
     )
       return;
     const cached = queryClient.getQueryState(queryKey);
-    if (cached?.data !== page || cached.dataUpdatedAt !== query.dataUpdatedAt)
+    if (
+      cached === undefined ||
+      cached.data !== query.data ||
+      cached.dataUpdatedAt !== query.dataUpdatedAt
+    )
       return;
-    queryClient.setQueryData(queryKey, {
-      ...page,
-      options: uniqueOptions([...page.options, ...extraCurrent.options]),
-      nextCursor: null,
-    });
-  }, [
-    input.provider,
-    input.scopeKind,
-    status,
-    page,
-    extraCurrent.paged,
-    extraCurrent.options,
-    nextCursor,
-    queryClient,
-    queryKey,
-    query.dataUpdatedAt,
-  ]);
+    // Publishing the summary isn't a first-page refresh. Keep this menu's
+    // pagination stamp so it stays on the last page until it closes.
+    queryClient.setQueryData(
+      queryKey,
+      {
+        ...page,
+        firstPage: page,
+        options: uniqueOptions([
+          ...page.options,
+          ...extraCurrent.options,
+          ...later.options,
+        ]),
+        nextCursor: null,
+      },
+      { updatedAt: query.dataUpdatedAt },
+    );
+  };
   const loadMore = async (): Promise<void> => {
     const cursor = nextPage;
     const origin = liveSignIn(viewer.client, viewer.signIn);
@@ -428,7 +431,7 @@ export function useBotTriggerScopeOptions(input: {
       watch: { client: viewer.client, requestKey, stamp },
       generationRef: pageGenerationRef,
       watchRef: pageWatchRef,
-      setExtra,
+      onPage,
       setLoadingMore,
       setLaterClosed,
       setMoreFailed,

@@ -263,9 +263,9 @@ function nudgeWidth(grow: 1 | -1, cap: number, floor: number): void {
     if (grow === 1) state.setCollapsed(false);
     return;
   }
-  const next =
-    Math.max(floor, Math.min(state.widthPx, cap)) +
-    grow * KEYBOARD_RESIZE_STEP_PX;
+  const width = Math.max(floor, Math.min(state.widthPx, cap));
+  if (grow === 1 && width >= cap) return;
+  const next = width + grow * KEYBOARD_RESIZE_STEP_PX;
   if (next < floor) {
     state.setCollapsed(true);
     return;

@@ -296,7 +296,7 @@ describe("where the bot listens", () => {
     await rowSaying(`${ADDRESS} · only in acme/updated`);
   });
 
-  it("reads further pages on a press", async () => {
+  it("reads later pages again after reopening the repository menu", async () => {
     const server = githubServer([ACME], {
       moreOptions: [{ key: "repo:4", label: "acme/kiosk" }],
     });
@@ -309,6 +309,17 @@ describe("where the bot listens", () => {
     );
 
     await within(menu).findByRole("menuitemcheckbox", { name: "acme/kiosk" });
+    await user.keyboard("{Escape}");
+
+    server.state.moreOptions = [{ key: "repo:4", label: "acme/renamed" }];
+    const reopened = await openRepositories(user, panel, "All repositories");
+    await user.click(
+      await within(reopened).findByRole("menuitem", { name: "Show more" }),
+    );
+    await within(reopened).findByRole("menuitemcheckbox", {
+      name: "acme/renamed",
+    });
+    expect(within(reopened).queryByText("acme/kiosk")).toBeNull();
   });
 
   it("reads a list that didn't load again", async () => {
