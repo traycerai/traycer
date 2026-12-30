@@ -147,12 +147,12 @@ export async function nextFrames(page: Page, count: number): Promise<void> {
 }
 
 /**
- * Resolves once Chrome shows the page as it is now. Chrome aims a press by the
- * last frame it has shown, which can lag animation frames on a loaded runner.
- * After something moved over a board's or page's frame, a press sent sooner
- * lands in that frame. A picture waits for the current one to be shown.
+ * Has Chrome repaint the page as it is now, by taking a picture of it. Chrome
+ * aims a press by a frame it drew, which on a loaded runner can lag animation
+ * frames by 200ms. After something moved over a board's or page's frame, a
+ * press sent at once can still land in that frame.
  */
-export async function waitForScreen(page: Page): Promise<void> {
+export async function waitForRepaint(page: Page): Promise<void> {
   await page.screenshot({
     clip: { x: 0, y: 0, width: 1, height: 1 },
     caret: "initial",

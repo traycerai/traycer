@@ -36,7 +36,7 @@ import {
   wheelsDelivered,
   type Box,
   type Point,
-  waitForScreen,
+  waitForRepaint,
 } from "./support/fixtures.ts";
 import {
   holdAnswers,
@@ -376,7 +376,7 @@ async function showSidebar(page: Page, shown: boolean): Promise<void> {
   await expect(
     page.getByRole("complementary", { name: "Comments sidebar" }),
   ).toHaveCount(shown ? 1 : 0);
-  await waitForScreen(page);
+  await waitForRepaint(page);
 }
 
 /** How far board A's name reaches out of its list, in its page's pixels. */
@@ -930,7 +930,7 @@ test.describe("the box's label", () => {
       expect(await nameOutOfList(page)).toBeGreaterThan(0);
       await waitForViewportSteady(page);
       const drawn = await boxOf(page.locator(BOARD_A_FRAME));
-      await waitForScreen(page);
+      await waitForRepaint(page);
 
       await label(page).click();
 
