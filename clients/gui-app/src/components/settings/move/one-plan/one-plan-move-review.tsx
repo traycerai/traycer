@@ -337,7 +337,10 @@ function VariableChoice(props: {
   const selected = choices.ids.has(row.id) ? "keep" : "personal";
   return (
     <div className="flex flex-col gap-2 px-3.5 py-3">
-      <span id={labelId} className="font-mono font-semibold">
+      <span
+        id={labelId}
+        className={cn("font-semibold", !modelKey && "font-mono")}
+      >
         {row.label}
       </span>
       <div
@@ -375,7 +378,12 @@ function VariableChoice(props: {
             />
             <span className="min-w-0">
               {option.label}
-              <span className="block font-mono text-ui-xs whitespace-pre-wrap text-muted-foreground">
+              <span
+                className={cn(
+                  "block text-ui-xs whitespace-pre-wrap text-muted-foreground",
+                  !modelKey && "font-mono",
+                )}
+              >
                 {option.text}
               </span>
             </span>
