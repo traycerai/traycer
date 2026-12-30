@@ -27,6 +27,7 @@ import {
   hostNotificationOutcomeSchema,
   type HostNotificationKind,
 } from "@traycer/protocol/host/notifications/host-notifications";
+import { epicArtifactKindSchema } from "@traycer/protocol/common/registry";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { sandboxOsSchema } from "@traycer/protocol/host/sandbox-control";
 import {
@@ -1415,16 +1416,12 @@ export type HostNotificationCollabRevokedPayload = z.infer<
   typeof hostNotificationCollabRevokedPayloadSchema
 >;
 
-const collabCommentArtifactTypeSchema = lazySchema(() =>
-  z.enum(["spec", "ticket", "story", "review"]),
-);
-
 export const hostNotificationCollabThreadCreatedPayloadSchema = lazySchema(() =>
   z
     .object({
       kind: z.literal("collab_thread_created"),
       epicId: idSchema,
-      artifactType: collabCommentArtifactTypeSchema,
+      artifactType: epicArtifactKindSchema,
       artifactId: idSchema,
       threadId: idSchema,
       actorName: z.string().min(1).max(200),
@@ -1440,7 +1437,7 @@ export const hostNotificationCollabCommentAddedPayloadSchema = lazySchema(() =>
     .object({
       kind: z.literal("collab_comment_added"),
       epicId: idSchema,
-      artifactType: collabCommentArtifactTypeSchema,
+      artifactType: epicArtifactKindSchema,
       artifactId: idSchema,
       threadId: idSchema,
       actorName: z.string().min(1).max(200),
@@ -1457,7 +1454,7 @@ export const hostNotificationCollabThreadResolvedPayloadSchema = lazySchema(
       .object({
         kind: z.literal("collab_thread_resolved"),
         epicId: idSchema,
-        artifactType: collabCommentArtifactTypeSchema,
+        artifactType: epicArtifactKindSchema,
         artifactId: idSchema,
         threadId: idSchema,
         actorName: z.string().min(1).max(200),
@@ -1473,7 +1470,7 @@ export const hostNotificationCollabThreadDeletedPayloadSchema = lazySchema(() =>
     .object({
       kind: z.literal("collab_thread_deleted"),
       epicId: idSchema,
-      artifactType: collabCommentArtifactTypeSchema,
+      artifactType: epicArtifactKindSchema,
       artifactId: idSchema,
       threadId: idSchema,
       actorName: z.string().min(1).max(200),

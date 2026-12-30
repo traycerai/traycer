@@ -962,6 +962,53 @@ describe("MobilePushRegistration", () => {
     expect(received).toHaveLength(2);
   });
 
+  it("hands a tapped push's recipient on, keeping two taps in order while the stored sign-in is slow to read", async () => {
+    const plugin = fakePlugin({
+      permission: "denied",
+      afterRequest: "denied",
+    });
+    const { push } = controller({
+      plugin,
+      registerResult: OK,
+      removeResult: OK,
+    });
+    const source = new FakeTokenSource();
+    source.emitSignedIn(credentials("user-1", FRESH_BEARER));
+    push.start(source, NO_RESUME);
+    await drain();
+    const stored = await source.get();
+    let release: () => void = () => undefined;
+    const held = new Promise<StoredCredentials | null>((resolve) => {
+      release = () => resolve(stored);
+    });
+    vi.spyOn(source, "get").mockReturnValue(held);
+    const received: unknown[] = [];
+    const bothArrived = new Promise<void>((resolve) => {
+      push.onClick((payload) => {
+        received.push(payload);
+        if (received.length === 2) resolve();
+      });
+    });
+
+    plugin.emitAction({
+      entryId: "entry-1",
+      epicId: "epic-1",
+      chatId: null,
+      recipient: "0123456789abcdef",
+    });
+    plugin.emitAction({ entryId: "entry-2", epicId: "epic-2", chatId: null });
+    release();
+    await bothArrived;
+
+    expect(received).toEqual([
+      expect.objectContaining({
+        feed: { source: "cloud", id: "entry-1" },
+        recipient: "0123456789abcdef",
+      }),
+      expect.objectContaining({ feed: { source: "cloud", id: "entry-2" } }),
+    ]);
+  });
+
   it("holds a press handed to it until the GUI subscribes", () => {
     const { push } = controller({
       plugin: fakePlugin({ permission: "denied", afterRequest: "denied" }),
@@ -2755,6 +2802,33 @@ describe("activationPayloadFromPushData", () => {
         chatId: "ch",
         ...data,
       }),
+    ).toHaveProperty("route", route);
+  });
+
+  it.each([
+    {
+      label: "the artifact at its thread",
+      data: { commentArtifactId: "art-1", commentThreadId: "thread-1" },
+      route: {
+        kind: "artifact",
+        epicId: "ep",
+        artifactId: "art-1",
+        threadId: "thread-1",
+      },
+    },
+    {
+      label: "the task when the thread is missing",
+      data: { commentArtifactId: "art-1" },
+      route: { kind: "epic", epicId: "ep" },
+    },
+    {
+      label: "the task when the artifact is missing",
+      data: { commentThreadId: "thread-1" },
+      route: { kind: "epic", epicId: "ep" },
+    },
+  ])("routes a comment push to $label", ({ data, route }) => {
+    expect(
+      activationPayloadFromPushData({ entryId: "e", epicId: "ep", ...data }),
     ).toHaveProperty("route", route);
   });
 

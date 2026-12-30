@@ -29,6 +29,7 @@ import { refreshConnectorReturns } from "@/components/settings/environment/conne
 import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-connector-settings-client";
 import {
   mountConnectorReturns,
+  offerPagerDuty,
   WIRE_PHASE_ID,
   wireEnvelope,
   wireRefusal,
@@ -104,6 +105,7 @@ function mountPagerDuty(
   role: "editor" | "viewer",
   first: EnvironmentConnectorSummary,
 ) {
+  if (first === NEVER_CONNECTED) offerPagerDuty();
   let pagerDuty = first;
   const harness = mountServiceRows(role, () => [pagerDuty]);
   return {
@@ -262,11 +264,7 @@ describe("PagerDuty's row while its webhook sends nothing", () => {
   });
 
   it("is not hidden by a Connect that failed before the list said connected", async () => {
-    const { harness, change } = mountPagerDuty("editor", {
-      ...disconnectedService("pagerduty"),
-      tools: null,
-      events: { status: "disconnected", installs: [] },
-    });
+    const { harness, change } = mountPagerDuty("editor", NEVER_CONNECTED);
     await mountConnectorReturns(harness, {
       prepare: () => wireRefusal(409, "connector_access_denied", null),
     });

@@ -1,3 +1,4 @@
+import { moveRow } from "@/lib/chats/__tests__/moving-row-fixture";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { postedJumpForChat } from "@/__tests__/posted-transcript-jump";
 import {
@@ -1028,6 +1029,13 @@ describe("TaskPanelBotsTab task search", () => {
     await user.type(searchInput(), "Needle");
     const row = resultNamed(/Needle helper/);
     expect((row as HTMLButtonElement).disabled).toBe(true);
+    expect(within(row).getByText("Couldn't be updated")).toBeTruthy();
+    moveRow(EPIC_ID, BOT_ID);
+    expect(within(row).getByTestId("bot-activity-word").textContent).toBe(
+      "Moving",
+    );
+    expect(within(row).queryByText("Couldn't be updated")).toBeNull();
+    expect((row as HTMLButtonElement).disabled).toBe(true);
     await user.click(row);
     const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     expect(
@@ -1541,6 +1549,11 @@ describe("TaskPanelBotsTab task search over a teammate's bots", () => {
 
     expect(within(result).getByText("Dana's bot · Read-only")).toBeTruthy();
     expect(within(result).queryByTestId("task-panel-not-updated")).toBeNull();
+    moveRow(EPIC_ID, "their-labelled");
+    expect(within(result).getByTestId("bot-activity-word").textContent).toBe(
+      "Moving",
+    );
+    expect(within(result).queryByText("Dana's bot · Read-only")).toBeNull();
   });
 });
 

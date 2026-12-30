@@ -173,6 +173,7 @@ export const CHAT_MESSAGE_FIELD_UNCHANGED: {
   excludedOutside: (a, b) => a.excludedOutside === b.excludedOutside,
   joiningOutside: (a, b) => a.joiningOutside === b.joiningOutside,
   outsideInputs: (a, b) => a.outsideInputs === b.outsideInputs,
+  queuedPrompt: (a, b) => a.queuedPrompt === b.queuedPrompt,
   heldOutside: (a, b) => a.heldOutside === b.heldOutside,
   externalMessage: (a, b) => a.externalMessage === b.externalMessage,
   finishedInTurn: (a, b) => a.finishedInTurn === b.finishedInTurn,

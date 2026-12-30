@@ -1,3 +1,4 @@
+import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import {
   type ArtifactPageAnswer,
   useFirstArtifactPage,
@@ -1351,7 +1352,20 @@ function useArtifactPagePending(
   projected: boolean,
 ) {
   const active = useArtifactIndexSession();
+  const paged = index?.paged ?? null;
+  const stream = paged === null ? active : null;
   const acquiring = use(ArtifactIndexAcquiringContext);
+  const pages = index?.session.pages;
+  const canReadPages = useSyncExternalStore(
+    pages?.store.subscribe ?? noIndexSubscription,
+    () => {
+      const state = pages?.store.getState();
+      return (
+        state?.scope?.current() === true &&
+        (state.status === "loading" || state.status === "ready")
+      );
+    },
+  );
   const unavailable = useMaybeEpicStore(
     (state) => state.accessLost || state.epicDeleted !== null,
     false,
@@ -1369,10 +1383,10 @@ function useArtifactPagePending(
     false,
   );
   const canRead = useSyncExternalStore(
-    active?.store.subscribe ?? noIndexSubscription,
+    stream?.store.subscribe ?? noIndexSubscription,
     () => {
-      if (!active || index?.session !== active) return false;
-      const state = active.store.getState();
+      if (stream === null || index?.session !== stream) return false;
+      const state = stream.store.getState();
       if (!indexCanAnswerLanding(state)) return false;
       const root = indexLevelOf(
         state,
@@ -1389,6 +1403,7 @@ function useArtifactPagePending(
     },
   );
   if (unavailable) return false;
+  if (paged !== null) return canReadPages;
   if (index) return canRead;
   return acquiring || selecting;
 }
@@ -1785,6 +1800,8 @@ function CommentsPanelBodyLive(props: {
   return (
     <CommentSidebarPanel
       epicId={epicId}
+      viewTabId={tabId}
+      tileInstanceId={artifact.instanceId}
       activeArtifactId={artifact.id}
       activeArtifactType={artifact.type}
     />
@@ -2074,7 +2091,7 @@ export function TreePanelActions(props: TreePanelActionsProps) {
   const usesArtifactIndex = index !== null;
   const activeIndex = useArtifactIndexSession();
   const selectsIndexPair = useMaybeEpicStore(
-    (s) => s.artifactRecordMode?.pair === "state2Index1",
+    (s) => taskArtifactModeUsesIndex(s.artifactRecordMode),
     false,
   );
   const indexHeld =
@@ -2799,17 +2816,18 @@ function SidebarBulkDeleteButton(props: {
 
   const removeSelected = async (): Promise<void> => {
     const ids = selection.selectedVisibleIds;
+    const pressed = handle.store.getState();
     if (
       busy.current ||
       props.disabled ||
       ids.length === 0 ||
-      !projectionDisplaysArtifactRecords(handle.store.getState())
+      !projectionDisplaysArtifactRecords(pressed)
     )
       return;
     busy.current = true;
     selection.setDeletePending(true);
     try {
-      const snapshot = handle.store.getState().artifacts;
+      const snapshot = pressed.artifacts;
       const openIdsByRoot = openArtifactsByDeleteRoot(tabId, snapshot, ids);
       const cards = new Map(
         [...openIdsByRoot].map(([root, openIds]) => [

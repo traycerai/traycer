@@ -1,12 +1,16 @@
+import { mergeRefs } from "@/lib/merge-refs";
+import { docFromText } from "./request-question-values";
 import {
   useCallback,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
   type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
@@ -50,6 +54,7 @@ const NOOP = (): void => undefined;
 export function RequestAnswerEditor(props: {
   /** The editor doc from the draft; `null` until the person edits. */
   readonly content: JsonContent | null;
+  readonly editorRef?: RefObject<ComposerPromptEditorHandle | null>;
   /** The answer as plain text: seeds the editor while `content` is `null`. */
   readonly text: string;
   readonly accessibleName: string;
@@ -103,6 +108,7 @@ export function RequestAnswerEditor(props: {
 
 function LiveAnswerEditor(props: {
   readonly content: JsonContent | null;
+  readonly editorRef?: RefObject<ComposerPromptEditorHandle | null>;
   readonly text: string;
   readonly accessibleName: string;
   readonly placeholder: string;
@@ -117,6 +123,10 @@ function LiveAnswerEditor(props: {
     () => props.content ?? docFromText(props.text),
   );
   const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
+  const mergedRef = useMemo(
+    () => mergeRefs(editorRef, props.editorRef),
+    [props.editorRef],
+  );
   // Editor focus governs `isActive` so only the field holding the caret
   // registers as the active composer. Surface focus stays true while focus
   // moves into the portalled mention menu or its filter popover, so Shift+Tab
@@ -208,7 +218,7 @@ function LiveAnswerEditor(props: {
           listboxId={null}
         />
         <ComposerPromptEditor
-          ref={editorRef}
+          ref={mergedRef}
           pickerStore={pickerStore}
           initialContent={initialContent}
           initialSelection={null}
@@ -253,20 +263,6 @@ function isWithinOwnedSurface(
   const element = target instanceof Element ? target : target.parentElement;
   const owner = element?.closest<HTMLElement>("[data-composer-menu-owner]");
   return owner?.getAttribute("data-composer-menu-owner") === surfaceId;
-}
-
-/** Plain text as a composer doc, one paragraph per line. */
-function docFromText(text: string): JsonContent {
-  return {
-    type: "doc",
-    content: text
-      .split(/\r\n?|\n/)
-      .map((line) =>
-        line.length === 0
-          ? { type: "paragraph" }
-          : { type: "paragraph", content: [{ type: "text", text: line }] },
-      ),
-  };
 }
 
 const ATTACHMENT_TYPES = new Set([

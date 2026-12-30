@@ -10,7 +10,7 @@ import {
 } from "@traycer/protocol/framework/ws-protocol";
 import {
   buildConnectionManifest,
-  type ServedMajorsByMethod,
+  type ServedStreamVersionsByMethod,
 } from "@traycer/protocol/framework/capability-manifest";
 import {
   buildIncompatibleReason,
@@ -36,7 +36,7 @@ import {
  */
 export function buildStreamManifest(
   registry: VersionedStreamRpcRegistry,
-  served: ServedMajorsByMethod,
+  served: ServedStreamVersionsByMethod,
 ): ConnectionManifest {
   return buildConnectionManifest(registry, served);
 }

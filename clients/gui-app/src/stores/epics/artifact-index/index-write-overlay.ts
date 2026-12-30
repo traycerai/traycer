@@ -273,14 +273,15 @@ function reparentedIds(overlay: PendingMetadataOverlay): readonly string[] {
 }
 
 /**
- * Whether every row of the level is held, at its latest revision: only then
- * is a row known to be absent from it, and its place among the others known.
+ * Whether every row belonging to the level's total is held at that revision.
+ * This gives an optimistic insertion a coherent order, even in a held level.
  */
 function wholeAndCurrent(level: IndexLevel): boolean {
   if (level.total === null || level.revision === null) return false;
   let next = 0;
+  const basis = level.totalRevision ?? level.revision;
   for (const range of level.ranges) {
-    if (!isHeldRangeCurrent(level, range) || range.start > next) return false;
+    if (range.revision !== basis || range.start > next) return false;
     next = Math.max(next, range.start + range.rows.length);
   }
   return next >= level.total;
@@ -308,12 +309,13 @@ interface InsertedRow {
   readonly row: EpicIndexLevelRow;
 }
 
-/** Lane offsets of loaded rows a move takes out of `level`, ascending. */
+/** Moves withdraw rows everywhere. Only cuts in the total's revision change ranks. */
 function hiddenOffsets(
   level: IndexLevel,
   writes: IndexWrites,
-): readonly number[] {
-  const hidden: number[] = [];
+): { readonly shifted: number[]; readonly hidden: ReadonlySet<number> } {
+  const shifted: number[] = [];
+  const hidden = new Set<number>();
   for (const range of level.ranges) {
     range.rows.forEach((row, index) => {
       if (row.row !== "artifact") return;
@@ -331,11 +333,17 @@ function hiddenOffsets(
       }
       const target = listedPosition(parent.value, row.artifact.relativePath);
       if (!samePosition(target, level.key.position)) {
-        hidden.push(range.start + index);
+        const offset = range.start + index;
+        hidden.add(offset);
+        if (
+          level.totalRevision === undefined ||
+          range.revision === level.totalRevision
+        )
+          shifted.push(offset);
       }
     });
   }
-  return hidden.sort((a, b) => a - b);
+  return { shifted: shifted.sort((a, b) => a - b), hidden };
 }
 
 /**
@@ -401,8 +409,9 @@ export function drawnIndexLevel(
   writes: IndexWrites,
 ): DrawnIndexLevel {
   const moving = writes.overlay.size > 0;
-  const hiddenList = moving ? hiddenOffsets(level, writes) : [];
-  const hidden = new Set(hiddenList);
+  const cuts = moving ? hiddenOffsets(level, writes) : null;
+  const hiddenList = cuts?.shifted ?? [];
+  const hidden = cuts?.hidden ?? new Set<number>();
   const deltas = writes.childDeltas;
   const hiddenBelow = (offset: number): number =>
     hiddenList.filter((cut) => cut < offset).length;
@@ -445,7 +454,9 @@ export function drawnIndexLevel(
       if (entry !== undefined) return { row: entry.row, current: true };
       const laneOffset = levelOffset(offset);
       const at =
-        laneOffset === null ? null : indexLevelRowAt(level, laneOffset);
+        laneOffset === null || hidden.has(laneOffset)
+          ? null
+          : indexLevelRowAt(level, laneOffset);
       if (at === null) return null;
       const row = drawnRow(at.row, writes, deltas);
       return row === at.row ? at : { row, current: at.current };

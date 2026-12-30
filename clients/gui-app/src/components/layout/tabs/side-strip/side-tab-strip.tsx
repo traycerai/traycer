@@ -87,7 +87,8 @@ const NO_DRAG_REGION_CLASS = "[-webkit-app-region:no-drag]";
  *
  * In the phone shell the strip is open or hidden, never a rail, and its toggle
  * puts it away. Its width is the width rule's answer: beside the content, the
- * person's own width as far as the room allows, with a handle to change it.
+ * person's own width as far as the room allows, with a handle to change it; slid
+ * over the content, the drawer's whole width.
  * The foot clears the home indicator when no status bar sits under the strip.
  */
 export function SideTabStrip(props: {
@@ -108,7 +109,9 @@ export function SideTabStrip(props: {
   const collapsed = useSideStripDrawnCollapsed();
   const storedWidthPx = useSideTabStripStore((state) => state.widthPx);
   const mobileRoom = useContext(MobileSidebarRoomContext);
-  const widthPx = mobileRoom === null ? storedWidthPx : mobileRoom.widthPx;
+  const expandedWidth =
+    mobileRoom === null ? storedWidthPx : mobileRoom.widthPx;
+  const width = mobileForm === "hidden" ? "100%" : expandedWidth;
   const collapseOffered = useSideStripCollapseOffered();
   const clearsHomeIndicator = useStripClearsHomeIndicator();
   const variant: SideTabRowVariant = collapsed ? "collapsed" : "expanded";
@@ -152,8 +155,8 @@ export function SideTabStrip(props: {
           onTransitionCancel={widthEasing.settle}
           className={cn(
             "group/strip relative flex h-full min-h-0 shrink-0 flex-col bg-canvas text-canvas-foreground md:bg-transparent",
-            // Docked in the phone shell, the width rule has already fitted it.
-            collapsed || mobileForm === "expanded"
+            // In the phone shell the width rule or the drawer has already fitted it.
+            collapsed || mobileForm !== null
               ? undefined
               : SIDE_STRIP_MAX_WIDTH_CLASS,
             // The rail never gets narrower than the traffic lights need,
@@ -170,7 +173,7 @@ export function SideTabStrip(props: {
             dragClass,
             clearsHomeIndicator && "pb-safe-bottom",
           )}
-          style={{ width: collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : widthPx }}
+          style={{ width: collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : width }}
         >
           <StripNeedsYouScope controller={controller}>
             {/* The pointer crosses these controls on its way to the list, so

@@ -1435,7 +1435,6 @@ describe("useLandingComposerActions", () => {
         placement = result.current.startTaskOnStagedSandbox({
           draftId,
           owner: null,
-          sandboxTeamId: null,
           text: SUBMITTED_PROMPT,
           hand,
         });

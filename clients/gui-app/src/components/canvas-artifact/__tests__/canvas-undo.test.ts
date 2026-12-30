@@ -9,6 +9,7 @@ import {
   FakePeer,
   layout,
   NOTE,
+  NOTE_AND_BOARD,
   openOn,
   type SentFrame,
 } from "./canvas-peer-test-support";
@@ -54,7 +55,7 @@ class Computer {
 
 function open(start: CanvasLayoutSnapshot): { store: Store; peer: FakePeer } {
   const peer = new FakePeer(1, "computer");
-  const store = openOn(peer);
+  const store = openOn(peer, NOTE_AND_BOARD);
   peer.last.snapshot(start, 10, 0);
   return { store, peer };
 }

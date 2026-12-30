@@ -19,7 +19,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import { createArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-stream-session";
 import { EpicSidebarColumn } from "@/components/epic-canvas/sidebar/epic-sidebar-column";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";

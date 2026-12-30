@@ -119,6 +119,7 @@ export interface ComposerToolbarCatalog {
   readonly modelsLoaded: boolean;
   /** Discovery settled without any catalog for this account. */
   readonly modelsFailed: boolean;
+  readonly guestModelsAnswered?: boolean;
   readonly newBotPack?: NewBotPack | null;
   readonly waitingForPack?: boolean;
   readonly newBotRetry?: boolean;
@@ -178,7 +179,13 @@ interface ComposerToolbarDerived {
   readonly selectionHealedForDisplay: boolean;
 }
 
+/** A preview can display the destination catalog but cannot change its remembered picks. */
+export function pickMemoryHost(state: ComposerToolbarState): string | null {
+  return state.previewSettings ? null : state.catalog.hostId;
+}
+
 export interface ComposerToolbarState extends ComposerToolbarDerived {
+  readonly previewSettings?: boolean;
   /** Only a deliberate pick, never catalog normalization or restored memory. */
   readonly onExplicitPick?:
     | ((values: Partial<ChatRunSettings>) => void)
@@ -196,6 +203,13 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
    * effort also wait for their account's catalog before reaching persistence.
    */
   readonly pendingSettingsEmit: boolean;
+  /** Display only, never a model row or evidence of guest capabilities. */
+  readonly handoffLabel: {
+    readonly hostId: string;
+    readonly harnessId: HarnessModelSelection["harnessId"];
+    readonly modelSlug: string;
+    readonly name: string;
+  } | null;
   /**
    * The sandbox this composer's send runs on instead of its host: one staged
    * for a new task, or the resting sandbox a chat's next message wakes;
@@ -472,6 +486,7 @@ export function createComposerToolbarStore(
     const update = (patch: Partial<ComposerToolbarValues>): void => {
       const state = get();
       const values = { ...state.values, ...patch };
+      const handoffLabel = patch.selection ? null : state.handoffLabel;
       const derived = deriveToolbarState(
         values,
         state.catalog,
@@ -518,7 +533,7 @@ export function createComposerToolbarStore(
               (purpose === "setting" || !state.catalog.modelsFailed))))
       ) {
         pendingSettingsLifetime = captureAccountWriteLifetime();
-        set({ values, ...derived, pendingSettingsEmit: true });
+        set({ values, ...derived, handoffLabel, pendingSettingsEmit: true });
         return;
       }
       const { values: releasedValues, derived: releasedDerived } =
@@ -534,6 +549,7 @@ export function createComposerToolbarStore(
       set({
         values: releasedValues,
         ...releasedDerived,
+        handoffLabel,
         pendingSettingsEmit: false,
       });
       const releasedSettings = withoutDefaultAccount(
@@ -554,6 +570,7 @@ export function createComposerToolbarStore(
       onSettingsChange: input.onSettingsChange,
       pendingSettingsEmit: false,
       sandboxRunTarget: null,
+      handoffLabel: null,
       pickDownloading: false,
       onShownPickKept: null,
       modelHeld: false,
@@ -641,7 +658,11 @@ export function createComposerToolbarStore(
         if (state.seedKey === seedKey) return;
         // A seed that names what the box already holds takes nothing from an
         // edit that still waits for its provider's models.
-        if (state.pendingSettingsEmit && seedNamesHeldValues(values, state)) {
+        if (
+          !state.previewSettings &&
+          state.pendingSettingsEmit &&
+          seedNamesHeldValues(values, state)
+        ) {
           seedAccount = accountOf(values);
           set({ seedKey, values });
           return;
@@ -806,7 +827,7 @@ export function createComposerToolbarStore(
 
       setAccountChosen: (chosen) => {
         const state = get();
-        if (state.accountChosen === chosen) return;
+        if (state.previewSettings || state.accountChosen === chosen) return;
         const next = { ...state, accountChosen: chosen };
         set({
           accountChosen: chosen,
@@ -854,7 +875,7 @@ function resolveReleasedToolbarState(input: {
   };
 }
 
-function catalogMatchesSelection(
+export function catalogMatchesSelection(
   catalog: ComposerToolbarCatalog,
   selection: HarnessModelSelection,
 ): boolean {
@@ -1384,6 +1405,7 @@ function sameCatalog(
     // otherwise be skipped here, stranding a deferred emit that never flushes.
     a.modelsLoaded === b.modelsLoaded &&
     a.modelsFailed === b.modelsFailed &&
+    a.guestModelsAnswered === b.guestModelsAnswered &&
     a.defaultsSignedOutAccount === b.defaultsSignedOutAccount &&
     // A pick kept or swapped is a different presented selection: a stage
     // written, or a sandbox's row answering after its catalog, changes

@@ -95,6 +95,15 @@ vi.mock("@/components/chat/chat-lower-dock", async () => {
 vi.mock("@/components/chat/chat-stop-children-dialog", () => ({
   StopChildrenDialog: () => null,
 }));
+vi.mock("../use-chat-clone-offer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../use-chat-clone-offer")>()),
+  useChatCloneOffer: () => ({
+    sourceOwnerUserId: "user-1",
+    sourceTitle: "Review chat",
+    offer: { cloning: false, hasOtherComputer: false, clone: () => undefined },
+  }),
+  useMayMoveChat: () => false,
+}));
 vi.mock("@/components/composer/pool-composer-actions", () => ({
   PoolComposerActions: () => <div data-testid="pool-actions-stub" />,
 }));

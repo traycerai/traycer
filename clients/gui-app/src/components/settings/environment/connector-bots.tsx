@@ -88,7 +88,10 @@ export function ConnectorBotsButton(props: {
   // aren't set up for it, so they don't count here.
   const { configured, named, fold } = githubGroups(usedBy.bots, "");
   const count =
-    configured.length + (fold === null ? named.length : 0) + usedBy.more;
+    configured.length +
+    (fold === null ? named.length : 0) +
+    usedBy.more +
+    (usedBy.onTheirWay?.length ?? 0);
   const unsure = usedBy.configuredOnly && count > 0;
   return (
     <BotCountButton
@@ -187,10 +190,10 @@ interface BotListProps {
  * connector has content of its own.
  */
 export function ConnectorBotList(props: BotListProps): ReactNode {
-  const { bots, more } = props.usedBy;
+  const { bots, more, onTheirWay } = props.usedBy;
   if (props.catalogueId === "atlassian" && bots.length === 0 && more > 0)
     return <JiraBotNames environmentId={props.usedBy.environmentId} />;
-  if (bots.length === 0 && more === 0)
+  if (bots.length === 0 && more === 0 && onTheirWay === undefined)
     return (
       <div className="border-t py-2 text-ui-sm text-muted-foreground">
         No bots yet

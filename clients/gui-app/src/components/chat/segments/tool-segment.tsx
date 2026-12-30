@@ -533,6 +533,7 @@ function GenericToolSegment(props: ToolSegmentProps) {
   const hasError = error !== null && error.length > 0 && !isStopped;
   const isBackgroundComplete =
     (backgroundTask || backgroundOutput !== null) &&
+    endState === null &&
     !isStreaming &&
     !hasError &&
     !isStopped;
