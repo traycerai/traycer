@@ -1139,7 +1139,7 @@ describe("the notices strip: on every tab, not just one", () => {
       window.innerWidth = initialInnerWidth;
     });
 
-    it("draws the notices strip directly above the section Select on a non-default tab, with no pill or strip testid", async () => {
+    it("draws the notices strip under the section Select on a non-default tab, with no pill or strip testid", async () => {
       window.innerWidth = 500;
       const fixture = buildOverviewHostFixture({
         hostId: "host-a",
@@ -1162,17 +1162,15 @@ describe("the notices strip: on every tab, not just one", () => {
       expect(screen.queryByTestId("host-overview-update-pill")).toBeNull();
       expect(screen.queryByTestId("host-overview-update-strip")).toBeNull();
       const select = screen.getByTestId("host-overview-tab-select");
-      // The strip sits directly above the Select in DOM order: the strip
-      // PRECEDES the Select node.
       expect(
-        notices.compareDocumentPosition(select) &
+        select.compareDocumentPosition(notices) &
           Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
     });
   });
 });
 
-describe("the update card lives in the notices strip, above the tabs, independent of which one is active", () => {
+describe("the update card lives in the notices strip, independent of which one is active", () => {
   it("shows 'Updated to vX' with no particular tab required, and clears it after HOST_UPDATE_COMPLETE_ACKNOWLEDGE_MS", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const fixture = buildOverviewHostFixture({

@@ -358,9 +358,13 @@ export const hostEffectiveSettingsReadV11 = defineRpcContract({
   method: "host.effectiveSettings.read",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: hostEffectiveSettingsReadRequestSchema,
-  responseSchema: hostEffectiveSettingsSnapshotSchemaV10.extend({
-    telemetry: hostEffectiveTelemetrySchema.omit({ openCodeKeyWitness: true }),
-  }),
+  responseSchema: lazySchema(() =>
+    hostEffectiveSettingsSnapshotSchemaV10.extend({
+      telemetry: hostEffectiveTelemetrySchema.omit({
+        openCodeKeyWitness: true,
+      }),
+    }),
+  ),
 });
 
 export const hostEffectiveSettingsReadV12 = defineRpcContract({

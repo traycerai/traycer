@@ -120,6 +120,7 @@ describe("Host overview tabs and header", () => {
         onSelectTab={onSelectTab}
         isMobile={false}
         badges={NO_HOST_OVERVIEW_TAB_BADGES}
+        notices={null}
         bodies={bodies([])}
       />,
     );

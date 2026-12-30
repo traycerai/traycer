@@ -1,5 +1,6 @@
 export const authMutationKeys = {
   verifyHostKey: (hostId: string) => ["auth", "verifyHostKey", hostId] as const,
+  keepLocal: (hostId: string) => ["auth", "keep-local", hostId] as const,
   claimTeamComputer: (environmentId: string) =>
     ["auth", "claimTeamComputer", environmentId] as const,
   revalidateContextAfterInvalidation: (userId: string | null) =>

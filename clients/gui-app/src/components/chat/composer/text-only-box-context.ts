@@ -1,8 +1,8 @@
 import { createContext } from "react";
 
 /**
- * The message box below takes text only: typing, editing, the caret and
- * queueing what it holds. Its other controls are drawn where they always are,
- * and none of them responds (`useTextOnlyAllowList`).
+ * The message box below takes text only. Its editor, the button that queues
+ * what the editor holds, a Send that says why it is off, and the controls of
+ * an existing call respond as allowed by `useTextOnlyAllowList`.
  */
 export const TextOnlyBoxContext = createContext(false);
