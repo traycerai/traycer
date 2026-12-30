@@ -100,7 +100,7 @@ export function useDraftInventoryActions(
   const navigate = useNavigate();
   const binding = useHostBinding();
   const surfaceClient = useHostClientForHostId(hostId);
-  const { mutate: removeFromPool } = useDeletePoolDraft();
+  const { mutateAsync: removeFromPool } = useDeletePoolDraft();
   const takeWritePress = useWritePress();
   const { copyWith } = useClipboardCopy({
     resetMs: 1500,
@@ -178,18 +178,16 @@ export function useDraftInventoryActions(
         if (!undoOffered) toast("Deleted");
       };
       if (isPoolDraftRow(row)) {
-        removeFromPool(
-          {
-            draftId: row.id,
-            landing: row.kind === "landing",
-            press,
-            clearMirror: capturePoolDraftMirrorDeletion(row),
+        void removeFromPool({
+          draftId: row.id,
+          landing: row.kind === "landing",
+          press,
+          clearMirror: capturePoolDraftMirrorDeletion(row),
+        }).then(
+          (deleted) => {
+            if (deleted && !writePressEnded(press)) recordDelete(false);
           },
-          {
-            onSuccess: (deleted) => {
-              if (deleted && !writePressEnded(press)) recordDelete(false);
-            },
-          },
+          () => undefined,
         );
         return;
       }

@@ -113,11 +113,24 @@ const disk = vi.hoisted(() => ({
   failSyncAfterRenameTo: null as string | null,
   failSyncAt: null as string | null,
   failRenameTo: null as string | null,
+  failStagedReadPath: null as string | null,
+  stagedReadCount: 0,
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      if (
+        String(args[0]) === disk.failStagedReadPath &&
+        ++disk.stagedReadCount === 2
+      ) {
+        throw Object.assign(new Error("EIO: simulated staged sidecar read"), {
+          code: "EIO",
+        });
+      }
+      return actual.readFile(...args);
+    },
     open: async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args);
       const sync = handle.sync.bind(handle);
@@ -751,6 +764,8 @@ describe("downloadAndStageHost", () => {
     disk.failSyncAfterRenameTo = null;
     disk.failSyncAt = null;
     disk.failRenameTo = null;
+    disk.failStagedReadPath = null;
+    disk.stagedReadCount = 0;
     updateOriginMock.byDesktop = false;
     heldVersionMock.value = null;
     stageFloorMock.failure = null;
@@ -1610,6 +1625,59 @@ describe("downloadAndStageHost", () => {
         });
         await expectUntouchedStage();
       });
+    },
+  );
+
+  it("preserves a newer canonical stage when its sidecar read fails at the locked download decision", async () => {
+    await writeInstall("1.0.0", {});
+    let started = (): void => undefined;
+    let release = (): void => undefined;
+    const downloading = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const run = stageFrom(null, "1.5.0", () => started(), gate);
+    await downloading;
+    await writeUnreadableStage("1.6.0");
+    // Let reconciliation read it. Only the locked promotion read fails.
+    disk.failStagedReadPath = join(stagedDirFor(ENV), "staged.json");
+    release();
+
+    await expect.soft(run).rejects.toMatchObject({ code: "EIO" });
+    disk.failStagedReadPath = null;
+    expect((await readHostStagedRecordAt(stagedDirFor(ENV)))?.stageId).toBe(
+      "unreadable-stage",
+    );
+  });
+
+  it.each(["before", "during"])(
+    "keeps the stage if install recovery becomes unreadable %s a download",
+    async (when) => {
+      const installed = await writeInstall("1.0.0", {});
+      await stageFrom(null, "1.5.0", () => undefined, null);
+      const stage = snapshotTree(stagedDirFor(ENV));
+      const aside = `${installDirFor(ENV)}.old-1000`;
+      const damageInstall = () => {
+        rmSync(installed.executablePath);
+        mkdirSync(aside);
+        writeFileSync(join(aside, "install.json"), "{}");
+      };
+      if (when === "before") damageInstall();
+      const onDownloadStart = vi.fn(() => {
+        if (when === "during") damageInstall();
+      });
+      const versions = ["1.5.0", "1.6.0"].map((version) => ({
+        version,
+        yanked: false,
+      }));
+      await expect(
+        downloadAutomatic("1.6.0", versions, { onDownloadStart }),
+      ).rejects.toMatchObject({ code: "E_HOST_INSTALL_RECORD_INVALID" });
+      expect(onDownloadStart).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+      expect(snapshotTree(stagedDirFor(ENV))).toEqual(stage);
+      expect(readFileSync(join(aside, "install.json"), "utf8")).toBe("{}");
     },
   );
 

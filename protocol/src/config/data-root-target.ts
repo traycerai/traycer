@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import type { Stats } from "node:fs";
+import type { BigIntStats, Stats } from "node:fs";
 import {
   chmod,
   lstat,
@@ -8,6 +8,7 @@ import {
   realpath,
   rmdir,
 } from "node:fs/promises";
+import type { CapturedRoot } from "./data-migration-contracts";
 import { basename, dirname, join, parse, resolve } from "node:path";
 import {
   dataRootPathsOverlap,
@@ -43,12 +44,42 @@ export type DataRootTargetRefusalCode =
   | "acl-not-established";
 
 export type DataRootTargetResult =
-  | { readonly ok: true; readonly root: string; readonly created: boolean }
+  | {
+      readonly ok: true;
+      readonly root: string;
+      readonly created: boolean;
+      /** Captured before preparing permissions on a newly created destination. */
+      readonly createdRoot?: CapturedRoot;
+    }
   | {
       readonly ok: false;
       readonly code: DataRootTargetRefusalCode;
       readonly reason: string;
     };
+
+export function createdRootIdentity(
+  path: string,
+  stats: BigIntStats,
+): CapturedRoot {
+  return { path, volumeId: String(stats.dev), directoryId: String(stats.ino) };
+}
+
+/** Cleanup is best effort. rmdir itself refuses a folder that gained content. */
+export async function removeEmptyCreatedRoot(
+  root: CapturedRoot,
+): Promise<void> {
+  try {
+    const stats = await lstat(root.path, { bigint: true });
+    if (
+      stats.isDirectory() &&
+      String(stats.dev) === root.volumeId &&
+      String(stats.ino) === root.directoryId
+    )
+      await rmdir(root.path);
+  } catch {
+    // Keep any folder we cannot identify or remove safely.
+  }
+}
 
 /** What a Windows volume/ancestor probe reports for one path. */
 export interface WindowsVolumeProbe {
@@ -207,24 +238,23 @@ export async function preparePrivateDataRoot(input: {
       if (errorCode(error) !== "EEXIST") throw error;
     }
   }
-  if (!created) {
-    const existing = await lstat(target);
-    if (existing.isSymbolicLink()) {
-      return refuse(
-        "unsupported-reparse-point",
-        "the folder is a link or junction",
-      );
-    }
-    if (!existing.isDirectory()) {
-      return refuse("not-a-directory", "the path exists and is not a folder");
-    }
-    if ((await readdir(target)).length > 0) {
-      return refuse(
-        "populated",
-        "the folder is not empty; choose a new or empty folder dedicated to Traycer",
-      );
-    }
+  const stats = await lstat(target, { bigint: true });
+  if (stats.isSymbolicLink()) {
+    return refuse(
+      "unsupported-reparse-point",
+      "the folder is a link or junction",
+    );
   }
+  if (!stats.isDirectory()) {
+    return refuse("not-a-directory", "the path exists and is not a folder");
+  }
+  if (!created && (await readdir(target)).length > 0) {
+    return refuse(
+      "populated",
+      "the folder is not empty; choose a new or empty folder dedicated to Traycer",
+    );
+  }
+  const createdRoot = created ? createdRootIdentity(target, stats) : null;
   let aclRefusal: DataRootTargetResult | null;
   try {
     aclRefusal = evaluateWindowsPrivateAcl(
@@ -238,11 +268,15 @@ export async function preparePrivateDataRoot(input: {
     );
   }
   if (aclRefusal !== null) {
-    // Only a folder this call created is removed; it is still empty.
-    if (created) await rmdir(target).catch(() => undefined);
+    if (createdRoot !== null) await removeEmptyCreatedRoot(createdRoot);
     return aclRefusal;
   }
-  return { ok: true, root: target, created };
+  return {
+    ok: true,
+    root: target,
+    created,
+    ...(createdRoot === null ? {} : { createdRoot }),
+  };
 }
 
 /**

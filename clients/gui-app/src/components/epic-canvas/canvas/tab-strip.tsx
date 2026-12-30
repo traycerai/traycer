@@ -189,6 +189,7 @@ import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { resolveAbsolutePath } from "@/lib/path/cross-platform-path";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import {
+  canRenameTerminalTab,
   terminalTabUsesLegacyReads,
   useTerminalTabControl,
   type TerminalTabControl,
@@ -1049,7 +1050,7 @@ function useTabRenameControl(args: {
   const rename = useInlineRename({
     value: displayTitle,
     canEdit: canRename && !renameBlocked,
-    isBlocked,
+    isBlocked: () => (isTerminalTab && !canRename) || isBlocked(),
     onCommit: handleRename,
     editor,
   });
@@ -1071,10 +1072,7 @@ function canRenameCanvasTab(
   if (!isOpenableEpicNodeKind(tab.type) && tab.type !== "terminal") {
     return false;
   }
-  if (terminalControl === null || terminalControl.mode === "legacy") {
-    return true;
-  }
-  return terminalControl.mode === "capable" && terminalControl.canMutate;
+  return canRenameTerminalTab(terminalControl);
 }
 
 function useTabDragDisabled(): boolean {

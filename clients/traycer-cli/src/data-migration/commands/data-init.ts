@@ -1,4 +1,5 @@
-import { lstat, readdir, rmdir } from "node:fs/promises";
+import { removeEmptyCreatedRoot } from "@traycer/protocol/config/data-root-target";
+import { lstat, readdir } from "node:fs/promises";
 import {
   acquireMigrationCoordinatorLock,
   MigrationAdmissionError,
@@ -174,7 +175,8 @@ export async function dataInit(
           });
         } catch (error) {
           // Leave nothing behind but what this command made and left empty.
-          if (prepared.created) await removeIfEmpty(prepared.root);
+          if (prepared.createdRoot !== undefined)
+            await removeEmptyCreatedRoot(prepared.createdRoot);
           throw error;
         }
         return ok(
@@ -259,13 +261,5 @@ async function populated(path: string): Promise<boolean> {
     if (isErrnoException(error) && error.code === "ENOENT") return false;
     // Unreadable is not proof of absence.
     return true;
-  }
-}
-
-async function removeIfEmpty(path: string): Promise<void> {
-  try {
-    if ((await readdir(path)).length === 0) await rmdir(path);
-  } catch {
-    // Best effort: an empty private folder left behind is harmless.
   }
 }

@@ -1234,7 +1234,7 @@ describe("ChatSessionRegistry", () => {
     expect(registry.peek("epic-1", "chat-a", HOST)).toBe(leased.handle);
   });
 
-  it("notifies subscribers when sessions appear and expire", () => {
+  it("notifies subscribers when sessions appear, lose demand and expire", () => {
     const registry = new ChatSessionRegistry({
       idleTtlMs: TTL_MS,
       maxWarmSessions: WARM_CAP,
@@ -1249,8 +1249,9 @@ describe("ChatSessionRegistry", () => {
     expect(listener).toHaveBeenCalledTimes(1);
 
     registry.release("epic-1", "chat-1", HOST);
-    vi.advanceTimersByTime(TTL_MS);
     expect(listener).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(TTL_MS);
+    expect(listener).toHaveBeenCalledTimes(3);
 
     unsubscribe();
     registry.acquire(
@@ -1258,7 +1259,7 @@ describe("ChatSessionRegistry", () => {
       () => createHandle("epic-2", "chat-2").handle,
     );
     registry.disposeAll();
-    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenCalledTimes(3);
   });
 
   it("membershipIdsForHost lists session keys of that host only", () => {
