@@ -148,19 +148,20 @@ export async function readSandboxListForPress(
 
 // A reverted fetch can return the old cache entry or reject. In either
 // case only the replacement started for this exact read can answer for it.
-function followSandboxListReplacement(
-  result: Promise<SandboxListResponse | null>,
+export async function followSandboxListReplacement<T>(
+  result: Promise<T>,
   pending: Promise<unknown> | undefined,
 ) {
   const replacement = () => pending && retiredReads.get(pending)?.replacement;
-  return result.then(
-    (answer) => replacement() ?? answer,
-    (error: unknown) => {
-      const next = replacement();
-      if (!next) throw error;
-      return next;
-    },
-  );
+  let answer: T;
+  try {
+    answer = await result;
+  } catch (error) {
+    const next = replacement();
+    if (!next) throw error;
+    return next;
+  }
+  return replacement() ?? answer;
 }
 
 export function sandboxListReadAfter(

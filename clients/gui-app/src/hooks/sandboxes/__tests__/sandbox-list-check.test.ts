@@ -16,6 +16,11 @@ import {
   makeService,
   setupAuthServiceLifecycleFixture,
 } from "@/lib/auth/__tests__/auth-service-lifecycle.fixture";
+import { sandboxDetailsProvider } from "@/lib/sandboxes/sandbox-details-provider";
+import {
+  beginEnvironmentCloudOperation,
+  beginEnvironmentCloudAnswers,
+} from "@/hooks/environment/use-environment-cloud";
 import { harness } from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
 import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
 import {
@@ -650,6 +655,55 @@ it.each(["sign-out", "another account", "new sign-in"])(
     expect(finish).toHaveBeenLastCalledWith(2, "discard");
     expect(client.isFetching()).toBe(0);
     expect(send).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each(["load", "export"])(
+  "uses the replacement observation for a Details %s",
+  async (action) => {
+    const { client, options, start, rotate, send } = await reader();
+    vi.useFakeTimers();
+    await start();
+    onTestFinished(
+      new QueryObserver(client, options).subscribe(() => undefined),
+    );
+    const load = () =>
+      sandboxDetailsProvider(
+        { environmentId: "env-personal", kind: "sandbox", key: row.id },
+        {
+          auth: null,
+          environmentCloud: beginEnvironmentCloudOperation(null, () =>
+            Promise.resolve(),
+          ),
+          environmentAnswers: beginEnvironmentCloudAnswers(null),
+          queryClient: client,
+        },
+      );
+    send.mockResolvedValue(response(seed, null));
+    const entry = action === "export" ? await load() : null;
+    if (!entry) vi.setSystemTime(Date.now() + 1000);
+    const started = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<SandboxListExchange>();
+    const before = send.mock.calls.length;
+    send
+      .mockImplementationOnce(async () => {
+        await rotate();
+        return response(seed, null);
+      })
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return held.promise;
+      });
+    const result = entry ? entry.exportDiagnostics() : load();
+    const expected = expect(result).resolves.toMatchObject({
+      title: "renamed",
+    });
+    await started.promise;
+    held.resolve(
+      response({ sandboxes: [{ ...row, displayName: "renamed" }] }, null),
+    );
+    await expected;
+    expect(send).toHaveBeenCalledTimes(before + 2);
   },
 );
 
