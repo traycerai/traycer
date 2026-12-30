@@ -1,3 +1,5 @@
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -114,10 +116,14 @@ declare global {
   interface Window {
     __landingSandboxSetupStart?: {
       readonly snapshot: () => FixtureProbe;
+      readonly hideCall: () => void;
     };
   }
 }
 
+const callPreview = new URLSearchParams(window.location.search).has(
+  "callPreview",
+);
 const mode =
   new URLSearchParams(window.location.search).get("mode") === "resubmit"
     ? "resubmit"
@@ -375,7 +381,9 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) => {
 async function installAndRehydrateDraft(): Promise<void> {
   const installed = useLandingDraftStore.getState().installLandingDraft({
     id: DRAFT_ID,
-    content: draftContent,
+    content: callPreview
+      ? { type: "doc", content: [{ type: "paragraph" }] }
+      : draftContent,
     selection: null,
     lastTouchedAt: Date.now(),
     settings: mode === "resubmit" ? resubmitSettings : PICKED_SETTINGS,
@@ -383,7 +391,7 @@ async function installAndRehydrateDraft(): Promise<void> {
     closed: false,
     returnedSandbox: null,
     namedHostId: null,
-    sandboxSetupFixFile: FIX_SOURCE,
+    ...(callPreview ? {} : { sandboxSetupFixFile: FIX_SOURCE }),
     durability: "saved",
   });
   if (!installed) throw new Error("Fixture landing draft did not install");
@@ -401,26 +409,48 @@ async function installAndRehydrateDraft(): Promise<void> {
   const restored = useLandingDraftStore
     .getState()
     .drafts.find((draft) => draft.id === DRAFT_ID);
-  if (restored === undefined || restored.sandboxSetupFixFile === undefined)
+  if (
+    restored === undefined ||
+    (!callPreview && restored.sandboxSetupFixFile === undefined)
+  )
     throw new Error("Fixture landing draft did not rehydrate");
 }
 
 await installAndRehydrateDraft();
-useStagedSandboxStore.getState().stage(landingDraftOwnSurfaceKey(DRAFT_ID), {
-  kind: "new",
-  configuration: { kind: "personal" },
-  shape: {
-    os: "linux",
-    cpus: 2,
-    memoryMb: 4096,
-    diskMb: null,
-    region: "us-east",
-    idleMinutes: 30,
-    destroyAfterRestingMinutes: null,
-  },
-  name: "",
-  wakeString: null,
-});
+if (!callPreview)
+  useStagedSandboxStore.getState().stage(landingDraftOwnSurfaceKey(DRAFT_ID), {
+    kind: "new",
+    configuration: { kind: "personal" },
+    shape: {
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: null,
+      region: "us-east",
+      idleMinutes: 30,
+      destroyAfterRestingMinutes: null,
+    },
+    name: "",
+    wakeString: null,
+  });
+
+if (callPreview) {
+  useLayoutStore.getState().setRegionValues("call", {
+    shown: new URLSearchParams(window.location.search).has("hideCall")
+      ? "hidden"
+      : "shown",
+  });
+  useVoiceSessionStore.setState({
+    availability: "live",
+    driver: {
+      start: () => undefined,
+      startLanding: (id) =>
+        useVoiceSessionStore.getState().sessionConnecting(id, "the bot"),
+      end: () => useVoiceSessionStore.getState().sessionRefused("unavailable"),
+      setMuted: () => undefined,
+    },
+  });
+}
 
 function landingWorkspaceControls(disabled: boolean): ReactNode {
   return (
@@ -532,6 +562,8 @@ export function FixtureApp(): ReactNode {
   useEffect(() => {
     window.__landingSandboxSetupStart = {
       snapshot: probeSnapshot,
+      hideCall: () =>
+        useLayoutStore.getState().setRegionValues("call", { shown: "hidden" }),
     };
   }, []);
   return <RouterProvider router={router} />;

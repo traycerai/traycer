@@ -369,3 +369,42 @@ test("a phone releases Stop clearance when the first turn ends without voice", a
   await expect(model).toBeVisible();
   expect((await boxOf(model)).x).toBeCloseTo(idle.x, 1);
 });
+
+for (const width of [1280, 390]) {
+  test(`an unsent landing box shows Call beside Send at ${String(width)}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`${fixture("landing-sandbox-setup-start")}?callPreview=1`);
+    const box = page.locator(BOX);
+    const call = box.getByTestId("composer-call");
+    const sendButton = box.getByRole("button", { name: "Send" });
+    await expect(call).toBeVisible();
+    await expect(call).toBeEnabled();
+    await expect(sendButton).toBeVisible();
+    await expect(sendButton).toBeDisabled();
+    await expectUsable(page, [call]);
+    const callBox = await boxOf(call);
+    const sendBox = await boxOf(sendButton);
+    expect(callBox.x + callBox.width).toBeLessThanOrEqual(sendBox.x);
+    await call.click();
+    await expect(page.getByTestId("composer-call-end")).toBeVisible();
+    await page.getByTestId("composer-call-end").click();
+    await expect(page.getByTestId("voice-outcome-line")).toHaveText(
+      "Call did not start. Try again in a moment.",
+    );
+
+    await page.getByTestId("voice-outcome-dismiss").click();
+    await page.evaluate("window.__landingSandboxSetupStart.hideCall()");
+    await expect(sendButton).toBeVisible();
+    await expect(call).toHaveCount(0);
+    const model = box.getByRole("button", { name: "GPT-6.1-Sol" });
+    await expect(model).toBeVisible();
+    const modelBox = await boxOf(model);
+    const hiddenSend = await boxOf(sendButton);
+    const gap = hiddenSend.x - (modelBox.x + modelBox.width);
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThan(hiddenSend.width / 2);
+    await expectNoSidewaysScroll(page);
+  });
+}

@@ -18,6 +18,7 @@ import { CallLevelDot } from "@/components/layout/voice/call-level-dot";
 import { CallVoiceNotice } from "@/components/layout/voice/call-voice-notice";
 import {
   ComposerCallContext,
+  LandingComposerCallContext,
   OpeningBotBoxContext,
 } from "@/components/layout/voice/composer-call-context";
 import {
@@ -83,14 +84,23 @@ export function SampleCallButton(): ReactNode {
 export function ComposerCallButton(): ReactNode {
   const target = use(ComposerCallContext);
   const opening = use(OpeningBotBoxContext);
+  const landing = use(LandingComposerCallContext);
   const oneRow = use(ComposerFocusLayoutContext);
   const voice = useVoiceSessionStore(
     (state) => state.availability === "live" && state.driver !== null,
   );
   const candidate = target ?? opening;
-  if (oneRow || !voice || candidate === null) return null;
+  if (oneRow || !voice) return null;
+  if (landing !== null)
+    return (
+      <CallButton
+        botName="the bot"
+        press={landing.enabled ? landing.press : null}
+      />
+    );
+  if (candidate === null) return null;
   return candidate === "draft" ? (
-    <CallButton call={null} />
+    <CallButton botName={null} press={null} />
   ) : (
     <TargetCallButton target={candidate} />
   );
@@ -102,26 +112,32 @@ function TargetCallButton(props: { readonly target: CallTarget }): ReactNode {
   const availability = useCallAvailability(props.target);
   const botName = useCalledBotName(props.target.chatId);
   if (target !== null && availability === "ready")
-    return <CallButton call={{ target, botName }} />;
+    return (
+      <CallButton
+        botName={botName}
+        press={() =>
+          useVoiceSessionStore.getState().driver?.start(target, botName)
+        }
+      />
+    );
   return opening !== null && availability !== "hidden" ? (
-    <CallButton call={null} />
+    <CallButton botName={null} press={null} />
   ) : null;
 }
 
 function CallButton({
-  call,
+  botName,
+  press,
 }: {
-  readonly call: {
-    readonly target: CallTarget;
-    readonly botName: string;
-  } | null;
+  readonly botName: string | null;
+  readonly press: (() => void) | null;
 }): ReactNode {
   const { ref, drawn } = useCallRegion();
   if (!drawn) return null;
   return (
     <TooltipWrapper
       label={
-        call === null ? "Call" : `Call ${call.botName}. Costs credits while on.`
+        botName === null ? "Call" : `Call ${botName}. Costs credits while on.`
       }
       side="top"
       sideOffset={undefined}
@@ -129,18 +145,11 @@ function CallButton({
     >
       <ComposerCallTrigger
         ref={ref}
-        aria-label={call === null ? "Call" : `Call ${call.botName}`}
+        aria-label={botName === null ? "Call" : `Call ${botName}`}
         data-testid="composer-call"
         className="disabled:pointer-events-none"
-        disabled={call === null}
-        onClick={
-          call === null
-            ? undefined
-            : () =>
-                useVoiceSessionStore
-                  .getState()
-                  .driver?.start(call.target, call.botName)
-        }
+        disabled={press === null}
+        onClick={press ?? undefined}
       />
     </TooltipWrapper>
   );
