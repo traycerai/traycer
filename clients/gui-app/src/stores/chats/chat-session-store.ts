@@ -4550,9 +4550,7 @@ export function recoverableSend(
   const { restore, wireContent, ...sentWith } = content;
   return {
     ...sentWith,
-    ...(reason === null && !send.spoken
-      ? { unconfirmedActionId: send.clientActionId }
-      : {}),
+    ...(reason === null ? { unconfirmedActionId: send.clientActionId } : {}),
     content: wireContent,
     restoreContent: restore?.content ?? wireContent,
     browserAnnotations: restoreAnnotationsOf(restore),
@@ -8443,6 +8441,27 @@ function buildChatSessionStore(
       return true;
     };
 
+    // A refusal settles its action id. Publish the replacement while the
+    // same message recovery still owns the row, before sending any bytes.
+    const saveRetryAction = (
+      offer: UnsentMessage,
+      previousId: string | undefined,
+      clientActionId: string,
+    ): UnsentMessage | null => {
+      if (
+        offer.editing ||
+        offer.unconfirmedActionId !== previousId ||
+        !unsentOfferCurrent(offer)
+      )
+        return null;
+      const next = {
+        ...offer,
+        reason: null,
+        unconfirmedActionId: clientActionId,
+      };
+      return keepUnsentMessage(next) && unsentOfferCurrent(next) ? next : null;
+    };
+
     const sendUnsent = (
       messageId: string,
       content: SendableContent,
@@ -8468,10 +8487,14 @@ function buildChatSessionStore(
         );
       }
       const message = readUnsentMessage(messageId);
-      if (message === null) return false;
+      if (
+        !message?.unconfirmedActionId ||
+        (!resent && !unsentOfferCurrent(message))
+      )
+        return false;
       const sent = dispatchMessage({
         originalSentAt: message.sentAt,
-        clientActionId: message.unconfirmedActionId ?? uuidv4(),
+        clientActionId: message.unconfirmedActionId,
         messageId,
         content,
         attachments: [
@@ -8579,14 +8602,9 @@ function buildChatSessionStore(
             if (!current()) return false;
             // A refused send gets a fresh wire ID. Save it under the recovery
             // grant before dispatch so a restart can check this attempt.
-            if (
-              !pending &&
-              saved &&
-              !saved.spoken &&
-              !saved.unconfirmedActionId
-            ) {
-              saved = { ...saved, reason: null, unconfirmedActionId: uuidv4() };
-              if (!keepUnsentMessage(saved) || !current()) return false;
+            if (!pending && saved && !saved.unconfirmedActionId) {
+              saved = saveRetryAction(saved, undefined, uuidv4());
+              if (!saved || !current()) return false;
             }
             return sendUnsent(messageId, content, true);
           }, offer);
@@ -8637,7 +8655,7 @@ function buildChatSessionStore(
      */
     const keepUnsent = (
       send: Omit<UnsentMessage, "userId" | "hostId" | "epicId" | "chatId">,
-    ): void => {
+    ): boolean => {
       const saved = keepUnsentMessage({
         ...send,
         userId: options.userId,
@@ -8646,6 +8664,7 @@ function buildChatSessionStore(
         chatId: options.chatId,
       });
       if (saved) observeDesktopChatDraftSends(chatDraftScope, [send.messageId]);
+      return saved;
     };
 
     /**
@@ -8655,8 +8674,9 @@ function buildChatSessionStore(
     const spokenWhileAway = new Map<string, SendableContent>();
     const keepSpokenMessage = (input: SendChatSessionMessageInput): void => {
       const messageId = uuidv4();
-      keepUnsent({
+      const saved = keepUnsent({
         messageId,
+        unconfirmedActionId: uuidv4(),
         content: input.content,
         spoken: true,
         restoreContent: input.content,
@@ -8670,6 +8690,7 @@ function buildChatSessionStore(
         sentAt: Date.now(),
         reason: null,
       });
+      if (!saved) return;
       const { transcriptBaselineEpoch, connectionEpoch } = get();
       if (!canSendAction(get) || transcriptBaselineEpoch !== connectionEpoch) {
         spokenWhileAway.set(messageId, input.content);
@@ -16476,7 +16497,7 @@ function buildChatSessionStore(
 
     const abandonAllHashOnlyRecoveries = (reason: string): void => {
       for (const recovery of Object.values(get().hashOnlyRecoveries)) {
-        abandonHashOnlyRecovery(recovery, reason, true);
+        abandonHashOnlyRecovery(recovery, reason, "closing");
       }
       // No return value any more. This used to hand the caller the prompts it
       // could not slot, so disposal could stash them - which covered only the
@@ -16500,12 +16521,13 @@ function buildChatSessionStore(
     const abandonHashOnlyRecovery = (
       recovery: HashOnlyRecoveryState,
       reason: string,
-      closing: boolean,
+      outcome: "closing" | "failed" | "preserved",
     ): void => {
       const state = get();
       if (!Object.hasOwn(state.hashOnlyRecoveries, recovery.clientActionId))
         return;
       const alreadyRecorded =
+        outcome === "preserved" ||
         messageDeliveryNames(state.messageDelivery, recovery.messageId) ||
         keepUnsentRecovery(recovery, reason);
       const mainDisplaced =
@@ -16514,7 +16536,7 @@ function buildChatSessionStore(
         settleDesktopChatDraftSend(chatDraftScope, recovery.messageId, false);
       const restore = withDisplacedCustody(recovery.restore, mainDisplaced);
       const mainKeptPrompt =
-        closing &&
+        outcome === "closing" &&
         consumeMainDraftHandBack(
           recovery.messageId,
           recovery.clientActionId,
@@ -16692,12 +16714,15 @@ function buildChatSessionStore(
     const runHashOnlyInlineRetry = async (
       recovery: HashOnlyRecoveryState,
     ): Promise<void> => {
+      const saved = recovery.resent
+        ? readUnsentMessage(recovery.messageId)
+        : null;
       const { content } = await reinlineRefusedSendContent({
         content: recovery.wireContent,
         hostId: options.hostId,
       });
       if (disposed) {
-        abandonHashOnlyRecovery(recovery, recovery.reason, false);
+        abandonHashOnlyRecovery(recovery, recovery.reason, "failed");
         return;
       }
       // Retired while the bytes were read - a withdrawn opening drops its
@@ -16708,10 +16733,19 @@ function buildChatSessionStore(
         return;
       }
       if (!draftWriteStillCurrent(recovery.lifetime)) {
-        abandonHashOnlyRecovery(recovery, recovery.reason, false);
+        abandonHashOnlyRecovery(recovery, recovery.reason, "failed");
         return;
       }
       const clientActionId = uuidv4();
+      // A saved retry keeps its grant across the byte lookup. If its row
+      // changed or the write failed, retire only the optimistic copy.
+      if (
+        saved &&
+        !saveRetryAction(saved, recovery.clientActionId, clientActionId)
+      ) {
+        abandonHashOnlyRecovery(recovery, recovery.reason, "preserved");
+        return;
+      }
       const frame: ChatOwnerActionFrame = {
         kind: "send",
         hasBinaryPayload: false,
@@ -16803,7 +16837,7 @@ function buildChatSessionStore(
             : { ...recovery.pendingUserMessage, clientActionId },
       });
       if (sent === null) {
-        abandonHashOnlyRecovery(recovery, recovery.reason, false);
+        abandonHashOnlyRecovery(recovery, recovery.reason, "failed");
         return;
       }
       // The sticky sweep evidence follows the send, not the id. A retry mints
@@ -20896,7 +20930,7 @@ function buildChatSessionStore(
             [input.clientActionId]: recovery,
           },
         }));
-        abandonHashOnlyRecovery(recovery, input.reason, false);
+        abandonHashOnlyRecovery(recovery, input.reason, "failed");
       },
       sendSeededUserMessage: (input) => {
         // Sends the first message using the handoff's PRE-MINTED ids (shared
