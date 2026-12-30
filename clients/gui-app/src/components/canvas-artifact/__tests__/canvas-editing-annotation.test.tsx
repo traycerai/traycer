@@ -31,7 +31,8 @@ import {
 } from "@/stores/epics/new-conversation-modal-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import type { CanvasBox, CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { CanvasEditingOverlay } from "../canvas-editing-overlay";
@@ -299,12 +300,11 @@ afterEach(() => {
   useCanvasSelectionStore.getState().clear();
 });
 
-/**
- * The same canvas in another pane, whose board becomes ready: its provider
- * describes the selected element by its id and selects it again, under the
- * selector that this load of the page gives it.
- */
-async function boardGetsReadyInAnotherView(): Promise<void> {
+/** The same canvas in another pane: its provider, and its page of the board. */
+function mountAnotherView(): {
+  readonly events: CanvasFrameEvents;
+  readonly bridge: SandboxBridgeHost;
+} {
   const view: { events: CanvasFrameEvents | null } = { events: null };
   function Stage(): null {
     view.events = use(CanvasFrameEventsContext);
@@ -317,7 +317,23 @@ async function boardGetsReadyInAnotherView(): Promise<void> {
       </CanvasSelectionProvider>
     </QueryClientProvider>,
   );
+  const { events } = view;
+  if (events === null) throw new Error("the other view gave no events");
   const bridge = realBridge();
+  act(() => {
+    events.onBridge(BOARD_PATH, bridge);
+    events.onServedSource?.(BOARD_PATH, SHA);
+  });
+  return { events, bridge };
+}
+
+/**
+ * The board becomes ready there: its provider describes the selected element by
+ * its id and selects it again, under the selector that this load of the page
+ * gives it.
+ */
+async function boardGetsReadyInAnotherView(): Promise<void> {
+  const { events, bridge } = mountAnotherView();
   vi.spyOn(bridge, "setTextSelectionTarget").mockResolvedValue(true);
   vi.spyOn(bridge, "describeElement").mockResolvedValue({
     ...RENDERED.element,
@@ -325,11 +341,26 @@ async function boardGetsReadyInAnotherView(): Promise<void> {
   });
   // The page's description of the element comes a turn after it is asked.
   await act(() => {
-    view.events?.onBridge(BOARD_PATH, bridge);
-    view.events?.onServedSource?.(BOARD_PATH, SHA);
-    view.events?.onStatus(BOARD_PATH, "ready");
+    events.onStatus(BOARD_PATH, "ready");
     return Promise.resolve();
   });
+}
+
+/**
+ * A press on the board there, whose page has yet to say that it hit `element`.
+ * Answers the function that lets it say so.
+ */
+function pressInAnotherView(element: CanvasElement): () => Promise<void> {
+  const { events, bridge } = mountAnotherView();
+  const hit = Promise.withResolvers<CanvasElement | null>();
+  vi.spyOn(bridge, "clearTextSelection").mockResolvedValue(true);
+  vi.spyOn(bridge, "hitTest").mockReturnValue(hit.promise);
+  act(() => events.onEditPointer(BOARD_PATH, { x: 5, y: 5 }));
+  return () =>
+    act(async () => {
+      hit.resolve(element);
+      await hit.promise;
+    });
 }
 
 /** What can happen to the action bar while its element stays selected. */
@@ -676,6 +707,28 @@ describe("attaching a selected range to a chat", () => {
     expect(outside.attach).toHaveBeenCalledOnce();
     return outside.attach.mock.calls[0][0].record;
   }
+  /** As the app attaches: into the chat's draft, where a later send looks. */
+  function attachIntoDrafts(): void {
+    outside.attach.mockImplementation((input) => {
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(input.address, input.record);
+      return Promise.resolve(input.record);
+    });
+  }
+  function cardsIn(chatId: string) {
+    const key = chatDraftKey(epic1Chat(chatId));
+    return (
+      useComposerDraftStore.getState().drafts[key]?.browserAnnotations ?? []
+    );
+  }
+  async function chooseChatTwo(): Promise<void> {
+    await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Chat two" }));
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledWith("chat-2");
+    });
+  }
 
   it("attaches a record carrying the range, its quote and where it sits in the source", async () => {
     mountOverlay();
@@ -721,12 +774,7 @@ describe("attaching a selected range to a chat", () => {
     // The attached card lives in the chat's composer draft; the bar remembers
     // it so a second send moves the card instead of adding another. Working in
     // the draft box (a press outside the bar) must not make the bar forget.
-    outside.attach.mockImplementation((input) => {
-      useComposerDraftStore
-        .getState()
-        .addBrowserAnnotation(input.address, input.record);
-      return Promise.resolve(input.record);
-    });
+    attachIntoDrafts();
     mountOverlay();
     select(LITERAL);
     await screen.findByRole("button", SEND_TO_CHAT_ONE);
@@ -771,15 +819,7 @@ describe("attaching a selected range to a chat", () => {
   it.each(MEANWHILE)(
     "moves the unsent card to the next chat chosen when, meanwhile, $meanwhile",
     async ({ happens }) => {
-      outside.attach.mockImplementation((input) => {
-        useComposerDraftStore
-          .getState()
-          .addBrowserAnnotation(input.address, input.record);
-        return Promise.resolve(input.record);
-      });
-      const cardsIn = (chatId: string) =>
-        useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))]
-          ?.browserAnnotations ?? [];
+      attachIntoDrafts();
       mountOverlayOver([CHAT_ONE, CHAT_TWO]);
       select(RENDERED);
       await screen.findByRole("button", CHOOSE_WHO);
@@ -789,13 +829,70 @@ describe("attaching a selected range to a chat", () => {
       // for the bar to have forgotten the first.
       await happens();
 
-      await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
-      await userEvent.click(screen.getByRole("menuitem", { name: "Chat two" }));
-      await waitFor(() => {
-        expect(outside.reveal).toHaveBeenCalledWith("chat-2");
-      });
+      await chooseChatTwo();
       expect(cardsIn("chat-1")).toHaveLength(0);
       expect(cardsIn("chat-2")).toHaveLength(1);
+    },
+  );
+
+  it("leaves a card of the words sent before, and makes one of the words the page has there now", async () => {
+    attachIntoDrafts();
+    mountOverlayOver([CHAT_ONE, CHAT_TWO]);
+    select(LITERAL);
+    await screen.findByRole("button", CHOOSE_WHO);
+    await addToChat();
+
+    // A script has rewritten the text and selected there again. The page reports
+    // once a frame, so no report of no words need come between.
+    const { events } = mountAnotherView();
+    act(() =>
+      events.onTextSelection?.(BOARD_PATH, {
+        element: LITERAL.element,
+        start: 6,
+        end: 9,
+        quote: "dog",
+        rects: [{ x: 0, y: 0, width: 20, height: 10 }],
+      }),
+    );
+    await chooseChatTwo();
+
+    const cardOf = (quote: string) => [
+      { elements: [{ textRange: { quote } }] },
+    ];
+    expect(cardsIn("chat-1")).toMatchObject(cardOf("big"));
+    expect(cardsIn("chat-2")).toMatchObject(cardOf("dog"));
+  });
+
+  // The list is opened over the old selection, shown until the page answers, and
+  // what is chosen in it would go out as the new one.
+  it.each([
+    {
+      pressed: "an element with no id at the source offset that spells the id",
+      selected: {
+        ...RENDERED,
+        element: { ...LITERAL.element, tid: "0", marker: 5 },
+      },
+      hit: { ...LITERAL.element, tid: null, marker: 0 },
+    },
+    {
+      pressed: "a copy of the element that a script made, its id with it",
+      selected: RENDERED,
+      hit: { ...RENDERED.element, selector: "#copy > p" },
+    },
+  ])(
+    "closes Send to's list as the page answers a press on $pressed",
+    async ({ selected, hit }) => {
+      mountOverlay();
+      select(selected);
+      await screen.findByRole("button", CHOOSE_WHO);
+      const answer = pressInAnotherView(hit);
+      await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
+      expect(screen.getByRole("menuitem", { name: "Chat one" })).toBeDefined();
+
+      await answer();
+
+      expect(screen.queryByRole("menuitem", { name: "Chat one" })).toBeNull();
+      expect(screen.getByRole("button", CHOOSE_WHO)).toBeDefined();
     },
   );
 

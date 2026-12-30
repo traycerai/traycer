@@ -30,6 +30,7 @@ import {
   sameCanvasElement,
   type CanvasSelection,
 } from "./canvas-selection-store";
+import { frameLocator } from "./canvas-element-locator";
 import {
   CanvasSelectionAction,
   type CanvasAnnotationScope,
@@ -167,6 +168,9 @@ export function CanvasSelectionOverlay(props: {
       : null,
   );
   const picks = useCanvasSelectionStore((state) => state.picks);
+  const isPicking = useCanvasSelectionStore(
+    (state) => state.pendingPick !== null,
+  );
   const [dimensions, setDimensions] = useState({ width: 0, height: 0 });
   const capturing = useCanvasSelectionStore((state) => state.capturing);
   const gesture = useRef<{
@@ -490,6 +494,7 @@ export function CanvasSelectionOverlay(props: {
       <CanvasSelectionPaint
         selection={selection}
         picks={picks}
+        isPicking={isPicking}
         box={box}
         frame={frame}
         hideAction={Boolean(props.hideAction)}
@@ -508,10 +513,32 @@ export function CanvasSelectionOverlay(props: {
   );
 }
 
+/**
+ * For how long the action bar remembers the chat a card went to and what became
+ * of Comment. That ends as the reader picks, as the pick is answered, and as
+ * something else is selected. It stays as the app selects the same again, which
+ * it does once another view's page is ready.
+ */
+function memoryKey(
+  { servedSha256, element, textRange }: CanvasSelection,
+  picks: number,
+  isPicking: boolean,
+): string {
+  return JSON.stringify([
+    picks,
+    isPicking,
+    servedSha256,
+    frameLocator(element) ?? { selector: element.selector },
+    textRange && [textRange.start, textRange.end, textRange.quote],
+  ]);
+}
+
 function CanvasSelectionPaint(props: {
   readonly selection: CanvasSelection | null;
   /** How many elements the reader has picked, each pick of the same one too. */
   readonly picks: number;
+  /** The last of them is counted, and its page has yet to say what it hit. */
+  readonly isPicking: boolean;
   readonly box: CanvasBox | null;
   readonly frame: HTMLIFrameElement | null;
   readonly hideAction: boolean;
@@ -541,11 +568,7 @@ function CanvasSelectionPaint(props: {
       {props.capturing ? null : <SelectionOutline box={props.box} />}
       {props.hideAction || props.frame === null ? null : (
         <SelectionActionBar
-          // What it remembers, the chat a card went to and what became of
-          // Comment, ends as the reader picks and as something else is
-          // selected. It stays as the app selects the same again, which it does
-          // once another view's page is ready.
-          key={`${props.picks}:${props.selection.servedSha256}:${props.selection.element.tid ?? props.selection.element.marker ?? props.selection.element.selector}:${props.selection.textRange?.start ?? ""}:${props.selection.textRange?.end ?? ""}`}
+          key={memoryKey(props.selection, props.picks, props.isPicking)}
           frame={props.frame}
           box={props.box}
           hidden={props.capturing || props.concealAction}
