@@ -1,3 +1,4 @@
+import { sandboxRowQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   harness,
@@ -22,6 +23,7 @@ import {
   type StagedSandboxTarget,
   readStagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
+import { ringCloudRecoveryHolds } from "@/hooks/host/use-cloud-recovery-ring";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import { appLogger } from "@/lib/logger";
@@ -87,17 +89,20 @@ function startRun(options: {
     });
   }
   if (options.primeDirectory) refreshDirectoryPaced(base.directory, Date.now());
+  const asleep = Promise.withResolvers<void>();
   const deps = {
     ...base.deps,
     now: () => Date.now(),
-    sleep: (ms: number) =>
-      new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    sleep: (ms: number) => {
+      asleep.resolve();
+      return new Promise<void>((resolve) => setTimeout(resolve, ms));
+    },
     readSettings,
   };
   const run = options.draftStart
     ? runStagedSandbox(surfaceKey, false, { taskId: null, resume: false }, deps)
     : runWithRequest(false, options.resume ?? false, deps);
-  return { base, getSandbox, readSettings, run };
+  return { base, getSandbox, readSettings, run, asleep: asleep.promise };
 }
 
 it("keeps the 2 s row cadence while creating moves through attaching and proxy reachable", async () => {
@@ -362,4 +367,117 @@ it("keeps only the first six settings checks on the delivery line", async () => 
       { afterCreateMs: 1_375, durationMs: 0, verdict: "applying" },
     ],
   });
+});
+
+const waitingRow = () => row({ state: "creating", phase: "attaching" });
+const confirmedRow = () =>
+  row({
+    state: "awake",
+    frozen: false,
+    guestConfigured: true,
+    phase: "ready",
+  });
+
+it("owes one fresh read when the destination rings during an old answer", async () => {
+  const firstRead = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const freshRead = Promise.withResolvers<number>();
+  const started = Date.now();
+  const releaseFresh = Promise.withResolvers<void>();
+  const { base, getSandbox, readSettings, run } = startRun({ answers: [] });
+  vi.spyOn(base.directory, "findById").mockReturnValue(DIALABLE);
+  onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+  getSandbox
+    .mockImplementationOnce(async () => {
+      firstRead.resolve();
+      await release.promise;
+      return { kind: "ok", sandbox: waitingRow() };
+    })
+    .mockImplementationOnce(async () => {
+      freshRead.resolve(Date.now() - started);
+      await releaseFresh.promise;
+      return { kind: "ok", sandbox: confirmedRow() };
+    });
+  await firstRead.promise;
+  ringCloudRecoveryHolds(base.deps.queryClient, NEW_HOST_ID);
+  ringCloudRecoveryHolds(base.deps.queryClient, NEW_HOST_ID);
+  release.resolve();
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(await freshRead.promise).toBe(0);
+  expect(stageOf().phase).toBe("creating");
+  expect(readSettings).not.toHaveBeenCalled();
+  releaseFresh.resolve();
+  await run;
+  expect(stageOf().phase).toBe("handoff");
+  expect(getSandbox).toHaveBeenCalledTimes(2);
+  expect(readSettings).toHaveBeenCalledOnce();
+});
+
+it.each(["destination", "another host"])(
+  "only wakes the waiting poll for a ring from %s",
+  async (source) => {
+    const { base, getSandbox, run, asleep } = startRun({
+      answers: [waitingRow(), confirmedRow()],
+    });
+    onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+    vi.spyOn(base.directory, "findById").mockReturnValue(DIALABLE);
+    const started = Date.now();
+    const issued = Promise.withResolvers<number>();
+    const read = getSandbox.getMockImplementation();
+    if (!read) throw new Error("Missing row reader");
+    getSandbox
+      .mockImplementationOnce(read)
+      .mockImplementationOnce((...args) => {
+        issued.resolve(Date.now() - started);
+        return read(...args);
+      });
+    await asleep;
+    ringCloudRecoveryHolds(
+      base.deps.queryClient,
+      source === "destination" ? NEW_HOST_ID : "elsewhere",
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+    await run;
+    expect(await issued.promise).toBe(source === "destination" ? 0 : 2000);
+    expect(stageOf().phase).toBe("handoff");
+  },
+);
+
+it("does not spend a ring by joining a mounted reader's pre-ring request", async () => {
+  const { base, getSandbox, asleep, run, readSettings } = startRun({
+    answers: [waitingRow()],
+  });
+  onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+  vi.spyOn(base.directory, "findById").mockReturnValue(DIALABLE);
+  await asleep;
+  const release = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  const fresh = Promise.withResolvers<number>();
+  getSandbox
+    .mockImplementationOnce(async () => {
+      started.resolve();
+      await release.promise;
+      return { kind: "ok", sandbox: waitingRow() };
+    })
+    .mockImplementationOnce(() => {
+      fresh.resolve(Date.now());
+      return Promise.resolve({ kind: "ok", sandbox: confirmedRow() });
+    });
+  const client = base.deps.queryClient;
+  const mounted = client.fetchQuery(
+    sandboxRowQueryOptions(base.auth, null, SANDBOX_ID, true),
+  );
+  await started.promise;
+  const join = vi.spyOn(client, "fetchQuery");
+  ringCloudRecoveryHolds(client, NEW_HOST_ID);
+  await vi.waitFor(() => expect(join).toHaveBeenCalledOnce());
+  expect(readSettings).not.toHaveBeenCalled();
+  const releasedAt = Date.now();
+  release.resolve();
+  await mounted;
+  await vi.advanceTimersByTimeAsync(2000);
+  await run;
+  expect(await fresh.promise).toBe(releasedAt);
+  expect(stageOf().phase).toBe("handoff");
+  expect(getSandbox).toHaveBeenCalledTimes(3);
 });

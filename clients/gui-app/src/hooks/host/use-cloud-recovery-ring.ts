@@ -81,7 +81,7 @@ const NO_HOSTS: readonly string[] = [];
 
 const registries = new WeakMap<QueryClient, RingHolds>();
 
-function ringHoldsFor(client: QueryClient): RingHolds {
+export function ringHoldsFor(client: QueryClient): RingHolds {
   const existing = registries.get(client);
   if (existing !== undefined) return existing;
   const created = new RingHolds();

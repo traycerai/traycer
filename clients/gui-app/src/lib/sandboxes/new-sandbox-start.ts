@@ -6,6 +6,7 @@ export type RowTrigger =
   | "initial"
   | "sleep"
   | "registration"
+  | "recovered"
   | "stamp"
   | "status";
 type DialGate = "registration" | "stamp" | "proof";

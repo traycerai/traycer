@@ -1,5 +1,8 @@
 import { usePendingTaskStatus } from "@/hooks/host/use-pending-task-status";
-import { useSendInterest } from "@/hooks/host/use-send-interest";
+import {
+  useSendInterest,
+  useWaitingRowDoorbell,
+} from "@/hooks/host/use-send-interest";
 import { useSignInLifetimeWhile } from "@/hooks/auth/use-verified-session";
 import { signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
@@ -2602,18 +2605,24 @@ function useOpeningScope(
   };
 }
 
+function awaitingDestination(send: PendingSandboxSend | null): boolean {
+  return (
+    send !== null &&
+    send.delivery === null &&
+    !send.dispatch &&
+    !send.stopRequested &&
+    !send.ended &&
+    !send.returnRequested
+  );
+}
+
 function useWaitingDestination(
   send: PendingSandboxSend | null,
   stage: StagedSandbox | null,
   target: SandboxSummary | null,
 ): void {
   const waiting =
-    send !== null &&
-    send.delivery === null &&
-    !send.dispatch &&
-    !send.stopRequested &&
-    !send.ended &&
-    !send.returnRequested &&
+    awaitingDestination(send) &&
     stage?.phase === "creating" &&
     stage.failure === null &&
     target !== null &&
@@ -2623,6 +2632,10 @@ function useWaitingDestination(
     waiting ? target.hostId : null,
     send?.userId ?? null,
     waiting && target.phase === "attaching",
+  );
+  useWaitingRowDoorbell(
+    waiting && target.state !== "awake" ? target.hostId : null,
+    send?.userId ?? null,
   );
 }
 

@@ -74,6 +74,7 @@ import { sandboxCatalogueQueryOptions } from "@/hooks/sandboxes/use-sandbox-cata
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import type { AuthService } from "@/lib/auth/auth-service";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { ringHoldsFor } from "@/hooks/host/use-cloud-recovery-ring";
 import { isDocumentVisible } from "@/lib/dom/document-visibility";
 import type { HostDirectoryService } from "@/lib/host";
 import {
@@ -1792,7 +1793,7 @@ function watchForReturn({ started, deps }: SandboxSettlement) {
  */
 async function waitForProgress(
   { started, deps }: SandboxSettlement,
-  poll: Promise<void>,
+  poll: Promise<void | RowTrigger>,
 ): Promise<RowTrigger> {
   const { hostId, sandboxId } = started;
   const progress = Promise.withResolvers<RowTrigger>();
@@ -1848,25 +1849,78 @@ async function settle(
   let from = resumingWake ? deps.now() : budgetFrom;
   const pause = roundPause(surfaceKey, deps);
   setup.observeHostDirectory(deps.directory);
-  while (deps.now() < from + budget.ms) {
-    if (!stillCurrent(surfaceKey, clientRequestId)) return;
-    const returned = watchForReturn(input);
-    const row = await readRow(input, trigger);
-    if (!stillCurrent(surfaceKey, clientRequestId)) return;
-    if (renew?.(row)) {
-      from = deps.now();
+  const arrival = watchArrival(input);
+  try {
+    while (deps.now() < from + budget.ms) {
+      if (!stillCurrent(surfaceKey, clientRequestId)) return;
+      const returned = watchForReturn(input);
+      const row = await readRow(input, trigger, arrival);
+      if (!stillCurrent(surfaceKey, clientRequestId)) return;
+      if (renew?.(row)) {
+        from = deps.now();
+      }
+      const settled = await settleRow(input, row, savedWake);
+      if (settled === "finished") return;
+      trigger = returned(settled)
+        ? "registration"
+        : await waitForProgress(input, arrival.race(row, pause(settled)));
     }
-    const settled = await settleRow(input, row, savedWake);
-    if (settled === "finished") return;
-    trigger = returned(settled)
-      ? "registration"
-      : await waitForProgress(input, pause(settled));
+  } finally {
+    arrival.stop();
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {
     kind: "timed-out",
     step: readStagedSandbox(surfaceKey)?.step ?? "booting",
   });
+}
+
+interface ArrivalWatch {
+  beforeRead(key: readonly unknown[]): void;
+  race(
+    row: SandboxSummary | null | undefined,
+    poll: Promise<void>,
+  ): Promise<void | RowTrigger>;
+  stop(): void;
+}
+
+/** A ring is an invalidation, never a lifecycle answer. Joining a fetch
+ * already in progress cannot spend a ring that might be newer than it. */
+function watchArrival({
+  started,
+  deps,
+  surfaceKey,
+}: SandboxSettlement): ArrivalWatch {
+  let owed = false;
+  let wake: (() => void) | null = null;
+  const stop = readStagedSandbox(surfaceKey)?.sendTaken
+    ? ringHoldsFor(deps.queryClient).watch(started.hostId, () => {
+        if (!isDocumentVisible()) return;
+        owed = true;
+        wake?.();
+      })
+    : null;
+  return {
+    beforeRead(key: readonly unknown[]) {
+      if (
+        owed &&
+        (deps.queryClient.getQueryState(key)?.fetchStatus ?? "idle") === "idle"
+      )
+        owed = false;
+      wake = null;
+    },
+    race(
+      row: SandboxSummary | null | undefined,
+      poll: Promise<void>,
+    ): Promise<void | RowTrigger> {
+      if (!stop || row?.state === "awake") return poll;
+      if (owed) return Promise.resolve("recovered");
+      const ring = Promise.withResolvers<RowTrigger>();
+      wake = () => ring.resolve("recovered");
+      return Promise.race([poll, ring.promise]);
+    },
+    stop: () => stop?.(),
+  };
 }
 
 /** A retained sandbox can be in a wake even when its original pick was New. */
@@ -2085,6 +2139,7 @@ function handOffReadySandbox(
 async function readRow(
   input: SandboxSettlement,
   trigger: RowTrigger,
+  arrival: ArrivalWatch,
 ): Promise<SandboxSummary | null | undefined> {
   const { started, deps, surfaceKey } = input;
   const before = readStagedSandbox(surfaceKey);
@@ -2095,6 +2150,7 @@ async function readRow(
     sandboxId,
     true,
   );
+  arrival.beforeRead(options.queryKey);
   const answer = await deps.queryClient
     .fetchQuery({ ...options, staleTime: 0 })
     .catch(() => undefined);
