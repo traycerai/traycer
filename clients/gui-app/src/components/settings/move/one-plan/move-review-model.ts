@@ -431,6 +431,19 @@ function groupsOf(
   return groups;
 }
 
+function reviewSubtitle(
+  destination: MoveReviewDestination,
+  direction: OnePlanMovePlan["direction"],
+  hostName: string,
+  removed: readonly MoveRow[],
+): string | null {
+  if (destination.kind === "team")
+    return `This computer will use ${destination.label}'s settings.`;
+  if (direction === "personal_to_local" && removed.length === 0)
+    return `${hostName} keeps what it uses now.`;
+  return null;
+}
+
 export function buildMoveReview(input: {
   readonly plan: OnePlanMovePlan;
   readonly hostName: string;
@@ -510,17 +523,16 @@ export function buildMoveReview(input: {
     });
     const note =
       kind === "depart" && plan.summary.offlineWipePending
-        ? `Cleared when ${hostName} is next online`
+        ? `Removed when ${hostName} is next online`
         : null;
     if (groups.length || note !== null)
       sections.push({ kind, heading, groups, note });
   };
+  const removed = rowsIn("depart");
   list(
     "depart",
-    "Cleared on departure",
-    rowsIn("depart").filter(
-      (row) => row.settingKind !== "skill" || !got.has(row.label),
-    ),
+    `Removed from ${computer}`,
+    removed.filter((row) => row.settingKind !== "skill" || !got.has(row.label)),
   );
   const from = `From ${destination.kind === "local" ? "Personal" : dn}`;
   if (gained.length)
@@ -546,15 +558,10 @@ export function buildMoveReview(input: {
   );
   list("keep", `Kept on ${computer}`, rowsIn("keep"));
 
-  let subtitle = null;
-  if (destination.kind === "team")
-    subtitle = `This computer will use ${dn}'s settings.`;
-  if (plan.direction === "personal_to_local")
-    subtitle = `${hostName} keeps what it uses now.`;
   const intro = personalMoveIntro(destination.kind);
   return {
     title: `Move ${hostName} to ${dn}`,
-    subtitle,
+    subtitle: reviewSubtitle(destination, plan.direction, hostName, removed),
     intro:
       destination.kind === "personal" && plan.rows.length === 0
         ? [...intro, "There are no settings to move."]

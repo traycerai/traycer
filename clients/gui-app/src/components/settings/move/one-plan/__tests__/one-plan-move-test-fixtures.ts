@@ -254,6 +254,37 @@ export function buildServerMovePlanResponse(input: {
   };
 }
 
+/** A Personal move response with two computer-only connectors marked for removal. */
+export function withRemovedCodexConnectors(
+  plan: OnePlanMovePlan,
+): OnePlanMovePlan {
+  const removed = ["GitHub", "internal-docs"].map((name) => {
+    const key = `xconn:codex::${name}`;
+    return {
+      id: `depart:${key}`,
+      category: "depart" as const,
+      settingKind: "machine_connector" as const,
+      key,
+      keys: [key],
+      harnessId: "codex",
+      os: null,
+      label: `Codex · ${name}`,
+      before: "On",
+      after: null,
+      beforeDetail: null,
+      afterDetail: null,
+    };
+  });
+  return {
+    ...plan,
+    rows: [...plan.rows, ...removed],
+    summary: {
+      ...plan.summary,
+      departCount: plan.summary.departCount + removed.length,
+    },
+  };
+}
+
 function isPlainRecord(
   value: unknown,
 ): value is Readonly<Record<string, unknown>> {

@@ -7,6 +7,7 @@ import {
   makeEffectiveSnapshot,
   makeCloudSnapshot,
   buildServerMovePlanResponse,
+  withRemovedCodexConnectors,
   TEST_PERSONAL_ENV_ID,
   TEST_TEAM_A_ID,
   TEST_TEAM_A_ENV_ID,
@@ -126,7 +127,7 @@ function example(
     skills: { before: [], after: [] },
   });
   return buildMoveReview({
-    plan,
+    plan: local ? withRemovedCodexConnectors(plan) : plan,
     hostName,
     sourceLabel: "Personal",
     snapshot: sourceSnapshot,
@@ -243,7 +244,6 @@ function fixtureReview(): MoveReview {
     pinnedVersion: null,
   } as const;
   const connectors = ["computer-use", "node_repl"];
-  if (local) connectors.push("GitHub");
   const settings: Partial<HostEffectiveDeclarativeSettings> = {
     providerEnabled: {
       claude: true,

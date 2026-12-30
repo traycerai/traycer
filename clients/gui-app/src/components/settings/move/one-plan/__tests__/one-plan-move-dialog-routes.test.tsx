@@ -558,6 +558,75 @@ afterEach(() => {
 });
 
 describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
+  it("shows OpenCode key loss and a bare provider when personal_to_team turns it on", async () => {
+    mountRoutesDialog({
+      snapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "personal",
+        environmentId: TEST_PERSONAL_ENV_ID,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {
+          providerEnabled: { opencode: false },
+          providerEnvOverrides: { opencode: { OPENAI_API_KEY: "local-key" } },
+          modelProviders: [
+            {
+              harnessId: "opencode",
+              modelProviderId: "openai",
+              origin: "local_native",
+              sourceKind: "env",
+              hidden: false,
+            },
+          ],
+        },
+      }),
+      destSnapshot: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_A_ID,
+        items: [
+          {
+            kind: "provider_enabled",
+            key: "opencode",
+            os: "any",
+            value: { enabled: true },
+          },
+        ],
+      }),
+      storedSourceTeamSnapshot: null,
+      environments: [
+        personalDescriptor(1),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          ownerId: TEST_TEAM_A_ID,
+          label: "Alpha",
+        }),
+      ],
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "personal",
+      to: { kind: "team", teamId: TEST_TEAM_A_ID },
+    });
+    const body = await screen.findByTestId("one-plan-move-review-body");
+    expect(reviewCells(body)).toEqual([
+      ["Who can reach this computer", "Only you→Members of Alpha"],
+      [
+        "Changes to Alpha's settings",
+        ["Setting", "Now", "After the move"],
+        ["OpenCode", "Off", "On"],
+        ["OpenCode · OPENAI_API_KEY", "•••", "Not in Alpha"],
+      ],
+      ["Stays the same on this Mac", ["OpenCode", "OpenAI"]],
+    ]);
+  });
+
   it.each([
     { case: "replaces", destinationValue: "destination-secret", after: "•••" },
     { case: "empties", destinationValue: "", after: "" },
@@ -976,6 +1045,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
             transport: "stdio" as const,
             command: name,
             enabled: name === "docs" || harnessId === "claude",
+            sourceLabel: "native_config" as const,
           })),
         ),
         skills: [],
@@ -1017,6 +1087,9 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     expect(screen.getByTestId("one-plan-move-footer-note").textContent).toBe(
       "You can move it back later.",
     );
+    expect(
+      screen.getByText(`${TEST_HOST_NAME} keeps what it uses now.`),
+    ).toBeTruthy();
 
     fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
     await waitFor(() => expect(mounted.acceptances).toHaveLength(1));
@@ -1593,7 +1666,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     },
   );
 
-  it("renders online team_to_local with Cleared on departure, ClaimRunningWork, and no offline wipe note", async () => {
+  it("lists hand-added connectors on leaving a team for Local, with running work and no offline note", async () => {
     const snapshot = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,
       hostOs: "macos",
@@ -1607,6 +1680,35 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         ],
         variables: { TEAM_TOKEN_NAME: "prod" },
         shell: { path: "/bin/bash", args: [] },
+        mcpServers: [
+          {
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "team-on",
+            transport: "stdio",
+            command: "team-on",
+            enabled: true,
+            sourceLabel: "host_override",
+          },
+          {
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "team-off",
+            transport: "stdio",
+            command: "team-off",
+            enabled: false,
+            sourceLabel: "host_override",
+          },
+          {
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "native-only",
+            transport: "stdio",
+            command: "native-only",
+            enabled: true,
+            sourceLabel: "native_config",
+          },
+        ],
       },
     });
     const teamA = makeEnvironmentDescriptor({
@@ -1633,8 +1735,9 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     ).toEqual([
       ["Who can reach this computer", "Members of Alpha→Only you"],
       [
-        "Cleared on departure",
+        "Removed from this Mac",
         ["Claude Code", "Account: Team seat"],
+        ["Codex", "Connectors: team-on, team-off (off)"],
         ["Variables", "TEAM_TOKEN_NAME"],
         ["Shell", "/bin/bash"],
       ],
@@ -1697,9 +1800,9 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     openFor({ hostId: TEST_HOST_ID, from: "team", to: { kind: "local" } });
 
     const depart = await screen.findByTestId("one-plan-move-section-depart");
-    expect(within(depart).getByText("Cleared on departure")).toBeTruthy();
+    expect(within(depart).getByText("Removed from this computer")).toBeTruthy();
     expect(screen.getByTestId("one-plan-move-offline-note").textContent).toBe(
-      `Cleared when ${TEST_HOST_NAME} is next online`,
+      `Removed when ${TEST_HOST_NAME} is next online`,
     );
     expect(screen.getByText("Running agents will stop.")).toBeTruthy();
     expect(mounted.messengerCalls()).toEqual([]);
@@ -2263,7 +2366,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
 
     expect(
       (await screen.findByTestId("one-plan-move-offline-note")).textContent,
-    ).toBe(`Cleared when ${TEST_HOST_NAME} is next online`);
+    ).toBe(`Removed when ${TEST_HOST_NAME} is next online`);
     const snapshotReads = (): number =>
       mounted
         .messengerCalls()

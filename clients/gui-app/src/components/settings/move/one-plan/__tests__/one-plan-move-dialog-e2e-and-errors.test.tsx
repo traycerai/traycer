@@ -89,6 +89,7 @@ import {
 import {
   applyPlanOperationsToEffectiveSnapshot,
   buildServerMovePlanResponse,
+  withRemovedCodexConnectors,
   fullHostManifest,
   legacyHostManifest,
   makeCloudSnapshot,
@@ -1430,6 +1431,72 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(harness.acceptanceRequests[0]?.keyChoices).toBeUndefined();
   });
 
+  it("lists removed connectors before kept ones when moving from Personal to Local", async () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "personal",
+      environmentId: TEST_PERSONAL_ENV_ID,
+      teamId: null,
+      detectedPathVersions: {},
+      declarative: {
+        mcpServers: ["computer-use", "node_repl"].map((name) => ({
+          scope: "machine_only" as const,
+          harnessId: "codex",
+          sourceLabel: "native_config",
+          name,
+          transport: "stdio" as const,
+          command: name,
+          enabled: name === "node_repl",
+        })),
+      },
+    });
+    const { response } = buildServerMovePlanResponse({
+      planIndex: 1,
+      hostId: TEST_HOST_ID,
+      hostName: TEST_HOST_NAME,
+      sourceHostOs: snapshot.hostOs,
+      direction: "personal_to_local",
+      sourceEnvironmentId: TEST_PERSONAL_ENV_ID,
+      sourceEnvironmentLabel: "Personal",
+      sourceTeamId: null,
+      sourceSnapshot: snapshot,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: null,
+      isThisHost: true,
+      sourceOnline: true,
+      skills: { before: [], after: [] },
+    });
+    mountE2eDialog({
+      initialSnapshot: snapshot,
+      destSnapshot: null,
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1)],
+      registeredOwner: undefined,
+      manifest: fullHostManifest(),
+      planResponder: () => ({
+        status: 200,
+        body: withRemovedCodexConnectors(response),
+      }),
+      acceptanceResponder: () => null,
+      executeResponder: null,
+      extraHostHandlers: {},
+    });
+    openFor({ hostId: TEST_HOST_ID, from: "personal", to: { kind: "local" } });
+    expect(
+      reviewCells(await screen.findByTestId("one-plan-move-review-body")),
+    ).toEqual([
+      ["Removed from this Mac", ["Codex", "Connectors: GitHub, internal-docs"]],
+      [
+        "Kept on this Mac",
+        ["Codex", "Connectors: node_repl, computer-use (off)"],
+      ],
+    ]);
+    expect(
+      screen.queryByText(`${TEST_HOST_NAME} keeps what it uses now.`),
+    ).toBeNull();
+  });
+
   it("draws every protocol row category and setting kind from the reviewed plan", async () => {
     const rows: MoveRow[] = [];
     const review = async (
@@ -1631,7 +1698,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     ).toEqual([
       ["Who can reach this computer", "Members of Alpha→Only you"],
       [
-        "Cleared on departure",
+        "Removed from this Mac",
         ["Variables", "LANG"],
         ["Skills", "team-review"],
       ],
