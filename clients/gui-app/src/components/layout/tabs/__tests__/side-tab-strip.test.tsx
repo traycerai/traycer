@@ -5048,6 +5048,66 @@ describe("<SideTabStrip />", () => {
       );
     });
 
+    it("shows a worker as active through both stages of an Auto approval", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT, AGENT]);
+      __setAgentActivityStateForTests(
+        { "e-alpha": { working: ["c-agent"], turn: ["c-agent"] } },
+        "local",
+        "connected",
+      );
+      const approval = pendingApproval("approval-1");
+      const worker = holdChatSession({
+        epicId: "e-alpha",
+        chatId: "c-agent",
+        connectionStatus: "open",
+        pendingApprovals: [],
+      });
+      const row = within(await selectedRow());
+
+      for (const reviewing of ["checking", "reviewing"] as const) {
+        act(() =>
+          worker.store.setState({
+            pendingApprovals: [{ ...approval, reviewing }],
+          }),
+        );
+        expect(row.getByTestId("side-tab-meter")).toBeTruthy();
+        expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+      }
+      act(() => worker.store.setState({ pendingApprovals: [] }));
+      expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+    });
+
+    it("pings for a human approval beside a check and once when the check escalates", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT, AGENT]);
+      const approval = pendingApproval("approval-1");
+      const reviewing = { ...approval, reviewing: "reviewing" as const };
+      const worker = holdChatSession({
+        epicId: "e-alpha",
+        chatId: "c-agent",
+        connectionStatus: "open",
+        pendingApprovals: [reviewing],
+      });
+      const row = within(await selectedRow());
+      expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+
+      act(() =>
+        worker.store.setState({
+          pendingApprovals: [reviewing, pendingApproval("approval-2")],
+        }),
+      );
+      expect(row.getByText("1 needs you")).toBeTruthy();
+
+      act(() => worker.store.setState({ pendingApprovals: [reviewing] }));
+      expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+
+      act(() => worker.store.setState({ pendingApprovals: [approval] }));
+      expect(row.getByText("1 needs you")).toBeTruthy();
+      act(() => worker.store.setState({ pendingApprovals: [] }));
+      expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+    });
+
     it("shows an approval its chat's live session holds while no notification says so", async () => {
       openEpicTabs(["Alpha"]);
       warmEpic("e-alpha", [BOT]);
