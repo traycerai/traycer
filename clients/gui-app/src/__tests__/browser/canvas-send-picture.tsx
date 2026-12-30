@@ -92,12 +92,28 @@ const isTagged = query.has("tagged");
  * loaded: while it is in view the first board's page is unloaded.
  */
 const isHeavy = query.has("heavy");
+/**
+ * With `?paged`, the canvas has a second page, with a board where the first page
+ * has its first: earlier in the order than that one, or with `?paged=over`
+ * later, and so over it while both are loaded.
+ */
+const paged = query.get("paged");
+
+const elsewhere = {
+  name: "elsewhere",
+  x: 0,
+  y: 0,
+  sha: "f".repeat(64),
+  colour: "#7722aa",
+  page: "second",
+};
 
 /**
  * Two boards alike in layout, told apart by their element's colour, far enough
  * apart that the pane shows one.
  */
 const BOARDS = [
+  ...(paged === "" ? [elsewhere] : []),
   ...(backed === null
     ? []
     : [
@@ -107,13 +123,38 @@ const BOARDS = [
           y: -100,
           sha: "d".repeat(64),
           colour: `#${backed}`,
+          page: "page",
         },
       ]),
-  { name: "first", x: 0, y: 0, sha: "a".repeat(64), colour: "#00aa77" },
-  { name: "lookalike", x: 2000, y: 0, sha: "b".repeat(64), colour: "#cc2222" },
+  {
+    name: "first",
+    x: 0,
+    y: 0,
+    sha: "a".repeat(64),
+    colour: "#00aa77",
+    page: "page",
+  },
+  {
+    name: "lookalike",
+    x: 2000,
+    y: 0,
+    sha: "b".repeat(64),
+    colour: "#cc2222",
+    page: "page",
+  },
   ...(isStacked
-    ? [{ name: "over", x: 880, y: 560, sha: "c".repeat(64), colour: "#3344cc" }]
+    ? [
+        {
+          name: "over",
+          x: 880,
+          y: 560,
+          sha: "c".repeat(64),
+          colour: "#3344cc",
+          page: "page",
+        },
+      ]
     : []),
+  ...(paged === "over" ? [elsewhere] : []),
 ];
 const pathOf = (name: string): string => `boards/${name}.html`;
 
@@ -243,7 +284,10 @@ const CIRCLE = {
 const canvasStore = openProofCanvas(ARTIFACT_ID, {
   v: 1,
   title: "Sign-ins",
-  pages: [{ id: "page", name: "Page", pos: "0" }],
+  pages: [
+    { id: "page", name: "Page", pos: "0" },
+    ...(paged === null ? [] : [{ id: "second", name: "Second", pos: "1" }]),
+  ],
   boards: Object.fromEntries(
     BOARDS.map((board, index) => [
       pathOf(board.name),
@@ -254,7 +298,7 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
         h: 860,
         radius: boardRadius,
         title: board.name,
-        page: "page",
+        page: board.page,
         pos: String(index),
         is_interactive: false,
       },

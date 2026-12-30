@@ -33,11 +33,26 @@ export function clipCanvasBox(
     : null;
 }
 
+/** A board among all that its canvas stacks. */
+const BOARD = ".react-flow__node-board";
+
+/** The board that a frame is of. A page that is no board has none. */
+function boardOnCanvas(frame: HTMLIFrameElement): HTMLElement | null {
+  return frame.closest<HTMLElement>(BOARD);
+}
+
+/** One of another page of its canvas can stay loaded: hidden, it keeps its box. */
+function isBoardShown(board: HTMLElement): boolean {
+  return window.getComputedStyle(board).visibility === "visible";
+}
+
 /** Where the window has what the page's own view shows of `box`, covered or not. */
 function boxInWindow(
   frame: HTMLIFrameElement,
   box: CanvasBox,
 ): CanvasBox | null {
+  const board = boardOnCanvas(frame);
+  if (board !== null && !isBoardShown(board)) return null;
   const { clientWidth, clientHeight } = frame;
   if (clientWidth === 0 || clientHeight === 0) return null;
   const inPage = clipCanvasBox(box, {
@@ -54,14 +69,6 @@ function boxInWindow(
     scaleX: bounds.width / clientWidth,
     scaleY: bounds.height / clientHeight,
   });
-}
-
-/** A board among all that its canvas stacks. */
-const BOARD = ".react-flow__node-board";
-
-/** The board that a frame is of. A page that is no board has none. */
-function boardOnCanvas(frame: HTMLIFrameElement): HTMLElement | null {
-  return frame.closest<HTMLElement>(BOARD);
 }
 
 /**
@@ -119,7 +126,11 @@ function boardsInFrontOf(frame: HTMLIFrameElement): readonly Element[] {
   const board = boardOnCanvas(frame);
   const boards = board?.parentElement?.querySelectorAll<HTMLElement>(BOARD);
   return Array.from(boards ?? [])
-    .filter((other) => Number(other.style.zIndex) > Number(board?.style.zIndex))
+    .filter(
+      (other) =>
+        isBoardShown(other) &&
+        Number(other.style.zIndex) > Number(board?.style.zIndex),
+    )
     .flatMap((other) => [other, ...other.querySelectorAll("*")]);
 }
 

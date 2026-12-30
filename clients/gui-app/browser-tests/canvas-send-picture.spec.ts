@@ -102,6 +102,9 @@ type Query =
   | "?alike"
   | "?alike&heavy"
   | "?heavy"
+  | "?paged"
+  | "?paged&undrawable"
+  | "?paged=over"
   | "?tagged"
   | `?backed=${string}`
   | "?photos"
@@ -224,12 +227,12 @@ async function commentOn(page: Page, part: Box): Promise<void> {
 }
 
 /**
- * Picks a card with the Select tool: a comment would go to an element of the
- * page's own around it, and it has none.
+ * Picks an element with the Select tool, which keeps to the one pressed: a
+ * comment on what a script made goes to an element of the page's own around it.
  */
-async function pickCard(page: Page, card: Box): Promise<void> {
+async function pick(page: Page, part: Box): Promise<void> {
   await expect(async () => {
-    await press(page, "first", card);
+    await press(page, "first", part);
     await expect(selected(page, "first")).toBeVisible({ timeout: 3000 });
   }).toPass();
 }
@@ -310,6 +313,25 @@ async function expectPhotographedAt(page: Page, place: Box): Promise<void> {
   const [{ rect }] = (await sent(page)).captures;
   for (const side of ["x", "y", "width", "height"] as const)
     expect(Math.abs(rect[side] - place[side]), side).toBeLessThan(1);
+}
+
+/** Plays a board and stops it, after which the app keeps its page loaded. */
+async function playAndStop(page: Page, board: string): Promise<void> {
+  const play = page.getByRole("button", { name: `Play ${board} on canvas` });
+  await play.click();
+  await page.getByRole("button", { name: `Stop ${board} (Escape)` }).click();
+  await expect(play).toBeVisible();
+}
+
+/** Turns the canvas to another of its pages. */
+async function turnTo(page: Page, name: "Page" | "Second"): Promise<void> {
+  const pages = page.getByRole("button", { name: "Pages" });
+  await pages.click();
+  await page
+    .getByRole("list", { name: "Canvas pages" })
+    .getByRole("button", { name, exact: true })
+    .click();
+  await expect(pages).toHaveText(name);
 }
 
 /** Has the app unload the first board's page, and load it again unchanged. */
@@ -1212,7 +1234,7 @@ test.describe("on a screen of two pixels for one", () => {
     page,
   }) => {
     await open(page, "?alike");
-    await pickCard(page, LEFT_CARD);
+    await pick(page, LEFT_CARD);
 
     await sendPicked(page);
 
@@ -1226,7 +1248,7 @@ test.describe("on a screen of two pixels for one", () => {
     await cards.locator("[data-card] div:not(:has(*))").evaluateAll((faces) => {
       for (const face of faces) face.textContent = "Card";
     });
-    await pickCard(page, LEFT_CARD);
+    await pick(page, LEFT_CARD);
     await cards
       .locator("[data-card]")
       .evaluateAll(([one, other]: HTMLElement[]) => {
@@ -1266,7 +1288,7 @@ test.describe("on a screen of two pixels for one", () => {
     await open(page, "?alike");
     await page.evaluate(() => Reflect.deleteProperty(window, "runnerHost"));
     await flattenCards(page);
-    await pickCard(page, RIGHT_CARD);
+    await pick(page, RIGHT_CARD);
     // Put there as the drawing is asked, or the selection would follow first.
     await firstPage(page).evaluate((body) => {
       (window as AskedWindow).__whenAsked = () => {
@@ -1289,7 +1311,7 @@ test.describe("on a screen of two pixels for one", () => {
     await open(page, "?alike");
     await page.evaluate(() => Reflect.deleteProperty(window, "runnerHost"));
     await flattenCards(page);
-    await pickCard(page, LEFT_CARD);
+    await pick(page, LEFT_CARD);
     await firstPage(page).evaluate(() => {
       (window as AskedWindow).__whenAsked = () =>
         document.querySelector('[data-card="Ana"]')?.remove();
@@ -1298,6 +1320,57 @@ test.describe("on a screen of two pixels for one", () => {
     await sendPicked(page);
 
     await expectSentWithoutPicture(page);
+  });
+
+  /** A board that was played is kept loaded, and hidden on another page. */
+  async function pickAndTurnAway(page: Page): Promise<void> {
+    await playAndStop(page, "first");
+    await pick(page, PROFILES);
+    await turnTo(page, "Second");
+    await expect(
+      page.locator('.react-flow__node[data-id="board:boards/first.html"]'),
+    ).toBeHidden();
+  }
+
+  test("an element of a board that is kept on another page is drawn, and the page shown is not photographed", async ({
+    page,
+  }) => {
+    await open(page, "?paged");
+    await pickAndTurnAway(page);
+
+    await sendPicked(page);
+
+    await expectSentDrawn(page);
+  });
+
+  test("an element of a board that is kept on another page, and that cannot be drawn, goes without a picture", async ({
+    page,
+  }) => {
+    await open(page, "?paged&undrawable");
+    await pickAndTurnAway(page);
+
+    await sendPicked(page);
+
+    await expectSentWithoutPicture(page);
+  });
+
+  test("a board kept from another page, later in the order and over the element's place, does not stop the photograph", async ({
+    page,
+  }) => {
+    await open(page, "?paged=over");
+    await turnTo(page, "Second");
+    await playAndStop(page, "elsewhere");
+    await turnTo(page, "Page");
+    await expect(
+      page.locator('.react-flow__node[data-id="board:boards/elsewhere.html"]'),
+    ).toBeHidden();
+    await expectLiesOver(page, "board:boards/elsewhere.html", PROFILES);
+    await commentOnElement(page);
+
+    await send(page);
+
+    await expectSentPhotographed(page);
+    expect(await cardPicture(page)).toMatchObject({ middle: "#00aa77" });
   });
 });
 
