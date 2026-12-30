@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -19,6 +20,7 @@ import type {
 } from "@traycer/protocol/host/config/schemas";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { queryKeys } from "@/lib/query-keys";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 /**
@@ -290,6 +292,44 @@ describe("ClaudeSessionNameGroup", () => {
       screen.getByTestId("claude-session-name-preview").textContent,
     ).toContain("my-app-x");
   });
+
+  it.each([
+    { draft: null, expected: "{project}-new" },
+    { draft: "{project}-mine", expected: "{project}-mine" },
+  ])(
+    "refreshes a focused template with local edit $draft",
+    async ({ draft, expected }) => {
+      const { queryClient, sets } = await renderReady(
+        "{project}-old",
+        ANSWERS_EVERYTHING,
+      );
+      const input = templateInput();
+      input.focus();
+      if (draft !== null) fireEvent.change(input, { target: { value: draft } });
+      queryClient.setQueryData<ConfigSessionNamesResponse>(
+        queryKeys.hostMethod<HostRpcRegistry, "config.sessionNames.get">(
+          mockLocalHostEntry.hostId,
+          "config.sessionNames.get",
+          {},
+        ),
+        {
+          claudeTemplate: "{project}-new",
+          defaultClaudeTemplate: "{project}-default",
+          placeholders: PLACEHOLDERS,
+        },
+      );
+      await waitFor(() => expect(input.placeholder).toBe("{project}-default"));
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe(expected);
+      act(() => input.blur());
+      if (draft === null) {
+        expect(queryClient.isMutating()).toBe(0);
+        expect(sets).toEqual([]);
+      } else {
+        await waitFor(() => expect(sets).toEqual([{ claudeTemplate: draft }]));
+      }
+    },
+  );
 
   it("sends exactly one set with the edited template when the field is blurred", async () => {
     const harness = await renderReady("{project}-x", ANSWERS_EVERYTHING);
