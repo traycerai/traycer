@@ -100,12 +100,7 @@ export function buildComposerExtensions(
     ComposerBlockquote,
     ComposerSourcedQuote,
     ComposerRuleAsText,
-    // One private `marked` per editor. Without it the extension registers
-    // this editor's tokenizers into the module-level `marked` singleton and
-    // never removes them, which pinned every composer ever mounted (and the
-    // chat-messages render scope behind its callbacks) for the life of the
-    // window - see `createIsolatedMarked`. This function runs once per editor,
-    // so the instance is per editor.
+    // Start each composer without other renderers' tokenizers.
     Markdown.configure({ marked: createIsolatedMarked() }),
     Link.configure({
       openOnClick: false,

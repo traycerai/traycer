@@ -1,3 +1,4 @@
+import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
 import {
   localBlockTarget,
   segmentKey,
@@ -9,7 +10,7 @@ import {
 } from "@/components/courier/courier-failures";
 import { courierIncidentsOf } from "@/components/courier/courier-incidents";
 import { courierSkillChangesOf } from "@/components/courier/courier-skills";
-import type { ChatMessage } from "@/stores/composer/chat-store";
+import type { ChatMessage, SegmentSource } from "@/stores/composer/chat-store";
 
 interface NamedBlock {
   readonly messageId: string;
@@ -26,17 +27,23 @@ export function drawnChatBlock(
   messages: ReadonlyArray<ChatMessage>,
   named: NamedBlock,
 ): NamedBlock {
+  const holdsTarget = (part: SegmentSource) =>
+    part.blockAddresses?.some((address) => address.target === named.blockId);
   for (const message of messages) {
     const { id, segments } = message;
+    // The settled notice has no divider of its own. Its error draws the receipt.
+    if (
+      id === named.messageId &&
+      message.routingSettledNoticeId === named.blockId &&
+      message.manualRungAnchorId !== undefined
+    )
+      return { messageId: id, blockId: message.manualRungAnchorId };
     if (courierIncidentsOf(message)?.messageIds.has(named.messageId) === true)
       return { messageId: id, blockId: null };
+    const send = courierExchangeOf(message)?.send;
     if (
       named.blockId !== null &&
-      segments.some((segment) =>
-        segment.blockAddresses?.some(
-          (address) => address.target === named.blockId,
-        ),
-      )
+      ((send && holdsTarget(send)) || segments.some(holdsTarget))
     )
       return { messageId: id, blockId: named.blockId };
     const line = segments.find((segment) =>

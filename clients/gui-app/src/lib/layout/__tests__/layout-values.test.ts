@@ -26,14 +26,19 @@ describe("regionValuesHidden", () => {
 });
 
 describe("HideableRegionId (checked indirectly, since it is a compile-time type)", () => {
-  it("access, model and toolActivity are the only regions whose default value bag has no shown leaf", () => {
+  it("access, messageQueue, model and toolActivity are the only regions whose default value bag has no shown leaf", () => {
     const regionIds = Object.keys(
       PRESET_VALUES.default,
     ) as ReadonlyArray<RegionId>;
     const unhideable = regionIds.filter(
       (id) => !("shown" in PRESET_VALUES.default[id]),
     );
-    expect(unhideable.sort()).toEqual(["access", "model", "toolActivity"]);
+    expect(unhideable.sort()).toEqual([
+      "access",
+      "messageQueue",
+      "model",
+      "toolActivity",
+    ]);
   });
 });
 

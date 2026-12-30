@@ -95,6 +95,7 @@ import {
   mountWindowHost,
   type Deferred,
   OTHER_HOST_ID,
+  OTHER_HOST_NAME,
   OTHER_TEAM_ID,
   PERSONAL_ENV,
   PERSONAL_ENVIRONMENT,
@@ -741,6 +742,48 @@ export function reload(tree: () => ReactNode, freshCache: () => void): void {
   resetSettingsOpenIntentForTests();
   useHostsPageStore.getState().reset();
   render(tree());
+}
+
+export const SAVED_MAC = { hostId: WINDOW_HOST_ID, name: MAC_NAME };
+export const SAVED_OTHER = { hostId: OTHER_HOST_ID, name: OTHER_HOST_NAME };
+
+export function renderSavedPersonal(
+  saved: { readonly hostId: string; readonly name: string } | null,
+  computers: readonly string[],
+  holdStatus: boolean,
+): () => Promise<void> {
+  const { tree, refresh } = mountShell(undefined);
+  savePersonalChoice(saved, computers, holdStatus);
+  render(tree());
+  return refresh;
+}
+
+export function savePersonalChoice(
+  saved: { readonly hostId: string; readonly name: string } | null,
+  computers: readonly string[],
+  holdStatus: boolean,
+): void {
+  useAuthStore.setState({
+    status: "signed-in",
+    contextMetadata: { userId: "user-me", username: "user-me" },
+  });
+  machine.restart = holdStatus ? deferred() : null;
+  setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+  world.registry = world.registry.map((item) =>
+    item.hostId === WINDOW_HOST_ID ? { ...item, displayName: MAC_NAME } : item,
+  );
+  members.set(TEAM_ID, []);
+  members.set(PERSONAL_ENV, computers);
+  window.localStorage.setItem(
+    recordNameOf(browserTabId()),
+    JSON.stringify({
+      state: {
+        pick: { kind: "personal" },
+        host: saved === null ? null : { environment: "personal", ...saved },
+      },
+      version: 1,
+    }),
+  );
 }
 
 export function preparePersonalHosts(): void {

@@ -166,7 +166,16 @@ export function dispatchEpicWriteCommand(
     keyedRequest(requester, commandId, fence),
     intent,
   ).then(
-    (deleted) => (deleted === undefined ? { hostId } : { hostId, deleted }),
+    ({ deleted, updated, committedSeq }) => ({
+      hostId,
+      ...(deleted === undefined ? {} : { deleted }),
+      ...(hostId === POOL_HOST_ID &&
+      committedSeq !== null &&
+      updated !== false &&
+      deleted !== false
+        ? { committedSeq }
+        : {}),
+    }),
     (error: unknown) => {
       if (
         lane !== undefined &&
@@ -212,41 +221,42 @@ export function dispatchEpicWriteCommand(
   );
 }
 
+type WriteAnswer = {
+  readonly committedSeq: number | null;
+  readonly deleted?: boolean;
+  readonly updated?: boolean;
+};
+
 async function send(
   epicId: string,
   request: SendRequest,
   intent: EpicWriteCommandIntent,
-): Promise<boolean | undefined> {
+): Promise<WriteAnswer> {
   switch (intent.kind) {
     case "rename-artifact":
-      await request("epic.renameArtifact", {
+      return request("epic.renameArtifact", {
         epicId,
         artifactId: intent.artifactId,
         title: intent.title,
       });
-      return;
-    case "delete-artifact": {
-      const receipt = await request("epic.deleteArtifact", {
+    case "delete-artifact":
+      return request("epic.deleteArtifact", {
         epicId,
         artifactId: intent.artifactId,
       });
-      return receipt.deleted;
-    }
     case "reparent-artifact":
-      await request("epic.reparentArtifact", {
+      return request("epic.reparentArtifact", {
         epicId,
         artifactId: intent.artifactId,
         newParentId: intent.parentId,
       });
-      return;
     case "update-artifact-status":
-      await request("epic.updateArtifactStatus", {
+      return request("epic.updateArtifactStatus", {
         epicId,
         artifactId: intent.artifactId,
         artifactType: intent.artifactType,
         status: intent.status,
       });
-      return;
     case "update-epic-title":
       await request("epic.updateTitle", {
         epicDelta: {
@@ -255,6 +265,6 @@ async function send(
           updatedAt: intent.updatedAt,
         },
       });
-      return;
+      return { committedSeq: null };
   }
 }

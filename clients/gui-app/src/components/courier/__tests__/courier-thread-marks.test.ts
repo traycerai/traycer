@@ -51,7 +51,6 @@ function cardTimeUnder(segment: MessageSegment): string | null {
       unseen: null,
       greetedAt: null,
       teamChat: false,
-      group: false,
       authors: null,
       viewerUserId: null,
       ownerUserId: null,
@@ -165,7 +164,6 @@ const CONTEXT: CourierMarksContext = {
   unseen: null,
   greetedAt: START,
   teamChat: false,
-  group: false,
   authors: null,
   viewerUserId: null,
   ownerUserId: null,
@@ -518,7 +516,7 @@ describe("courierThreadMarks, a group chat", () => {
         row(slackFrom(2, null, START + 2 * MINUTE)),
         row(bot(3, START + 3 * MINUTE, [text("a")])),
       ],
-      { ...VIEWER_CONTEXT, teamChat: false, group: true },
+      { ...VIEWER_CONTEXT, teamChat: false },
     );
 
     expect(marks.group).toBe(false);
@@ -530,31 +528,22 @@ describe("courierThreadMarks, a group chat", () => {
     expect(groupOf([slackFrom(0, null, START)], VIEWER_CONTEXT)).toBe(true);
   });
 
-  it("is not one when a Slack message's author is the viewer", () => {
+  it("keeps a Slack message the viewer wrote as their own", () => {
     const marks = courierThreadMarks(
       [row(slackFrom(0, VIEWER, START))],
       VIEWER_CONTEXT,
     );
 
-    expect(marks.group).toBe(false);
     expect(marks.otherPersonRows.size).toBe(0);
   });
 
-  it("is not one for an agent's message or the viewer's own", () => {
-    expect(
-      groupOf([person(0, START), fromAgent(1, START + MINUTE)], VIEWER_CONTEXT),
-    ).toBe(false);
-  });
-
-  it("stays one with no other person's message loaded when the chat showed one", () => {
+  it("counts neither an agent's message nor the viewer's own as another person's", () => {
     const marks = courierThreadMarks(
-      [row(person(0, START)), row(bot(1, START + MINUTE, [text("a")]))],
-      { ...VIEWER_CONTEXT, group: true },
+      [row(person(0, START)), row(fromAgent(1, START + MINUTE))],
+      VIEWER_CONTEXT,
     );
 
-    expect(marks.group).toBe(true);
     expect(marks.otherPersonRows.size).toBe(0);
-    expect([...marks.authorStart]).toEqual(["message-1"]);
   });
 
   it("opens each run of the bot and of a teammate with a face, on its first row", () => {
@@ -648,7 +637,7 @@ describe("courierThreadMarks, a group chat", () => {
     });
   });
 
-  it("leaves a chat only the viewer writes in with no faces and the same runs", () => {
+  it("gives the bot its face in a team's chat only the viewer has written in", () => {
     const marks = courierThreadMarks(
       [
         row(person(0, START)),
@@ -658,8 +647,9 @@ describe("courierThreadMarks, a group chat", () => {
       VIEWER_CONTEXT,
     );
 
-    expect(marks.group).toBe(false);
-    expect(marks.authorStart.size).toBe(0);
+    expect(marks.group).toBe(true);
+    expect(marks.botFace).toBe(true);
+    expect([...marks.authorStart]).toEqual(["message-2"]);
     expect(marks.otherPersonRows.size).toBe(0);
     expect([...marks.afterRunEnd]).toEqual(["message-2"]);
   });
@@ -770,21 +760,18 @@ describe("courierThreadMarks, an answer to a request", () => {
   it("is the viewer's when the owner answered and the viewer owns the chat", () => {
     const marks = marksFor(answered("owner"), OWNER);
 
-    expect(marks.group).toBe(false);
     expect(marks.otherPersonRows.size).toBe(0);
   });
 
   it("is the viewer's when a member answered and the viewer is a member", () => {
     const marks = marksFor(answered("member"), MEMBER);
 
-    expect(marks.group).toBe(false);
     expect(marks.otherPersonRows.size).toBe(0);
   });
 
   it("is the viewer's while no settlement is loaded", () => {
     const marks = marksFor(answered(null), MEMBER);
 
-    expect(marks.group).toBe(false);
     expect(marks.otherPersonRows.size).toBe(0);
   });
 });

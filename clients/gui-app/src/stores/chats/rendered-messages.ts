@@ -1,3 +1,4 @@
+import { decodedLocalImageSource } from "@/lib/images/assistant-image-resolution";
 import {
   isKnownInterviewDisplayToolName,
   toolUseIdFromInterviewBlockId,
@@ -323,10 +324,9 @@ export interface RenderedMessagesInput extends RecordProjection {
    */
   readonly unansweredSendIds?: ReadonlySet<string>;
   /**
-   * In a bot's or a thread's chat, the person's messages sent while a turn
-   * ran and not delivered yet (`splitWaitingPersonSends`): each is drawn as a
-   * sent message with its status ("Sent · waiting for" its bot), where
-   * the queue panel used to list it. Absent: none.
+   * The queued items the transcript draws rather than the queue panel
+   * (`splitWaitingPersonSends`): reactions, and in a bot's conversation its
+   * waiting service messages. Absent: none.
    */
   readonly waitingPersonSends?: ReadonlyArray<OpenChatQueuedPromptItem>;
   /**
@@ -4352,7 +4352,7 @@ function addAssistantBlockProjection(
       acc.blockOwners.set(occurrence, owner);
     } else if (block.type === "steer") {
       part++;
-    } else if (block.type === "text") {
+    } else if (block.type === "text" || hasReplyImage(block)) {
       acc.imageResolutions.set(
         block.blockId,
         images.beforeSteer?.[part] ?? images.current,
@@ -4437,6 +4437,12 @@ function appendLiveAssistantBlocks(
     `live:${liveAssistant.blocksVersion}:${identityToken(liveAssistant.blocks)}:images:${liveAssistant.imageResolutionsVersion}`,
   );
   addLiveAssistantImageProjection(acc, liveAssistant);
+}
+
+function hasReplyImage(block: OpenContentBlock): boolean {
+  if (block.type !== "tool_call") return false;
+  const reply = personMessageOf(block);
+  return reply?.reached === true && mayContainImage(reply.text);
 }
 
 // Inline, reference and incomplete Markdown images all start with ![.
@@ -6557,6 +6563,50 @@ function buildAssistantSegments(
     targetsByResolutions.set(resolutions, computed);
     return computed;
   };
+  const withImageContext = (
+    segment: MessageSegment,
+    block: OpenContentBlock,
+    sourceMessageId: string | undefined,
+  ): MessageSegment => {
+    if (
+      segment.kind !== "text" &&
+      !(segment.kind === "tool" && hasReplyImage(block))
+    ) {
+      return segment;
+    }
+    const key =
+      imageProjection.blockOwners === null ? block.blockId : sourceMessageId;
+    const all =
+      key === undefined
+        ? NO_IMAGE_RESOLUTIONS
+        : (imageProjection.resolutions.get(key) ?? NO_IMAGE_RESOLUTIONS);
+    // Text can record an unavailable remote source. Person replies have
+    // their own HTTPS renderer, so they inherit local attachments only.
+    const resolutions =
+      segment.kind === "tool"
+        ? all.filter(
+            ({ entry }) => decodedLocalImageSource(entry.source) !== null,
+          )
+        : all;
+    if (segment.kind === "tool" && resolutions.length === 0) {
+      return segment;
+    }
+    return {
+      ...segment,
+      assistantImageContext: {
+        sourceBlockId: block.blockId,
+        epicId: imageProjection.epicId,
+        chatId: imageProjection.chatId,
+        resolutions,
+        // A reply survives Focused projection even when its generation
+        // card does not. Its image must stand on its own.
+        deduplicatedTargetsBySource:
+          segment.kind === "tool"
+            ? NO_DEDUPLICATED_IMAGE_TARGETS
+            : targetsFor(resolutions),
+      },
+    };
+  };
   for (const block of placeObjectArtifactCards(blocks)) {
     const sourceMessageId = imageProjection.blockOwners?.get(block);
     if (
@@ -6589,26 +6639,7 @@ function buildAssistantSegments(
     if (segment === null) continue;
     if (sourceMessageId !== undefined)
       setSegmentSource(segment, sourceMessageId);
-    if (segment.kind !== "text") {
-      flat.push(segment);
-      continue;
-    }
-    const key =
-      imageProjection.blockOwners === null ? block.blockId : sourceMessageId;
-    const resolutions =
-      key === undefined
-        ? NO_IMAGE_RESOLUTIONS
-        : (imageProjection.resolutions.get(key) ?? NO_IMAGE_RESOLUTIONS);
-    flat.push({
-      ...segment,
-      assistantImageContext: {
-        sourceBlockId: block.blockId,
-        epicId: imageProjection.epicId,
-        chatId: imageProjection.chatId,
-        resolutions,
-        deduplicatedTargetsBySource: targetsFor(resolutions),
-      },
-    });
+    flat.push(withImageContext(segment, block, sourceMessageId));
   }
   const { rows, folded } = dedupeAndFoldRequestRows(flat);
   if (imageProjection.blockOwners !== null) addressRepresentedCalls(rows);

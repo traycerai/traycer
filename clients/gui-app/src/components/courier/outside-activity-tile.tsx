@@ -268,7 +268,6 @@ function ActivitySession(
       courier
         ? heldPromptActions(
             queue,
-            true,
             queueItemsInFlight(pendingActions),
             canCancel ? (item) => queueCancel(item.queueItemId) : null,
           )

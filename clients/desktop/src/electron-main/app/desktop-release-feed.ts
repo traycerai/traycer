@@ -338,7 +338,7 @@ export function validateDesktopReleaseManifest(
   return { ok: true };
 }
 
-// Mirrors `electron-updater@6.8.9`'s `MacUpdater.filterFilesForArch`: on an
+// Mirrors `electron-updater@6.8.12`'s `MacUpdater.filterFilesForArch`: on an
 // arm64 Mac (including Rosetta) arm64 files are preferred when any exist,
 // otherwise every arm64 file is dropped (an x64 Mac can't run an arm64 build).
 // Case-sensitive `arm64` match, matching MacUpdater's own substring test.

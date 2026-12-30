@@ -32,6 +32,7 @@ import {
   putInComposer,
 } from "./chat-tile-evicted-send-support";
 import { TEAM_ENVIRONMENT_OWNER_ID } from "./chat-tile-evicted-send-mock-state";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 type Snapshot = Extract<
   ChatSubscribeServerFrame,
@@ -88,6 +89,8 @@ function sentOfKind<Kind extends ChatSubscribeClientFrame["kind"]>(
 }
 
 beforeAll(settleEvictedSendHostTier);
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(resetEvictedSendFixture);
 

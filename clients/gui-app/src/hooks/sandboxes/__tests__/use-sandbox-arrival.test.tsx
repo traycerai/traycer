@@ -1,15 +1,22 @@
 import "../../../../__tests__/test-browser-apis";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useSandboxArrival } from "@/hooks/sandboxes/use-sandbox-arrival";
+import {
+  useReachedBeforeOpening,
+  useSandboxArrival,
+} from "@/hooks/sandboxes/use-sandbox-arrival";
 import { useWokenSandboxStore } from "@/stores/sandboxes/woken-sandbox-store";
 
 const HOST_ID = "host-sbx-1";
 const AWAKE_AT = 1_800_000_000_000;
 
 function wokeWith(reached: boolean): void {
+  wokeAt(AWAKE_AT, reached);
+}
+
+function wokeAt(awakeAt: number, reached: boolean): void {
   useWokenSandboxStore.setState({
-    byHostId: { [HOST_ID]: { awakeAt: AWAKE_AT, reached } },
+    byHostId: { [HOST_ID]: { awakeAt, reached } },
   });
 }
 
@@ -56,5 +63,39 @@ describe("useSandboxArrival", () => {
     pass(119_000);
 
     expect(result.current).toBe("connecting");
+  });
+});
+
+describe("useReachedBeforeOpening", () => {
+  it("holds for a chat opened over the session, until the next wake", () => {
+    wokeWith(true);
+    const { result } = renderHook(() => useReachedBeforeOpening(HOST_ID));
+    expect(result.current).toBe(true);
+
+    act(() => wokeAt(AWAKE_AT + 600_000, true));
+
+    expect(result.current).toBe(false);
+  });
+
+  it("does not hold for a chat that was open when the session came", () => {
+    wokeWith(false);
+    const { result } = renderHook(() => useReachedBeforeOpening(HOST_ID));
+
+    act(() => wokeWith(true));
+
+    expect(result.current).toBe(false);
+  });
+
+  it("holds for a chat that moves to a sandbox already reached", () => {
+    wokeWith(true);
+    const { result, rerender } = renderHook(
+      ({ hostId }) => useReachedBeforeOpening(hostId),
+      { initialProps: { hostId: "host-sbx-2" } },
+    );
+    expect(result.current).toBe(false);
+
+    rerender({ hostId: HOST_ID });
+
+    expect(result.current).toBe(true);
   });
 });

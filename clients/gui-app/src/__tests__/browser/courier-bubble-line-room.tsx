@@ -1192,7 +1192,7 @@ function Conversation(): ReactNode {
     <ChatQuoteJumpContext value={quoteJump}>{list}</ChatQuoteJumpContext>
   );
   const skinned = (
-    <CourierTeamChatContext value>
+    <CourierTeamChatContext value={GROUP}>
       <CourierSkinContext value>
         <div
           className="flex min-h-0 flex-1 flex-col"

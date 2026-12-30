@@ -1,3 +1,7 @@
+import {
+  localBlockTarget,
+  setSegmentSource,
+} from "@/stores/chats/segment-block-ids";
 import { renderedRowStamp } from "../chat-rendered-tail-proof";
 import { userMessage } from "@/stores/chats/__tests__/held-records-host-fixture";
 import {
@@ -777,6 +781,38 @@ describe("placeChatReaderAnchor over a long turn's parts", () => {
       expect(result[0]?.key).toBe(reply ? later.id : next.id);
     },
   );
+
+  it("does not carry an offset into another record with the same block id after a steer", () => {
+    const first = textSegment("same");
+    const second = textSegment("same");
+    setSegmentSource(first, "b");
+    setSegmentSource(second, "m");
+    const messages = [
+      { ...turn, id: "assistant:t:part:0", segments: [first, second] },
+    ];
+    const rows = rowsOf(messages);
+    const row = { rowId: turn.id, segmentId: null, screenTop: -1536 };
+    const [placement] = placeChatReaderAnchor(
+      {
+        generation: 1,
+        rows: [row],
+        reading: {
+          row,
+          element: null,
+          blockId: second.id,
+          localBlockId: localBlockTarget(second),
+          head: "error",
+          offsetInRow: 1535,
+          screenOffset: -1,
+          rowWidth: 400,
+        },
+      },
+      { rows, listIndex: buildRowKeyToIndex(rows) },
+      messages,
+      true,
+    );
+    expect(placement.offsetInRow).toBe(0);
+  });
 
   it("keeps the offset in the row while the part still has its key", () => {
     expect(placed(captureIn("text-later", "nested-block"))).toEqual([

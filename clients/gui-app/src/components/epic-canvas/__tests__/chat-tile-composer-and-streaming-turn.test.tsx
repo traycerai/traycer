@@ -95,7 +95,7 @@ import {
   type ChatApprovalState,
   type ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   act,
   fireEvent,
@@ -166,9 +166,11 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { agentGuiListHarnessesV91 } from "@traycer/protocol/host/agent/gui/contracts";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 describe("<ChatTile />", () => {
   installChatTileSuiteHooks();
+  beforeEach(drawQueueAsRows);
 
   describe("the workspace selector's owner-active guard", () => {
     function sendFromComposer(): void {
