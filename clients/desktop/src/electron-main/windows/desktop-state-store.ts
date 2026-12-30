@@ -254,11 +254,8 @@ export function resolveDesktopStateFilePath(): string {
   // is per-environment. production → ~/.traycer/desktop-windows.json;
   // dev/staging nest under their name.
   //
-  // Each `make dev-desktop` slot has its own file, in its host's folder, which
-  // the slot's teardown empties. Slots run at the same time, signed in as the
-  // same person. With one file for all, a window opened the task another
-  // slot had open last, and that slot's host and this one then copied each
-  // other's files in the shared ~/.traycer/epics.
+  // Dev slots keep restorable windows in their own host directory so they
+  // restore only their own tabs.
   const { environment } = config;
   const base =
     devDesktopSlotForEnvironment(environment, process.env) === null
