@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import { useContext, useEffect } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useHostBinding } from "@/lib/host";
@@ -22,9 +23,11 @@ export function useRefreshHostDirectoryOnOpen(open: boolean): void {
     }
     void directory.refresh();
     if (queryClient === undefined) return;
-    void queryClient.refetchQueries(
-      { queryKey: sandboxQueryKeys.list(auth, userId), exact: true },
-      { cancelRefetch: false },
+    void withListTrigger(queryClient, "sandbox-query:mount", () =>
+      queryClient.refetchQueries(
+        { queryKey: sandboxQueryKeys.list(auth, userId), exact: true },
+        { cancelRefetch: false },
+      ),
     );
   }, [auth, directory, open, queryClient, userId]);
 }
