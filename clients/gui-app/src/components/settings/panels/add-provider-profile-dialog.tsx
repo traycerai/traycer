@@ -444,6 +444,7 @@ function ProviderProfileSignInDialog({
   const trimmedLabel = label.trim();
   const linking = flow.state.kind !== "start";
   const { finalizing, dismissalLocked } = resolveDialogLockState({
+    blocked: blocked !== null,
     flowState: flow.state,
     commitPending: flow.commitPending,
     recolorPending: recolorProfile.isPending,
@@ -1722,6 +1723,7 @@ interface DialogLockState {
 
 /** Same complexity-budget rationale as `resolveNamingStep` below. */
 function resolveDialogLockState({
+  blocked,
   flowState,
   commitPending,
   recolorPending,
@@ -1729,6 +1731,7 @@ function resolveDialogLockState({
   renamePending,
   renameError,
 }: {
+  readonly blocked: boolean;
   readonly flowState: ProviderProfileLoginFlowState;
   readonly commitPending: boolean;
   readonly recolorPending: boolean;
@@ -1744,7 +1747,9 @@ function resolveDialogLockState({
     renameError === null;
   return {
     finalizing,
-    dismissalLocked: commitPending || finalizing || identityCompletionPending,
+    // A refusal hides what the lock waits for, so it can always be left.
+    dismissalLocked:
+      !blocked && (commitPending || finalizing || identityCompletionPending),
   };
 }
 

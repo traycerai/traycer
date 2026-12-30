@@ -20,6 +20,7 @@ import {
   teamLoginStartedAnswer,
   type TeamAwaitLoginWireAnswer,
 } from "./team-configuration-test-support";
+import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { renderAdmittedTeamPage } from "./team-provider-boundary-render-support";
 import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
 import {
@@ -28,6 +29,15 @@ import {
 } from "./team-providers-test-support";
 
 const REFUSAL = "Only admins and editors of Acme can sign in for it.";
+
+const CLAUDE_ROW = claudeLoginProviderRow();
+const PASTES_CODE_ROW: ProviderCliState = {
+  ...CLAUDE_ROW,
+  loginCapability:
+    CLAUDE_ROW.loginCapability === null
+      ? null
+      : { ...CLAUDE_ROW.loginCapability, codePaste: {} },
+};
 
 /** Add a profile, pressed as an admin, while the computer waits for the sign-in. */
 async function waitingTeamAdd() {
@@ -44,10 +54,11 @@ async function waitingTeamAdd() {
       ...handlers(() => []),
       "environment.host.list": () => ({ hosts: [reachableHost] }),
       "providers.list": () => ({
-        providers: [claudeLoginProviderRow()],
+        providers: [PASTES_CODE_ROW],
         native: null,
         offersSignIns: true,
       }),
+      "providers.submitLoginCode": () => ({ outcome: "accepted" }),
       "providers.startLogin": () => teamLoginStartedAnswer(),
       "providers.awaitLogin": () => awaits.shift() ?? later.promise,
       "providers.cancelLogin": () => ({ cancelled: true }),
@@ -285,6 +296,30 @@ describe("Team Providers sign-in preflight", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(cancels()).toEqual([]);
   });
+
+  it.each(["Done", "Close", "Escape"])(
+    "leaves a refusal by %s while an accepted code is still being checked",
+    async (way) => {
+      const { dialog, setRole, cancels } = await waitingTeamAdd();
+      await userEvent.type(
+        await within(dialog).findByPlaceholderText("Paste code"),
+        "code-123#state-456{Enter}",
+      );
+      expect(
+        await within(dialog).findByText("Checking approval…"),
+      ).toBeTruthy();
+      await setRole("viewer");
+      expect(await within(dialog).findByText(REFUSAL)).toBeTruthy();
+
+      if (way === "Escape") await userEvent.keyboard("{Escape}");
+      else
+        await userEvent.click(
+          within(dialog).getByRole("button", { name: way }),
+        );
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(cancels()).toEqual([]);
+    },
+  );
 
   it("cancels nothing when Sign in again is closed before the pre-start read answers", async () => {
     teamProfileRecordHttpBoundary.list = {
