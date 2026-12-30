@@ -239,6 +239,13 @@ export type HostEffectiveDeclarativeSettings = z.infer<
  */
 export const hostEffectiveTelemetrySchema = lazySchema(() =>
   z.object({
+    /** Per harness, only names and switches. Missing means unreadable, {} means empty. */
+    nativeMcpServers: z
+      .record(
+        z.string().min(1).max(64),
+        z.record(z.string().min(1).max(256), z.boolean()),
+      )
+      .optional(),
     /** No managed build exists on this host, so PATH is the default. */
     unmanagedHarnessIds: z.array(z.string().min(1).max(64)).optional(),
     detectedVersions: z.record(

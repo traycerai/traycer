@@ -41,6 +41,7 @@ import {
   type HostEffectiveProviderOptions,
   type HostEffectiveSettingsSnapshot,
   type HostEffectiveShell,
+  type HostEffectiveTelemetry,
 } from "@traycer/protocol/host/environment/effective-settings-contracts";
 
 /**
@@ -1668,8 +1669,9 @@ function collectSourceSnapshotRows(
   rows: MoveRow[],
   d: HostEffectiveDeclarativeSettings,
   mode: "depart" | "keep",
+  providerConnectorKeys: ReadonlySet<string> | undefined,
   hostOs: HostOs,
-  telemetryPathVersions: Readonly<Record<string, string | null>>,
+  telemetry: HostEffectiveTelemetry | undefined,
 ): readonly string[] {
   const harnesses = allHarnessesOrdered(collectDeclarativeHarnessKeys(d));
   const activeHarnesses = harnesses.filter((id) =>
@@ -1678,13 +1680,24 @@ function collectSourceSnapshotRows(
   const activeSet = new Set<string>(activeHarnesses);
   const aft = (val: string): string | null => (mode === "keep" ? val : null);
   const emit = (
+    category: "depart" | "keep",
     kind: MoveRowSettingKind,
     key: string,
     hid: string | null,
     label: string,
-    val: string,
+    val: string | null,
   ): void => {
-    rows.push(makeRow(mode, kind, key, hid, label, val, aft(val)));
+    rows.push(
+      makeRow(
+        category,
+        kind,
+        key,
+        hid,
+        label,
+        val,
+        category === "keep" ? val : null,
+      ),
+    );
   };
   const emitOs = (
     kind: MoveRowSettingKind,
@@ -1729,32 +1742,77 @@ function collectSourceSnapshotRows(
     emitOs("shell", "shell", null, `Shell · ${s}`, s);
   }
 
+  const telemetryPathVersions = telemetry?.detectedPathVersions ?? {};
+  const native = telemetry?.nativeMcpServers;
+  // An empty map proves absence. Only a missing read needs the stored origin.
+  const remains = (id: string, name: string): boolean => {
+    const bag = native?.[id];
+    return bag === undefined
+      ? providerConnectorKeys?.has(`${id}:${name}`) === true
+      : Object.hasOwn(bag, name);
+  };
+  const keepConnector = (
+    id: string,
+    name: string,
+    enabled: boolean | null,
+  ): void => {
+    emit(
+      "keep",
+      "machine_connector",
+      `xconn:${id}::${name}`,
+      id,
+      enabled === false ? `${name} · Off` : name,
+      enabled === null ? null : onOff(enabled),
+    );
+  };
   for (const s of [...d.mcpServers].sort(compareMcpServerByName)) {
     if (s.scope === "environment") {
+      if (
+        activeHarnesses.some(
+          (id) => s.enabledByHarness[id] === true && remains(id, s.name),
+        )
+      )
+        continue;
       const { label, state } = sharedItemDisplay(
         s.name,
         s.enabledByHarness,
         activeHarnesses,
       );
-      emit("connector", `conn:${s.name}`, null, label, state);
-    } else {
-      if (
-        mode === "keep"
-          ? !activeSet.has(s.harnessId)
-          : s.sourceLabel !== "host_override"
-      )
-        continue;
+      emit("depart", "connector", `conn:${s.name}`, null, label, state);
+      continue;
+    }
+    const { harnessId: id, name } = s;
+    if (s.sourceLabel === "host_override" && !remains(id, name)) {
       emit(
+        "depart",
         "machine_connector",
-        `xconn:${s.harnessId}::${s.name}`,
-        s.harnessId,
+        `xconn:${id}::${name}`,
+        id,
         mode === "depart"
-          ? `${harnessName(s.harnessId)} · ${s.name}`
+          ? `${harnessName(id)} · ${name}`
           : s.enabled
-            ? s.name
-            : `${s.name} · Off`,
+            ? name
+            : `${name} · Off`,
         onOff(s.enabled),
       );
+    } else if (
+      native?.[id] === undefined &&
+      mode === "keep" &&
+      activeSet.has(id)
+    ) {
+      keepConnector(
+        id,
+        name,
+        s.sourceLabel === "host_override" ? null : s.enabled,
+      );
+    }
+  }
+  if (mode === "keep" && native) {
+    for (const id of activeHarnesses) {
+      const bag = native[id];
+      if (!bag) continue;
+      for (const name of Object.keys(bag).sort(compareCodeUnits))
+        keepConnector(id, name, bag[name]);
     }
   }
 
@@ -1796,12 +1854,13 @@ function collectSourceSnapshotRows(
         mode === "keep"
           ? `${hName} · Permissions · ${jt}`
           : `${hName} · Permissions`;
-      emit("provider_auto_judge", `perm:${id}`, id, lbl, jt);
+      emit(mode, "provider_auto_judge", `perm:${id}`, id, lbl, jt);
     }
 
     const opts = normalizeProviderOptions(d.providerOptions[id]);
     if (!isOptsEmpty(opts)) {
       emit(
+        mode,
         "provider_options",
         `poptions:${id}`,
         id,
@@ -1825,18 +1884,21 @@ function collectSourceSnapshotRows(
     }
   }
 
-  for (const mp of [...d.modelProviders]
-    .filter((x) =>
-      mode === "depart"
-        ? x.origin === "traycer_cloud"
-        : activeSet.has(x.harnessId),
-    )
-    .sort(compareModelProvider)) {
+  for (const mp of [...d.modelProviders].sort(compareModelProvider)) {
     const isCloud = mp.origin === "traycer_cloud";
+    // Stop clears owned OpenCode API keys even if the provider is disabled.
+    // A hidden preference alone has no key, and native API keys stay on disk.
+    const losesKey =
+      isCloud && mp.harnessId === "opencode" && mp.sourceKind === "api_key";
+    if (
+      mode === "depart" ? !isCloud : !losesKey && !activeSet.has(mp.harnessId)
+    )
+      continue;
     const base = isCloud
       ? `${harnessName(mp.harnessId)} · ${mp.modelProviderId}`
       : mp.modelProviderId;
     emit(
+      losesKey ? "depart" : mode,
       isCloud ? "model_provider" : "machine_model_provider",
       `${isCloud ? "mprov" : "xmprov"}:${mp.harnessId}::${mp.modelProviderId}`,
       mp.harnessId,
@@ -1990,7 +2052,7 @@ function diffSharedConnector<TSource, TDest>(
 function planTeamToLocal(
   sourceDeclarative: HostEffectiveDeclarativeSettings | null,
   sourceSnapshotHash: string | null,
-  telemetryPathVersions: Readonly<Record<string, string | null>>,
+  telemetry: HostEffectiveTelemetry | undefined,
   context: MovePlanContext,
 ): MovePlan {
   const stored = context.storedSourceTeamSnapshot;
@@ -2036,8 +2098,9 @@ function planTeamToLocal(
       rows,
       effectiveSource,
       "depart",
+      context.providerConnectorKeys,
       context.sourceHostOs,
-      telemetryPathVersions,
+      telemetry,
     );
   }
 
@@ -2079,7 +2142,7 @@ function planTeamToLocal(
 function planPersonalToLocal(
   sourceDeclarative: HostEffectiveDeclarativeSettings,
   sourceSnapshotHash: string,
-  telemetryPathVersions: Readonly<Record<string, string | null>>,
+  telemetry: HostEffectiveTelemetry | undefined,
   context: MovePlanContext,
 ): MovePlan {
   const rows: MoveRow[] = [];
@@ -2087,8 +2150,9 @@ function planPersonalToLocal(
     rows,
     sourceDeclarative,
     "keep",
+    context.providerConnectorKeys,
     context.sourceHostOs,
-    telemetryPathVersions,
+    telemetry,
   );
   const cliSelections: Record<string, HostEffectiveCliSelection> = {};
   for (const id of harnesses) {
@@ -2993,7 +3057,7 @@ export function computeMovePlan(
 ): MovePlan {
   let sourceDeclarative: HostEffectiveDeclarativeSettings | null = null;
   let sourceSnapshotHash: string | null = null;
-  let telemetryPathVersions: Readonly<Record<string, string | null>> = {};
+  let telemetry: HostEffectiveTelemetry | undefined;
 
   if (sourceSnapshot !== null) {
     if (isFullSnapshot(sourceSnapshot)) {
@@ -3001,8 +3065,7 @@ export function computeMovePlan(
       sourceSnapshotHash = computeEffectiveSettingsSnapshotHash(
         sourceSnapshot.declarative,
       );
-      telemetryPathVersions =
-        sourceSnapshot.telemetry.detectedPathVersions ?? {};
+      telemetry = sourceSnapshot.telemetry;
     } else {
       sourceDeclarative = sourceSnapshot;
       sourceSnapshotHash = computeEffectiveSettingsSnapshotHash(sourceSnapshot);
@@ -3013,7 +3076,7 @@ export function computeMovePlan(
     return planTeamToLocal(
       sourceDeclarative,
       sourceSnapshotHash,
-      telemetryPathVersions,
+      telemetry,
       context,
     );
   }
@@ -3026,7 +3089,7 @@ export function computeMovePlan(
     return planPersonalToLocal(
       sourceDeclarative,
       sourceSnapshotHash,
-      telemetryPathVersions,
+      telemetry,
       context,
     );
   }
@@ -3038,10 +3101,8 @@ export function computeMovePlan(
   return planToCloudEnvironment(
     sourceDeclarative,
     sourceSnapshotHash,
-    telemetryPathVersions,
-    sourceSnapshot !== null && isFullSnapshot(sourceSnapshot)
-      ? (sourceSnapshot.telemetry.unmanagedHarnessIds ?? [])
-      : [],
+    telemetry?.detectedPathVersions ?? {},
+    telemetry?.unmanagedHarnessIds ?? [],
     destSnapshot,
     context,
   );

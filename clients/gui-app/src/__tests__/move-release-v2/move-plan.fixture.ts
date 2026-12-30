@@ -2,7 +2,11 @@ import {
   computeMovePlan,
   type MovePlan,
 } from "@traycer/protocol/environment/move-plan";
-import type { HostEffectiveDeclarativeSettings } from "@traycer/protocol/host/environment/effective-settings-contracts";
+import {
+  computeEffectiveSettingsSnapshotHash,
+  type HostEffectiveTelemetry,
+  type HostEffectiveDeclarativeSettings,
+} from "@traycer/protocol/host/environment/effective-settings-contracts";
 
 const declarative: HostEffectiveDeclarativeSettings = {
   providerAccounts: [],
@@ -25,28 +29,41 @@ const declarative: HostEffectiveDeclarativeSettings = {
   modelProviders: [],
 };
 
-const computed = computeMovePlan(
-  declarative,
-  {
-    kind: "personal",
-    environmentId: "22222222-2222-4222-8222-222222222222",
-    label: "Personal",
-    teamId: null,
-    revision: "3",
-    hostCount: 1,
-    items: [],
-  },
-  {
-    direction: "local_to_personal",
-    hostId: "host-release-fixture",
-    hostName: "Workstation",
-    sourceHostOs: "macos",
-    sourceEnvironmentId: null,
-    sourceEnvironmentLabel: null,
-    sourceTeamId: null,
-    skills: { before: [], after: [] },
-  },
-);
+export function releaseCloudPlan(telemetry: HostEffectiveTelemetry): MovePlan {
+  return computeMovePlan(
+    {
+      hostId: "host-release-fixture",
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      sharingGeneration: 0,
+      environmentRevision: null,
+      overrideRevision: null,
+      snapshotHash: computeEffectiveSettingsSnapshotHash(declarative),
+      declarative,
+      telemetry,
+    },
+    {
+      kind: "personal",
+      environmentId: "22222222-2222-4222-8222-222222222222",
+      label: "Personal",
+      teamId: null,
+      revision: "3",
+      hostCount: 1,
+      items: [],
+    },
+    {
+      direction: "local_to_personal",
+      hostId: "host-release-fixture",
+      hostName: "Workstation",
+      sourceHostOs: "macos",
+      sourceEnvironmentId: null,
+      sourceEnvironmentLabel: null,
+      sourceTeamId: null,
+      skills: { before: [], after: [] },
+    },
+  );
+}
 
 const teamSource: HostEffectiveDeclarativeSettings = {
   ...declarative,
@@ -95,6 +112,59 @@ const teamComputed = computeMovePlan(
     skills: { before: [], after: [] },
   },
 );
+const personalLocalSource: HostEffectiveDeclarativeSettings = {
+  ...declarative,
+  providerEnabled: { claude: true, codex: true, opencode: false },
+  cliSelections: {},
+  providerEnvOverrides: {},
+  mcpServers: [
+    {
+      scope: "environment",
+      name: "shared-departs",
+      transport: "http",
+      url: "https://mcp.example.test",
+      enabledByHarness: { claude: true, codex: false },
+    },
+    {
+      scope: "machine_only",
+      harnessId: "claude",
+      name: "native-local",
+      sourceLabel: "native_config",
+      transport: "stdio",
+      command: "node",
+      enabled: true,
+    },
+    {
+      scope: "machine_only",
+      harnessId: "codex",
+      name: "depart-local",
+      sourceLabel: "host_override",
+      transport: "stdio",
+      command: "node",
+      enabled: false,
+    },
+  ],
+  modelProviders: [
+    {
+      harnessId: "opencode",
+      modelProviderId: "cloud-key",
+      origin: "traycer_cloud",
+      sourceKind: "api_key",
+      hidden: false,
+    },
+  ],
+};
+const personalLocalComputed = computeMovePlan(personalLocalSource, null, {
+  direction: "personal_to_local",
+  hostId: "host-personal-local-fixture",
+  hostName: "Workstation",
+  sourceHostOs: "macos",
+  sourceEnvironmentId: "22222222-2222-4222-8222-222222222222",
+  sourceEnvironmentLabel: "Personal",
+  sourceTeamId: null,
+  isThisHost: true,
+  skills: { before: [], after: [] },
+});
 
 /** New protocol plan adapted to the response shape accepted by desktop v2.0.0. */
 function asResponse(computed: MovePlan) {
@@ -115,5 +185,8 @@ function asResponse(computed: MovePlan) {
   };
 }
 
-export const releasePlan = asResponse(computed);
+export const releasePlan = asResponse(
+  releaseCloudPlan({ detectedVersions: {}, accountLabels: {}, probedAt: null }),
+);
 export const teamReleasePlan = asResponse(teamComputed);
+export const personalLocalReleasePlan = asResponse(personalLocalComputed);
