@@ -108,6 +108,9 @@ import {
 } from "@/components/chat/chat-messages-scroll-helpers";
 import {
   isUnplacedRowKey,
+  publishedRowGaps,
+  type PublishedGaps,
+  includeWaitingRows,
   omitsReactionPlaceholder,
   transcriptListRows,
   transcriptRowsForView,
@@ -3990,12 +3993,16 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       currentFollowOmittedOrdinals(transcriptWindow, rowView?.withheldRowIds),
     [rowView, transcriptWindow],
   );
+  const [lastGaps, setLastGaps] = useState<PublishedGaps | null>(null);
+  const gaps = publishedRowGaps(transcriptWindow, lastGaps);
+  if (gaps !== lastGaps) setLastGaps(gaps);
   // Every row of the chat this view draws. The list is given a slice of these
   // (`listRows` below); anything that reasons about the whole chat reads this.
   const unfoldedChatRows = useMemo(
     () =>
       transcriptRowsForView(
         transcriptListRows({
+          gaps,
           window: transcriptWindow,
           rendered: renderedMessages,
           projected: messages,
@@ -4008,6 +4015,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         rowView,
       ),
     [
+      gaps,
       messages,
       oldHistoryCutNow,
       oldHistoryOpen,
@@ -10626,7 +10634,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     rowView !== null &&
     rowView.withheldRowIds.size > 0;
   const fill = useCallback(
-    (range: OrdinalRange | null): ViewportRange | null => {
+    (visibleRange: OrdinalRange | null): ViewportRange | null => {
+      const range = includeWaitingRows(visibleRange, gaps);
       if (canFill && !visible) return null;
       if (
         !range ||
@@ -10652,6 +10661,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         : pageAboveSilentTail(range, transcriptWindow, oldHistoryCutNow, end);
     },
     [
+      gaps,
       canFill,
       visible,
       rowView,
@@ -10740,6 +10750,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const usedDrawnScreen = useRef(false);
   const mayExtendRange =
+    !!gaps?.waiting.size ||
     activityTargets.size > 0 ||
     dependentOmittedRowIds.size > 0 ||
     lineEnds.size > 0;

@@ -740,7 +740,7 @@ const placeholderRowsByScope = new WeakMap<
 function placeholderRowsFor(
   window: TranscriptWindow,
   isDrawn: (rowId: string) => boolean,
-): (ordinal: number) => TranscriptListRow {
+): (ordinal: number) => Placeholder {
   const scope = window.screenScope ?? window.skeleton;
   const current = !isSupersededSkeleton(window.skeleton);
   const rows = placeholderRowsByScope.get(scope) ?? [];
@@ -1735,6 +1735,7 @@ function invalidatedTranscriptListRows(
  * and pending rows, in display order.
  */
 export function transcriptListRows(input: {
+  readonly gaps?: PublishedGaps | null;
   readonly window: TranscriptWindow | null;
   readonly rendered: readonly ChatMessageModel[];
   /**
@@ -1758,13 +1759,9 @@ export function transcriptListRows(input: {
   readonly oldHistory: OldHistoryFold | null;
 }): readonly TranscriptListRow[] {
   const { window, rendered, splitLongTurns, oldHistory } = input;
-  const rows = window?.turnLayout
-    ? publishedTranscriptRows(
-        window,
-        window.turnLayout.rows,
-        rendered,
-        splitLongTurns,
-      )
+  const gaps = input.gaps ?? publishedRowGaps(window, null);
+  const rows = gaps
+    ? publishedTranscriptRows(gaps, rendered, splitLongTurns)
     : unfoldedTranscriptListRows(
         window,
         rendered,
@@ -1871,62 +1868,168 @@ function foldedTurnKey(
   return turn;
 }
 
-// A published row still awaiting its new ordinal is already on screen.
-// Draw holes in the verified prefix and leave the suffix in published order.
-function placeholderLimit(
-  window: TranscriptWindow,
-  seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"],
-) {
-  if (window.skeletonComplete) return window.rowCount;
-  return seats.some((row) => row.ordinal === null)
-    ? window.skeletonStreamCoveredThrough
-    : window.rowCount;
+// A tile remembers only the IDs which already take space: its opening
+// history, published rows (even if evicted later), and explicit denials.
+// A replacement index borrows the old positions until its prefix reaches
+// them. Completing it drops obsolete IDs. A new view starts from scratch.
+export interface PublishedGaps {
+  readonly rowCount: number;
+  readonly scope: object | undefined;
+  readonly seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"];
+  readonly skeleton: TranscriptWindow["skeleton"];
+  readonly unavailableRowOrdinals: TranscriptWindow["unavailableRowOrdinals"];
+  readonly unavailableRowIds: TranscriptWindow["unavailableRowIds"];
+  readonly before: ReadonlyMap<string | null, readonly Placeholder[]>;
+  readonly waiting: ReadonlySet<number>;
+  readonly history: ReadonlyMap<string, number>;
+  readonly openingCount: number;
 }
 
-// A gap takes space only when neither of its neighbours is frozen.
-// A retained row without a current ordinal keeps its place on screen
-// but cannot divide a run in the replacement index.
-function publishedRowGaps(
+// On a body-only change the published seats are shared. Reuse all gaps
+// without traversing the index or comparing the content of any row.
+function sameGapInputs(last: PublishedGaps, window: TranscriptWindow): boolean {
+  return (
+    last.seats === window.turnLayout?.rows &&
+    last.skeleton === window.skeleton &&
+    last.unavailableRowOrdinals === window.unavailableRowOrdinals &&
+    last.unavailableRowIds === window.unavailableRowIds
+  );
+}
+
+// A new publication can retire an old slice before the replacement
+// index reaches it. Only eviction restores its placeholder.
+function indexHistory(
   window: TranscriptWindow,
-  seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"],
-  rows: TranscriptListRow[],
+  previous: PublishedGaps | null,
+  owners: ReadonlyMap<string, string>,
 ) {
-  const names = publishedRowOwners(seats);
-  const placeholderAt = placeholderRowsFor(window, (id) => names.has(id));
+  const history = new Map<string, number>(
+    window.skeletonComplete ? undefined : previous?.history,
+  );
+  const retired = new Set<string>();
+  for (const { rowId, turnId } of previous?.seats ?? []) {
+    if (!owners.has(rowId) && window.turns?.published.has(turnId)) {
+      retired.add(rowId);
+      history.delete(rowId);
+    }
+  }
+  return { history, retired };
+}
+
+export function publishedRowGaps(
+  window: TranscriptWindow | null,
+  last: PublishedGaps | null,
+): PublishedGaps | null {
+  if (!window?.turnLayout) return null;
+  const { rows: seats } = window.turnLayout;
+  const {
+    screenScope: scope,
+    skeleton,
+    unavailableRowOrdinals,
+    unavailableRowIds,
+  } = window;
+  const previous = last?.scope === scope ? last : null;
+  if (previous && sameGapInputs(previous, window)) return previous;
+
+  const owners = publishedRowOwners(seats);
+  const placeholderAt = placeholderRowsFor(window, (id) => owners.has(id));
   const greetingEnd = courierGreetingEndRowId(window);
-  const limit = placeholderLimit(window, seats);
-  const frozen = window.turns?.frozen;
-  let frozenBefore = false;
+  const before = new Map<string | null, Placeholder[]>();
+  const openingCount = previous?.openingCount ?? window.rowCount;
+  const { history, retired } = indexHistory(window, previous, owners);
+  const waiting = new Set<number>();
   let next = 0;
-  return (end: number | null, turnId: string | null) => {
-    const frozenAfter = turnId !== null && frozen?.has(turnId) === true;
-    if (end === null) {
-      frozenBefore ||= frozenAfter;
-      return;
-    }
-    if (!frozenBefore && !frozenAfter) {
-      for (let ordinal = next; ordinal < end && ordinal < limit; ordinal++) {
-        const indexed = window.skeleton[ordinal]?.rowId;
-        if (indexed !== undefined && names.has(indexed)) continue;
-        if (!omitsReactionPlaceholder(window, ordinal, greetingEnd))
-          rows.push(placeholderAt(ordinal));
+  const fill = (id: string | null, end: number) => {
+    const run: Placeholder[] = [];
+    for (; next < end && next < window.rowCount; next++) {
+      const indexed = skeleton[next] ?? window.carriedSkeleton[next];
+      if (indexed && owners.has(indexed.rowId)) continue;
+      if (omitsReactionPlaceholder(window, next, greetingEnd)) continue;
+      const gap = placeholderAt(next);
+      if (retired.has(gap.key)) continue;
+      if (
+        next >= openingCount &&
+        !previous?.history.has(gap.key) &&
+        !gap.unavailable
+      ) {
+        waiting.add(next);
+        continue;
       }
+      history.set(gap.key, next);
+      run.push(gap);
     }
-    next = end + 1;
-    frozenBefore = frozenAfter;
+    if (run.length) before.set(id, run);
   };
+  for (const { rowId, ordinal } of seats) {
+    // Unconfirmed rows preserve history in front of them without
+    // consuming an ordinal of the new index.
+    const position = ordinal ?? previous?.history.get(rowId);
+    if (position !== undefined) {
+      fill(rowId, position);
+      history.set(rowId, position);
+    }
+    if (ordinal !== null) next = Math.max(next, ordinal + 1);
+  }
+  fill(null, window.rowCount);
+  return {
+    scope,
+    rowCount: window.rowCount,
+    seats,
+    skeleton,
+    unavailableRowOrdinals,
+    unavailableRowIds,
+    before,
+    waiting,
+    history,
+    openingCount: window.skeletonComplete ? 0 : openingCount,
+  };
+}
+
+// A waiting run has no list items to report visibility. Request it with
+// its visible neighbour so a missing body can still be read or refused.
+export function includeWaitingRows(
+  range: OrdinalRange | null,
+  gaps: PublishedGaps | null,
+): OrdinalRange | null {
+  if (!range || !gaps?.waiting.size) return range;
+  const { waiting } = gaps;
+  function extend({ fromOrdinal, toOrdinal }: OrdinalRange) {
+    while (waiting.has(fromOrdinal - 1)) fromOrdinal--;
+    while (waiting.has(toOrdinal)) toOrdinal++;
+    return { fromOrdinal, toOrdinal };
+  }
+  if (!range.runs) {
+    // The ordinary tail has its own read. Including it in the viewport
+    // can swallow a separate read for the last already visible turn.
+    const expanded = extend(range);
+    if (expanded.toOrdinal === gaps.rowCount)
+      expanded.toOrdinal = range.toOrdinal;
+    return expanded;
+  }
+  const runs: OrdinalRange[] = [];
+  for (const run of range.runs) {
+    const next = extend(run);
+    const last = runs.at(-1);
+    if (last && next.fromOrdinal <= last.toOrdinal)
+      runs[runs.length - 1] = {
+        fromOrdinal: last.fromOrdinal,
+        toOrdinal: next.toOrdinal,
+      };
+    else runs.push(next);
+  }
+  return { ...extend(range), runs };
 }
 
 // The published manifest already names every slice of the turn and every
 // steer. Only holes need the index. In particular a replacement index cannot
 // move a frozen row to the tail or turn it into two placeholders.
 function publishedTranscriptRows(
-  window: TranscriptWindow,
-  seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"],
+  gaps: PublishedGaps,
   rendered: readonly ChatMessageModel[],
   splitLongTurns: boolean,
 ): readonly TranscriptListRow[] {
   const models = new Map(rendered.map((model) => [model.id, model]));
+  const { seats } = gaps;
   const names = publishedRowOwners(seats);
   const rows: TranscriptListRow[] = [];
   const append = (model: ChatMessageModel, ordinal: number | null) => {
@@ -1944,15 +2047,18 @@ function publishedTranscriptRows(
     } else if (isUnstoredLocalSend(model) || model.persistentMessageId === null)
       pending.push(model);
   }
-  const fillBefore = publishedRowGaps(window, seats, rows);
-  for (const { rowId, ordinal, hidden, turnId } of seats) {
-    fillBefore(ordinal, turnId);
+  function fillBefore(id: string | null) {
+    const run = gaps.before.get(id);
+    if (run) for (const gap of run) rows.push(gap);
+  }
+  for (const { rowId, ordinal, hidden } of seats) {
+    fillBefore(rowId);
     if (hidden) continue;
     const model = models.get(rowId);
     if (model) append(model, ordinal);
     for (const extra of dependents.get(rowId) ?? []) append(extra, null);
   }
-  fillBefore(window.rowCount, null);
+  fillBefore(null);
   for (const model of pending) append(model, null);
   return expandAssistantTurnParts(splitLongTurns, rows);
 }
