@@ -1151,10 +1151,17 @@ export async function setConfigurationMcpServerEnabled(
 export type PolicyPutAnswer = EnvironmentConfigurationWriteResponse & {
   /** The environment's revision the stored policy stands at; null for none stored. */
   readonly policyRevision: number | null;
+  /** The revision explicitly reported by a stale refusal. A reread can already be ahead. */
+  readonly conflictRevision: number | null;
 };
 
 const policyStoredSchema = z.object({
   policyVersion: z.string().regex(/^\d+$/u),
+});
+
+const policyConflictSchema = z.object({
+  code: z.literal("policy_stale"),
+  current: policyStoredSchema,
 });
 
 export async function putConfigurationPolicy(
@@ -1168,9 +1175,14 @@ export async function putConfigurationPolicy(
     { body: request.body, policyVersion: request.policyVersion },
   );
   const stored = policyStoredSchema.safeParse(answer.body);
+  const conflict =
+    answer.status === 409 ? policyConflictSchema.safeParse(answer.body) : null;
   return {
     ...mutationOutcome(answer),
     policyRevision: stored.success ? Number(stored.data.policyVersion) : null,
+    conflictRevision: conflict?.success
+      ? Number(conflict.data.current.policyVersion)
+      : null,
   };
 }
 
