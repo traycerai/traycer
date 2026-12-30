@@ -100,11 +100,6 @@ vi.mock("electron", () => ({
       return true;
     },
     dock: null,
-    once: (event: string, listener: () => void) => {
-      const bucket = shell.appListeners.get(event) ?? [];
-      bucket.push(vi.fn().mockImplementationOnce(listener));
-      shell.appListeners.set(event, bucket);
-    },
     on: (event: string, listener: (...args: unknown[]) => void) => {
       const bucket = shell.appListeners.get(event) ?? [];
       bucket.push(listener);
@@ -142,7 +137,6 @@ vi.mock("electron", () => ({
     removeListener: () => undefined,
   },
   BrowserWindow: {
-    getFocusedWindow: () => null,
     fromWebContents: () => null,
     getAllWindows: () => shell.windows,
   },
@@ -690,7 +684,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  for (const listener of shell.appListeners.get("will-quit") ?? []) listener();
   vi.useRealTimers();
   vi.clearAllMocks();
   if (originalPlatform !== undefined) {

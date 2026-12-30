@@ -1,4 +1,3 @@
-import { trackListObservers } from "@/lib/list-reads";
 import {
   matchQuery,
   MutationCache,
@@ -317,7 +316,6 @@ export function createAppQueryClient(): QueryClient {
       },
     },
   });
-  trackListObservers(client);
   markModelCatalogInvalidationsTracked(client);
   worktreeQuerySuccessOrderFor(client);
   installConditionPollEpisodeCoordinator(client);

@@ -1691,9 +1691,6 @@ describe("an offline start", () => {
           callsBefore + 1,
         );
       });
-      expect(fetchRegisteredHostsMock.mock.calls[callsBefore]?.[2]).toBe(
-        "desktop-verify:cold-start",
-      );
 
       const rendererListPromise = invokeHandler(
         RunnerHostInvoke.listRegisteredHosts,
@@ -1767,19 +1764,12 @@ describe("an offline start", () => {
 
       // Next call must perform a fresh read without claiming adoption.
       await expect(
-        invokeHandler(RunnerHostInvoke.listRegisteredHosts)(
-          sender(101),
-          token,
-          "account-refresh:focus",
-        ),
+        invokeHandler(RunnerHostInvoke.listRegisteredHosts)(sender(101), token),
       ).resolves.toEqual({
         kind: "ok",
         response: { hosts: [firstHost, secondHost] },
       });
       expect(fetchRegisteredHostsMock.mock.calls.length).toBe(callsBefore + 2);
-      expect(fetchRegisteredHostsMock.mock.calls[callsBefore + 1]?.[2]).toBe(
-        "account-refresh:focus",
-      );
     } finally {
       bridge.dispose();
     }

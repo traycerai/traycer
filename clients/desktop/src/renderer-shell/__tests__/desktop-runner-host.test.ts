@@ -1376,27 +1376,6 @@ describe("DesktopRunnerHost sandbox setup build adapters", () => {
   });
 });
 
-describe("DesktopRunnerHost list read attribution", () => {
-  it("forwards caller and reason to the preload for sandbox and registered-host lists", async () => {
-    const fake = buildFakeBridge(null);
-    const listSandboxes = vi.spyOn(fake.bridge, "listSandboxes");
-    const listRegisteredHosts = vi.spyOn(fake.bridge, "listRegisteredHosts");
-    const host = new DesktopRunnerHost({
-      bridge: fake.bridge,
-      signInUrl: "https://auth.example.invalid/sign-in",
-    });
-
-    await host.listSandboxes("bearer", "capacity-wake:timer");
-    await host.listRegisteredHosts("bearer", "desktop-window:user-action");
-
-    expect(listSandboxes).toHaveBeenCalledWith("bearer", "capacity-wake:timer");
-    expect(listRegisteredHosts).toHaveBeenCalledWith(
-      "bearer",
-      "desktop-window:user-action",
-    );
-  });
-});
-
 describe("DesktopRunnerHost.runSandboxVerb", () => {
   it("hands the preload bridge the bearer, the sandbox, the verb, the gesture and the timeout, and returns its answer", async () => {
     const runSandboxVerb = vi.fn<DesktopPreloadBridge["runSandboxVerb"]>(

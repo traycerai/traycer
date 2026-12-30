@@ -1,4 +1,3 @@
-import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { refreshSandboxCostQueries } from "@/hooks/sandboxes/refresh-sandbox-cost-queries";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
@@ -99,14 +98,14 @@ export function useSandboxPatch(
     onSettled: (_data, _error, request, context) => {
       if (!settledForStartingAccount(context)) return;
       if (request.hideDiskWarningForStopId !== undefined) {
-        void invalidateListAfterMutation(queryClient, {
+        void queryClient.invalidateQueries({
           queryKey: sandboxQueryKeys.listAll(),
         });
         return;
       }
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      void invalidateListAfterMutation(queryClient, {
+      void queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHostsAll(),
       });
       refreshSandboxCostQueries(queryClient, sandboxQueryKeys.costsAll());
