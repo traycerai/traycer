@@ -3313,6 +3313,7 @@ async function restartService(
   if (owner.kind === "not-owned") {
     throw serviceTaskNotOwnedError(label, "run", owner.reason);
   }
+  await refuseWhenNoTaskToRun(label, run);
   await stopTask(label, run, deps, createRunner, {
     force: false,
     standDown: { purpose: "restart", operation: "restart" },

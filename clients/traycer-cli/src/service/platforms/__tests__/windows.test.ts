@@ -8728,6 +8728,43 @@ describe("Windows cooperative stop", () => {
     },
   );
 
+  it("direct restart leaves the running host alone when its own task is disabled", async () => {
+    const xml = ownedTaskXml(label).replace(
+      "<Enabled>true</Enabled>",
+      "<Enabled>false</Enabled>",
+    );
+    setWindowsDefinitionDepsForTests({
+      ...ownedDefinitionDeps(label),
+      queryTaskXml: async () => ({ kind: "xml", xml }),
+    });
+    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
+      kind: "stopped",
+    });
+    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
+    const controller = createWindowsController(
+      async (command, args, options) => {
+        if (command === "schtasks" && args[0] === "/Run") {
+          throw new ProcessRunError(
+            "Task disabled",
+            command,
+            args,
+            1,
+            "",
+            "Task disabled",
+          );
+        }
+        return runner(command, args, options);
+      },
+      noTimingDeps,
+    );
+
+    await expect(controller.restart(label)).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+    });
+    expect(mocks.requestCooperativeShutdownReporting).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
+
   it("an unreadable start-state read proceeds with the non-strict stop", async () => {
     setWindowsDefinitionDepsForTests(ownedDefinitionDeps(label));
     const base = convergingTableRunner([]);
@@ -10406,14 +10443,13 @@ describe("Windows cooperative stop", () => {
       await expect(invoke(controller)).rejects.toMatchObject({
         code: CLI_ERROR_CODES.HOST_BUSY,
       });
-      // The restart half now reads whether its task can start before asking
-      // the host. All remaining runner calls are the guard's read-only scan.
+      // Both restart paths check the task before asking the host.
       expect(calls.some((call) => call.command === "schtasks")).toBe(false);
       expect(
         calls.filter((call) =>
           isRegisteredTaskStateRead(call.command, call.args),
         ),
-      ).toHaveLength(name === "stopForRestart" ? 1 : 0);
+      ).toHaveLength(name === "stop" ? 0 : 1);
       expect(
         calls
           .filter((call) => !isRegisteredTaskStateRead(call.command, call.args))
@@ -11549,7 +11585,7 @@ describe("the cooperative-shutdown guard", () => {
         calls.filter((call) =>
           isRegisteredTaskStateRead(call.command, call.args),
         ),
-      ).toHaveLength(name === "stopForRestart" ? 1 : 0);
+      ).toHaveLength(name === "stop" ? 0 : 1);
       expect(
         calls
           .filter((call) => !isRegisteredTaskStateRead(call.command, call.args))
@@ -11853,7 +11889,7 @@ describe("the cooperative-shutdown guard", () => {
         invoke(controller, serviceLabelFor("staging")),
       ).rejects.toMatchObject({ code: CLI_ERROR_CODES.HOST_BUSY });
 
-      // stopForRestart may read the task start state before the guard scan;
+      // Both restart paths read the task start state before the guard scan.
       // no /End or kill runs, and the slot-matched host stays live.
       // The busy refusal never reaches the pid-metadata purge either.
       expect(calls.some((call) => call.command === "schtasks")).toBe(false);
@@ -11861,7 +11897,7 @@ describe("the cooperative-shutdown guard", () => {
         calls.filter((call) =>
           isRegisteredTaskStateRead(call.command, call.args),
         ),
-      ).toHaveLength(name === "stopForRestart" ? 1 : 0);
+      ).toHaveLength(name === "stop" ? 0 : 1);
       expect(
         calls
           .filter((call) => !isRegisteredTaskStateRead(call.command, call.args))
