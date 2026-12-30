@@ -95,8 +95,13 @@ describe("StopSharingSheet row names", () => {
       label,
       detail: null,
     });
+    const key = "gh_0123456789ab";
+    const logins = new Map([[key, "orbit-user"]]);
     const preview = {
-      managed: [row("fallback_policy", "fallback", "fallback / owner")],
+      managed: [
+        row("fallback_policy", "fallback", "fallback / owner"),
+        row("mcp_server", key, key),
+      ],
       needsChoice: [
         {
           row: row("browser_agent_access", "browser", "browser / agentAccess"),
@@ -120,8 +125,8 @@ describe("StopSharingSheet row names", () => {
       <StopSharingSheet
         open
         hostName="MacBook Pro"
-        managed={stopManagedFromPreview(preview)}
-        needsChoice={stopNeedsChoiceFromPreview(preview)}
+        managed={stopManagedFromPreview(preview, logins)}
+        needsChoice={stopNeedsChoiceFromPreview(preview, logins)}
         changedRows={null}
         previewStatus="ready"
         confirmPending={false}
@@ -132,6 +137,8 @@ describe("StopSharingSheet row names", () => {
     );
 
     const text = document.body.textContent;
+    expect(text).toContain("GitHub (orbit-user)");
+    expect(text).not.toContain(key);
     expect(text).toContain("Model routing");
     expect(text).toContain("Browser agent access");
     expect(text).toContain("ANTHROPIC_BASE_URL (Claude Code)");
@@ -175,37 +182,53 @@ describe("StopSharingSheet", () => {
     ]);
   });
 
-  it("answers two preview rows that share a key but differ in kind separately", () => {
+  it("submits the original kind and key for namesakes and a named GitHub account", () => {
     const onStop = vi.fn();
-    const needsChoice = stopNeedsChoiceFromPreview({
-      managed: [],
-      needsChoice: [
-        {
-          row: {
-            kind: "variable",
-            key: "BUILD",
-            os: "any",
-            label: "BUILD",
-            detail: null,
+    const key = "gh_0123456789ab";
+    const needsChoice = stopNeedsChoiceFromPreview(
+      {
+        managed: [],
+        needsChoice: [
+          {
+            row: {
+              kind: "variable",
+              key: "BUILD",
+              os: "any",
+              label: "BUILD",
+              detail: null,
+            },
+            reason: "edited_here",
+            origin: "changed_here",
+            usedBy: [],
           },
-          reason: "edited_here",
-          origin: "changed_here",
-          usedBy: [],
-        },
-        {
-          row: {
-            kind: "skill",
-            key: "BUILD",
-            os: null,
-            label: "BUILD",
-            detail: null,
+          {
+            row: {
+              kind: "skill",
+              key: "BUILD",
+              os: null,
+              label: "BUILD",
+              detail: null,
+            },
+            reason: "depended_on",
+            origin: "depended_on",
+            usedBy: [],
           },
-          reason: "depended_on",
-          origin: "depended_on",
-          usedBy: [],
-        },
-      ],
-    });
+          {
+            row: {
+              kind: "mcp_server",
+              key,
+              os: "any",
+              label: key,
+              detail: `Personal uses ${key}.`,
+            },
+            reason: "edited_here",
+            origin: "changed_here",
+            usedBy: [],
+          },
+        ],
+      },
+      new Map([[key, "orbit-user"]]),
+    );
     render(
       <StopSharingSheet
         open
@@ -227,11 +250,17 @@ describe("StopSharingSheet", () => {
     fireEvent.click(
       screen.getAllByRole("button", { name: REMOVE_FROM_THIS_COMPUTER })[1],
     );
+    expect(document.body.textContent).toContain("GitHub (orbit-user)");
+    expect(document.body.textContent).not.toContain(key);
+    fireEvent.click(
+      screen.getAllByRole("button", { name: KEEP_ON_THIS_COMPUTER })[2],
+    );
     fireEvent.click(screen.getByTestId("stop-sharing-confirm"));
 
     expect(onStop).toHaveBeenCalledWith([
       { kind: "variable", key: "BUILD", choice: "keep_locally" },
       { kind: "skill", key: "BUILD", choice: "remove_from_this_computer" },
+      { kind: "mcp_server", key, choice: "keep_locally" },
     ]);
   });
 
