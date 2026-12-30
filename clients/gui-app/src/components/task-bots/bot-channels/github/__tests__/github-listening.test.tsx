@@ -239,6 +239,63 @@ describe("where the bot listens", () => {
     ).toBe(true);
   });
 
+  it("keeps the name from the last page on the row after closing the menu", async () => {
+    const server = githubServer([ACME], {
+      mentions: [
+        {
+          ...onGithub([ACME]),
+          state: "narrowed",
+          scopes: [
+            {
+              installKey: installKeyOf(ACME),
+              scopeKey: "repo:4",
+              label: "acme/old",
+            },
+          ],
+        },
+      ],
+      moreOptions: [{ key: "repo:4", label: "acme/kiosk" }],
+    });
+    const user = userEvent.setup();
+    const panel = await openPanel(
+      world,
+      user,
+      server,
+      `${ADDRESS} · only in acme/old`,
+    );
+    const menu = await openRepositories(user, panel, "acme/old");
+    await user.click(
+      await within(menu).findByRole("menuitem", { name: "Show more" }),
+    );
+    await within(menu).findByRole("menuitemcheckbox", { name: "acme/kiosk" });
+    await user.keyboard("{Escape}");
+    await rowSaying(`${ADDRESS} · only in acme/kiosk`);
+  });
+
+  it("keeps a refreshed first page when the previous final page arrives before the menu redraws", async () => {
+    const server = githubServer([ACME], {
+      mentions: limitedTo(3),
+      moreOptions: [{ key: "repo:4", label: "acme/kiosk" }],
+    });
+    const user = userEvent.setup();
+    const view = await world.mountConnect(server, {}, {});
+    await rowSaying(`${ADDRESS} · only in acme/web`);
+    await user.click(screen.getByRole("button", { name: "GitHub settings" }));
+    const panel = await screen.findByRole("dialog", {
+      name: "Listening in GitHub",
+    });
+    const menu = await openRepositories(user, panel, "acme/web");
+    const more = await within(menu).findByRole("menuitem", {
+      name: "Show more",
+    });
+    await holdingNotifications(async () => {
+      server.state.options = [{ key: "repo:3", label: "acme/updated" }];
+      await view.readAgain();
+      await user.click(more);
+    });
+    await rowSaying(`${ADDRESS} · only in acme/updated`);
+  });
+
   it("reads further pages on a press", async () => {
     const server = githubServer([ACME], {
       moreOptions: [{ key: "repo:4", label: "acme/kiosk" }],

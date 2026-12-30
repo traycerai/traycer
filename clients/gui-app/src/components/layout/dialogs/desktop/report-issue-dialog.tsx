@@ -13,6 +13,7 @@ import {
   queryOptions,
   useMutation,
   useQuery,
+  type MutationStatus,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { MAX_REPORT_IMAGES } from "@traycer-clients/shared/support/image-attachment-guards";
@@ -407,6 +408,8 @@ function deriveReportIssueFlags(input: {
 }
 
 function fingerprintOccurrenceQueryOptions(
+  draftId: number,
+  freezeStatus: MutationStatus,
   support: DesktopSupportDialogProps["support"],
   fingerprint: string | null,
 ) {
@@ -414,6 +417,7 @@ function fingerprintOccurrenceQueryOptions(
     queryKey: runnerQueryKeys.supportFingerprintOccurrence(
       supportBridgeQueryScopeId(support),
       fingerprint ?? "",
+      draftId,
     ),
     queryFn: (): Promise<DesktopFingerprintOccurrence | null> => {
       if (support === null || fingerprint === null) {
@@ -421,7 +425,10 @@ function fingerprintOccurrenceQueryOptions(
       }
       return support.getFingerprintOccurrence(fingerprint);
     },
-    enabled: support !== null && fingerprint !== null,
+    enabled:
+      (freezeStatus === "success" || freezeStatus === "error") &&
+      support !== null &&
+      fingerprint !== null,
   });
 }
 
@@ -515,16 +522,13 @@ export function ReportIssueDialog(
 
   const snapshotQuery = useQuery(supportSnapshotQueryOptions(support, open));
   const snapshot = snapshotQuery.data ?? null;
-  const occurrenceQuery = useQuery(
-    fingerprintOccurrenceQueryOptions(support, fingerprint),
-  );
-  const occurrence = occurrenceQuery.data ?? null;
 
   const attachments = useReportIssueAttachments();
 
   const {
     data: freezeEvidenceData,
     isError: freezeEvidenceIsError,
+    status: freezeStatus,
     mutate: freezeEvidence,
   } = useMutation({
     mutationKey: runnerMutationKeys.supportFreezeEvidence(),
@@ -535,6 +539,15 @@ export function ReportIssueDialog(
       );
     },
   });
+  const occurrenceQuery = useQuery(
+    fingerprintOccurrenceQueryOptions(
+      draftId,
+      freezeStatus,
+      support,
+      fingerprint,
+    ),
+  );
+  const occurrence = occurrenceQuery.data ?? null;
   const reportId = freezeEvidenceData?.reportId ?? null;
 
   // The computer the reported chat runs on, read once like the route above.

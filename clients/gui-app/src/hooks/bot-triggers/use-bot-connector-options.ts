@@ -12,6 +12,7 @@ import {
   queryOptions,
   useInfiniteQuery,
   useQuery,
+  useQueryClient,
   type InfiniteData,
   type UseInfiniteQueryResult,
 } from "@tanstack/react-query";
@@ -83,7 +84,7 @@ export type BotTriggerScopeOptions = {
 
 type ExtraOptionPages = {
   readonly stamp: string;
-  readonly options: readonly BotTriggerScopeOption[];
+  readonly options: ConnectorBindingOptionsResponse["options"];
   readonly nextCursor: string | null;
   readonly paged: boolean;
 };
@@ -92,11 +93,11 @@ function failureKind(error: unknown): string | null {
   return error instanceof BotConnectorSettingsError ? error.failure.kind : null;
 }
 
-function uniqueOptions(
-  options: readonly BotTriggerScopeOption[],
-): readonly BotTriggerScopeOption[] {
+function uniqueOptions<T extends BotTriggerScopeOption>(
+  options: readonly T[],
+): T[] {
   const seen = new Set<string>();
-  const unique: BotTriggerScopeOption[] = [];
+  const unique: T[] = [];
   for (const option of options) {
     if (seen.has(option.key)) continue;
     seen.add(option.key);
@@ -284,7 +285,7 @@ async function loadLaterPage(input: {
   }
 }
 
-/** First page is the shared query. Later pages stay local and drop when the key changes. */
+/** Later pages stay local until a complete GitHub repository list can be shared. */
 export function useBotTriggerScopeOptions(input: {
   readonly bot: ConnectorBotKey;
   readonly provider: ConnectorProviderId;
@@ -293,16 +294,10 @@ export function useBotTriggerScopeOptions(input: {
   readonly enabled: boolean;
 }): BotTriggerScopeOptions {
   const viewer = useBotConnectorViewer();
-  const query = useQuery(
-    scopeOptionsQuery({
-      viewer,
-      bot: input.bot,
-      provider: input.provider,
-      installKey: input.installKey,
-      scopeKind: input.scopeKind,
-      enabled: input.enabled,
-    }),
-  );
+  const queryClient = useQueryClient();
+  const optionsQuery = scopeOptionsQuery({ ...input, viewer });
+  const query = useQuery(optionsQuery);
+  const { queryKey } = optionsQuery;
   const requestKey = [
     viewer.userId ?? "",
     viewer.signIn === null ? "" : String(viewer.signIn.session),
@@ -383,6 +378,39 @@ export function useBotTriggerScopeOptions(input: {
     laterClosed: pageClosed,
   });
   const nextPage = status === "ready" ? nextCursor : null;
+  // The closed GitHub row reads the same query. Only a complete list can
+  // tell it which repositories are no longer connected.
+  useEffect(() => {
+    if (
+      input.provider !== "github" ||
+      input.scopeKind !== "repo" ||
+      status !== "ready" ||
+      page === null ||
+      page.nextCursor === null ||
+      !extraCurrent.paged ||
+      nextCursor !== null
+    )
+      return;
+    const cached = queryClient.getQueryState(queryKey);
+    if (cached?.data !== page || cached.dataUpdatedAt !== query.dataUpdatedAt)
+      return;
+    queryClient.setQueryData(queryKey, {
+      ...page,
+      options: uniqueOptions([...page.options, ...extraCurrent.options]),
+      nextCursor: null,
+    });
+  }, [
+    input.provider,
+    input.scopeKind,
+    status,
+    page,
+    extraCurrent.paged,
+    extraCurrent.options,
+    nextCursor,
+    queryClient,
+    queryKey,
+    query.dataUpdatedAt,
+  ]);
   const loadMore = async (): Promise<void> => {
     const cursor = nextPage;
     const origin = liveSignIn(viewer.client, viewer.signIn);

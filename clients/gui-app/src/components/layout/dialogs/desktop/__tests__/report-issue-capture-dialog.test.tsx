@@ -765,6 +765,42 @@ describe("Report issue capture dialog (deep interactions)", () => {
     });
   });
 
+  it("waits for this draft's evidence before showing the repeat count", async () => {
+    const host = createRunnerHost(
+      createSupportBridgeHarness({
+        snapshot: undefined,
+        submitReport: undefined,
+        buildPublicDraft: undefined,
+        openExternalLink: undefined,
+        frozenDesktopLines: undefined,
+        frozenHostLines: undefined,
+      }),
+    );
+    const freeze = vi.spyOn(host.support, "freezeEvidence");
+    const read = vi.spyOn(host.support, "getFingerprintOccurrence");
+    openErrorTriggeredReport();
+    renderReportIssueDialog(host);
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    screen.getByText("How often?");
+
+    const pending = Promise.withResolvers<void>();
+    freeze.mockImplementationOnce(async () => {
+      await pending.promise;
+      return { reportId: "second", contactEmail: null };
+    });
+    act(() => useDesktopDialogStore.getState().close());
+    act(openErrorTriggeredReport);
+    await waitFor(() => expect(freeze).toHaveBeenCalledTimes(2));
+    expect(read).toHaveBeenCalledOnce();
+
+    read.mockResolvedValue({ firstSeen: 1, lastSeen: 2, count: 2 });
+    pending.resolve();
+    await waitFor(() => expect(screen.queryByText("How often?")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByText("2nd time on this install");
+    expect(read.mock.calls[1]).toEqual(read.mock.calls[0]);
+  });
+
   describe("route template labeling (KB3)", () => {
     it("shows a human label for the route template in the expanded evidence review, never the raw path", async () => {
       setSupportContextSnapshot({ routeTemplate: knownField("/") });
