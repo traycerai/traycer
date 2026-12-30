@@ -252,8 +252,9 @@ export function useHostScope(): SettingsHostScope {
     defaultHostId !== environmentHostId
       ? UNRESOLVED_PICK
       : rawPick;
+  const editing = useSettingsHostScopeStore((s) => s.editing);
   const selection = useSettingsHostScopeStore(
-    (s) => s.hostByEnvironment[environmentPickValue(pick)] ?? null,
+    (s) => s.hostByEnvironment[s.editing ?? environmentPickValue(pick)] ?? null,
   );
   const viewerGeneration = useSyncExternalStore(
     subscribeViewerGeneration,
@@ -282,7 +283,7 @@ export function useHostScope(): SettingsHostScope {
     membership.unreadListedHostId,
   );
   const held = heldForConfirmation({
-    selection,
+    selection: editing === null ? selection : null,
     pick,
     membershipReady: ready,
     memberIds: membership.hosts.map((host) => host.hostId),
@@ -358,8 +359,8 @@ export function useHostScope(): SettingsHostScope {
       renderedConfiguration !== settingsPickerConfiguration() ||
       store.pendingHostId !== pendingHostId ||
       store.pendingAct !== pendingAct ||
-      store.hostByEnvironment[environmentPickValue(pick)]?.hostId !==
-        selection?.hostId
+      store.hostByEnvironment[store.editing ?? environmentPickValue(pick)]
+        ?.hostId !== selection?.hostId
     )
       return null;
     const unreachableListed =

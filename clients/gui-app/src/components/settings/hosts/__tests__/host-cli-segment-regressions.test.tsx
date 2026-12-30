@@ -352,6 +352,45 @@ describe("HostCliSegment regressions", () => {
     expect(installedRadio).toHaveProperty("checked", false);
     expect(customRadio).toHaveProperty("checked", true);
 
+    view.rerender(
+      <HostCliSegment
+        {...cliProps}
+        overrides={[
+          {
+            ...cliOverride(path, [path], "1-offline"),
+            value: { selection: "path", path, customPaths: [path] },
+          },
+        ]}
+      />,
+    );
+    expect(screen.getByRole("radio", { name: `Use ${path}` })).toHaveProperty(
+      "checked",
+      true,
+    );
+    const offlineCustom = screen.getByRole("radio", {
+      name: `Use custom ${path}`,
+    });
+    expect(offlineCustom).toHaveProperty("checked", false);
+    expect(
+      offlineCustom.closest("[data-host-override-row]")?.textContent,
+    ).toContain("This host only");
+    view.rerender(
+      <HostCliSegment
+        {...cliProps}
+        overrides={[savedCustom]}
+        readiness={{
+          ...OFFLINE_READINESS,
+          liveReadable: true,
+          client: requireTeamHostClient(),
+          offlineNote: null,
+        }}
+        liveState={{
+          ...providerState("claude-code", null),
+          candidates: [installed],
+        }}
+      />,
+    );
+
     harness.cloudResponses.set(PUT_PATH, () =>
       jsonEnvironmentAnswer({ override: installedSelection }),
     );
@@ -416,6 +455,35 @@ describe("HostCliSegment regressions", () => {
       }),
     );
     expect(installedRadio).toHaveProperty("checked", true);
+  });
+  it("shows inherited saved custom paths as host-only on their inactive rows", async () => {
+    const harness = await mountCli({});
+    const path = "/opt/claude";
+    render(
+      <HostCliSegment
+        {...cliProps}
+        overrides={[
+          {
+            ...cliOverride(path, [path], "1"),
+            value: { selection: "inherit", customPaths: [path] },
+          },
+        ]}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+
+    const customRadio = screen.getByRole("radio", {
+      name: `Use ${path}`,
+    });
+    expect(customRadio).toHaveProperty("checked", false);
+    const customRow = customRadio.closest("[data-host-override-row]");
+    if (!(customRow instanceof HTMLElement))
+      throw new Error("missing custom row");
+    expect(within(customRow).getByText("This host only")).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { name: "Which Claude Code to run" })
+        .parentElement?.textContent,
+    ).not.toContain("This host only");
   });
   it("locks the custom path and Cancel until its save settles", async () => {
     const harness = await mountCli({});

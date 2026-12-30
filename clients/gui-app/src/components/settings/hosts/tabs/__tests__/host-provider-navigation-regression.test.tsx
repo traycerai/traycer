@@ -75,6 +75,69 @@ afterEach(() => {
 });
 
 describe("HostProvidersTab navigation regressions", () => {
+  it("holds a remembered provider selection while its standing read is pending", async () => {
+    const plans = Promise.withResolvers<{
+      plans: {
+        profileId: string;
+        harness: string;
+        status: "linked";
+        linkedBy: { name: string; you: boolean };
+      }[];
+    }>();
+    const onSelect = vi.fn();
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...providerHandlers(() => [
+        configurationItem({
+          kind: "provider_enabled",
+          key: "claude",
+          value: { enabled: true },
+        }),
+      ]),
+      "environment.plans.list": () => plans.promise,
+      "environment.host.list": () => ({ hosts: [reachableHost] }),
+    });
+    await teamPageSignedIn();
+    admitCurrentUserToTeamWindow();
+    render(
+      <HostProvidersTab
+        remembered
+        environmentId="env-a"
+        hostId={reachableHost.hostId}
+        canEdit
+        providerId="cursor"
+        segment="env"
+        focusKey={null}
+        onSelect={onSelect}
+      />,
+      { wrapper: harness.Wrapper },
+    );
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(1));
+    expect(await screen.findByText("Loading providers…")).toBeTruthy();
+    expect(onSelect).not.toHaveBeenCalled();
+    await act(async () => {
+      plans.resolve({
+        plans: [
+          {
+            profileId: "plan-cursor",
+            harness: "cursor",
+            status: "linked",
+            linkedBy: { name: "Ada", you: true },
+          },
+        ],
+      });
+      await plans.promise;
+    });
+    expect(
+      await screen.findByRole("tab", { name: "Env", selected: true }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getByRole("button", { name: /^Cursor/ })
+        .getAttribute("aria-current"),
+    ).toBe("true");
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it("keeps an environment host selection on its unavailable provider and explains that provider", async () => {
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...providerHandlers(() => [

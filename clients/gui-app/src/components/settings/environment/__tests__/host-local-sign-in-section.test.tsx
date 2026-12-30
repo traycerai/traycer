@@ -217,10 +217,7 @@ function renderSection(
 }
 
 beforeEach(() => {
-  useSettingsScopeStore.setState({
-    entries: { providers: null, shell: null },
-    handoffPending: false,
-  });
+  useSettingsScopeStore.getState().reset();
   teamProfileRecordHttpBoundary.list = {
     status: 200,
     body: teamProfileRecordsBody([]),

@@ -141,6 +141,7 @@ export function EnvironmentPickUpkeep(): ReactNode {
     }
   }, [removedHostId]);
   const { hosts, listsResolved, listsFailed } = useHostOptions();
+  const editing = useSettingsHostScopeStore((state) => state.editing);
   const chosen = useSettingsHostScopeStore((state) => state.hostByEnvironment);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const pick = useEnvironmentPick();
@@ -150,7 +151,8 @@ export function EnvironmentPickUpkeep(): ReactNode {
     if (!listsResolved || listsFailed) return;
     const listed = new Set(hosts.map((host) => host.hostId));
     const removed = Object.entries(chosen).filter(
-      ([, host]) => host !== undefined && !listed.has(host.hostId),
+      ([key, host]) =>
+        key !== editing && host !== undefined && !listed.has(host.hostId),
     );
     if (removed.length === 0) return;
     // These lists judge this account's choices, as they stood when rendered:
@@ -161,13 +163,16 @@ export function EnvironmentPickUpkeep(): ReactNode {
     useSettingsHostScopeStore.setState((state) => {
       const hostByEnvironment = { ...state.hostByEnvironment };
       for (const [environment, host] of removed) {
-        if (hostByEnvironment[environment]?.hostId === host?.hostId) {
+        if (
+          state.editing !== environment &&
+          hostByEnvironment[environment]?.hostId === host?.hostId
+        ) {
           delete hostByEnvironment[environment];
         }
       }
       return { hostByEnvironment };
     });
-  }, [hosts, listsResolved, listsFailed, chosen, userId]);
+  }, [hosts, listsResolved, listsFailed, chosen, userId, editing]);
   const configuration = configurationOf(pick);
   return (
     <>
@@ -176,6 +181,7 @@ export function EnvironmentPickUpkeep(): ReactNode {
       )}
       {configuration !== null &&
       leavesWithConfiguration(configuration) &&
+      editing !== pickEnvironment &&
       pickHostId !== null ? (
         <LeftConfigurationUpkeep
           key={JSON.stringify([pickEnvironment, pickHostId])}
@@ -231,7 +237,10 @@ function LeftConfigurationUpkeep(props: {
       if ((useAuthStore.getState().contextMetadata?.userId ?? null) !== userId)
         return;
       useSettingsHostScopeStore.setState((state) => {
-        if (state.hostByEnvironment[environment]?.hostId !== hostId)
+        if (
+          state.editing === environment ||
+          state.hostByEnvironment[environment]?.hostId !== hostId
+        )
           return state;
         const hostByEnvironment = { ...state.hostByEnvironment };
         delete hostByEnvironment[environment];

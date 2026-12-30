@@ -256,16 +256,12 @@ describe("settings section is store-backed, not URL-backed", () => {
     },
   );
 
-  it("opens Providers on Environment after a host-scoped page was retained", async () => {
+  it("opens Providers with fresh provider navigation", async () => {
     const router = buildModalRouter();
-    useSettingsScopeStore.getState().save("providers", {
-      key: "viewer-a\0env-a\0providers",
-      hostId: "host-a",
-      provider: {
-        providerId: "codex",
-        segment: "env",
-        environmentTab: "env",
-      },
+    useSettingsScopeStore.getState().save("viewer-a", {
+      providerId: "codex",
+      segment: "env",
+      environmentTab: "env",
     });
     const initialOpen = useSettingsScopeStore.getState().opens.providers;
     render(<RouterProvider router={router} />);
@@ -282,7 +278,7 @@ describe("settings section is store-backed, not URL-backed", () => {
     });
 
     await waitFor(() => {
-      expect(useSettingsScopeStore.getState().entries.providers).toBeNull();
+      expect(useSettingsScopeStore.getState().location).toBeNull();
       expect(useSettingsScopeStore.getState().opens.providers).toBe(
         initialOpen + 1,
       );

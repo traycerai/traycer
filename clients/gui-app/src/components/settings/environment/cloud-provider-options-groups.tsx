@@ -180,7 +180,9 @@ export type CloudProviderOptionsMode =
       readonly kind: "environment";
       readonly hosts: readonly EnvironmentOverrideHost[];
       /** Opens one host's options; null when no host can be opened. */
-      readonly onOpenHost: ((hostId: string) => void) | null;
+      readonly onOpenHost:
+        | ((hostId: string, option: ProviderOptionKey) => void)
+        | null;
     }
   | {
       readonly kind: "host";
@@ -395,7 +397,7 @@ function OptionRow(props: {
               settingName={OPTION_NAMES[option]}
               heading={differingHeading(option, view.environment)}
               differing={view.differing.get(option) ?? []}
-              onOpenHost={mode.onOpenHost}
+              onOpenHost={(id) => mode.onOpenHost?.(id, option)}
             />
           ) : null}
           {overridden && view.canEdit ? (
@@ -438,6 +440,7 @@ function SwitchOptionRow(props: {
           <Switch
             checked={view.effective[option] ?? SWITCH_DEFAULTS[option]}
             disabled={view.pending !== null || !view.canEdit}
+            data-provider-option={option}
             aria-label={props.ariaLabel}
             data-testid={`${props.testId}-switch`}
             onCheckedChange={(checked) => {
@@ -567,6 +570,7 @@ function SessionNameTemplateRow(): ReactNode {
             onChange={(event) => setTemplateDraft(event.target.value)}
             maxLength={SESSION_NAME_TEMPLATE_MAX_LENGTH}
             placeholder={clearingInherited ? effectiveTemplate : "{task}"}
+            data-provider-option="claudeSessionNameTemplate"
             aria-label={OPTION_NAMES.claudeSessionNameTemplate}
             autoComplete="off"
             spellCheck={false}
@@ -632,6 +636,7 @@ function ModelListTimeoutRow(): ReactNode {
           >
             <SelectTrigger
               size="sm"
+              data-provider-option="catalogProbeTimeoutSeconds"
               aria-label={OPTION_NAMES.catalogProbeTimeoutSeconds}
               data-testid="cloud-provider-model-list-timeout-select"
             >

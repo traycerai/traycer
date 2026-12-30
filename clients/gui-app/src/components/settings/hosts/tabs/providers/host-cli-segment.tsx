@@ -303,6 +303,7 @@ function HostCliPathLabel(props: {
 }
 
 function HostCliCandidateRow(props: {
+  readonly environmentName: string;
   readonly radioLabel: string;
   readonly installedLabel: string;
   readonly path: string;
@@ -376,6 +377,13 @@ function HostCliCandidateRow(props: {
           <span />
         )}
       </div>
+      {isCustom && !isOverriddenSelection ? (
+        <HostValueSource
+          kind="host-only"
+          environmentName={props.environmentName}
+          className="pl-6"
+        />
+      ) : null}
       {props.requiresReplacement ? (
         <span className="text-ui-xs text-muted-foreground">
           Select another path before removing this one.
@@ -912,11 +920,12 @@ function useHostCliFocusEffect(args: {
       focusElementOnce(target, signature, lastFocusedSignatureRef);
       return;
     }
-    if (focusKey === "provider_options") {
-      if (!envItemsReady) return;
+    if (envItemsReady) {
       const firstControl =
         optionsContainerRef.current?.querySelector<HTMLElement>(
-          "button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled)",
+          focusKey === "provider_options"
+            ? "[data-provider-option]:not(:disabled)"
+            : `[data-provider-option="${CSS.escape(focusKey)}"]:not(:disabled)`,
         ) ?? null;
       focusElementOnce(firstControl, signature, lastFocusedSignatureRef);
     }
@@ -988,7 +997,7 @@ function HostCliPathsTable(props: {
         <h3 className="mr-auto text-ui-sm font-medium">
           Which {props.providerName} to run
         </h3>
-        {props.cliOverride !== null ? (
+        {props.selectedPath !== null ? (
           <HostValueSource
             kind="overridden"
             environmentName={props.environmentName}
@@ -1059,6 +1068,7 @@ function HostCliPathsTable(props: {
             });
             return (
               <HostCliCandidateRow
+                environmentName={props.environmentName}
                 radioLabel={choiceLabel({ kind, path }, props.allPaths)}
                 installedLabel={props.installedLabel}
                 key={kind + ":" + path}

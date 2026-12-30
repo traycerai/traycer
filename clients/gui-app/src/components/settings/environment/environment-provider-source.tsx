@@ -789,18 +789,15 @@ function buildCliHostsAction(input: {
   readonly chooseHost: SharedScope["chooseHost"];
   readonly providerId: ProviderId;
   readonly activeTab: ProviderTabKey;
-}): {
-  readonly hosts: ReadonlyArray<EnvironmentOverrideHost>;
-  readonly choose: (id: string) => void;
-} | null {
+}): CliHostChoice | null {
   if (!input.selectedEnabled) return null;
   return {
     hosts: input.overrideHosts,
-    choose: (id) =>
+    choose: (id, focusKey) =>
       input.chooseHost(id, {
         providerId: input.providerId,
         segment: "cli",
-        focusKey: "cli_path",
+        focusKey,
         environmentTab: input.activeTab,
       }),
   };
@@ -1067,7 +1064,7 @@ function ProviderScopeControl(props: ProviderScopeProps): ReactNode {
 
 interface CliHostChoice {
   readonly hosts: readonly EnvironmentOverrideHost[];
-  readonly choose: (hostId: string) => void;
+  readonly choose: (hostId: string, focusKey: string) => void;
 }
 
 /** A host-only setting has no environment value: the row opens one host's. */
@@ -1113,7 +1110,7 @@ function CliPathHostRow(props: {
             settingName="CLI path"
             heading="CLI path"
             differing={differing}
-            onOpenHost={props.cliHosts.choose}
+            onOpenHost={(id) => props.cliHosts.choose(id, "cli_path")}
           />
         ) : (
           <HostScopeDropdown
@@ -1121,7 +1118,7 @@ function CliPathHostRow(props: {
             selectedHostId={null}
             hosts={props.cliHosts.hosts}
             os={null}
-            onChoose={props.cliHosts.choose}
+            onChoose={(id) => props.cliHosts.choose(id, "cli_path")}
           />
         )
       }

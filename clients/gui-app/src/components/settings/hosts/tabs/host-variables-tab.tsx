@@ -409,7 +409,7 @@ function HostShellSection(props: {
             />
             <span>Shell</span>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="ml-auto flex flex-wrap items-center gap-2">
             <ShellPresetMenu
               label={pickerLabel}
               fallbackLabel={fallbackLabel}
@@ -458,30 +458,30 @@ function HostShellSection(props: {
               </Button>
             ) : null}
           </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <HostValueSource
+              kind={shellOverride === null ? "inherited" : "overridden"}
+              environmentName={props.environmentName}
+              className={undefined}
+            />
+            {canEdit && shellOverride !== null ? (
+              <UseDefaultButton
+                hostName={props.hostDisplayName}
+                environmentName={props.environmentName}
+                settingName="the shell"
+                current={{
+                  text: describeShell(readShell(shellOverride.value)),
+                  mono: true,
+                }}
+                fallback={{ text: props.inheritedShell, mono: true }}
+                confirmLabel={`Use ${props.environmentName}’s shell on ${props.hostDisplayName}`}
+                disabled={pending}
+                onConfirm={() => props.onResetShell(shellOverride.revision)}
+              />
+            ) : null}
+          </div>
         </div>
         <HostOverrideWriteNotice failure={props.failure} />
-        <div className="flex flex-wrap items-center gap-2">
-          <HostValueSource
-            kind={shellOverride === null ? "inherited" : "overridden"}
-            environmentName={props.environmentName}
-            className={undefined}
-          />
-          {canEdit && shellOverride !== null ? (
-            <UseDefaultButton
-              hostName={props.hostDisplayName}
-              environmentName={props.environmentName}
-              settingName="the shell"
-              current={{
-                text: describeShell(readShell(shellOverride.value)),
-                mono: true,
-              }}
-              fallback={{ text: props.inheritedShell, mono: true }}
-              confirmLabel={`Use ${props.environmentName}’s shell on ${props.hostDisplayName}`}
-              disabled={pending}
-              onConfirm={() => props.onResetShell(shellOverride.revision)}
-            />
-          ) : null}
-        </div>
       </div>
     </section>
   );

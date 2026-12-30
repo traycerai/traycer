@@ -1,3 +1,4 @@
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import {
   useCallback,
@@ -676,7 +677,12 @@ function useHostsSelectionAndDetailScope(input: {
   const detailScope = activeStillLocalRow === null ? scope : stillLocalScope;
 
   useEffect(() => {
-    if (inventory.isLocalPick || activeStillLocalRow !== null) return;
+    if (
+      inventory.isLocalPick ||
+      activeStillLocalRow !== null ||
+      useSettingsHostScopeStore.getState().editing !== null
+    )
+      return;
     if (candidateRows.length === 0) return;
     // An explicit open can still be waiting on an account row even when
     // Personal has no saved choice. Auto-selecting would cancel that request.

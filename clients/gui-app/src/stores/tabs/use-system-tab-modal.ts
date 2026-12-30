@@ -142,7 +142,7 @@ export function useSystemTabModalActions(): SystemTabModalActions {
       // reads the same intent whichever surface mounts it. A call with
       // neither clears what an earlier one left unconsumed.
       armSettingsOpenIntent(opts);
-      // A link names the environment's settings unless it asks for a host's.
+      // A fresh page link resets navigation, leaving the visit’s host choice intact.
       if (
         (opts.section === "providers" || opts.section === "shell") &&
         opts.tab !== "host-overrides" &&

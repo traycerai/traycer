@@ -6,6 +6,14 @@ import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
 import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
 import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
+import {
+  createRootRoute,
+  createRouter,
+  createMemoryHistory,
+  createRoute,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { SettingsSurface } from "../../settings-surface";
 import { SettingsModalContent } from "@/components/settings/settings-modal-content";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -36,12 +44,31 @@ function PersonalListProbe(): ReactNode {
   ) : null;
 }
 
+function SettingsTab(): ReactNode {
+  return <SettingsSurface lastPath={null} />;
+}
+
+function PromotedSettings(): ReactNode {
+  const root = createRootRoute({ component: SettingsTab });
+  const host = createRoute({
+    getParentRoute: () => root,
+    path: "/settings/host",
+  });
+  const router = createRouter({
+    routeTree: root.addChildren([host]),
+    history: createMemoryHistory({ initialEntries: ["/settings/host"] }),
+  });
+  return <RouterProvider router={router} />;
+}
+
 export function MovedComputerShell({
   harness,
+  tab,
   probePersonal,
   children,
 }: {
   readonly harness: TeamPageHarness;
+  readonly tab?: boolean;
   readonly probePersonal: boolean;
   /** What a suite mounts beside Settings, as the app root does. */
   readonly children: ReactNode;
@@ -51,7 +78,7 @@ export function MovedComputerShell({
       <RunnerHostProvider runnerHost={harness.runnerHost}>
         <TooltipProvider>
           <SettingsEnvironmentPickPersistLifecycleBridge />
-          <SettingsShell />
+          {tab ? <PromotedSettings /> : <SettingsShell />}
           {probePersonal ? <PersonalListProbe /> : null}
           <OnePlanMoveDialog />
           <MoveProgressDialog />

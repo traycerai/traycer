@@ -23,7 +23,10 @@ import {
   WINDOW_HOST_SELECTION,
 } from "@/components/settings/host-scope/use-host-scope";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
-import { useHostOptions } from "@/components/settings/host-scope/use-host-options";
+import {
+  type HostOptions,
+  useHostOptions,
+} from "@/components/settings/host-scope/use-host-options";
 import { readCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { ENVIRONMENT_DIRECTORY_QUERY_SCOPE } from "@/hooks/environment/use-environment-list-query";
 import {
@@ -128,6 +131,17 @@ export function useSettingsHostEntry(): HostEntryReads & {
   return { ...resolution, undecided: outcome === null };
 }
 
+// A listed sandbox can still be placed when the computer directory failed.
+function directoryRefusal(
+  hostId: string | null,
+  target: HostScopeOption | undefined,
+  options: HostOptions,
+): "failed" | "missing" | null {
+  if (hostId === null || target !== undefined) return null;
+  if (options.listsFailed) return "failed";
+  return options.listsResolved ? "missing" : null;
+}
+
 /**
  * Whether Settings can open on a host by name, and on which configuration:
  * the host's own, never the one Settings shows. The named entry above acts on
@@ -160,10 +174,10 @@ export function useHostEntryResolution(
     local === undefined && target !== undefined,
     own.unread,
   );
+  const refusal = directoryRefusal(targetHostId, target, options);
   const outcome = resolveSettingsHostEntry({
     targetHostId,
-    targetMissing:
-      target === undefined && options.listsResolved && !options.listsFailed,
+    targetMissing: refusal === "missing",
     unread: own.unread,
     local,
     place,
@@ -184,6 +198,7 @@ export function useHostEntryResolution(
     return rereadAccount(queryClient, targetHostId, place.listEntryHash);
   };
   const retry = (): void => {
+    if (refusal === "failed") options.retryLists();
     void reread();
   };
   const unplaced = place.member === undefined && !place.awaited;
@@ -191,7 +206,7 @@ export function useHostEntryResolution(
     retryStatus: own.state === "failed" && unplaced ? retry : null,
     refusalCount: place.refusalCount,
     refusalIdentity: place.refusalIdentity,
-    failed: !own.unread && place.failed,
+    failed: refusal === "failed" || (!own.unread && place.failed),
     retry,
     outcome,
     account: {

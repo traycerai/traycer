@@ -6,11 +6,12 @@ import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 // SettingsModalContent. Only the host list inputs and clients are fixtures.
 // Each computer answers its own status and binding while Settings is open.
 
-vi.mock("@/lib/analytics", async () =>
-  (
+vi.mock("@/lib/analytics", async () => ({
+  AnalyticsEvent: { SettingsOpened: "SettingsOpened" },
+  ...(
     await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks")
   ).analyticsModule(),
-);
+}));
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
   async (importOriginal) =>
@@ -128,6 +129,7 @@ import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-envi
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
 import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
+import type { TeamPageHarness } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { MovedComputerShell } from "./hosts-moved-computer-shell";
 import { installListLayout } from "./hosts-list-layout";
 
@@ -273,6 +275,8 @@ export function mountShell(generation: (() => number) | undefined): {
   readonly retryVerdict: () => Promise<void>;
   readonly holdBinding: () => Deferred;
   readonly freshCache: () => void;
+  readonly harness: TeamPageHarness;
+  readonly tabTree: () => ReactNode;
   readonly tree: () => ReactNode;
 } {
   recordRegionManifests();
@@ -375,7 +379,7 @@ export function mountShell(generation: (() => number) | undefined): {
     "environment.list": () => ({
       environments: [
         PERSONAL_ENVIRONMENT,
-        teamRow(TEAM_ID, "Team T"),
+        ...(members.has(TEAM_ID) ? [teamRow(TEAM_ID, "Team T")] : []),
         teamRow(OTHER_TEAM_ID, "Team U"),
         teamRow("env-team-v", "Team V"),
       ],
@@ -560,6 +564,14 @@ export function mountShell(generation: (() => number) | undefined): {
     freshCache: () => {
       harness.queryClient.clear();
     },
+    harness,
+    tabTree: () =>
+      createElement(MovedComputerShell, {
+        harness,
+        tab: true,
+        probePersonal: false,
+        children: null,
+      }),
     tree: () =>
       createElement(MovedComputerShell, {
         harness,

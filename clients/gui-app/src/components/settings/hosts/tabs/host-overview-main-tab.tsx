@@ -1,3 +1,4 @@
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { OwnSettingsLabel } from "@/components/settings/environment/host-value-source";
 import type { ComponentProps, ReactNode } from "react";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
@@ -191,6 +192,7 @@ export function HostOverviewUpdatesTab(
 
 /** The pages that hold this host's own settings and its worktrees. */
 function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
+  const phone = useIsMobileViewport();
   const openOverrides = (tab: "providers" | "variables") =>
     openHostSettings({
       hostId: props.hostId,
@@ -225,7 +227,7 @@ function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
             >
               {providers.length > 0 ? (
                 <OwnSettingsLabel>
-                  Own settings: {providers.join(", ")}
+                  {phone ? "Own" : "Own settings"}: {providers.join(", ")}
                 </OwnSettingsLabel>
               ) : (
                 from
@@ -288,7 +290,7 @@ function HostOverviewLinkRow(props: {
       )}
     >
       <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-4">
+      <span className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-2 md:gap-x-4">
         <span className="font-medium">{props.label}</span>
         <span className="min-w-0 wrap-anywhere text-muted-foreground">
           {props.children}

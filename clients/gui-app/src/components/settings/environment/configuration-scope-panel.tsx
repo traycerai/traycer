@@ -1,11 +1,5 @@
 import { useHostReadRefusal } from "../host-scope/use-host-read-refusal";
-import {
-  Fragment,
-  useEffect,
-  useState,
-  useLayoutEffect,
-  type ReactNode,
-} from "react";
+import { Fragment, useState, useLayoutEffect, type ReactNode } from "react";
 import { Layers } from "lucide-react";
 import { providerIdOfHarness } from "@traycer/protocol/host/environment/item-identity";
 import type { HostOs } from "@traycer/protocol/host/environment/host-os";
@@ -19,7 +13,7 @@ import { HostOverrideDropdown } from "./environment-host-controls";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import {
   useSettingsScopeStore,
   type ScopedProviderLocation,
@@ -151,9 +145,27 @@ export function ConfigurationScopePanel(props: Props): ReactNode {
 function useLinkedProvider(
   requested: SettingsOpenIntent | null,
 ): [boolean, () => void] {
-  const [link, setLink] = useState(requested);
-  if (requested !== null && link?.id !== requested.id) setLink(requested);
-  return [link?.hostField !== undefined, () => setLink(null)];
+  const [linked, setLinked] = useState(requested?.hostField !== undefined);
+  if (requested !== null && linked !== (requested.hostField !== undefined))
+    setLinked(requested.hostField !== undefined);
+  return [linked, () => setLinked(false)];
+}
+
+function selectionFor(
+  hostId: string,
+  hosts: readonly EnvironmentOverrideHost[],
+): { hostId: string; name: string } {
+  const prior = useSettingsHostScopeStore.getState();
+  const host = hosts.find((row) => row.hostId === hostId);
+  return {
+    hostId,
+    name:
+      host?.displayName ??
+      Object.values(prior.hostByEnvironment).find(
+        (row) => row?.hostId === hostId,
+      )?.name ??
+      hostId,
+  };
 }
 
 function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
@@ -163,76 +175,66 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
 
   const name = useConfigurationName();
   const intent = useSettingsOpenIntent(section);
-  useEffect(() => {
-    useSettingsScopeStore.getState().endHandoff();
-  }, []);
-  const stored = useSettingsScopeStore((state) => state.entries[section]);
+  const stored = useSettingsScopeStore((state) => state.location);
   const opens = useSettingsScopeStore((state) => state.opens[section]);
-  const entry = stored?.key === scopeKey ? stored : null;
-  const requested = intent?.tab === "host-overrides" ? intent : null;
-  const hostId =
-    (requested === null ? null : settingsOpenIntentHostId(requested)) ??
-    entry?.hostId ??
-    null;
-  const provider = requested?.hostField ?? entry?.provider ?? null;
-  const [linked, forgetLink] = useLinkedProvider(requested);
-  const save = (next: {
-    readonly hostId: string | null;
-    readonly provider: ProviderLocation | null;
-  }): void =>
-    useSettingsScopeStore.getState().save(section, { key: scopeKey, ...next });
-  const choose = (id: string | null): void =>
-    save({
-      hostId: id,
-      provider: provider === null ? null : { ...provider, focusKey: null },
-    });
-  const setProvider = (location: ProviderLocation): void =>
-    save({ hostId, provider: location });
-  // A link to a provider (a chat's "Manage variables for Codex") names the
-  // environment's settings: it leaves a host chosen earlier.
-  const providerLink = useProvidersFocusStore(
-    (state) => section === "providers" && state.focusHarnessId !== null,
+  const editing = useSettingsHostScopeStore((s) => s.editing);
+  const selected = useSettingsHostScopeStore((s) =>
+    s.editing === null ? undefined : s.hostByEnvironment[s.editing],
   );
-  useLayoutEffect(() => {
-    if (!providerLink) return;
-    const current = useSettingsScopeStore.getState().entries[section];
-    if (current?.key === scopeKey && current.hostId !== null) {
-      useSettingsScopeStore.getState().clear();
-    }
-  }, [providerLink, scopeKey, section]);
+  const hostId = selected?.hostId;
+  const requested = intent?.tab === "host-overrides" ? intent : null;
+  const provider = stored?.key === scopeKey ? stored.provider : null;
+  const [linked, forgetLink] = useLinkedProvider(requested);
+  const setProvider = (location: ProviderLocation): void =>
+    useSettingsScopeStore.getState().save(scopeKey, location);
+  const choose = (
+    id: string | null,
+    location: ProviderLocation | null,
+  ): void => {
+    const store = useSettingsHostScopeStore.getState();
+    if (id === null) store.editEnvironment();
+    else store.editHost(hostList.scopeKey, selectionFor(id, hosts));
+    if (location !== null) setProvider(location);
+  };
   useLayoutEffect(() => {
     if (requested === null) return;
-    const current = useSettingsScopeStore.getState().entries[section];
-    useSettingsScopeStore.getState().save(section, {
-      key: scopeKey,
-      hostId: settingsOpenIntentHostId(requested),
-      provider:
-        requested.hostField ??
-        (current?.key === scopeKey ? current.provider : null),
-    });
+    const id = settingsOpenIntentHostId(requested);
+    if (id === null) {
+      acknowledgeSettingsOpenIntent(requested.id);
+      return;
+    }
+    useSettingsHostScopeStore
+      .getState()
+      .editHost(hostList.scopeKey, selectionFor(id, hosts));
+    if (requested.hostField !== undefined)
+      useSettingsScopeStore.getState().save(scopeKey, requested.hostField);
     acknowledgeSettingsOpenIntent(requested.id);
-  }, [requested, scopeKey, section]);
+  }, [requested, hostList.scopeKey, hosts, scopeKey]);
+  if (requested !== null) return null;
   // A missing target must never turn a one-host edit into an environment edit.
   // A listed host whose own status is unread is still loading, not missing.
   const targetState =
-    hostId !== null && hostId === hostList.pendingHostId
-      ? "loading"
-      : hostList.state;
-  const host = hosts.find((row) => row.hostId === hostId);
-  if (hostId === null) {
+    hostId === hostList.pendingHostId ? "loading" : hostList.state;
+  const host =
+    editing === hostList.scopeKey
+      ? hosts.find((row) => row.hostId === hostId)
+      : undefined;
+  if (editing === null) {
     return (
       <Fragment key={opens}>
         {props.children({
           provider,
-          chooseHost: (id, location) =>
-            save({ hostId: id, provider: location }),
+          chooseHost: choose,
           onLocationChange: setProvider,
         })}
       </Fragment>
     );
   }
+  if (hostId === undefined)
+    return <p role="status">This host isn’t available. Choose another host.</p>;
   return (
     <ScopedHostShell
+      retry={hostList.retry}
       section={props.section}
       environmentId={props.environmentId}
       environmentName={name}
@@ -242,10 +244,10 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
       targetState={targetState}
       unreadHostId={hostList.pendingHostId}
       provider={provider}
-      remembered={!linked}
+      remembered={!linked && !provider?.focusKey}
       onChooseHost={(id) => {
         forgetLink();
-        choose(id);
+        choose(id, provider === null ? null : { ...provider, focusKey: null });
       }}
       onProviderChange={(location) => {
         forgetLink();
@@ -256,6 +258,7 @@ function ScopedPage(props: Props & { readonly scopeKey: string }): ReactNode {
 }
 
 function ScopedHostShell(props: {
+  readonly retry: () => void;
   readonly section: Section;
   readonly environmentId: string;
   readonly environmentName: string;
@@ -306,6 +309,7 @@ function ScopedHostShell(props: {
       }
     >
       <ScopedHostBody
+        retry={props.retry}
         hostKnown={host !== undefined}
         failedHostId={
           host !== undefined && props.hostId === props.unreadHostId
@@ -340,6 +344,7 @@ function hostScopeLabel(
 
 /** The chosen host's editor, once the host list has it. */
 function ScopedHostBody(props: {
+  readonly retry: () => void;
   readonly failedHostId: string | null;
   readonly hostKnown: boolean;
   readonly listState: EnvironmentOverrideHostList["state"];
@@ -364,7 +369,10 @@ function ScopedHostBody(props: {
   if (props.listState === "failed") {
     return (
       <p role="status" className="text-ui-sm text-muted-foreground">
-        Couldn’t load the hosts.
+        Can't reach{" "}
+        <Button type="button" variant="outline" size="sm" onClick={props.retry}>
+          Try again
+        </Button>
       </p>
     );
   }

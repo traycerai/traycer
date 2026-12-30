@@ -133,6 +133,56 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await waitFor(() => expect(document.activeElement).toBe(selected));
   });
 
+  it("focuses the model list timeout select after choosing its host", async () => {
+    const items: EnvironmentConfigurationItem[] = [
+      configurationItem({
+        kind: "provider_enabled",
+        key: "claude",
+        value: { enabled: true },
+        revision: 1,
+      }),
+      configurationItem({
+        kind: "provider_options",
+        key: "claude",
+        value: { catalogProbeTimeoutSeconds: 120 },
+        revision: 2,
+      }),
+    ];
+    const harness = await mountProvidersPage({
+      items: () => items,
+      extraHandlers: {
+        "environment.host.list": () => ({
+          hosts: [{ ...reachableHost, hostId: "host-a", hostLabel: "Mac" }],
+        }),
+      },
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () =>
+        jsonEnvironmentAnswer({
+          overrides: [
+            override("host-a", {
+              catalogProbeTimeoutSeconds: 60,
+            }),
+          ],
+        }),
+    );
+    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    await selectProvider("Claude Code");
+    await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
+    await userEvent.click(
+      await screen.findByRole("button", {
+        name: "Model list timeout: 1 host has its own",
+      }),
+    );
+    await userEvent.click(await screen.findByRole("menuitem"));
+
+    const timeout = await screen.findByTestId(
+      "cloud-provider-model-list-timeout-select",
+    );
+    await waitFor(() => expect(document.activeElement).toBe(timeout));
+  });
+
   it("names the hosts that differ beside the setting they differ on, and nowhere else", async () => {
     const items = [
       configurationItem({

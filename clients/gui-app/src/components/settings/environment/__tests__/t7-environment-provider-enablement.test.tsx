@@ -22,7 +22,10 @@ import { EnvironmentProviderSource } from "@/components/settings/environment/env
 import { ConfigurationScopePanel } from "@/components/settings/environment/configuration-scope-panel";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
 import { hostQueryKeys, environmentMutationKeys } from "@/lib/query-keys";
-import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import {
+  useSettingsVisit,
+  useSettingsScopeStore,
+} from "@/stores/settings/settings-scope-store";
 import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
 import { negotiateMethodsOn, reachableHost } from "./mcp-skills-test-support";
 import {
@@ -37,6 +40,11 @@ import {
   railPieces,
 } from "./team-providers-test-support";
 
+function ProvidersVisit() {
+  useSettingsVisit();
+  return <EnvironmentProviderSource />;
+}
+
 describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_options, permissions & model providers", () => {
   it("retains Claude and Env when a tab click is promoted", async () => {
     const harness = await mountProvidersPage({
@@ -44,7 +52,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       extraHandlers: {},
     });
     useSettingsScopeStore.getState().reset();
-    const view = render(<EnvironmentProviderSource />, {
+    const view = render(<ProvidersVisit />, {
       wrapper: harness.Wrapper,
     });
 
@@ -52,9 +60,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
     await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
     await waitFor(() => {
-      expect(
-        useSettingsScopeStore.getState().entries.providers?.provider,
-      ).toEqual({
+      expect(useSettingsScopeStore.getState().location?.provider).toEqual({
         providerId: "claude-code",
         segment: "env",
         environmentTab: "env",
@@ -62,7 +68,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     });
     useSettingsScopeStore.getState().beginHandoff();
     view.unmount();
-    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    render(<ProvidersVisit />, { wrapper: harness.Wrapper });
 
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
     expect(
@@ -85,11 +91,8 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         }),
       },
     });
-    useSettingsScopeStore.setState({
-      entries: { providers: null, shell: null },
-      handoffPending: false,
-    });
-    const view = render(<EnvironmentProviderSource />, {
+    useSettingsScopeStore.getState().reset();
+    const view = render(<ProvidersVisit />, {
       wrapper: harness.Wrapper,
     });
     await userEvent.click(
@@ -98,18 +101,13 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.click(
       await screen.findByRole("menuitem", { name: /Scope host/ }),
     );
-    expect(useSettingsScopeStore.getState().entries.providers).toMatchObject({
-      hostId: "host-scope",
-    });
     expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
     await userEvent.click(railButton("Codex"));
     await userEvent.click(
       await screen.findByRole("tab", { name: "Permissions" }),
     );
     await waitFor(() => {
-      expect(
-        useSettingsScopeStore.getState().entries.providers?.provider,
-      ).toEqual({
+      expect(useSettingsScopeStore.getState().location?.provider).toEqual({
         providerId: "codex",
         segment: "permissions",
         environmentTab: null,
@@ -117,7 +115,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     });
     useSettingsScopeStore.getState().beginHandoff();
     view.unmount();
-    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    render(<ProvidersVisit />, { wrapper: harness.Wrapper });
     expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Scope host" })).toBeTruthy();
     const rail = screen.getByRole("navigation", { name: "Providers" });
@@ -264,7 +262,11 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.click(
       screen.getByRole("button", { name: "Pick removed host" }),
     );
-    expect(await screen.findByText("Couldn’t load the hosts.")).toBeTruthy();
+    expect(await screen.findByText("Can't reach")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toHaveProperty(
+      "disabled",
+      false,
+    );
     expect(screen.queryByTestId("editable-host-content")).toBeNull();
     expect(screen.queryByText(/Changes apply only to/)).toBeNull();
     view.unmount();

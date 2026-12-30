@@ -458,6 +458,8 @@ export interface EnvironmentOverrideHostList {
    * all 4 hosts") waits for this, while confirmed hosts stay usable before it.
    */
   readonly complete: boolean;
+  readonly retry: () => void;
+  readonly scopeKey: string;
   /** A listed host whose own status is still unread: it joins `hosts` once read. */
   readonly pendingHostId: string | null;
 }
@@ -519,6 +521,9 @@ export function useEnvironmentOverrideHostList(): EnvironmentOverrideHostList {
   return {
     hosts,
     state: membership.state,
+    retry: membership.retry,
+    scopeKey:
+      target.kind === "team" ? `team:${target.environmentId}` : "personal",
     complete,
     pendingHostId: membership.unreadListedHostId,
   };

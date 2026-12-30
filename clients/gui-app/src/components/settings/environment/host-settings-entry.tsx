@@ -10,7 +10,6 @@ import {
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import {
   acknowledgeSettingsOpenIntent,
-  armSettingsOpenIntent,
   useSettingsOpenIntent,
   type SettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
@@ -25,7 +24,18 @@ export function HostSettingsEntry(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const intent = useSettingsOpenIntent(props.section);
-  if (intent?.tab !== "host-entry") return props.children;
+  const editing = useSettingsHostScopeStore((s) => s.editing);
+  const source = useConfigurationSource();
+  const pick = useEnvironmentPick();
+  if (intent?.tab !== "host-entry") {
+    if (
+      source.kind === "host" &&
+      editing !== null &&
+      (pick.kind !== "local" || editing !== environmentPickValue(pick))
+    )
+      return <Placement pending={pick.kind === "unresolved"} retry={null} />;
+    return props.children;
+  }
   return intent.hostId === null ? (
     <ShownComputer intent={intent} />
   ) : (
@@ -39,11 +49,16 @@ function ShownComputer({
   readonly intent: SettingsOpenIntent;
 }): ReactNode {
   const scope = useHostScope();
-  const source = useConfigurationSource();
+  const pick = useEnvironmentPick();
   const hostId = scope.hostId;
   useLayoutEffect(() => {
-    if (hostId !== null) openPlaced(intent, hostId, source.kind === "host");
-  }, [intent, hostId, source.kind]);
+    if (hostId === null || pick.kind === "unresolved") return;
+    useSettingsHostScopeStore.getState().editHost(environmentPickValue(pick), {
+      hostId,
+      name: scope.host?.name ?? hostId,
+    });
+    acknowledgeSettingsOpenIntent(intent.id);
+  }, [intent.id, hostId, pick, scope.host?.name]);
   return (
     <Placement
       pending={scope.isLoading || hostId !== null}
@@ -85,9 +100,11 @@ function NamedComputer({
             target.environmentId !== source.environmentId)
     )
       return;
-    useSettingsHostScopeStore.getState().selectHost(target, outcome.host);
-    openPlaced(intent, hostId, target.kind === "local");
-  }, [acts, intent, outcome, pick, source, hostId]);
+    useSettingsHostScopeStore
+      .getState()
+      .editHost(environmentPickValue(target), outcome.host);
+    acknowledgeSettingsOpenIntent(intent.id);
+  }, [acts, intent, outcome, pick, source]);
   const again = retryStatus ?? (failed ? retry : null);
   return (
     <Placement
@@ -95,22 +112,6 @@ function NamedComputer({
       retry={again}
     />
   );
-}
-
-function openPlaced(
-  intent: SettingsOpenIntent,
-  hostId: string,
-  local: boolean,
-): void {
-  if (local) acknowledgeSettingsOpenIntent(intent.id);
-  else
-    armSettingsOpenIntent({
-      section: intent.section,
-      hostId,
-      tab: "host-overrides",
-      resetToGeneral: false,
-      draft: null,
-    });
 }
 
 function Placement({

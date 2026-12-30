@@ -365,21 +365,26 @@ function isCloudQuerySettled(
 function providerSelection(
   props: HostProvidersTabProps,
   enabledProviders: readonly ProviderId[],
+  reads: ProviderEditorInput,
 ): {
+  fetchingProviders: boolean;
   requestedId: ProviderId | null;
   targetProvider: ProviderId | null;
   activeProvider: ProviderId | null;
 } {
   const requestedId =
     props.providerId === null ? null : providerIdOfHarness(props.providerId);
+  const fetchingProviders = providerReadsPending(reads, requestedId);
   const targetProvider =
     requestedId === null ||
-    (props.remembered === true && !enabledProviders.includes(requestedId))
+    (props.remembered === true &&
+      !fetchingProviders &&
+      !enabledProviders.includes(requestedId))
       ? (enabledProviders.at(0) ?? null)
       : requestedId;
   const activeProvider =
     enabledProviders.find((id) => id === targetProvider) ?? null;
-  return { requestedId, targetProvider, activeProvider };
+  return { requestedId, targetProvider, activeProvider, fetchingProviders };
 }
 
 /** Cloud overrides stay available offline. Host-only reads never wake a sandbox. */
@@ -436,19 +441,13 @@ export function HostProvidersTab(props: HostProvidersTabProps): ReactNode {
     ).map((entry) => entry.providerId);
   }, [envItems, hasExistingAuth, itemsKnown]);
 
-  const { requestedId, targetProvider, activeProvider } = providerSelection(
-    props,
-    enabledProviders,
-  );
-  const fetchingProviders = providerReadsPending(
-    {
+  const { requestedId, targetProvider, activeProvider, fetchingProviders } =
+    providerSelection(props, enabledProviders, {
       items: envItems,
       itemsFetching: envItemsQuery.isFetching,
       authFetchingFor: fetchingFor,
       liveFetching: liveProvidersActive && liveProvidersQuery.isFetching,
-    },
-    targetProvider,
-  );
+    });
   const availableSegments = segmentsForProvider(activeProvider);
   const activeSegment = resolveActiveSegment(props.segment, availableSegments);
   // The provider list records where it opened, so switching to the

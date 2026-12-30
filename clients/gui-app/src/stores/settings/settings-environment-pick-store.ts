@@ -1,3 +1,4 @@
+import { useSettingsHostScopeStore } from "./settings-host-scope-store";
 import type { OnePlanMoveIntent } from "@traycer-clients/shared/environment/one-plan-move";
 import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
 import { useEffectiveHostId } from "@/hooks/host/use-effective-host-id";
@@ -11,6 +12,7 @@ import {
 import type { MoveProgressDialogTarget } from "@/stores/settings/move-progress-dialog-store";
 import {
   UNRESOLVED_PICK,
+  environmentPickValue,
   type EnvironmentPick,
   type ConfigurationPick,
 } from "@/lib/settings-environment-pages";
@@ -56,8 +58,8 @@ interface InFlightMoveStart {
  * WHICH CONFIGURATION Settings ▸ Environment is showing: Personal, a team, or
  * a Local row (a computer whose settings have not moved).
  *
- * Beside `settings-host-scope-store` and independent of it: the Environment
- * dropdown picks what you edit, the Host picker what machine you look at.
+ * Choosing a different environment returns the editors to shared settings.
+ * Automatic placement leaves the host selection with `settings-host-scope-store`.
  * Kept per window, as that store is. `pick`, with the computer the window
  * shows inside its configuration, is saved per window and per account by
  * `SettingsEnvironmentPickPersistLifecycleBridge`, so it survives a reload.
@@ -249,12 +251,20 @@ export const useSettingsEnvironmentPickStore =
       set((state) => ({
         pendingMoves: state.pendingMoves.filter((entry) => entry !== pending),
       })),
-    setPick: (pick) =>
+    setPick: (pick) => {
+      const previous = get();
+      const from = previous.pick ?? previous.defaultPick;
+      if (
+        environmentPickValue(from) !==
+        environmentPickValue(pick ?? previous.defaultPick)
+      )
+        useSettingsHostScopeStore.getState().editEnvironment();
       set((state) => ({
         pick: computerPick(pick),
         acts: state.acts + 1,
         confirmedMove: null,
-      })),
+      }));
+    },
     setPickUnprompted: (pick) =>
       set({ pick: computerPick(pick), confirmedMove: null }),
     startFollow: () => {

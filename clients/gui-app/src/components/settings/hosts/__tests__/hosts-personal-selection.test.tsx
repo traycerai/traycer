@@ -666,7 +666,7 @@ describe("Settings after the window's computer moved out of a team", () => {
     fireEvent.click(await findSettingsElement("host-settings-link-variables"));
     await findSettingsElement("settings-scope-host");
     const retry = await screen.findByRole("button", { name: "Try again" });
-    await findSettingsElement("host-variables-tab");
+    await screen.findByRole("heading", { name: "Variables & shells" });
     expect(
       await screen.findByRole("button", { name: "Add a variable" }),
     ).toHaveProperty("disabled", false);
@@ -741,6 +741,51 @@ describe("Settings after the window's computer moved out of a team", () => {
       expect(screen.queryByRole("button", { name: "Choose host" })).toBeNull();
     },
   );
+
+  it.each([
+    {
+      name: "is removed before it reaches Personal",
+      personalHosts: [OTHER_HOST_ID],
+    },
+    {
+      name: "moves to Personal",
+      personalHosts: [WINDOW_HOST_ID, OTHER_HOST_ID],
+    },
+  ])(
+    "keeps a legacy Local Variables link host scoped when it $name",
+    async ({ personalHosts }) => {
+      machine.place = { kind: "local" };
+      const refresh = renderSavedPersonal(SAVED_OTHER, [OTHER_HOST_ID], false);
+      await findSettingsElement(`hosts-list-row-${OTHER_HOST_ID}`);
+      act(() =>
+        getSystemTabModalApi()?.openSettings({
+          section: "host",
+          tab: "variables",
+          hostId: WINDOW_HOST_ID,
+          draft: null,
+          resetToGeneral: false,
+        }),
+      );
+      await screen.findByRole("heading", { name: "Variables & shells" });
+      expect(useSettingsEnvironmentPickStore.getState().pick).toMatchObject({
+        kind: "local",
+        hostId: WINDOW_HOST_ID,
+      });
+
+      machine.place = { kind: "personal" };
+      members.set(PERSONAL_ENV, personalHosts);
+      await refresh();
+
+      expect(await screen.findByText(/This host isn’t available/)).toBeTruthy();
+      expect(screen.queryByTestId("host-variables-tab")).toBeNull();
+      expect(
+        screen
+          .getByRole("button", { name: "Environment" })
+          .getAttribute("aria-pressed"),
+      ).toBe("false");
+    },
+  );
+
   it("keeps the picked host across Providers, Variables, Overview and back", async () => {
     machine.place = { kind: "personal" };
     renderSavedPersonal(SAVED_MAC, [WINDOW_HOST_ID, OTHER_HOST_ID], false);
