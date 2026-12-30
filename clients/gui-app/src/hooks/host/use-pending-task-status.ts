@@ -8,6 +8,10 @@ import {
   subscribeRemoteSessionReadiness,
 } from "@traycer-clients/shared/host-transport/remote/index";
 import { getNegotiatedStreamMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
 import { useHostBinding } from "@/lib/host";
 import { authLifetime } from "@/lib/auth/sign-in-lifetime";
 import { readHostOwner } from "@/lib/host/host-owner";
@@ -59,7 +63,7 @@ export function usePendingTaskStatus(input: {
 }): void {
   const { epicId, userId, hostId, waiting, admission } = input;
   const binding = useHostBinding();
-  const canBegin = useEffectEvent(() => waiting);
+  const canBegin = useEffectEvent(() => waiting && isDocumentVisible());
   useEffect(() => {
     if (
       !binding ||
@@ -85,6 +89,11 @@ export function usePendingTaskStatus(input: {
     const lifetime = authLifetime(binding.auth, stop);
     if (lifetime.ended) return;
     cleanup.add(lifetime.dispose);
+    cleanup.add(
+      subscribeDocumentVisibility(() => {
+        if (!isDocumentVisible()) stop();
+      }),
+    );
     const timeout = setTimeout(stop, 30_000);
     cleanup.add(() => clearTimeout(timeout));
     let started = false;
@@ -141,7 +150,8 @@ export function usePendingTaskStatus(input: {
           onSnapshot(frame) {
             if (
               frame.deletion.state === "deleted" ||
-              (frame.dirty !== null && frame.permissionRole !== "owner")
+              (frame.permissionRole !== "owner" &&
+                (frame.permissionRole !== null || frame.dirty !== null))
             )
               stop();
           },

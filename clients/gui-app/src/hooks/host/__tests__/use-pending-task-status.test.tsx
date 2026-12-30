@@ -1,3 +1,4 @@
+import { __setBrowserDocumentHiddenForTests } from "@/lib/dom/document-visibility";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useWaitingRowDoorbell } from "@/hooks/host/use-send-interest";
 import { ringHoldsFor } from "@/hooks/host/use-cloud-recovery-ring";
@@ -104,6 +105,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  __setBrowserDocumentHiddenForTests(false);
   vi.useRealTimers();
   fixture.open.mockReset();
   fixture.task.durabilityStatus = "cloud";
@@ -223,4 +225,57 @@ it("holds only the waiting host's doorbell and never dials to listen", () => {
   expect(held()).toEqual([]);
   caller.unmount();
   client.clear();
+});
+
+it.each([
+  { permissionRole: "editor", closes: true },
+  { permissionRole: "viewer", closes: true },
+  { permissionRole: "owner", closes: false },
+  { permissionRole: null, closes: false },
+])(
+  "checks destination role $permissionRole even before its dirty state is known",
+  async ({ permissionRole, closes }) => {
+    const { socket, close } = await openTask();
+    const lane = socket.sessions[0];
+    lane.emit(
+      {
+        kind: "snapshot",
+        authorityEpoch: "destination",
+        securityEpoch: 0,
+        cloudSyncStatus: "connected",
+        durability: "cloud",
+        artifactSync: { rooms: "current", waitingNewArtifacts: 0 },
+        migration: null,
+        hasBinaryPayload: false,
+        deletion: { state: "unknown" },
+        dirty: null,
+        permissionRole,
+      },
+      null,
+    );
+    expect(fixture.task.permissionRole).toBe("owner");
+    expect(lane.closed).toBe(closes);
+    expect(close).toHaveBeenCalledTimes(closes ? 1 : 0);
+  },
+);
+
+it("drops a pending import when the window hides before transport issue", async () => {
+  fixture.ready = false;
+  renderHook(() => usePendingTaskStatus(send));
+  fixture.ready = true;
+  notify();
+  __setBrowserDocumentHiddenForTests(true);
+  __setBrowserDocumentHiddenForTests(false);
+  await vi.dynamicImportSettled();
+  expect(fixture.open).not.toHaveBeenCalled();
+});
+
+it("closes speculative status on hide even when another surface holds the session", async () => {
+  const { socket, close } = await openTask();
+  __setBrowserDocumentHiddenForTests(true);
+  expect(socket.sessions[0].closed).toBe(true);
+  expect(close).toHaveBeenCalledOnce();
+  __setBrowserDocumentHiddenForTests(false);
+  notify();
+  expect(fixture.open).toHaveBeenCalledOnce();
 });
