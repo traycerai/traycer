@@ -118,15 +118,20 @@ export function ProviderCustomModelProviderDialog(props: {
 }): ReactNode {
   const initialValues = props.initial;
   const editing = initialValues !== null;
-  const [draft, setDraft] = useState<CustomProviderDraft>(() =>
+  const [localDraft, setDraft] = useState<CustomProviderDraft>(() =>
     initialValues === null
       ? emptyCustomProviderDraft()
       : customProviderDraftFrom(initialValues),
   );
-  // Whether the id is still following the name. An edit starts detached - the
-  // id is already fixed, and re-deriving it from a renamed provider would
-  // propose changing the key every stored model reference is built from.
-  const [idPinned, setIdPinned] = useState(editing);
+  // A create can become an edit after the user changed the draft ID mid-refresh.
+  const draft = useMemo(
+    () =>
+      initialValues === null
+        ? localDraft
+        : { ...localDraft, providerId: initialValues.modelProviderId },
+    [initialValues, localDraft],
+  );
+  const [idPinned, setIdPinned] = useState(false);
 
   useRelockAgainstCatalog({ stored: props.stored, setDraft });
 
@@ -163,12 +168,13 @@ export function ProviderCustomModelProviderDialog(props: {
       setDraft((current) => ({
         ...current,
         name,
-        providerId: idPinned
-          ? current.providerId
-          : suggestCustomProviderId(name),
+        providerId:
+          editing || idPinned
+            ? current.providerId
+            : suggestCustomProviderId(name),
       }));
     },
-    [idPinned],
+    [editing, idPinned],
   );
 
   const handleSubmit = useCallback(() => {

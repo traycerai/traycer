@@ -300,14 +300,8 @@ export interface StashConversionInput {
 }
 
 /**
- * What one conversion did.
- *
- * `abandoned` is deliberately distinct from `already-converted`: both install
- * nothing, and the caller's response to them is opposite. An
- * already-converted entry is DONE - its source can be retired and the database
- * eventually dropped. An abandoned one was refused by the account fence, so
- * its source must stay exactly where it is for a later session to convert
- * under the right account, and no receipt may be written for it.
+ * Only a saved draft or an earlier receipt permits retiring the source.
+ * An account change or refused install leaves it for a later session.
  */
 export type StashConversionOutcome =
   | { readonly status: "converted"; readonly draftId: string }
@@ -391,7 +385,7 @@ async function runStashConversion(
     // window in which the account could have changed.
     if (!input.stillCurrent()) return { status: "abandoned" };
     const draftId = allocateLandingDraftId();
-    useLandingDraftStore.getState().installLandingDraft({
+    const installed = useLandingDraftStore.getState().installLandingDraft({
       id: draftId,
       content,
       selection: null,
@@ -406,6 +400,7 @@ async function runStashConversion(
       // The stash entry stays until the receipt below, written once saved.
       durability: "saved",
     });
+    if (!installed) return { status: "abandoned" };
     // `installLandingDraft` only reaches the store. On desktop the row is
     // persisted by the per-window projection, which main writes in a batch of
     // up to 100ms and is the ONLY writer there (localStorage persistence is
@@ -489,21 +484,19 @@ export async function migrateLocalStash(): Promise<void> {
           readBlob: (hash) => readStashBlob(db, hash),
           stillCurrent,
         });
-        // Stop the whole pass, not just this entry. The account moved, so
-        // every remaining entry would be refused for the same reason - and
-        // the database has to survive for the next launch to convert them
-        // under the right account, which the `remaining` gate below ensures
-        // because no receipt was written for any of them.
+        // The same account or storage refusal can affect the whole pass.
         if (outcome.status === "abandoned") return;
       }
       // Re-read rather than trust the loop: a peer window may have written
       // entries while this one ran, and its conversions may not be in the
       // map yet either.
-      const remaining = (await readStashEntries(db))
-        .map(parseStashEntry)
-        .filter((entry): entry is StashEntryRecord => entry !== null);
+      const remaining = (await readStashEntries(db)).map(parseStashEntry);
       const converted = readConvertedMap();
-      if (remaining.some((entry) => !Object.hasOwn(converted, entry.id)))
+      if (
+        remaining.some(
+          (entry) => entry === null || !Object.hasOwn(converted, entry.id),
+        )
+      )
         return;
       db.close();
       await deleteStashDb();
@@ -564,10 +557,12 @@ async function migrateLocalStashToMain(
       throw new Error("the stash database is blocked");
     db = opened.db;
     try {
-      entries = (await readStashEntries(db))
-        .map(parseStashEntry)
-        .filter((entry): entry is StashEntryRecord => entry !== null)
-        .toSorted((left, right) => right.createdAt - left.createdAt);
+      const parsed = (await readStashEntries(db)).map(parseStashEntry);
+      if (!parsed.every((entry) => entry !== null))
+        throw new Error("the stash contains an unreadable entry");
+      entries = parsed.toSorted(
+        (left, right) => right.createdAt - left.createdAt,
+      );
     } catch (error: unknown) {
       db.close();
       throw error;
