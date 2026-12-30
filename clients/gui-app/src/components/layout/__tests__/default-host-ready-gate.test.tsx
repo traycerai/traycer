@@ -800,7 +800,7 @@ describe("<HostReadyGate />", () => {
     const end = vi.fn();
     useVoiceSessionStore.setState({
       phase: "live",
-      driver: { start: vi.fn(), end, setMuted: vi.fn() },
+      driver: { start: vi.fn(), startLanding: vi.fn(), end, setMuted: vi.fn() },
     });
     const harness = renderGate({ kind: "ready" }, PRESENTATION);
     expect(end).not.toHaveBeenCalled();
@@ -814,7 +814,7 @@ describe("<HostReadyGate />", () => {
     const end = vi.fn();
     useVoiceSessionStore.setState({
       phase: "live",
-      driver: { start: vi.fn(), end, setMuted: vi.fn() },
+      driver: { start: vi.fn(), startLanding: vi.fn(), end, setMuted: vi.fn() },
     });
     routerState.pathname = "/settings/shell";
     const harness = renderGate({ kind: "ready" }, PRESENTATION);
@@ -861,7 +861,12 @@ describe("<HostReadyGate />", () => {
       const end = vi.fn();
       useVoiceSessionStore.setState({
         phase: "live",
-        driver: { start: vi.fn(), end, setMuted: vi.fn() },
+        driver: {
+          start: vi.fn(),
+          startLanding: vi.fn(),
+          end,
+          setMuted: vi.fn(),
+        },
       });
       stageLandingSandbox();
       const harness = renderGate({ kind: "ready" }, PRESENTATION);
