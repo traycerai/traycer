@@ -13,7 +13,10 @@ import {
 import { sandboxListResponseSchema } from "@traycer/protocol/host/sandbox-control";
 import {
   DEFAULT_IDENTITY,
+  deviceSignIn,
+  installFetch,
   makeService,
+  okWithProfileForUser,
   setupAuthServiceLifecycleFixture,
 } from "@/lib/auth/__tests__/auth-service-lifecycle.fixture";
 import { sandboxDetailsProvider } from "@/lib/sandboxes/sandbox-details-provider";
@@ -67,6 +70,7 @@ import {
   sandboxListReadSequence,
   sandboxRowQueryOptions,
 } from "../use-sandbox-list-query";
+import { readCheckedSandboxList } from "../checked-sandbox-list";
 import { setupFor } from "../use-sandbox-setup-held";
 import {
   sandboxOperationFixture,
@@ -194,6 +198,7 @@ async function reader() {
   };
   return {
     service,
+    host,
     client,
     read,
     start,
@@ -657,6 +662,51 @@ it.each(["sign-out", "another account", "new sign-in"])(
     expect(send).toHaveBeenCalledTimes(2);
   },
 );
+
+it("discards a pending sandbox check and its retained rows across a device sign-in as another account", async () => {
+  const { service, host, start, send, finish } = await reader();
+  await start();
+  const session = service.beginSandboxListQuery(DEFAULT_IDENTITY.id);
+  if (!session) throw new Error("Missing desktop transport");
+  const scope = {
+    operation: "sandboxes",
+    service: "https://server.test",
+    authority: ["user", session.userId, session.credentialGeneration],
+    query: {},
+  } as const;
+  expect(session.reader.snapshot(scope)).toEqual(seed);
+  const started = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<SandboxListExchange>();
+  send.mockImplementationOnce(() => {
+    started.resolve();
+    return held.promise;
+  });
+  // Exercise the session guard without the query observer's separate account fence.
+  const pending = readCheckedSandboxList(
+    session,
+    "chat-dock:timer",
+    session.current,
+    sandboxListReadBoundary() + 1,
+  );
+  await started.promise;
+  expect(send.mock.calls[1][1].body).toBe(proof);
+  const restore = installFetch(() => okWithProfileForUser("user-2"));
+  try {
+    await deviceSignIn(service, host, "other-account-token");
+  } finally {
+    restore();
+  }
+  expect(service.currentAuthEra().identity).toBe("user-2");
+  held.resolve(response(unchanged, null));
+  await expect(pending).resolves.toBeNull();
+  expect(finish.mock.calls).toEqual([
+    [1, "accept"],
+    [2, "discard"],
+  ]);
+  expect(session.rotated()).toBe(false);
+  expect(session.reader.snapshot(scope)).toBeNull();
+  expect(useListedSandboxStatesStore.getState().sandboxIds.size).toBe(0);
+});
 
 it.each(["load", "export"])(
   "uses the replacement observation for a Details %s",
