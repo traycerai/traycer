@@ -77,13 +77,18 @@ function boardOnCanvasAt(
   drawn: CanvasBox,
   z: number,
 ): { readonly box: HTMLElement; readonly frame: HTMLIFrameElement } {
-  return framedBoxAt(nodeAt(canvas, drawn, z), drawn, drawn);
+  return framedBoxAt(nodeAt(canvas, drawn, "board", z), drawn, drawn);
 }
 
 /** One item of a canvas, stacked at `z`. */
-function nodeAt(canvas: Element, rect: CanvasBox, z: number): HTMLElement {
+function nodeAt(
+  canvas: Element,
+  rect: CanvasBox,
+  type: "board" | "sticky",
+  z: number,
+): HTMLElement {
   const node = boxAt(canvas, "div", rect);
-  node.className = "react-flow__node";
+  node.className = `react-flow__node react-flow__node-${type}`;
   node.style.zIndex = String(z);
   return node;
 }
@@ -587,14 +592,24 @@ describe("canvasSelectionShowsWell", () => {
   it.each([
     {
       what: "a later board over it",
+      type: "board",
       z: 2,
       at: ACROSS_IT,
       name: null,
       well: false,
     },
-    { what: "a note over it", z: 3, at: ACROSS_IT, name: null, well: false },
+    // The reader's own mark on the canvas is there to be seen with the element.
+    {
+      what: "a note over it",
+      type: "sticky",
+      z: 3,
+      at: ACROSS_IT,
+      name: null,
+      well: true,
+    },
     {
       what: "a later board's name over it",
+      type: "board",
       z: 2,
       at: BELOW_IT,
       name: { x: 200, y: 265, width: 60, height: 25 },
@@ -602,20 +617,28 @@ describe("canvasSelectionShowsWell", () => {
     },
     {
       what: "a later board beside it",
+      type: "board",
       z: 2,
       at: BELOW_IT,
       name: null,
       well: true,
     },
-    { what: "a board behind it", z: 0, at: ACROSS_IT, name: null, well: true },
-  ])("is $well with $what", ({ z, at, name, well }) => {
+    {
+      what: "a board behind it",
+      type: "board",
+      z: 0,
+      at: ACROSS_IT,
+      name: null,
+      well: true,
+    },
+  ] as const)("is $well with $what", ({ type, z, at, name, well }) => {
     const pane = clippingBoxAt(document.body, PANE);
     const { frame } = boardOnCanvasAt(
       pane,
       { x: 200, y: 200, width: 300, height: 200 },
       1,
     );
-    const item = nodeAt(pane, at, z);
+    const item = nodeAt(pane, at, type, z);
     if (name !== null) boxAt(item, "div", name);
 
     expect(

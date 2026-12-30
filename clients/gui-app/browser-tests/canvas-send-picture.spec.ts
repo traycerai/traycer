@@ -94,6 +94,7 @@ type Query =
   | ""
   | "?undrawable"
   | "?stacked"
+  | "?circled"
   | "?photos"
   | "?chart"
   | "?whole"
@@ -408,25 +409,55 @@ async function zoomFarOut(page: Page): Promise<void> {
   await expect(zoom).toHaveText("25%");
 }
 
-/** How many pixels of a picture have the right panel's colour. */
-function panelPixels(page: Page, base64: string): Promise<number> {
-  return page.evaluate(async (png) => {
-    const image = new Image();
-    image.src = `data:image/png;base64,${png}`;
-    await image.decode();
-    const context = new OffscreenCanvas(image.width, image.height).getContext(
-      "2d",
-    );
-    if (context === null) throw new Error("no 2d context");
-    context.drawImage(image, 0, 0);
-    const { data } = context.getImageData(0, 0, image.width, image.height);
-    let count = 0;
-    // The fixture's right panel is magenta, which no board is.
-    for (let at = 0; at < data.length; at += 4)
-      if (data[at] === 255 && data[at + 1] === 0 && data[at + 2] === 255)
-        count += 1;
-    return count;
-  }, base64);
+/** The colour of one pixel of a picture, as `#rrggbb`. */
+function pixelColour(
+  page: Page,
+  base64: string,
+  at: { readonly x: number; readonly y: number },
+): Promise<string> {
+  return page.evaluate(
+    async ({ png, x, y }) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${png}`;
+      await image.decode();
+      const context = new OffscreenCanvas(image.width, image.height).getContext(
+        "2d",
+      );
+      if (context === null) throw new Error("no 2d context");
+      context.drawImage(image, 0, 0);
+      const { data } = context.getImageData(x, y, 1, 1);
+      return `#${Array.from(data.slice(0, 3))
+        .map((part) => part.toString(16).padStart(2, "0"))
+        .join("")}`;
+    },
+    { png: base64, ...at },
+  );
+}
+
+/** How many pixels of a picture have a colour, given as `#rrggbb`. */
+function pixelsOf(page: Page, base64: string, colour: string): Promise<number> {
+  return page.evaluate(
+    async ({ png, wanted }) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${png}`;
+      await image.decode();
+      const context = new OffscreenCanvas(image.width, image.height).getContext(
+        "2d",
+      );
+      if (context === null) throw new Error("no 2d context");
+      context.drawImage(image, 0, 0);
+      const { data } = context.getImageData(0, 0, image.width, image.height);
+      const [red, green, blue] = [1, 3, 5].map((at) =>
+        Number.parseInt(wanted.slice(at, at + 2), 16),
+      );
+      let count = 0;
+      for (let at = 0; at < data.length; at += 4)
+        if (data[at] === red && data[at + 1] === green && data[at + 2] === blue)
+          count += 1;
+      return count;
+    },
+    { png: base64, wanted: colour },
+  );
 }
 
 test("an element wholly under the side panel is sent with its picture, whole and sharp", async ({
@@ -472,7 +503,8 @@ test("an element that cannot be drawn, across the pane's edge, is photographed o
       rect.y >= pane.y &&
       rect.x + rect.width <= paneRight &&
       rect.y + rect.height <= pane.y + pane.height,
-    panelPixels: await panelPixels(page, base64),
+    // The fixture's right panel is magenta, which no board is.
+    panelPixels: await pixelsOf(page, base64, "#ff00ff"),
   }).toEqual({ insidePane: true, panelPixels: 0 });
 });
 
@@ -806,54 +838,86 @@ test.describe("on a screen of two pixels for one", () => {
       }).toEqual({ photographsRefused: 1, drawingsAsked: 1 });
     });
 
-  /** What of the canvas lies over an element of the first board with `?stacked`. */
-  const OVER = [
-    {
-      what: "the edge of a later board",
-      part: UNDER_BOARD,
-      colour: "#884400",
-      node: "board:boards/over.html",
-    },
-    {
-      what: "a sticky note",
-      part: UNDER_NOTE,
-      colour: "#440088",
-      node: "note:sticky",
-    },
-  ];
-  for (const { what, part, colour, node } of OVER)
-    test(`an element under ${what} is drawn, and the window is not photographed`, async ({
-      page,
-    }) => {
-      await open(page, "?stacked");
-      await commentOn(page, part);
-      const over = await boxOf(
-        page.locator(`.react-flow__node[data-id="${node}"]`),
-      );
-      const element = await onScreen(page, "first", part);
-      expect(over.x).toBeLessThan(element.x + element.width);
-      expect(over.x + over.width).toBeGreaterThan(element.x);
-      expect(over.y).toBeLessThan(element.y + element.height);
-      expect(over.y + over.height).toBeGreaterThan(element.y);
+  /** Checks that an item of the canvas lies over part of an element. */
+  async function expectLiesOver(
+    page: Page,
+    node: string,
+    part: Box,
+  ): Promise<void> {
+    const over = await boxOf(
+      page.locator(`.react-flow__node[data-id="${node}"]`),
+    );
+    const element = await onScreen(page, "first", part);
+    expect(over.x).toBeLessThan(element.x + element.width);
+    expect(over.x + over.width).toBeGreaterThan(element.x);
+    expect(over.y).toBeLessThan(element.y + element.height);
+    expect(over.y + over.height).toBeGreaterThan(element.y);
+  }
 
-      await send(page);
-
-      await expectSent(page);
-      expect(await cardPicture(page)).toMatchObject({
-        size: [(part.width + 2 * 20) * 2, (part.height + 2 * 20) * 2],
-        middle: colour,
-      });
-      expect((await sent(page)).captures).toEqual([]);
-    });
-
-  test("an element beside a later board and a sticky note is photographed", async ({
+  test("an element under the edge of a later board is drawn, and the window is not photographed", async ({
     page,
   }) => {
     await open(page, "?stacked");
-    for (const { node } of OVER)
-      await expect(
-        page.locator(`.react-flow__node[data-id="${node}"]`),
-      ).toBeInViewport();
+    await commentOn(page, UNDER_BOARD);
+    await expectLiesOver(page, "board:boards/over.html", UNDER_BOARD);
+
+    await send(page);
+
+    await expectSent(page);
+    expect(await cardPicture(page)).toMatchObject({
+      size: [
+        (UNDER_BOARD.width + 2 * 20) * 2,
+        (UNDER_BOARD.height + 2 * 20) * 2,
+      ],
+      middle: "#884400",
+    });
+    expect((await sent(page)).captures).toEqual([]);
+  });
+
+  test("an element under a sticky note is photographed, the note with it", async ({
+    page,
+  }) => {
+    await open(page, "?stacked");
+    await commentOn(page, UNDER_NOTE);
+    await expectLiesOver(page, "note:sticky", UNDER_NOTE);
+    // A place where the note lies over the element.
+    const both = await onScreen(page, "first", {
+      x: 269,
+      y: 680,
+      width: 0,
+      height: 0,
+    });
+
+    await send(page);
+
+    await expectSentPhotographed(page);
+    const [{ rect, base64 }] = (await sent(page)).captures;
+    expect(
+      await pixelColour(page, base64, {
+        x: Math.round((both.x - rect.x) * 2),
+        y: Math.round((both.y - rect.y) * 2),
+      }),
+    ).toBe("#ffee00");
+  });
+
+  test("an element with a circle drawn round it is photographed, the circle with it", async ({
+    page,
+  }) => {
+    await open(page, "?circled");
+    await commentOnElement(page);
+
+    await send(page);
+
+    await expectSentPhotographed(page);
+    const [{ base64 }] = (await sent(page)).captures;
+    expect(await pixelsOf(page, base64, "#ff8800")).toBeGreaterThan(0);
+  });
+
+  test("an element beside a later board is photographed", async ({ page }) => {
+    await open(page, "?stacked");
+    await expect(
+      page.locator('.react-flow__node[data-id="board:boards/over.html"]'),
+    ).toBeInViewport();
     await commentOnElement(page);
 
     await send(page);

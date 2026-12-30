@@ -72,6 +72,8 @@ const query = new URLSearchParams(window.location.search);
  * board lies over one and a sticky note over the other.
  */
 const isStacked = query.has("stacked");
+/** With `?circled`, a circle is drawn round the first board's element. */
+const isCircled = query.has("circled");
 
 /**
  * Two boards alike in layout, told apart by their element's colour, far enough
@@ -159,6 +161,30 @@ const artifact: ArtifactProjection = {
   head: { files, capturedAt: 0 },
 };
 
+const STICKY_NOTE = {
+  type: "sticky",
+  x: 100,
+  y: 660,
+  w: 200,
+  h: 140,
+  text: "A note",
+  color: "#ffee00",
+  page: "page",
+  pos: "9",
+} as const;
+/** It passes through the margin of the element's picture, clear of the element. */
+const CIRCLE = {
+  type: "oval",
+  x: 99.5,
+  y: 206,
+  w: 860,
+  h: 300,
+  size: 8,
+  color: "#ff8800",
+  page: "page",
+  pos: "9",
+} as const;
+
 const canvasStore = openProofCanvas(ARTIFACT_ID, {
   v: 1,
   title: "Sign-ins",
@@ -179,20 +205,10 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
       },
     ]),
   ),
-  notes: isStacked
-    ? {
-        sticky: {
-          type: "sticky",
-          x: 100,
-          y: 660,
-          w: 200,
-          h: 140,
-          text: "A note",
-          page: "page",
-          pos: "9",
-        },
-      }
-    : {},
+  notes: {
+    ...(isStacked ? { sticky: STICKY_NOTE } : {}),
+    ...(isCircled ? { circle: CIRCLE } : {}),
+  },
   order: BOARDS.map((board) => pathOf(board.name)),
   extra: {},
 });

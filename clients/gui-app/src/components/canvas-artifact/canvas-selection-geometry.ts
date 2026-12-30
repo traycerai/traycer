@@ -56,9 +56,12 @@ function boxInWindow(
   });
 }
 
-/** A board on its canvas, among all that the canvas stacks. A page has none. */
+/** A board among all that its canvas stacks. */
+const BOARD = ".react-flow__node-board";
+
+/** The board that a frame is of. A page that is no board has none. */
 function boardOnCanvas(frame: HTMLIFrameElement): HTMLElement | null {
-  return frame.closest<HTMLElement>(".react-flow__node");
+  return frame.closest<HTMLElement>(BOARD);
 }
 
 /**
@@ -115,15 +118,17 @@ export function canvasSelectionCaptureRect(
 const APP_COVERS =
   '[role="toolbar"], [data-sonner-toast], .react-flow__resize-control';
 
-/** All that the canvas stacks in front of a board, with what each item holds. */
-function inFrontOf(frame: HTMLIFrameElement): readonly Element[] {
+/**
+ * The boards that the canvas stacks in front of one, with what they hold, such as
+ * a name above the edge. What a reader puts on the canvas is no cover: a circle
+ * round an element, or a note on it, is there to be seen with it.
+ */
+function boardsInFrontOf(frame: HTMLIFrameElement): readonly Element[] {
   const board = boardOnCanvas(frame);
-  const items = Array.from(board?.parentElement?.children ?? []).filter(
-    (item) => item instanceof HTMLElement,
-  );
-  return items
-    .filter((item) => Number(item.style.zIndex) > Number(board?.style.zIndex))
-    .flatMap((item) => [item, ...item.querySelectorAll("*")]);
+  const boards = board?.parentElement?.querySelectorAll<HTMLElement>(BOARD);
+  return Array.from(boards ?? [])
+    .filter((other) => Number(other.style.zIndex) > Number(board?.style.zIndex))
+    .flatMap((other) => [other, ...other.querySelectorAll("*")]);
 }
 
 /** Boxes that meet can be off by a hair, as can a zoom of 1. */
@@ -132,8 +137,9 @@ const HAIR = 0.005;
 /**
  * Whether a screenshot is as good a picture of the element as its page could
  * draw. It is when the pane shows all that the page's own view shows of the
- * element, with nothing of the app or the canvas over it, and with at least one
- * pixel of the screen for each of the page's.
+ * element, with neither another board nor anything of the app over it, and with at
+ * least one pixel of the screen for each of the page's. The reader's own marks on
+ * the canvas belong in it.
  */
 export function canvasSelectionShowsWell(
   frame: HTMLIFrameElement,
@@ -145,7 +151,7 @@ export function canvasSelectionShowsWell(
   const zoom = frame.getBoundingClientRect().width / frame.clientWidth;
   const covers = [
     ...document.querySelectorAll(APP_COVERS),
-    ...inFrontOf(frame),
+    ...boardsInFrontOf(frame),
   ];
   return (
     covers.every(
