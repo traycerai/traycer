@@ -96,6 +96,16 @@ export interface App {
     chatId: string,
     hostId: string,
   ) => SideConversation;
+  /** The same for a chat whose own session names the team `env_team`. */
+  readonly teamSideConversationOf: (
+    chatId: string,
+    hostId: string,
+  ) => SideConversation;
+  /** The same for a chat whose own session has named no owner yet. */
+  readonly loadingSideConversationOf: (
+    chatId: string,
+    hostId: string,
+  ) => SideConversation;
   /**
    * The account's hosts and the computer that serves, as the rule reads them.
    * `ready` hosts have a live lease; the others have none.
@@ -110,6 +120,8 @@ export interface App {
       (hostId: string) => ChatRecordSummaryV110 | CompatibleChatRecordSummary
     >,
   ) => void;
+  /** The app shows a chat it just made, before the task's list has it. */
+  readonly standIn: (chatId: string, threadOf: string | null) => void;
   /** Every chat the task's store shows. */
   readonly taskChatIds: () => string[];
   /** Every draft tab in the task's canvas, in the order the panes hold them. */
@@ -291,7 +303,11 @@ async function bootApp(): Promise<App> {
       });
     },
     sideConversationOf: (chatId, chatHostId) =>
-      startThread.sideConversationOf(TASK_ID, chatId, chatHostId),
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, OWNER_ID),
+    teamSideConversationOf: (chatId, chatHostId) =>
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, "env_team"),
+    loadingSideConversationOf: (chatId, chatHostId) =>
+      startThread.sideConversationOf(TASK_ID, chatId, chatHostId, null),
     listHosts,
     putRows: (rows) => {
       const state = epic.store.getState();
@@ -299,6 +315,19 @@ async function bootApp(): Promise<App> {
         rows.map((row) => ({ ownerEpoch: 0, ...row(hostId) })),
         state.peekChatIngestSeq(),
       );
+    },
+    standIn: (chatId, threadOf) => {
+      epic.store.getState().beginPendingChatCreation({
+        chatId,
+        hostId,
+        parentChatId: threadOf,
+        title: "",
+        ownerUserId: OWNER_ID,
+        thread:
+          threadOf === null
+            ? undefined
+            : { botChatId: threadOf, anchorMessageId: null, anchorAt: null },
+      });
     },
     taskChatIds: () => epic.store.getState().chats.allIds.slice(),
     draftTabs,
