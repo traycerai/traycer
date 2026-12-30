@@ -11,18 +11,22 @@
         "cwd": "{workspaceRoot}"
       },
       "inputs": [
-        "{projectRoot}/**/*.mjs",
-        "{projectRoot}/**/*.js",
-        "{projectRoot}/**/*.cjs",
-        "{projectRoot}/**/*.sh",
-        "{projectRoot}/**/*.json",
-        "{projectRoot}/vitest.config.*",
+        "default",
         "{workspaceRoot}/.github/workflows/*.yml",
         "{workspaceRoot}/.github/workflows/*.yaml",
         "{workspaceRoot}/.github/actions/**/*",
         "{workspaceRoot}/.github/pre-commit-requirements.txt",
         "{workspaceRoot}/.pre-commit-config.yaml",
         "{workspaceRoot}/nx.json",
+        "{workspaceRoot}/tools-mirror.lock.json",
+        "{workspaceRoot}/tools-mirror.census.json",
+        "{workspaceRoot}/clients/desktop/src/electron-main/cli/dev-wrapper-paths.json",
+        "{workspaceRoot}/clients/gui-app/src/components/auth/__tests__/brand-surface.test.ts",
+        "{workspaceRoot}/clients/gui-app/src/stores/tabs/__tests__/desktop-tabs-persistence.test.ts",
+        "{workspaceRoot}/clients/desktop/src/electron-main/host/__tests__/host-paths.test.ts",
+        "{workspaceRoot}/clients/desktop/scripts/__tests__/release-target-stamp.test.ts",
+        "{workspaceRoot}/clients/traycer-cli/src/commands/__tests__/task-create-docs.test.ts",
+        "{workspaceRoot}/clients/traycer-cli/src/service/__tests__/label.test.ts",
         "{workspaceRoot}/**/package.json",
         "{workspaceRoot}/**/project.json",
         "{workspaceRoot}/clients/gui-app/scripts/lint-files.mjs",
@@ -30,7 +34,6 @@
         "{workspaceRoot}/protocol/scripts/search-fold-*",
         "{workspaceRoot}/protocol/src/common/search-fold-*",
         "sharedGlobals",
-        "{projectRoot}/**/*.ts",
         "{workspaceRoot}/**/*vitest*config*.ts"
       ]
     }

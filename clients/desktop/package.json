@@ -319,11 +319,10 @@
       },
       "test": {
         "inputs": [
-          "{workspaceRoot}/scripts/test-worker-environment.ts",
-          "{workspaceRoot}/scripts/test-poll-lasts-its-test.ts",
-          "default",
-          "^production",
-          "sharedGlobals",
+          "...",
+          "{workspaceRoot}/clients/scripts/release-target-stamp.cjs",
+          "{workspaceRoot}/clients/traycer-cli/src/**/*",
+          "{workspaceRoot}/.github/workflows/publish-cli-package-managers.yml",
           "{workspaceRoot}/.github/workflows/test.yml"
         ]
       }
