@@ -85,7 +85,7 @@ export function ChatComposerAttachmentsStrip(
         fetcher={fetcher}
         sessionObjectUrl={NO_SESSION_OBJECT_URL}
         leadingAttachments={
-          browserAnnotations.length > 0 ? (
+          draftAddress !== null && browserAnnotations.length > 0 ? (
             <div data-testid="browser-annotation-cards" className="contents">
               {browserAnnotations.map((record) => (
                 <BrowserAnnotationCard
@@ -94,6 +94,7 @@ export function ChatComposerAttachmentsStrip(
                   onRemove={removeBrowserAnnotation}
                   imageFetcher={annotationImageFetcher}
                   sessionObjectUrl={sessionObjectUrl}
+                  opensIn={{ epicId: draftAddress.epicId, onOpen: null }}
                 />
               ))}
             </div>

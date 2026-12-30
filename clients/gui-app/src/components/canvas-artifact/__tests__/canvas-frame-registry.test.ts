@@ -151,6 +151,7 @@ describe("CanvasFrameRegistry parsed text", () => {
       playedBoard: null,
       commenting: false,
       setCommenting: () => undefined,
+      outlinesSelection: true,
       order,
       drawn: { pages: [""], boards: order },
       sourceForBoard: () => null,

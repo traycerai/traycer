@@ -154,6 +154,10 @@ describe("persist key builders — output-preserving against current source", ()
     expect(persistKey("terminal-account-mention")).toBe(
       "traycer-gui-app:terminal-account-mention",
     );
+    // Source: src/stores/comments/attached-comment-revision-store.ts
+    expect(persistKey("attached-comment-revisions")).toBe(
+      "traycer-gui-app:attached-comment-revisions",
+    );
   });
 
   it("emits the current localStorage key for each scoped persistence family", () => {
