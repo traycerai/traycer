@@ -25,18 +25,66 @@ const { markdownManager, schema } = artifactDocumentBundle;
 
 const OPTIONS = { mentionFormat: "llm", platform: "POSIX" } as const;
 
-it("keeps literal underline tags as text through import, storage and export", () => {
-  const text = "Read <u>**this**</u> and <U>that</U>.";
-  const doc = new Y.Doc();
-  const fragment = doc.getXmlFragment("body");
-  prosemirrorJSONToYXmlFragment(schema, markdownManager.parse(text), fragment);
-  const stored = artifactDocumentBundle.snapshot(fragment);
-  expect(stored.content).toEqual([
-    { type: "paragraph", content: [{ type: "text", text }] },
-  ]);
-  const written = artifactDocumentBundle.markdown.serialize(fragment);
-  expect(markdownManager.parse(written)).toEqual(stored);
-  doc.destroy();
+describe("page export through repeated saves", () => {
+  function exportsOf(source: string): string[] {
+    let markdown = source;
+    return Array.from({ length: 5 }, () => {
+      const fragment = fragmentOf(parseJson(markdown));
+      markdown = artifactDocumentBundle.markdown.serialize(fragment);
+      fragment.doc?.destroy();
+      return markdown;
+    });
+  }
+
+  it.each([
+    "Read <u>**this**</u> and <U>that</U>.",
+    "<u>https://foo.org</u>",
+    "<u>[go](https://example.org/p)</u>",
+    "<u>FTP://example.org/p</u>",
+    "<u>www.example.org</u>",
+    "<u>user+tag@example.org</u>",
+  ])("keeps %j as text without adding a link", (text) => {
+    const expected = [textParagraph([plainText(text)])];
+    expect(read(text).content).toEqual(expected);
+    for (const markdown of exportsOf(text)) {
+      expect(markdownManager.parse(markdown).content).toEqual(expected);
+      for (const reader of READERS) {
+        expect(reader.stored(markdown).content, reader.name).toEqual(expected);
+      }
+    }
+  });
+
+  it("keeps the text and destinations of real links and leaves code alone", () => {
+    const source =
+      "[https://label.org](https://target.org/p) https://foo.org `www.example.org`";
+    for (const markdown of exportsOf(source)) {
+      expect(markdown).toBe(
+        "[https://label.org](https://target.org/p) [https://foo.org](https://foo.org) `www.example.org`",
+      );
+      for (const reader of READERS) {
+        expect(reader.stored(markdown).content, reader.name).toMatchObject([
+          {
+            type: "paragraph",
+            content: [
+              {
+                text: "https://label.org",
+                marks: [
+                  { type: "link", attrs: { href: "https://target.org/p" } },
+                ],
+              },
+              plainText(" "),
+              {
+                text: "https://foo.org",
+                marks: [{ type: "link", attrs: { href: "https://foo.org" } }],
+              },
+              plainText(" "),
+              { text: "www.example.org", marks: [{ type: "code" }] },
+            ],
+          },
+        ]);
+      }
+    }
+  });
 });
 
 const CORPUS: ReadonlyArray<{

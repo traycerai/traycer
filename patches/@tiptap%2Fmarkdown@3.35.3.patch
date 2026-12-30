@@ -1,5 +1,5 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 07e48db..306fc59 100644
+index 07e48db..b245315 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
 @@ -455,6 +455,22 @@ function htmlContainsUnrecognizedTag(html, schemaTags) {
@@ -110,8 +110,19 @@ index 07e48db..306fc59 100644
  		if (!text) return null;
  		if (isBlock) return {
  			type: "paragraph",
+@@ -1181,7 +1169,9 @@ var MarkdownManager = class {
+ 	*/
+ 	encodeTextForMarkdown(text, node, parentNode) {
+ 		if ((parentNode === null || parentNode === void 0 ? void 0 : parentNode.type) != null && this.codeTypes.has(parentNode.type) || (node.marks || []).some((m) => this.codeTypes.has(typeof m === "string" ? m : m.type))) return text;
+-		return this.escapeMarkdownSyntax((0, _tiptap_core.encodeHtmlEntities)(text));
++		const escaped = this.escapeMarkdownSyntax((0, _tiptap_core.encodeHtmlEntities)(text));
++		if ((node.marks || []).some((mark) => mark.type === "link")) return escaped;
++		return escaped.replace(/(?<=https?|ftp):(?=\/\/)|(?<=www)\.|(?<=[a-z0-9._+-])@(?=[a-z0-9_-])/gi, "\\$&");
+ 	}
+ 	/**
+ 	* Backslash-escape characters that have special meaning in markdown inline
 diff --git a/dist/index.js b/dist/index.js
-index 13477b3..e087abf 100644
+index 13477b3..e70eb8b 100644
 --- a/dist/index.js
 +++ b/dist/index.js
 @@ -454,6 +454,22 @@ function htmlContainsUnrecognizedTag(html, schemaTags) {
@@ -222,8 +233,19 @@ index 13477b3..e087abf 100644
  		if (!text) return null;
  		if (isBlock) return {
  			type: "paragraph",
+@@ -1180,7 +1168,9 @@ var MarkdownManager = class {
+ 	*/
+ 	encodeTextForMarkdown(text, node, parentNode) {
+ 		if ((parentNode === null || parentNode === void 0 ? void 0 : parentNode.type) != null && this.codeTypes.has(parentNode.type) || (node.marks || []).some((m) => this.codeTypes.has(typeof m === "string" ? m : m.type))) return text;
+-		return this.escapeMarkdownSyntax(encodeHtmlEntities(text));
++		const escaped = this.escapeMarkdownSyntax(encodeHtmlEntities(text));
++		if ((node.marks || []).some((mark) => mark.type === "link")) return escaped;
++		return escaped.replace(/(?<=https?|ftp):(?=\/\/)|(?<=www)\.|(?<=[a-z0-9._+-])@(?=[a-z0-9_-])/gi, "\\$&");
+ 	}
+ 	/**
+ 	* Backslash-escape characters that have special meaning in markdown inline
 diff --git a/src/MarkdownManager.ts b/src/MarkdownManager.ts
-index 09b28dd..17984e1 100644
+index 09b28dd..fe7a6e4 100644
 --- a/src/MarkdownManager.ts
 +++ b/src/MarkdownManager.ts
 @@ -30,7 +30,6 @@ import {
@@ -377,3 +399,21 @@ index 09b28dd..17984e1 100644
  
      if (!text) {
        return null
+@@ -1203,7 +1174,16 @@ export class MarkdownManager {
+       return text
+     }
+ 
+-    return this.escapeMarkdownSyntax(encodeHtmlEntities(text))
++    const escaped = this.escapeMarkdownSyntax(encodeHtmlEntities(text))
++    // GFM turns a URL in literal text into a link on reimport, swallowing
++    // encoded closing tags such as &lt;/u&gt; into the destination.
++    if (node.marks?.some(mark => mark.type === 'link')) {
++      return escaped
++    }
++    return escaped.replace(
++      /(?<=https?|ftp):(?=\/\/)|(?<=www)\.|(?<=[a-z0-9._+-])@(?=[a-z0-9_-])/gi,
++      '\\$&',
++    )
+   }
+ 
+   /**
