@@ -393,32 +393,6 @@ describe("scrolling while viewport requests are pending", () => {
     },
   );
 
-  it("starts both readers' pages together and seats the later page while the first waits", () => {
-    const { harness, chat, report, ranges, seated } = openChat(
-      "detailed",
-      HELD_LINE,
-    );
-    report({
-      fromOrdinal: 10,
-      toOrdinal: 201,
-      runs: [
-        { fromOrdinal: 10, toOrdinal: 11 },
-        { fromOrdinal: 200, toOrdinal: 201 },
-      ],
-      readerCount: 2,
-    });
-    expect(ranges()).toEqual([
-      [10, 10],
-      [200, 200],
-    ]);
-    harness.deliverRange(hostAnswer(chat, harness.requests()[1], 1));
-    expect(seated(200)).toBe(true);
-    expect(seated(10)).toBe(false);
-    harness.deliverRange(hostAnswer(chat, harness.requests()[0], 1));
-    expect(seated(10)).toBe(true);
-    expect(harness.requests()).toHaveLength(2);
-  });
-
   it("skips the hidden exchange between two pending Focused rows", () => {
     const { report, ranges } = openChat(
       "focused",

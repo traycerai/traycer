@@ -4385,10 +4385,7 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
       props.transcriptLayoutHandleRef,
     ),
   });
-  const onVisibleOrdinalRangeChange = useTileTranscriptRange(
-    transcriptSession,
-    useTileBodyVisible(),
-  );
+  const onVisibleOrdinalRangeChange = useTileTranscriptRange(transcriptSession);
   const holdTranscriptOrdinal = useCallback(
     (ordinal: number) =>
       transcriptSession.getState().holdTranscriptOrdinal(ordinal),

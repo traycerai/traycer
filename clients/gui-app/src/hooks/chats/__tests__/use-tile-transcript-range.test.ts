@@ -2,124 +2,73 @@ import "../../../../__tests__/test-browser-apis";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import {
+  span,
+  windowOf,
+} from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
 import { useTileTranscriptRange } from "../use-tile-transcript-range";
 
 afterEach(cleanup);
 
+const windowWith = (spans: Parameters<typeof windowOf>[0]["spans"]) =>
+  windowOf({
+    rowCount: 400,
+    spans,
+    skeleton: [],
+    skeletonComplete: true,
+    invalidated: false,
+  });
+const one = { fromOrdinal: 100, toOrdinal: 110 };
+const two = { fromOrdinal: 300, toOrdinal: 310 };
+
 function transcript() {
-  const reportVisibleTranscriptRange =
-    vi.fn<ChatSessionState["reportVisibleTranscriptRange"]>();
-  const store = { getState: () => ({ reportVisibleTranscriptRange }) };
-  return { store, report: reportVisibleTranscriptRange };
+  let transcriptWindow = windowWith([]);
+  // A report leaves a new window behind, with the same rows in it.
+  const report = vi.fn<ChatSessionState["reportVisibleTranscriptRange"]>(() => {
+    transcriptWindow = {
+      ...transcriptWindow,
+      clock: transcriptWindow.clock + 1,
+    };
+  });
+  const store = {
+    getState: () => ({
+      reportVisibleTranscriptRange: report,
+      transcriptWindow,
+    }),
+  };
+  return {
+    store,
+    report,
+    load: () => {
+      transcriptWindow = windowWith([span(100, ["row"])]);
+    },
+  };
 }
 
-it("keeps folded holes and merges overlapping or adjacent rows independent of report order", () => {
+it("passes on every report of a tile alone", () => {
   const { store, report } = transcript();
-  const first = renderHook(() => useTileTranscriptRange(store, true));
-  const second = renderHook(() => useTileTranscriptRange(store, true));
-  const screen = {
-    fromOrdinal: 10,
-    toOrdinal: 40,
-    runs: [
-      { fromOrdinal: 10, toOrdinal: 15 },
-      { fromOrdinal: 30, toOrdinal: 40 },
-    ],
-    readAheadFrom: 5,
+  const tile = renderHook(() => useTileTranscriptRange(store));
+  for (const range of [one, one, null, null, two]) tile.result.current(range);
+  expect(report.mock.calls).toEqual([[one], [one], [null], [null], [two]]);
+});
+
+it("repeats a report another tile replaced only once rows load", () => {
+  const { store, report, load } = transcript();
+  const left = renderHook(() => useTileTranscriptRange(store));
+  const right = renderHook(() => useTileTranscriptRange(store));
+  const redraw = () => {
+    left.result.current({ ...one });
+    right.result.current({ ...two });
   };
-  first.result.current(screen);
-  expect(report.mock.lastCall?.[0]).toBe(screen);
-  second.result.current({ fromOrdinal: 12, toOrdinal: 19 });
-  expect(report).toHaveBeenLastCalledWith({
-    readerCount: 2,
-    fromOrdinal: 10,
-    toOrdinal: 40,
-    runs: [
-      { fromOrdinal: 10, toOrdinal: 19 },
-      { fromOrdinal: 30, toOrdinal: 40 },
-    ],
-  });
-  second.result.current({ fromOrdinal: 5, toOrdinal: 10 });
-  first.result.current(screen);
-  expect(report).toHaveBeenLastCalledWith({
-    readerCount: 2,
-    fromOrdinal: 5,
-    toOrdinal: 40,
-    runs: [
-      { fromOrdinal: 5, toOrdinal: 15 },
-      { fromOrdinal: 30, toOrdinal: 40 },
-    ],
-  });
-  second.result.current(null);
-  expect(report.mock.lastCall?.[0]).toBe(screen);
-});
-
-it("reports a lone tile as it is, shown or hidden", () => {
-  const { store, report } = transcript();
-  const tile = renderHook(
-    ({ visible }) => useTileTranscriptRange(store, visible),
-    { initialProps: { visible: false } },
-  );
-  const first = { fromOrdinal: 100, toOrdinal: 110 };
-  const second = { fromOrdinal: 90, toOrdinal: 100 };
-  tile.result.current(first);
-  tile.rerender({ visible: true });
-  tile.result.current(second);
-  tile.rerender({ visible: false });
-  tile.result.current(first);
-  tile.result.current(null);
-  tile.unmount();
-  expect(report.mock.calls).toEqual([[first], [second], [first], [null]]);
-});
-
-it("counts only the tiles on screen and drops one that hides, moves to another chat or closes", () => {
-  const a = transcript();
-  const b = transcript();
-  const left = renderHook(() => useTileTranscriptRange(a.store, true));
-  const right = renderHook(
-    ({ store, visible }) => useTileTranscriptRange(store, visible),
-    { initialProps: { store: a.store, visible: true } },
-  );
-  const one = { fromOrdinal: 100, toOrdinal: 110 };
-  const two = { fromOrdinal: 300, toOrdinal: 310 };
-  const both = {
-    readerCount: 2,
-    fromOrdinal: 100,
-    toOrdinal: 310,
-    runs: [one, two],
-  };
-  left.result.current(one);
-  right.result.current(two);
-  expect(a.report).toHaveBeenLastCalledWith(both);
-  right.rerender({ store: a.store, visible: false });
-  expect(a.report).toHaveBeenLastCalledWith(one);
-  a.report.mockClear();
-  right.result.current(two);
-  expect(a.report).not.toHaveBeenCalled();
-  right.rerender({ store: a.store, visible: true });
-  expect(a.report).toHaveBeenLastCalledWith(both);
-  right.rerender({ store: b.store, visible: true });
-  expect(a.report).toHaveBeenLastCalledWith(one);
-  expect(b.report).not.toHaveBeenCalled();
-  right.rerender({ store: a.store, visible: true });
-  right.result.current(two);
-  expect(a.report).toHaveBeenLastCalledWith(both);
-  right.unmount();
-  expect(a.report).toHaveBeenLastCalledWith(one);
-});
-
-it("reports the tile that takes another's place on screen", () => {
-  const { store, report } = transcript();
-  const props = { initialProps: { visible: true } };
-  const use = ({ visible }: { readonly visible: boolean }) =>
-    useTileTranscriptRange(store, visible);
-  const front = renderHook(use, props);
-  const back = renderHook(use, { initialProps: { visible: false } });
-  const one = { fromOrdinal: 100, toOrdinal: 110 };
-  const two = { fromOrdinal: 300, toOrdinal: 310 };
-  front.result.current(one);
-  back.result.current(two);
-  front.rerender({ visible: false });
-  expect(report.mock.calls).toEqual([[one]]);
-  back.rerender({ visible: true });
+  redraw();
+  redraw();
+  expect(report.mock.calls).toEqual([[one], [two], [two]]);
+  report.mockClear();
+  load();
+  redraw();
+  expect(report.mock.calls).toEqual([[one], [two]]);
+  // A reader who moves is always heard.
+  left.result.current(two);
   expect(report).toHaveBeenLastCalledWith(two);
+  expect(report).toHaveBeenCalledTimes(3);
 });

@@ -3750,8 +3750,6 @@ const VIEWPORT_SETTLE_MS = 100;
 const VIEWPORT_PRESSURE_SETTLE_MS = 750;
 
 export interface ViewportRange extends OrdinalRange {
-  /** Independent tiles sharing this viewport's exact runs. */
-  readonly readerCount?: number;
   /** Disjoint runs of the first screen above a collapsed tail. */
   readonly openingEpoch?: number;
   /** Speculative rows above the gap never count as visible for eviction or retries. */
@@ -11799,24 +11797,6 @@ function buildChatSessionStore(
       return keepPendingTailWait(range, transcript, now);
     };
 
-    // Look past the pending first gap after a short answer, or when a
-    // different tile needs its own page. Never read between screens.
-    const laterViewportGaps = (
-      transcript: TranscriptWindow,
-      visible: ViewportRange,
-      fromOrdinal: number,
-    ): readonly OrdinalRange[] => {
-      if (!visible.runs)
-        return transcriptHydrationGaps(transcript, {
-          fromOrdinal,
-          toOrdinal: visible.toOrdinal,
-        });
-      if (visible.readerCount === undefined) return [];
-      return transcriptHydrationGaps(transcript, visible).filter(
-        (gap) => gap.fromOrdinal >= fromOrdinal,
-      );
-    };
-
     const uncoveredRead = (
       range: OrdinalRange,
       transcript: TranscriptWindow,
@@ -11842,16 +11822,18 @@ function buildChatSessionStore(
       if (
         missing !== null ||
         visible === null ||
+        visible.runs !== undefined ||
         range.fromOrdinal < visible.fromOrdinal ||
         range.toOrdinal >= visible.toOrdinal
       )
         return missing;
 
-      for (const later of laterViewportGaps(
-        transcript,
-        visible,
-        range.toOrdinal,
-      )) {
+      // A short answer can leave a hole after the pending first gap.
+      // Look past it while that request is still on the wire.
+      for (const later of transcriptHydrationGaps(transcript, {
+        fromOrdinal: range.toOrdinal,
+        toOrdinal: visible.toOrdinal,
+      })) {
         if (keepHydrationWait(later, transcript, plan)) continue;
         const uncovered = gapOutsideUpcomingReads(later, transcript);
         if (uncovered !== null) return uncovered;
@@ -12830,15 +12812,7 @@ function buildChatSessionStore(
     };
 
     const requestPlannedHydration = (): void => {
-      // A rebuild can expose every screen at once. Each reader can start
-      // a page unless live writes prevent reusing the preceding request.
-      if (!readsResting) {
-        const readers = visibleTranscriptRange?.readerCount ?? 1;
-        for (let i = 0; i < readers; i++) {
-          if (i > 0 && writingTurnId() !== null) break;
-          if (!sendPlannedHydration(true)) break;
-        }
-      }
+      if (!readsResting) sendPlannedHydration(true);
       publishReadsSettled();
     };
 
@@ -13134,10 +13108,9 @@ function buildChatSessionStore(
           : window.setTimeout(requestPlannedHydration, delay);
     }
 
-    // Only a new viewport request can leave another screen ready to read.
-    const sendPlannedHydration = (tryCache: boolean): boolean => {
+    const sendPlannedHydration = (tryCache: boolean): void => {
       const client = hydrationClient();
-      if (client === null) return false;
+      if (client === null) return;
       releaseUpcomingRead();
       const state = get();
       const transcriptWindow = state.transcriptWindow;
@@ -13147,9 +13120,9 @@ function buildChatSessionStore(
         // A void index cannot be repaired by a range: every ordinal it would
         // name belongs to a coordinate space this client has left.
         requestResnapshotOnceForEpoch(transcriptWindow.epoch);
-        return false;
+        return;
       }
-      if (readFoldedScreen(client, transcriptWindow, false)) return false;
+      if (readFoldedScreen(client, transcriptWindow, false)) return;
       const ordinary = nextHydrationRange(state, required);
       const passive =
         ordinary === null ? nextPassiveFollowRange(transcriptWindow) : null;
@@ -13157,7 +13130,7 @@ function buildChatSessionStore(
         ordinary ?? passive?.range ?? planOlderHistory(transcriptWindow);
       if (planned === null) {
         postReads.schedule();
-        return false;
+        return;
       }
       const requiredRead = required.all.some(
         (ordinal) =>
@@ -13170,13 +13143,13 @@ function buildChatSessionStore(
         required.blocking,
         ordinary,
       );
-      if (page === null) return false;
+      if (page === null) return;
       const next = remainingRead(client, transcriptWindow, page, {
         ...options,
         speculative: ordinary === null,
         tryCache,
       });
-      if (next === null) return false;
+      if (next === null) return;
       const requestId = uuidv4();
       const now = performance.now();
       const isTail = next.toOrdinal === transcriptTailEnd(transcriptWindow);
@@ -13192,9 +13165,12 @@ function buildChatSessionStore(
         registerPassiveRead(passive, request, transcriptWindow);
       if (isTail) pendingTail = request;
       awaitHydration(request);
-      const viewportRead = passive === null && !requiredRead && !isTail;
-      sendHydrationRequest(client, request, passive, viewportRead);
-      return viewportRead;
+      sendHydrationRequest(
+        client,
+        request,
+        passive,
+        passive === null && !requiredRead && !isTail,
+      );
     };
 
     /**
@@ -14382,11 +14358,10 @@ function buildChatSessionStore(
      *  state object two thousand lines below. */
     const applyVisibleTranscriptRange = (range: ViewportRange | null): void => {
       const unchanged =
-        range === visibleTranscriptRange ||
+        (range === null && visibleTranscriptRange === null) ||
         (range !== null &&
           visibleTranscriptRange !== null &&
           range.openingEpoch === visibleTranscriptRange.openingEpoch &&
-          range.readerCount === visibleTranscriptRange.readerCount &&
           sameOrdinalDemand(range, visibleTranscriptRange));
       if (unchanged) {
         // A tab can change visibility without moving. Change only the hint,
