@@ -16,6 +16,8 @@ import {
   ListChecks,
   ListOrdered,
   Mic,
+  Reply,
+  SmilePlus,
   Shield,
   Target,
 } from "lucide-react";
@@ -198,6 +200,7 @@ const HOST_BY_REGION: Readonly<Record<RegionId, HostContextId>> = {
   toolActivity: "chat",
   thinking: "chat",
   timestamps: "chat",
+  messageButtons: "chat",
   contextUsage: "composer-foot",
   messageQueue: "dock",
   runningAgents: "dock",
@@ -629,6 +632,29 @@ function depictTimestamp(): ReactNode {
       <span aria-hidden> · </span>
       <span className="font-normal tabular-nums text-muted-foreground/50">
         {SAMPLE_MESSAGE_TIME_LABEL}
+      </span>
+    </span>
+  );
+}
+
+function depictMessageButtons({
+  position,
+}: LayoutValues["messageButtons"]): ReactNode {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-end",
+        position === "above" && "flex-col-reverse",
+        position === "below" && "flex-col",
+        position === "beside" && "items-center gap-1",
+      )}
+    >
+      <span className="rounded-lg bg-foreground/8 px-2 py-1 text-ui-xs">
+        Looks good!
+      </span>
+      <span className="flex gap-1 rounded-full border bg-popover px-1.5 py-0.5 text-muted-foreground">
+        <Reply className="size-3" />
+        <SmilePlus className="size-3" />
       </span>
     </span>
   );
@@ -1083,6 +1109,7 @@ const REGION_DEPICTIONS: {
       open: values.size === "full",
     }),
   timestamps: depictTimestamp,
+  messageButtons: depictMessageButtons,
   contextUsage: depictContextUsage,
   messageQueue: depictMessageQueue,
   runningAgents: depictRunningAgents,
