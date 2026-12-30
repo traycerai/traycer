@@ -142,7 +142,7 @@ const diskWriteFault = vi.hoisted(() => ({
   metaTempPrefix: null as string | null,
   armed: false,
   blockedWalPrefix: null as string | null,
-  beforeRead: null as ((path: string) => void) | null,
+  beforeRead: null as ((path: string) => void | Promise<void>) | null,
   beforeRename: null as ((target: string) => void) | null,
   beforeUnlink: null as ((path: string) => void) | null,
   afterUnlink: null as ((path: string) => Promise<void>) | null,
@@ -176,7 +176,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       return handle;
     },
     readFile: vi.fn(async (...args: Parameters<typeof actual.readFile>) => {
-      diskWriteFault.beforeRead?.(String(args[0]));
+      const held = diskWriteFault.beforeRead?.(String(args[0]));
+      if (held !== undefined) await held;
       try {
         return await actual.readFile(...args);
       } catch (error) {
@@ -3273,17 +3274,20 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       }
     }
 
-    async function openSilentWatchStore(initialToken: string) {
-      const writer = makeStoreWithoutWatchDelivery();
-      await writer.signIn(
-        { token: initialToken, refreshToken: `${initialToken}-refresh` },
-        IDENTITY,
-      );
+    async function openSilentWatchStore(initialToken: string | null) {
       const path = credentialsPath();
-      await waitForCredentialReserve(path);
+      if (initialToken !== null) {
+        const writer = makeStoreWithoutWatchDelivery();
+        await writer.signIn(
+          { token: initialToken, refreshToken: `${initialToken}-refresh` },
+          IDENTITY,
+        );
+        await waitForCredentialReserve(path);
+        writer.dispose();
+      }
 
       vi.useFakeTimers({
-        toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+        toFake: ["setInterval", "clearInterval"],
       });
       const store = makeStoreWithoutWatchDelivery();
       const changes: TokenStoreChange[] = [];
@@ -3300,16 +3304,27 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         store.dispose();
         vi.useRealTimers();
       });
-      expect((await store.get())?.token).toBe(initialToken);
+      if (initialToken === null) {
+        expect(await store.get()).toBeNull();
+      } else {
+        expect((await store.get())?.token).toBe(initialToken);
+      }
       const tick = async (ms: number) => {
         await vi.advanceTimersByTimeAsync(ms);
         await store.getSettledSignIn();
         return store.get();
       };
-      expect((await tick(15_000))?.token).toBe(initialToken);
-      expect(changes).toEqual([
-        { present: true, userId: IDENTITY.id, revision: 1 },
-      ]);
+      if (initialToken === null) {
+        expect(await tick(15_000)).toBeNull();
+        expect(changes).toEqual([
+          { present: false, userId: null, revision: 1 },
+        ]);
+      } else {
+        expect((await tick(15_000))?.token).toBe(initialToken);
+        expect(changes).toEqual([
+          { present: true, userId: IDENTITY.id, revision: 1 },
+        ]);
+      }
       changes.length = 0;
       return { store, path, changes, removals, tick };
     }
@@ -3451,6 +3466,188 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(await tick(15_000)).toBeNull();
       expect(changes).toHaveLength(1);
       expect(removals).toHaveLength(1);
+    });
+
+    it("publishes removal once when an in-app sign-in and CLI sign-out both lose events after an empty tick", async () => {
+      const { store, path, changes, removals, tick } =
+        await openSilentWatchStore(null);
+      await expect(
+        store.signIn(
+          { token: "ephemeral-token", refreshToken: "ephemeral-refresh" },
+          IDENTITY,
+        ),
+      ).resolves.toBe("saved");
+      await signOutFromCli(path);
+
+      expect(await tick(15_000)).toBeNull();
+      expect(changes).toEqual([{ present: false, userId: null, revision: 2 }]);
+      expect(removals).toEqual([
+        {
+          accountId: IDENTITY.id,
+          token: "ephemeral-token",
+          legacyEmail: IDENTITY.email,
+        },
+      ]);
+
+      expect(await tick(15_000)).toBeNull();
+      expect(changes).toHaveLength(1);
+      expect(removals).toHaveLength(1);
+    });
+
+    it("announces a CLI sign-in with the same account and token after an in-app sign-out loses both events", async () => {
+      const token = "same-pair-token";
+      const { store, path, changes, removals, tick } =
+        await openSilentWatchStore(token);
+      await store.delete(undefined);
+      expect(removals).toHaveLength(1);
+      await writeCredentialsFile(path, { ...EXTERNAL, token }, 0);
+
+      expect((await tick(15_000))?.token).toBe(token);
+      expect(changes).toEqual([
+        { present: true, userId: IDENTITY.id, revision: 2 },
+      ]);
+      expect(removals).toHaveLength(1);
+
+      await signOutFromCli(path);
+      expect(await tick(15_000)).toBeNull();
+      expect(removals).toHaveLength(2);
+    });
+
+    it("announces a CLI replacement with another account after an in-app sign-in loses both events", async () => {
+      const other = {
+        id: "other-account",
+        email: "other@traycer.ai",
+        name: "Other",
+      };
+      const { store, path, changes, removals, tick } =
+        await openSilentWatchStore("initial-token");
+      await writeCredentialsFile(
+        path,
+        { ...EXTERNAL, token: "other-token", user: other },
+        0,
+      );
+      expect((await tick(15_000))?.user.id).toBe(other.id);
+      changes.length = 0;
+
+      await expect(
+        store.signIn(
+          { token: "in-app-a", refreshToken: "in-app-a-refresh" },
+          IDENTITY,
+        ),
+      ).resolves.toBe("saved");
+      await writeCredentialsFile(
+        path,
+        { ...EXTERNAL, token: "other-token", user: other },
+        0,
+      );
+
+      expect((await tick(15_000))?.user.id).toBe(other.id);
+      expect(changes).toEqual([
+        { present: true, userId: other.id, revision: 3 },
+      ]);
+      expect(removals).toEqual([]);
+
+      await signOutFromCli(path);
+      expect(await tick(15_000)).toBeNull();
+      expect(removals).toEqual([
+        {
+          accountId: other.id,
+          token: "other-token",
+          legacyEmail: other.email,
+        },
+      ]);
+    });
+
+    it("queues at most one slow re-read in the enqueue lane, recovers after a listener throws, and stops on dispose", async () => {
+      const { store, path, changes, tick } =
+        await openSilentWatchStore("lane-token");
+      const started = Promise.withResolvers<void>();
+      const hold = Promise.withResolvers<void>();
+      let reads = 0;
+      diskWriteFault.beforeRead = (target) => {
+        if (target !== path) return;
+        reads += 1;
+        if (reads === 1) {
+          started.resolve();
+          return hold.promise;
+        }
+      };
+      onTestFinished(() => {
+        diskWriteFault.beforeRead = null;
+        hold.resolve();
+      });
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      await started.promise;
+      expect(reads).toBe(1);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(reads).toBe(1);
+
+      let signOutSettled = false;
+      let readsAtRemoval = 0;
+      const stopRemoval = store.onCredentialRemoved(() => {
+        readsAtRemoval = reads;
+      });
+      onTestFinished(stopRemoval);
+      const signOut = store.delete(undefined).then(() => {
+        signOutSettled = true;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(signOutSettled).toBe(false);
+
+      hold.resolve();
+      await signOut;
+      expect(readsAtRemoval).toBe(2);
+      await store.getSettledSignIn();
+      expect(reads).toBe(3);
+
+      diskWriteFault.beforeRead = null;
+      let throwOnce = true;
+      const stopThrower = store.subscribe(() => {
+        if (throwOnce) {
+          throwOnce = false;
+          throw new Error("listener boom");
+        }
+      });
+      onTestFinished(stopThrower);
+      await writeCredentialsFile(
+        path,
+        { ...EXTERNAL, token: "after-throw-1" },
+        0,
+      );
+      expect((await tick(15_000))?.token).toBe("after-throw-1");
+      await writeCredentialsFile(
+        path,
+        { ...EXTERNAL, token: "after-throw-2" },
+        0,
+      );
+      expect((await tick(15_000))?.token).toBe("after-throw-2");
+      expect(changes.at(-1)).toMatchObject({
+        present: true,
+        userId: IDENTITY.id,
+      });
+
+      reads = 0;
+      diskWriteFault.beforeRead = (target) => {
+        if (target === path || target === `${path}.meta.json`) reads += 1;
+      };
+      store.dispose();
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(reads).toBe(0);
+    });
+
+    it("ignores an unavailable credentials read on the slow re-read without notifying listeners", async () => {
+      const { store, path, changes, removals } =
+        await openSilentWatchStore("before-fault");
+      writeFileSync(path, "{");
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(store.getSettledSignIn()).rejects.toThrow(
+        "credentials file is unavailable",
+      );
+      expect(changes).toEqual([]);
+      expect(removals).toEqual([]);
     });
   });
 });

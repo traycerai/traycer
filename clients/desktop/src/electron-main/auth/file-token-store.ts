@@ -169,6 +169,7 @@ export class FileTokenStore {
   private watchReadFailures = 0;
   private watchReadRetryTimer: NodeJS.Timeout | null = null;
   private watchReadRetryDelayMs: number = WATCH_READ_RETRY_INITIAL_MS;
+  private watchReconcilePending = false;
   private readonly watchReconcileTimer: NodeJS.Timeout;
   // §6 single-flight: every window reads the same shared localStorage pair, so
   // the first migration call drives it and all concurrent/later calls adopt the
@@ -476,30 +477,39 @@ export class FileTokenStore {
   }
 
   private reconcileFromDisk(): void {
+    if (this.disposed || this.watchReadPending || this.watchReconcilePending)
+      return;
+    this.watchReconcilePending = true;
     void this.enqueue(async () => {
-      if (this.disposed || this.watchReadPending) return;
-      const revision = ++this.nextObservation;
-      let observation: CredentialsStoreObservation;
       try {
-        observation = await this.store.observe(
-          this.fileIdentity?.token ?? null,
-        );
-      } catch {
-        return;
+        if (this.disposed || this.watchReadPending) return;
+        const revision = ++this.nextObservation;
+        let observation: CredentialsStoreObservation;
+        try {
+          observation = await this.store.observe(
+            this.fileIdentity?.token ?? null,
+          );
+        } catch {
+          return;
+        }
+        if (this.disposed || observation.kind === "unavailable") return;
+        if (observation.kind === "unresolved-absence") {
+          this.scheduleWatchReadRetry();
+          return;
+        }
+        const { file } = observation;
+        if (
+          this.announced !== undefined &&
+          file?.token === this.announced?.token &&
+          file?.user.id === this.announced?.accountId &&
+          this.fileIdentity?.token === this.announced?.token &&
+          this.fileIdentity?.accountId === this.announced?.accountId
+        )
+          return;
+        this.applyObservedCredentials(observation, revision);
+      } finally {
+        this.watchReconcilePending = false;
       }
-      if (this.disposed || observation.kind === "unavailable") return;
-      if (observation.kind === "unresolved-absence") {
-        this.scheduleWatchReadRetry();
-        return;
-      }
-      const { file } = observation;
-      if (
-        this.announced !== undefined &&
-        file?.token === this.announced?.token &&
-        file?.user.id === this.announced?.accountId
-      )
-        return;
-      this.applyObservedCredentials(observation, revision);
     });
   }
 
