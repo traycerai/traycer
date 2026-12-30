@@ -2,6 +2,7 @@ import {
   checkFirstPageCommit,
   completeFirstPageRefresh,
   firstPageHeld,
+  trackFirstPageRead,
 } from "@/lib/cloud-epic-tasks-query/first-page-refresh";
 import type {
   CloudListTasksRequest,
@@ -998,8 +999,11 @@ export function cloudEpicTasksFirstPageQueryOptions(
         held.completeness?.cloudPage !== "pending"
           ? held
           : null;
+      const cache = client.getQueryCache();
+      const pageQuery = cache.find({ queryKey, exact: true });
+      if (pageQuery) trackFirstPageRead(cache, pageQuery, unaskedReader);
       const facetRead = facetReadForPage(
-        client.getQueryCache().find({ queryKey, exact: true }),
+        pageQuery,
         identity,
         request,
         unaskedReader === "tick" ? keptUnlessReplaced : null,
