@@ -987,6 +987,9 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.updateSandboxVersionPolicy,
           // The sandbox control plane, for traycer-server's CORS reason.
           RunnerHostInvoke.listSandboxes,
+          RunnerHostInvoke.prepareSandboxList,
+          RunnerHostInvoke.sendSandboxList,
+          RunnerHostInvoke.finishSandboxList,
           RunnerHostInvoke.listEnvironments,
           RunnerHostInvoke.saveAutoPolicy,
           RunnerHostInvoke.attachTaskEnvironment,
