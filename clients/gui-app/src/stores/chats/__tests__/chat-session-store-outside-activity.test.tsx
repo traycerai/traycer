@@ -1,3 +1,5 @@
+import { parseRecordFixture } from "./parse-record-fixture";
+import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
   outsideRow,
   priya,
@@ -191,6 +193,8 @@ function coldChat(
       }),
     ).result;
   return {
+    chat,
+    stream,
     draw,
     openingTail: () =>
       emitOpeningText(
@@ -1125,6 +1129,361 @@ function indexRows(skeleton: TranscriptWindow["skeleton"]) {
   );
 }
 
+function taggedReplyPage(
+  messages: readonly OpenMessage[],
+  entries: readonly RowSkeletonEntry[],
+  from: number,
+) {
+  const turns = messages.map((message, i) => ({
+    turnId:
+      message.role === "assistant"
+        ? "t/" + message.turnId
+        : "m/" + message.messageId,
+    terminal: true,
+    state: "present",
+    order: [
+      { kind: "message", id: message.messageId, tag: "tag" + (from + i) },
+    ],
+    placement: {
+      epoch: 1,
+      indexRevision: 1,
+      rows: [
+        {
+          rowId: entries[from + i].rowId,
+          ordinal: from + i,
+          hidden: false,
+          context: {},
+        },
+      ],
+    },
+  }));
+  const recordTags = {
+    messages: Object.fromEntries(
+      messages.map((m, i) => [m.messageId, "tag" + (from + i)]),
+    ),
+    events: {},
+  };
+  return { turns, recordTags };
+}
+
+function postSearch(minor: number) {
+  const chat = coldChat("focused", "bot", minor, "posts");
+  const { callbacks } = chat.stream;
+  const entries = chat.chat.entries;
+  const emit = (payload: unknown) => {
+    const frame = parseRecordFixture(payload);
+    if (
+      !callbacks.onRecordFrame ||
+      (frame.kind !== "range" &&
+        frame.kind !== "turn" &&
+        frame.kind !== "snapshot")
+    )
+      throw new Error("Expected tagged reply search frame");
+    callbacks.onRecordFrame(frame);
+  };
+  function reopen() {
+    const snapshot = inIndex("focused", snapshotOf(chat.chat, 60));
+    const { tail } = snapshot.snapshot;
+    const { turns, recordTags } = taggedReplyPage(
+      tail.messages,
+      entries,
+      tail.fromOrdinal,
+    );
+    emit({
+      ...snapshot,
+      snapshot: {
+        ...snapshot.snapshot,
+        chatRole: { kind: "bot" },
+        chatKind: "bot",
+        accessVerdict: { kind: "allowed" },
+        publication: { kind: "published" },
+        indexRevision: null,
+        recordIndexRevision: 1,
+        indexSuffix: { base: null, indexRevision: 1, fromOrdinal: 0, entries },
+        liveTurnIds: [],
+        turns,
+        tail: { ...tail, recordTags },
+      },
+    });
+    const part = hostSkeleton(chat.chat, 1, { fromOrdinal: 0, toOrdinal: 80 });
+    const chunk = { ...part.chunk, recordIndexRevision: 1 };
+    callbacks.onSkeletonChunk({ ...part, chunk });
+  }
+  if (minor === 83) reopen();
+  else {
+    chat.prime(0, undefined);
+    chat.chunk(0, 80);
+  }
+  function answer(short: boolean, stale: boolean) {
+    const request = askAt(chat.stream, -1);
+    const response = hostAnswer(
+      chat.chat,
+      short ? { ...request, maxBytes: 1 } : request,
+      request.epoch,
+    );
+    if (minor === 82) return callbacks.onRange(response);
+    const { range, ...base } = response;
+    const { turns, recordTags } = taggedReplyPage(
+      range.messages,
+      entries,
+      range.fromOrdinal,
+    );
+    emit({
+      ...base,
+      kind: "turn",
+      turns,
+      bodies: {
+        messages: [],
+        events: [],
+        recordTags: { messages: {}, events: {} },
+      },
+      answer: null,
+    });
+    if (range.fromOrdinal === 2)
+      expect(chat.state().transcriptWindow.checkingPosts).toBeUndefined();
+    if (stale)
+      for (const id of Object.keys(recordTags.messages))
+        recordTags.messages[id] = "old";
+    emit({ ...base, range: { ...range, recordTags } });
+  }
+  return { chat, answer, emit, reopen };
+}
+
+function activePosts(window: TranscriptWindow) {
+  const { skeleton, checkingPosts } = window;
+  const [line] = foldOutsideActivity({
+    skeleton,
+    checkingPosts,
+    rows: indexRows(skeleton),
+    turnEvents: new Map(),
+    opened: new Set(),
+  }).lines.values();
+  return line.active;
+}
+
+it.each(["disconnect", "subscribe", "pending", "stale", "partial", "linked"])(
+  "keeps a checking post searchable when an answer loses authority (%s)",
+  (mode) => {
+    const { chat, emit, reopen } = postSearch(83);
+    const watch = () => chat.state().watchCheckingPosts(0, ["u-0", "u-1"]);
+    let stop = watch();
+    vi.advanceTimersByTime(100);
+    const request = askAt(chat.stream, -1);
+    const { range, ...base } = hostAnswer(chat.chat, request, request.epoch);
+    const { turns, recordTags } = taggedReplyPage(
+      range.messages,
+      chat.chat.entries,
+      range.fromOrdinal,
+    );
+    const wire = { ...base, range: { ...range, recordTags } };
+    const empty = {
+      messages: [],
+      events: [],
+      recordTags: { messages: {}, events: {} },
+    };
+    const frame = { ...base, kind: "turn", answer: null, turns };
+    if (mode !== "stale" && mode !== "partial" && mode !== "linked")
+      emit({
+        ...frame,
+        bodies: { messages: range.messages, events: [], recordTags },
+      });
+    const newer = turns.map((t, i) =>
+      (mode === "partial" || mode === "linked") && i === 0
+        ? t
+        : { ...t, order: t.order.map((m) => ({ ...m, tag: "new-" + m.tag })) },
+    );
+    if (mode === "disconnect") chat.disconnect("reconnecting");
+    else if (mode === "subscribe") chat.stream.callbacks.onSubscribeAttempt?.();
+    else if (mode === "partial") {
+      // Independent turns can publish separately. The same manifests in
+      // one linked update wait until both current bodies are present.
+      for (const t of newer) emit({ ...frame, turns: [t], bodies: empty });
+    } else emit({ ...frame, turns: newer, bodies: empty });
+    emit(wire);
+    stop();
+    expect(activePosts(chat.state().transcriptWindow)).toBe(
+      mode === "partial" ? 1 : 0,
+    );
+    if (mode === "stale" || mode === "partial") {
+      chat.disconnect("reconnecting");
+      connect(chat.stream);
+      chat.stream.callbacks.onSubscribeAttempt?.();
+      reopen();
+      stop = watch();
+      vi.advanceTimersByTime(500);
+      expect(chat.asked().filter(([from]) => from < 4)).toEqual([
+        [2, 3],
+        mode === "partial" ? [3, 3] : [2, 3],
+      ]);
+      stop();
+    }
+  },
+);
+
+it.each(
+  [82, 83].flatMap((minor) =>
+    [true, false].flatMap((promoted) =>
+      [false, true].map((short) => ({ minor, promoted, short })),
+    ),
+  ),
+)(
+  "retains checking posts across an append on 1.$minor (promoted $promoted, cut $short)",
+  ({ minor, promoted, short }) => {
+    const { chat, emit } = postSearch(minor);
+    const stop = chat.state().watchCheckingPosts(0, ["u-0", "u-1"]);
+    vi.advanceTimersByTime(100);
+    const req = askAt(chat.stream, -1);
+    const { range, ...base } = hostAnswer(
+      chat.chat,
+      short ? { ...req, maxBytes: 1 } : req,
+      req.epoch,
+    );
+    const drop = promoted ? chat.state().holdTranscriptOrdinal(3) : null;
+    const { turns, recordTags } = taggedReplyPage(
+      range.messages,
+      chat.chat.entries,
+      range.fromOrdinal,
+    );
+    if (minor === 83)
+      emit({
+        ...base,
+        kind: "turn",
+        turns,
+        bodies: {
+          messages: [],
+          events: [],
+          recordTags: { messages: {}, events: {} },
+        },
+        answer: null,
+      });
+    const longer = hostChat(
+      [
+        ...checkingPair(),
+        ...Array.from({ length: 77 }, (_, i) =>
+          userMessage("u-" + (i + 4), i + 4),
+        ),
+      ],
+      () => false,
+    );
+    const tail = inIndex("focused", snapshotOf(longer, 60));
+    const snapshot = {
+      ...tail.snapshot,
+      chatKind: "bot" as const,
+      chatRole: { kind: "bot" as const },
+      transcriptEpoch: 2,
+      indexRevision: 2,
+      indexSuffix: {
+        base: { epoch: 1, indexRevision: 1 },
+        indexRevision: 2,
+        fromOrdinal: 80,
+        entries: longer.entries.slice(80),
+      },
+    };
+    if (minor === 82)
+      chat.stream.callbacks.onWindowedSnapshot({ ...tail, snapshot });
+    else {
+      const page = taggedReplyPage(
+        snapshot.tail.messages,
+        longer.entries,
+        snapshot.tail.fromOrdinal,
+      );
+      emit({
+        ...tail,
+        snapshot: {
+          ...snapshot,
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+          liveTurnIds: [],
+          recordIndexRevision: 2,
+          turns: page.turns.map((t) => ({
+            ...t,
+            placement: { ...t.placement, epoch: 2, indexRevision: 2 },
+          })),
+          tail: { ...snapshot.tail, recordTags: page.recordTags },
+        },
+      });
+    }
+    if (minor === 83) emit({ ...base, range: { ...range, recordTags } });
+    else chat.stream.callbacks.onRange({ ...base, range });
+    vi.advanceTimersByTime(100);
+    drop?.();
+    chat.store.setState(({ transcriptWindow }) => ({
+      transcriptWindow: evictTranscriptWindowToBudget(
+        transcriptWindow,
+        0,
+        null,
+        [],
+      ),
+    }));
+    const window = chat.state().transcriptWindow;
+    stop();
+    expect(window.epoch).toBe(2);
+    expect(window.invalidated).toBe(false);
+    expect(activePosts(window)).toBe(short ? 1 : 2);
+  },
+);
+
+it("does not remember an older tag offered for the same post", () => {
+  const { chat, answer } = postSearch(83);
+  const stop = chat.state().watchCheckingPosts(0, ["u-0", "u-1"]);
+  vi.advanceTimersByTime(100);
+  answer(false, true);
+  expect(chat.state().transcriptWindow.checkingPosts).toBeUndefined();
+  expect(isOrdinalSeated(chat.state().transcriptWindow, 2)).toBe(false);
+  stop();
+});
+
+it.each(
+  [82, 83].flatMap((minor) =>
+    [true, false].flatMap((promoted) =>
+      [true, false].map((short) => ({ minor, promoted, short })),
+    ),
+  ),
+)(
+  "keeps checking posts after eviction on 1.$minor (promoted $promoted, cut $short)",
+  ({ minor, promoted, short }) => {
+    const { chat, answer } = postSearch(minor);
+    const release = chat.state().watchCheckingPosts(0, ["u-0", "u-1"]);
+    vi.advanceTimersByTime(100);
+    expect(chat.asked()).toEqual([[2, 3]]);
+    const drop = promoted ? chat.state().holdTranscriptOrdinal(3) : null;
+    answer(short, false);
+    if (short) {
+      vi.advanceTimersByTime(100);
+      expect(chat.asked()).toEqual([
+        [2, 3],
+        [3, 3],
+      ]);
+      answer(false, false);
+    }
+    drop?.();
+    const seated = () =>
+      [2, 3].map((i) => isOrdinalSeated(chat.state().transcriptWindow, i));
+    if (minor === 83) expect(seated()).toEqual([true, true]);
+    chat.store.setState(({ transcriptWindow }) => ({
+      transcriptWindow: evictTranscriptWindowToBudget(
+        transcriptWindow,
+        0,
+        null,
+        [],
+      ),
+    }));
+    expect(seated()).toEqual([false, false]);
+    vi.advanceTimersByTime(100);
+    const { skeleton, checkingPosts } = chat.state().transcriptWindow;
+    const project = createActivityProjection();
+    const [line] = project({
+      skeleton,
+      checkingPosts,
+      rows: indexRows(skeleton),
+      turnEvents: new Map(),
+      opened: new Set(),
+    }).lines.values();
+    release();
+    expect(line.active).toBe(2);
+    expect(chat.asked()).toHaveLength(short ? 2 : 1);
+  },
+);
 it.each([
   { status: "confirmed", second: posted("second", 2, "u-1") },
   { status: "checking", second: checkingPost(2, "u-1") },
@@ -1201,6 +1560,109 @@ it.each([
       act(() => answerLastAsk(stream, chat));
       expect(result.current).toBe(1);
     }
+  },
+);
+
+it.each(
+  [82, 83].flatMap((minor) =>
+    ["ok", "missing", ...(minor === 83 ? ["stale", "repeat"] : [])].map(
+      (mode) => ({ minor, mode }),
+    ),
+  ),
+)(
+  "continues after a short checking-post page on 1.$minor ($mode)",
+  ({ minor, mode }) => {
+    const { chat, emit, answer } = postSearch(minor);
+    const watch = () => chat.state().watchCheckingPosts(0, ["u-0", "u-1"]);
+    let stop = watch();
+    vi.advanceTimersByTime(100);
+    const req = askAt(chat.stream, -1);
+    const { range, ...base } = hostAnswer(chat.chat, req, req.epoch);
+    const { turns } = taggedReplyPage(
+      range.messages,
+      chat.chat.entries,
+      range.fromOrdinal,
+    );
+    const messagesById = new Map(chat.chat.lookup.messagesById);
+    if (mode === "missing") messagesById.delete(range.messages[0].messageId);
+    const host = {
+      ...chat.chat,
+      lookup: { ...chat.chat.lookup, messagesById },
+    };
+    const first = hostAnswer(host, { ...req, maxBytes: 1 }, req.epoch);
+    expect(first.range.truncatedAtOrdinal).toBe(3);
+    expect(first.range.incompleteRowIds).toEqual(
+      mode === "missing" ? [range.rowIds[0]] : [],
+    );
+    const tags = taggedReplyPage(
+      first.range.messages,
+      chat.chat.entries,
+      2,
+    ).recordTags;
+    const t = turns[0];
+    const change =
+      mode === "stale"
+        ? { ...t, order: t.order.map((m) => ({ ...m, tag: "new" })) }
+        : t;
+    const announce = { ...base, kind: "turn", answer: null, turns: [change] };
+    if (minor === 83) {
+      emit({
+        ...announce,
+        bodies: {
+          messages: [],
+          events: [],
+          recordTags: { messages: {}, events: {} },
+        },
+      });
+      emit({ ...first, range: { ...first.range, recordTags: tags } });
+      if (mode === "stale")
+        emit({
+          ...announce,
+          bodies: {
+            messages: [range.messages[0]],
+            events: [],
+            recordTags: {
+              messages: { [range.messages[0].messageId]: "new" },
+              events: {},
+            },
+          },
+        });
+    } else chat.stream.callbacks.onRange(first);
+    vi.advanceTimersByTime(100);
+    const asked = () => chat.asked().filter(([i]) => i < 4);
+    expect(asked()).toEqual([
+      [2, 3],
+      [3, 3],
+    ]);
+    if (mode === "repeat") {
+      const next = askAt(chat.stream, -1);
+      // A second cut at the same place served no part of this request.
+      // It cannot release the same continuation indefinitely.
+      emit({
+        ...first,
+        range: {
+          ...first.range,
+          requestId: next.requestId,
+          fromOrdinal: 3,
+          rowIds: [],
+          messages: [],
+          events: [],
+          recordTags: { messages: {}, events: {} },
+          incompleteRowIds: [],
+          truncatedAtOrdinal: 3,
+        },
+      });
+    } else answer(false, false);
+    stop();
+    stop = watch();
+    vi.advanceTimersByTime(120001);
+    const active = activePosts(chat.state().transcriptWindow);
+    stop();
+    expect(asked()).toEqual([
+      [2, 3],
+      [3, 3],
+    ]);
+    expect(active).toEqual(mode === "ok" ? 2 : 1);
   },
 );
 
@@ -1477,3 +1939,32 @@ it.each(
     release();
   },
 );
+
+it("keeps both checking posts when a lost read resumes with reused post and send IDs", () => {
+  const { chat, answer, reopen } = postSearch(83);
+  const watch = () => chat.state().watchCheckingPosts(0, ["u-0", "u-1"]);
+  const asks = () => chat.asked().filter(([from]) => from < 4);
+  let stop = watch();
+  vi.advanceTimersByTime(100);
+  answer(true, false);
+  vi.advanceTimersByTime(100);
+  expect(asks()).toEqual([
+    [2, 3],
+    [3, 3],
+  ]);
+  stop();
+  chat.disconnect("reconnecting");
+  connect(chat.stream);
+  chat.stream.callbacks.onSubscribeAttempt?.();
+  reopen();
+  stop = watch();
+  vi.advanceTimersByTime(1000);
+  expect(asks()).toEqual([
+    [2, 3],
+    [3, 3],
+    [3, 3],
+  ]);
+  answer(false, false);
+  expect(activePosts(chat.state().transcriptWindow)).toBe(2);
+  stop();
+});

@@ -6,6 +6,8 @@ import {
 import {
   heldPromptActions,
   transcriptQueue,
+  transcriptPendingRows,
+  transcriptSendSource,
 } from "@/components/chat/transcript-queue";
 import { useAwayChatDraft } from "./use-away-chat-draft";
 import { useFocusedLiveMessage } from "@/components/courier/use-focused-live-message";
@@ -508,11 +510,13 @@ import {
   useSubagentDrillIn,
   type SubagentDrillIn,
 } from "@/components/chat/segments/subagent-open-as-chat";
+import { isLocalBlockTarget } from "@/stores/chats/segment-block-ids";
 import { useToolOpenStore } from "@/stores/chats/tool-open-store";
 import {
   lastTurnPromisesContinuation,
   transcriptShowsSetupCard,
   transcriptShowsWorkingRow,
+  recordProjection,
   useRenderedMessages,
   type OpeningUserRow,
 } from "@/stores/chats/rendered-messages";
@@ -4538,14 +4542,19 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
         return;
       }
       clearComposerHighlight();
+      const localCard = isLocalBlockTarget(transcriptWindow, blockId);
+      // A named jump has already chosen the occurrence and its row.
       const messageId =
-        heldRowOfBlock(messages, blockId, transcriptWindow) ?? locatedRowId;
+        localCard && locatedRowId !== null
+          ? locatedRowId
+          : (heldRowOfBlock(messages, blockId, transcriptWindow) ??
+            locatedRowId);
       if (messageId === null) {
         // On a window of the chat, a block the held rows cannot place may sit
         // in an unloaded row, or in one Focused left out: park the press so
         // the host locates its first row, loads it when the view shows it, and
         // goes with the person to the other view.
-        if (transcriptWindow !== null) {
+        if (transcriptWindow !== null && !localCard) {
           useChatTranscriptJumpStore.getState().requestJump({
             tileInstanceId: jumpInstanceId,
             chatId,
@@ -4556,7 +4565,13 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
         }
         return;
       }
-      openBlockCard(props.node.instanceId, blockId, card);
+      if (!localCard) openBlockCard(props.node.instanceId, blockId, card);
+      else if (
+        glide.jump?.target.kind === "block" &&
+        blockId.startsWith("part:")
+      ) {
+        openBlockCard(props.node.instanceId, glide.jump.target.blockId, card);
+      }
       issueScrollRequest({
         kind: "message",
         messageId,
@@ -6624,7 +6639,6 @@ function useChatTileSessionViewModel(
       queueTurnContinuity: s.queueTurnContinuity,
       heldStop: s.heldStop,
       lastAcceptedStopId: s.lastAcceptedStopId,
-      drainingQueueItems: s.drainingQueueItems,
       currentComposerSettings: s.currentComposerSettings,
       worktreeBinding: s.worktreeBinding,
       missingWorktreePaths: s.missingWorktreePaths,
@@ -6676,10 +6690,17 @@ function useChatTileSessionViewModel(
   // Read live, hidden or not: the queue projection decides which queued prompt
   // an open queue edit still names, and the composer's signed-out defaults
   // apply only to a chat with no rows yet.
-  const userMessageIds = useStore(
+  const sends = transcriptSendSource(
     handle.store,
-    useShallow(selectUserMessageIds),
+    props.transcriptSession,
+    !!props.sessionTranscript.transcriptWindow.turns,
   );
+  const drainingQueueItems = useStore(sends, (s) => s.drainingQueueItems);
+  const directRows = useStore(
+    sends === handle.store ? drawnSession : sends,
+    useShallow(transcriptPendingRows),
+  );
+  const userMessageIds = useStore(sends, useShallow(selectUserMessageIds));
   useRetiredSentDraft(openingChat, userMessageIds);
   const transcriptEmpty = useStore(drawnSession, selectTranscriptEmpty);
   // An added bot whose own live session loads empty never showed the fixed
@@ -6694,7 +6715,7 @@ function useChatTileSessionViewModel(
       transcriptQueue(
         {
           queue: state.queue,
-          drainingQueueItems: state.drainingQueueItems,
+          drainingQueueItems,
           pendingActions: state.pendingActions,
           acceptedActions: state.acceptedActions,
         },
@@ -6705,7 +6726,7 @@ function useChatTileSessionViewModel(
       userMessageIds,
       state.pendingActions,
       state.queue,
-      state.drainingQueueItems,
+      drainingQueueItems,
     ],
   );
   // Switching views changes where pending sends appear without changing delivery.
@@ -6755,9 +6776,9 @@ function useChatTileSessionViewModel(
     () =>
       localSendHiddenPromptIds({
         queue: state.queue,
-        drainingQueueItems: state.drainingQueueItems,
+        drainingQueueItems,
       }),
-    [state.queue, state.drainingQueueItems],
+    [state.queue, drainingQueueItems],
   );
   // A follow-up's transcript rows yield to its row in the panel the same way.
   const transcriptQueuedIds = useMemo(
@@ -7052,19 +7073,14 @@ function useChatTileSessionViewModel(
   );
   const pendingUserMessages = useMemo(() => {
     const pending = pendingRowsWithParked(
-      state.pendingUserMessages,
+      directRows,
       parkedEvictedSends,
       profile?.userId,
     );
     return unsentMessages.length === 0
       ? pending
       : [...unsentMessages.map(unsentMessageRow), ...pending];
-  }, [
-    parkedEvictedSends,
-    profile?.userId,
-    state.pendingUserMessages,
-    unsentMessages,
-  ]);
+  }, [parkedEvictedSends, profile?.userId, directRows, unsentMessages]);
   const setupCardWindows = useMemo(
     () =>
       setupCardWindowsWithOwnedEvents(
@@ -7141,6 +7157,7 @@ function useChatTileSessionViewModel(
   );
   const renderedMessages = useRenderedMessages(
     {
+      ...recordProjection(transcript.transcriptWindow, props.courierSkin),
       messages: transcript.messages,
       events: transcript.events,
       // Published in the same `set` as `messages`, so the rows and what they

@@ -1,3 +1,4 @@
+import { segmentKey, setSegmentSource } from "@/stores/chats/segment-block-ids";
 import "../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -823,6 +824,22 @@ describe("the words around a message, counted and drawn", () => {
     expect(drawnInPage("Trying a past incident")).toBe(0);
     expect(drawnInPage("why is it red?")).toBe(0);
   });
+
+  it.each([waitedIncidents(INCIDENT_AT), recentIncidents(INCIDENT_AT)])(
+    "finds the drawn $kind event in a sourced card",
+    (past) => {
+      const segment = offerSegment("offer", past);
+      setSegmentSource(segment, "record");
+      const message = assistant(segment);
+      drawAssistant(message);
+      for (const { id, title } of past.events)
+        expectUnit(
+          message,
+          pastEventFindUnitId(segmentKey(segment), id),
+          title,
+        );
+    },
+  );
 
   it("agree on the incidents that waited for a computer, by their titles alone", () => {
     const waited = waitedIncidents(INCIDENT_AT);

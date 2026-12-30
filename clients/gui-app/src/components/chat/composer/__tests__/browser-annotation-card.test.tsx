@@ -170,6 +170,7 @@ function renderCard(
       onRemove={onRemove}
       imageFetcher={landingFetcher}
       sessionObjectUrl={sessionObjectUrl}
+      opensIn={null}
     />,
   );
 }
@@ -240,6 +241,7 @@ describe("BrowserAnnotationCard", () => {
         onRemove={vi.fn()}
         imageFetcher={landingFetcher}
         sessionObjectUrl={sessionObjectUrl}
+        opensIn={null}
       />,
     );
     const comment = screen.getByText(LONG_COMMENT);
@@ -255,6 +257,7 @@ describe("BrowserAnnotationCard", () => {
         onRemove={vi.fn()}
         imageFetcher={landingFetcher}
         sessionObjectUrl={sessionObjectUrl}
+        opensIn={null}
       />,
     );
     expect(screen.getByText("No comment")).toBeTruthy();
@@ -462,6 +465,7 @@ describe("BrowserAnnotationCard attachments", () => {
             onRemove={() => undefined}
             imageFetcher={landingFetcher}
             sessionObjectUrl={sessionObjectUrl}
+            opensIn={null}
           />
         }
       />,

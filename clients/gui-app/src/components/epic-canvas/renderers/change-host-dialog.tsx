@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
+import { isSandboxTerminalState } from "@traycer-clients/shared/host-client/sandbox-control";
 import { isSleepingSandboxPick } from "@/components/settings/host-scope/host-option-model";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { Button } from "@/components/ui/button";
@@ -184,7 +185,11 @@ function useChatFolders(
     epicId: chat.epicId,
     chatId: chat.chatId,
     sourceHostId: chat.sourceHostId,
-    online: destinations.source !== null && hostAnswersNow(destinations.source),
+    // The route can still look connected after the sandbox has lost its disk.
+    online:
+      destinations.source !== null &&
+      hostAnswersNow(destinations.source) &&
+      !isSandboxTerminalState(destinations.source.sandbox?.state ?? null),
     targetHostId: pickedHostId,
     unavailable:
       !allowFolders ||

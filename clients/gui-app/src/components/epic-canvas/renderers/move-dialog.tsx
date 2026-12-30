@@ -250,7 +250,6 @@ export function MoveDialog(props: MoveDialogProps) {
               key={selectedId}
               move={workspace?.blocked ? null : props.move}
               busy={busy}
-              checking={workspace?.checking === true}
             />
           ) : null}
         </DialogFooter>
@@ -309,14 +308,10 @@ function MovePreview({
   );
 }
 
-function MoveButton({
-  move,
-  busy,
-  checking,
-}: Pick<MoveDialogProps, "move" | "busy" | "checking">) {
+function MoveButton({ move, busy }: Pick<MoveDialogProps, "move" | "busy">) {
   return (
     <Button
-      disabled={move === null || busy || checking}
+      disabled={move === null || busy}
       aria-busy={busy}
       onClick={move ?? undefined}
     >

@@ -26,6 +26,7 @@ export function ChatPicture(props: Picture): ReactElement {
 }
 
 export function ToolPictures(props: {
+  readonly sourceMessageId?: string;
   readonly id: string;
   readonly results: readonly ImageGenerationResult[];
   readonly children: (
@@ -35,7 +36,9 @@ export function ToolPictures(props: {
 }): ReactElement {
   const record = useChatRowSendRecord();
   const turn = useChatRowTurnId();
-  const owner = JSON.stringify([turn, record?.(props.results), props.id]);
+  // Tagged segments can share both a tool ID and the same results array.
+  const source = props.sourceMessageId ?? record?.(props.results);
+  const owner = JSON.stringify([turn, source, props.id]);
   const counts = new Map<string, number>();
   const pictures = props.results.map((result, index) => {
     const occurrence = counts.get(result.attachmentHash) ?? 0;

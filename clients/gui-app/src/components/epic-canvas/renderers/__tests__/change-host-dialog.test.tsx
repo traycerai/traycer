@@ -32,6 +32,7 @@ import type {
   EnvironmentHostBinding,
   EnvironmentListResponse,
 } from "@traycer/protocol/host/environment/contracts";
+import type { WorktreeGetBindingResponse } from "@traycer/protocol/host/worktree-schemas";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
@@ -87,6 +88,7 @@ const harness = vi.hoisted(() => ({
   retryFailed: vi.fn(),
   runnerHost: null as MockRunnerHost | null,
   client: null as HostClient<HostRpcRegistry> | null,
+  sourceClient: null as HostClient<HostRpcRegistry> | null,
   clientHostIds: [] as Array<string | null>,
   owner: "" as string,
   ownerLoading: false,
@@ -175,6 +177,8 @@ vi.mock("@/hooks/environment/use-host-environment-bindings-query", () => ({
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) => {
     harness.clientHostIds.push(hostId);
+    if (hostId === SOURCE_HOST_ID && harness.sourceClient)
+      return harness.sourceClient;
     return harness.client;
   },
 }));
@@ -369,6 +373,7 @@ beforeEach(() => {
     mock.mockReset();
   }
   request.mockResolvedValue(ACCEPTED);
+  harness.sourceClient = null;
   harness.client = chatMoveClient(request);
   resetNegotiatedManifests();
   recordNegotiatedHostManifest(TARGET_HOST_ID, {
@@ -389,6 +394,91 @@ afterEach(() => {
 });
 
 describe("choosing a computer", () => {
+  it.each([
+    "unlisted",
+    "offline",
+    "suspended",
+    "failed",
+    "destroyed",
+    "unreadable",
+    "slow",
+  ] as const)(
+    "moves without waiting for a binding from a source that is %s",
+    async (state) => {
+      harness.directory = [computer(TARGET_HOST_ID, "This Mac")];
+      const reachable = state === "unreadable" || state === "slow";
+      if (reachable) {
+        harness.directory.push(computer(SOURCE_HOST_ID, "Old Mac"));
+        queryClient.setDefaultOptions({ queries: { retry: false } });
+      } else if (state === "offline") {
+        harness.directory.push(offline(computer(SOURCE_HOST_ID, "Old Mac")));
+      } else if (state !== "unlisted") {
+        harness.directory.push(
+          personalSandbox(SOURCE_HOST_ID, "Old box", state),
+        );
+        harness.sandboxes = [
+          sandboxRow(SOURCE_HOST_ID, { displayName: "Old box", state }),
+        ];
+      }
+      recordNegotiatedHostManifest(TARGET_HOST_ID, {
+        "chat.continueHere": { major: 1, minor: 3 },
+      });
+      const sourceRead = vi.fn(() =>
+        state === "unreadable"
+          ? Promise.reject(new Error("Binding unavailable"))
+          : Promise.withResolvers<never>().promise,
+      );
+      harness.sourceClient = Object.assign(chatMoveClient(sourceRead), {
+        getActiveHostId: () => SOURCE_HOST_ID,
+        getRequestContextUserId: () => VIEWER_ID,
+        requestWithSignal: sourceRead,
+      });
+      const targetBinding = Promise.withResolvers<WorktreeGetBindingResponse>();
+      const targetRead = vi.fn(() => targetBinding.promise);
+      harness.client = Object.assign(chatMoveClient(request), {
+        getActiveHostId: () => TARGET_HOST_ID,
+        getRequestContextUserId: () => VIEWER_ID,
+        requestWithSignal: targetRead,
+      });
+      vi.useFakeTimers();
+      try {
+        openDialog(null);
+        pickHost(/This Mac/);
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000);
+        });
+        expect(targetRead).toHaveBeenCalledWith(
+          "worktree.getBinding",
+          expect.objectContaining({ ownerId: CHAT.chatId }),
+          expect.anything(),
+        );
+        expect(button("Move").disabled).toBe(true);
+        await act(async () => {
+          targetBinding.resolve({ binding: null, missingWorktreePaths: [] });
+          await vi.advanceTimersByTimeAsync(4000);
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(button("Move").disabled).toBe(false);
+      fireEvent.click(button("Move"));
+      await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+      expect(harness.openTile.mock.calls[0][0].node).toMatchObject({
+        id: CHAT.chatId,
+        hostId: TARGET_HOST_ID,
+      });
+      expect(request.mock.calls).toHaveLength(1);
+      expect(request.mock.calls[0]).toEqual(
+        expect.arrayContaining([
+          "chat.continueHere",
+          expect.objectContaining({ chatId: CHAT.chatId }),
+        ]),
+      );
+      expect(request.mock.calls[0]).not.toHaveProperty("1.worktreeIntent");
+      expect(sourceRead).toHaveBeenCalledTimes(reachable ? 1 : 0);
+    },
+  );
+
   it("asks once before moving, then sends one request to the picked host and opens the chat there", async () => {
     openDialog(null);
     expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();

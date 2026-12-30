@@ -79,21 +79,13 @@ export function useChatSetupFailureRestoreDriver(
 ): void {
   const { handle, draftTarget } = options;
   const events = useStore(handle.store, (state) => state.events);
-  // Both inputs are subscribed separately and combined in a memo rather than
-  // selected in one `useStore` call, because the selector BUILDS its result on
-  // the legacy path - a fresh object every invocation would fail
-  // `useSyncExternalStore`'s stability requirement and re-render forever. Here
-  // the memo's output is stable while its two inputs are, and on the windowed
-  // line it is a property read off the snapshot's own payload.
+  // Memoize the fold: the legacy selector creates a new object on each
+  // read, and tagged sessions can advance setup without publishing a row.
   const transcriptDerived = useStore(
     handle.store,
     (state) => state.transcriptDerived,
   );
-  // The third input, and the one that makes the windowed answer live rather
-  // than as-of-the-last-snapshot: the records the host pushed since. Subscribed
-  // as the window itself, whose identity the store replaces whenever any of
-  // this moves, rather than as `.liveEvents` - a selector returning a nested
-  // array is stable only by luck of the reducer.
+  const setupFacts = useStore(handle.store, (state) => state.setupFacts);
   const transcriptWindow = useStore(
     handle.store,
     (state) => state.transcriptWindow,
@@ -104,8 +96,9 @@ export function useChatSetupFailureRestoreDriver(
         events,
         transcriptDerived,
         transcriptWindow,
+        setupFacts,
       }),
-    [events, transcriptDerived, transcriptWindow],
+    [events, transcriptDerived, transcriptWindow, setupFacts],
   );
   // Subscribed only so the effect asks again once the take settles; the
   // effect reads the store itself before deciding.

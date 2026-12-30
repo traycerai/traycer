@@ -843,6 +843,7 @@ function useHasPendingFileAttachment(
  */
 function NewConversationModalAttachmentStrip(props: {
   readonly epicId: string;
+  readonly tabId: string;
   readonly hostId: string | null;
   readonly seedContent: JsonContent;
   readonly onRemoveImage: (id: string) => void;
@@ -890,6 +891,12 @@ function NewConversationModalAttachmentStrip(props: {
                   }}
                   imageFetcher={annotationImageFetcher}
                   sessionObjectUrl={sessionObjectUrl}
+                  opensIn={{
+                    epicId: props.epicId,
+                    // The dialog covers what opens, and keeps its draft.
+                    onOpen: () =>
+                      closeRequestOwnedBy(props.epicId, props.tabId, true),
+                  }}
                 />
               ))}
             </div>
@@ -3371,6 +3378,7 @@ function ComputerNewConversationModalBody(
         attachmentsStrip={
           <NewConversationModalAttachmentStrip
             epicId={epicId}
+            tabId={tabId}
             hostId={resolvedHostId}
             seedContent={seed.content}
             onRemoveImage={handleRemoveImage}
