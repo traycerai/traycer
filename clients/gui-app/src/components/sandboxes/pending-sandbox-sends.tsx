@@ -403,6 +403,7 @@ import {
   type StagedSandbox,
   type StagedSandboxFailure,
   type StagedSandboxTarget,
+  stagedSandboxLineage,
 } from "@/stores/composer/staged-sandbox-store";
 import { AlertCircle, Check } from "lucide-react";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
@@ -1512,7 +1513,7 @@ function PendingSendDelivery(
           providers: providersAnswered,
           gate,
         },
-        stage,
+        stagedSandboxLineage(stage),
       );
   }, [
     delivering,
