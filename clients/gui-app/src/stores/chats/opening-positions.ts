@@ -48,6 +48,18 @@ function namedPosition(parts: readonly OpeningPart[], id: string) {
   return null;
 }
 
+// Only this subscription can prove placement. A tag retained from a
+// disconnected stream identifies a body, not a position in the new index.
+export function isOpeningFallback(
+  publication: TurnPublication,
+  turnId: string,
+): boolean {
+  return (
+    publication.frozen.has(turnId) ||
+    publication.published.get(turnId)?.manifest.order[0]?.tag === ""
+  );
+}
+
 // Choose a single body per position without discarding any preview body.
 // A later part can still name a displaced body at a different position.
 export function openingRows(
@@ -58,12 +70,12 @@ export function openingRows(
   const seats = new Map<number, PublishedRow>();
   const fallback: PublishedRow[] = [];
   for (const [turnId, { manifest }] of publication.published) {
-    const preview = manifest.order[0]?.tag === "";
+    const preview = isOpeningFallback(publication, turnId);
     for (const { rowId, ordinal, hidden } of manifest.placement.rows) {
       if (ordinal === null) continue;
       const named = namedPosition(parts, rowId);
       const at = named ?? ordinal;
-      if (at >= rowCount) continue;
+      if (named === null && preview && at >= rowCount) continue;
       if (named !== null) {
         seats.set(at, { turnId, rowId, ordinal: named, at, hidden });
       } else if (preview) {

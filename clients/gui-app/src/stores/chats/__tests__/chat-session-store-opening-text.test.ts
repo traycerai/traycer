@@ -1,3 +1,6 @@
+import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { turnMessage } from "./range-record-fixtures";
 import { selectProviderUsage } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 /**
  * A chat's text ahead of its first snapshot, while the host still asks the
@@ -696,6 +699,206 @@ describe("rows further up, before the first snapshot", () => {
           check(next);
         },
       );
+      it.each([true, false])(
+        "keeps a tagged row on a cut until its new position arrives (replacement $0)",
+        (replacement) => {
+          const live = stream.callbacks.onRecordFrame;
+          if (!live) throw new Error("Missing callback");
+          const skeleton = [...ROWS.skeleton];
+          const full = indexOf(ADDRESS, {
+            ...ROWS,
+            focused: view === "focused",
+          });
+          function part(epoch: number, fromOrdinal: number, to: number) {
+            const chunk = {
+              ...full.chunk,
+              epoch,
+              fromOrdinal,
+              entries: skeleton.slice(fromOrdinal, to),
+              isFinal: to === skeleton.length,
+              recordIndexRevision: 40,
+            };
+            stream.callbacks.onSkeletonChunk({ ...full, chunk });
+          }
+          function check(ids: string[]) {
+            expect(shown()).toEqual(ids);
+            expect(session().messages.map((m) => m.messageId)).toEqual(ids);
+          }
+          const initial = taggedOpening(first, true);
+          live({
+            ...initial,
+            snapshot: { ...initial.snapshot, indexSuffix: undefined },
+          });
+          part(1, 0, 9);
+          const old = ["message-10", "message-11", ...TEXT];
+          check(old);
+          stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+          stream.callbacks.onConnectionStatus("open", null, null, null);
+          skeleton.splice(10, 0, { ...skeleton[10], rowId: "new-10" });
+          const next = taggedOpening(first, false);
+          const turns = next.snapshot.turns.map((t) => ({
+            ...t,
+            placement: {
+              ...t.placement,
+              epoch: 2,
+              rows: t.placement.rows.map((row) => ({
+                ...row,
+                ordinal: row.ordinal === null ? null : row.ordinal + 1,
+              })),
+            },
+          }));
+          if (replacement)
+            turns.push({
+              ...group(10),
+              turnId: "m/new-10",
+              order: [{ kind: "message", id: "new-10", tag: "tag-new-10" }],
+              placement: {
+                epoch: 2,
+                indexRevision: 40,
+                rows: [
+                  { rowId: "new-10", ordinal: 10, hidden: false, context: {} },
+                ],
+              },
+            });
+          live({
+            ...next,
+            snapshot: {
+              ...next.snapshot,
+              turns,
+              transcriptEpoch: 2,
+              rowCount: 41,
+              tail: { ...next.snapshot.tail, fromOrdinal: 39 },
+              indexSuffix: undefined,
+              openingRows: replacement
+                ? [
+                    {
+                      fromOrdinal: 10,
+                      rowIds: ["new-10"],
+                      messages: [fresh],
+                      events: [],
+                      recordTags: tags(["new-10"]),
+                    },
+                  ]
+                : undefined,
+            },
+          });
+          expect(
+            session().transcriptWindow.turns?.frozen.has("m/message-10"),
+          ).toBe(true);
+          const prefix = replacement ? ["new-10", ...old.slice(1)] : old;
+          check(prefix);
+          part(2, 0, 11);
+          check(prefix);
+          const moved = replacement ? ["new-10", ...old] : old;
+          part(2, 11, 13);
+          check(moved);
+          part(2, 13, 41);
+          check(moved);
+        },
+      );
+      // Each operation runs first, second and third between four chunks.
+      // The seeded boundaries vary how much of the old index is covered.
+      it.each(["usd", "uds", "sud", "sdu", "dus", "dsu"])(
+        "interleaves a user send, steer and deletion during the prefix (%s)",
+        (order) => {
+          const emit = stream.callbacks.onRecordFrame;
+          if (!emit) throw new Error("Missing callback");
+          const full = indexOf(ADDRESS, {
+            ...ROWS,
+            focused: view === "focused",
+          });
+          const initial = taggedOpening(first, true);
+          emit({
+            ...initial,
+            snapshot: { ...initial.snapshot, indexSuffix: undefined },
+          });
+          stream.callbacks.onConnectionStatus("reconnecting", null, null, null);
+          stream.callbacks.onConnectionStatus("open", null, null, null);
+          const tail = taggedOpening(first, false);
+          emit({
+            ...tail,
+            snapshot: { ...tail.snapshot, indexSuffix: undefined },
+          });
+          const expected = ["message-10", "message-11", ...TEXT];
+          const records = [...expected];
+          const check = () => {
+            expect(session().messages.map((m) => m.messageId)).toEqual(records);
+            const rows = transcriptListRows({
+              window: session().transcriptWindow,
+              rendered: expected.map(model),
+              splitLongTurns: view === "detailed",
+              oldHistory: null,
+            });
+            expect(
+              rows
+                .filter((row) => row.kind === "hydrated")
+                .map((row) => row.key),
+            ).toEqual(expected);
+          };
+          let start = 0;
+          let revision = 40;
+          function part(end: number) {
+            const chunk = {
+              ...full.chunk,
+              fromOrdinal: start,
+              entries: ROWS.skeleton.slice(start, end),
+              isFinal: end === 40,
+              recordIndexRevision: revision,
+            };
+            stream.callbacks.onSkeletonChunk({ ...full, chunk });
+            start = end;
+            check();
+          }
+          let seed = order.charCodeAt(0) * 31 + order.charCodeAt(1);
+          let ordinal = 40;
+          for (const action of order) {
+            seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+            part(start === 0 ? 9 : start + 1 + (seed % 12));
+            const { messages, rows, turnId } = openingChange(action);
+            const ids = messages.map((m) => m.messageId);
+            const placement = {
+              epoch: 1,
+              indexRevision: ++revision,
+              rows: rows.map((rowId) => ({
+                rowId,
+                ordinal: ordinal++,
+                hidden: false,
+                context: {},
+              })),
+            };
+            const frame = openChatSubscribeWindowedServerFrameSchemaV183.parse({
+              ...ADDRESS,
+              kind: "turn",
+              hasBinaryPayload: false,
+              answer: null,
+              turns: [
+                {
+                  turnId,
+                  placement,
+                  terminal: action !== "s",
+                  state: action === "d" ? "removed" : "present",
+                  order: ids.map((id) => ({
+                    kind: "message",
+                    id,
+                    tag: "tag-" + id,
+                  })),
+                },
+              ],
+              bodies: { messages, events: [], recordTags: tags(ids) },
+            });
+            if (frame.kind !== "turn") throw new Error("Expected turn");
+            emit(frame);
+            if (action === "d") {
+              expected.splice(1, 1);
+              records.splice(1, 1);
+            }
+            expected.push(...rows);
+            records.push(...ids);
+            check();
+          }
+          part(40);
+        },
+      );
       function replace(shrink: boolean, delayed: boolean, move: boolean) {
         const frame = taggedOpening(first, false);
         const epoch = shrink ? 2 : 1;
@@ -1077,3 +1280,48 @@ it("shows credits in the opening text before the snapshot", () => {
   stream.callbacks.onWindowedSnapshot(firstSnapshot({}));
   expect(selectProviderUsage(session())).toBeUndefined();
 });
+
+function openingChange(action: string) {
+  if (action === "d") return { messages: [], rows: [], turnId: "m/message-11" };
+  if (action === "u")
+    return {
+      messages: [userMessage("message-40", 40)],
+      rows: ["message-40"],
+      turnId: "m/message-40",
+    };
+  const text = {
+    type: "text",
+    status: "completed",
+    timestamp: 1,
+    providerNotice: null,
+  };
+  const assistant = messageSchema.parse({
+    ...turnMessage("turn-1", "before steer"),
+    messageId: "assistant-1",
+    blocksVersion: 3,
+    blocks: [
+      { ...text, blockId: "text-a", text: "before steer" },
+      {
+        blockId: "steer-1",
+        timestamp: 1,
+        status: "completed",
+        type: "steer",
+        queueItemId: "queue-1",
+        messageId: "user-1",
+        content: { type: "doc" },
+        mode: "safe_point",
+        sender: null,
+      },
+      { ...text, blockId: "text-b", text: "after steer" },
+    ],
+  });
+  const messages = [assistant, messageSchema.parse(userMessage("user-1", 1))];
+  const rows = projectTranscriptRows({
+    chatId: CHAT_ID,
+    activeTurnId: "turn-1",
+    messages,
+    events: [],
+  }).map((r) => r.rowId);
+  expect(rows).toHaveLength(3);
+  return { messages, rows, turnId: "t/turn-1" };
+}

@@ -133,9 +133,6 @@ describe("manifest window", () => {
       return seed % n;
     };
     const old = ["a", "b", "c", "d", "e", "f", "g", "h"];
-    const preview = old.map((id, i) =>
-      selection(id, i, tagged(turnMessage(id, id), "")),
-    );
     const tail = { from: 6, ids: ["g", "h"], revision: 40 };
     const runs = [
       { from: 0, ids: ["new-a", "new-b", "b"], revision: 41 },
@@ -154,7 +151,16 @@ describe("manifest window", () => {
       Array.from({ length: 12 }, () => permutation),
     )) {
       const indexes = [tail, ...order.map((i) => runs[i])];
-      const bodies = [...preview];
+      const frozen = new Set<string>();
+      const bodies = old.map((id, ordinal) => {
+        const taggedBefore = pick(4) !== 0;
+        if (taggedBefore) frozen.add("t/" + id);
+        return selection(
+          id,
+          ordinal,
+          tagged(turnMessage(id, id), taggedBefore ? "previous-" + id : ""),
+        );
+      });
       const available = new Set(old);
       const late: { id: string; at: number }[] = [];
       const index = new Map<number, { revision: number; id: string }>();
@@ -166,7 +172,11 @@ describe("manifest window", () => {
           if (current && available.has(current.id)) return [[at, current.id]];
           return placed.has(id) ? [] : [[at, id]];
         });
-        const actual = openingRows(parts, publish(...bodies), old.length);
+        const actual = openingRows(
+          parts,
+          { ...publish(...bodies), frozen },
+          old.length,
+        );
         expect(actual.map((row) => [row.at, row.rowId])).toEqual(expected);
       }
       function deliver() {

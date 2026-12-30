@@ -1,5 +1,6 @@
 import {
   addOpeningPart,
+  isOpeningFallback,
   openingRows,
   type OpeningPart,
   type PublishedRow,
@@ -374,7 +375,7 @@ function placedRows(
     for (const row of manifest.placement.rows) {
       if (row.ordinal === null) continue;
       const { rowId, hidden } = row;
-      if (complete && manifest.order[0]?.tag === "") {
+      if (complete && isOpeningFallback(publication, turnId)) {
         const at = complete.get(rowId);
         if (at !== undefined)
           rows.push({ turnId, rowId, hidden, ordinal: at, at });
@@ -4410,7 +4411,7 @@ function recordBaseline(input: SnapshotInput, window: TranscriptWindow) {
     return {};
   const suffix = input.indexSuffix;
   let openingParts: readonly OpeningPart[] | undefined;
-  if (window.turnLayout?.hasPreview) {
+  if (window.openingParts || window.turnLayout?.hasPreview) {
     openingParts =
       suffix?.base === null
         ? addOpeningPart([], suffix, suffix.indexRevision)
