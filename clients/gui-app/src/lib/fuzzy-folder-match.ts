@@ -45,7 +45,7 @@ export function fuzzyMatchNames<T>(
       tier: FUZZY_TIER_PREFIX,
     }));
   }
-  const folded = query.toLowerCase();
+  const folded = foldAligned(query);
   const scored: Array<{
     readonly match: FuzzyMatch<T>;
     readonly span: number;

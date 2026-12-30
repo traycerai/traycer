@@ -15,6 +15,14 @@ describe("FUZZY_TIER_* constants", () => {
 });
 
 describe("fuzzyMatchNames tier ordering", () => {
+  it("highlights the exact name even when lowercasing expands a letter", () => {
+    expect(
+      fuzzyMatchNames(["İstanbul"], (name) => name, "İstanbul"),
+    ).toMatchObject([
+      { tier: FUZZY_TIER_PREFIX, ranges: [{ start: 0, end: 8 }] },
+    ]);
+  });
+
   it("ranks a prefix match above a substring match above a scattered subsequence match", () => {
     // Same query "cam", one hit per tier:
     //  - "campaign-credits-service" starts with "cam"            -> prefix

@@ -59,7 +59,7 @@ export function visibleModelProviderPrompts(
     }
     visible.push(prompt);
     const answer = answers.get(prompt.key);
-    if (answer !== undefined) asked.set(prompt.key, answer);
+    if (answer !== undefined) asked.set(prompt.key, answer.trim());
   }
   return visible;
 }
