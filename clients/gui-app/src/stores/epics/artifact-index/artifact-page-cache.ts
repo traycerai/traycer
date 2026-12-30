@@ -87,6 +87,45 @@ interface HeldArtifactReveal {
   readonly refreshGeneration: number;
 }
 
+/** Compare a durable receipt with an accepted page under the same authority. */
+export function artifactPublicationCovers(
+  published: number | null,
+  committedSeq: number,
+): boolean {
+  return published !== null && published >= committedSeq;
+}
+
+// Keep provenance with immutable row payloads as pages are sliced or retained.
+const artifactPublications = new WeakMap<EpicIndexArtifact, number>();
+
+export function artifactCopyPublication(
+  artifact: EpicIndexArtifact,
+): number | null {
+  return artifactPublications.get(artifact) ?? null;
+}
+
+function atPublication(
+  artifact: EpicIndexArtifact,
+  published: number,
+): EpicIndexArtifact {
+  const previous = artifactPublications.get(artifact);
+  const copy =
+    previous === undefined || previous === published
+      ? artifact
+      : { ...artifact };
+  artifactPublications.set(copy, published);
+  return copy;
+}
+
+function rowAtPublication(
+  row: EpicIndexLevelRow,
+  published: number,
+): EpicIndexLevelRow {
+  if (row.row !== "artifact") return row;
+  const artifact = atPublication(row.artifact, published);
+  return artifact === row.artifact ? row : { ...row, artifact };
+}
+
 export interface ArtifactPageCache {
   readonly revision: ArtifactPageRevision | null;
   readonly noticedRevision: ArtifactPageRevision | null;
@@ -672,14 +711,23 @@ function levelsAfterRead(
       sameArtifactPageRevision(revision, retained.revision)
         ? new Map(retained.points)
         : new Map<string, HeldArtifactPoint>();
+    const rows = answer.rows.map((row) =>
+      rowAtPublication(row, revision.published),
+    );
     applyWantedPoints(
-      { held: retained, request: window, answer, deletionOffsets, wanted },
+      {
+        held: retained,
+        request: window,
+        answer: { ...answer, rows },
+        deletionOffsets,
+        wanted,
+      },
       points,
       options,
     );
     const page: HeldArtifactPage = {
       offset: shiftedOffset(window.offset, deletionOffsets),
-      rows: withoutDeletedRows(answer.rows, deleted),
+      rows: withoutDeletedRows(rows, deleted),
       revision,
       receivedAt: received,
       refreshGeneration,
@@ -743,6 +791,7 @@ function idsAfterRead(
             ...answer,
             row: {
               ...answer.row,
+              artifact: atPublication(answer.row.artifact, revision.published),
               parent:
                 answer.row.parent === null
                   ? null
@@ -1127,6 +1176,130 @@ function isCurrentPage(
     coversRevision(page.revision, cache.revision) &&
     coversRevision(page.revision, cache.noticedRevision)
   );
+}
+
+export function* drawablePageArtifacts(
+  cache: ArtifactPageCache,
+): Iterable<EpicIndexArtifact> {
+  for (const level of cache.levels.values()) {
+    for (const page of level.pages)
+      for (const row of page.rows)
+        if (row.row === "artifact") yield row.artifact;
+    for (const { row } of level.points.values())
+      if (row?.row === "artifact") yield row.artifact;
+  }
+  for (const pin of cache.ids.values())
+    if (pin.kind === "answer" && pin.answer.result === "live")
+      yield pin.answer.row.artifact;
+}
+
+export function oldestArtifactCopy(
+  cache: ArtifactPageCache,
+  artifactId: string,
+): number | null {
+  let oldest: number | null = null;
+  for (const artifact of drawablePageArtifacts(cache)) {
+    if (artifact.id !== artifactId) continue;
+    const seq = artifactCopyPublication(artifact);
+    if (seq !== null && (oldest === null || seq < oldest)) oldest = seq;
+  }
+  return oldest;
+}
+
+/** A destination can still draw before a receipt even if another read has covered it. */
+export function artifactDestinationLags(
+  cache: ArtifactPageCache,
+  parentId: string | null,
+  committedSeq: number,
+  folderPath: string,
+): boolean {
+  for (const level of cache.levels.values()) {
+    const position = level.key.position;
+    if (position.kind === "folder" && position.path !== folderPath) continue;
+    const parent = position.kind === "folder" ? position.parent : position;
+    const destination =
+      parent.kind === "root"
+        ? parentId === null
+        : parent.artifactId === parentId;
+    if (destination && level.revision.published < committedSeq) return true;
+  }
+  return false;
+}
+
+function cachedFolderCount(
+  level: HeldArtifactLevel,
+  path: string,
+): number | null {
+  let next = 0;
+  for (const page of level.pages) {
+    if (
+      page.revision.published !== level.revision.published ||
+      page.revision.edits !== level.revision.edits ||
+      page.refreshGeneration !== level.refreshGeneration ||
+      page.offset >= level.folderCount
+    )
+      continue;
+    for (const row of page.rows) {
+      if (row.row !== "folder") break;
+      if (row.path === path) return row.childCount;
+    }
+    if (page.offset === next) next = Math.min(level.folderCount, endOf(page));
+  }
+  return next === level.folderCount ? 0 : null;
+}
+
+function listsFoldersOf(
+  level: HeldArtifactLevel,
+  parentId: string,
+  directory: string,
+): boolean {
+  const { position } = level.key;
+  if (directory === "")
+    return position.kind === "artifact" && position.artifactId === parentId;
+  return (
+    position.kind === "folder" &&
+    position.parent.kind === "artifact" &&
+    position.parent.artifactId === parentId &&
+    position.path === directory
+  );
+}
+
+/**
+ * A folder row's count at the publication of a parent's copy. Absence is
+ * known only when that publication states all the leading folder rows or the
+ * parent itself counts zero children.
+ */
+export function artifactPageFolderCount(
+  cache: ArtifactPageCache,
+  parentId: string,
+  path: string,
+  publication: number,
+): number | null {
+  const slash = path.lastIndexOf("/");
+  const directory = slash === -1 ? "" : path.slice(0, slash);
+  for (const level of cache.levels.values()) {
+    if (
+      level.revision.published !== publication ||
+      !listsFoldersOf(level, parentId, directory)
+    )
+      continue;
+    const count = cachedFolderCount(level, path);
+    if (count !== null) return count;
+  }
+  if (slash !== -1) return null;
+  const pin = cache.ids.get(parentId);
+  if (
+    pin?.kind === "answer" &&
+    pin.revision.published === publication &&
+    pin.answer.result === "live" &&
+    pin.answer.row.childCount === 0
+  )
+    return 0;
+  return artifactPageRowSightings(cache, parentId).some(
+    (row) => row.revision.published === publication && row.childCount === 0,
+  )
+    ? 0
+    : null;
 }
 
 export function* confirmedPageArtifacts(

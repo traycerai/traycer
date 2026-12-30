@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "@capacitor/app";
@@ -409,6 +410,14 @@ async function mount(input: {
     ? config.returnScheme
     : null;
   const nativePlatform = Capacitor.getPlatform();
+  if (Capacitor.isNativePlatform()) {
+    listVolume.start(
+      "phone",
+      config.sentryRelease.replace(/^traycer-mobile@/u, ""),
+      () => document.visibilityState === "visible",
+      (interval) => console.info("[list volume]", JSON.stringify(interval)),
+    );
+  }
   const host: MobileRunnerHost = new MobileRunnerHost({
     signInUrl: config.signInUrl,
     authnBaseUrl: config.authnBaseUrl,

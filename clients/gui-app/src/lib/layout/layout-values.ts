@@ -137,6 +137,14 @@ export interface ToolActivityValues {
   readonly size: RegionSize;
 }
 
+/**
+ * The message queue: a size and no Shown. It holds messages the person sent
+ * and can still change, so the chip is its floor and it is never hidden.
+ */
+export interface MessageQueueValues {
+  readonly size: RegionSize;
+}
+
 /** Pull requests and Comments: shown only while their rule holds, by default. */
 export interface AutoRailValues {
   readonly shown: RailVisibility;
@@ -219,6 +227,7 @@ export interface LayoutValues {
   /** Reasoning blocks: open by default, folded, or not drawn at all. */
   readonly thinking: SizedValues;
   readonly timestamps: ShownValues;
+  readonly messageQueue: MessageQueueValues;
   readonly runningAgents: SizedValues;
   readonly changedFiles: SizedValues;
   readonly background: SizedValues;
@@ -243,8 +252,9 @@ export interface LayoutValues {
 }
 
 /**
- * The regions that can be hidden: every one with a `shown` leaf. Access, Model
- * and Tool activity are the three without - each is a floor that always draws.
+ * The regions that can be hidden: every one with a `shown` leaf. Access, Model,
+ * Tool activity and the Message queue are the four without - each is a floor
+ * that always draws.
  */
 export type HideableRegionId = {
   [K in RegionId]: LayoutValues[K] extends { readonly shown: unknown }
@@ -271,7 +281,7 @@ export type LayoutOverrides = {
  * Every key some region's value bag has, as one union.
  *
  * The UNION and not the intersection, which is what `keyof LayoutValues[RegionId]`
- * gives (`shown`, the only key all twenty-six share). It is the type a caller
+ * gives (no key at all is shared by every region). It is the type a caller
  * walking every region can still name a control's key with - the registry's
  * own `ControlSpec<K>.key` stays tied to its region - so `region-control-io.ts`
  * takes this rather than a bare `string` and a typo cannot be passed at all.

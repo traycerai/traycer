@@ -38,18 +38,20 @@ describe("createArtifactRequestSchema", () => {
 });
 
 describe("updateArtifactStatusRequestSchema", () => {
-  it("refuses a cancelled status on 1.0, the only line epic.updateArtifactStatus installs", () => {
+  it("accepts status 2 and refuses a cancelled status on every installed minor", () => {
     const line = hostRpcRegistry["epic.updateArtifactStatus"][1];
-    expect(line.latestMinor).toBe(0);
-    const accepts = (status: number): boolean =>
-      line.versions[0].contract.requestSchema.safeParse({
-        epicId: "e1",
-        artifactId: "a1",
-        artifactType: "ticket",
-        status,
-      }).success;
-    expect(accepts(2)).toBe(true);
-    expect(accepts(3)).toBe(false);
+    expect(line.latestMinor).toBe(1);
+    for (const [minor, entry] of Object.entries(line.versions)) {
+      const accepts = (status: number): boolean =>
+        entry.contract.requestSchema.safeParse({
+          epicId: "e1",
+          artifactId: "a1",
+          artifactType: "ticket",
+          status,
+        }).success;
+      expect(accepts(2), `status 2 on 1.${minor}`).toBe(true);
+      expect(accepts(3), `status 3 on 1.${minor}`).toBe(false);
+    }
   });
 
   it("accepts artifactType: 'ticket'", () => {

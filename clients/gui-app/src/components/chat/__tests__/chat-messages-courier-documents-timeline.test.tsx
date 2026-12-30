@@ -2,7 +2,6 @@ import { cleanup, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeMessageAt } from "@/components/chat/__tests__/chat-message-fixtures";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
-import { useCourierGroupChatStore } from "@/stores/courier/courier-group-chat-store";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import {
   bubbleRow,
@@ -21,7 +20,6 @@ beforeEach(installOldHistoryEnvironment);
 
 afterEach(() => {
   cleanup();
-  useCourierGroupChatStore.setState({ chatIds: {} });
   useThreadReadStore.setState({ byChatId: {} });
   cleanUpOldHistoryEnvironment();
 });
@@ -76,7 +74,6 @@ describe("Focused document line timeline placement", () => {
         },
       },
     }));
-    useCourierGroupChatStore.setState({ chatIds: { [BOT]: true } });
     useThreadReadStore.setState({
       byChatId: { [BOT]: { lastSeenAt: DAY + 90_000 } },
     });

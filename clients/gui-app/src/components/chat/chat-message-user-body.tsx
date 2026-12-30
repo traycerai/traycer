@@ -86,22 +86,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
-import {
-  TabHostContext,
-  useTabHostId,
-} from "@/components/epic-canvas/hooks/use-tab-host-id";
-import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import {
-  composerClipboardPlainText,
-  copyComposerContentToClipboard,
-} from "@/lib/composer/composer-clipboard";
-import { bytesToBase64 } from "@/lib/composer/image-base64";
-import {
-  containsImageAtoms,
-  hashOnlyImageHashes,
-  inlineHashOnlyImageBytes,
-} from "@/lib/composer/image-atoms";
+import { composerClipboardPlainText } from "@/lib/composer/composer-clipboard";
 import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
 import type { ChatNameJump } from "@/components/epic-canvas/dnd/dnd";
 import { cn } from "@/lib/utils";
@@ -221,6 +208,10 @@ import {
 } from "./user-row-status-label";
 import { useSentMessageSelection } from "./sent-message-selection";
 import {
+  useSentImageBytesResolver,
+  useUserMessageCopy,
+} from "./use-user-message-copy";
+import {
   type HeldSend,
   type LocalSend,
   type ReconnectingSend,
@@ -276,7 +267,6 @@ import { AccentDot } from "@/components/providers/accent-dot";
 import { HarnessIcon } from "@/components/home/pickers/harness-icon";
 import type { ProviderId } from "@/components/home/data/landing-options";
 import type { ReplyQuoteTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
-import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { useCourierCopiedToast } from "@/components/courier/use-copy-text-entry";
 import {
   composerAttachmentsHoldSend,
@@ -291,9 +281,6 @@ import {
   hasLandingImageBytes,
   landingImageWithheld,
 } from "@/lib/composer/landing-image-store";
-import { useChatAttachmentByteReader } from "@/lib/attachments/use-chat-image-fetcher";
-import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
-import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
 
@@ -310,17 +297,6 @@ function visibleUserSteerBadge(
 // Keep long prompts compact: ~3-4 lines (leading-7 ≈ 28px/line) stay visible
 // before the bubble clamps and fades, with "Show more" revealing the rest.
 const DISPLAY_MAX_HEIGHT_PX = 120;
-
-const COPIED_RESET_MS = 1600;
-
-const handleCopyError = (): void => {
-  reportableErrorToast("Couldn't copy to clipboard.", undefined, {
-    title: "Could not copy to clipboard",
-    message: null,
-    code: null,
-    source: "Clipboard",
-  });
-};
 
 interface UserBodyProps {
   message: ChatMessageModel;
@@ -2184,7 +2160,7 @@ function CourierUserMessageActionsLine(props: {
   readonly align: "start" | "end";
 }): ReactNode {
   const { input } = props;
-  const { copied, onCopy } = useUserMessageCopy(
+  const { copying, copied, onCopy } = useUserMessageCopy(
     input.copyText,
     input.structuredContent,
     useCourierCopiedToast(),
@@ -2192,7 +2168,7 @@ function CourierUserMessageActionsLine(props: {
   // With no text to copy, More would hold nothing: the bubble draws none.
   const more: ReadonlyArray<CourierBubbleMoreEntry> =
     input.copyText.trim().length > 0
-      ? [{ kind: "copy-text", copied, onCopy }]
+      ? [{ kind: "copy-text", copying, copied, onCopy }]
       : [];
   return (
     <CourierBubbleLine
@@ -3015,122 +2991,6 @@ function MessageActionButton(props: {
 }
 
 /**
- * Rewrite each hash-only `imageAttachment` node to carry inline `b64content`
- * (resolved from the epic's attachments store) so the copied clipboard payload
- * is self-contained. A hash whose bytes are unresolvable (a dangling ref) is
- * left hash-only — the destination composer's paste validation strips it.
- */
-async function inlineCopiedImageBytes(
-  content: JsonContent,
-  resolveBytes: (hash: string) => Promise<Uint8Array | null>,
-): Promise<JsonContent> {
-  const hashes = hashOnlyImageHashes(content);
-  if (hashes.length === 0) return content;
-  const base64ByHash = new Map<string, string>();
-  await Promise.all(
-    hashes.map(async (hash) => {
-      const bytes = await resolveBytes(hash);
-      if (bytes !== null) base64ByHash.set(hash, bytesToBase64(bytes));
-    }),
-  );
-  return inlineHashOnlyImageBytes(content, base64ByHash);
-}
-
-/**
- * Resolves a sent message's image hash to its bytes, for a copy that has to
- * carry them: the message's Copy button, and a selection copied out of the
- * message. Chat-plane read with the reader's own bound: the bytes are not
- * answerable synchronously, so a timeout keeps a missing hash from hanging the
- * clipboard write, and a hash that does not resolve stays hash-only, which
- * downstream paste validation drops.
- */
-function useSentImageBytesResolver(): (
-  hash: string,
-) => Promise<Uint8Array | null> {
-  const readChatAttachmentBytes = useChatAttachmentByteReader();
-  // The tab's host, read through the context directly rather than
-  // `useTabHostId()`: a copy is not a tile-only affordance, and the right
-  // answer outside one is "no host to ask", not a thrown render.
-  const tabHostId = use(TabHostContext);
-  // Chat plane first, draft custody behind it. The chat reader answers for a
-  // SENT image; a hash the message carries that a composer is still holding -
-  // one copied out of a draft, or re-copied before its send settled - is in
-  // neither the chat plane nor the epic doc, and a bare hash pasted elsewhere
-  // resolves nowhere. Purely additive: this leg only runs where the chat
-  // reader already answered `null`.
-  return useCallback(
-    async (hash: string): Promise<Uint8Array | null> => {
-      const fromChat = await readChatAttachmentBytes(hash);
-      if (fromChat !== null) return fromChat;
-      return resolveDraftImageBytes(
-        hash,
-        draftImageByteTargetForHost(tabHostId),
-      );
-    },
-    [readChatAttachmentBytes, tabHostId],
-  );
-}
-
-/**
- * Copy behavior shared by the hover chip's copy button and the coarse-pointer
- * "…" menu's Copy item, so both entry points write the identical clipboard
- * payload (rich composer content with re-inlined image bytes when the message
- * is structured, plain text otherwise).
- */
-function useUserMessageCopy(
-  text: string,
-  structuredContent: JsonContent | null,
-  onCopied: (() => void) | null,
-): { readonly copied: boolean; readonly onCopy: () => void } {
-  const { copied, copy, copyWith } = useClipboardCopy({
-    resetMs: COPIED_RESET_MS,
-    onSuccess: onCopied,
-    onError: handleCopyError,
-  });
-  const resolveAttachmentBytes = useSentImageBytesResolver();
-  const onCopy = useCallback(() => {
-    if (structuredContent === null) {
-      copy(text);
-      return;
-    }
-    // Re-inline each hash-only image node's bytes as `b64content` before writing
-    // to the clipboard, so a paste onto the start page (or into another epic's
-    // chat) carries real bytes instead of a bare hash that resolves nowhere.
-    copyWith(async () => {
-      const content = await inlineCopiedImageBytes(
-        structuredContent,
-        resolveAttachmentBytes,
-      );
-      const result = await copyComposerContentToClipboard({
-        content,
-        plainText: text,
-      });
-      // Plain text names each image but cannot carry it, so a rich-write
-      // failure that silently degrades to plain text would drop every image
-      // while still resolving "copied". Surface that instead of a clean-looking
-      // success.
-      if (!result.richContentWritten && containsImageAtoms(content)) {
-        reportableErrorToast(
-          "Images weren't copied",
-          {
-            description:
-              "The text was copied, but this device couldn't place the images on the clipboard.",
-          },
-          {
-            title: "Images were not copied",
-            message: null,
-            code: null,
-            source: "Message",
-          },
-        );
-      }
-    });
-  }, [copy, copyWith, resolveAttachmentBytes, structuredContent, text]);
-
-  return { copied, onCopy };
-}
-
-/**
  * Copy-to-clipboard button for the user message action chip. Sits alongside
  * edit/delete but stays available even while a turn is streaming (when those
  * two are gated off), so a user can always grab their own prompt text.
@@ -3144,7 +3004,11 @@ function MessageCopyButton({
   structuredContent: JsonContent | null;
   size: MessageActionIconSize;
 }): ReactNode {
-  const { copied, onCopy } = useUserMessageCopy(text, structuredContent, null);
+  const { copying, copied, onCopy } = useUserMessageCopy(
+    text,
+    structuredContent,
+    null,
+  );
 
   return (
     <MessageActionButton
@@ -3152,17 +3016,33 @@ function MessageCopyButton({
       variant="ghost"
       size={size}
       tooltip={false}
-      disabled={false}
+      disabled={copying}
       beforeAccess
       className={undefined}
       onClick={onCopy}
     >
-      {copied ? (
-        <Check className="size-3.5" aria-hidden />
-      ) : (
-        <Copy className="size-3.5" aria-hidden />
-      )}
+      <MessageCopyGlyph copying={copying} copied={copied} />
     </MessageActionButton>
+  );
+}
+
+function MessageCopyGlyph(props: {
+  readonly copying: boolean;
+  readonly copied: boolean;
+}): ReactNode {
+  if (props.copying) {
+    return (
+      <AgentSpinningDots
+        className="size-3.5"
+        testId={undefined}
+        variant={undefined}
+      />
+    );
+  }
+  return props.copied ? (
+    <Check className="size-3.5" aria-hidden />
+  ) : (
+    <Copy className="size-3.5" aria-hidden />
   );
 }
 

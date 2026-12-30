@@ -1,3 +1,13 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
+import {
+  BASE_COUNT,
+  BASE_TOTAL_BYTES,
+} from "@traycer/protocol/common/list-check";
+import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
+import {
+  isListRead,
+  ListReadActivity,
+} from "@traycer/protocol/common/list-read";
 import {
   createSandboxSetupBuildCalls,
   sandboxSetupApprovalSchema,
@@ -134,6 +144,7 @@ import {
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { registerLocalAuthSessionRestore } from "./local-auth-session";
+import { registerSandboxListIpc } from "./sandbox-list-ipc";
 import { registerAuthTokenStoreIpc } from "./auth-token-store-ipc";
 import {
   registerAuthSessionIpc,
@@ -630,6 +641,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
     warn: (message) => log.warn(message),
   });
 
+  registerSandboxListIpc(bridge, config.serverBaseUrl, iapProxyToken);
   const sandboxSetupBuildCalls = createSandboxSetupBuildCalls(
     config.serverBaseUrl,
     iapProxyToken,
@@ -723,12 +735,13 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
 
   bridge.handleInvoke(
     RunnerHostInvoke.listSandboxes,
-    async (_event, bearerToken: unknown) => {
+    async (_event, bearerToken: unknown, read: unknown) => {
       assertString(bearerToken, "listSandboxes.bearerToken");
       return listSandboxesViaHttp(
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
+        isListRead(read) ? read : "desktop-window:user-action",
       );
     },
   );
@@ -1358,6 +1371,7 @@ export function registerAuthIpc(
           const result = await fetchRegisteredHostsUnpinned(
             bridge.options.authnBaseUrl,
             token,
+            "desktop-verify:user-action",
           );
           if (result.kind !== "ok") return null;
           const matches = result.response.hosts.filter(
@@ -1375,9 +1389,30 @@ export function registerAuthIpc(
     },
   );
 
+  // The renderer may read independently of the fleet poll. Its own accepted
+  // raw answer is the only base for that path, never the joined pinned rows.
+  const windowChecks = new ListCheckReader({
+    bytes: BASE_TOTAL_BYTES,
+    count: BASE_COUNT,
+  });
+  const activity = new ListReadActivity((counts) =>
+    log.info("[list reads]", counts),
+  );
+  let generation = 0;
+  let disposed = false;
+  const retireChecks = () => {
+    generation++;
+    windowChecks.clear();
+  };
+  bridge.disposeFns.push(() => {
+    disposed = true;
+    retireChecks();
+    activity.close();
+  });
+
   bridge.handleInvoke(
     RunnerHostInvoke.listRegisteredHosts,
-    async (_event, bearerToken: unknown) => {
+    async (_event, bearerToken: unknown, read: unknown) => {
       assertString(bearerToken, "listRegisteredHosts.bearerToken");
       // Run in main so renderer-origin CORS does not block authn-v3's
       // `GET /api/v3/hosts` (Remote Host Support §7).
@@ -1417,37 +1452,58 @@ export function registerAuthIpc(
           };
         }
       }
+      const label = isListRead(read) ? read : "desktop-window:user-action";
+      const isCurrent = () => !disposed && bridge.authSession.get() === session;
       const result = await fetchRegisteredHostsUnpinned(
         bridge.options.authnBaseUrl,
         bearerToken,
+        label,
+        session.profile
+          ? {
+              reader: windowChecks,
+              // A newer window can publish the shared base without answering
+              // this renderer's request. Its recovery still needs its own GET.
+              deliverSuperseded: true,
+              authority: ["bearer", session.profile.userId, generation],
+              current: isCurrent,
+              fallback: (reason) => {
+                activity.count(label, `fallback-${reason}`, 1);
+                listVolume.note("hosts", "fallbacks");
+              },
+            }
+          : undefined,
       );
-      if (bridge.authSession.get() !== session)
-        return { kind: "network-error" };
-      if (result.kind !== "ok") return result;
-      const isCurrent = (): boolean => bridge.authSession.get() === session;
-      const admitted = await applyHostKeyPinsGuarded(
-        result.response.hosts,
-        isCurrent,
-      );
-      if (!isCurrent()) return { kind: "network-error" };
-      admitted.notify();
-      if (!isCurrent()) return { kind: "network-error" };
-      const hosts = admitted.hosts.filter((host) =>
-        isHostKeyRowAdmitted(
-          host.hostId,
-          host.publicKey,
-          host.pqPublicKey ?? null,
-        ),
-      );
-      return {
-        kind: "ok",
-        response: registeredHostList({
-          hosts,
-          offered: result.response.hosts,
-          changedStaticKeys: admitted.changedStaticKeys,
-          userId: session.profile?.userId,
-        }),
-      };
+      try {
+        if (!isCurrent()) return { kind: "network-error" };
+        if (result.kind !== "ok") return result;
+        const admitted = await applyHostKeyPinsGuarded(
+          result.response.hosts,
+          isCurrent,
+        );
+        if (!isCurrent()) return { kind: "network-error" };
+        admitted.notify();
+        if (!isCurrent()) return { kind: "network-error" };
+        result.candidate?.commit();
+        listVolume.note("hosts", "accepted");
+        const hosts = admitted.hosts.filter((host) =>
+          isHostKeyRowAdmitted(
+            host.hostId,
+            host.publicKey,
+            host.pqPublicKey ?? null,
+          ),
+        );
+        return {
+          kind: "ok",
+          response: registeredHostList({
+            hosts,
+            offered: result.response.hosts,
+            changedStaticKeys: admitted.changedStaticKeys,
+            userId: session.profile?.userId,
+          }),
+        };
+      } finally {
+        result.candidate?.discard();
+      }
     },
   );
 
@@ -1683,6 +1739,7 @@ export function registerAuthIpc(
   );
 
   return registerAuthSessionIpc(bridge, () => {
+    retireChecks();
     retainedStepUpCredential = null;
   });
 }

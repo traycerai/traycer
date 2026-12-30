@@ -346,6 +346,17 @@ describe("Slack's row when whoever connected it has left", () => {
 });
 
 describe("bots that Slack has kept", () => {
+  it("says to remove it when Slack kept one bot", async () => {
+    const read = { ...QUIET, stillInSlack: ["QA Foxglove"] };
+    await mountPage({ slack: SLACK_OFF, read }, "editor", {});
+
+    expect(
+      await screen.findByText(
+        "Still in Slack: QA Foxglove. Remove it in Slack.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("are named in a row with Connect while Slack is disconnected", async () => {
     await mountPage({ slack: SLACK_OFF, read: LEFT }, "editor", {});
 

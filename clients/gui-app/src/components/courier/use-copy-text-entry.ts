@@ -40,6 +40,8 @@ export function useCopyTextEntry(text: string): CourierBubbleMoreEntry {
   });
   return {
     kind: "copy-text",
+    // Plain text is on the clipboard at the press.
+    copying: false,
     copied,
     onCopy: () => {
       copy(text);
