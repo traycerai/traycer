@@ -627,10 +627,11 @@ describe("the canvas bootstrap in a running page", () => {
     Object.defineProperty(element, "getBoundingClientRect", {
       value: () => new DOMRect(0, 0, 100, 20),
     });
+    const watched = { tid: "hero", watchesSight: true };
     page.deliver(request(1, "set-mode", { mode: "edit" }));
     page.flushFrames();
 
-    page.deliver(request(2, "element-box", { tid: "hero" }));
+    page.deliver(request(2, "element-box", watched));
     expect(page.canvasPosts().at(-1)).toMatchObject({
       id: 2,
       result: { box: { width: 100 }, cutOff: false },
@@ -642,9 +643,70 @@ describe("the canvas bootstrap in a running page", () => {
       method: "traycer/canvas/layout",
     });
 
-    page.deliver(request(3, "element-box", { tid: "hero" }));
+    page.deliver(request(3, "element-box", watched));
     expect(page.canvasPosts().at(-1)?.result).toMatchObject({ cutOff: true });
   });
+
+  // The page scrolls it at the app's word, and what the browser saw before then
+  // can still be on its way.
+  it.each(["reveal-element", "keep-element-in-view"])(
+    "goes by what it sees of an element after %s, not by what it saw before",
+    (scroll) => {
+      const page = runCanvasPage(`<p data-tid="hero">hello</p>`);
+      loaded(page);
+      const element = page.window.document.querySelector("p");
+      if (element === null) throw new Error("the page has no paragraph");
+      Object.defineProperty(element, "getBoundingClientRect", {
+        value: () => new DOMRect(0, 0, 100, 20),
+      });
+      // jsdom neither scrolls nor says what is at a point.
+      element.scrollIntoView = () => undefined;
+      page.window.document.elementFromPoint = () => null;
+      const watched = { tid: "hero", watchesSight: true };
+      page.deliver(request(1, "element-box", watched));
+      page.see(element, 0);
+      const seenBefore = page.queueSight(element, 0);
+
+      page.deliver(request(2, scroll, { tid: "hero" }));
+      page.deliver(request(3, "element-box", watched));
+      expect(page.canvasPosts().at(-1)?.result).toMatchObject({
+        cutOff: false,
+      });
+
+      seenBefore();
+      page.deliver(request(4, "element-box", watched));
+      expect(page.canvasPosts().at(-1)?.result).toMatchObject({
+        cutOff: false,
+      });
+    },
+  );
+
+  // What a drawing shows beyond its own box can be in view while the box is not.
+  it.each([
+    { drawing: "overflow: hidden", cutOff: true },
+    { drawing: "overflow: clip; overflow-clip-margin: 8px", cutOff: false },
+  ])(
+    "says whether a shape of a drawing with $drawing is cut off: $cutOff",
+    ({ drawing, cutOff }) => {
+      const page = runCanvasPage(
+        `<svg style="${drawing}"><rect data-tid="shape"/></svg>`,
+      );
+      loaded(page);
+      const svg = page.window.document.querySelector("svg");
+      const shape = page.window.document.querySelector("rect");
+      if (svg === null || shape === null)
+        throw new Error("the page has no drawing");
+      Object.defineProperty(shape, "getBoundingClientRect", {
+        value: () => new DOMRect(0, 0, 100, 20),
+      });
+      const watched = { tid: "shape", watchesSight: true };
+      page.deliver(request(1, "element-box", watched));
+      page.see(svg, 0);
+
+      page.deliver(request(2, "element-box", watched));
+      expect(page.canvasPosts().at(-1)?.result).toMatchObject({ cutOff });
+    },
+  );
 
   it("answers an element-box for a unique marker, and null for a missing or ambiguous one", () => {
     const page = runCanvasPage(MARKUP);

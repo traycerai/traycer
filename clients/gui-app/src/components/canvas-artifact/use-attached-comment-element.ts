@@ -176,7 +176,7 @@ export function useAttachedCommentElement({
       );
       if (locator === null) return CHANGED;
       const [box, element] = await Promise.all([
-        bridge.elementPlace(locator),
+        bridge.elementPlace(locator, { watchesSight: false }),
         bridge.describeElement(locator),
       ]);
       if (

@@ -102,6 +102,8 @@ export interface PaintedBox {
   readonly y: number;
   /** The notice its line shows, "" for none, or `NO_BOX`. */
   readonly notice: string;
+  /** When it was read, by the window's `performance.now()`. */
+  readonly at: number;
 }
 
 interface FrameWindow extends Window {
@@ -126,13 +128,15 @@ export async function recordBox(
         const box = document.querySelector(
           '[data-slot="anchored-draft-popover"]',
         );
+        const at = performance.now();
         if (box === null)
-          return { x: Number.NaN, y: Number.NaN, notice: noBox };
+          return { x: Number.NaN, y: Number.NaN, notice: noBox, at };
         const { x, y } = box.getBoundingClientRect();
         const spans = box.querySelectorAll(":scope > button span");
         return {
           x,
           y,
+          at,
           notice: Array.from(spans)
             .filter(
               (span) =>

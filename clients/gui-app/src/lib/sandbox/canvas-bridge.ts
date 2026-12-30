@@ -168,7 +168,10 @@ export function parseCanvasScroll(value: unknown): CanvasScroll | null {
   };
 }
 export interface CanvasElementBox extends CanvasBox {
-  /** Drawn there, with none of it to see, as in a list scrolled past it. */
+  /**
+   * Drawn there, with none of it to see, as in a list scrolled past it. Said only
+   * of an element whose sight the page watches, once its browser has seen it.
+   */
   readonly isCutOff: boolean;
 }
 

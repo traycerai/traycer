@@ -192,7 +192,10 @@ export function useCommentedInPage({
         if (!hasActed()) shown();
       };
       stopAsking = measureOnLayout(bridge, (isWanted) =>
-        measure(() => bridge.elementPlace(locator), isWanted),
+        measure(
+          () => bridge.elementPlace(locator, { watchesSight: true }),
+          isWanted,
+        ),
       );
       revealing.current = async () => {
         await measure(

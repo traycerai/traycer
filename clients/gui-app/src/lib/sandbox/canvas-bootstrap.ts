@@ -113,23 +113,42 @@ export function canvasBootstrap(
     // Inherited, so what an element with no box contains goes by its own.
     getComputedStyle(element).visibility === "visible" &&
     isVisible(element, { opacityProperty: true });
-  // The elements that the panels around them, or the page's own edge, leave none
-  // of to see, whatever lies on top of them. The browser says so with the next
-  // picture it draws, and a page that is not drawn has to wait for that. Until
-  // then an element is not here: what a reader can see must not be called out of
-  // view.
-  const cutOff = new WeakSet<Element>();
+  // The element the app wants to know the sight of, and whether the panels around
+  // it, or the page's own edge, leave none of it to see, whatever lies on top of
+  // it. The browser says so with the next picture it draws, and a page that is
+  // not drawn has to wait for that. Until then it is not cut off: what a reader
+  // can see must not be called out of view.
+  let sightTarget: Element | null = null;
+  let isTargetCutOff = false;
   const sightObserver = new IntersectionObserver(
     (entries) => {
-      for (const { target, intersectionRatio } of entries)
-        if (intersectionRatio === 0) cutOff.add(target);
-        else cutOff.delete(target);
+      // One that a script has replaced is not in the page to be seen or missed.
+      if (sightTarget?.isConnected !== true) return;
+      const isCutOffNow = entries.at(-1)?.intersectionRatio === 0;
+      if (isCutOffNow === isTargetCutOff) return;
+      isTargetCutOff = isCutOffNow;
       layoutMoved();
     },
     // The second threshold tells an element that only touches the edge from one
     // with some of it in view.
     { root: document, threshold: [0, Number.EPSILON] },
   );
+  const watchSightOf = (element: Element): void => {
+    // What was seen of the one before, or before a scroll, can still be on its way.
+    sightObserver.disconnect();
+    sightObserver.takeRecords();
+    sightTarget = element;
+    isTargetCutOff = false;
+    sightObserver.observe(element);
+  };
+  const clipsItsContent = (drawing: SVGElement): boolean => {
+    const style = getComputedStyle(drawing);
+    return (
+      !style.overflow.includes("visible") &&
+      // Any length but none.
+      !/[1-9]/.test(style.getPropertyValue("overflow-clip-margin"))
+    );
+  };
   const isCutOff = (element: Element): boolean => {
     // What one with no box or size of its own shows can stand anywhere.
     if (!hasOwnBox(element) || !hasSize(rectOf(element))) return false;
@@ -137,9 +156,10 @@ export function canvasBootstrap(
     let boxed = element;
     while (boxed instanceof SVGElement && boxed.ownerSVGElement !== null)
       boxed = boxed.ownerSVGElement;
-    // Asked again, it goes on as it was.
-    sightObserver.observe(boxed);
-    return cutOff.has(boxed);
+    // So can what a drawing shows that does not end at its own box.
+    if (boxed instanceof SVGElement && !clipsItsContent(boxed)) return false;
+    if (boxed !== sightTarget) watchSightOf(boxed);
+    return isTargetCutOff;
   };
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
@@ -642,10 +662,15 @@ export function canvasBootstrap(
       : Array.from(element.querySelectorAll("*")).find(
           (inside) => inside.getClientRects().length > 0,
         );
+  // Scrolled into view, an element is not what the browser last saw of it.
+  const forgetSightOf = (element: Element): void => {
+    if (sightTarget?.contains(element) === true) watchSightOf(sightTarget);
+  };
   const revealElement = (params: Record<string, unknown>) => {
     const element = locate(params);
     if (element === null) return { revealed: false };
     boxedIn(element)?.scrollIntoView({ block: "center", inline: "nearest" });
+    forgetSightOf(element);
     return { revealed: true };
   };
   // Where what scrolls the element starts: a panel around it, or the page.
@@ -699,7 +724,8 @@ export function canvasBootstrap(
     return {
       box: element === null ? null : boxOf(rectOf(element)),
       drawn: element !== null && isDrawn(element),
-      cutOff: element !== null && isCutOff(element),
+      cutOff:
+        params.watchesSight === true && element !== null && isCutOff(element),
     };
   };
   /** Answers with the element's place as that has left it. */
@@ -710,6 +736,7 @@ export function canvasBootstrap(
       scrollIntoClearView(element);
       // That scroll can itself bring a sticky bar to the top.
       scrollIntoClearView(element);
+      forgetSightOf(element);
     }
     return placeOf(params);
   };

@@ -59,10 +59,12 @@ export interface Page {
   /** The browser records a paint entry. */
   readonly paint: () => void;
   /** The browser says how much of an element it was asked to watch is in view. */
-  readonly see: Sight;
+  readonly see: (target: Element, intersectionRatio: number) => void;
+  /** The same, not said until the answer is called. */
+  readonly queueSight: QueueSight;
 }
 
-type Sight = (target: Element, intersectionRatio: number) => void;
+type QueueSight = (target: Element, intersectionRatio: number) => () => void;
 
 /**
  * jsdom has no `PerformanceObserver`. This one hands out paint entries as a
@@ -95,31 +97,49 @@ export function installPaintObserver(window: DOMWindow): () => void {
 }
 
 /**
- * jsdom has no `IntersectionObserver`. It draws nothing either, so this one says
- * how much of an element is in view only when the answer is called.
+ * jsdom has no `IntersectionObserver`. It draws nothing either, so this one
+ * queues how much of an element is in view when asked to, and reports what is
+ * still queued when the answer is called, as a browser does in a later task.
  */
-export function installSightObserver(window: DOMWindow): Sight {
-  type Report = (
-    entries: readonly {
-      readonly target: Element;
-      readonly intersectionRatio: number;
-    }[],
-  ) => void;
-  const watching: { report: Report; targets: Set<Element> }[] = [];
+export function installSightObserver(window: DOMWindow): QueueSight {
+  type Entry = {
+    readonly target: Element;
+    readonly intersectionRatio: number;
+  };
+  type Observed = {
+    readonly report: (entries: readonly Entry[]) => void;
+    readonly targets: Set<Element>;
+    readonly queued: Entry[];
+  };
+  const observers: Observed[] = [];
   Object.defineProperty(window, "IntersectionObserver", {
     value: class {
-      private readonly targets = new Set<Element>();
-      constructor(report: Report) {
-        watching.push({ report, targets: this.targets });
+      private readonly observed: Observed;
+      constructor(report: Observed["report"]) {
+        this.observed = { report, targets: new Set(), queued: [] };
+        observers.push(this.observed);
       }
       observe(target: Element): void {
-        this.targets.add(target);
+        this.observed.targets.add(target);
+      }
+      disconnect(): void {
+        this.observed.targets.clear();
+      }
+      takeRecords(): Entry[] {
+        return this.observed.queued.splice(0);
       }
     },
   });
   return (target, intersectionRatio) => {
-    for (const { report, targets } of watching)
-      if (targets.has(target)) report([{ target, intersectionRatio }]);
+    const watching = observers.filter(({ targets }) => targets.has(target));
+    for (const { queued } of watching)
+      queued.push({ target, intersectionRatio });
+    return () => {
+      for (const { report, queued } of watching) {
+        const entries = queued.splice(0);
+        if (entries.length > 0) report(entries);
+      }
+    };
   };
 }
 
@@ -153,7 +173,7 @@ export function runComposedPage(composed: string): Page {
       this.record.observed.delete(target);
     }
   };
-  const see = installSightObserver(window);
+  const queueSight = installSightObserver(window);
   const paint = installPaintObserver(window);
   // The page's frames are driven by the test, not a clock.
   const frames: FrameRequestCallback[] = [];
@@ -194,7 +214,8 @@ export function runComposedPage(composed: string): Page {
     deliverFrom: dispatchFrom,
     observers,
     paint,
-    see,
+    see: (target, intersectionRatio) => queueSight(target, intersectionRatio)(),
+    queueSight,
     flushFrames: () => {
       for (const frame of frames.splice(0)) frame(0);
     },

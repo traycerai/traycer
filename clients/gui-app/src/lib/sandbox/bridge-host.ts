@@ -723,11 +723,18 @@ export class SandboxBridgeHost {
     );
   }
 
-  /** `null` where the page gives no answer, which says nothing of the element. */
+  /**
+   * `null` where the page gives no answer, which says nothing of the element.
+   * With `watchesSight` the page also watches, of the one element last asked
+   * about that way, whether any of it is to be seen.
+   */
   elementPlace(
     locator: CanvasElementLocator,
+    { watchesSight }: { readonly watchesSight: boolean },
   ): Promise<CanvasElementPlace | null> {
-    return this.canvasRequest("element-box", locator).then(parseElementPlace);
+    return this.canvasRequest("element-box", { ...locator, watchesSight }).then(
+      parseElementPlace,
+    );
   }
 
   revealElement(locator: CanvasElementLocator): Promise<boolean> {

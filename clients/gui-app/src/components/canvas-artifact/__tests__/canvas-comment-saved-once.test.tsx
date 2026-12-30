@@ -345,7 +345,12 @@ describe("a canvas comment whose page is told of as it is saved", () => {
     });
     const asked = () => shown[0].elementPlace.mock.calls;
 
-    await waitFor(() => expect(asked().at(-1)).toEqual([{ tid: "written-1" }]));
+    await waitFor(() =>
+      expect(asked().at(-1)).toEqual([
+        { tid: "written-1" },
+        { watchesSight: true },
+      ]),
+    );
     expect(box().dataset.subject).toBeUndefined();
   });
 

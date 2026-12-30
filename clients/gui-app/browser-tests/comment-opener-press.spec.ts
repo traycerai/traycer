@@ -16,6 +16,11 @@ import {
   recordNotices,
   SELECT_AGAIN,
 } from "./support/comment-line.ts";
+import {
+  clipDrawing,
+  drawInstead,
+  SHAPES_BEYOND_THEIR_DRAWING,
+} from "./support/drawn-shapes.ts";
 import { fixture, pageDrawn } from "./support/fixtures.ts";
 import {
   holdAnswers,
@@ -1353,6 +1358,147 @@ test("does not say out of view of a shape its list is scrolled past while some o
 
   await expect.poll(says).toEqual(IN_VIEW);
   expect(await seenAtMiddle(page, "#shape")).toBe(false);
+});
+
+for (const shape of SHAPES_BEYOND_THEIR_DRAWING)
+  test(`does not say out of view, on a page, of a shape ${shape.shape}, while its drawing is out of its list`, async ({
+    page,
+  }) => {
+    await commentOn(page, "#top");
+    const top = pageFrame(page).locator('[data-tid="top"]');
+    await drawInstead(top, shape);
+    const says = (): Promise<LineSays> => lineSays(draftBox(page));
+    // As a drawing that ends at its box it is cut off, and said to be.
+    await clipDrawing(top, "hidden");
+    await expect.poll(says).toEqual(NOT_SHOWN);
+
+    await clipDrawing(top, "visible");
+
+    await expect.poll(says).toEqual(IN_VIEW);
+  });
+
+interface Rewrites {
+  layouts: number;
+  isDone: boolean;
+}
+
+interface RewriteWindow extends Window {
+  __rewrites?: Rewrites;
+}
+
+/**
+ * Has a script write the element with `tid` anew `times` over, under the same id
+ * and as it was, and the app measure each new one. Answers how often the page
+ * said its layout had changed meanwhile, and how often the comment's line asked
+ * after the element.
+ */
+async function rewriteElement(
+  page: Page,
+  tid: string,
+  times: number,
+): Promise<{ readonly layouts: number; readonly askedByLine: number }> {
+  await page.evaluate(() => {
+    const rewrites = { layouts: 0, isDone: false };
+    Object.assign(window, { __rewrites: rewrites });
+    window.addEventListener(
+      "message",
+      (
+        event: MessageEvent<{
+          readonly method?: unknown;
+          readonly rewrite?: "start" | "next" | "done";
+        } | null>,
+      ) => {
+        const { method, rewrite } = event.data ?? {};
+        if (method === "traycer/canvas/layout") rewrites.layouts += 1;
+        if (rewrite === "start") rewrites.layouts = 0;
+        // The app asks again at once, rather than at its next poll.
+        if (rewrite === "next") window.dispatchEvent(new Event("resize"));
+        if (rewrite === "done") rewrites.isDone = true;
+      },
+    );
+  });
+  const askedByLine = await pageFrame(page)
+    .locator("html")
+    .evaluate(
+      async (_, [id, count]) => {
+        let byLine = 0;
+        let heard = (): void => undefined;
+        window.addEventListener(
+          "message",
+          (
+            event: MessageEvent<{
+              readonly method?: unknown;
+              readonly params?: {
+                readonly tid?: unknown;
+                readonly watchesSight?: unknown;
+              };
+            } | null>,
+          ) => {
+            const { method, params } = event.data ?? {};
+            if (method !== "traycer/canvas/element-box" || params?.tid !== id)
+              return;
+            if (params.watchesSight === true) byLine += 1;
+            heard();
+          },
+        );
+        // Long enough for what the browser sees of an element to be said.
+        const drawn = async (): Promise<void> => {
+          for (let frame = 0; frame < 4; frame += 1)
+            await new Promise(requestAnimationFrame);
+        };
+        await drawn();
+        window.parent.postMessage({ rewrite: "start" }, "*");
+        for (let written = 0; written < count; written += 1) {
+          const element = document.querySelector(`[data-tid="${id}"]`);
+          const asked = new Promise<void>((resolve) => {
+            heard = resolve;
+          });
+          element?.replaceWith(element.cloneNode(true));
+          window.parent.postMessage({ rewrite: "next" }, "*");
+          await asked;
+          await drawn();
+        }
+        window.parent.postMessage({ rewrite: "done" }, "*");
+        return byLine;
+      },
+      [tid, times] as const,
+    );
+  await page.waitForFunction(
+    () => (window as RewriteWindow).__rewrites?.isDone === true,
+  );
+  const layouts = await page.evaluate(
+    () => (window as RewriteWindow).__rewrites?.layouts ?? Number.NaN,
+  );
+  return { layouts, askedByLine };
+}
+
+const REWRITES = 30;
+
+// A page's script can write an element anew many times over, where it was and as
+// big. A word about its layout each time would have the app measure all it has
+// on the page again, for nothing.
+test("has a page say nothing of its layout as an element with a saved comment is written anew where it was", async ({
+  page,
+}) => {
+  await open(page);
+  await pressComments(page, true);
+  await expect(page.locator("[data-comment-pin]").first()).toBeVisible();
+
+  const { layouts } = await rewriteElement(page, "top", REWRITES);
+
+  expect(layouts).toBe(0);
+});
+
+test("has a page say nothing of its layout as the element of an open comment is written anew, in view", async ({
+  page,
+}) => {
+  await commentOn(page, "#top");
+
+  const { layouts, askedByLine } = await rewriteElement(page, "top", REWRITES);
+
+  expect(layouts).toBe(0);
+  expect(askedByLine).toBeGreaterThanOrEqual(REWRITES);
+  expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
 });
 
 // What an element with no box, or no size, of its own shows can stand anywhere,
