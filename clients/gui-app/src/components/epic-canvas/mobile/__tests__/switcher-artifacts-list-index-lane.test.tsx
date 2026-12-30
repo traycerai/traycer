@@ -350,9 +350,10 @@ describe("the phone artifact category on the index lane", () => {
         },
       });
     });
-    expect(
-      screen.getByText("Waiting spec").closest('[role="status"]'),
-    ).not.toBeNull();
+    const row = screen.getByRole("treeitem", { name: "Waiting spec" });
+    expect(within(row).getByRole("status").textContent).toContain(
+      "Waiting spec",
+    );
   });
 
   it("keeps the warm whole-list rows and their actions when the task status is held", async () => {

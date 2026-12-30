@@ -17,6 +17,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { useDroppable } from "@dnd-kit/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -548,9 +549,10 @@ describe("the child index on the index lane: order and writes in flight", () => 
         },
       });
     });
-    expect(
-      screen.getByText("Waiting child").closest('[role="status"]'),
-    ).not.toBeNull();
+    const index = screen.getByTestId("artifact-child-index");
+    expect(within(index).getByRole("status").textContent).toContain(
+      "Waiting child",
+    );
   });
 
   it("is read updated descending whatever order the sidebar shows the task in", async () => {

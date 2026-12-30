@@ -1211,15 +1211,17 @@ export function artifactDestinationLags(
   cache: ArtifactPageCache,
   parentId: string | null,
   committedSeq: number,
+  folderPath: string,
 ): boolean {
   for (const level of cache.levels.values()) {
     const position = level.key.position;
+    if (position.kind === "folder" && position.path !== folderPath) continue;
+    const parent = position.kind === "folder" ? position.parent : position;
     const destination =
-      position.kind === "root"
+      parent.kind === "root"
         ? parentId === null
-        : position.kind === "artifact" && position.artifactId === parentId;
-    if (!destination) continue;
-    if (level.revision.published < committedSeq) return true;
+        : parent.artifactId === parentId;
+    if (destination && level.revision.published < committedSeq) return true;
   }
   return false;
 }

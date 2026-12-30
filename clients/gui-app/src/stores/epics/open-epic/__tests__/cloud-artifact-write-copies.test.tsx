@@ -1167,6 +1167,45 @@ it("draws an acknowledged move as soon as its cached destination is reopened", a
   );
 });
 
+it("draws a moved artifact when its cached path folder is reopened before it publishes", async () => {
+  const t = task([
+    { id: "parent" },
+    { id: "existing", parentId: "parent", relativePath: "docs/existing.md" },
+    { id: "remaining", relativePath: "docs/remaining.md" },
+    { id: "moved", relativePath: "docs/moved.md" },
+  ]);
+  const rootDocs = artifactIndexFolderKey({ kind: "root" }, "docs");
+  const targetDocs = artifactIndexFolderKey(
+    { kind: "artifact", artifactId: "parent" },
+    "docs",
+  );
+  const opened = await sidebar(t, [rootDocs, "parent", targetDocs]);
+  expect(opened.row("existing")?.id).toBe("existing");
+  expect(opened.row("moved")?.id).toBe("moved");
+  opened.unmount();
+
+  const collapsed = await sidebar(t, [rootDocs, "parent"]);
+  const sequence = await t.change("moved", {
+    kind: "reparent-artifact",
+    parentId: "parent",
+  });
+  await t.publish(sequence);
+  await t.settle();
+  expect(t.accepted).toBe(sequence);
+  expect(collapsed.row("moved")).toBeUndefined();
+  expect(collapsed.row("remaining")?.id).toBe("remaining");
+  collapsed.unmount();
+
+  const reopened = mountSidebar(t, [rootDocs, "parent", targetDocs]);
+  expect(reopened.rows().filter(({ id }) => id === "moved")).toHaveLength(1);
+  await reopened.window(0, 30);
+  await t.settle();
+  expect(reopened.rows().filter(({ id }) => id === "moved")).toHaveLength(1);
+  expect(t.handle.store.getState().indexWrites.awaitingPublication.size).toBe(
+    0,
+  );
+});
+
 it("clears a waiting create on a numbered delete before its destination publishes", async () => {
   const t = task([{ id: "folder" }, { id: "existing", parentId: "folder" }]);
   const before = await sidebar(t, ["folder"]);

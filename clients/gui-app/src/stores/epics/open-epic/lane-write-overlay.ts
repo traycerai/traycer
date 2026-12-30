@@ -140,6 +140,8 @@ interface LaneWrite {
   /** `null` while the baseline waits on the pin's first live answer. */
   mutation: LaneMutation | null;
   readonly baselinePublication: number | null;
+  /** The moved artifact's folder at the baseline, kept while its pin rereads. */
+  folderPath: string | null;
   /** Whether the queue's outcome is unknown, drawn as answered meanwhile. */
   unknownOutcome: boolean;
   timer: RuntimeTimer | null;
@@ -309,6 +311,7 @@ export interface LaneWriteOverlaySources {
   readonly destinationLags?: (
     parentId: string | null,
     committedSeq: number,
+    folderPath: string,
   ) => boolean;
   readonly scheduler: RuntimeScheduler;
   /** Called with {@link LaneWriteOverlay.writes} whenever it changes. */
@@ -589,7 +592,12 @@ export function createLaneWriteOverlay(
         allCopiesCover(move.baseline, committedSeq)) &&
         (move.parentId === null ||
           allCopiesCover(move.parentId, committedSeq)) &&
-        sources.destinationLags?.(move.parentId, committedSeq) !== true)
+        sources.destinationLags?.(
+          move.parentId,
+          committedSeq,
+          write.folderPath ??
+            plainFolderPath(movePin(write)?.artifact.relativePath ?? null),
+        ) !== true)
     );
   }
 
@@ -606,7 +614,10 @@ export function createLaneWriteOverlay(
       return;
     const identity = previous?.identity ?? lane.identity;
     const key = chainKeyOf(intent, authorityEpoch);
-    const baselinePublication = previous?.baselinePublication ?? null;
+    const { baselinePublication, folderPath } = previous ?? {
+      baselinePublication: null,
+      folderPath: null,
+    };
     const mutation = receiptMutation(
       key,
       previous?.mutation ?? receivedMutation(commandId, intent, lane.baseline),
@@ -619,6 +630,7 @@ export function createLaneWriteOverlay(
       identity,
       mutation: mutation === null ? null : { ...mutation, landed: true },
       baselinePublication,
+      folderPath,
       unknownOutcome: false,
       timer: null,
       committedSeq,
@@ -740,6 +752,8 @@ export function createLaneWriteOverlay(
     if (write.identity !== null && !sameLaneIdentity(write.identity, identity))
       return false;
     write.identity = identity;
+    if (write.intent.kind === "reparent-artifact")
+      write.folderPath = plainFolderPath(row.relativePath);
     write.mutation = laneMutation(
       commandId,
       write.intent,
@@ -1238,8 +1252,11 @@ export function createLaneWriteOverlay(
     return (
       records.listedArtifact(id) !== null ||
       (artifactPublicationCovers(publishedSequence, receipt.committedSeq) &&
-        sources.destinationLags?.(receipt.parentId, receipt.committedSeq) !==
-          true)
+        sources.destinationLags?.(
+          receipt.parentId,
+          receipt.committedSeq,
+          "",
+        ) !== true)
     );
   }
 
@@ -1499,6 +1516,10 @@ export function createLaneWriteOverlay(
             authorityEpoch,
             identity: gathered.identity,
             baselinePublication,
+            folderPath:
+              intent.kind === "reparent-artifact" && sourceRow !== null
+                ? plainFolderPath(sourceRow.relativePath)
+                : null,
             mutation:
               baseline === null
                 ? null
@@ -1551,6 +1572,7 @@ export function createLaneWriteOverlay(
         authorityEpoch,
         identity: lane.identity,
         baselinePublication: null,
+        folderPath: null,
         mutation: laneMutation(commandId, intent, lane.baseline.value),
         unknownOutcome: false,
         timer: null,
