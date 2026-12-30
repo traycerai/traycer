@@ -275,14 +275,6 @@ export async function wheelsDelivered(
 const NO_EARLY_MAIN_FRAMES = "--disable-main-frame-before-activation";
 
 /**
- * Chrome can stop drawing a page for good without this. The thread that paints
- * a tile also lends itself to the garbage collector, and now and then it never
- * comes back to the next tile. No frame follows, though the page still answers.
- * With one thread the collector borrows none.
- */
-const COLLECT_ON_THE_PAGE_THREAD = "--js-flags=--single-threaded-gc";
-
-/**
  * How every test's Chrome starts, with a spec's extra command-line flags for a
  * `test.use({ launchOptions })`. That REPLACES the config's `launchOptions`
  * (Playwright merges options one level deep), so a spec that wrote its own
@@ -291,7 +283,7 @@ const COLLECT_ON_THE_PAGE_THREAD = "--js-flags=--single-threaded-gc";
  */
 export function chromeLaunchOptions(args: readonly string[]): LaunchOptions {
   const chromeBin = process.env.CHROME_BIN;
-  const all = [NO_EARLY_MAIN_FRAMES, COLLECT_ON_THE_PAGE_THREAD, ...args];
+  const all = [NO_EARLY_MAIN_FRAMES, ...args];
   return chromeBin === undefined
     ? { args: all }
     : { args: all, executablePath: chromeBin };
