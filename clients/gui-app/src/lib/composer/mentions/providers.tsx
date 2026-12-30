@@ -57,6 +57,7 @@ import {
   worktreeIcon,
 } from "./mention-entry-display";
 import {
+  labelHoldsWords,
   rankRootSearchEntries,
   type RankedRootSearch,
 } from "./root-search-ranking";
@@ -1789,7 +1790,8 @@ function rankedChatSuggestionEntries(
 /**
  * Rows the Task's panel already orders (Bots, Threads): best label match
  * first, and at equal match the panel's own order, so an empty query lists
- * them exactly as the panel does.
+ * them exactly as the panel does. A label holding every word of the query, in
+ * any order, matches ahead of one that only resembles it.
  */
 function listedSuggestionEntries(
   entries: ReadonlyArray<EpicChatMentionEntry>,
@@ -1797,9 +1799,13 @@ function listedSuggestionEntries(
 ): ReadonlyArray<MentionMenuEntry> {
   if (context.currentEpicId === null) return EMPTY_MENU_ENTRIES;
   const normalizedQuery = context.query.trim().toLowerCase();
+  const words = normalizedQuery.split(/\s+/);
   return entries
     .flatMap((entry, index) => {
       const score = scoreLabelAndId(entry.label, entry.chatId, normalizedQuery);
+      if (labelHoldsWords(entry.label, words)) {
+        return [{ entry, score: Math.min(score ?? 300, 300), index }];
+      }
       if (score === null) return [];
       return [{ entry, score, index }];
     })
