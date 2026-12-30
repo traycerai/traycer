@@ -4,7 +4,9 @@ export type ConnectionTiming = Partial<Record<Boundary, number>> & {
   settingsWireMs?: number;
   settingsAnswerMs?: number;
 };
-const firstSettings = new WeakMap<ConnectionTiming, object>();
+// A timing record can outlive the RPC and its entire session.
+const requestTokens = new WeakMap<object, symbol>();
+const firstSettings = new WeakMap<ConnectionTiming, symbol>();
 const watching = new Map<string, Map<ConnectionTiming, number>>();
 
 export function observeConnectionTiming(
@@ -16,6 +18,7 @@ export function observeConnectionTiming(
   entries.set(timing, start);
   watching.set(hostId, entries);
   return () => {
+    firstSettings.delete(timing);
     entries.delete(timing);
     if (!entries.size) watching.delete(hostId);
   };
@@ -39,8 +42,18 @@ export function settingsBoundary(
   if (!entries) return;
   const now = Date.now();
   for (const [timing, start] of entries) {
-    if (key === "settingsWireMs" && !firstSettings.has(timing))
-      firstSettings.set(timing, request);
-    if (firstSettings.get(timing) === request) timing[key] ??= now - start;
+    if (key === "settingsWireMs" && timing.settingsWireMs === undefined) {
+      const token = requestTokens.get(request) ?? Symbol();
+      requestTokens.set(request, token);
+      firstSettings.set(timing, token);
+      timing.settingsWireMs = now - start;
+    } else if (
+      key === "settingsAnswerMs" &&
+      firstSettings.has(timing) &&
+      firstSettings.get(timing) === requestTokens.get(request)
+    ) {
+      timing.settingsAnswerMs = now - start;
+      firstSettings.delete(timing);
+    }
   }
 }
