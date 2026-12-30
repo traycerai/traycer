@@ -300,6 +300,41 @@ describe("focused chat draft-text flush", () => {
     },
   );
 
+  it.each(["records", "block deltas"])(
+    "keeps new blocks and browser text on the next frame when plain text follows in the same batch with %s",
+    (path) => {
+      const { handle, state, send } =
+        path === "records" ? openRecordFocused() : openSeatedFocused();
+      const tracker = trackRedraws(handle.store, "transcript");
+      const piece = (
+        delta: string,
+        stamp: { browserSession?: typeof BROWSER },
+      ) =>
+        send({
+          type: "text.delta",
+          blockId: "b",
+          timestamp: ts++,
+          delta,
+          ...stamp,
+        });
+
+      step(() => {
+        piece("0", {});
+        piece("1", {});
+      });
+      expect(tracker.count()).toBe(1);
+
+      step(() => {
+        piece("2", { browserSession: BROWSER });
+        piece("3", {});
+      });
+      expect(tracker.count()).toBe(2);
+
+      step(() => piece("4", {}));
+      expect(blockText(state(), "b", "text")).toBe("01234");
+    },
+  );
+
   it("drains waiting draft text immediately in order on tool_call.started and text.completed", () => {
     const { callbacks, state } = openSeatedFocused();
     text(callbacks, "t-1", "A");
