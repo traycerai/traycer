@@ -115,20 +115,18 @@ function assignJsonProperty(
 function returnedMirrorFields(value: unknown) {
   const row = parseJsonRecord(value);
   if (!row) return {};
-  const { draftId, hostId, storeId, revision, submittedAt } = row;
+  const { draftId, hostId, storeId, revision } = row;
   if (
     typeof draftId !== "string" ||
     typeof hostId !== "string" ||
     typeof storeId !== "string" ||
     typeof revision !== "number" ||
     !Number.isSafeInteger(revision) ||
-    revision <= 0 ||
-    typeof submittedAt !== "number" ||
-    !Number.isFinite(submittedAt)
+    revision <= 0
   )
     return {};
   return {
-    returnedMirror: { draftId, hostId, storeId, revision, submittedAt },
+    returnedMirror: { draftId, hostId, storeId, revision },
   };
 }
 

@@ -167,7 +167,6 @@ export interface PerWindowLandingDraft {
     readonly hostId: string;
     readonly storeId: string;
     readonly revision: number;
-    readonly submittedAt: number;
   };
   readonly mirrorOutstanding?: LandingMirrorSave;
   readonly keepSubmittedContent?: true;

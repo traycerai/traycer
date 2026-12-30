@@ -17,8 +17,7 @@ function returnedMirrorFields(record: PendingLandingReturnRecord) {
     !source ||
     !sent ||
     sent.accountId !== record.accountId ||
-    sent.hostId !== record.raw.sourceMirrorHostId ||
-    typeof record.raw.createdAt !== "number"
+    sent.hostId !== record.raw.sourceMirrorHostId
   )
     return {};
   const { storeId, expectedRevision } = sent.landing;
@@ -29,7 +28,6 @@ function returnedMirrorFields(record: PendingLandingReturnRecord) {
       hostId: sent.hostId,
       storeId,
       revision: expectedRevision,
-      submittedAt: record.raw.createdAt,
     },
   };
 }

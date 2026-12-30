@@ -24,6 +24,7 @@ import {
 import { parseJsonValue } from "../../../ipc-contracts/window-state-parsers";
 import type {
   PerWindowLandingDraft,
+  PerWindowStatePatch,
   PerWindowStateUpdateAcknowledgement,
 } from "../../../ipc-contracts/window-types";
 import { DesktopAuthSession } from "../../auth/desktop-auth-session";
@@ -204,6 +205,8 @@ export interface World {
   /** The landing handoff through main's removal of its source: the renderer holds its token. */
   tryRemove(): Promise<unknown>;
   writeThird(row: PerWindowLandingDraft): Promise<void>;
+  writeWriter(patch: PerWindowStatePatch): Promise<void>;
+  removeReturnedSource(row: PerWindowLandingDraft): Promise<boolean>;
   thirdDrafts(): readonly PerWindowLandingDraft[];
   openSibling(): Promise<void>;
   closeSibling(): Promise<void>;
@@ -398,6 +401,24 @@ async function loadWorld(
     await bind(THIRD);
     await write(THIRD, row);
   };
+  const writeWriter = async (patch: PerWindowStatePatch) => {
+    const writing = windows.update(WRITER, {
+      ...patch,
+      landingAdmissionId: admission(),
+    });
+    await store.flush();
+    await writing;
+  };
+  const removeReturnedSource = (row: PerWindowLandingDraft) =>
+    windows.removeStagedLandingDraft(
+      PENDING_ID,
+      WRITER,
+      ACCOUNT,
+      admission(),
+      REVISION,
+      row,
+      () => true,
+    );
   const tryRemove = async (): Promise<unknown> => {
     const savingOwner = windows.update(WRITER, {
       landingAdmissionId: admission(),
@@ -477,6 +498,8 @@ async function loadWorld(
   return {
     landingSends,
     writeThird,
+    writeWriter,
+    removeReturnedSource,
     thirdDrafts: () => windows.get(THIRD).landingDrafts,
     async reload() {
       await stop();
