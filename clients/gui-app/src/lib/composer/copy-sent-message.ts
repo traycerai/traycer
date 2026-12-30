@@ -79,8 +79,12 @@ export async function copySentMessage(
 ): Promise<SentMessageCopy> {
   const { content, plainText } = args;
   endOlderCopy();
+  let laterCopyPressed = false;
   const replaced = new Promise<"replaced">((resolve) => {
-    endOlderCopy = () => resolve("replaced");
+    endOlderCopy = () => {
+      laterCopyPressed = true;
+      resolve("replaced");
+    };
   });
   if (content === null) {
     await navigator.clipboard.writeText(plainText);
@@ -108,7 +112,10 @@ export async function copySentMessage(
     const images = await Promise.race([fetching, replaced]);
     if (images === "replaced") return { kind: "replaced" };
     if (front.left()) return { kind: "images-skipped" };
-    return await followWithImages(images, plainText);
+    return await followWithImages(images, plainText, {
+      laterCopyPressed: () => laterCopyPressed,
+      leftFront: front.left,
+    });
   } finally {
     front.stop();
   }
@@ -121,10 +128,18 @@ export async function copySentMessage(
 async function followWithImages(
   images: FetchedImages,
   plainText: string,
+  since: {
+    readonly laterCopyPressed: () => boolean;
+    readonly leftFront: () => boolean;
+  },
 ): Promise<SentMessageCopy> {
   try {
     const held = await readClipboardText();
-    if (!sameLines(held, plainText)) return { kind: "replaced" };
+    // Asked again: the look took a moment of its own.
+    if (since.laterCopyPressed() || !sameLines(held, plainText)) {
+      return { kind: "replaced" };
+    }
+    if (since.leftFront()) return { kind: "images-skipped" };
     if (images.arrived > 0) {
       await writeComposerContentToClipboard({
         content: images.content,

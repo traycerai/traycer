@@ -44,6 +44,8 @@ class FakeClipboard {
   reads = 0;
   refusesReads = false;
   refusesRichWrites = false;
+  /** While set, a look at the clipboard is answered only once it resolves. */
+  lookAnswered = Promise.resolve();
 
   write(items: ReadonlyArray<FakeClipboardItem>): Promise<void> {
     if (this.refusesRichWrites) {
@@ -65,7 +67,7 @@ class FakeClipboard {
   readText(): Promise<string> {
     this.reads += 1;
     if (this.refusesReads) return Promise.reject(new Error("not allowed"));
-    return this.plain;
+    return this.lookAnswered.then(() => this.plain);
   }
 
   async content(): Promise<JsonContent | null> {
@@ -315,6 +317,55 @@ describe("copySentMessage", () => {
       expect(await clipboard.content()).toEqual(WITHOUT_IMAGES);
     },
   );
+
+  it("writes no more when a later copy of the same text is pressed during the look", async () => {
+    const newerContent = message(image("newer", BYTES_A));
+    const look = Promise.withResolvers<void>();
+    clipboard.lookAnswered = look.promise;
+    const reads = heldReads();
+    const older = copySentMessage({
+      content: HASH_ONLY,
+      plainText: PLAIN_TEXT,
+      resolveImageBytes: reads.resolveImageBytes,
+      textFirst: true,
+    });
+    reads.answerAll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clipboard.reads).toBe(1);
+    await copySentMessage({
+      content: newerContent,
+      plainText: PLAIN_TEXT,
+      resolveImageBytes: () => Promise.resolve(null),
+      textFirst: true,
+    });
+
+    look.resolve();
+
+    expect(await older).toEqual({ kind: "replaced" });
+    expect(await clipboard.content()).toEqual(newerContent);
+  });
+
+  it("writes no more when the window is left during the look", async () => {
+    const look = Promise.withResolvers<void>();
+    clipboard.lookAnswered = look.promise;
+    const reads = heldReads();
+    const copying = copySentMessage({
+      content: HASH_ONLY,
+      plainText: PLAIN_TEXT,
+      resolveImageBytes: reads.resolveImageBytes,
+      textFirst: true,
+    });
+    reads.answerAll();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clipboard.reads).toBe(1);
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    window.dispatchEvent(new Event("blur"));
+
+    look.resolve();
+
+    expect(await copying).toEqual({ kind: "images-skipped" });
+    expect(await clipboard.content()).toEqual(WITHOUT_IMAGES);
+  });
 
   it("still puts the images in after focus moved into a frame of the window", async () => {
     const reads = heldReads();
