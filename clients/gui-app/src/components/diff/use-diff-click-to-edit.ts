@@ -186,6 +186,7 @@ export function useDiffClickToEdit(props: {
           lineNumber: token.lineNumber,
           character: resolveTokenCaretCharacter({
             clientX: event.clientX,
+            clientY: event.clientY,
             lineCharEnd: token.lineCharEnd,
             lineCharStart: token.lineCharStart,
             tokenElement: token.tokenElement,
@@ -227,6 +228,7 @@ export function useDiffClickToEdit(props: {
           lineNumber: token.lineNumber,
           character: resolveTokenCaretCharacter({
             clientX: event.clientX,
+            clientY: event.clientY,
             lineCharEnd: token.lineCharEnd,
             lineCharStart: token.lineCharStart,
             tokenElement: token.tokenElement,
