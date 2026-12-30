@@ -262,7 +262,12 @@ const MAC_PLACE_READS = [
   "environment.host.read",
 ] as const;
 
-type ReviewRoute = "personal_to_team" | "team_to_team" | "team_to_personal";
+type ReviewRoute =
+  | "personal_to_local"
+  | "team_to_local"
+  | "personal_to_team"
+  | "team_to_team"
+  | "team_to_personal";
 
 /**
  * The account's computers (the Mac, which serves the app, and D) and its
@@ -280,6 +285,7 @@ export function mountShell(
     release: () => void;
   };
   readonly refresh: () => Promise<void>;
+  readonly readPlacement: () => Promise<void>;
   readonly installVerdict: (read: (url: URL) => unknown) => void;
   readonly retryVerdict: () => Promise<void>;
   readonly holdBinding: () => Deferred;
@@ -343,13 +349,15 @@ export function mountShell(
   let personalOverrideMove = false;
   let personalOverrideCommitted = false;
   let stale = false;
+  const fromPersonal = () =>
+    review === "personal_to_team" || review === "personal_to_local";
   const snapshot = () =>
     makeEffectiveSnapshot({
       hostId: WINDOW_HOST_ID,
       hostOs: "macos",
-      bindingKind: review === "personal_to_team" ? "personal" : "team",
-      environmentId: review === "personal_to_team" ? PERSONAL_ENV : TEAM_ID,
-      teamId: review === "personal_to_team" ? null : TEST_TEAM_A_ID,
+      bindingKind: fromPersonal() ? "personal" : "team",
+      environmentId: fromPersonal() ? PERSONAL_ENV : TEAM_ID,
+      teamId: fromPersonal() ? null : TEST_TEAM_A_ID,
       detectedPathVersions: {},
       declarative: { variables: { SOURCE: stale ? "first" : "current" } },
     });
@@ -369,6 +377,14 @@ export function mountShell(
       // The host restarts at the commit. Its directory and the account's
       // old lists can remain visible through the refresh that follows.
       machine.restart = deferred();
+      if (review === "personal_to_local" || review === "team_to_local") {
+        return {
+          outcome: "conflict",
+          reason: "owed",
+          newEnvironmentId: null,
+          newSharingGeneration: 3,
+        };
+      }
       if (review === "team_to_personal") {
         members.set(PERSONAL_ENV, [WINDOW_HOST_ID, OTHER_HOST_ID]);
         if (personalOverrideMove) {
@@ -496,7 +512,8 @@ export function mountShell(
             sharingGeneration: null,
             environmentId: null,
             owner:
-              machine.restart !== null && route !== "team_to_personal"
+              machine.restart !== null &&
+              (route === "personal_to_team" || route === "team_to_team")
                 ? { kind: "team", id: TEST_TEAM_B_ID, name: "Team U" }
                 : { kind: "user", id: "user-me" },
           },
@@ -512,6 +529,30 @@ export function mountShell(
             path.endsWith("/move-acceptances")
           ) {
             const source = snapshot();
+            const toLocal =
+              route === "personal_to_local" || route === "team_to_local";
+            const destination = () =>
+              route === "team_to_personal"
+                ? makeCloudSnapshot({
+                    environmentId: PERSONAL_ENV,
+                    hostCount: personalOverrideMove ? 1 : 0,
+                    items: personalOverrideMove
+                      ? [
+                          {
+                            kind: "variable",
+                            key: "SOURCE",
+                            os: "any",
+                            value: { value: "different" },
+                          },
+                        ]
+                      : [],
+                  })
+                : makeCloudSnapshot({
+                    kind: "team",
+                    teamId: TEST_TEAM_B_ID,
+                    environmentId: OTHER_TEAM_ID,
+                    label: "Team U",
+                  });
             const { response } = buildServerMovePlanResponse({
               planIndex: 1,
               hostId: WINDOW_HOST_ID,
@@ -519,34 +560,12 @@ export function mountShell(
               sourceHostOs: "macos",
               direction: route,
               sourceEnvironmentId: source.environmentId,
-              sourceEnvironmentLabel:
-                route === "personal_to_team" ? "Personal" : "Team T",
+              sourceEnvironmentLabel: fromPersonal() ? "Personal" : "Team T",
               sourceTeamId: source.teamId ?? null,
               sourceSnapshot: source,
               skills: { before: [], after: [] },
               storedSourceTeamSnapshot: null,
-              destSnapshot:
-                route === "team_to_personal"
-                  ? makeCloudSnapshot({
-                      environmentId: PERSONAL_ENV,
-                      hostCount: personalOverrideMove ? 1 : 0,
-                      items: personalOverrideMove
-                        ? [
-                            {
-                              kind: "variable",
-                              key: "SOURCE",
-                              os: "any",
-                              value: { value: "different" },
-                            },
-                          ]
-                        : [],
-                    })
-                  : makeCloudSnapshot({
-                      kind: "team",
-                      teamId: TEST_TEAM_B_ID,
-                      environmentId: OTHER_TEAM_ID,
-                      label: "Team U",
-                    }),
+              destSnapshot: toLocal ? null : destination(),
               isThisHost: true,
               sourceOnline: true,
             });
@@ -608,6 +627,19 @@ export function mountShell(
       });
       return old;
     },
+    readPlacement: () =>
+      act(async () => {
+        await harness.queryClient.refetchQueries({
+          predicate: (query) =>
+            MAC_PLACE_READS.some((method) =>
+              hostQueryKeys.matchesMethodOnAnyHost(query.queryKey, method),
+            ) ||
+            hostQueryKeys.matchesMethodOnAnyHost(
+              query.queryKey,
+              "environment.host.list",
+            ),
+        });
+      }),
     // The confirm's refresh, which runs before the follow, as
     // `useRefreshAfterMove` asks it: the Mac's status and binding (which
     // answer only once the Mac is back), and the host lists, which answer now.

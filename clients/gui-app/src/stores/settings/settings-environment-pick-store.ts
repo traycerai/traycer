@@ -1,3 +1,4 @@
+import type { EnvironmentStatusResponseV14 } from "@traycer/protocol/host/environment-schemas";
 import { useSettingsHostScopeStore } from "./settings-host-scope-store";
 import type { OnePlanMoveIntent } from "@traycer-clients/shared/environment/one-plan-move";
 import { useSettingsDefaultHostId } from "@/components/settings/settings-default-host";
@@ -14,7 +15,6 @@ import {
   UNRESOLVED_PICK,
   environmentPickValue,
   type EnvironmentPick,
-  type ConfigurationPick,
 } from "@/lib/settings-environment-pages";
 
 /** Only these facts about an unanswered move travel with the window's pick. */
@@ -32,7 +32,7 @@ export interface SavedMove extends OnePlanMoveIntent {
 export interface ConfirmedMove {
   readonly hostId: string;
   readonly act: number;
-  readonly configuration: ConfigurationPick;
+  readonly configuration: Exclude<EnvironmentPick, { kind: "unresolved" }>;
   readonly commitGeneration: number;
 }
 
@@ -127,6 +127,60 @@ interface SettingsEnvironmentPickState {
     hostId: string | null,
     isOwnComputer: boolean,
   ) => void;
+}
+
+/** The same press owns both the pick and the selected computer across Overview remounts. */
+export function currentConfirmedMove(
+  state: SettingsEnvironmentPickState,
+): ConfirmedMove | null {
+  const move = state.confirmedMove;
+  return move !== null &&
+    move.configuration === state.pick &&
+    move.act === state.acts &&
+    state.moveActs.get(move.hostId) === move.act
+    ? move
+    : null;
+}
+
+/**
+ * Lists and ownership labels can lag even a successful reconnect. A cloud
+ * binding proves the exact destination after its status arrives. Local has
+ * no binding of its own (it shares Personal's), so a matching status cannot
+ * release the pick to an unversioned list. Only a later move or act can.
+ */
+export function reconcileHostPlacement(
+  owner: { readonly hostId: string; readonly act: number },
+  pick: EnvironmentPick,
+  status: EnvironmentStatusResponseV14 | null,
+  bindingCurrent: (() => boolean) | undefined,
+): boolean {
+  const store = useSettingsEnvironmentPickStore;
+  const state = store.getState();
+  if (state.acts !== owner.act) return false;
+  const confirmed = currentConfirmedMove(state);
+  if (confirmed === null) return true;
+  if (
+    owner.hostId !== confirmed.hostId ||
+    status === null ||
+    status.moveDestination !== null ||
+    status.sharingGeneration === null ||
+    status.sharingGeneration < confirmed.commitGeneration
+  )
+    return false;
+  if (
+    status.sharingGeneration === confirmed.commitGeneration &&
+    (pick.kind === "local" ||
+      environmentPickValue(pick) !==
+        environmentPickValue(confirmed.configuration))
+  )
+    return false;
+  if (
+    pick.kind !== "local" &&
+    (status.principal?.kind !== pick.kind || !bindingCurrent?.())
+  )
+    return false;
+  store.setState({ confirmedMove: null });
+  return true;
 }
 
 let endsFollowsOnAccountChange = false;
@@ -266,7 +320,11 @@ export const useSettingsEnvironmentPickStore =
       }));
     },
     setPickUnprompted: (pick) =>
-      set({ pick: computerPick(pick), confirmedMove: null }),
+      set((state) =>
+        pick?.kind === "personal" && currentConfirmedMove(state) !== null
+          ? state
+          : { pick: computerPick(pick), confirmedMove: null },
+      ),
     startFollow: () => {
       endFollowsOnAccountChange();
       const act = get().acts + 1;

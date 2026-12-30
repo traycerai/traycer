@@ -21,7 +21,10 @@ import {
   PERSONAL_PICK,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import {
+  currentConfirmedMove,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 
 function sameEnvironmentPick(
   left: EnvironmentPick,
@@ -56,6 +59,9 @@ function useHoldLocalPick(
   statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>,
 ): boolean {
   const hostId = pick?.kind === "local" ? pick.hostId : null;
+  const confirmed = useSettingsEnvironmentPickStore(
+    (state) => currentConfirmedMove(state)?.hostId === hostId,
+  );
   const pending = useMoveProgressDialogStore(
     ({ target }) =>
       target?.hostId === hostId && target.destinationKind === "local",
@@ -81,7 +87,7 @@ function useHoldLocalPick(
       state.data?.moveDestination?.kind === "local"
     );
   });
-  return pending || waiting;
+  return confirmed || pending || waiting;
 }
 
 /**

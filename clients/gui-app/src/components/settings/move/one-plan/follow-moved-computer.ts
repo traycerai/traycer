@@ -20,13 +20,12 @@ export function followMovedComputer(input: {
   let configuration: ResolvedEnvironmentPick | null = null;
   if (destination.kind === "local") {
     configuration = { kind: "local", hostId, hostName };
-    picks.followPick(act, configuration);
   } else if (destination.kind === "personal") {
     configuration = { kind: "personal" };
   } else if (targetEnvironmentId !== null) {
     configuration = { kind: "team", environmentId: targetEnvironmentId };
   }
-  if (configuration !== null && configuration.kind !== "local")
+  if (configuration !== null)
     picks.followMove({
       act,
       hostId,

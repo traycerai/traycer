@@ -498,7 +498,7 @@ function beforeState(mode: Mode): HostSandboxState {
 }
 
 function headingCount(title: string): string | null {
-  const heading = screen.queryByText(title);
+  const heading = screen.queryByText(title, { selector: "span:not(.sr-only)" });
   return heading?.nextElementSibling?.textContent ?? null;
 }
 

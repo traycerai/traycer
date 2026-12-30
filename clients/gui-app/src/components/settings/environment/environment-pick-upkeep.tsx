@@ -25,6 +25,7 @@ import {
 } from "@/lib/settings-environment-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  currentConfirmedMove,
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
@@ -145,6 +146,7 @@ export function EnvironmentPickUpkeep(): ReactNode {
   const chosen = useSettingsHostScopeStore((state) => state.hostByEnvironment);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const pick = useEnvironmentPick();
+  const confirmed = useSettingsEnvironmentPickStore(currentConfirmedMove);
   const pickEnvironment = environmentPickValue(pick);
   const pickHostId = chosen[pickEnvironment]?.hostId ?? null;
   // The directory can confirm Personal membership after the stale Local
@@ -155,7 +157,10 @@ export function EnvironmentPickUpkeep(): ReactNode {
     const listed = new Set(hosts.map((host) => host.hostId));
     const removed = Object.entries(chosen).filter(
       ([key, host]) =>
-        key !== editing && host !== undefined && !listed.has(host.hostId),
+        key !== editing &&
+        host !== undefined &&
+        !listed.has(host.hostId) &&
+        !(key === pickEnvironment && host.hostId === confirmed?.hostId),
     );
     if (removed.length === 0) return;
     // These lists judge this account's choices, as they stood when rendered:
@@ -175,7 +180,16 @@ export function EnvironmentPickUpkeep(): ReactNode {
       }
       return { hostByEnvironment };
     });
-  }, [hosts, listsResolved, listsFailed, chosen, userId, editing]);
+  }, [
+    hosts,
+    listsResolved,
+    listsFailed,
+    chosen,
+    userId,
+    editing,
+    confirmed,
+    pickEnvironment,
+  ]);
   const configuration = configurationOf(pick);
   return (
     <>
@@ -188,7 +202,8 @@ export function EnvironmentPickUpkeep(): ReactNode {
       {configuration !== null &&
       leavesWithConfiguration(configuration) &&
       editing !== pickEnvironment &&
-      pickHostId !== null ? (
+      pickHostId !== null &&
+      pickHostId !== confirmed?.hostId ? (
         <LeftConfigurationUpkeep
           key={JSON.stringify([pickEnvironment, pickHostId])}
           configuration={configuration}
