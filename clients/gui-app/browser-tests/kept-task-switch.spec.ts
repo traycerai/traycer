@@ -19,6 +19,7 @@ import {
   RESTYLED_IN_CHATS,
   restyledDuring,
 } from "./support/restyled-elements.ts";
+import { chooseQueueSize } from "./support/message-queue.ts";
 
 /**
  * Two open tasks, each with its bot's chat, and the shortcut that switches
@@ -327,6 +328,7 @@ test.beforeAll(async ({ browser }) => {
   page = await context.newPage();
   tileCrashes = recordTileCrashes(page);
   keys = await context.newCDPSession(page);
+  await chooseQueueSize(page, "full");
   await page.goto(`${fixture("new-draft-shortcut")}?ack=held&started=1`);
   first = await openTask(1, "First");
   await page.keyboard.press("ControlOrMeta+N");
@@ -654,7 +656,8 @@ test("a task left in the middle of its transcript comes back there in its first 
 
 test("a task whose message box gained a queued message while hidden comes back at its end, in place from its first painted frame", async () => {
   await show(second);
-  // In the Detailed view a queued message is a row in the dock, which grows.
+  // In the Detailed view a queued message grows the dock, whose queue is its
+  // full row here.
   await second.record.getByTestId("courier-detailed-view-toggle").click();
   await nextFrames(page, 10);
   const { x, y } = await centreOf(second.scroller);

@@ -147,10 +147,13 @@ const flow: FlowCapture = vi.hoisted(() => ({
 vi.mock("@/hooks/agent/use-image-waits-for-computer", () => ({
   useImageWaitsForComputer: () => null,
 }));
-vi.mock("@xyflow/react", async () => {
+vi.mock("@xyflow/react", async (importOriginal) => {
+  const { getViewportForBounds } =
+    await importOriginal<typeof import("@xyflow/react")>();
   const { createContext, useContext, useEffect } = await import("react");
   const NodeIdContext = createContext<string | null>(null);
   return {
+    getViewportForBounds,
     ReactFlow: (props: MockFlowProps) => {
       const { onInit } = props;
       useEffect(
@@ -212,7 +215,9 @@ vi.mock("@xyflow/react", async () => {
     Background: () => null,
     // The store's transform is the viewport React Flow has drawn: the one
     // the editor last rendered, unless a test pins an older one.
-    useStore: <T,>(selector: (state: { transform: number[] }) => T): T => {
+    useViewportStore: <T,>(
+      selector: (state: { transform: number[] }) => T,
+    ): T => {
       const shown = flow.reportedViewport ??
         flow.viewport ?? { x: 0, y: 0, zoom: 1 };
       return selector({ transform: [shown.x, shown.y, shown.zoom] });

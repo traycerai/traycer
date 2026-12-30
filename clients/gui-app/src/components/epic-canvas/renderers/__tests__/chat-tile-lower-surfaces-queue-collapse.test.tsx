@@ -122,6 +122,7 @@ import {
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecycle";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { drawQueueAsRows } from "@/components/epic-canvas/__tests__/queue-rows-test-support";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
@@ -310,6 +311,8 @@ function tile(
 }
 
 beforeEach(() => {
+  // This suite is about the queue's full row and its own fold, which the default chip keeps folded.
+  drawQueueAsRows();
   installManagedCommandChatSession({
     hostId: TAB_HOST.hostId,
     epicId: EPIC_ID,

@@ -688,12 +688,14 @@ const SESSION_STATUSES: readonly SessionStatus[] = [
   "ok",
   "exited",
   "crashed",
+  "unhandled",
   "abnormal",
 ];
 
 const DROP_REASONS: readonly EventDropReason[] = [
   "before_send",
   "event_processor",
+  "callback_error",
   "network_error",
   "queue_overflow",
   "ratelimit_backoff",
@@ -721,7 +723,7 @@ const DATA_CATEGORIES: readonly DataCategory[] = [
   "span",
   "log_item",
   "log_byte",
-  "metric",
+  "trace_metric",
   "unknown",
 ];
 
@@ -739,7 +741,7 @@ function envelopeSdk(): SdkInfo {
 
 /**
  * An event's metadata, with `infer_ip: "never"`: without it Sentry infers the
- * sender's IP address for a JavaScript event, and `sendDefaultPii: false` sets
+ * sender's IP address for a JavaScript event, and `dataCollection.userInfo: false` sets
  * it on the SDK's own events for that reason.
  */
 function eventSdk(): SdkInfo {

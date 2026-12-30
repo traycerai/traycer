@@ -157,4 +157,29 @@ describe("motion-dom shared layout release", () => {
 
     expect(replacement?.resumeFrom).toBe(previous);
   });
+
+  it("retains only the last row across rapid replacements during resize", async () => {
+    const mounted: ProjectionNode[] = [];
+    const onMount = (node: ProjectionNode) => mounted.push(node);
+    const view = render(<Row key="A" onMount={onMount} />);
+    const [a] = mounted;
+    await motionFrame(16);
+
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(
+      window.innerWidth + 1,
+    );
+    window.dispatchEvent(new Event("resize"));
+    expect(a.root.updateBlockedByResize).toBe(true);
+
+    // Two commits before the next frame, while Motion cannot clear snapshots.
+    view.rerender(<Row key="B" onMount={onMount} />);
+    const b = mounted[1];
+    expect(b.resumeFrom).toBe(a);
+    view.rerender(<Row key="C" onMount={onMount} />);
+    const c = mounted[2];
+    expect(c.resumeFrom).toBe(b);
+    expect(b.resumeFrom).toBeUndefined();
+
+    await motionFrame(RESIZE_HOLD_MS);
+  });
 });

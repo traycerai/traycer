@@ -396,6 +396,7 @@ function renderAttached(section: ChatDockSection) {
               queue={ONE_QUEUED_MESSAGE}
               folded={new Set(DOCK_ORDER)}
               dockOrder={DOCK_ORDER}
+              queueRegion={{ hotspotRef: null, editing: false, folded: false }}
               hotspots={{
                 filesChanged: hotspot(),
                 activeAgents: hotspot(),
@@ -478,9 +479,8 @@ function rowsIn(body: Element): ReadonlyArray<Element> {
  * Three of the Background panel's four and the changed-files panel's artifact
  * branch were changed and rendered by neither gate, so a later
  * edit could have reinstated a `py-1` on any of them and stayed green.
- * The queue is no longer one of these attached members
- * (G1-G2: it is a fixed slot, never a pill) - its two row shapes are pinned
- * separately below.
+ * The queue is not in this map: its two row shapes are pinned separately
+ * below.
  */
 const ROWS_PER_SECTION: Readonly<Record<ChatDockSection, number>> = {
   filesChanged: 2,
@@ -600,9 +600,8 @@ describe("the six attached dock panels share one row metric", () => {
    * box stays at 24.5px inside the 26.25px budget.
    */
   it("keeps the queue's row boundary, grip and toolbar spacing", () => {
-    // The queue is a fixed slot now (G1-G2), not one of the attached members,
-    // so it renders alongside whichever pill is open - "todo" here, chosen
-    // arbitrarily.
+    // The queue is its full row in this dock, so it renders alongside
+    // whichever chip is open - "todo" here, chosen arbitrarily.
     renderAttached("todo");
     const rows = [
       ...document.querySelectorAll("[data-testid='queued-message-row']"),
