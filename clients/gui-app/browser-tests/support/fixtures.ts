@@ -147,6 +147,19 @@ export async function nextFrames(page: Page, count: number): Promise<void> {
 }
 
 /**
+ * Resolves once Chrome shows the page as it is now. Chrome aims a press by the
+ * last frame it has shown, which can lag animation frames on a loaded runner.
+ * After something moved over a board's or page's frame, a press sent sooner
+ * lands in that frame. A picture waits for the current one to be shown.
+ */
+export async function waitForScreen(page: Page): Promise<void> {
+  await page.screenshot({
+    clip: { x: 0, y: 0, width: 1, height: 1 },
+    caret: "initial",
+  });
+}
+
+/**
  * Bound for a page-side condition wait, matching `expect.timeout` in
  * `playwright.config.ts` so a stuck wait fails naming its condition instead of
  * running out the test's 180-second timeout.
