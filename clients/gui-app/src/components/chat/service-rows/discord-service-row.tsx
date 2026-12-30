@@ -19,12 +19,6 @@ import {
 import { cn } from "@/lib/utils";
 import type { ServiceRowProps, ServiceRowServer } from "./service-row-view";
 
-/** The tones of a row that somebody has to do something about. */
-const NEEDS_A_LOOK: ReadonlySet<ServiceRowStatus["tone"]> = new Set([
-  "blocked",
-  "failed",
-]);
-
 /** One of a bot's Discord rows, those of its Channels, in the bot's chat. */
 export function DiscordRowInChat({
   bot,
@@ -93,12 +87,15 @@ export function DiscordRowInChat({
  * back. An admin who is still to approve has nothing to do with either.
  */
 function lineOf(rows: readonly DiscordRow[]): DiscordRow | undefined {
-  return (
-    // One that kept its old name answers; its channels say the rest.
-    rows.find(
-      ({ state }) => !state.renames && NEEDS_A_LOOK.has(state.status.tone),
-    ) ?? rows.find(({ hears, state }) => hears === null && !state.asksAdmin)
-  );
+  let pending: DiscordRow | undefined;
+  for (const row of rows) {
+    if (row.lost) continue;
+    const { state, hears } = row;
+    const { tone } = state.status;
+    if (!state.renames && (tone === "blocked" || tone === "failed")) return row;
+    if (hears === null && !state.asksAdmin) pending ??= row;
+  }
+  return pending;
 }
 
 /** A row without a server is one whose server is picked on Discord's page. */

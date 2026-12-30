@@ -317,6 +317,7 @@ export function useDiscordRows(args: {
       return {
         id: entry.id,
         state,
+        lost: entry.state.kind === "lost",
         name: entry.name,
         server: entry.server?.name ?? null,
         serverId: entry.server?.serverId ?? null,

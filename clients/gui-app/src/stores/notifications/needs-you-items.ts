@@ -31,15 +31,10 @@ export type FiledNeedsYouReason =
   | "secret"
   | Exclude<HostNotificationBotServicePayload["cause"], "post_failed">;
 
-/**
- * What a chat is waiting on the person for. A bot whose service refused its
- * permissions, that somebody removed there, or that an administrator approved
- * or turned down has no notification: the server says so.
- */
+/** Permission changes and admin decisions come from the service directly. */
 export type NeedsYouReason =
   | FiledNeedsYouReason
   | "permissions"
-  | "removed"
   | "approved"
   | "turned_down";
 
