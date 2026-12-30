@@ -7,9 +7,10 @@ import {
   type AnchoredCommentDraft,
 } from "@/stores/comments/anchored-draft-store";
 import { frameLocator } from "./canvas-element-locator";
-import type {
-  CanvasFrameRegistry,
-  CanvasSelectionFrame,
+import {
+  isBoardOnShow,
+  type CanvasFrameRegistry,
+  type CanvasSelectionFrame,
 } from "./canvas-frame-registry";
 import { measureOnLayout, sameCanvasBox } from "./canvas-selection-refresh";
 import type { CanvasSelection } from "./canvas-selection-store";
@@ -143,7 +144,8 @@ export function useCommentedInPage({
       const { bridge, sha256, crashed } = registry.get(boardPath);
       const isSaving = draft.submitting === true;
       const tid = commentedId(draft);
-      const now = { bridge, sha256, crashed, isSaving, tid };
+      const isOnShow = isBoardOnShow(registry, boardPath);
+      const now = { bridge, sha256, crashed, isOnShow, isSaving, tid };
       if (asked !== null && shallow(asked, now)) return;
       stop();
       asked = now;

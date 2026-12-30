@@ -342,7 +342,10 @@ export function AnchoredDraftPopover(
     )
       return;
     event.preventDefault();
-    if (props.surface.takeEscape?.() === true) return;
+    const isInBox =
+      event.target instanceof Node &&
+      floatingRef.current?.contains(event.target) === true;
+    if (!isInBox && props.surface.takeEscape?.() === true) return;
     const anchor = props.anchorElement;
     if (dismiss() && anchor?.isConnected) anchor.focus({ preventScroll: true });
   });

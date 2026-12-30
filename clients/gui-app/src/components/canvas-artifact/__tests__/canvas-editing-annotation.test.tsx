@@ -444,6 +444,7 @@ describe("a change that only the registry tells", () => {
           placedBoards: new Map(),
           placedOn: () => ({ notes: new Map(), boards: new Map() }),
           revealCanvasPin: () => true,
+          page: null,
           clearNodeSelection: () => undefined,
         }),
       );

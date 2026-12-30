@@ -48,6 +48,11 @@ import {
 } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import {
+  clearCommentEditorRegistryForTests,
+  countTurn,
+  requestCommentThreadAnchorReveal,
+} from "@/lib/comments/comment-editor-registry";
+import {
   activateTile,
   leaveEveryTile,
 } from "@/stores/tile-find/test-support/activate-tile";
@@ -377,6 +382,7 @@ afterEach(() => {
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useCanvasSelectionStore.getState().clear();
   resetCommentThreads();
+  clearCommentEditorRegistryForTests();
   leaveEveryTile();
 });
 
@@ -1139,6 +1145,7 @@ describe("CanvasSelectionProvider Escape", () => {
         commenting: false,
         setCommenting: () => undefined,
         order: [],
+        page: null,
         drawn: { pages: [""], boards: [] },
         sourceForBoard: () => null,
         revealBoard: () => true,
@@ -1169,6 +1176,7 @@ describe("CanvasSelectionProvider Escape", () => {
         commenting: false,
         setCommenting: () => undefined,
         order: [],
+        page: null,
         drawn: { pages: [""], boards: [] },
         sourceForBoard: () => null,
         revealBoard: () => true,
@@ -2136,6 +2144,59 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
 
         expect(confirm).toHaveBeenCalledOnce();
         expect(selectedSelector()).toBeNull();
+        expect(openDraft()).toMatchObject({ draftId, content: WORDS });
+      },
+    );
+
+    // None of these moves the selection or the keyboard, which alone would not
+    // tell that the reader has moved on by the time the page answers.
+    it.each([
+      {
+        since: "nothing",
+        run: () => undefined,
+        selected: "div.a",
+        given: 1,
+      },
+      {
+        since: "a thread opened in another tile",
+        run: () =>
+          requestCommentThreadAnchorReveal(
+            {
+              epicId: EPIC_ID,
+              artifactId: "artifact-a",
+              viewTabId: "tab-1",
+              tileInstanceId: "tile-elsewhere",
+            },
+            "thread-a",
+          ),
+        selected: null,
+        given: 0,
+      },
+      {
+        since: "a turn of what is on show",
+        run: countTurn,
+        selected: null,
+        given: 0,
+      },
+    ])(
+      "gives the comment kept at the question its outline, and the keyboard $given times, with $since done before the page answered",
+      async ({ run: readerDoes, selected, given }) => {
+        const { first, draftId } = await writingOnElement(element("div.a"));
+        // The box's own question, which the reader answers by keeping it.
+        const discard = vi.fn(() => false);
+        const focus = vi.fn<() => void>();
+        onTestFinished(
+          registerOpenDraftBox(EPIC_ID, { draftId, discard, focus }),
+        );
+        const picked = first.pickOn(BOARD);
+
+        act(readerDoes);
+        await answer(picked, { ...element("div.b"), marker: 2 });
+        await settle();
+
+        expect(discard).toHaveBeenCalledOnce();
+        expect(selectedSelector()).toBe(selected);
+        expect(focus).toHaveBeenCalledTimes(given);
         expect(openDraft()).toMatchObject({ draftId, content: WORDS });
       },
     );

@@ -288,10 +288,11 @@ type ReaderPlace = Pick<
  * The app gives a comment being written its outline back, its keyboard and,
  * after a press on its line, its place in view. Each can come late. So each is
  * given only where the reader is looking at that comment, and only if they have
- * done nothing since it was asked for: no pick, no thread opened, no other tile
- * chosen and no page turned, not even one turned back by now. Moving or
- * zooming the canvas does not count. And none of the three may count as an act
- * of the reader itself, or it would cancel what they did ask for.
+ * done nothing since it was asked for: no pick, no thread opened and no page
+ * turned, not even one turned back by now. Another tile counts while they are
+ * there: back at this one, or at its task, they look at the comment again.
+ * Moving or zooming the canvas does not count. And none of the three may count
+ * as an act of the reader itself, or it would cancel what they did ask for.
  */
 export function watchReader(place: ReaderPlace): () => boolean {
   const { picks } = useCanvasSelectionStore.getState();

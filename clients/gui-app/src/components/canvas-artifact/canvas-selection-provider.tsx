@@ -424,6 +424,8 @@ export function CanvasSelectionProvider(
       const generation = useCanvasSelectionStore
         .getState()
         .beginPick(selectionOwner, artifactId, path);
+      // From after this pick, which is an act of the reader itself.
+      const hasActed = watchReaderHere();
       const keyboardAt = document.activeElement;
       const isLastPick = (): boolean =>
         sequence === requestSequence.current &&
@@ -472,8 +474,8 @@ export function CanvasSelectionProvider(
             // The page can answer late, once the keyboard is wanted elsewhere.
             const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
             if (draft === undefined) return;
-            if (ownsAnchoredDraft(draft, owner) && isLastAct())
-              focusOpenDraft(epicId);
+            const isOwn = ownsAnchoredDraft(draft, owner);
+            if (isOwn && isLastAct() && !hasActed()) focusOpenDraft(epicId);
             // The reader kept the comment they had open, so the outline goes
             // back to what that one is on.
             if (
@@ -483,10 +485,10 @@ export function CanvasSelectionProvider(
             )
               return;
             const commented = commentedElement(draft, { artifactId, registry });
-            const isOwn = ownsAnchoredDraft(draft, owner);
             const selected = useCanvasSelectionStore.getState();
             const isOutlined =
               commented !== null &&
+              !hasActed() &&
               (!isOwn || boardOutlineShown(registry, commented.boardPath));
             // Another view's comment must not leave its outline to this view,
             // or closing that comment's box could not take it away.
@@ -495,7 +497,15 @@ export function CanvasSelectionProvider(
           });
       });
     },
-    [artifactId, registry, selectionOwner, openComment, epicId, owner],
+    [
+      artifactId,
+      registry,
+      watchReaderHere,
+      selectionOwner,
+      openComment,
+      epicId,
+      owner,
+    ],
   );
   const retire = useCallback(
     (path: string): void => {

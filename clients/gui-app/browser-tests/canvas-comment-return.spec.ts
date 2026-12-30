@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import {
   board,
+  boxOnBoard,
   pickOnBoard,
   pointOnBoard,
   serveBoardsFromPage,
@@ -22,6 +23,8 @@ test.use({ viewport: { width: 2200, height: 900 }, actionTimeout: 10_000 });
 
 const WORDS = "words";
 const BOX = '[data-slot="anchored-draft-popover"]';
+const DISCARD_QUESTION =
+  "Discard this comment draft? Unsaved text will be lost.";
 
 function field(page: Page): Locator {
   return page.locator(`${BOX} [contenteditable]`);
@@ -702,7 +705,7 @@ test.describe("what the comment is on", () => {
   }) => {
     await open(page, "");
     await first(page).getByRole("button", { name: "Comments" }).click();
-    await pickOnBoard(page, first(page), "A", '[data-tid="token"]');
+    await pickOnBoard(page, first(page), "A", '[data-tid="link"]');
     await expect(field(page)).toBeFocused();
     await page.keyboard.type(WORDS);
     // A comment on the name, opened meanwhile, has the name outlined.
@@ -725,6 +728,59 @@ test.describe("what the comment is on", () => {
   });
 });
 
+/** Turns the first pane's canvas to that page of `?twoPages`. */
+async function turnTo(page: Page, name: "Page" | "Page 2"): Promise<void> {
+  await first(page).getByRole("button", { name: "Pages", exact: true }).click();
+  await page.getByRole("button", { name, exact: true }).click();
+  const itsBoard = name === "Page" ? "A" : "B";
+  await expect(
+    first(page).locator(`iframe[title="${itsBoard}"]`),
+  ).toBeVisible();
+}
+
+/** Plays board A and stops it: the canvas then keeps it loaded, out of sight too. */
+async function keepBoardA(page: Page): Promise<void> {
+  const play = first(page).getByRole("button", { name: "Play A on canvas" });
+  await play.click();
+  await first(page).getByRole("button", { name: "Stop A (Escape)" }).click();
+  await expect(play).toHaveCount(1);
+}
+
+/** Puts the keyboard on the first pane's canvas with a press that picks nothing. */
+async function takeKeyboardToCanvas(page: Page): Promise<void> {
+  const blank = await blankOf(first(page));
+  await page.mouse.click(blank.x, blank.y, { button: "middle" });
+}
+
+type CopyWindow = Window & { __copied?: string | null };
+
+/**
+ * Presses Copy. Answers what the app put on the clipboard for it, "" for
+ * nothing, or `null` if the press asked for no copy at all.
+ */
+async function pressCopy(page: Page): Promise<string | null> {
+  await page.evaluate(() => {
+    const copies = window as CopyWindow;
+    copies.__copied = null;
+    window.addEventListener(
+      "copy",
+      (event) => {
+        copies.__copied = event.clipboardData?.getData("text/plain") ?? null;
+      },
+      { once: true },
+    );
+  });
+  await page.keyboard.press("ControlOrMeta+c");
+  return page.evaluate(() => (window as CopyWindow).__copied ?? null);
+}
+
+/** The outline of what is commented on, as the first pane draws it. */
+function outlines(page: Page): Locator {
+  return first(page)
+    .locator("[data-canvas-selection-outline].ring-1")
+    .filter({ visible: true });
+}
+
 /**
  * Comments on board A, then tries out board B of the canvas's other page.
  * Returns the button that stops it.
@@ -732,8 +788,7 @@ test.describe("what the comment is on", () => {
 async function tryBoardOfAnotherPage(page: Page): Promise<Locator> {
   await open(page, "&twoPages");
   await commentBesideTools(page);
-  await first(page).getByRole("button", { name: "Pages", exact: true }).click();
-  await page.getByRole("button", { name: "Page 2", exact: true }).click();
+  await turnTo(page, "Page 2");
   await first(page).getByRole("button", { name: "Play B on canvas" }).click();
   const stop = first(page).getByRole("button", { name: "Stop B (Escape)" });
   await expect(stop).toHaveCount(1);
@@ -758,10 +813,89 @@ test("stops a board being tried out at the first Escape once the reader is back 
 
   await page.keyboard.press("Escape");
 
-  await expect
-    .poll(() => asked)
-    .toEqual(["Discard this comment draft? Unsaved text will be lost."]);
+  await expect.poll(() => asked).toEqual([DISCARD_QUESTION]);
   await expect(field(page)).toHaveText(WORDS);
+});
+
+// The canvas is offered an Escape from outside the box only: on a button of the
+// box, the reader is at the box.
+for (const control of [
+  {
+    name: "Cancel",
+    of: (box: Locator) => box.getByRole("button", { name: "Cancel" }),
+  },
+  {
+    name: "the line's button",
+    of: (box: Locator) => box.locator(":scope > button").first(),
+  },
+])
+  test(`asks about the comment at an Escape on ${control.name}, and leaves the board being tried out`, async ({
+    page,
+  }) => {
+    const asked = questions(page);
+    const stop = await tryBoardOfAnotherPage(page);
+    const button = control.of(page.locator(BOX));
+    await button.focus();
+    await expect(button).toBeFocused();
+
+    await page.keyboard.press("Escape");
+
+    await expect.poll(() => asked).toEqual([DISCARD_QUESTION]);
+    await expect(stop).toHaveCount(1);
+    await expect(field(page)).toHaveText(WORDS);
+  });
+
+// Board A stays loaded behind the other page, and its page knows of no turn.
+test("copies no words selected on a page the canvas has turned from, and outlines their element once turned back", async ({
+  page,
+}) => {
+  await open(page, "&twoPages");
+  await keepBoardA(page);
+  // Placed by itself, so that both panes' copies of the board have it at one
+  // spot: the outline that takes the drag is the same for both.
+  const word = '[data-tid="animated"]';
+  await pickOnBoard(page, first(page), "A", word);
+  await expect(outlines(page)).toHaveCount(1);
+  const words = await boxOnBoard(first(page), "A", word);
+  const middle = words.y + words.height / 2;
+  await page.mouse.move(words.x + 2, middle);
+  await page.mouse.down();
+  await page.mouse.move(words.x + words.width / 2, middle, { steps: 4 });
+  await page.mouse.up();
+  // The page says what was selected a while after the drag.
+  await expect.poll(() => pressCopy(page)).toMatch(/^Ani/);
+  await first(page)
+    .getByRole("button", { name: "Comment", exact: true })
+    .click();
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type(WORDS);
+  // Out of the box, whose field copies its own text, the words still copy.
+  await first(page).getByRole("button", { name: "Pages", exact: true }).focus();
+  expect(await pressCopy(page)).toMatch(/^Ani/);
+
+  await turnTo(page, "Page 2");
+  await takeKeyboardToCanvas(page);
+
+  expect(await pressCopy(page)).toBe("");
+
+  await turnTo(page, "Page");
+  await expect(outlines(page)).toHaveCount(1);
+});
+
+// A board kept loaded says nothing new of its element as it comes back on show.
+test("outlines the commented element again once another board's full view is closed", async ({
+  page,
+}) => {
+  await open(page, "");
+  await keepBoardA(page);
+  await commentBesideTools(page);
+  await expect(outlines(page)).toHaveCount(1);
+  await first(page).getByRole("button", { name: "Play B fullscreen" }).click();
+  await expect(outlines(page)).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Back to canvas" }).click();
+
+  await expect(outlines(page)).toHaveCount(1);
 });
 
 test.describe("what a returning reader is not given an outline of", () => {
@@ -776,9 +910,7 @@ test.describe("what a returning reader is not given an outline of", () => {
     await expect(field(page)).toBeHidden();
     await page.getByRole("button", { name: "This task" }).click();
     await nextFrames(page, 2);
-    // The canvas takes the key at any press, and this one picks nothing.
-    const blank = await blankOf(first(page));
-    await page.mouse.click(blank.x, blank.y, { button: "middle" });
+    await takeKeyboardToCanvas(page);
 
     await page.keyboard.press("Escape");
 

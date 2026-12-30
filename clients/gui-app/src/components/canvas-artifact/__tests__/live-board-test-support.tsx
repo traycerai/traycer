@@ -753,6 +753,7 @@ async function openSurfaces(
         revealBoard: () => true,
         placedOn: () => ({ notes: new Map(), boards: new Map() }),
         revealCanvasPin: () => true,
+        page: null,
         clearNodeSelection: () => undefined,
       });
     });

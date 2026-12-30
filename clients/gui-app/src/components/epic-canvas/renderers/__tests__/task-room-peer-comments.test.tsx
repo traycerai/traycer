@@ -178,6 +178,8 @@ vi.mock("@/hooks/scroll/use-native-div-scroll-restoration", () => ({
 }));
 vi.mock("@/lib/comments/comment-editor-registry", () => ({
   registerCommentEditor: () => () => undefined,
+  awaitsOpenedThread: () => false,
+  watchReader: () => () => false,
 }));
 vi.mock(
   "@/components/epic-canvas/tile-find/tile-find-adapter-context",

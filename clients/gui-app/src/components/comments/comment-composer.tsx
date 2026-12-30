@@ -22,6 +22,7 @@ import { mountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import {
   editorOverlayAttachment,
   onEditorOverlayDetach,
+  readEditorOverlayAnchor,
 } from "@/editor-core/editor-overlay-scope";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -525,7 +526,7 @@ export function CommentComposer(props: CommentComposerProps) {
       },
       focusNow() {
         if (editor === null || !editor.isInitialized) return;
-        editor.view.focus();
+        readEditorOverlayAnchor(editor, (view) => view.focus());
         editor.commands.scrollIntoView();
       },
       focusEnd() {

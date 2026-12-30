@@ -1667,6 +1667,7 @@ function CanvasEditorSurface({
       // the rest of the page editable, pasting included.
       play: activeFullscreen !== null,
       playedBoard: activeFullscreen ?? playingBoard,
+      page,
       commenting,
       setCommenting,
       order: snapshot.order,
@@ -1683,6 +1684,7 @@ function CanvasEditorSurface({
   }, [
     frameEvents,
     tool,
+    page,
     activeFullscreen,
     playingBoard,
     commenting,
