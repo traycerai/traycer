@@ -2293,7 +2293,12 @@ function canSendFromBox(
 function useDraftSendInterest(draft: ChatDraft, activeHostId: string) {
   const { userId, epicId } = draft;
   const [sendingTo, setSendingTo] = useState<string | null>(null);
-  useSendInterest(sendingTo === activeHostId ? sendingTo : null, userId, false);
+  useSendInterest({
+    hostId: sendingTo === activeHostId ? sendingTo : null,
+    userId,
+    sendId: draft.id,
+    observation: "eligible",
+  });
   usePendingTaskStatus({
     epicId,
     userId,

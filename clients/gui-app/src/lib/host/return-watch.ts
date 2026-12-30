@@ -175,7 +175,20 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
         watched.add(lease.hostId);
       }
     }
-    sends.addWanted(context.identity.userId, watched);
+    const watchKey = (row: RemoteHostDirectoryEntry) =>
+      [remoteAwareOwnerIdentity(row, context.identity.userId), authEpoch].join(
+        KEY_SEPARATOR,
+      );
+    sends.addWanted(context.identity.userId, watched, (id) => {
+      const watch = held.get(id);
+      if (!watch || watch.session.isClosed()) return false;
+      const row = options.directory.findById(id);
+      return (
+        row !== null &&
+        isRemoteHostDirectoryEntry(row) &&
+        watch.key === watchKey(row)
+      );
+    });
     observeSandboxSetup(options.directory.snapshot(), offline);
     // The selection already names the account's whole fleet while the rows may
     // still be those of the last launch, which cannot say who is gone since.
@@ -189,10 +202,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       )
         continue;
       wanted.set(hostId, {
-        key: [
-          remoteAwareOwnerIdentity(row, context.identity.userId),
-          authEpoch,
-        ].join(KEY_SEPARATOR),
+        key: watchKey(row),
         row,
       });
     }

@@ -12,22 +12,26 @@ import { useEffect, useRef } from "react";
 import { useSignInLifetimeWhile } from "@/hooks/auth/use-verified-session";
 import { authLifetime, signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
 import { useHostBinding } from "@/lib/host";
-import { waitingSends } from "@/lib/host/send-interest";
+import { waitingSends, type SendObservation } from "@/lib/host/send-interest";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-export function useSendInterest(
-  hostId: string | null,
-  userId: string | null,
-  arriving: boolean,
-): void {
+/** The send owns its discovery opportunity and deadline, not each row projection. */
+export function useSendInterest(input: {
+  readonly hostId: string | null;
+  readonly userId: string | null;
+  readonly sendId: string | null;
+  readonly observation: SendObservation;
+}): void {
+  const { hostId, userId, sendId, observation } = input;
   const binding = useHostBinding();
   const signIn = useSignInLifetimeWhile(hostId !== null);
-  const arrival = useRef<(() => void) | null>(null);
+  const observe = useRef<((state: SendObservation) => void) | null>(null);
   useEffect(() => {
-    if (!binding || !hostId || !userId || !signIn) return;
+    if (!binding || !hostId || !userId || !sendId || !signIn) return;
     const { directory, auth } = binding;
     const current = () =>
       useAuthStore.getState().profile?.userId === userId &&
+      auth.chosenSignIn().userId === userId &&
       signInLifetimeKey(auth) === signIn;
     if (!current()) return;
     const hold = waitingSends(directory).hold(directory, {
@@ -35,15 +39,15 @@ export function useSendInterest(
       hostId,
       current,
     });
-    arrival.current = hold.arrival;
+    observe.current = hold.observe;
     return () => {
-      arrival.current = null;
+      observe.current = null;
       hold.release();
     };
-  }, [binding, hostId, userId, signIn]);
+  }, [binding, hostId, userId, sendId, signIn]);
   useEffect(() => {
-    if (arriving) arrival.current?.();
-  }, [arriving, binding, hostId, userId, signIn]);
+    observe.current?.(observation);
+  }, [observation, binding, hostId, userId, sendId, signIn]);
 }
 
 /** A pending row read may listen on an established session, never start a dial of its own. */

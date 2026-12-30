@@ -4,6 +4,8 @@ import {
   subscribeDocumentVisibility,
 } from "@/lib/dom/document-visibility";
 
+export type SendObservation = "blocked" | "unknown" | "eligible" | "arriving";
+
 interface Interest {
   readonly userId: string;
   readonly hostId: string;
@@ -11,7 +13,7 @@ interface Interest {
 }
 
 class WaitingSends {
-  private readonly sends = new Set<Interest>();
+  private readonly sends = new Map<Interest, SendObservation>();
   private readonly listeners = new Set<() => void>();
   private asked = false;
 
@@ -20,9 +22,20 @@ class WaitingSends {
     return () => this.listeners.delete(listener);
   }
 
-  addWanted(userId: string, wanted: Set<string>): void {
+  addWanted(
+    userId: string,
+    wanted: Set<string>,
+    retained: (hostId: string) => boolean,
+  ): void {
     if (!isDocumentVisible()) return;
-    for (const send of this.sends) {
+    for (const [send, observation] of this.sends) {
+      // A transient read failure is not evidence for a new dial. Keep an
+      // existing park under its usual route, credentials and transport gate.
+      if (
+        observation === "blocked" ||
+        (observation === "unknown" && !retained(send.hostId))
+      )
+        continue;
       if (send.userId === userId && send.current()) wanted.add(send.hostId);
     }
   }
@@ -32,15 +45,13 @@ class WaitingSends {
   };
 
   hold(directory: HostDirectoryService, send: Interest) {
-    this.sends.add(send);
-    let arriving = false;
+    this.sends.set(send, "blocked");
     // Share one chance across overlapping waits. Leave the runner's paced
     // refresh and its joined-miss follow-up at admission untouched.
     const checkArrival = (): void => {
       if (
-        !arriving ||
+        this.sends.get(send) !== "arriving" ||
         this.asked ||
-        !this.sends.has(send) ||
         !isDocumentVisible() ||
         !send.current() ||
         directory.findById(send.hostId) !== null
@@ -61,11 +72,13 @@ class WaitingSends {
       this.changed();
     };
     const expiry = setTimeout(release, 360_000);
-    this.changed();
     return {
       release,
-      arrival: () => {
-        arriving = true;
+      observe: (observation: SendObservation) => {
+        const previous = this.sends.get(send);
+        if (previous === undefined || previous === observation) return;
+        this.sends.set(send, observation);
+        this.changed();
         checkArrival();
       },
     };

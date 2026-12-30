@@ -763,10 +763,10 @@ it("spends one discovery read for overlapping arrivals, then uses a later listin
   });
   const refresh = vi.spyOn(directory, "refresh");
   try {
-    a.arrival();
+    a.observe("arriving");
     await refresh.mock.results[0]?.value;
-    b.arrival();
-    a.arrival();
+    b.observe("arriving");
+    a.observe("arriving");
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(sessions.acquired).toEqual([]);
     current = false;

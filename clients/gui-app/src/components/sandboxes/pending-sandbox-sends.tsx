@@ -2616,26 +2616,39 @@ function awaitingDestination(send: PendingSandboxSend | null): boolean {
   );
 }
 
+function destinationObservation(
+  hostId: string | null,
+  target: SandboxSummary | null,
+) {
+  if (!target) return "unknown";
+  if (target.hostId !== hostId || !canWatchDestination(target))
+    return "blocked";
+  return target.phase === "attaching" ? "arriving" : "eligible";
+}
+
 function useWaitingDestination(
   send: PendingSandboxSend | null,
   stage: StagedSandbox | null,
+  sandboxId: string | null,
   target: SandboxSummary | null,
 ): void {
-  const waiting =
+  const hostId =
     awaitingDestination(send) &&
     stage?.phase === "creating" &&
     stage.failure === null &&
-    target !== null &&
-    target.hostId === stage.createdHostId &&
-    canWatchDestination(target);
-  useSendInterest(
-    waiting ? target.hostId : null,
-    send?.userId ?? null,
-    waiting && target.phase === "attaching",
-  );
+    sandboxId !== null &&
+    sandboxId === stage.createdSandboxId
+      ? stage.createdHostId
+      : null;
+  const userId = send?.userId ?? null;
+  const observation = destinationObservation(hostId, target);
+  useSendInterest({ hostId, userId, sendId: send?.id ?? null, observation });
   useWaitingRowDoorbell(
-    waiting && target.state !== "awake" ? target.hostId : null,
-    send?.userId ?? null,
+    (observation === "eligible" || observation === "arriving") &&
+      target?.state !== "awake"
+      ? hostId
+      : null,
+    userId,
   );
 }
 
@@ -2671,7 +2684,7 @@ function useWatchedSandboxRow(
     stage?.createdHostId ?? null,
     send === null ? null : send.id,
   );
-  useWaitingDestination(send, stage, row.row);
+  useWaitingDestination(send, stage, sandboxId, row.row);
   const settings = useSandboxSettingsStatus(row.row, true);
   const rowState = row.row?.state ?? null;
   const { stamp, proof } = useAdmission(row.row);
