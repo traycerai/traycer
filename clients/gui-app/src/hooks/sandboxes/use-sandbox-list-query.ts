@@ -9,6 +9,7 @@ import {
 import type { ListRead } from "@traycer/protocol/common/list-read";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
+  CancelledError,
   notifyManager,
   queryOptions,
   replaceEqualDeep,
@@ -92,6 +93,57 @@ const listReadInFlight = new WeakMap<Promise<unknown>, number>();
 function cachedSandboxListQuery(client: QueryClient, queryKey: QueryKey) {
   const { queryHash } = client.defaultQueryOptions({ queryKey });
   return client.getQueryCache().get<SandboxListResponse | null>(queryHash);
+}
+
+interface RetiredRead {
+  current: () => boolean;
+  replacement: Promise<unknown> | undefined;
+}
+const retiredReads = new WeakMap<Promise<unknown>, RetiredRead>();
+
+/** A one-shot press needs an observation, even when TanStack resolves a
+ * reverted fetch with stale data. Follow only its own credential retirement,
+ * never an explicit cancellation, a newer request or a changed sign-in. */
+export async function readSandboxListForPress(
+  client: QueryClient,
+  auth: AuthService | undefined,
+  read: () => Promise<unknown>,
+): Promise<void> {
+  if (!auth) {
+    await read();
+    return;
+  }
+  const userId = signedInUserId();
+  const chosen = auth.chosenSignIn();
+  const current = () =>
+    signedInUserId() === userId && auth.signInCurrent(chosen);
+  const result = read();
+  const key = sandboxQueryKeys.list(auth, userId);
+  const pending = cachedSandboxListQuery(client, key)?.promise;
+  if (!pending) {
+    await result;
+    return;
+  }
+  try {
+    await result;
+  } catch (error) {
+    // Without an earlier answer the same revert rejects instead.
+    if (!retiredReads.has(pending)) throw error;
+  }
+  const retired = retiredReads.get(pending);
+  if (!retired || !current()) return;
+  const follow = async () => {
+    if (retired.replacement) await retired.replacement;
+    else if (
+      retired.current() &&
+      cachedSandboxListQuery(client, key)?.promise === pending &&
+      auth.beginSandboxListQuery(userId)?.current()
+    )
+      await read();
+  };
+  await follow().catch((error: unknown) => {
+    if (current() && !(error instanceof CancelledError)) throw error;
+  });
 }
 
 export function sandboxListReadAfter(
@@ -299,6 +351,11 @@ export function sandboxListQueryOptions(
         // Resolving null would advance freshness and stop a row-driven poll.
         // Cancel only this fetch, keeping invalidations made while it ran.
         const invalidated = query.state.isInvalidated;
+        const retired: RetiredRead = {
+          current: read.current,
+          replacement: undefined,
+        };
+        if (pending) retiredReads.set(pending, retired);
         void query.cancel({ revert: true });
         if (invalidated) query.invalidate();
         // A first read has no rows to drive another tick. Reask the active
@@ -315,6 +372,9 @@ export function sandboxListQueryOptions(
               { cancelRefetch: false },
             ),
           );
+          // refetchQueries handles failures for background observers. A press
+          // needs the actual result of the request it started.
+          retired.replacement = query.promise;
         }
       }
       const request = session
