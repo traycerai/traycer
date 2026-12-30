@@ -17,6 +17,7 @@ import { isServer, reachedServer, type ToolListQuery } from "./connector-reach";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 
 interface ToolReadProps {
+  readonly fallbackProviders: boolean;
   readonly providerId: ProviderId;
   readonly polls: false | readonly string[];
   readonly onList?: (list: ToolListQuery) => void;
@@ -30,7 +31,12 @@ function ProviderToolRead(props: ToolReadProps): ReactNode {
     providerId,
     scope: "global",
     workspaceRoot: null,
-    account: arrival || providerId === "antigravity" ? "environment" : null,
+    // Without a catalog the page has no discovery reader. Let the open
+    // panel start discovery through the ordinary native list in that case.
+    account:
+      (arrival && !props.fallbackProviders) || providerId === "antigravity"
+        ? "environment"
+        : null,
     enabled: true,
     polls: arrival ? props.polls : !!props.polls,
   });
@@ -67,6 +73,7 @@ function ToolRead(props: ToolReadProps): ReactNode {
 
 /** Each provider retains its own cached read. */
 export function McpToolReads(props: {
+  readonly fallbackProviders?: boolean;
   readonly providers: readonly ProviderId[];
   readonly lists: readonly ToolListQuery[];
   /** Asks again while a server is still discovered. */
@@ -76,10 +83,15 @@ export function McpToolReads(props: {
   const providerId = props.providers.at(0);
   if (providerId === undefined) return props.children(props.lists);
   return (
-    <ToolRead providerId={providerId} polls={props.polls}>
+    <ToolRead
+      providerId={providerId}
+      polls={props.polls}
+      fallbackProviders={props.fallbackProviders ?? false}
+    >
       {(list) => (
         <McpToolReads
           providers={props.providers.slice(1)}
+          fallbackProviders={props.fallbackProviders}
           lists={list === null ? props.lists : [...props.lists, list]}
           polls={props.polls}
         >
@@ -237,6 +249,7 @@ function PageReads({
     return (
       <ToolRead
         key={providerId}
+        fallbackProviders={false}
         providerId={providerId}
         polls={eligible.flatMap(({ plain, serverName }) =>
           plain ? [serverName] : [],

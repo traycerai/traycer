@@ -17,10 +17,6 @@ import {
   type McpListData,
 } from "@/hooks/providers/native-response-map";
 import { nativeMcpListParams } from "@/lib/query-keys/providers-native-query-keys";
-import {
-  isDocumentVisible,
-  subscribeDocumentVisibility,
-} from "@/lib/dom/document-visibility";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 
 const MCP_LIST_PENDING_REFRESH_MS = 800;
@@ -90,35 +86,18 @@ export function useProvidersMcpList(args: {
       (server.discoveryPending || server.status === "connecting"),
   );
   const polling = args.enabled && args.polls !== false && pending;
-  // A force can queue behind another discovery. Follow the host's pending
-  // flag and restart on success even if the listing itself hasn't changed.
-  const failed = scope !== null && query.isError;
+  // A failed snapshot says nothing about whether discovery has finished.
+  // Follow the last successful pending state until the host settles it.
   useEffect(() => {
     if (!polling) return;
-    let reading = false;
-    const tick = () => {
-      if (reading) return;
-      reading = true;
-      void refetch({ cancelRefetch: false }).then((result) => {
-        reading = false;
-        if (failed && result.isError) stop();
-      });
-    };
-    const stop = startVisibleInterval({
-      tick,
+    return startVisibleInterval({
+      tick: () => {
+        void refetch({ cancelRefetch: false });
+      },
       intervalMs: MCP_LIST_PENDING_REFRESH_MS,
-      fireOnShow: !failed,
+      fireOnShow: true,
     });
-    if (!failed) return stop;
-    // After two failures, leave only the catch-up on show.
-    const unsubscribe = subscribeDocumentVisibility(() => {
-      if (isDocumentVisible()) tick();
-    });
-    return () => {
-      stop();
-      unsubscribe();
-    };
-  }, [polling, failed, refetch]);
+  }, [polling, refetch]);
 
   return query;
 }
