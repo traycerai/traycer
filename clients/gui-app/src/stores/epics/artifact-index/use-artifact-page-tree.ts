@@ -136,7 +136,9 @@ export function useArtifactPageTree(
   );
   const layout = useMemo(
     () =>
-      view.writes.overlay.size === 0
+      view.writes.overlay.size === 0 &&
+      view.writes.deletedIds.size === 0 &&
+      view.writes.created.size === 0
         ? servedLayout
         : layoutArtifactIndexTree(
             levels,

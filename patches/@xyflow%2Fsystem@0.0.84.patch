@@ -1,8 +1,7 @@
 diff --git a/dist/esm/index.js b/dist/esm/index.js
-index 200b77265eca746bb1b712e41a9a92ab58f57c6d..352890df74bee7fd6af8320ee2da9230a2a695ba 100644
 --- a/dist/esm/index.js
 +++ b/dist/esm/index.js
-@@ -2851,14 +2851,28 @@ function createPanZoomStartHandler({ zoomPanValues, onDraggingChange, onPanZoomS
+@@ -2858,14 +2858,28 @@
          }
      };
  }
@@ -32,7 +31,7 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..352890df74bee7fd6af8320ee2da9230
          }
      };
  }
-@@ -2877,7 +2891,7 @@ function createPanZoomEndHandler({ zoomPanValues, panOnDrag, panOnScroll, onDrag
+@@ -2884,7 +2898,7 @@
          zoomPanValues.usedRightMouseButton = false;
          onDraggingChange(false);
          if (onPanZoomEnd) {
@@ -41,44 +40,15 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..352890df74bee7fd6af8320ee2da9230
              zoomPanValues.prevViewport = viewport;
              clearTimeout(zoomPanValues.timerId);
              zoomPanValues.timerId = setTimeout(() => {
-@@ -2961,14 +2975,15 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+@@ -2968,6 +2982,7 @@
          timerId: undefined,
          panScrollTimeout: undefined,
          isPanScrolling: false,
-+        // Viewports reported to the app that it has yet to hand back through `syncViewport`.
 +        reported: [],
      };
      const bbox = domNode.getBoundingClientRect();
      /*
-      * Cache the pane extent and refresh it from a ResizeObserver. Otherwise d3-zoom falls back to its
-      * defaultExtent, which reads clientWidth/clientHeight and forces a synchronous layout while panning
--     * and pinching. The observer is never disconnected on purpose: destroy() also runs to pause zooming
--     * during a user selection, so disconnecting there would leave the cache stale. It becomes unreachable
--     * and is garbage collected with the pane on unmount.
-+     * and pinching. The observer stays connected while zooming is paused during a user selection, so the
-+     * cache stays fresh, and is disconnected in destroy().
-      */
-     let cachedExtent = [
-         [0, 0],
-@@ -3013,7 +3028,8 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
-     // public functions
-     function update({ noWheelClassName, noPanClassName, onPaneContextMenu, userSelectionActive, panOnScroll, panOnDrag, panOnScrollMode, panOnScrollSpeed, preventScrolling, zoomOnPinch, zoomOnScroll, zoomOnDoubleClick, panActivationKeyPressed = false, zoomActivationKeyPressed, lib, onTransformChange, connectionInProgress, paneClickDistance, selectionOnDrag, }) {
-         if (userSelectionActive && !zoomPanValues.isZoomingOrPanning) {
--            destroy();
-+            // pause zooming during a user selection
-+            d3ZoomInstance.on('zoom', null);
-         }
-         const isPanOnScroll = panOnScroll && !zoomActivationKeyPressed && !userSelectionActive;
-         d3ZoomInstance.clickDistance(selectionOnDrag ? Infinity : !isNumeric(paneClickDistance) || paneClickDistance < 0 ? 0 : paneClickDistance);
-@@ -3091,6 +3107,7 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
-     }
-     function destroy() {
-         d3ZoomInstance.on('zoom', null);
-+        extentResizeObserver?.disconnect();
-     }
-     async function setViewportConstrained(viewport, extent, translateExtent) {
-         const nextTransform = viewportToTransform(viewport);
-@@ -3109,9 +3126,21 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+@@ -3118,9 +3133,21 @@
          if (d3Selection) {
              const nextTransform = viewportToTransform(viewport);
              const currentTransform = d3Selection.property('__zoom');
@@ -104,10 +74,9 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..352890df74bee7fd6af8320ee2da9230
                  // @ts-ignore
                  d3ZoomInstance?.transform(d3Selection, nextTransform, null, { sync: true });
 diff --git a/dist/esm/index.mjs b/dist/esm/index.mjs
-index 200b77265eca746bb1b712e41a9a92ab58f57c6d..352890df74bee7fd6af8320ee2da9230a2a695ba 100644
 --- a/dist/esm/index.mjs
 +++ b/dist/esm/index.mjs
-@@ -2851,14 +2851,28 @@ function createPanZoomStartHandler({ zoomPanValues, onDraggingChange, onPanZoomS
+@@ -2858,14 +2858,28 @@
          }
      };
  }
@@ -137,7 +106,7 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..352890df74bee7fd6af8320ee2da9230
          }
      };
  }
-@@ -2877,7 +2891,7 @@ function createPanZoomEndHandler({ zoomPanValues, panOnDrag, panOnScroll, onDrag
+@@ -2884,7 +2898,7 @@
          zoomPanValues.usedRightMouseButton = false;
          onDraggingChange(false);
          if (onPanZoomEnd) {
@@ -146,44 +115,15 @@ index 200b77265eca746bb1b712e41a9a92ab58f57c6d..352890df74bee7fd6af8320ee2da9230
              zoomPanValues.prevViewport = viewport;
              clearTimeout(zoomPanValues.timerId);
              zoomPanValues.timerId = setTimeout(() => {
-@@ -2961,14 +2975,15 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+@@ -2968,6 +2982,7 @@
          timerId: undefined,
          panScrollTimeout: undefined,
          isPanScrolling: false,
-+        // Viewports reported to the app that it has yet to hand back through `syncViewport`.
 +        reported: [],
      };
      const bbox = domNode.getBoundingClientRect();
      /*
-      * Cache the pane extent and refresh it from a ResizeObserver. Otherwise d3-zoom falls back to its
-      * defaultExtent, which reads clientWidth/clientHeight and forces a synchronous layout while panning
--     * and pinching. The observer is never disconnected on purpose: destroy() also runs to pause zooming
--     * during a user selection, so disconnecting there would leave the cache stale. It becomes unreachable
--     * and is garbage collected with the pane on unmount.
-+     * and pinching. The observer stays connected while zooming is paused during a user selection, so the
-+     * cache stays fresh, and is disconnected in destroy().
-      */
-     let cachedExtent = [
-         [0, 0],
-@@ -3013,7 +3028,8 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
-     // public functions
-     function update({ noWheelClassName, noPanClassName, onPaneContextMenu, userSelectionActive, panOnScroll, panOnDrag, panOnScrollMode, panOnScrollSpeed, preventScrolling, zoomOnPinch, zoomOnScroll, zoomOnDoubleClick, panActivationKeyPressed = false, zoomActivationKeyPressed, lib, onTransformChange, connectionInProgress, paneClickDistance, selectionOnDrag, }) {
-         if (userSelectionActive && !zoomPanValues.isZoomingOrPanning) {
--            destroy();
-+            // pause zooming during a user selection
-+            d3ZoomInstance.on('zoom', null);
-         }
-         const isPanOnScroll = panOnScroll && !zoomActivationKeyPressed && !userSelectionActive;
-         d3ZoomInstance.clickDistance(selectionOnDrag ? Infinity : !isNumeric(paneClickDistance) || paneClickDistance < 0 ? 0 : paneClickDistance);
-@@ -3091,6 +3107,7 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
-     }
-     function destroy() {
-         d3ZoomInstance.on('zoom', null);
-+        extentResizeObserver?.disconnect();
-     }
-     async function setViewportConstrained(viewport, extent, translateExtent) {
-         const nextTransform = viewportToTransform(viewport);
-@@ -3109,9 +3126,21 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+@@ -3118,9 +3133,21 @@
          if (d3Selection) {
              const nextTransform = viewportToTransform(viewport);
              const currentTransform = d3Selection.property('__zoom');

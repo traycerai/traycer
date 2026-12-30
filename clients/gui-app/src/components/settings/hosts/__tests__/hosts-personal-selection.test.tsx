@@ -5,6 +5,9 @@ import {
   machine,
   members,
   mountShell,
+  renderSavedPersonal,
+  SAVED_MAC,
+  SAVED_OTHER,
   showsMac,
 } from "./hosts-moved-computer-fixture";
 import {
@@ -24,7 +27,6 @@ import {
   PERSONAL_ENV,
   recordNameOf,
   savedHost,
-  setAccountComputers,
   shownHostName,
   TEAM_ID,
   watchPage,
@@ -40,40 +42,6 @@ import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope
 import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
-
-const SAVED_MAC = { hostId: WINDOW_HOST_ID, name: MAC_NAME };
-const SAVED_OTHER = { hostId: OTHER_HOST_ID, name: "D name" };
-
-function renderSavedPersonal(
-  saved: { readonly hostId: string; readonly name: string } | null,
-  computers: readonly string[],
-  holdStatus: boolean,
-): () => Promise<void> {
-  const { tree, refresh } = mountShell(undefined);
-  useAuthStore.setState({
-    status: "signed-in",
-    contextMetadata: { userId: "user-me", username: "user-me" },
-  });
-  machine.restart = holdStatus ? deferred() : null;
-  setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
-  world.registry = world.registry.map((item) =>
-    item.hostId === WINDOW_HOST_ID ? { ...item, displayName: MAC_NAME } : item,
-  );
-  members.set(TEAM_ID, []);
-  members.set(PERSONAL_ENV, computers);
-  window.localStorage.setItem(
-    recordNameOf(browserTabId()),
-    JSON.stringify({
-      state: {
-        pick: { kind: "personal" },
-        host: saved === null ? null : { environment: "personal", ...saved },
-      },
-      version: 1,
-    }),
-  );
-  render(tree());
-  return refresh;
-}
 
 describe("Settings after the window's computer moved out of a team", () => {
   function refuseInitialStatusReads(): void {

@@ -75,6 +75,7 @@ export interface IndexLevel {
   readonly revision: EpicIndexRevision | null;
   /** Revision whose coordinates account for this paged level's total. */
   readonly totalRevision?: string;
+  readonly published?: number;
   /** Whether a cached total answers the latest requested view. */
   readonly totalsCurrent?: boolean;
   /** The latest total the lane stated, `null` before any. */

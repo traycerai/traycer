@@ -155,7 +155,11 @@ import {
   type ChatSandboxState,
   type ChatSandboxView,
 } from "@/lib/sandboxes/chat-sandbox-state";
-import { chatSandboxStateLine } from "./chat-sandbox-state-line";
+import {
+  chatSandboxStateLine,
+  sandboxFooterLine,
+  sandboxWaitLine,
+} from "./chat-sandbox-state-line";
 import {
   ChatSandboxFooterBlocksComposerContext,
   ChatSandboxLineContext,
@@ -2384,19 +2388,25 @@ function LiveChatTile(props: ChatTileProps) {
   );
   const reachability = useHostReachability(servingHostId);
   const hostLabel = useChatTileHostLabel(reachability, servingHostId);
-  const { sandbox, sandboxState, startSandbox, explainsLoad, readOnlyNotice } =
-    useChatTileSandboxPresentation({
-      epicId,
-      node,
-      handle,
-      snapshotLoaded,
-      // A dropped chat is read from the cloud, so nothing arrives for it.
-      arrival: eviction.served ? null : arrival,
-      hostCannotOpen,
-      ownerRead,
-      tabHostId,
-      projectedOwnerUserId: chatRecord?.userId,
-    });
+  const {
+    sandbox,
+    sandboxState,
+    startSandbox,
+    explainsLoad,
+    sandboxBody,
+    readOnlyNotice,
+  } = useChatTileSandboxPresentation({
+    epicId,
+    node,
+    handle,
+    snapshotLoaded,
+    // A dropped chat is read from the cloud, so nothing arrives for it.
+    arrival: eviction.served ? null : arrival,
+    hostCannotOpen,
+    ownerRead,
+    tabHostId,
+    projectedOwnerUserId: chatRecord?.userId,
+  });
   const liveCloneOwner =
     titleOwner.ownerUserId ?? snapshotOwnerUserId ?? undefined;
   const proposals = useTriggerSession({
@@ -2497,7 +2507,7 @@ function LiveChatTile(props: ChatTileProps) {
       originalComputerRetry,
       reachability,
       hasReadySession,
-      sandboxFooter: explainsLoad,
+      sandbox: sandboxBody,
     }),
     [
       wait,
@@ -2508,7 +2518,7 @@ function LiveChatTile(props: ChatTileProps) {
       originalComputerRetry,
       reachability,
       hasReadySession,
-      explainsLoad,
+      sandboxBody,
     ],
   );
   // A new task's chat is drawn from its first message by the record that
@@ -2612,7 +2622,7 @@ function LiveChatTile(props: ChatTileProps) {
           />
         </ChatStateLineContext>
         <ChatSandboxFooter
-          line={sandbox.line}
+          line={sandboxFooterLine(sandbox.line, !drawnOpening)}
           typingStarts={false}
           changeHost={<ChatFooterChangeHost chat={offerSource} />}
         />
@@ -2844,11 +2854,18 @@ function useChatTileSandboxPresentation(input: {
     copyFacts,
   });
   const { line } = sandbox;
+  const explainsLoad = line?.place === "footer" && !ownerReachable;
+  const sandboxBody = useMemo<ChatTilePreContentFrame["sandbox"]>(() => {
+    const wait = sandboxWaitLine(line);
+    if (wait === null) return explainsLoad ? "footer" : null;
+    return { line: wait, hostAnswers: ownerReachable };
+  }, [line, explainsLoad, ownerReachable]);
   return {
     sandbox,
     sandboxState,
     startSandbox: start.start,
-    explainsLoad: line?.place === "footer" && !ownerReachable,
+    explainsLoad,
+    sandboxBody,
     readOnlyNotice:
       line !== null && closesToItsSandbox(line, ownerSessionReady)
         ? line.text
@@ -4101,38 +4118,26 @@ function useDrawnOnce(
 }
 
 /**
- * The sandbox's line stands under the chat. Someone with no box of their own
- * reads a sandbox's on its way in the box's place instead.
+ * The sandbox's line stands under the chat. Of a sandbox on its way, a body
+ * that still loads the chat says it instead, and someone with no box of their
+ * own reads it in the box's place.
  */
 function useSandboxLinePlace(
   line: ChatSandboxLine | null,
-  isViewer: boolean,
+  chat: { readonly isViewer: boolean; readonly bodyLoads: boolean },
 ): {
   readonly boxStateLine: ChatStateLine | null;
   readonly footerLine: ChatSandboxLine | null;
 } {
+  const { isViewer, bodyLoads } = chat;
   const tileStateLine = use(ChatStateLineContext);
-  return useMemo(
-    () =>
-      isViewer && line?.place === "footer" && readInBoxPlace(line.state)
-        ? {
-            boxStateLine: chatSandboxStateLine(
-              { ...line, place: "slot" },
-              null,
-            ),
-            footerLine: null,
-          }
-        : { boxStateLine: tileStateLine, footerLine: line },
-    [isViewer, line, tileStateLine],
-  );
-}
-
-function readInBoxPlace(
-  state: Extract<ChatSandboxLine, { place: "footer" }>["state"],
-): boolean {
-  return (
-    state.kind === "moving" || (state.kind === "connecting" && !state.late)
-  );
+  return useMemo(() => {
+    const boxSays = isViewer ? sandboxWaitLine(line) : null;
+    return {
+      boxStateLine: boxSays ?? tileStateLine,
+      footerLine: sandboxFooterLine(line, isViewer || bodyLoads),
+    };
+  }, [isViewer, bodyLoads, line, tileStateLine]);
 }
 
 /** What picking a host in the message box's own computer control does. */
@@ -5068,10 +5073,11 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     dock,
     props,
   );
-  const { boxStateLine, footerLine } = useSandboxLinePlace(
-    props.sandboxLine,
-    view.lower.access.isViewer,
-  );
+  const { boxStateLine, footerLine } = useSandboxLinePlace(props.sandboxLine, {
+    isViewer: view.lower.access.isViewer,
+    bodyLoads:
+      !view.transcriptLoaded && !view.drawsOpening && view.preContent !== null,
+  });
 
   // Held here, over the transcript and the lower surfaces both: the arrows by
   // the message box step to a request, and its card in the transcript is marked.

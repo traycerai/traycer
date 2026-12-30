@@ -413,8 +413,11 @@ export function createEpicSessionHandle(
             .laneWriteStanding(commandId, narrowed, fieldValues);
         const standsNow = standing();
         if (standsNow !== "send") throw stoppedUnsent(standsNow);
+        const mode = created.store.getState().artifactRecordMode;
+        const writeAuthority =
+          mode?.pair === "state2Read1" ? mode.authorityEpoch : null;
         // The dispatch sends only as `userId`, the account that queued it.
-        const sent = await dispatchEpicWriteCommand(
+        const { committedSeq, ...sent } = await dispatchEpicWriteCommand(
           {
             epicId,
             requester: requesterForHandleHost,
@@ -435,9 +438,18 @@ export function createEpicSessionHandle(
           commandId,
           narrowed,
         );
-        const lane = created.store
-          .getState()
-          .laneWriteApplied(commandId, attempt);
+        const state = created.store.getState();
+        const lane = state.laneWriteApplied(commandId, attempt);
+        if (
+          lane !== null ||
+          (narrowed.kind === "delete-artifact" && sent.deleted === true)
+        )
+          state.noteArtifactWriteReceipt(
+            commandId,
+            narrowed,
+            writeAuthority,
+            committedSeq,
+          );
         return { ok: true, ...sent, lane };
       } catch (cause: unknown) {
         return created.store
