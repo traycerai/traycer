@@ -158,8 +158,14 @@ export function calculateArtifactFindMatches(
       start,
       (offsets[last] ?? last) - start + 1,
     );
-    if (match !== null) matches.push(match);
-    index = haystack.indexOf(needle, index + needle.length);
+    let next = last + 1;
+    if (match !== null) {
+      matches.push(match);
+      // A match ending inside a lowercase expansion consumes the whole source character.
+      while (next < offsets.length && offsets[next] === offsets[last])
+        next += 1;
+    }
+    index = haystack.indexOf(needle, next);
   }
   return matches;
 }

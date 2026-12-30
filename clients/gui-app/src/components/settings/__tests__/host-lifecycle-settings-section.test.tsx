@@ -124,6 +124,7 @@ import {
   HOST_NONE_CONFIRM_TITLE_IDLE,
   HOST_QUIT_HOST_CHANGED_DESCRIPTION,
   HOST_QUIT_HOST_CHANGED_TITLE,
+  HOST_QUIT_TITLE_UNKNOWN,
   hostLifecycleOptionCopy,
   hostMachineNoun,
 } from "@/lib/host/host-lifecycle-copy";
@@ -997,32 +998,12 @@ describe("<HostLifecycleSettingsSection /> - the 'none' option and the subscript
     });
   });
 
-  it("force is sent only when the verdict FIRST offered with Stop enabled was busy/unknown - an idle-then-busy flip still sends if-idle", async () => {
-    hostBindingMock.current = { directory: { getLocalEntry: () => null } };
-    localHostQuitStatusMock.current = idleVerdict("host-a");
-    const fixture = buildLifecycleHost(view({}), () =>
-      Promise.resolve({ kind: "applied", view: view({}) }),
-    );
-    renderSection(createFakeRunnerHost({ hostLifecycle: fixture.host }));
-
-    await waitForReady();
-    fireEvent.click(screen.getByRole("radio", { name: OPTION_COPY[4].label }));
-    await screen.findByTestId("host-quit-dialog");
-    await waitFor(() => {
-      expect(screen.getByTestId("host-quit-dialog").textContent).toContain(
-        HOST_NONE_CONFIRM_TITLE_IDLE,
-      );
-    });
-
-    // Flip the mocked verdict, then force a re-render: `pushChange` writes a
-    // fresh lifecycle view into the query cache, which re-renders the whole
-    // settings section (including the still-open dialog), and the dialog
-    // re-reads `useLocalHostQuitStatus()` - i.e. this mock - on every render.
-    localHostQuitStatusMock.current = busyVerdict("host-a");
-    // `view({})` alone is structurally identical to what is already cached,
-    // and TanStack Query's `setQueryData` keeps the SAME reference (no
-    // re-render) for a structurally-equal write - so this bumps `rev` to
-    // force one, without changing the desired mode the dialog cares about.
+  async function showNextVerdict(
+    fixture: LifecycleHostFixture,
+    status: LocalHostQuitStatus,
+    title: string,
+  ): Promise<void> {
+    localHostQuitStatusMock.current = status;
     fixture.pushChange(
       view({
         desired: {
@@ -1035,18 +1016,83 @@ describe("<HostLifecycleSettingsSection /> - the 'none' option and the subscript
     );
     await waitFor(() => {
       expect(screen.getByTestId("host-quit-dialog").textContent).toContain(
-        HOST_NONE_CONFIRM_TITLE_BUSY,
+        title,
       );
     });
+  }
 
+  it("keeps Stop pending and closes on success after the local host changes", async () => {
+    hostBindingMock.current = { directory: { getLocalEntry: () => null } };
+    localHostQuitStatusMock.current = idleVerdict("host-a");
+    const write = Promise.withResolvers<HostLifecycleSetResult>();
+    const fixture = buildLifecycleHost(view({}), () => write.promise);
+    renderSection(createFakeRunnerHost({ hostLifecycle: fixture.host }));
+    await waitForReady();
+    fireEvent.click(screen.getByRole("radio", { name: OPTION_COPY[4].label }));
+    await screen.findByTestId("host-quit-dialog");
     fireEvent.click(screen.getByTestId("host-quit-stop"));
-    await waitFor(() => {
-      expect(fixture.setMock).toHaveBeenLastCalledWith({
-        mode: "none",
-        stop: "if-idle",
-      });
-    });
+    await waitFor(() => expect(fixture.setMock).toHaveBeenCalledTimes(1));
+
+    await showNextVerdict(
+      fixture,
+      busyVerdict("host-b"),
+      HOST_NONE_CONFIRM_TITLE_BUSY,
+    );
+    expect
+      .soft(screen.getByTestId<HTMLButtonElement>("host-quit-stop").disabled)
+      .toBe(true);
+    write.resolve({ kind: "applied", view: view({}) });
+    await waitFor(() =>
+      expect(screen.queryByTestId("host-quit-dialog")).toBeNull(),
+    );
   });
+
+  it.each([
+    {
+      change: "the same host becomes busy",
+      next: busyVerdict("host-a"),
+      title: HOST_NONE_CONFIRM_TITLE_BUSY,
+    },
+    {
+      change: "an unknown host replaces it directly",
+      next: {
+        ...idleVerdict("host-b"),
+        verdict: { kind: "unknown", reason: "unreachable" },
+      } satisfies LocalHostQuitStatus,
+      title: HOST_QUIT_TITLE_UNKNOWN,
+    },
+  ])(
+    "keeps an idle Stop offer idle-only when $change",
+    async ({ next, title }) => {
+      hostBindingMock.current = { directory: { getLocalEntry: () => null } };
+      localHostQuitStatusMock.current = idleVerdict("host-a");
+      const fixture = buildLifecycleHost(view({}), () =>
+        Promise.resolve({ kind: "applied", view: view({}) }),
+      );
+      renderSection(createFakeRunnerHost({ hostLifecycle: fixture.host }));
+
+      await waitForReady();
+      fireEvent.click(
+        screen.getByRole("radio", { name: OPTION_COPY[4].label }),
+      );
+      await screen.findByTestId("host-quit-dialog");
+      await waitFor(() => {
+        expect(screen.getByTestId("host-quit-dialog").textContent).toContain(
+          HOST_NONE_CONFIRM_TITLE_IDLE,
+        );
+      });
+
+      await showNextVerdict(fixture, next, title);
+
+      fireEvent.click(screen.getByTestId("host-quit-stop"));
+      await waitFor(() => {
+        expect(fixture.setMock).toHaveBeenLastCalledWith({
+          mode: "none",
+          stop: "if-idle",
+        });
+      });
+    },
+  );
 
   it("control: a verdict that is busy from the dialog's first render sends force", async () => {
     hostBindingMock.current = { directory: { getLocalEntry: () => null } };

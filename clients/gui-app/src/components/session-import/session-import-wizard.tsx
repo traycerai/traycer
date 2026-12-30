@@ -664,6 +664,7 @@ function SessionImportPhoneToolbar(
           tone={tone}
           query={query}
           onQueryChange={onQueryChange}
+          onFocus={() => setRequestedOpen(true)}
           onCollapse={() => setRequestedOpen(false)}
         />
       ) : null}
@@ -684,6 +685,7 @@ function SessionImportPhoneSearch(props: {
   readonly tone: SessionImportTone;
   readonly query: string;
   readonly onQueryChange: (query: string) => void;
+  readonly onFocus: () => void;
   readonly onCollapse: () => void;
 }) {
   const { tone, query, onQueryChange, onCollapse } = props;
@@ -711,7 +713,10 @@ function SessionImportPhoneSearch(props: {
         onKeyDown={(event) => {
           if (event.key === "Escape") onCollapse();
         }}
-        onBlur={onCollapse}
+        onFocus={props.onFocus}
+        onBlur={() => {
+          if (query.trim().length === 0) onCollapse();
+        }}
         className="h-11 w-full pl-10"
       />
     </div>

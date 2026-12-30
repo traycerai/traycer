@@ -1800,6 +1800,21 @@ describe("<SessionImportWizard /> on a phone", () => {
     expect(screen.queryByText("Two")).toBeNull();
   });
 
+  it("keeps a refocused phone search open while replacing the filter", () => {
+    renderTour(393);
+    fireEvent.click(screen.getByTestId("session-import-search-toggle"));
+    const search = screen.getByTestId("session-import-search");
+    fireEvent.change(search, { target: { value: "One" } });
+    act(() => search.blur());
+    act(() => search.focus());
+    fireEvent.change(search, { target: { value: "" } });
+
+    expect(document.activeElement).toBe(search);
+    fireEvent.change(search, { target: { value: "Two" } });
+    expect(screen.getByText("Two")).toBeTruthy();
+    expect(screen.queryByText("One")).toBeNull();
+  });
+
   it("keeps a nonempty phone filter visible after Escape until its query is cleared", () => {
     renderTour(393);
     const toggle = screen.getByTestId("session-import-search-toggle");

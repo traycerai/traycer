@@ -36,7 +36,7 @@ class ServicesServer implements BotConnectorSettingsClient {
   reads = 0;
   status = 200;
   service: ChatService = SLACK_SERVICE;
-  private readonly identity: BotConnectorSignIn = {
+  identity: BotConnectorSignIn = {
     identity: "user-1",
     session: 1,
     credential: 1,
@@ -345,6 +345,24 @@ describe("BotServiceNeeds", () => {
     expect(needs()?.map((entry) => entry.reason)).toEqual(["permissions"]);
     await answered();
     expect(needs()).toBeUndefined();
+  });
+
+  it("does not show the previous viewer's approval when the new viewer is denied access", async () => {
+    server.service = { ...SLACK_SERVICE, permissions: "refused" };
+    const first = openTask();
+    await answered();
+    expect(first.result.current.get(BOT.taskId)).toBe("approval");
+    first.unmount();
+    signOut();
+
+    server.identity = { identity: "user-2", session: 2, credential: 2 };
+    server.status = 403;
+    signIn("user-2");
+    const second = openTask();
+    expect.soft(second.result.current.get(BOT.taskId)).toBeUndefined();
+    await answered();
+    expect(server.reads).toBe(2);
+    expect(second.result.current.get(BOT.taskId)).toBeUndefined();
   });
 
   it("forgets the pause once the task leaves the screen", async () => {
