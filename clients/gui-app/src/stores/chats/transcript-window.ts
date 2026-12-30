@@ -261,6 +261,42 @@ function indexedOrdinal(window: TranscriptWindow, rowId: string) {
     : null;
 }
 
+/** A missing send is meaningful only after all parts of this index and
+ * their matching replay have arrived. An empty transcript has no parts to prove. */
+export function completeSendIndex(window: TranscriptWindow): boolean {
+  return (
+    !window.invalidated &&
+    !window.recordParts?.length &&
+    (window.rowCount === 0 || window.skeletonComplete)
+  );
+}
+
+/** A send can be confirmed before the window has its body. The current
+ * targets include staged and unplaced records, unlike the drawn rows.
+ * Frozen rows from a previous subscription are not evidence here. */
+export function namesSentMessage(
+  window: TranscriptWindow | undefined,
+  messageId: string,
+): boolean {
+  if (!window?.turns) return false;
+  const ordinal = indexedOrdinal(window, messageId);
+  if (ordinal !== null) {
+    const row = window.skeleton[ordinal];
+    const entry =
+      row?.rowId === messageId ? row : window.carriedSkeleton[ordinal];
+    if (entry?.role === "user") return true;
+  }
+  for (const target of window.turns.targets?.values() ?? []) {
+    if (
+      target.manifest.order.some(
+        (ref) => ref.kind === "message" && ref.id === messageId,
+      )
+    )
+      return true;
+  }
+  return false;
+}
+
 function placementRevision(window: TranscriptWindow) {
   return window.recordParts?.at(-1)?.revision ?? window.indexRevision;
 }

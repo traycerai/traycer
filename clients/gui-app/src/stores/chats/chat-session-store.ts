@@ -266,6 +266,8 @@ import {
   isOrdinalSeated,
   isStaleSnapshotEpoch,
   isTailHydrated,
+  completeSendIndex,
+  namesSentMessage,
   mapWindowMessages,
   messagesRewrittenInPlace,
   hasIndexedTurnBodyFence,
@@ -9345,6 +9347,9 @@ function buildChatSessionStore(
         frame.snapshot.messageDelivery,
       );
       const deliveryViewMessageId = deliveryMessageIdOf(snapshotDelivery);
+      const namesMessage = extra?.transcriptWindow?.turns
+        ? (id: string) => namesSentMessage(extra.transcriptWindow, id)
+        : undefined;
       noteMessageDelivery(snapshotDelivery);
       // An auxiliary update may have overtaken the accepted transcript
       // while its tail loaded. Only that transcript establishes a baseline.
@@ -9400,6 +9405,7 @@ function buildChatSessionStore(
           worktreePartition,
           acceptedActions: state.acceptedActions,
           deliveryViewMessageId,
+          namesMessage,
           tailMessageIds,
           nowMs: now,
         });
@@ -9428,6 +9434,7 @@ function buildChatSessionStore(
             worktreePartition,
             acceptedActions: state.acceptedActions,
             deliveryViewMessageId,
+            namesMessage,
           },
         );
         restoredWorktreeIntentForSnapshot =
@@ -11240,8 +11247,30 @@ function buildChatSessionStore(
           acceptedActionHoldsUnrecoveredSend,
         ));
 
+    // A manifest or an index part can already prove presence. Only a
+    // complete index can prove absence. Reuse the pending snapshot fold so
+    // the last chunk settles the original send even if the turn already ended.
+    function awaitingSendIndex(window: TranscriptWindow) {
+      if (!window.turns || completeSendIndex(window)) return false;
+      const state = get();
+      const missing = (id: string) => !namesSentMessage(window, id);
+      return (
+        state.pendingUserMessages.some((row) => missing(row.messageId)) ||
+        Object.values(state.pendingActions).some(
+          (a) =>
+            a.action === "send" && a.messageId !== null && missing(a.messageId),
+        ) ||
+        Object.values(state.acceptedActions).some(
+          (a) =>
+            acceptedActionHoldsUnrecoveredSend(a) &&
+            a.messageId !== null &&
+            missing(a.messageId),
+        )
+      );
+    }
+
     const canReconcileSnapshot = (window: TranscriptWindow): boolean => {
-      if (window.turns) return true;
+      if (window.turns) return !awaitingSendIndex(window);
       return needsSendRecords(get(), window)
         ? hasTailRecords(window)
         : isTailHydrated(window);
@@ -19574,7 +19603,8 @@ function buildChatSessionStore(
           // `messageAccepted` that will now never arrive. Drop such stranded
           // entries and restore their content to the composer.
           const settledPatch = reconcileTurnSettled(
-            turnSettledFromStatus(frame.turnInProgress, frame.runStatus),
+            turnSettledFromStatus(frame.turnInProgress, frame.runStatus) &&
+              !(nextWindow.turns && deferredWindowedSnapshot),
             {
               pendingActions: state.pendingActions,
               recoveringActionIds: new Set(
@@ -19582,6 +19612,9 @@ function buildChatSessionStore(
               ),
               pendingUserMessages: state.pendingUserMessages,
               messages: nextMessages,
+              namesMessage: nextWindow.turns
+                ? (id) => namesSentMessage(nextWindow, id)
+                : undefined,
               queue: state.queue,
               failedSendRestoration: state.failedSendRestoration,
               // The LIVE composer tuple, not the last snapshot's persisted

@@ -378,6 +378,13 @@ it("never releases a held turn when a range beats its read, even when demand mov
   h.adapter.plan(next, visible, null, []);
   expect(h.releases).toEqual([]);
   expect(h.requests).toHaveLength(1);
+
+  h.adapter.plan(next, { fromOrdinal: 1, toOrdinal: 2 }, null, []);
+  expect(h.releases).toEqual([]);
+  expect(h.requests.map(({ request }) => request.turnId)).toEqual([
+    "t/x",
+    "t/y",
+  ]);
 });
 
 it("keeps the screen ahead of the page the list is reading towards", () => {

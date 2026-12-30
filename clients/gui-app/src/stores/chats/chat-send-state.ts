@@ -1,3 +1,5 @@
+import { confirmAcceptedSendByMessageId } from "./chat-queue-reconciler";
+import { completeSendIndex, namesSentMessage } from "./transcript-window";
 import {
   composerTurnStatus,
   resolvedHostTurnStatus,
@@ -162,7 +164,12 @@ export function reconcileSendState(
   next: ChatSessionState,
   userId: string | null,
 ): Partial<ChatSessionState> {
-  if (SEND_STATE_KEYS.every((key) => previous[key] === next[key])) return {};
+  if (
+    SEND_STATE_KEYS.every((key) => previous[key] === next[key]) &&
+    (previous.transcriptWindow === next.transcriptWindow ||
+      !(next.pendingUserMessages.length || next.drainingUserMessages?.length))
+  )
+    return {};
   // A terminal stream cannot finish an optimistic turn. Keep send custody for
   // recovery, but release its presentation and any Stop that cannot be sent.
   if (next.fatalClose !== null) {
@@ -226,6 +233,7 @@ class SendStateReconciler {
   }
 
   reconcile(): Partial<ChatSessionState> {
+    this.rememberNamedSends();
     this.observeTurn();
     this.placeBufferedSends();
     this.retainDrainingPrompts(this.next.drainingQueueItems, this.next);
@@ -238,11 +246,37 @@ class SendStateReconciler {
         cancelledQueueItemIds: new Set(ids.filter((id) => cancelled.has(id))),
       });
     }
-    if (this.next.drainingUserMessages?.length)
+    if (
+      this.next.drainingUserMessages?.length ||
+      (this.next.transcriptWindow.turns &&
+        this.previous.pendingUserMessages.length > 0)
+    )
       this.retainDirectSends(this.next);
     this.keepComposerAcrossDrain();
     this.reconcilePendingTurn();
     return this.patch;
+  }
+
+  /** A manifest or index part can precede settlement, even on a stream
+   * which is itself lost before the body arrives. Reuse the queue's receipt. */
+  private rememberNamedSends() {
+    const { transcriptWindow, pendingUserMessages } = this.next;
+    if (!transcriptWindow.turns) return;
+    let acceptedActions = this.next.acceptedActions;
+    for (const row of pendingUserMessages) {
+      if (!Object.hasOwn(acceptedActions, row.clientActionId)) continue;
+      const action = acceptedActions[row.clientActionId];
+      if (
+        !action.confirmedByHost &&
+        namesSentMessage(transcriptWindow, row.messageId)
+      )
+        acceptedActions = confirmAcceptedSendByMessageId(
+          acceptedActions,
+          row.messageId,
+        );
+    }
+    if (acceptedActions !== this.next.acceptedActions)
+      Object.assign(this.patch, { acceptedActions });
   }
 
   private observeTurn(): void {
@@ -441,11 +475,27 @@ class SendStateReconciler {
         continue;
       if (
         session.drainingUserMessages?.includes(row) ||
+        namesSentMessage(session.transcriptWindow, row.messageId) ||
         session.transcriptWindow.records.messages.get(row.messageId)?.record
           .role === "user"
       )
         rows.add(row);
     }
+  }
+
+  private newSendIndex(session: ChatSessionState) {
+    // An accepted echo can outlive custody. A later authoritative index
+    // that no longer names it retires the echo without recovering a draft.
+    return (
+      session.transcriptBaselineEpoch === session.connectionEpoch &&
+      completeSendIndex(session.transcriptWindow) &&
+      (session.lastSendSnapshotRevision !==
+        this.previous.lastSendSnapshotRevision ||
+        session.transcriptWindow.skeleton !==
+          this.previous.transcriptWindow.skeleton ||
+        session.transcriptWindow.skeletonComplete !==
+          this.previous.transcriptWindow.skeletonComplete)
+    );
   }
 
   private retainDirectSends(session: ChatSessionState) {
@@ -454,10 +504,14 @@ class SendStateReconciler {
         ? this.next.drainingUserMessages
         : this.previous.drainingUserMessages;
     const rows = new Set(held);
-    if (session !== this.next) this.collectAcceptedSends(session, rows);
+    // The snapshot can confirm the send before publishing its body. Keep
+    // the optimistic row for display only, in either window, until then.
+    this.collectAcceptedSends(session, rows);
+    const complete = this.newSendIndex(session);
     for (const row of rows) {
       if (
         !this.next.transcriptWindow.turns ||
+        (complete && !stillHandingOff(session, row.messageId)) ||
         this.hasSavedRow(row.messageId) ||
         this.withdrawn(row.messageId) ||
         this.queued(row.messageId)
@@ -762,16 +816,7 @@ function stillHandingOff(session: ChatSessionState, id: string): boolean {
     session.transcriptWindow.turnLayout?.messageOwners.has(id)
   )
     return true;
-  for (const target of session.transcriptWindow.turns?.targets?.values() ??
-    []) {
-    if (
-      target.manifest.order.some(
-        (ref) => ref.kind === "message" && ref.id === id,
-      )
-    )
-      return true;
-  }
-  return false;
+  return namesSentMessage(session.transcriptWindow, id);
 }
 
 function isTerminalTurn(turn: ChatActiveTurn | null): boolean {
