@@ -3675,7 +3675,22 @@ diff --git a/react.js b/react.js
    React3.useEffect(() => {
      const target = getScrollTarget();
      if (!target) return;
-@@ -7810,44 +10005,95 @@
+@@ -7548,10 +9743,11 @@
+           return false;
+         }
+         if (explicit ? !keepsExplicitOwner : direction <= 0) {
+-          const delta = isWheel && event.cancelable ? direction : 0;
++          // Stop programmatic movement, but leave the wheel to the browser.
++          // A synthetic step with preventDefault makes the chat treat a real
++          // reader gesture as cancelled and reinstate its pending jump.
+           const cancelledAnimationOffset = captured && !state.scrollingTo && !((_b2 = ctx.scrollRequestTracker) == null ? void 0 : _b2.isWaitingToRun()) ? offset : void 0;
+-          const appliedDelta = cancelledAnimationOffset === void 0 ? interruptUserScroll(ctx, delta) : interruptUserScroll(ctx, delta, cancelledAnimationOffset);
+-          if (appliedDelta && event.cancelable) event.preventDefault();
++          interruptUserScroll(ctx, 0, cancelledAnimationOffset);
+         }
+         if (isScrollToStart) beginNativeScrollToStart(ctx);
+         else cancelNativeScrollToStart(ctx);
+@@ -7810,44 +10006,95 @@
  function getScrollAdjustAxis(horizontal) {
    return horizontal ? {
      contentSizeKey: "scrollWidth",
@@ -3786,7 +3801,7 @@ diff --git a/react.js b/react.js
      const scrollAdjust = peek$(ctx, "scrollAdjust");
      const scrollAdjustUserOffset = peek$(ctx, "scrollAdjustUserOffset");
      const scrollOffset = (scrollAdjust || 0) + (scrollAdjustUserOffset || 0);
-@@ -7858,78 +10104,97 @@
+@@ -7858,78 +10105,97 @@
          const horizontal = !!ctx.state.props.horizontal;
          const axis = getScrollAdjustAxis(horizontal);
          const { contentNode, scrollElement: el } = target;
@@ -3935,7 +3950,7 @@ diff --git a/react.js b/react.js
    return null;
  }
  var SnapWrapper = React3__namespace.forwardRef(function SnapWrapperInner({ ScrollComponent, ...props }, ref) {
-@@ -7960,11 +10225,28 @@
+@@ -7960,11 +10226,28 @@
    if (didChange) {
      set$(ctx, "headerSize", size);
      updateContentMetricsState(ctx);
@@ -3969,7 +3984,7 @@ diff --git a/react.js b/react.js
      }
    }
    state.didMeasureHeader = true;
-@@ -8276,12 +10558,23 @@
+@@ -8276,12 +10559,23 @@
    const { previousData } = state;
    const { maintainScrollAtEnd } = state.props;
    if (didColumnsChange) {
@@ -3993,7 +4008,7 @@ diff --git a/react.js b/react.js
      state.positionRecalculationStartIndex = 0;
      state.scrollForNextCalculateItemsInView = void 0;
    }
-@@ -8514,6 +10807,10 @@
+@@ -8514,6 +10808,10 @@
    if (didChange || hadEstimatedInitialLayout) {
      state.scrollLength = scrollLength;
      state.otherAxisSize = otherAxisSize;
@@ -4004,7 +4019,7 @@ diff --git a/react.js b/react.js
      updateContentMetricsState(ctx);
      state.lastBatchingAction = Date.now();
      state.scrollForNextCalculateItemsInView = void 0;
-@@ -8701,11 +10998,21 @@
+@@ -8701,11 +10999,21 @@
    const previousScroll = state.scroll;
    const hadPreservedEndAnchorCorrection = !!state.preservedEndAnchorCorrection;
    state.scrollPending = newScroll;
@@ -4031,7 +4046,7 @@ diff --git a/react.js b/react.js
    trackInitialScrollNativeProgress(state, newScroll);
    clearFinishedBootstrapInitialScrollTargetIfMovedAway(
      ctx,
-@@ -8718,6 +11025,9 @@
+@@ -8718,6 +11026,9 @@
      if (shouldDeferPublicOnScroll(state)) {
        state.deferredPublicOnScrollEvent = cloneScrollEvent(event);
      } else {
@@ -4041,7 +4056,7 @@ diff --git a/react.js b/react.js
        state.props.onScroll(event);
      }
    }
-@@ -8760,9 +11070,9 @@
+@@ -8760,9 +11071,9 @@
      }, delay);
      this.work.set(key != null ? key : handle, work);
    }
@@ -4053,7 +4068,7 @@ diff --git a/react.js b/react.js
      this.work.set(key, work);
      const handle = requestAnimationFrame(() => {
        if (this.work.get(key) === work) {
-@@ -8789,6 +11099,7 @@
+@@ -8789,6 +11100,7 @@
      this.cancel(key);
      callback == null ? void 0 : callback();
    }
@@ -4061,7 +4076,7 @@ diff --git a/react.js b/react.js
    has(key) {
      return this.work.has(key);
    }
-@@ -8913,6 +11224,40 @@
+@@ -8913,6 +11225,40 @@
  }
  
  // src/core/ScrollAdjustHandler.ts
@@ -4102,7 +4117,7 @@ diff --git a/react.js b/react.js
  var ScrollAdjustHandler = class {
    constructor(ctx) {
      this.appliedAdjust = 0;
-@@ -8930,15 +11275,36 @@
+@@ -8930,15 +11276,36 @@
    recordWebAdjust(expected, observed) {
      this.webAdjustment = { expected: Math.abs(expected - observed) < 1 ? expected : observed, observed };
    }
@@ -4142,7 +4157,7 @@ diff --git a/react.js b/react.js
      }
      if (this.ctx.state.scrollingTo) {
        checkFinishedScroll(this.ctx);
-@@ -8962,6 +11328,10 @@
+@@ -8962,6 +11329,10 @@
        const superseded = scrollTarget ? this.supersededAdjust : 0;
        this.pendingAdjust = 0;
        this.supersededAdjust = 0;
@@ -4153,7 +4168,7 @@ diff --git a/react.js b/react.js
        if (pending !== 0) {
          let targetScroll;
          const maintainedEnd = scrollTarget && getMaintainedWebEndOffset(this.ctx, scrollTarget);
-@@ -8972,9 +11342,15 @@
+@@ -8972,9 +11343,15 @@
            targetScroll = calculateOffsetWithOffsetPosition(this.ctx, currentOffset, scrollTarget);
            targetScroll = clampScrollOffset(this.ctx, targetScroll, scrollTarget);
          } else {
@@ -4172,7 +4187,7 @@ diff --git a/react.js b/react.js
          }
          const adjustment = targetScroll - state.scroll;
          if (Math.abs(adjustment) > 0.1 || Math.abs(pending) > 0.1) {
-@@ -8983,6 +11359,15 @@
+@@ -8983,6 +11360,15 @@
            state.scrollForNextCalculateItemsInView = void 0;
            this.webAdjustKind = void 0;
            set$(this.ctx, "scrollAdjust", this.appliedAdjust);
@@ -4188,7 +4203,7 @@ diff --git a/react.js b/react.js
          }
          set$(this.ctx, "scrollAdjustPending", 0);
          calculateItemsInView(this.ctx);
-@@ -9025,7 +11410,7 @@
+@@ -9025,7 +11411,7 @@
      updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
      const didRetargetInitialScroll = retargetActiveInitialScrollAtEnd(ctx);
      if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0)) {
@@ -4197,7 +4212,7 @@ diff --git a/react.js b/react.js
      }
    }
  }
-@@ -9167,7 +11552,12 @@
+@@ -9167,7 +11553,12 @@
      return Number.isInteger(index) && String(index) === key && index >= 0 && index < state.props.data.length ? index : void 0;
    };
    const runScrollRequest = (token, resolve, run, isReady) => {
@@ -4211,7 +4226,7 @@ diff --git a/react.js b/react.js
      if (!isSettlingAfterDataChange() && isReady()) {
        runNow();
        return;
-@@ -9197,8 +11587,11 @@
+@@ -9197,8 +11588,11 @@
        resolve();
        return;
      }
@@ -4224,7 +4239,7 @@ diff --git a/react.js b/react.js
      runScrollRequest(token, resolve, run, isReady);
    });
    state.runPendingScrollToEnd = () => {
-@@ -9220,6 +11613,9 @@
+@@ -9220,6 +11614,9 @@
      const { index, itemOffset, itemLength, viewportMargin, ...rest } = options;
      if (index < 0 || index >= state.props.data.length) return "unreachable";
      const hasRegion = itemOffset !== void 0 || itemLength !== void 0;
@@ -4234,7 +4249,7 @@ diff --git a/react.js b/react.js
      const observed = getObservedScrollOffset(ctx);
      const position = calculateOffsetForIndex(ctx, index) + getStartOffsetAdjustment(ctx) + (itemOffset != null ? itemOffset : 0);
      const size = hasRegion ? itemLength != null ? itemLength : 0 : ((_a4 = getItemSizeAtIndex(ctx, index)) != null ? _a4 : 0) - ctx.scrollAxisGap;
-@@ -9245,6 +11641,15 @@
+@@ -9245,6 +11642,15 @@
    };
    const refScroller = state.refScroller;
    const clearCaches = (options) => {
@@ -4250,7 +4265,7 @@ diff --git a/react.js b/react.js
      var _a4, _b;
      const mode = (_a4 = options == null ? void 0 : options.mode) != null ? _a4 : "sizes";
      if (mode === "sizes" && state.didContainersLayout && !peek$(ctx, "isFollowingEnd") && !state.scrollingTo && !scrollRequestTracker.isWaitingToRun()) {
-@@ -9260,10 +11665,12 @@
+@@ -9260,10 +11666,12 @@
      }
      clearItemSizeEstimates(ctx);
      state.sizesKnown.clear();
@@ -4263,7 +4278,7 @@ diff --git a/react.js b/react.js
      state.positionRecalculationStartIndex = 0;
      state.scrollForNextCalculateItemsInView = void 0;
      state.pendingTotalSize = void 0;
-@@ -9275,6 +11682,8 @@
+@@ -9275,6 +11683,8 @@
        state.indexByKey.clear();
        state.idCache.length = 0;
        state.positions.length = 0;
@@ -4272,7 +4287,7 @@ diff --git a/react.js b/react.js
        state.columns.length = 0;
        state.columnSpans.length = 0;
      }
-@@ -9289,7 +11698,7 @@
+@@ -9289,7 +11699,7 @@
        if (!didRetargetInitial) doMaintainScrollAtEnd(ctx);
      }
    };
@@ -4281,7 +4296,7 @@ diff --git a/react.js b/react.js
      anchorVisibleContent: ({ key, hold = true } = {}) => {
        if (!state.didFinishInitialScroll || state.freshDataTransitionEpoch !== state.handledFreshDataTransitionEpoch)
          return void 0;
-@@ -9333,6 +11742,8 @@
+@@ -9333,6 +11743,8 @@
        endBuffered: state.endBuffered,
        getAverageItemSizes: () => getAverageItemSizes(state),
        indexByKey: (key) => state.indexByKey.get(key),
@@ -4290,7 +4305,7 @@ diff --git a/react.js b/react.js
        isAtEnd: peek$(ctx, "isAtEnd"),
        isAtStart: peek$(ctx, "isAtStart"),
        isEndReached: state.isEndReached,
-@@ -9349,6 +11760,15 @@
+@@ -9349,6 +11761,15 @@
          return index === void 0 ? void 0 : state.positions[index];
        },
        scroll: state.scroll,
@@ -4306,7 +4321,7 @@ diff --git a/react.js b/react.js
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
        sizeAtIndex: (index) => state.sizesKnown.get(getId(state, index)),
-@@ -9395,7 +11815,9 @@
+@@ -9395,7 +11816,9 @@
          resolve();
          return;
        }
@@ -4316,7 +4331,7 @@ diff --git a/react.js b/react.js
        state.endFollowInterrupted = false;
        if (state.props.maintainScrollAtEnd) set$(ctx, "isFollowingEnd", true);
        state.pendingScrollToEnd = {
-@@ -9403,7 +11825,8 @@
+@@ -9403,7 +11826,8 @@
          token
        };
        scheduleImperativeScrollCommit == null ? void 0 : scheduleImperativeScrollCommit();
@@ -4326,7 +4341,7 @@ diff --git a/react.js b/react.js
        if (!scheduleImperativeScrollCommit) {
          (_a4 = state.runPendingScrollToEnd) == null ? void 0 : _a4.call(state);
        }
-@@ -9445,14 +11868,121 @@
+@@ -9445,14 +11869,121 @@
      setItemSize: (itemKey, size) => {
        updateItemSizes(ctx, { itemKey, size });
      },
@@ -4448,7 +4463,7 @@ diff --git a/react.js b/react.js
  }
  
  // src/utils/getAlwaysRenderIndices.ts
-@@ -9520,11 +12050,16 @@
+@@ -9520,11 +12051,16 @@
    const useAssignedGeneration = metadata && metadata.dataChangeEpoch !== state.dataChangeEpoch;
    const {
      indexByKey,
@@ -4468,7 +4483,7 @@ diff --git a/react.js b/react.js
      return null;
    }
    let renderedItem = null;
-@@ -9721,11 +12256,13 @@
+@@ -9721,11 +12257,13 @@
      maintainScrollAtEnd = false,
      maintainScrollAtEndThreshold = 0.1,
      maintainVisibleContentPosition: maintainVisibleContentPositionProp,
@@ -4482,7 +4497,7 @@ diff --git a/react.js b/react.js
      onMetricsChange,
      onUserScroll,
      onLayout: onLayoutProp,
-@@ -9870,6 +12407,19 @@
+@@ -9870,6 +12408,19 @@
        ctx.values.set("adaptiveRender", (_i = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _i : "normal");
        ctx.state = {
          averageSizes: {},
@@ -4502,7 +4517,7 @@ diff --git a/react.js b/react.js
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -9993,6 +12543,7 @@
+@@ -9993,6 +12544,7 @@
    if (didDataReferenceChangeLocal || renderState.props.getItemType !== wrappedGetItemType || renderState.props.itemsAreEqual !== itemsAreEqual || renderState.props.keyExtractor !== wrappedKeyExtractor) {
      renderState.containerSyncAdjust = void 0;
    }
@@ -4510,7 +4525,7 @@ diff --git a/react.js b/react.js
    renderState.props = {
      adaptiveRender: experimental_adaptiveRender,
      alignItemsAtEnd,
-@@ -10029,6 +12580,7 @@
+@@ -10029,6 +12581,7 @@
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -4518,7 +4533,7 @@ diff --git a/react.js b/react.js
      onLoad,
      onMetricsChange,
      onMomentumScrollBegin,
-@@ -10109,6 +12661,10 @@
+@@ -10109,6 +12662,10 @@
      const resolvedOffset = (_a5 = initialScroll.contentOffset) != null ? _a5 : resolveInitialScrollOffset(ctx, initialScroll);
      return usesBootstrapInitialScroll && ((_b2 = state.initialScrollSession) == null ? void 0 : _b2.kind) === "bootstrap" && Platform.OS === "web" ? void 0 : resolvedOffset;
    }, [usesBootstrapInitialScroll]);
@@ -4529,7 +4544,7 @@ diff --git a/react.js b/react.js
    React3.useLayoutEffect(() => {
      state.isUnmounted = false;
      if (state.userScrollContentSize !== void 0 || state.isMomentumScrolling) armUserScrollSettle(ctx);
-@@ -10120,10 +12676,36 @@
+@@ -10120,10 +12677,36 @@
        cancelImperativeScroll(state);
        syncScrollActive(ctx);
        cancelBootstrapInitialScrollFrame(state);
@@ -4566,7 +4581,7 @@ diff --git a/react.js b/react.js
      initializeInitialScrollOnMount(ctx, {
        alwaysDispatchInitialScroll: shouldInitializeHorizontalRTL,
        dataLength: dataProp.length,
-@@ -10139,6 +12721,8 @@
+@@ -10139,6 +12722,8 @@
        renderState.sizes.clear();
        if (prepared) renderState.sizesKnown.clear();
        renderState.positions.length = 0;
@@ -4575,7 +4590,7 @@ diff --git a/react.js b/react.js
        renderState.totalSize = 0;
        set$(renderCtx, "totalSize", 0);
      }
-@@ -10191,6 +12775,7 @@
+@@ -10191,6 +12776,7 @@
        restoreItemSizeEstimates(ctx, crossAxisSize, sizeCacheOwner, prepared ? "associate" : void 0);
      }
      handleInitialScrollDataChange(ctx, {
@@ -4583,7 +4598,7 @@ diff --git a/react.js b/react.js
        dataLength: dataProp.length,
        didDataChange,
        didStartFreshData,
-@@ -10352,6 +12937,16 @@
+@@ -10352,6 +12938,16 @@
      state.didColumnsChange = false;
      state.didDataChange = false;
      state.isFirst = false;
@@ -8277,7 +8292,22 @@ diff --git a/react-native.web.js b/react-native.web.js
    React3.useEffect(() => {
      const target = getScrollTarget();
      if (!target) return;
-@@ -7810,44 +10005,95 @@
+@@ -7548,10 +9743,11 @@
+           return false;
+         }
+         if (explicit ? !keepsExplicitOwner : direction <= 0) {
+-          const delta = isWheel && event.cancelable ? direction : 0;
++          // Stop programmatic movement, but leave the wheel to the browser.
++          // A synthetic step with preventDefault makes the chat treat a real
++          // reader gesture as cancelled and reinstate its pending jump.
+           const cancelledAnimationOffset = captured && !state.scrollingTo && !((_b2 = ctx.scrollRequestTracker) == null ? void 0 : _b2.isWaitingToRun()) ? offset : void 0;
+-          const appliedDelta = cancelledAnimationOffset === void 0 ? interruptUserScroll(ctx, delta) : interruptUserScroll(ctx, delta, cancelledAnimationOffset);
+-          if (appliedDelta && event.cancelable) event.preventDefault();
++          interruptUserScroll(ctx, 0, cancelledAnimationOffset);
+         }
+         if (isScrollToStart) beginNativeScrollToStart(ctx);
+         else cancelNativeScrollToStart(ctx);
+@@ -7810,44 +10006,95 @@
  function getScrollAdjustAxis(horizontal) {
    return horizontal ? {
      contentSizeKey: "scrollWidth",
@@ -8388,7 +8418,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      const scrollAdjust = peek$(ctx, "scrollAdjust");
      const scrollAdjustUserOffset = peek$(ctx, "scrollAdjustUserOffset");
      const scrollOffset = (scrollAdjust || 0) + (scrollAdjustUserOffset || 0);
-@@ -7858,78 +10104,97 @@
+@@ -7858,78 +10105,97 @@
          const horizontal = !!ctx.state.props.horizontal;
          const axis = getScrollAdjustAxis(horizontal);
          const { contentNode, scrollElement: el } = target;
@@ -8537,7 +8567,7 @@ diff --git a/react-native.web.js b/react-native.web.js
    return null;
  }
  var SnapWrapper = React3__namespace.forwardRef(function SnapWrapperInner({ ScrollComponent, ...props }, ref) {
-@@ -7960,11 +10225,28 @@
+@@ -7960,11 +10226,28 @@
    if (didChange) {
      set$(ctx, "headerSize", size);
      updateContentMetricsState(ctx);
@@ -8571,7 +8601,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      }
    }
    state.didMeasureHeader = true;
-@@ -8276,12 +10558,23 @@
+@@ -8276,12 +10559,23 @@
    const { previousData } = state;
    const { maintainScrollAtEnd } = state.props;
    if (didColumnsChange) {
@@ -8595,7 +8625,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      state.positionRecalculationStartIndex = 0;
      state.scrollForNextCalculateItemsInView = void 0;
    }
-@@ -8514,6 +10807,10 @@
+@@ -8514,6 +10808,10 @@
    if (didChange || hadEstimatedInitialLayout) {
      state.scrollLength = scrollLength;
      state.otherAxisSize = otherAxisSize;
@@ -8606,7 +8636,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      updateContentMetricsState(ctx);
      state.lastBatchingAction = Date.now();
      state.scrollForNextCalculateItemsInView = void 0;
-@@ -8701,11 +10998,21 @@
+@@ -8701,11 +10999,21 @@
    const previousScroll = state.scroll;
    const hadPreservedEndAnchorCorrection = !!state.preservedEndAnchorCorrection;
    state.scrollPending = newScroll;
@@ -8633,7 +8663,7 @@ diff --git a/react-native.web.js b/react-native.web.js
    trackInitialScrollNativeProgress(state, newScroll);
    clearFinishedBootstrapInitialScrollTargetIfMovedAway(
      ctx,
-@@ -8718,6 +11025,9 @@
+@@ -8718,6 +11026,9 @@
      if (shouldDeferPublicOnScroll(state)) {
        state.deferredPublicOnScrollEvent = cloneScrollEvent(event);
      } else {
@@ -8643,7 +8673,7 @@ diff --git a/react-native.web.js b/react-native.web.js
        state.props.onScroll(event);
      }
    }
-@@ -8760,9 +11070,9 @@
+@@ -8760,9 +11071,9 @@
      }, delay);
      this.work.set(key != null ? key : handle, work);
    }
@@ -8655,7 +8685,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      this.work.set(key, work);
      const handle = requestAnimationFrame(() => {
        if (this.work.get(key) === work) {
-@@ -8789,6 +11099,7 @@
+@@ -8789,6 +11100,7 @@
      this.cancel(key);
      callback == null ? void 0 : callback();
    }
@@ -8663,7 +8693,7 @@ diff --git a/react-native.web.js b/react-native.web.js
    has(key) {
      return this.work.has(key);
    }
-@@ -8913,6 +11224,40 @@
+@@ -8913,6 +11225,40 @@
  }
  
  // src/core/ScrollAdjustHandler.ts
@@ -8704,7 +8734,7 @@ diff --git a/react-native.web.js b/react-native.web.js
  var ScrollAdjustHandler = class {
    constructor(ctx) {
      this.appliedAdjust = 0;
-@@ -8930,15 +11275,36 @@
+@@ -8930,15 +11276,36 @@
    recordWebAdjust(expected, observed) {
      this.webAdjustment = { expected: Math.abs(expected - observed) < 1 ? expected : observed, observed };
    }
@@ -8744,7 +8774,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      }
      if (this.ctx.state.scrollingTo) {
        checkFinishedScroll(this.ctx);
-@@ -8962,6 +11328,10 @@
+@@ -8962,6 +11329,10 @@
        const superseded = scrollTarget ? this.supersededAdjust : 0;
        this.pendingAdjust = 0;
        this.supersededAdjust = 0;
@@ -8755,7 +8785,7 @@ diff --git a/react-native.web.js b/react-native.web.js
        if (pending !== 0) {
          let targetScroll;
          const maintainedEnd = scrollTarget && getMaintainedWebEndOffset(this.ctx, scrollTarget);
-@@ -8972,9 +11342,15 @@
+@@ -8972,9 +11343,15 @@
            targetScroll = calculateOffsetWithOffsetPosition(this.ctx, currentOffset, scrollTarget);
            targetScroll = clampScrollOffset(this.ctx, targetScroll, scrollTarget);
          } else {
@@ -8774,7 +8804,7 @@ diff --git a/react-native.web.js b/react-native.web.js
          }
          const adjustment = targetScroll - state.scroll;
          if (Math.abs(adjustment) > 0.1 || Math.abs(pending) > 0.1) {
-@@ -8983,6 +11359,15 @@
+@@ -8983,6 +11360,15 @@
            state.scrollForNextCalculateItemsInView = void 0;
            this.webAdjustKind = void 0;
            set$(this.ctx, "scrollAdjust", this.appliedAdjust);
@@ -8790,7 +8820,7 @@ diff --git a/react-native.web.js b/react-native.web.js
          }
          set$(this.ctx, "scrollAdjustPending", 0);
          calculateItemsInView(this.ctx);
-@@ -9025,7 +11410,7 @@
+@@ -9025,7 +11411,7 @@
      updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
      const didRetargetInitialScroll = retargetActiveInitialScrollAtEnd(ctx);
      if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0)) {
@@ -8799,7 +8829,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      }
    }
  }
-@@ -9167,7 +11552,12 @@
+@@ -9167,7 +11553,12 @@
      return Number.isInteger(index) && String(index) === key && index >= 0 && index < state.props.data.length ? index : void 0;
    };
    const runScrollRequest = (token, resolve, run, isReady) => {
@@ -8813,7 +8843,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      if (!isSettlingAfterDataChange() && isReady()) {
        runNow();
        return;
-@@ -9197,8 +11587,11 @@
+@@ -9197,8 +11588,11 @@
        resolve();
        return;
      }
@@ -8826,7 +8856,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      runScrollRequest(token, resolve, run, isReady);
    });
    state.runPendingScrollToEnd = () => {
-@@ -9220,6 +11613,9 @@
+@@ -9220,6 +11614,9 @@
      const { index, itemOffset, itemLength, viewportMargin, ...rest } = options;
      if (index < 0 || index >= state.props.data.length) return "unreachable";
      const hasRegion = itemOffset !== void 0 || itemLength !== void 0;
@@ -8836,7 +8866,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      const observed = getObservedScrollOffset(ctx);
      const position = calculateOffsetForIndex(ctx, index) + getStartOffsetAdjustment(ctx) + (itemOffset != null ? itemOffset : 0);
      const size = hasRegion ? itemLength != null ? itemLength : 0 : ((_a4 = getItemSizeAtIndex(ctx, index)) != null ? _a4 : 0) - ctx.scrollAxisGap;
-@@ -9245,6 +11641,15 @@
+@@ -9245,6 +11642,15 @@
    };
    const refScroller = state.refScroller;
    const clearCaches = (options) => {
@@ -8852,7 +8882,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      var _a4, _b;
      const mode = (_a4 = options == null ? void 0 : options.mode) != null ? _a4 : "sizes";
      if (mode === "sizes" && state.didContainersLayout && !peek$(ctx, "isFollowingEnd") && !state.scrollingTo && !scrollRequestTracker.isWaitingToRun()) {
-@@ -9260,10 +11665,12 @@
+@@ -9260,10 +11666,12 @@
      }
      clearItemSizeEstimates(ctx);
      state.sizesKnown.clear();
@@ -8865,7 +8895,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      state.positionRecalculationStartIndex = 0;
      state.scrollForNextCalculateItemsInView = void 0;
      state.pendingTotalSize = void 0;
-@@ -9275,6 +11682,8 @@
+@@ -9275,6 +11683,8 @@
        state.indexByKey.clear();
        state.idCache.length = 0;
        state.positions.length = 0;
@@ -8874,7 +8904,7 @@ diff --git a/react-native.web.js b/react-native.web.js
        state.columns.length = 0;
        state.columnSpans.length = 0;
      }
-@@ -9289,7 +11698,7 @@
+@@ -9289,7 +11699,7 @@
        if (!didRetargetInitial) doMaintainScrollAtEnd(ctx);
      }
    };
@@ -8883,7 +8913,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      anchorVisibleContent: ({ key, hold = true } = {}) => {
        if (!state.didFinishInitialScroll || state.freshDataTransitionEpoch !== state.handledFreshDataTransitionEpoch)
          return void 0;
-@@ -9333,6 +11742,8 @@
+@@ -9333,6 +11743,8 @@
        endBuffered: state.endBuffered,
        getAverageItemSizes: () => getAverageItemSizes(state),
        indexByKey: (key) => state.indexByKey.get(key),
@@ -8892,7 +8922,7 @@ diff --git a/react-native.web.js b/react-native.web.js
        isAtEnd: peek$(ctx, "isAtEnd"),
        isAtStart: peek$(ctx, "isAtStart"),
        isEndReached: state.isEndReached,
-@@ -9349,6 +11760,15 @@
+@@ -9349,6 +11761,15 @@
          return index === void 0 ? void 0 : state.positions[index];
        },
        scroll: state.scroll,
@@ -8908,7 +8938,7 @@ diff --git a/react-native.web.js b/react-native.web.js
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
        sizeAtIndex: (index) => state.sizesKnown.get(getId(state, index)),
-@@ -9395,7 +11815,9 @@
+@@ -9395,7 +11816,9 @@
          resolve();
          return;
        }
@@ -8918,7 +8948,7 @@ diff --git a/react-native.web.js b/react-native.web.js
        state.endFollowInterrupted = false;
        if (state.props.maintainScrollAtEnd) set$(ctx, "isFollowingEnd", true);
        state.pendingScrollToEnd = {
-@@ -9403,7 +11825,8 @@
+@@ -9403,7 +11826,8 @@
          token
        };
        scheduleImperativeScrollCommit == null ? void 0 : scheduleImperativeScrollCommit();
@@ -8928,7 +8958,7 @@ diff --git a/react-native.web.js b/react-native.web.js
        if (!scheduleImperativeScrollCommit) {
          (_a4 = state.runPendingScrollToEnd) == null ? void 0 : _a4.call(state);
        }
-@@ -9445,14 +11868,121 @@
+@@ -9445,14 +11869,121 @@
      setItemSize: (itemKey, size) => {
        updateItemSizes(ctx, { itemKey, size });
      },
@@ -9050,7 +9080,7 @@ diff --git a/react-native.web.js b/react-native.web.js
  }
  
  // src/utils/getAlwaysRenderIndices.ts
-@@ -9520,11 +12050,16 @@
+@@ -9520,11 +12051,16 @@
    const useAssignedGeneration = metadata && metadata.dataChangeEpoch !== state.dataChangeEpoch;
    const {
      indexByKey,
@@ -9070,7 +9100,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      return null;
    }
    let renderedItem = null;
-@@ -9721,11 +12256,13 @@
+@@ -9721,11 +12257,13 @@
      maintainScrollAtEnd = false,
      maintainScrollAtEndThreshold = 0.1,
      maintainVisibleContentPosition: maintainVisibleContentPositionProp,
@@ -9084,7 +9114,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      onMetricsChange,
      onUserScroll,
      onLayout: onLayoutProp,
-@@ -9870,6 +12407,19 @@
+@@ -9870,6 +12408,19 @@
        ctx.values.set("adaptiveRender", (_i = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _i : "normal");
        ctx.state = {
          averageSizes: {},
@@ -9104,7 +9134,7 @@ diff --git a/react-native.web.js b/react-native.web.js
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -9993,6 +12543,7 @@
+@@ -9993,6 +12544,7 @@
    if (didDataReferenceChangeLocal || renderState.props.getItemType !== wrappedGetItemType || renderState.props.itemsAreEqual !== itemsAreEqual || renderState.props.keyExtractor !== wrappedKeyExtractor) {
      renderState.containerSyncAdjust = void 0;
    }
@@ -9112,7 +9142,7 @@ diff --git a/react-native.web.js b/react-native.web.js
    renderState.props = {
      adaptiveRender: experimental_adaptiveRender,
      alignItemsAtEnd,
-@@ -10029,6 +12580,7 @@
+@@ -10029,6 +12581,7 @@
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -9120,7 +9150,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      onLoad,
      onMetricsChange,
      onMomentumScrollBegin,
-@@ -10109,6 +12661,10 @@
+@@ -10109,6 +12662,10 @@
      const resolvedOffset = (_a5 = initialScroll.contentOffset) != null ? _a5 : resolveInitialScrollOffset(ctx, initialScroll);
      return usesBootstrapInitialScroll && ((_b2 = state.initialScrollSession) == null ? void 0 : _b2.kind) === "bootstrap" && Platform.OS === "web" ? void 0 : resolvedOffset;
    }, [usesBootstrapInitialScroll]);
@@ -9131,7 +9161,7 @@ diff --git a/react-native.web.js b/react-native.web.js
    React3.useLayoutEffect(() => {
      state.isUnmounted = false;
      if (state.userScrollContentSize !== void 0 || state.isMomentumScrolling) armUserScrollSettle(ctx);
-@@ -10120,10 +12676,36 @@
+@@ -10120,10 +12677,36 @@
        cancelImperativeScroll(state);
        syncScrollActive(ctx);
        cancelBootstrapInitialScrollFrame(state);
@@ -9168,7 +9198,7 @@ diff --git a/react-native.web.js b/react-native.web.js
      initializeInitialScrollOnMount(ctx, {
        alwaysDispatchInitialScroll: shouldInitializeHorizontalRTL,
        dataLength: dataProp.length,
-@@ -10139,6 +12721,8 @@
+@@ -10139,6 +12722,8 @@
        renderState.sizes.clear();
        if (prepared) renderState.sizesKnown.clear();
        renderState.positions.length = 0;
@@ -9177,7 +9207,7 @@ diff --git a/react-native.web.js b/react-native.web.js
        renderState.totalSize = 0;
        set$(renderCtx, "totalSize", 0);
      }
-@@ -10191,6 +12775,7 @@
+@@ -10191,6 +12776,7 @@
        restoreItemSizeEstimates(ctx, crossAxisSize, sizeCacheOwner, prepared ? "associate" : void 0);
      }
      handleInitialScrollDataChange(ctx, {
@@ -9185,7 +9215,7 @@ diff --git a/react-native.web.js b/react-native.web.js
        dataLength: dataProp.length,
        didDataChange,
        didStartFreshData,
-@@ -10352,6 +12937,16 @@
+@@ -10352,6 +12938,16 @@
      state.didColumnsChange = false;
      state.didDataChange = false;
      state.isFirst = false;
@@ -12884,7 +12914,22 @@ diff --git a/react.mjs b/react.mjs
    useEffect(() => {
      const target = getScrollTarget();
      if (!target) return;
-@@ -7789,44 +9983,95 @@
+@@ -7527,10 +9721,11 @@
+           return false;
+         }
+         if (explicit ? !keepsExplicitOwner : direction <= 0) {
+-          const delta = isWheel && event.cancelable ? direction : 0;
++          // Stop programmatic movement, but leave the wheel to the browser.
++          // A synthetic step with preventDefault makes the chat treat a real
++          // reader gesture as cancelled and reinstate its pending jump.
+           const cancelledAnimationOffset = captured && !state.scrollingTo && !((_b2 = ctx.scrollRequestTracker) == null ? void 0 : _b2.isWaitingToRun()) ? offset : void 0;
+-          const appliedDelta = cancelledAnimationOffset === void 0 ? interruptUserScroll(ctx, delta) : interruptUserScroll(ctx, delta, cancelledAnimationOffset);
+-          if (appliedDelta && event.cancelable) event.preventDefault();
++          interruptUserScroll(ctx, 0, cancelledAnimationOffset);
+         }
+         if (isScrollToStart) beginNativeScrollToStart(ctx);
+         else cancelNativeScrollToStart(ctx);
+@@ -7789,44 +9984,95 @@
  function getScrollAdjustAxis(horizontal) {
    return horizontal ? {
      contentSizeKey: "scrollWidth",
@@ -12995,7 +13040,7 @@ diff --git a/react.mjs b/react.mjs
      const scrollAdjust = peek$(ctx, "scrollAdjust");
      const scrollAdjustUserOffset = peek$(ctx, "scrollAdjustUserOffset");
      const scrollOffset = (scrollAdjust || 0) + (scrollAdjustUserOffset || 0);
-@@ -7837,78 +10082,97 @@
+@@ -7837,78 +10083,97 @@
          const horizontal = !!ctx.state.props.horizontal;
          const axis = getScrollAdjustAxis(horizontal);
          const { contentNode, scrollElement: el } = target;
@@ -13144,7 +13189,7 @@ diff --git a/react.mjs b/react.mjs
    return null;
  }
  var SnapWrapper = React3.forwardRef(function SnapWrapperInner({ ScrollComponent, ...props }, ref) {
-@@ -7939,11 +10203,28 @@
+@@ -7939,11 +10204,28 @@
    if (didChange) {
      set$(ctx, "headerSize", size);
      updateContentMetricsState(ctx);
@@ -13178,7 +13223,7 @@ diff --git a/react.mjs b/react.mjs
      }
    }
    state.didMeasureHeader = true;
-@@ -8255,12 +10536,23 @@
+@@ -8255,12 +10537,23 @@
    const { previousData } = state;
    const { maintainScrollAtEnd } = state.props;
    if (didColumnsChange) {
@@ -13202,7 +13247,7 @@ diff --git a/react.mjs b/react.mjs
      state.positionRecalculationStartIndex = 0;
      state.scrollForNextCalculateItemsInView = void 0;
    }
-@@ -8493,6 +10785,10 @@
+@@ -8493,6 +10786,10 @@
    if (didChange || hadEstimatedInitialLayout) {
      state.scrollLength = scrollLength;
      state.otherAxisSize = otherAxisSize;
@@ -13213,7 +13258,7 @@ diff --git a/react.mjs b/react.mjs
      updateContentMetricsState(ctx);
      state.lastBatchingAction = Date.now();
      state.scrollForNextCalculateItemsInView = void 0;
-@@ -8680,11 +10976,21 @@
+@@ -8680,11 +10977,21 @@
    const previousScroll = state.scroll;
    const hadPreservedEndAnchorCorrection = !!state.preservedEndAnchorCorrection;
    state.scrollPending = newScroll;
@@ -13240,7 +13285,7 @@ diff --git a/react.mjs b/react.mjs
    trackInitialScrollNativeProgress(state, newScroll);
    clearFinishedBootstrapInitialScrollTargetIfMovedAway(
      ctx,
-@@ -8697,6 +11003,9 @@
+@@ -8697,6 +11004,9 @@
      if (shouldDeferPublicOnScroll(state)) {
        state.deferredPublicOnScrollEvent = cloneScrollEvent(event);
      } else {
@@ -13250,7 +13295,7 @@ diff --git a/react.mjs b/react.mjs
        state.props.onScroll(event);
      }
    }
-@@ -8739,9 +11048,9 @@
+@@ -8739,9 +11049,9 @@
      }, delay);
      this.work.set(key != null ? key : handle, work);
    }
@@ -13262,7 +13307,7 @@ diff --git a/react.mjs b/react.mjs
      this.work.set(key, work);
      const handle = requestAnimationFrame(() => {
        if (this.work.get(key) === work) {
-@@ -8768,6 +11077,7 @@
+@@ -8768,6 +11078,7 @@
      this.cancel(key);
      callback == null ? void 0 : callback();
    }
@@ -13270,7 +13315,7 @@ diff --git a/react.mjs b/react.mjs
    has(key) {
      return this.work.has(key);
    }
-@@ -8892,6 +11202,40 @@
+@@ -8892,6 +11203,40 @@
  }
  
  // src/core/ScrollAdjustHandler.ts
@@ -13311,7 +13356,7 @@ diff --git a/react.mjs b/react.mjs
  var ScrollAdjustHandler = class {
    constructor(ctx) {
      this.appliedAdjust = 0;
-@@ -8909,15 +11253,36 @@
+@@ -8909,15 +11254,36 @@
    recordWebAdjust(expected, observed) {
      this.webAdjustment = { expected: Math.abs(expected - observed) < 1 ? expected : observed, observed };
    }
@@ -13351,7 +13396,7 @@ diff --git a/react.mjs b/react.mjs
      }
      if (this.ctx.state.scrollingTo) {
        checkFinishedScroll(this.ctx);
-@@ -8941,6 +11306,10 @@
+@@ -8941,6 +11307,10 @@
        const superseded = scrollTarget ? this.supersededAdjust : 0;
        this.pendingAdjust = 0;
        this.supersededAdjust = 0;
@@ -13362,7 +13407,7 @@ diff --git a/react.mjs b/react.mjs
        if (pending !== 0) {
          let targetScroll;
          const maintainedEnd = scrollTarget && getMaintainedWebEndOffset(this.ctx, scrollTarget);
-@@ -8951,9 +11320,15 @@
+@@ -8951,9 +11321,15 @@
            targetScroll = calculateOffsetWithOffsetPosition(this.ctx, currentOffset, scrollTarget);
            targetScroll = clampScrollOffset(this.ctx, targetScroll, scrollTarget);
          } else {
@@ -13381,7 +13426,7 @@ diff --git a/react.mjs b/react.mjs
          }
          const adjustment = targetScroll - state.scroll;
          if (Math.abs(adjustment) > 0.1 || Math.abs(pending) > 0.1) {
-@@ -8962,6 +11337,15 @@
+@@ -8962,6 +11338,15 @@
            state.scrollForNextCalculateItemsInView = void 0;
            this.webAdjustKind = void 0;
            set$(this.ctx, "scrollAdjust", this.appliedAdjust);
@@ -13397,7 +13442,7 @@ diff --git a/react.mjs b/react.mjs
          }
          set$(this.ctx, "scrollAdjustPending", 0);
          calculateItemsInView(this.ctx);
-@@ -9004,7 +11388,7 @@
+@@ -9004,7 +11389,7 @@
      updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
      const didRetargetInitialScroll = retargetActiveInitialScrollAtEnd(ctx);
      if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0)) {
@@ -13406,7 +13451,7 @@ diff --git a/react.mjs b/react.mjs
      }
    }
  }
-@@ -9146,7 +11530,12 @@
+@@ -9146,7 +11531,12 @@
      return Number.isInteger(index) && String(index) === key && index >= 0 && index < state.props.data.length ? index : void 0;
    };
    const runScrollRequest = (token, resolve, run, isReady) => {
@@ -13420,7 +13465,7 @@ diff --git a/react.mjs b/react.mjs
      if (!isSettlingAfterDataChange() && isReady()) {
        runNow();
        return;
-@@ -9176,8 +11565,11 @@
+@@ -9176,8 +11566,11 @@
        resolve();
        return;
      }
@@ -13433,7 +13478,7 @@ diff --git a/react.mjs b/react.mjs
      runScrollRequest(token, resolve, run, isReady);
    });
    state.runPendingScrollToEnd = () => {
-@@ -9199,6 +11591,9 @@
+@@ -9199,6 +11592,9 @@
      const { index, itemOffset, itemLength, viewportMargin, ...rest } = options;
      if (index < 0 || index >= state.props.data.length) return "unreachable";
      const hasRegion = itemOffset !== void 0 || itemLength !== void 0;
@@ -13443,7 +13488,7 @@ diff --git a/react.mjs b/react.mjs
      const observed = getObservedScrollOffset(ctx);
      const position = calculateOffsetForIndex(ctx, index) + getStartOffsetAdjustment(ctx) + (itemOffset != null ? itemOffset : 0);
      const size = hasRegion ? itemLength != null ? itemLength : 0 : ((_a4 = getItemSizeAtIndex(ctx, index)) != null ? _a4 : 0) - ctx.scrollAxisGap;
-@@ -9224,6 +11619,15 @@
+@@ -9224,6 +11620,15 @@
    };
    const refScroller = state.refScroller;
    const clearCaches = (options) => {
@@ -13459,7 +13504,7 @@ diff --git a/react.mjs b/react.mjs
      var _a4, _b;
      const mode = (_a4 = options == null ? void 0 : options.mode) != null ? _a4 : "sizes";
      if (mode === "sizes" && state.didContainersLayout && !peek$(ctx, "isFollowingEnd") && !state.scrollingTo && !scrollRequestTracker.isWaitingToRun()) {
-@@ -9239,10 +11643,12 @@
+@@ -9239,10 +11644,12 @@
      }
      clearItemSizeEstimates(ctx);
      state.sizesKnown.clear();
@@ -13472,7 +13517,7 @@ diff --git a/react.mjs b/react.mjs
      state.positionRecalculationStartIndex = 0;
      state.scrollForNextCalculateItemsInView = void 0;
      state.pendingTotalSize = void 0;
-@@ -9254,6 +11660,8 @@
+@@ -9254,6 +11661,8 @@
        state.indexByKey.clear();
        state.idCache.length = 0;
        state.positions.length = 0;
@@ -13481,7 +13526,7 @@ diff --git a/react.mjs b/react.mjs
        state.columns.length = 0;
        state.columnSpans.length = 0;
      }
-@@ -9268,7 +11676,7 @@
+@@ -9268,7 +11677,7 @@
        if (!didRetargetInitial) doMaintainScrollAtEnd(ctx);
      }
    };
@@ -13490,7 +13535,7 @@ diff --git a/react.mjs b/react.mjs
      anchorVisibleContent: ({ key, hold = true } = {}) => {
        if (!state.didFinishInitialScroll || state.freshDataTransitionEpoch !== state.handledFreshDataTransitionEpoch)
          return void 0;
-@@ -9312,6 +11720,8 @@
+@@ -9312,6 +11721,8 @@
        endBuffered: state.endBuffered,
        getAverageItemSizes: () => getAverageItemSizes(state),
        indexByKey: (key) => state.indexByKey.get(key),
@@ -13499,7 +13544,7 @@ diff --git a/react.mjs b/react.mjs
        isAtEnd: peek$(ctx, "isAtEnd"),
        isAtStart: peek$(ctx, "isAtStart"),
        isEndReached: state.isEndReached,
-@@ -9328,6 +11738,15 @@
+@@ -9328,6 +11739,15 @@
          return index === void 0 ? void 0 : state.positions[index];
        },
        scroll: state.scroll,
@@ -13515,7 +13560,7 @@ diff --git a/react.mjs b/react.mjs
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
        sizeAtIndex: (index) => state.sizesKnown.get(getId(state, index)),
-@@ -9374,7 +11793,9 @@
+@@ -9374,7 +11794,9 @@
          resolve();
          return;
        }
@@ -13525,7 +13570,7 @@ diff --git a/react.mjs b/react.mjs
        state.endFollowInterrupted = false;
        if (state.props.maintainScrollAtEnd) set$(ctx, "isFollowingEnd", true);
        state.pendingScrollToEnd = {
-@@ -9382,7 +11803,8 @@
+@@ -9382,7 +11804,8 @@
          token
        };
        scheduleImperativeScrollCommit == null ? void 0 : scheduleImperativeScrollCommit();
@@ -13535,7 +13580,7 @@ diff --git a/react.mjs b/react.mjs
        if (!scheduleImperativeScrollCommit) {
          (_a4 = state.runPendingScrollToEnd) == null ? void 0 : _a4.call(state);
        }
-@@ -9424,14 +11846,121 @@
+@@ -9424,14 +11847,121 @@
      setItemSize: (itemKey, size) => {
        updateItemSizes(ctx, { itemKey, size });
      },
@@ -13657,7 +13702,7 @@ diff --git a/react.mjs b/react.mjs
  }
  
  // src/utils/getAlwaysRenderIndices.ts
-@@ -9499,11 +12028,16 @@
+@@ -9499,11 +12029,16 @@
    const useAssignedGeneration = metadata && metadata.dataChangeEpoch !== state.dataChangeEpoch;
    const {
      indexByKey,
@@ -13677,7 +13722,7 @@ diff --git a/react.mjs b/react.mjs
      return null;
    }
    let renderedItem = null;
-@@ -9700,11 +12234,13 @@
+@@ -9700,11 +12235,13 @@
      maintainScrollAtEnd = false,
      maintainScrollAtEndThreshold = 0.1,
      maintainVisibleContentPosition: maintainVisibleContentPositionProp,
@@ -13691,7 +13736,7 @@ diff --git a/react.mjs b/react.mjs
      onMetricsChange,
      onUserScroll,
      onLayout: onLayoutProp,
-@@ -9849,6 +12385,19 @@
+@@ -9849,6 +12386,19 @@
        ctx.values.set("adaptiveRender", (_i = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _i : "normal");
        ctx.state = {
          averageSizes: {},
@@ -13711,7 +13756,7 @@ diff --git a/react.mjs b/react.mjs
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -9972,6 +12521,7 @@
+@@ -9972,6 +12522,7 @@
    if (didDataReferenceChangeLocal || renderState.props.getItemType !== wrappedGetItemType || renderState.props.itemsAreEqual !== itemsAreEqual || renderState.props.keyExtractor !== wrappedKeyExtractor) {
      renderState.containerSyncAdjust = void 0;
    }
@@ -13719,7 +13764,7 @@ diff --git a/react.mjs b/react.mjs
    renderState.props = {
      adaptiveRender: experimental_adaptiveRender,
      alignItemsAtEnd,
-@@ -10008,6 +12558,7 @@
+@@ -10008,6 +12559,7 @@
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -13727,7 +13772,7 @@ diff --git a/react.mjs b/react.mjs
      onLoad,
      onMetricsChange,
      onMomentumScrollBegin,
-@@ -10088,6 +12639,10 @@
+@@ -10088,6 +12640,10 @@
      const resolvedOffset = (_a5 = initialScroll.contentOffset) != null ? _a5 : resolveInitialScrollOffset(ctx, initialScroll);
      return usesBootstrapInitialScroll && ((_b2 = state.initialScrollSession) == null ? void 0 : _b2.kind) === "bootstrap" && Platform.OS === "web" ? void 0 : resolvedOffset;
    }, [usesBootstrapInitialScroll]);
@@ -13738,7 +13783,7 @@ diff --git a/react.mjs b/react.mjs
    useLayoutEffect(() => {
      state.isUnmounted = false;
      if (state.userScrollContentSize !== void 0 || state.isMomentumScrolling) armUserScrollSettle(ctx);
-@@ -10099,10 +12654,36 @@
+@@ -10099,10 +12655,36 @@
        cancelImperativeScroll(state);
        syncScrollActive(ctx);
        cancelBootstrapInitialScrollFrame(state);
@@ -13775,7 +13820,7 @@ diff --git a/react.mjs b/react.mjs
      initializeInitialScrollOnMount(ctx, {
        alwaysDispatchInitialScroll: shouldInitializeHorizontalRTL,
        dataLength: dataProp.length,
-@@ -10118,6 +12699,8 @@
+@@ -10118,6 +12700,8 @@
        renderState.sizes.clear();
        if (prepared) renderState.sizesKnown.clear();
        renderState.positions.length = 0;
@@ -13784,7 +13829,7 @@ diff --git a/react.mjs b/react.mjs
        renderState.totalSize = 0;
        set$(renderCtx, "totalSize", 0);
      }
-@@ -10170,6 +12753,7 @@
+@@ -10170,6 +12754,7 @@
        restoreItemSizeEstimates(ctx, crossAxisSize, sizeCacheOwner, prepared ? "associate" : void 0);
      }
      handleInitialScrollDataChange(ctx, {
@@ -13792,7 +13837,7 @@ diff --git a/react.mjs b/react.mjs
        dataLength: dataProp.length,
        didDataChange,
        didStartFreshData,
-@@ -10331,6 +12915,16 @@
+@@ -10331,6 +12916,16 @@
      state.didColumnsChange = false;
      state.didDataChange = false;
      state.isFirst = false;
@@ -17491,7 +17536,22 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
    useEffect(() => {
      const target = getScrollTarget();
      if (!target) return;
-@@ -7789,44 +9983,95 @@
+@@ -7527,10 +9721,11 @@
+           return false;
+         }
+         if (explicit ? !keepsExplicitOwner : direction <= 0) {
+-          const delta = isWheel && event.cancelable ? direction : 0;
++          // Stop programmatic movement, but leave the wheel to the browser.
++          // A synthetic step with preventDefault makes the chat treat a real
++          // reader gesture as cancelled and reinstate its pending jump.
+           const cancelledAnimationOffset = captured && !state.scrollingTo && !((_b2 = ctx.scrollRequestTracker) == null ? void 0 : _b2.isWaitingToRun()) ? offset : void 0;
+-          const appliedDelta = cancelledAnimationOffset === void 0 ? interruptUserScroll(ctx, delta) : interruptUserScroll(ctx, delta, cancelledAnimationOffset);
+-          if (appliedDelta && event.cancelable) event.preventDefault();
++          interruptUserScroll(ctx, 0, cancelledAnimationOffset);
+         }
+         if (isScrollToStart) beginNativeScrollToStart(ctx);
+         else cancelNativeScrollToStart(ctx);
+@@ -7789,44 +9984,95 @@
  function getScrollAdjustAxis(horizontal) {
    return horizontal ? {
      contentSizeKey: "scrollWidth",
@@ -17602,7 +17662,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      const scrollAdjust = peek$(ctx, "scrollAdjust");
      const scrollAdjustUserOffset = peek$(ctx, "scrollAdjustUserOffset");
      const scrollOffset = (scrollAdjust || 0) + (scrollAdjustUserOffset || 0);
-@@ -7837,78 +10082,97 @@
+@@ -7837,78 +10083,97 @@
          const horizontal = !!ctx.state.props.horizontal;
          const axis = getScrollAdjustAxis(horizontal);
          const { contentNode, scrollElement: el } = target;
@@ -17751,7 +17811,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
    return null;
  }
  var SnapWrapper = React3.forwardRef(function SnapWrapperInner({ ScrollComponent, ...props }, ref) {
-@@ -7939,11 +10203,28 @@
+@@ -7939,11 +10204,28 @@
    if (didChange) {
      set$(ctx, "headerSize", size);
      updateContentMetricsState(ctx);
@@ -17785,7 +17845,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      }
    }
    state.didMeasureHeader = true;
-@@ -8255,12 +10536,23 @@
+@@ -8255,12 +10537,23 @@
    const { previousData } = state;
    const { maintainScrollAtEnd } = state.props;
    if (didColumnsChange) {
@@ -17809,7 +17869,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      state.positionRecalculationStartIndex = 0;
      state.scrollForNextCalculateItemsInView = void 0;
    }
-@@ -8493,6 +10785,10 @@
+@@ -8493,6 +10786,10 @@
    if (didChange || hadEstimatedInitialLayout) {
      state.scrollLength = scrollLength;
      state.otherAxisSize = otherAxisSize;
@@ -17820,7 +17880,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      updateContentMetricsState(ctx);
      state.lastBatchingAction = Date.now();
      state.scrollForNextCalculateItemsInView = void 0;
-@@ -8680,11 +10976,21 @@
+@@ -8680,11 +10977,21 @@
    const previousScroll = state.scroll;
    const hadPreservedEndAnchorCorrection = !!state.preservedEndAnchorCorrection;
    state.scrollPending = newScroll;
@@ -17847,7 +17907,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
    trackInitialScrollNativeProgress(state, newScroll);
    clearFinishedBootstrapInitialScrollTargetIfMovedAway(
      ctx,
-@@ -8697,6 +11003,9 @@
+@@ -8697,6 +11004,9 @@
      if (shouldDeferPublicOnScroll(state)) {
        state.deferredPublicOnScrollEvent = cloneScrollEvent(event);
      } else {
@@ -17857,7 +17917,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
        state.props.onScroll(event);
      }
    }
-@@ -8739,9 +11048,9 @@
+@@ -8739,9 +11049,9 @@
      }, delay);
      this.work.set(key != null ? key : handle, work);
    }
@@ -17869,7 +17929,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      this.work.set(key, work);
      const handle = requestAnimationFrame(() => {
        if (this.work.get(key) === work) {
-@@ -8768,6 +11077,7 @@
+@@ -8768,6 +11078,7 @@
      this.cancel(key);
      callback == null ? void 0 : callback();
    }
@@ -17877,7 +17937,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
    has(key) {
      return this.work.has(key);
    }
-@@ -8892,6 +11202,40 @@
+@@ -8892,6 +11203,40 @@
  }
  
  // src/core/ScrollAdjustHandler.ts
@@ -17918,7 +17978,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
  var ScrollAdjustHandler = class {
    constructor(ctx) {
      this.appliedAdjust = 0;
-@@ -8909,15 +11253,36 @@
+@@ -8909,15 +11254,36 @@
    recordWebAdjust(expected, observed) {
      this.webAdjustment = { expected: Math.abs(expected - observed) < 1 ? expected : observed, observed };
    }
@@ -17958,7 +18018,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      }
      if (this.ctx.state.scrollingTo) {
        checkFinishedScroll(this.ctx);
-@@ -8941,6 +11306,10 @@
+@@ -8941,6 +11307,10 @@
        const superseded = scrollTarget ? this.supersededAdjust : 0;
        this.pendingAdjust = 0;
        this.supersededAdjust = 0;
@@ -17969,7 +18029,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
        if (pending !== 0) {
          let targetScroll;
          const maintainedEnd = scrollTarget && getMaintainedWebEndOffset(this.ctx, scrollTarget);
-@@ -8951,9 +11320,15 @@
+@@ -8951,9 +11321,15 @@
            targetScroll = calculateOffsetWithOffsetPosition(this.ctx, currentOffset, scrollTarget);
            targetScroll = clampScrollOffset(this.ctx, targetScroll, scrollTarget);
          } else {
@@ -17988,7 +18048,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
          }
          const adjustment = targetScroll - state.scroll;
          if (Math.abs(adjustment) > 0.1 || Math.abs(pending) > 0.1) {
-@@ -8962,6 +11337,15 @@
+@@ -8962,6 +11338,15 @@
            state.scrollForNextCalculateItemsInView = void 0;
            this.webAdjustKind = void 0;
            set$(this.ctx, "scrollAdjust", this.appliedAdjust);
@@ -18004,7 +18064,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
          }
          set$(this.ctx, "scrollAdjustPending", 0);
          calculateItemsInView(this.ctx);
-@@ -9004,7 +11388,7 @@
+@@ -9004,7 +11389,7 @@
      updateScroll(ctx, state.scroll, true, { markHasScrolled: false });
      const didRetargetInitialScroll = retargetActiveInitialScrollAtEnd(ctx);
      if (!didRetargetInitialScroll && wasWithinEndThreshold && (insetDiff > 0)) {
@@ -18013,7 +18073,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      }
    }
  }
-@@ -9146,7 +11530,12 @@
+@@ -9146,7 +11531,12 @@
      return Number.isInteger(index) && String(index) === key && index >= 0 && index < state.props.data.length ? index : void 0;
    };
    const runScrollRequest = (token, resolve, run, isReady) => {
@@ -18027,7 +18087,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      if (!isSettlingAfterDataChange() && isReady()) {
        runNow();
        return;
-@@ -9176,8 +11565,11 @@
+@@ -9176,8 +11566,11 @@
        resolve();
        return;
      }
@@ -18040,7 +18100,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      runScrollRequest(token, resolve, run, isReady);
    });
    state.runPendingScrollToEnd = () => {
-@@ -9199,6 +11591,9 @@
+@@ -9199,6 +11592,9 @@
      const { index, itemOffset, itemLength, viewportMargin, ...rest } = options;
      if (index < 0 || index >= state.props.data.length) return "unreachable";
      const hasRegion = itemOffset !== void 0 || itemLength !== void 0;
@@ -18050,7 +18110,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      const observed = getObservedScrollOffset(ctx);
      const position = calculateOffsetForIndex(ctx, index) + getStartOffsetAdjustment(ctx) + (itemOffset != null ? itemOffset : 0);
      const size = hasRegion ? itemLength != null ? itemLength : 0 : ((_a4 = getItemSizeAtIndex(ctx, index)) != null ? _a4 : 0) - ctx.scrollAxisGap;
-@@ -9224,6 +11619,15 @@
+@@ -9224,6 +11620,15 @@
    };
    const refScroller = state.refScroller;
    const clearCaches = (options) => {
@@ -18066,7 +18126,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      var _a4, _b;
      const mode = (_a4 = options == null ? void 0 : options.mode) != null ? _a4 : "sizes";
      if (mode === "sizes" && state.didContainersLayout && !peek$(ctx, "isFollowingEnd") && !state.scrollingTo && !scrollRequestTracker.isWaitingToRun()) {
-@@ -9239,10 +11643,12 @@
+@@ -9239,10 +11644,12 @@
      }
      clearItemSizeEstimates(ctx);
      state.sizesKnown.clear();
@@ -18079,7 +18139,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      state.positionRecalculationStartIndex = 0;
      state.scrollForNextCalculateItemsInView = void 0;
      state.pendingTotalSize = void 0;
-@@ -9254,6 +11660,8 @@
+@@ -9254,6 +11661,8 @@
        state.indexByKey.clear();
        state.idCache.length = 0;
        state.positions.length = 0;
@@ -18088,7 +18148,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
        state.columns.length = 0;
        state.columnSpans.length = 0;
      }
-@@ -9268,7 +11676,7 @@
+@@ -9268,7 +11677,7 @@
        if (!didRetargetInitial) doMaintainScrollAtEnd(ctx);
      }
    };
@@ -18097,7 +18157,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      anchorVisibleContent: ({ key, hold = true } = {}) => {
        if (!state.didFinishInitialScroll || state.freshDataTransitionEpoch !== state.handledFreshDataTransitionEpoch)
          return void 0;
-@@ -9312,6 +11720,8 @@
+@@ -9312,6 +11721,8 @@
        endBuffered: state.endBuffered,
        getAverageItemSizes: () => getAverageItemSizes(state),
        indexByKey: (key) => state.indexByKey.get(key),
@@ -18106,7 +18166,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
        isAtEnd: peek$(ctx, "isAtEnd"),
        isAtStart: peek$(ctx, "isAtStart"),
        isEndReached: state.isEndReached,
-@@ -9328,6 +11738,15 @@
+@@ -9328,6 +11739,15 @@
          return index === void 0 ? void 0 : state.positions[index];
        },
        scroll: state.scroll,
@@ -18122,7 +18182,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
        scrollLength: state.scrollLength,
        scrollVelocity: getScrollVelocity(state),
        sizeAtIndex: (index) => state.sizesKnown.get(getId(state, index)),
-@@ -9374,7 +11793,9 @@
+@@ -9374,7 +11794,9 @@
          resolve();
          return;
        }
@@ -18132,7 +18192,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
        state.endFollowInterrupted = false;
        if (state.props.maintainScrollAtEnd) set$(ctx, "isFollowingEnd", true);
        state.pendingScrollToEnd = {
-@@ -9382,7 +11803,8 @@
+@@ -9382,7 +11804,8 @@
          token
        };
        scheduleImperativeScrollCommit == null ? void 0 : scheduleImperativeScrollCommit();
@@ -18142,7 +18202,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
        if (!scheduleImperativeScrollCommit) {
          (_a4 = state.runPendingScrollToEnd) == null ? void 0 : _a4.call(state);
        }
-@@ -9424,14 +11846,121 @@
+@@ -9424,14 +11847,121 @@
      setItemSize: (itemKey, size) => {
        updateItemSizes(ctx, { itemKey, size });
      },
@@ -18264,7 +18324,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
  }
  
  // src/utils/getAlwaysRenderIndices.ts
-@@ -9499,11 +12028,16 @@
+@@ -9499,11 +12029,16 @@
    const useAssignedGeneration = metadata && metadata.dataChangeEpoch !== state.dataChangeEpoch;
    const {
      indexByKey,
@@ -18284,7 +18344,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      return null;
    }
    let renderedItem = null;
-@@ -9700,11 +12234,13 @@
+@@ -9700,11 +12235,13 @@
      maintainScrollAtEnd = false,
      maintainScrollAtEndThreshold = 0.1,
      maintainVisibleContentPosition: maintainVisibleContentPositionProp,
@@ -18298,7 +18358,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      onMetricsChange,
      onUserScroll,
      onLayout: onLayoutProp,
-@@ -9849,6 +12385,19 @@
+@@ -9849,6 +12386,19 @@
        ctx.values.set("adaptiveRender", (_i = experimental_adaptiveRender == null ? void 0 : experimental_adaptiveRender.initialMode) != null ? _i : "normal");
        ctx.state = {
          averageSizes: {},
@@ -18318,7 +18378,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
          columnSpans: [],
          columns: [],
          containerItemGenerations: [],
-@@ -9972,6 +12521,7 @@
+@@ -9972,6 +12522,7 @@
    if (didDataReferenceChangeLocal || renderState.props.getItemType !== wrappedGetItemType || renderState.props.itemsAreEqual !== itemsAreEqual || renderState.props.keyExtractor !== wrappedKeyExtractor) {
      renderState.containerSyncAdjust = void 0;
    }
@@ -18326,7 +18386,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
    renderState.props = {
      adaptiveRender: experimental_adaptiveRender,
      alignItemsAtEnd,
-@@ -10008,6 +12558,7 @@
+@@ -10008,6 +12559,7 @@
      onEndReachedThreshold,
      onFirstVisibleItemChanged,
      onItemSizeChanged,
@@ -18334,7 +18394,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      onLoad,
      onMetricsChange,
      onMomentumScrollBegin,
-@@ -10088,6 +12639,10 @@
+@@ -10088,6 +12640,10 @@
      const resolvedOffset = (_a5 = initialScroll.contentOffset) != null ? _a5 : resolveInitialScrollOffset(ctx, initialScroll);
      return usesBootstrapInitialScroll && ((_b2 = state.initialScrollSession) == null ? void 0 : _b2.kind) === "bootstrap" && Platform.OS === "web" ? void 0 : resolvedOffset;
    }, [usesBootstrapInitialScroll]);
@@ -18345,7 +18405,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
    useLayoutEffect(() => {
      state.isUnmounted = false;
      if (state.userScrollContentSize !== void 0 || state.isMomentumScrolling) armUserScrollSettle(ctx);
-@@ -10099,10 +12654,36 @@
+@@ -10099,10 +12655,36 @@
        cancelImperativeScroll(state);
        syncScrollActive(ctx);
        cancelBootstrapInitialScrollFrame(state);
@@ -18382,7 +18442,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
      initializeInitialScrollOnMount(ctx, {
        alwaysDispatchInitialScroll: shouldInitializeHorizontalRTL,
        dataLength: dataProp.length,
-@@ -10118,6 +12699,8 @@
+@@ -10118,6 +12700,8 @@
        renderState.sizes.clear();
        if (prepared) renderState.sizesKnown.clear();
        renderState.positions.length = 0;
@@ -18391,7 +18451,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
        renderState.totalSize = 0;
        set$(renderCtx, "totalSize", 0);
      }
-@@ -10170,6 +12753,7 @@
+@@ -10170,6 +12754,7 @@
        restoreItemSizeEstimates(ctx, crossAxisSize, sizeCacheOwner, prepared ? "associate" : void 0);
      }
      handleInitialScrollDataChange(ctx, {
@@ -18399,7 +18459,7 @@ diff --git a/react-native.web.mjs b/react-native.web.mjs
        dataLength: dataProp.length,
        didDataChange,
        didStartFreshData,
-@@ -10331,6 +12915,16 @@
+@@ -10331,6 +12916,16 @@
      state.didColumnsChange = false;
      state.didDataChange = false;
      state.isFirst = false;
