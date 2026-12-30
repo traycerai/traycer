@@ -13,6 +13,7 @@ import {
   queryOptions,
   useMutation,
   useQuery,
+  type MutationStatus,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { MAX_REPORT_IMAGES } from "@traycer-clients/shared/support/image-attachment-guards";
@@ -366,6 +367,7 @@ function deriveGateFlags(input: {
   readonly form: ReportIssueFormState;
   readonly gateErrorVisible: boolean;
   readonly occurrence: DesktopFingerprintOccurrence | null;
+  readonly occurrencePending: boolean;
   readonly hasImages: boolean;
 }): ReportIssueGateFlags {
   const gateApplies = !input.hasErrorEnvelope;
@@ -384,7 +386,8 @@ function deriveGateFlags(input: {
   return {
     gateSatisfied,
     showGateError: input.gateErrorVisible && !gateSatisfied,
-    showFrequencyChips: input.hasErrorEnvelope && !occurrenceIsRepeat,
+    showFrequencyChips:
+      input.hasErrorEnvelope && !input.occurrencePending && !occurrenceIsRepeat,
     showLocationSelector: !input.hasErrorEnvelope && input.form.type === "bug",
   };
 }
@@ -394,6 +397,7 @@ function deriveReportIssueFlags(input: {
   readonly form: ReportIssueFormState;
   readonly gateErrorVisible: boolean;
   readonly occurrence: DesktopFingerprintOccurrence | null;
+  readonly occurrencePending: boolean;
   readonly snapshot: DesktopSupportSnapshot | null;
   readonly snapshotIsError: boolean;
   readonly submitIsSuccess: boolean;
@@ -406,23 +410,34 @@ function deriveReportIssueFlags(input: {
   return { ...delivery, ...gate };
 }
 
-function fingerprintOccurrenceQueryOptions(
+function useFingerprintOccurrence(
+  draftId: number,
+  freezeStatus: MutationStatus,
   support: DesktopSupportDialogProps["support"],
   fingerprint: string | null,
 ) {
-  return queryOptions({
-    queryKey: runnerQueryKeys.supportFingerprintOccurrence(
-      supportBridgeQueryScopeId(support),
-      fingerprint ?? "",
-    ),
-    queryFn: (): Promise<DesktopFingerprintOccurrence | null> => {
-      if (support === null || fingerprint === null) {
-        return Promise.resolve(null);
-      }
-      return support.getFingerprintOccurrence(fingerprint);
-    },
-    enabled: support !== null && fingerprint !== null,
-  });
+  const canRead = support !== null && fingerprint !== null;
+  const query = useQuery(
+    queryOptions({
+      queryKey: runnerQueryKeys.supportFingerprintOccurrence(
+        supportBridgeQueryScopeId(support),
+        fingerprint ?? "",
+        draftId,
+      ),
+      queryFn: (): Promise<DesktopFingerprintOccurrence | null> => {
+        if (support === null || fingerprint === null) {
+          return Promise.resolve(null);
+        }
+        return support.getFingerprintOccurrence(fingerprint);
+      },
+      enabled:
+        canRead && (freezeStatus === "success" || freezeStatus === "error"),
+    }),
+  );
+  return {
+    occurrence: query.data ?? null,
+    occurrencePending: canRead && query.isPending,
+  };
 }
 
 function supportSnapshotQueryOptions(
@@ -515,16 +530,13 @@ export function ReportIssueDialog(
 
   const snapshotQuery = useQuery(supportSnapshotQueryOptions(support, open));
   const snapshot = snapshotQuery.data ?? null;
-  const occurrenceQuery = useQuery(
-    fingerprintOccurrenceQueryOptions(support, fingerprint),
-  );
-  const occurrence = occurrenceQuery.data ?? null;
 
   const attachments = useReportIssueAttachments();
 
   const {
     data: freezeEvidenceData,
     isError: freezeEvidenceIsError,
+    status: freezeStatus,
     mutate: freezeEvidence,
   } = useMutation({
     mutationKey: runnerMutationKeys.supportFreezeEvidence(),
@@ -535,6 +547,12 @@ export function ReportIssueDialog(
       );
     },
   });
+  const { occurrence, occurrencePending } = useFingerprintOccurrence(
+    draftId,
+    freezeStatus,
+    support,
+    fingerprint,
+  );
   const reportId = freezeEvidenceData?.reportId ?? null;
 
   // The computer the reported chat runs on, read once like the route above.
@@ -586,7 +604,7 @@ export function ReportIssueDialog(
       // before KB2) - just appended to the user's own words instead of
       // masquerading as them in the textarea/gate.
       intent: composeIntentForSubmission(form.intent, legacyContext),
-      frequency: form.frequency,
+      frequency: showFrequencyChips ? form.frequency : null,
       location:
         form.type === "bug" && form.locationChanged ? form.locationValue : null,
       allowContact: true,
@@ -685,6 +703,7 @@ export function ReportIssueDialog(
     form,
     gateErrorVisible,
     occurrence,
+    occurrencePending,
     snapshot,
     snapshotIsError: snapshotQuery.isError || freezeEvidenceIsError,
     submitIsSuccess: submitMutation.isSuccess,

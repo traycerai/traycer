@@ -1,9 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IdleSandboxes } from "@traycer-clients/shared/environment/configuration-hosts";
 import type { SourceComputer } from "@/lib/task-move/task-move-overview";
+import { runningShell } from "@/stores/chats/test-support/running-shell";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
+import { warmChatSession } from "./warm-chat-session";
 
 interface Collaborators {
   readonly data:
@@ -76,10 +79,11 @@ vi.mock("@/lib/registries/epic-session-registry", async () => ({
     await import("@/lib/registries/test-support/session-controller-load-stubs")
   ).EPIC_SESSION_REGISTRY_LOAD_STUBS,
   getOpenEpicRegistry: () => ({
+    nextByteEvictionGraceDeadlineMs: () => null,
     subscribe: () => () => undefined,
     peek: () =>
       harness.projectedTitles === null
-        ? undefined
+        ? null
         : {
             store: {
               getState: () => ({ chats: { byId: harness.projectedTitles } }),
@@ -307,6 +311,25 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  __getChatSessionRegistryForTests().disposeAll();
+});
+
+it("updates the move warning when a managed shell starts in an open chat", () => {
+  warmChatSession("c-dana", "host-dana");
+  const handle = __getChatSessionRegistryForTests()
+    .listHandles()
+    .find((candidate) => candidate.chatId === "c-dana");
+  if (handle === undefined) throw new Error("Expected the registered chat");
+  const { result } = openReads(newClient());
+  expect(result.current.inputs.runningShellChatIds.has("c-dana")).toBe(false);
+
+  act(() =>
+    handle.store.setState({ managedCommands: [runningShell("c-dana")] }),
+  );
+
+  expect(result.current.inputs.runningShellChatIds.has("c-dana")).toBe(true);
+  act(() => handle.store.setState({ managedCommands: [] }));
+  expect(result.current.inputs.runningShellChatIds.has("c-dana")).toBe(false);
 });
 
 describe("useTaskMoveReads for a team's task", () => {

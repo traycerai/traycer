@@ -32,6 +32,7 @@ function noop(): void {
 function Harness(props: {
   readonly edge: EdgeSide;
   readonly minWidthPx: number | undefined;
+  readonly maxWidthPx?: number;
 }): ReactNode {
   const stripRef = useRef<HTMLElement | null>(null);
   return (
@@ -42,6 +43,9 @@ function Harness(props: {
         // `min-width`, so `getComputedStyle` reads the floor.
         if (node !== null && props.minWidthPx !== undefined) {
           node.style.setProperty("min-width", `${String(props.minWidthPx)}px`);
+        }
+        if (node !== null && props.maxWidthPx !== undefined) {
+          node.style.setProperty("max-width", `${String(props.maxWidthPx)}px`);
         }
       }}
       data-testid="strip"
@@ -139,6 +143,17 @@ describe("SideStripResizeHandle", () => {
     expect(useSideTabStripStore.getState()).toMatchObject({
       widthPx: 280,
       collapsed: false,
+    });
+  });
+
+  it("collapses on a release past the snap point even when the last move stayed expanded", () => {
+    const { handle, strip } = renderHandle("left", 240, 0, undefined);
+    drag(handle, 500, 460);
+    expect(strip.style.width).toBe("200px");
+    release(handle, 370);
+    expect(useSideTabStripStore.getState()).toMatchObject({
+      collapsed: true,
+      widthPx: 240,
     });
   });
 
@@ -247,6 +262,28 @@ describe("SideStripResizeHandle", () => {
 
     expect(useSideTabStripStore.getState().widthPx).toBe(218);
     expect(handle.getAttribute("aria-valuenow")).toBe("218");
+  });
+
+  it("preserves the saved width when a grow key cannot exceed the viewport cap", () => {
+    useSideTabStripStore.setState({ widthPx: 400 });
+    render(<Harness edge="left" minWidthPx={undefined} maxWidthPx={320} />);
+    const handle = screen.getByTestId("side-tab-strip-resize-handle");
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+
+    expect(useSideTabStripStore.getState().widthPx).toBe(400);
+    expect(handle.getAttribute("aria-valuenow")).toBe("320");
+  });
+
+  it("nudges from the capped rendered width and announces the result", () => {
+    useSideTabStripStore.setState({ widthPx: 400 });
+    render(<Harness edge="left" minWidthPx={undefined} maxWidthPx={320} />);
+    const handle = screen.getByTestId("side-tab-strip-resize-handle");
+
+    expect(handle.getAttribute("aria-valuenow")).toBe("320");
+    fireEvent.keyDown(handle, { key: "ArrowLeft" });
+
+    expect(useSideTabStripStore.getState().widthPx).toBe(296);
+    expect(handle.getAttribute("aria-valuenow")).toBe("296");
   });
 
   it("carries the shared ground hover/drag line, and paints over it (finding 9)", () => {

@@ -15,6 +15,27 @@ describe("FUZZY_TIER_* constants", () => {
 });
 
 describe("fuzzyMatchNames tier ordering", () => {
+  it.each([
+    ["λογος", "ΛΟΓΟΣ"],
+    ["ΛΟΓΟΣ", "λογος"],
+  ])("matches %s with %s across final sigma forms", (name, query) => {
+    expect(fuzzyMatchNames([name], (item) => item, query)).toEqual([
+      {
+        item: name,
+        tier: FUZZY_TIER_PREFIX,
+        ranges: [{ start: 0, end: name.length }],
+      },
+    ]);
+  });
+
+  it("highlights the exact name even when lowercasing expands a letter", () => {
+    expect(
+      fuzzyMatchNames(["İstanbul"], (name) => name, "İstanbul"),
+    ).toMatchObject([
+      { tier: FUZZY_TIER_PREFIX, ranges: [{ start: 0, end: 8 }] },
+    ]);
+  });
+
   it("ranks a prefix match above a substring match above a scattered subsequence match", () => {
     // Same query "cam", one hit per tier:
     //  - "campaign-credits-service" starts with "cam"            -> prefix
