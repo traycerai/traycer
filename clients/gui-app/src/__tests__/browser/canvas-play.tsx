@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -71,9 +71,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { NotificationsBell } from "@/components/notifications/notifications-bell";
 import { TileFindOwnerBridge } from "@/components/epic-canvas/tile-find/tile-find-owner-bridge";
-import { TabGroupView } from "@/components/epic-canvas/canvas/tab-group-view";
 import { TileDockContext } from "@/components/epic-canvas/mobile/tile-dock-context";
 import { SurfacePresentationBoundary } from "@/components/layout/surface-presentation-boundary";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
@@ -1568,6 +1566,19 @@ function CanvasStage(): ReactNode {
   );
 }
 
+// These bring in every kind of tile there is. Only `?tabs` draws them, so every
+// other test's page loads without them.
+const TabGroupView = lazy(async () => {
+  const { TabGroupView } =
+    await import("@/components/epic-canvas/canvas/tab-group-view");
+  return { default: TabGroupView };
+});
+const NotificationsBell = lazy(async () => {
+  const { NotificationsBell } =
+    await import("@/components/notifications/notifications-bell");
+  return { default: NotificationsBell };
+});
+
 function TaskPane(props: SplitPaneComponentProps): ReactNode {
   return (
     <section
@@ -1670,7 +1681,9 @@ export function CanvasPlayFixture(): ReactNode {
   if (TABS)
     return (
       <div style={{ width: "100vw", height: "100vh" }}>
-        <TaskStage />
+        <Suspense fallback={null}>
+          <TaskStage />
+        </Suspense>
       </div>
     );
   return (
