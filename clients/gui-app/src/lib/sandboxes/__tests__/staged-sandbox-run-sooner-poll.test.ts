@@ -363,3 +363,39 @@ it("keeps only the first six settings checks on the delivery line", async () => 
     ],
   });
 });
+
+it("uses a newer setup seen during status to check alongside the next row, waiting for that row to admit delivery", async () => {
+  const first = row({ state: "awake", guestConfigured: true });
+  const next = { ...first, lastTransitionAt: first.lastTransitionAt + 1 };
+  const firstAnswer = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  const releaseRow = Promise.withResolvers<void>();
+  const readSettings = vi.fn<StagedSandboxRunDeps["readSettings"]>(() =>
+    Promise.resolve(LEGACY_READY_SETTINGS),
+  );
+  readSettings.mockImplementationOnce(async () => {
+    asked.resolve();
+    await firstAnswer.promise;
+    return LEGACY_READY_SETTINGS;
+  });
+  const { base, getSandbox, run } = startRun({
+    answers: [first],
+    readSettings,
+  });
+  vi.spyOn(base.directory, "findById").mockReturnValue(DIALABLE);
+  onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+  await asked.promise;
+  getSandbox.mockImplementationOnce(async () => {
+    await releaseRow.promise;
+    return { kind: "ok", sandbox: next };
+  });
+  setup.recordSetupRead([next], setup.nextListRead());
+  firstAnswer.resolve();
+  await vi.advanceTimersByTimeAsync(249);
+  expect(readSettings).toHaveBeenCalledTimes(2);
+  expect(readStagedSandbox(surfaceKey)?.phase).toBe("creating");
+  releaseRow.resolve();
+  await run;
+  expect(readStagedSandbox(surfaceKey)?.phase).toBe("handoff");
+  expect(readSettings).toHaveBeenCalledTimes(2);
+});

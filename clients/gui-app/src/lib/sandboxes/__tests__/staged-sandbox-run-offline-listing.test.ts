@@ -1,3 +1,4 @@
+import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -105,7 +106,7 @@ async function offlineListing(
 
 /** A send's start on `surfaceKey`, over `listing` and a scripted control plane. */
 function start(
-  listing: OfflineListing,
+  listing: Listing,
   input: {
     readonly surfaceKey: string;
     readonly target: StagedSandboxTarget;
@@ -258,6 +259,36 @@ it("refreshes the directory immediately for the first ready row even inside the 
   await vi.advanceTimersByTimeAsync(1);
   expect(listing.reads.length).toBe(before + 1);
   expect(run.stage()?.phase).toBe("creating");
+});
+
+it("asks once more when a pre-configuration directory read finishes offline", async () => {
+  const oldListing = Promise.withResolvers<RemoteHostDirectoryEntry>();
+  let reads = 0;
+  const listing = listingDirectory(() => {
+    reads += 1;
+    if (reads === 1) return offlineSandboxHost(NEW_HOST_ID);
+    if (reads === 2) return oldListing.promise;
+    return sandboxHostEntry(NEW_HOST_ID, null);
+  });
+  listing.directory.onChange(() => {
+    observeSandboxSetup(listing.directory.snapshot(), new Set());
+  });
+  await listing.directory.start();
+  observeSandboxSetup(listing.directory.snapshot(), new Set());
+  const run = start(listing, {
+    surfaceKey: composerSurfaceKey("joined-stale-directory-read"),
+    target: PERSONAL_NEW,
+    userId: null,
+    list: awake,
+  });
+  // Keep the Create-time listing out until the configured row has joined it.
+  await vi.advanceTimersByTimeAsync(100);
+  expect(run.stage()?.step).toBe("applying");
+  expect(listing.reads).toHaveLength(2);
+  oldListing.resolve(offlineSandboxHost(NEW_HOST_ID));
+  await vi.advanceTimersByTimeAsync(149);
+  expect(listing.reads).toHaveLength(3);
+  expect(run.stage()?.phase).toBe("handoff");
 });
 
 it("keeps an offline task terminal on the main directory cadence when its row becomes ready", async () => {

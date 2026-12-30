@@ -1078,6 +1078,7 @@ const hostBinding = vi.hoisted(() => {
     },
     directory: {
       refresh: () => Promise.resolve(),
+      refreshAfterJoinedMiss: () => undefined,
       findById: (hostId: string) => mocks.findById(hostId),
       getLocalHostId: () => null,
       getLocalEntry: () => null,

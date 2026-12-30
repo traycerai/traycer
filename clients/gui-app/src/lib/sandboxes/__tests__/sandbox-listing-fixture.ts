@@ -24,16 +24,18 @@ export interface Listing {
 
 /** A real directory, its 60 s poll included, listing one computer. */
 export function listingDirectory(
-  entryAt: (elapsed: number) => RemoteHostDirectoryEntry,
+  entryAt: (
+    elapsed: number,
+  ) => RemoteHostDirectoryEntry | Promise<RemoteHostDirectoryEntry>,
 ): Listing {
   const startedAt = Date.now();
   const elapsed = (): number => Date.now() - startedAt;
   const reads: number[] = [];
   const directory = new HostDirectoryService({
     runnerHost: createFakeRunnerHost({}),
-    remoteFetcher: () => {
+    remoteFetcher: async () => {
       reads.push(elapsed());
-      return Promise.resolve({ kind: "hosts", entries: [entryAt(elapsed())] });
+      return { kind: "hosts", entries: [await entryAt(elapsed())] };
     },
     onRegistryPollTick: null,
     authContextId: null,

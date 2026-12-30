@@ -1770,43 +1770,32 @@ function roundPause(
   };
 }
 
-/**
- * A refresh driven by the row can finish before the round starts waiting.
- * Once we reached settings, that check owns its bounded registration retries.
- */
-function watchForReturn({ started, deps }: SandboxSettlement) {
-  const { hostId } = started;
-  const epoch = setup.readHostRegistrationEpoch(hostId);
-  const offline = setup.setupFor(hostId)?.proof === null;
-  return (reason: PollReason) =>
-    reason === "host" &&
-    ((offline && !!setup.setupFor(hostId)?.proof) ||
-      (setup.readHostRegistrationEpoch(hostId) !== epoch &&
-        dialableHostEndpoint(deps.directory.findById(hostId)) !== null));
-}
-
-/**
- * A directory refresh or a mounted reader can see progress between polls.
- * Use it only to bring forward the next round. The run still needs its own
- * current row and settings receipt on the same registration.
- */
-async function waitForProgress(
-  { started, deps }: SandboxSettlement,
-  poll: Promise<void>,
-): Promise<RowTrigger> {
+/** Keep the existing progress watch armed while a row or status read is out. */
+function watchProgress({ started, deps }: SandboxSettlement) {
   const { hostId, sandboxId } = started;
   const progress = Promise.withResolvers<RowTrigger>();
+  let waiting = false;
+  let registration = false;
+  let status = false;
+  let stamp: number | undefined;
+  const returned = () => {
+    registration = true;
+    if (waiting) progress.resolve("registration");
+  };
   const unregister = setup.subscribeHostRegistration(hostId, () => {
     if (dialableHostEndpoint(deps.directory.findById(hostId)) !== null)
-      progress.resolve("registration");
+      returned();
   });
   const stopSetup = setup.useSetupAfter.subscribe((current, previous) => {
     const before = previous.get(hostId);
     const after = current.get(hostId);
-    if (before?.proof === null && after?.proof)
-      progress.resolve("registration");
-    if (after?.report?.id === sandboxId && after.stamp !== before?.stamp)
-      progress.resolve("stamp");
+    if (before?.proof === null && after?.proof) returned();
+    // The current row may itself publish this stamp. During a check the
+    // registration and stamp comparison at consumption owns the retry.
+    if (after?.report?.id === sandboxId && after.stamp !== before?.stamp) {
+      stamp = after.stamp;
+      if (waiting) progress.resolve("stamp");
+    }
   });
   const queryKey = hostQueryKeys.methodScope(hostId, "environment.status");
   const stopSettings = deps.queryClient.getQueryCache().subscribe((event) => {
@@ -1815,16 +1804,38 @@ async function waitForProgress(
       event.action.type === "success" &&
       event.query.getObserversCount() > 0 &&
       matchQuery({ queryKey }, event.query)
-    )
-      progress.resolve("status");
+    ) {
+      status = true;
+      if (waiting) progress.resolve("status");
+    }
   });
-  try {
-    return (await Promise.race([poll, progress.promise])) ?? "sleep";
-  } finally {
-    unregister();
-    stopSetup();
-    stopSettings();
-  }
+  return {
+    next: async (
+      reason: PollReason | "stamp",
+      admitted: boolean,
+      trigger: RowTrigger,
+      pause: (reason: PollReason) => Promise<void>,
+    ): Promise<RowTrigger> => {
+      if (reason === "stamp") return "stamp";
+      if (reason === "host" && registration) return "registration";
+      if (
+        reason === "host" &&
+        !admitted &&
+        stamp &&
+        stamp === setup.setupFor(hostId)?.stamp &&
+        dialableHostEndpoint(deps.directory.findById(hostId)) !== null
+      )
+        return "stamp";
+      if (status && trigger !== "status" && reason !== "host") return "status";
+      waiting = true;
+      return (await Promise.race([pause(reason), progress.promise])) ?? "sleep";
+    },
+    stop: () => {
+      unregister();
+      stopSetup();
+      stopSettings();
+    },
+  };
 }
 
 /**
@@ -1838,6 +1849,7 @@ async function settle(
 ): Promise<void> {
   const { surfaceKey, clientRequestId, deps } = input;
   let trigger: RowTrigger = "initial";
+  let admitted = false;
   const savedWake = readStagedSandbox(surfaceKey)?.wakeOperationId;
   const renew = deps.auth.supportsCapacityWait?.()
     ? sandboxWakeRenewal()
@@ -1850,17 +1862,20 @@ async function settle(
   setup.observeHostDirectory(deps.directory);
   while (deps.now() < from + budget.ms) {
     if (!stillCurrent(surfaceKey, clientRequestId)) return;
-    const returned = watchForReturn(input);
-    const row = await readRow(input, trigger);
-    if (!stillCurrent(surfaceKey, clientRequestId)) return;
-    if (renew?.(row)) {
-      from = deps.now();
+    const progress = watchProgress(input);
+    try {
+      const reading = readRow(input, trigger);
+      const parallel = checkOnProgress(input, trigger, admitted);
+      const row = await reading;
+      if (!stillCurrent(surfaceKey, clientRequestId)) return;
+      if (renew?.(row)) from = deps.now();
+      const settled = await settleRow(input, row, savedWake, parallel);
+      if (settled === "finished") return;
+      admitted = isAwakeRow(row);
+      trigger = await progress.next(settled, admitted, trigger, pause);
+    } finally {
+      progress.stop();
     }
-    const settled = await settleRow(input, row, savedWake);
-    if (settled === "finished") return;
-    trigger = returned(settled)
-      ? "registration"
-      : await waitForProgress(input, pause(settled));
   }
   if (!stillCurrent(surfaceKey, clientRequestId)) return;
   fail(surfaceKey, {
@@ -1909,7 +1924,8 @@ async function settleRow(
   input: SandboxSettlement,
   row: SandboxSummary | null | undefined,
   savedWake: string | null | undefined,
-): Promise<PollReason | "finished"> {
+  parallel: ParallelCheck | null,
+): Promise<PollReason | "stamp" | "finished"> {
   const { surfaceKey, started, deps } = input;
   if (row !== undefined && !recordWakeObservation(surfaceKey, row, deps))
     return "finished";
@@ -1945,10 +1961,13 @@ async function settleRow(
     return "finished";
   }
   report(surfaceKey, "applying", deps.now());
-  return settleRegistration(input);
+  return settleRegistration(input, parallel);
 }
 
-function settleRegistration(input: SandboxSettlement) {
+function settleRegistration(
+  input: SandboxSettlement,
+  parallel: ParallelCheck | null,
+) {
   const { started, deps } = input;
   const refreshed = refreshDirectoryPaced(deps.directory, deps.now());
   const initialEntry = deps.directory.findById(started.hostId);
@@ -1956,7 +1975,7 @@ function settleRegistration(input: SandboxSettlement) {
     started.newSend?.needsListing(deps.directory, refreshed, "registration");
     return "host" as const;
   }
-  return settleSettings(input, initialEntry);
+  return settleSettings(input, initialEntry, parallel);
 }
 
 function matchingSetup(started: StartedSandbox) {
@@ -1979,6 +1998,56 @@ async function readRegisteredSettings(
   return { registration, settings };
 }
 
+function isAwakeRow(row: SandboxSummary | null | undefined) {
+  return !!row && settleVerdict(row)?.kind === "awake";
+}
+
+interface ParallelCheck {
+  readonly stamp: number;
+  readonly record: RecordSettingsCheck | undefined;
+  readonly answer: Promise<{
+    readonly registration: setup.HostRegistrationSnapshot;
+    readonly settings: EnvironmentStatusResponseV11 | "unsupported" | null;
+  }>;
+}
+
+/** A fresh observation can start the check, but only the concurrent row can admit it. */
+function checkOnProgress(
+  { started, deps }: SandboxSettlement,
+  trigger: RowTrigger,
+  admitted: boolean,
+): ParallelCheck | null {
+  if (
+    !admitted ||
+    !started.newSend ||
+    trigger === "initial" ||
+    trigger === "sleep"
+  )
+    return null;
+  const admission = setup.setupFor(started.hostId);
+  if (
+    !admission?.stamp ||
+    !admission.proof ||
+    admission.report?.id !== started.sandboxId
+  )
+    return null;
+  const entry = deps.directory.findById(started.hostId);
+  if (dialableHostEndpoint(entry) === null) return null;
+  const check = beginSettings({ started, deps }, entry);
+  // A concurrent lifecycle refusal discards this read without awaiting it.
+  void check.answer.catch(() => undefined);
+  return { ...check, stamp: admission.stamp };
+}
+
+function beginSettings(
+  { started, deps }: Pick<SandboxSettlement, "started" | "deps">,
+  entry: HostDirectoryEntry | null,
+) {
+  const record = started.newSend?.beginSettingsCheck();
+  const answer = readRegisteredSettings(deps, started.hostId, entry);
+  return { record, answer };
+}
+
 /**
  * A connected host must prove configuration delivery before its message is
  * handed off. `settings`: the host answered, and they are still applying.
@@ -1986,7 +2055,8 @@ async function readRegisteredSettings(
 async function settleSettings(
   input: SandboxSettlement,
   initialEntry: HostDirectoryEntry | null,
-): Promise<"waiting" | "settings" | "finished"> {
+  parallel: ParallelCheck | null,
+): Promise<"waiting" | "settings" | "finished" | "stamp"> {
   const { surfaceKey, clientRequestId, started, deps } = input;
   let entry = initialEntry;
   for (
@@ -1996,12 +2066,12 @@ async function settleSettings(
   ) {
     const after = matchingSetup(started);
     if (!after) return "waiting";
-    const record = started.newSend?.beginSettingsCheck();
-    const { registration, settings } = await readRegisteredSettings(
-      deps,
-      started.hostId,
-      entry,
-    );
+    const { record, answer } =
+      parallel && parallel.stamp === after.stamp
+        ? parallel
+        : beginSettings(input, entry);
+    parallel = null;
+    const { registration, settings } = await answer;
     if (!stillCurrent(surfaceKey, clientRequestId)) return "finished";
     const nextEntry = deps.directory.findById(started.hostId);
     const nextRegistration = setup.observeHostRegistration(
@@ -2010,7 +2080,9 @@ async function settleSettings(
     );
     if (setup.setupFor(started.hostId)?.stamp !== after.stamp) {
       record?.("stamp-changed");
-      return "waiting";
+      return started.newSend && matchingSetup(started)?.proof === after.proof
+        ? "stamp"
+        : "waiting";
     }
     if (dialableHostEndpoint(nextEntry) === null) {
       record?.("offline");
@@ -2109,8 +2181,19 @@ async function readRow(
   );
   if (selected === null) return undefined;
   const { row, sentAt, sequence } = selected;
-  if (row?.hostId === started.hostId && setup.needsSetup(row))
-    started.newSend?.awake(row, trigger, selected.kind);
+  if (
+    row?.hostId === started.hostId &&
+    setup.needsSetup(row) &&
+    started.newSend?.awake(row, trigger, selected.kind)
+  ) {
+    deps.directory.refreshAfterJoinedMiss(
+      () =>
+        stillCurrent(surfaceKey, input.clientRequestId) &&
+        (setup.setupFor(started.hostId)?.proof === null ||
+          dialableHostEndpoint(deps.directory.findById(started.hostId)) ===
+            null),
+    );
+  }
   if (!rowAnswerIsCurrent(selected.kind, sequence, started, row)) {
     driveBeforeAdmission(input, before, row);
     return undefined;
