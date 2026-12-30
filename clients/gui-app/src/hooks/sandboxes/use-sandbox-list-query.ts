@@ -62,10 +62,17 @@ import { recordSandboxWakes } from "@/stores/sandboxes/woken-sandbox-store";
 const retryGuard = new WeakMap<
   Error,
   {
+    readonly sequence: number;
     current: () => boolean;
     retire?: () => Promise<SandboxListResponse | null> | null;
   }
 >();
+
+export function sandboxListFailureSequence(error: unknown): number | null {
+  return error instanceof Error
+    ? (retryGuard.get(error)?.sequence ?? null)
+    : null;
+}
 
 const listReadStarts = new WeakMap<
   SandboxListResponse,
@@ -419,12 +426,16 @@ export function sandboxListQueryOptions(
         : auth.listSandboxes(attribution);
       const result = await request.catch((error: unknown) => {
         if (session && !current()) return null;
-        // Even a non-Error rejection needs an identity for the retry fence.
+        // A reused rejection must not overwrite an earlier dispatch or guard.
         const failure =
-          error instanceof Error
+          error instanceof Error && !retryGuard.has(error)
             ? error
             : new Error("Could not load sandboxes.", { cause: error });
-        retryGuard.set(failure, { current: authority, retire });
+        retryGuard.set(failure, {
+          sequence: read.sequence,
+          current: authority,
+          retire,
+        });
         if (authority()) forgetListedSandboxStates();
         throw failure;
       });
@@ -457,7 +468,10 @@ export function sandboxListQueryOptions(
         // sandbox is gone", and the pickers and host list treat a missing
         // answer as unknown (they fail closed), which is the truth here.
         const failure = new Error(sandboxFailureMessage(result));
-        retryGuard.set(failure, { current: read.current });
+        retryGuard.set(failure, {
+          sequence: read.sequence,
+          current: read.current,
+        });
         forgetListedSandboxStates();
         throw failure;
       }

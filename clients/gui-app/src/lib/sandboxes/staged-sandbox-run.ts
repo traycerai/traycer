@@ -64,6 +64,7 @@ import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-c
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
   fetchSandboxListObservation,
+  sandboxListFailureSequence,
   sandboxListQueryOptions,
   sandboxListReadBoundary,
   followSandboxDispatch,
@@ -2170,9 +2171,17 @@ async function readRow(
     options.queryKey,
     arrival.dispatched,
   );
-  const answer = await pending.catch(() => undefined);
+  // Invalidation can make this await adopt a different dispatch. Count its
+  // outcome before selecting newer cache data. A revert can erase the outcome,
+  // so keep the dispatch evidence from starting or joining the original read.
+  const answer = await pending.catch((error: unknown) => {
+    const sequence = sandboxListFailureSequence(error);
+    if (sequence !== null) arrival.dispatched(sequence);
+    return undefined;
+  });
   stop();
   if (answer === null || answer === undefined) return undefined;
+  if (answer.sequence !== null) arrival.dispatched(answer.sequence);
   const selected = selectNewestSandboxRowAnswer(
     sandboxId,
     answer,

@@ -1,3 +1,6 @@
+import { QueryObserver } from "@tanstack/react-query";
+import { invalidateListAfterMutation } from "@/lib/list-reads";
+import { authQueryKeys } from "@/lib/query-keys";
 import {
   sandboxRowQueryOptions,
   sandboxListQueryOptions,
@@ -780,5 +783,93 @@ it.each([
     await run;
     expect(times).toEqual([now, rings === 2 ? now : now + 2000]);
     expect(stageOf().phase).toBe("handoff");
+  },
+);
+
+it.each([
+  ["failed single", "before", "success"],
+  ["list only", "before", "success"],
+  ["failed single", "after", "success"],
+  ["list only", "after", "success"],
+  ["failed single", "none", "success"],
+  ["list only", "none", "success"],
+  ["failed single", "before", "rejection"],
+  ["failed single", "after", "rejection"],
+  ["list only", "before", "network error"],
+  ["list only", "after", "network error"],
+] as const)(
+  "paces the list adopted after invalidation (%s, ring %s replacement, %s)",
+  async (mode, edge, outcome) => {
+    const { base, getSandbox, asleep, run } = startRun({
+      answers: [waitingRow()],
+    });
+    onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+    vi.spyOn(base.directory, "findById").mockReturnValue(DIALABLE);
+    await asleep;
+    const client = base.deps.queryClient;
+    const opts = sandboxListQueryOptions(
+      base.auth,
+      null,
+      true,
+      "sandbox-row:retry",
+    );
+    const held = Promise.withResolvers<void>();
+    onTestFinished(() => held.resolve());
+    const entered = Promise.withResolvers<void>();
+    const freshEntered = Promise.withResolvers<void>();
+    const releaseFresh = Promise.withResolvers<void>();
+    const times: number[] = [];
+    vi.spyOn(base.auth, "listSandboxes")
+      .mockResolvedValueOnce(listOf(waitingRow()))
+      .mockImplementationOnce(async () => {
+        entered.resolve();
+        await held.promise;
+        return listOf(waitingRow());
+      })
+      .mockImplementationOnce(async () => {
+        times.push(Date.now());
+        freshEntered.resolve();
+        await releaseFresh.promise;
+        if (outcome === "rejection") throw new Error("list unavailable");
+        if (outcome === "network error")
+          return { kind: "network-error", detail: "unavailable" };
+        return listOf(waitingRow());
+      })
+      .mockImplementation(() => {
+        times.push(Date.now());
+        return Promise.resolve(listOf(confirmedRow()));
+      });
+    await client.fetchQuery({ ...opts, staleTime: 0, retry: false });
+    const observer = new QueryObserver(client, {
+      ...opts,
+      refetchOnMount: false,
+      retry: false,
+    });
+    const off = observer.subscribe(() => {});
+    onTestFinished(off);
+    if (mode === "list only")
+      Object.defineProperty(base.auth, "getSandbox", {
+        value: undefined,
+        configurable: true,
+      });
+    else getSandbox.mockRejectedValue(new Error("single unavailable"));
+    await vi.advanceTimersByTimeAsync(2000);
+    await entered.promise;
+    const when = Date.now();
+    if (edge === "before") ringCloudRecoveryHolds(client, NEW_HOST_ID);
+    const replacement = invalidateListAfterMutation(client, {
+      queryKey: authQueryKeys.registeredHostsAll(),
+    });
+    await freshEntered.promise;
+    if (edge === "after") ringCloudRecoveryHolds(client, NEW_HOST_ID);
+    releaseFresh.resolve();
+    await replacement;
+    await vi.advanceTimersByTimeAsync(2000);
+    await run;
+    expect(stageOf().phase).toBe("handoff");
+    expect(times.map((t) => t - when)).toEqual([
+      0,
+      edge === "after" ? 0 : 2000,
+    ]);
   },
 );
