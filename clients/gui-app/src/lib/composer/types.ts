@@ -70,6 +70,12 @@ export interface EpicChatMentionEntry {
    */
   readonly archived: boolean;
   readonly chatId: string;
+  /**
+   * What the cloud list says the chat is, for a chat the open task does not
+   * record, so its row can still wear its mark. `null` where the list was not
+   * asked: a recorded chat, whose own record decides, and Tracy.
+   */
+  readonly cloudRole: "bot" | "thread" | null;
 }
 
 /**

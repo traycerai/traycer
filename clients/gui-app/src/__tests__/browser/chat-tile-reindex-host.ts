@@ -264,6 +264,7 @@ export function createResetHost(options: Options) {
   // the last assistant and adds the already accepted person message.
   const suffixStart = splitAtEnd ? options.count - 1 : options.count;
   function tailSize(bridge: boolean) {
+    if (params.has("twoViews") && epoch === 1) return options.count;
     if (parkHistory) return 180;
     if (quietTail) return 7 + Number(tailReplies);
     if (params.has("workerSteer")) return 286;
@@ -798,6 +799,21 @@ export function createResetHost(options: Options) {
   let holdOlder = false;
   let olderAnswer: (() => void) | null = null;
   const driver = {
+    insertAfterReaders() {
+      for (const at of [300, 100]) {
+        messages.splice(
+          at + 1,
+          0,
+          options.userMessage(
+            "added-" + String(at),
+            "Inserted after " + String(at),
+            messages[at].timestamp + 1,
+          ),
+        );
+      }
+      refreshTurn();
+      reset();
+    },
     holdOlderPage() {
       holdOlder = true;
     },
@@ -1003,7 +1019,11 @@ export function createResetHost(options: Options) {
         peak = Math.max(peak, pending);
       }
       if (blocked) {
-        if (parkHistory) pages.push([request.fromOrdinal, request.toOrdinal]);
+        if (
+          parkHistory ||
+          (params.has("twoViews") && transcript()?.skeletonComplete)
+        )
+          pages.push([request.fromOrdinal, request.toOrdinal]);
         rangesHeld++;
         requests.push(() => answer(cb, request));
       } else if (turn && subscribers.get(cb) === options.focused) {

@@ -1358,6 +1358,7 @@ export function WorktreesList(props: {
   const canEditNow = useCanEditConfigurationNow();
 
   const {
+    key: deleteRunKey,
     target: confirmed,
     run,
     backgrounded,
@@ -1877,6 +1878,7 @@ export function WorktreesList(props: {
     >
       <div className="flex h-full min-h-0 flex-col">
         <WorktreeDeleteForegroundSurface
+          key={deleteRunKey}
           canEdit={canEdit}
           confirmed={confirmed}
           run={run}

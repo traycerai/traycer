@@ -112,7 +112,7 @@ export const nodeUndeliveredSendsFs: UndeliveredSendsFs = {
   writeFile: (path, data) => {
     const fd = openSync(path, "w", 0o600);
     try {
-      writeSync(fd, data);
+      writeFileSync(fd, Buffer.from(data));
       fsyncSync(fd);
     } finally {
       closeSync(fd);

@@ -487,10 +487,9 @@ describe("the same waiting message as the view of its chat switches", () => {
     };
   }
 
-  it("is one waiting row in the conversation view and one queue row in the Detailed view, never both and never neither", () => {
-    expect(drawn(true)).toEqual({ transcript: 1, panel: 0 });
+  it("is one queue row and no transcript row, in the conversation view and in the Detailed view", () => {
+    expect(drawn(true)).toEqual({ transcript: 0, panel: 1 });
     expect(drawn(false)).toEqual({ transcript: 0, panel: 1 });
-    expect(drawn(true)).toEqual({ transcript: 1, panel: 0 });
   });
 });
 
@@ -590,30 +589,7 @@ describe("waitingForTurn on a message held for the next turn", () => {
     expect(row?.waitingForTurn).toBeUndefined();
   });
 
-  it("keeps statusLabel Sent without waitingForTurn on a draining copy after the host removes the item from the queue", () => {
-    const harness = createWaitingSendHarness();
-    harness.open(true);
-    harness.queueAdd("message-waiting", 3000);
-
-    const waitingRow = harness
-      .rows()
-      .find((row) => row.id === "message-waiting");
-    expect(waitingRow?.waitingForTurn).toEqual({
-      queueItemId: "queue-message-waiting",
-    });
-
-    // The host removes the item from its queue before storing the message:
-    // queueWithDrainingPrompts keeps the row on screen as a draining copy,
-    // which still carries statusLabel Sent (plain "Waiting") without waitingForTurn.
-    harness.queueRemove("message-waiting");
-    const drainingRow = harness
-      .rows()
-      .find((row) => row.id === "message-waiting");
-    expect(drainingRow?.statusLabel).toBe("Sent");
-    expect(drainingRow?.waitingForTurn).toBeUndefined();
-  });
-
-  it("draws exactly one row with the edited remote text while a reconnected queued prompt drains before storage", () => {
+  it("leaves a reconnected queued prompt to the panel while it drains, then draws one row with the edited remote text once stored", () => {
     const harness = createWaitingSendHarness();
     harness.open(false);
     const sent = harness.send("original local text");
@@ -624,13 +600,13 @@ describe("waitingForTurn on a message held for the next turn", () => {
 
     // Host removes the queue item (now draining) one frame before storing it.
     harness.queueRemove(sent.messageId);
-    const drainingRows = harness
-      .rows()
-      .filter((row) => row.id === sent.messageId);
-    expect(drainingRows).toHaveLength(1);
-    expect(drainingRows[0]?.content).toBe("edited remote text");
+    expect(harness.queuedMessageIds()).toEqual([sent.messageId]);
+    expect(
+      harness.rows().filter((row) => row.id === sent.messageId),
+    ).toHaveLength(0);
 
     harness.accept(sent.messageId, 4000);
+    expect(harness.queuedMessageIds()).toEqual([]);
     const storedRows = harness
       .rows()
       .filter((row) => row.id === sent.messageId);

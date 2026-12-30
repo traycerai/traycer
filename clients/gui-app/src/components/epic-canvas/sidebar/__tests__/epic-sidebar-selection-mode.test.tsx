@@ -1723,6 +1723,23 @@ describe("epic sidebar selection mode", () => {
     ).toBe(true);
   });
 
+  it("blocks bulk deletion while search replaces the selected artifact tree", () => {
+    seedArtifactTree();
+    render(<EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Select artifacts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
+    const remove = () =>
+      screen.getByTestId("epic-sidebar-delete-selected-artifacts");
+    const search = usePanelHeaderSearchStore.getState();
+
+    act(() => search.openSearch(TAB_ID, "artifacts", "no match"));
+    expect(remove().matches(":disabled")).toBe(true);
+    fireEvent.click(remove());
+    expect(testState.deleteArtifactMutateAsync).not.toHaveBeenCalled();
+    act(() => search.closeSearch(TAB_ID, "artifacts"));
+    expect(remove().matches(":disabled")).toBe(false);
+  });
+
   it("counts a selected descendant as deleted with its parent", async () => {
     seedArtifactTree();
     const reply = Promise.withResolvers<{ deleted: boolean }>();

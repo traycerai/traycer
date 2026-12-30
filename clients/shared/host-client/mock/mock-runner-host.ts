@@ -301,6 +301,8 @@ export class MockRunnerHost implements IRunnerHost {
   // Browser-tab flavoured, like `fileSave` below: a tab's own clipboard takes
   // images, so image-copy affordances render by default in tests.
   readonly canCopyImages: boolean = true;
+  // A tab answers a clipboard read with a permission prompt.
+  readonly readsClipboardQuietly: boolean = false;
   readonly openedExternalLinks: string[] = [];
   readonly notificationsSent: Array<{
     readonly title: string;

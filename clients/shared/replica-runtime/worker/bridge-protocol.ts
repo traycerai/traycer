@@ -715,6 +715,12 @@ export interface UnlistedChatRows {
   readonly read: readonly CompatibleChatRecordSummary[];
   /** Rows held now that the next list answer leaves out. */
   readonly kept: readonly ChatRowIdentity[];
+  /**
+   * Rows the next list answer leaves out that the stream named after it was
+   * asked. They stay through that answer. A row nothing else holds makes the
+   * answer incomplete.
+   */
+  readonly streamed: readonly ChatRowIdentity[];
   /** Rows that go. That is no word on whether their chats still exist. */
   readonly ended: readonly ChatRowIdentity[];
 }

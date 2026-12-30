@@ -327,6 +327,7 @@ function createBaseRunnerHost(): IRunnerHost {
     poolBaseUrl: "",
     hasLocalHost: true,
     canCopyImages: true,
+    readsClipboardQuietly: false,
     validateAuthTokenIdentity: () =>
       Promise.resolve({ kind: "rejected" as const }),
     listRegisteredHosts: () =>

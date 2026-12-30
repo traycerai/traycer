@@ -261,6 +261,7 @@ export const KNOWN_OPENCODE_ENV_TO_PROVIDER_ID: Readonly<
  */
 export const hostEffectiveTelemetrySchema = lazySchema(() =>
   z.object({
+    openCodeKeyWitness: sha256HexSchema.optional(),
     /** Per harness, only names and switches. Missing means unreadable, {} means empty. */
     nativeMcpServers: z
       .record(
@@ -357,7 +358,29 @@ export const hostEffectiveSettingsReadV11 = defineRpcContract({
   method: "host.effectiveSettings.read",
   schemaVersion: { major: 1, minor: 1 } as const,
   requestSchema: hostEffectiveSettingsReadRequestSchema,
+  responseSchema: lazySchema(() =>
+    hostEffectiveSettingsSnapshotSchemaV10.extend({
+      telemetry: hostEffectiveTelemetrySchema.omit({
+        openCodeKeyWitness: true,
+      }),
+    }),
+  ),
+});
+
+export const hostEffectiveSettingsReadV12 = defineRpcContract({
+  method: "host.effectiveSettings.read",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: hostEffectiveSettingsReadRequestSchema,
   responseSchema: hostEffectiveSettingsReadResponseSchema,
+});
+export const hostEffectiveSettingsReadUpgradeV11ToV12 = defineUpgradePath<
+  typeof hostEffectiveSettingsReadV11,
+  typeof hostEffectiveSettingsReadV12
+>({
+  from: hostEffectiveSettingsReadV11.schemaVersion,
+  to: hostEffectiveSettingsReadV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 export const hostEffectiveSettingsReadUpgradeV10ToV11 = defineUpgradePath<

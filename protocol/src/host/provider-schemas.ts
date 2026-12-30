@@ -47,6 +47,7 @@ import {
   nativeListResultSchema,
   nativeListResultSchemaV1016,
   nativeListResultSchemaV1022,
+  nativeListResultSchemaV1025,
   nativeListResultSchemaBeforeMcpRemedies,
   nativeListResultSchemaV101Preimage,
   nativeListResultSchemaV70Preimage,
@@ -3197,8 +3198,13 @@ export const providersListResponseSchemaV1022Preimage = lazySchema(() =>
 export const providersListResponseSchemaV1023Preimage = lazySchema(() =>
   providersListResponseSchemaV1022Preimage.clone(),
 );
-export const providersListResponseSchema = lazySchema(() =>
+export const providersListResponseSchemaV1024Preimage = lazySchema(() =>
   providersListResponseSchemaV1023Preimage.clone(),
+);
+export const providersListResponseSchema = lazySchema(() =>
+  providersListResponseSchemaV1024Preimage.extend({
+    native: nativeListResultSchemaV1025.nullable().default(null),
+  }),
 );
 export type ProvidersListResponse = z.infer<typeof providersListResponseSchema>;
 

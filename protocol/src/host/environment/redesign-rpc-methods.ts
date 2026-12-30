@@ -80,6 +80,8 @@ import {
   hostEffectiveSettingsReadUpgradeV10ToV11,
   hostEffectiveSettingsReadV10,
   hostEffectiveSettingsReadV11,
+  hostEffectiveSettingsReadV12,
+  hostEffectiveSettingsReadUpgradeV11ToV12,
 } from "@traycer/protocol/host/environment/effective-settings-contracts";
 import {
   environmentConfigurationSpriteSheetsAddV10,
@@ -762,7 +764,7 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
   "host.effectiveSettings.read": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: hostEffectiveSettingsReadV10,
@@ -771,6 +773,10 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
         1: {
           contract: hostEffectiveSettingsReadV11,
           upgradeFromPreviousVersion: hostEffectiveSettingsReadUpgradeV10ToV11,
+        },
+        2: {
+          contract: hostEffectiveSettingsReadV12,
+          upgradeFromPreviousVersion: hostEffectiveSettingsReadUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},

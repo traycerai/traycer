@@ -45,6 +45,7 @@ import { FixtureProviders } from "./chat-tree-fixture-providers";
 import {
   createFixtureMessengerFactory,
   openFixtureSessionAtHost,
+  setMessageButtonPositionFromLocation,
 } from "./chat-tree-fixture-session";
 import { connectorRightAnswer, untilAnswered } from "./held-connector-reads";
 import { FIXTURE_ORGANIZATION_OWNER_ID } from "./organization-seed";
@@ -735,4 +736,5 @@ export function Fixture(): ReactElement {
 
 const root = document.getElementById("root");
 if (root === null) throw new Error("fixture root was not found");
+setMessageButtonPositionFromLocation();
 createRoot(root).render(<Fixture />);

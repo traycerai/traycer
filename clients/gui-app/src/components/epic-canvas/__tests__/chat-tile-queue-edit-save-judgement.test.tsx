@@ -27,6 +27,9 @@ import {
   saveEdit,
   queueEditFrames,
 } from "./chat-tile-queue-edit-harness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   resetQueueEditTileTest();

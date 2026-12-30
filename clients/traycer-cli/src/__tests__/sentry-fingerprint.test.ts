@@ -65,9 +65,11 @@ describe("CLI host crash fingerprints through Sentry", () => {
     });
 
     try {
+      // SDK 11 installs its async context strategy during init. Bind the
+      // test client inside a scope created under that strategy.
+      client.init();
       Sentry.withIsolationScope(() => {
         Sentry.setCurrentClient(client);
-        client.init();
 
         const privateEvent = crashEvent("synthetic crash", [
           "host-crash",
