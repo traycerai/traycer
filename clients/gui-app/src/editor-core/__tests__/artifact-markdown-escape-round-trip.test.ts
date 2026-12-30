@@ -25,6 +25,20 @@ const { markdownManager, schema } = artifactDocumentBundle;
 
 const OPTIONS = { mentionFormat: "llm", platform: "POSIX" } as const;
 
+it("keeps literal underline tags as text through import, storage and export", () => {
+  const text = "Read <u>**this**</u> and <U>that</U>.";
+  const doc = new Y.Doc();
+  const fragment = doc.getXmlFragment("body");
+  prosemirrorJSONToYXmlFragment(schema, markdownManager.parse(text), fragment);
+  const stored = artifactDocumentBundle.snapshot(fragment);
+  expect(stored.content).toEqual([
+    { type: "paragraph", content: [{ type: "text", text }] },
+  ]);
+  const written = artifactDocumentBundle.markdown.serialize(fragment);
+  expect(markdownManager.parse(written)).toEqual(stored);
+  doc.destroy();
+});
+
 const CORPUS: ReadonlyArray<{
   readonly name: string;
   readonly md: string;
