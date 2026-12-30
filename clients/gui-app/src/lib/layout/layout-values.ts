@@ -8,8 +8,8 @@ import type { RegionId } from "@/lib/layout/region-id";
  *
  * The line this file draws is the one that makes L-20 a type-level fact rather
  * than a promise: a preset is a complete `LayoutValues`, and `LayoutValues`
- * contains no order, no side and no host - so a density can only ever change
- * how much a region says, never where it lives. Everything positional is in
+ * contains no order, side or host. The position of actions within a message
+ * is a display choice. Placement of regions across the app belongs to
  * `layout-arrangement.ts`.
  *
  * The shapes and the per-key comparisons only. The three presets and the
@@ -48,6 +48,8 @@ export type ToolbarStyle = "flat" | "bordered";
 
 /** How the model picker's footer sets the thinking effort. */
 export type ReasoningControl = "slider" | "list";
+
+export type MessageButtonsPosition = "above" | "beside" | "below";
 
 /** How the context chip draws what is left of the window. */
 export type ContextStyle = "text" | "ring" | "ring-only";
@@ -99,6 +101,10 @@ export const LAYOUT_VALUE_ENUM_MEMBERS: ReadonlyArray<string> = Object.keys({
   ...({ slider: true, list: true } satisfies Record<ReasoningControl, true>),
   ...({ text: true, ring: true, "ring-only": true } satisfies Record<
     ContextStyle,
+    true
+  >),
+  ...({ above: true, beside: true, below: true } satisfies Record<
+    MessageButtonsPosition,
     true
   >),
   ...({ used: true, remaining: true } satisfies Record<AmountMode, true>),
@@ -227,6 +233,7 @@ export interface LayoutValues {
   /** Reasoning blocks: open by default, folded, or not drawn at all. */
   readonly thinking: SizedValues;
   readonly timestamps: ShownValues;
+  readonly messageButtons: { readonly position: MessageButtonsPosition };
   readonly messageQueue: MessageQueueValues;
   readonly runningAgents: SizedValues;
   readonly changedFiles: SizedValues;
@@ -252,9 +259,7 @@ export interface LayoutValues {
 }
 
 /**
- * The regions that can be hidden: every one with a `shown` leaf. Access, Model,
- * Tool activity and the Message queue are the four without - each is a floor
- * that always draws.
+ * Only regions with a `shown` leaf can be hidden.
  */
 export type HideableRegionId = {
   [K in RegionId]: LayoutValues[K] extends { readonly shown: unknown }

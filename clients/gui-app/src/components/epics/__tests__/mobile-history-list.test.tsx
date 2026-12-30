@@ -1,4 +1,5 @@
 import "./stub-sweep-dialog-host-hooks";
+import userEvent from "@testing-library/user-event";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
@@ -1830,7 +1831,7 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(onOpenItem).not.toHaveBeenCalled();
     });
 
-    it("disables the select checkbox for a row the user may not delete, and a click on it does not toggle selection", async () => {
+    it("disables both selection targets for a row the user may not delete", async () => {
       testState.items = [
         historyItem({}),
         historyItem({
@@ -1865,7 +1866,14 @@ describe("<MobileHistoryList /> (via <EpicsListPanel /> at a mobile viewport)", 
       expect(viewerCheckbox.getAttribute("aria-disabled")).toBe("true");
 
       tap(viewerCheckbox);
+      expect(viewerCheckbox.getAttribute("aria-checked")).toBe("false");
 
+      const overlay = screen.getByRole("button", {
+        name: "Toggle selection for Viewer only row",
+      });
+      overlay.focus();
+      expect(overlay.getAttribute("aria-disabled")).toBe("true");
+      await userEvent.keyboard(" ");
       expect(viewerCheckbox.getAttribute("aria-checked")).toBe("false");
     });
   });

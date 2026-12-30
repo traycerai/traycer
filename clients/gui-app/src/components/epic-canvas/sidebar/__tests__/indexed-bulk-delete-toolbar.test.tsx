@@ -319,7 +319,7 @@ describe("the Artifacts header's Delete on the index lane", () => {
     expectOnlyViewBSelected(viewA, viewB);
   });
 
-  it("keeps Select all disabled when another tab filters the task's tree", async () => {
+  it("keeps Select all and Delete disabled when another tab filters the task's tree", async () => {
     const user = userEvent.setup();
     renderArtifactSections();
     const viewA = within(screen.getByTestId("artifact-view-a"));
@@ -329,6 +329,10 @@ describe("the Artifacts header's Delete on the index lane", () => {
       screen.getByTestId("artifact-view-a"),
     );
 
+    rig.questions.answer("deleteArtifact", { deleted: true });
+    await user.click(viewA.getByTestId("epic-sidebar-select-a-1"));
+    const remove = () =>
+      viewA.getByTestId("epic-sidebar-delete-selected-artifacts");
     await user.type(search, "no-matching-artifact-title");
     expect(
       viewA
@@ -357,7 +361,10 @@ describe("the Artifacts header's Delete on the index lane", () => {
     ).toBe(true);
     expect(
       viewA.getByTestId("epic-sidebar-artifact-selection-count").textContent,
-    ).toBe("0 selected");
+    ).toBe("1 selected");
+    expect(isDisabled(remove())).toBe(true);
+    fireEvent.click(remove());
+    expect(rig.questions.requests("deleteArtifact")).toEqual([]);
 
     fireEvent.pointerDown(
       viewB.getByRole("button", { name: "Filter artifacts, 1 filter active" }),
@@ -373,6 +380,12 @@ describe("the Artifacts header's Delete on the index lane", () => {
         .getByRole("button", { name: "Select all" })
         .hasAttribute("disabled"),
     ).toBe(false);
+    fireEvent.click(remove());
+    await waitFor(() =>
+      expect(rig.questions.requests("deleteArtifact")).toEqual([
+        { epicId: EPIC_ID, artifactId: "a-1" },
+      ]),
+    );
   });
 
   it("disables selection of hidden rows while artifact search has text", async () => {

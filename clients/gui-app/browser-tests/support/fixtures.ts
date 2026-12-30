@@ -20,6 +20,21 @@ export function fixture(name: string): string {
   return `/src/__tests__/browser/${name}.html`;
 }
 
+/** Fails before interaction when a fixture ignored the requested layout. */
+export async function expectFixtureMessageButtonsPosition(
+  page: Page,
+  expected: "above" | "beside" | "below",
+): Promise<void> {
+  const actual = await page
+    .locator("html")
+    .getAttribute("data-message-buttons-position");
+  if (actual !== expected) {
+    throw new Error(
+      `fixture stored message button position ${String(actual)}; expected ${expected}`,
+    );
+  }
+}
+
 /**
  * A time zone where it is between noon and 1 pm at `now`, for a
  * `test.use({ timezoneId })`. A fixture that dates its messages back from the

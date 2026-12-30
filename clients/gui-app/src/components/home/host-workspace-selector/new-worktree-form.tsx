@@ -613,7 +613,9 @@ const SourceBranchList = memo(function SourceBranchList(props: {
               moveActive(filtered.length);
             } else if (event.key === "Enter") {
               event.preventDefault();
-              if (activeRow !== undefined) props.onSelect(activeRow.value);
+              if (query === deferredQuery && activeRow !== undefined) {
+                props.onSelect(activeRow.value);
+              }
             }
           }}
         />

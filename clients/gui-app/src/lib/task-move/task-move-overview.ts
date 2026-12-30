@@ -1,3 +1,4 @@
+import { foldUnicodeCi } from "@traycer/protocol/common/mysql-unicode-ci";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type {
   EpicMoveSourceFactsResponse,
@@ -452,7 +453,7 @@ function treesOf(candidates: ReadonlyArray<MoveChat>): ReadonlyArray<ChatTree> {
   const byOwner = new Map<string, Map<string, MoveChat>>();
   for (const chat of candidates) {
     const owned = byOwner.get(chat.ownerUserId) ?? new Map<string, MoveChat>();
-    owned.set(chat.chatId, chat);
+    owned.set(foldUnicodeCi(chat.chatId, "collapse"), chat);
     byOwner.set(chat.ownerUserId, owned);
   }
   const rootOf = (chat: MoveChat): MoveChat => {
@@ -461,7 +462,9 @@ function treesOf(candidates: ReadonlyArray<MoveChat>): ReadonlyArray<ChatTree> {
     const seen = new Set<string>();
     while (current.parentChatId !== null && !seen.has(current.chatId)) {
       seen.add(current.chatId);
-      const parent = owned?.get(current.parentChatId);
+      const parent = owned?.get(
+        foldUnicodeCi(current.parentChatId, "collapse"),
+      );
       if (parent === undefined) break;
       current = parent;
     }

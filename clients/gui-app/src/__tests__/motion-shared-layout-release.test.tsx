@@ -29,9 +29,10 @@ type NodeStack = {
 const LAYOUT_ID = "notification-row";
 
 function projectionFor(element: HTMLElement): ProjectionNode {
-  const projection = visualElementStore.get(element)?.projection as
-    | ProjectionNode
+  const visual = visualElementStore.get(element) as
+    | { readonly projection?: ProjectionNode }
     | undefined;
+  const projection = visual?.projection;
   if (!projection) throw new Error("Motion did not create a projection node");
   return projection;
 }
@@ -73,7 +74,7 @@ afterEach(() => {
   MotionGlobalConfig.useManualTiming = false;
 });
 
-describe("motion-dom shared layout release patch", () => {
+describe("motion-dom shared layout release", () => {
   it("clears a closed row's resume chain while resize blocks layout updates", async () => {
     const resizeListener = vi.spyOn(window, "addEventListener");
     const width = vi.spyOn(window, "innerWidth", "get");
@@ -155,5 +156,30 @@ describe("motion-dom shared layout release patch", () => {
     );
 
     expect(replacement?.resumeFrom).toBe(previous);
+  });
+
+  it("retains only the last row across rapid replacements during resize", async () => {
+    const mounted: ProjectionNode[] = [];
+    const onMount = (node: ProjectionNode) => mounted.push(node);
+    const view = render(<Row key="A" onMount={onMount} />);
+    const [a] = mounted;
+    await motionFrame(16);
+
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(
+      window.innerWidth + 1,
+    );
+    window.dispatchEvent(new Event("resize"));
+    expect(a.root.updateBlockedByResize).toBe(true);
+
+    // Two commits before the next frame, while Motion cannot clear snapshots.
+    view.rerender(<Row key="B" onMount={onMount} />);
+    const b = mounted[1];
+    expect(b.resumeFrom).toBe(a);
+    view.rerender(<Row key="C" onMount={onMount} />);
+    const c = mounted[2];
+    expect(c.resumeFrom).toBe(b);
+    expect(b.resumeFrom).toBeUndefined();
+
+    await motionFrame(RESIZE_HOLD_MS);
   });
 });

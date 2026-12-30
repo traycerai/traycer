@@ -229,6 +229,7 @@ describe("the layout payloads survive the analytics sanitizer", () => {
         runningAgents: { shown: "hidden", size: "full" },
         railTerminals: { shown: "hidden" },
         railComments: { shown: "hidden" },
+        messageButtons: { position: "beside" },
         model: { style: "bars-text", reasoningControl: "list" },
         contextUsage: {
           style: "ring",
@@ -250,6 +251,7 @@ describe("the layout payloads survive the analytics sanitizer", () => {
 
     const properties = layoutSnapshotProperties(snapshot);
 
+    expect(properties.layout_message_buttons_position).toBe("beside");
     expect(properties.layout_model_style).toBe("bars-text");
     expect(properties.layout_model_reasoning_control).toBe("list");
     expect(properties.layout_rail_terminals_shown).toBe("hidden");

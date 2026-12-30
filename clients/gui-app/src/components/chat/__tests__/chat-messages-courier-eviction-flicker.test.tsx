@@ -9,6 +9,7 @@ import {
   mount,
   proseRow,
   scene,
+  sceneIdentity,
   scrollAwayFromEnd,
   settle,
   userRow,
@@ -18,10 +19,16 @@ import {
   span,
   windowOf,
 } from "@/stores/chats/__tests__/transcript-list-rows-fixtures";
-import type {
-  OrdinalRange,
-  TranscriptWindow,
+import { messageSchema } from "@traycer/protocol/persistence/epic/schemas";
+import { assistantMessage } from "@/stores/chats/__tests__/windowed-session-fixtures";
+import { evictChatWindowForAccountant } from "@/stores/replica-memory/chat-window-budget";
+import {
+  isOrdinalSeated,
+  planTranscriptHydration,
+  type OrdinalRange,
+  type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
+import { saveChatTabState } from "@/stores/chats/chat-tab-state-cache";
 import type {
   ArtifactOperationSegment,
   ChatMessage,
@@ -75,6 +82,100 @@ function docTurn(
 }
 
 describe("bot view eviction stability", () => {
+  it.each(["in", "outside"] as const)(
+    "keeps an unread saved fallback %s the tail until it proves empty",
+    async (where) => {
+      const prompt = userRow(0, "Start", DAY);
+      const hidden = proseRow(1, "Checking", DAY + 1, false);
+      const tail = proseRow(2, "Waiting", DAY + 2, false);
+      const rows = [prompt, hidden, tail];
+      const index = {
+        rowCount: rows.length,
+        skeleton: rows.map((row) => skeletonForRow(row, 64, row.id)),
+        skeletonComplete: true,
+        invalidated: false,
+      };
+      const first = span(0, [prompt.id]);
+      const last = span(2, [tail.id]);
+      // A missing last span puts both assistant rows in the eager tail.
+      const cold = windowOf({
+        ...index,
+        spans: where === "in" ? [first] : [first, last],
+      });
+      saveChatTabState({
+        identity: sceneIdentity(null),
+        mode: "free-scrolling",
+        anchorMessageId: prompt.id,
+        anchorIndex: 0,
+        offset: 0,
+        readerAnchorFallbacks: [{ key: hidden.id, offset: 32 }],
+      });
+      const reports: Array<OrdinalRange | null> = [];
+      const mounted = mount({
+        ...scene(null, where === "in" ? [prompt] : [prompt, tail]),
+        transcriptWindow: cold,
+        onVisibleOrdinalRangeChange: (range) => reports.push(range),
+      });
+      const placeholders = () =>
+        screen
+          .queryAllByTestId("chat-transcript-placeholder-row")
+          .map((node) => node.dataset.ordinal);
+      await settle();
+      expect(placeholders()).toEqual(["1"]);
+
+      const demand = (window: TranscriptWindow) =>
+        planTranscriptHydration(window, reports.at(-1) ?? null, []);
+      expect(demand(cold)).toEqual({
+        fromOrdinal: 1,
+        toOrdinal: where === "in" ? 3 : 2,
+      });
+
+      const body = messageSchema.parse(
+        assistantMessage(hidden.id, hidden.createdAt),
+      );
+      const loaded = windowOf({
+        ...index,
+        spans: [first, { ...span(1, [hidden.id]), messages: [body] }, last],
+      });
+      act(() => {
+        mounted.update({ messages: rows, transcriptWindow: loaded });
+      });
+      await settle();
+      expect(placeholders()).toEqual([]);
+      const visible = reports.at(-1) ?? null;
+      expect(visible).toEqual({ fromOrdinal: 0, toOrdinal: 1 });
+
+      // The shared pool needs all the bytes this window can give up.
+      const { window: evicted } = evictChatWindowForAccountant(
+        loaded,
+        0,
+        visible,
+        [],
+      );
+      expect(isOrdinalSeated(evicted, 1)).toBe(false);
+      act(() => {
+        mounted.update({ messages: [prompt, tail], transcriptWindow: evicted });
+      });
+      await settle();
+      expect(placeholders()).toEqual([]);
+      expect(demand(evicted)).toBeNull();
+
+      const changed = {
+        ...evicted,
+        skeleton: index.skeleton.map((entry, at) =>
+          at === 1 ? { ...entry, bodyDigest: "updated" } : entry,
+        ),
+        skeletonRevision: evicted.skeletonRevision + 1,
+      };
+      act(() => {
+        mounted.update({ transcriptWindow: changed });
+      });
+      await settle();
+      expect(placeholders()).toEqual(["1"]);
+      expect(demand(changed)).toEqual({ fromOrdinal: 1, toOrdinal: 2 });
+    },
+  );
+
   it("does not resurrect evicted hidden trailing assistant turns as placeholders, and reloads once their digest changes", async () => {
     const prompt = userRow(0, "When will the 5 land?", DAY + 10_000);
     const reply = bubbleRow(

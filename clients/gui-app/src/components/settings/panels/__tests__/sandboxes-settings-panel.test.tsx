@@ -920,6 +920,7 @@ function setupFailedMenu(repair: "Retry applying" | "Repair setup"): string[] {
     repair,
     "—",
     "Open terminal",
+    "Suspend",
     "Stop",
     "Choose another host",
     "—",

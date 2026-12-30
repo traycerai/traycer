@@ -1279,9 +1279,10 @@ not fold out.
 
 A row's actions are in the **⋯** menu (`panels/sandbox-row-menu.tsx`), the
 state's main one first and **Destroy** last. **Give it another {period}** leads
-on a resting row inside its warning lead, **Retry applying** (or **Repair
-setup** on an older host) after a failed setup, with **Choose another host**
-after **Stop**, and **Add credits** on a frozen row for whoever can add them,
+on a resting row inside its warning lead. After a failed setup, **Retry
+applying** (or **Repair setup** on an older host) leads. Where available,
+**Suspend** comes just before **Stop**, followed by **Choose another host**.
+A frozen row leads with **Add credits** for whoever can add them and
 **Resume** for everyone else. A row waiting for a machine offers only
 **Cancel**. While an action is in flight the row names it and **⋯** opens
 nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads
@@ -1590,13 +1591,9 @@ off, the mode, who gets it, a deleted skill's restore and the settings. All othe
 writes are always the second: what the list shows of them can be somebody else's
 doing at the same time.
 
-Each provider keeps its MCP tab. On Personal or a team it switches the
-configuration's servers for that provider (an MCP server's `offFor`) and lists,
-under "On <host> only · not shared", what the provider holds on the viewing
-host by itself, at global scope and in each project and worktree this client
-opened there (`on-host-only-entries.tsx`), each with where it lives and "Add to
-<name>". A refused Add shows the host's own words beside the button, here and
-on a Local row; only a failed send toasts. A provider has no Skills tab, though
+The Connectors page lists the environment's servers. A computer's Connectors
+tab lists those servers and the computer's overrides. Neither lists servers
+held only in a provider's own settings. A provider has no Skills tab, though
 a computer advertises one for released apps: the environment's skills and those
 in a computer's folders are on the Skills page. The page's words live in
 `mcp-skills-copy.ts`.
@@ -1634,14 +1631,12 @@ Verify and versions. The leak-response order is open there, beside the versions:
 "If this secret leaked", the four steps, and the offline fallback. There is no
 "Secret leaked?" disclosure. Their actions are unchanged.
 
-**Personal ▸ Empty states and words.** Each page opens empty to what it
-holds and one action: Variables and shells "Variables are plain values every
-computer and sandbox running Personal gets."; MCP servers "MCP servers give agents tools." with
-Add a server, and under it, while a provider holds servers on this computer
-that Personal does not, "1 server on this computer only, not in Personal ·
-See it on <Provider> ▸ MCP" (`OnHostOnlyServersLine`) (Secrets: see Personal ▸
-Secrets below). A desktop server added here stays on this host until Add to
-Personal, so its empty state does not claim "on every host". Four words carry these pages: Personal, secret,
+**Personal ▸ Empty states and words.** An empty Variables and shells page
+reads "Variables are plain values every computer and sandbox running Personal
+gets." An empty Connectors page shows the catalogue and Add custom. See
+Personal ▸ Secrets below for the Secrets page. A desktop server added here
+stays on this host until Add to Personal, so its empty state does not claim
+"on every host". Four words carry these pages: Personal, secret,
 variable and host. "Environment", "binding" and "placeholder" appear in no
 desktop string a person reads; a value a shell provides is a "shell
 variable". The one exception is the auto-mode policy file's own
@@ -1935,8 +1930,9 @@ team sizes and the viewer’s roles in one request. A team’s hosts load when
 selected, previewed or searched. Hosts requests summaries without
 per-item reports or setup attempts. The move retrospective reads full reports
 separately to identify computers that applied configuration. Search
-hosts is shown only when the list has more than eight rows
-(`SEARCH_FIELD_VISIBLE_ROW_THRESHOLD`). Beside search, **All hosts** and
+hosts is always above the list, so a row that comes or goes never moves the
+rows by adding or removing it. A computer whose status read failed keeps its
+"Can't reach" row, and the pick on it, while it is asked again. Beside search, **All hosts** and
 **With own settings** filter the list. **Own settings** marks the matching rows.
 **Update N hosts** writes through `useHostPolicyWriteRoute`
 (`hosts-batch-update.ts`): a `denied` route is left out, the target is
@@ -6089,7 +6085,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
   is "Status, updates and maintenance for the selected host." when no host is
   in scope, and "Status, updates and maintenance for {name}." otherwise.
   `HostIdentityCard` names the host once, with its kind glyph and rename
-  pencil; the name wraps in full on desktop and phone. The kind word
+  pencil. On desktop the header is always one name line and one fact line, so
+  the tab bar stays put from one host to the next: a long name or detail is
+  cut, and its tooltip has the whole of it. On a phone both wrap in full. The
+  kind word
   (Computer, Sandbox, or Team machine, or Host when the kind is unknown) is a
   tag on the name row. The fact line is the sandbox state word, or the health
   label when there is no sandbox or that word yields to health; **Out of
@@ -6107,12 +6106,13 @@ set-state-in-effect` forbids the effect form, and an effect would also
   supplies it; frozen sandboxes show Not billing.
   Installation omits the other rate during transitions.
 
-  The header offers Update now when due. A sandbox also offers Suspend while
+  The header offers Update now when due, beside the ⋯ menu; what the update
+  says of itself goes under the tab bar (`HostUpdateStatusSlotContext`). A sandbox also offers Suspend while
   awake, Resume while suspended, Start while stopped, or Repair setup when
   settings did not apply. Other lifecycle and maintenance actions are in More.
   CLI-floor remedies stay on Overview.
 
-  Exceptions sit below the state: offline, update required, settings failure,
+  Exceptions sit under the tab bar, on every tab: offline, update required, settings failure,
   out of credits with whose credits ran out and the removal date, withdrawal and update progress.
   The Environment row is a sentence plus a Move button, not a select. On a
   computer it is `HostEnvironmentSection`: **Move to Personal…** while the
@@ -6133,6 +6133,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
   connected computer's inventory appear inside Overview.
 
   **Settings for {host}** links to that host's Worktrees page, on every host.
+  A still-local computer seen from Personal has **Open this host’s settings**
+  beside that heading.
   For hosts bound to an environment it also links to Providers and
   Variables & shells with that host selected. Opening either
   page from the sidebar starts with **Environment**. **Choose host** opens
@@ -6216,7 +6218,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   and the ledger. A team's sandbox keeps the rate lines and skips the
   ledger.
 
-  - **Frame.** The header, notices, settings source, tab bar and active body
+  - **Frame.** The header, tab bar, notices and active body
     share one surface. On desktop only the active tab body scrolls, and it is
     as tall as its content up to the pane. No wrapper
     clips the header's actions. On phone the full page scrolls and the Section
@@ -6225,8 +6227,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
   - **Every tab, every state.** The tabs that exist for that host render in
     every state - connecting, restarting to finish an update, unreachable,
     stopped, not installed, update required. Secrets and Costs are regions of
-    Overview, not their own tabs. The header, the strip and
-    the bar sit outside anything that withholds a body, and each body decides
+    Overview, not their own tabs. The header, the bar and
+    the strip sit outside anything that withholds a body, and each body decides
     what it can show (the per-region `usable` gates it carried before the
     split). While the host connects, Updates shows the version list's loading
     shape (`HostScopeConnecting`) with no answer card above it: the answer
@@ -6267,10 +6269,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
     host. Each tab mounts on its first visit and keeps its state while
     hidden. Closing the page or changing hosts resets visited tabs.
   - **The notices strip, top to bottom, drawing only what applies**
-    (`host-overview-notices.tsx`, between the header and the tab bar; its
+    (`host-overview-notices.tsx`, between the tab bar and the open tab; its
     decisions are in `host-overview-status-model.ts`, and the panel resolves
     each piece). At rest - a reachable host with no update in flight and no
-    wait - it draws nothing, and the header sits directly on the tab bar.
+    wait - it draws nothing.
     1. **The offline notice**, while the host can't be reached for a reason
        other than a restart (`!usable`, not connecting, the health word not
        "Restarting…"): "Can't reach build-box — last seen while
@@ -6681,7 +6683,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
     error: the host closed session admission, found work in flight and reopened
     it, so it renders as an amber notice with a Try again, never a red toast.
   - **Updates**: one hook, two places. The drain-gate force sits in the
-    notices strip above the tab bar; the host's own answer (`host.update.*`)
+    notices strip under the tab bar; the host's own answer (`host.update.*`)
     in the answer card, the VERSION LIST with Check now on its heading, and
     the account
     registry's auto-update policy sit on Updates

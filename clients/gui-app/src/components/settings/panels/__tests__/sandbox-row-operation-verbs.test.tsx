@@ -1753,6 +1753,46 @@ describe("sandbox row operations", () => {
     await waitForState(row, "Suspended");
   });
 
+  it("suspends an unconfigured guest after a busy refusal and confirmation", async () => {
+    const { answer, binding, main, other } = setup(SUSPEND_CASE, {
+      guestConfigured: false,
+    });
+    const row = await press(SUSPEND_CASE);
+    await act(async () => {
+      answer.resolve({
+        ...refusal(409, "sandbox_busy"),
+        forceSuspendSupported: true,
+      });
+      await answer.promise;
+    });
+    await within(row).findByRole("alert");
+    expect(statusLines(row)).toEqual(["Couldn't suspend", "SBX-0601"]);
+
+    binding.auth.runSandboxVerb.mockResolvedValue({
+      kind: "ok",
+      settled: true,
+      state: "suspended",
+    });
+    binding.auth.listSandboxes.mockResolvedValue({
+      kind: "ok",
+      response: { sandboxes: [{ ...main, state: "suspended" }, other] },
+    });
+    await chooseInRow(row, "Suspend anyway");
+    const confirmation = await screen.findByRole("dialog");
+    expect(binding.auth.runSandboxVerb).toHaveBeenCalledTimes(1);
+    await userEvent.click(
+      within(confirmation).getByRole("button", { name: "Suspend anyway" }),
+    );
+    expect(binding.auth.runSandboxVerb).toHaveBeenNthCalledWith(
+      2,
+      main.id,
+      "suspend",
+      { gesture: null, answerOnceRecorded: true, force: true },
+      expect.any(Number),
+    );
+    await waitForState(row, "Suspended");
+  });
+
   it("does not offer force again after a forced busy answer until a fresh ordinary Retry is busy", async () => {
     const { answer, binding, main } = setup(SUSPEND_CASE, null);
     const row = await press(SUSPEND_CASE);

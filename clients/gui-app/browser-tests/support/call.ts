@@ -41,6 +41,7 @@ export async function startCall(
       placedFrom: at,
       driver: {
         start: () => undefined,
+        startLanding: () => undefined,
         end: () => { presses.push("end"); },
         setMuted: (muted) => { presses.push(muted ? "mute" : "unmute"); },
       },

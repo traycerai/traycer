@@ -692,9 +692,14 @@ const ChatLowerInteractionSurfacesBody = memo(
     const agentStop = useAgentStop(tabHostClient);
     const [stopConfirmation, setStopConfirmation] = useState<{
       readonly kind: "turn" | "children";
+      readonly agentsAtOpen: ReadonlyArray<AgentRow>;
       readonly target: ChatStopConfirmationTarget;
       readonly readTarget: () => ChatStopConfirmationTarget;
     } | null>(null);
+    const { kind: stopKind, agentsAtOpen } = stopConfirmation ?? {
+      kind: null,
+      agentsAtOpen: activeAgents,
+    };
     // The SAME signal that puts Stop beside Send (`composer-send-button`), so
     // the confirmation exists exactly where the mis-tap does and desktop is
     // untouched by construction rather than by a second rule agreeing with the
@@ -737,28 +742,32 @@ const ChatLowerInteractionSurfacesBody = memo(
       );
     };
 
+    // Read the latest helpers at the press without re-rendering the composer
+    // whenever their activity changes.
+    const activeAgentsRef = useRef(activeAgents);
+    useLayoutEffect(() => {
+      activeAgentsRef.current = activeAgents;
+    }, [activeAgents]);
+
     // Intercept the composer Stop button: when this chat has active
     // sub-agents, raise the cascade prompt instead of stopping only its turn.
     // The button ignores the return value, so `null` here is just "handled".
     const requestStopTurn = useCallback((): string | null => {
       if (turnOnStopTurn === null) return null;
-      if (activeAgents.length > 0 || phoneLayout) {
+      const agentsAtOpen = activeAgentsRef.current;
+      if (agentsAtOpen.length > 0 || phoneLayout) {
         // The lifecycle revision distinguishes separate activations even when
         // both have a null turn ID. Keep it through the child-agent handoff too.
         setStopConfirmation({
-          kind: activeAgents.length > 0 ? "children" : "turn",
+          kind: agentsAtOpen.length > 0 ? "children" : "turn",
+          agentsAtOpen,
           target: turnGetStopConfirmationTarget(),
           readTarget: turnGetStopConfirmationTarget,
         });
         return null;
       }
       return turnOnStopTurn();
-    }, [
-      activeAgents.length,
-      phoneLayout,
-      turnGetStopConfirmationTarget,
-      turnOnStopTurn,
-    ]);
+    }, [phoneLayout, turnGetStopConfirmationTarget, turnOnStopTurn]);
 
     const turnWithCascade = useMemo(
       () => ({
@@ -1156,11 +1165,11 @@ const ChatLowerInteractionSurfacesBody = memo(
               </ComposerTopJoinContext>
             </ComposerFocusLayoutContext>
             <StopChildrenDialog
-              open={stopConfirmation?.kind === "children"}
+              open={stopKind === "children"}
               onOpenChange={(open) => {
                 if (!open) setStopConfirmation(null);
               }}
-              agents={activeAgents}
+              agents={activeAgents.length > 0 ? activeAgents : agentsAtOpen}
               onStopAll={() => {
                 setStopConfirmation(null);
                 if (!isConfirmedTurnCurrent()) return;
@@ -1177,7 +1186,7 @@ const ChatLowerInteractionSurfacesBody = memo(
               }}
             />
             <ConfirmDestructiveDialog
-              open={stopConfirmation?.kind === "turn"}
+              open={stopKind === "turn"}
               onOpenChange={(open) => {
                 if (!open) setStopConfirmation(null);
               }}
@@ -1197,6 +1206,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                   setStopConfirmation({
                     ...stopConfirmation,
                     kind: "children",
+                    agentsAtOpen: activeAgents,
                   });
                   return;
                 }
