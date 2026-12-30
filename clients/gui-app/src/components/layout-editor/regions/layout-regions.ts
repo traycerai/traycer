@@ -11,6 +11,7 @@ import {
   BACKGROUND_REGION,
   CALL_REGION,
   CHANGED_FILES_REGION,
+  MESSAGE_QUEUE_REGION,
   MIC_REGION,
   MODEL_REGION,
   RUNNING_AGENTS_REGION,
@@ -47,7 +48,7 @@ import type { RegionId } from "@/lib/layout/region-id";
  * entries.
  *
  * An index rather than a table: each surface states its own regions in its own
- * file, and this map is where the twenty-nine are joined so a caller holding
+ * file, and this map is where the thirty are joined so a caller holding
  * an id can look one up. A region missing from here is a compile error, which is
  * what keeps the five per-surface files from drifting into a partial registry.
  *
@@ -67,6 +68,7 @@ export const LAYOUT_REGIONS: {
   timestamps: TIMESTAMPS_REGION,
   minimap: MINIMAP_REGION,
   contextUsage: CONTEXT_USAGE_REGION,
+  messageQueue: MESSAGE_QUEUE_REGION,
   runningAgents: RUNNING_AGENTS_REGION,
   changedFiles: CHANGED_FILES_REGION,
   background: BACKGROUND_REGION,

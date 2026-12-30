@@ -41,6 +41,8 @@ interface ChatFollowDriver {
   readonly host: {
     readonly accept: (messageId: string) => void;
     readonly acceptNow: (messageId: string) => void;
+    /** Answers the last send's action; the message is not stored yet. */
+    readonly sendAcknowledged: () => void;
     readonly incomingAgentMessage: (text: string) => string;
     readonly turnStarted: (messageId: string) => void;
     readonly queueAdded: (messageId: string) => void;
@@ -85,6 +87,5 @@ interface Window {
   /** `?waiting`: the queue items the steer dialog's answers sent. */
   __waitingDialog?: {
     readonly steered: string[];
-    readonly opened: string[];
   };
 }

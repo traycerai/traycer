@@ -1,8 +1,7 @@
 diff --git a/out/AppUpdater.js b/out/AppUpdater.js
-index d6d5debc79..34e960944c 100644
 --- a/out/AppUpdater.js
 +++ b/out/AppUpdater.js
-@@ -617,6 +617,15 @@
+@@ -630,6 +630,15 @@
          const tempUpdateFile = await (0, DownloadedUpdateHelper_1.createTempUpdateFile)(`temp-${updateFileName}`, cacheDir, log);
          try {
              await taskOptions.task(tempUpdateFile, downloadOptions, packageFile, removeFileIfAny);
@@ -19,10 +18,9 @@ index d6d5debc79..34e960944c 100644
                  retries: 60,
                  interval: 500,
 diff --git a/out/DownloadedUpdateHelper.js b/out/DownloadedUpdateHelper.js
-index e6c33eaa0e..16d02c2cda 100644
 --- a/out/DownloadedUpdateHelper.js
 +++ b/out/DownloadedUpdateHelper.js
-@@ -134,6 +134,7 @@
+@@ -135,6 +135,7 @@
      }
  }
  exports.DownloadedUpdateHelper = DownloadedUpdateHelper;
@@ -31,10 +29,9 @@ index e6c33eaa0e..16d02c2cda 100644
      return new Promise((resolve, reject) => {
          const hash = (0, crypto_1.createHash)(algorithm);
 diff --git a/out/differentialDownloader/DataSplitter.js b/out/differentialDownloader/DataSplitter.js
-index 66dede7cd4..48465f0c7f 100644
 --- a/out/differentialDownloader/DataSplitter.js
 +++ b/out/differentialDownloader/DataSplitter.js
-@@ -14,15 +14,21 @@
+@@ -33,15 +33,21 @@
      ReadState[ReadState["BODY"] = 2] = "BODY";
  })(ReadState || (ReadState = {}));
  function copyData(task, out, oldFileFd, reject, resolve) {
@@ -59,10 +56,9 @@ index 66dede7cd4..48465f0c7f 100644
          end: false,
      });
 diff --git a/out/differentialDownloader/DifferentialDownloader.js b/out/differentialDownloader/DifferentialDownloader.js
-index c6e948a79d..e1c78e8b3c 100644
 --- a/out/differentialDownloader/DifferentialDownloader.js
 +++ b/out/differentialDownloader/DifferentialDownloader.js
-@@ -62,6 +62,13 @@
+@@ -63,6 +63,13 @@
          const fdList = [];
          const closeFiles = () => {
              return Promise.all(fdList.map(openedFile => {
@@ -76,7 +72,7 @@ index c6e948a79d..e1c78e8b3c 100644
                  return (0, fs_extra_1.close)(openedFile.descriptor).catch((e) => {
                      this.logger.error(`cannot close file "${openedFile.path}": ${e}`);
                  });
-@@ -93,13 +100,12 @@
+@@ -94,13 +101,12 @@
          });
      }
      async doDownloadFile(tasks, fdList) {
@@ -95,7 +91,7 @@ index c6e948a79d..e1c78e8b3c 100644
              // Create our download info transformer if we have one
              let downloadInfoTransform = undefined;
              if (!this.options.isUseMultipleRangeRequest && this.options.onProgress) {
-@@ -126,8 +132,6 @@
+@@ -127,8 +133,6 @@
              fileOut.on("finish", () => {
                  ;
                  fileOut.close(() => {
@@ -105,29 +101,32 @@ index c6e948a79d..e1c78e8b3c 100644
                          digestTransform.validate();
                      }
 @@ -163,6 +167,7 @@
-             requestOptions.redirect = "manual";
+             const target = { options: this.createRequestOptions() };
              w = (index) => {
                  var _a, _b;
 +                if (firstStream.destroyed) return;
                  if (index >= tasks.length) {
                      if (this.fileMetadataBuffer != null) {
                          firstStream.write(this.fileMetadataBuffer);
-@@ -191,9 +196,11 @@
-                     response.on("aborted", () => {
-                         reject(new Error("response has been aborted by the server"));
-                     });
--                    // Electron net handles redirects automatically, our NodeJS test server doesn't use redirects - so, we don't check 3xx codes.
--                    if (response.statusCode >= 400) {
-+                    // Release the connection before fallback, even if the server sent the entire file.
-+                    if (response.statusCode !== 206) {
-                         reject((0, builder_util_runtime_1.createHttpError)(response));
+@@ -185,13 +190,14 @@
+                 if (downloadInfoTransform) {
+                     downloadInfoTransform.beginRangeDownload();
+                 }
+-                (0, multipleRangeDownloader_1.requestRange)(this, target, range, response => {
++                (0, multipleRangeDownloader_1.requestRange)(this, target, range, (response, request) => {
+                     response.on("error", reject);
+                     // requestRange follows redirects (Electron reports them as events), so a 3xx is not expected here
+                     const { statusCode } = response;
+-                    if (typeof statusCode === "number" && statusCode >= 400) {
++                    if (statusCode !== 206) {
+                         // nothing more is read from a rejected response, and the remaining ranges are not requested
+                         response.destroy();
 +                        request.abort();
-+                        return;
+                         reject((0, builder_util_runtime_1.createHttpError)(response));
+                         return;
                      }
-                     response.pipe(firstStream, {
-                         end: false,
-@@ -222,6 +229,11 @@
-                 request.end();
+@@ -218,6 +224,11 @@
+                 }, reject);
              };
              w(0);
 +        }).finally(async () => {

@@ -139,6 +139,7 @@ import { OpeningChatComposerOwner } from "@/components/chat/composer/opening-cha
 import { ComposerStartupTileContext } from "@/components/chat/composer/composer-startup-text-context";
 import { SAMPLE_QUEUE } from "@/components/sample-workspace/sample-workspace-scene";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
+import { drawQueueAsRows } from "@/components/epic-canvas/__tests__/queue-rows-test-support";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
@@ -475,6 +476,8 @@ function composerShellClasses(): ReadonlyArray<string> {
 }
 
 describe("composer top-corner join under the dock frame", () => {
+  beforeEach(drawQueueAsRows);
+
   it("squares the composer shell top corners when the dock frame holds a queued message", () => {
     const base = surfacesProps();
     renderInChatTile(

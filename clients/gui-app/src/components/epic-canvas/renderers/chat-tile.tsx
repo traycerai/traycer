@@ -155,7 +155,11 @@ import {
   type ChatSandboxState,
   type ChatSandboxView,
 } from "@/lib/sandboxes/chat-sandbox-state";
-import { chatSandboxStateLine } from "./chat-sandbox-state-line";
+import {
+  chatSandboxStateLine,
+  sandboxFooterLine,
+  sandboxWaitLine,
+} from "./chat-sandbox-state-line";
 import {
   ChatSandboxFooterBlocksComposerContext,
   ChatSandboxLineContext,
@@ -658,6 +662,7 @@ import {
   useShownChatSession,
 } from "@/hooks/chats/use-shown-chat-session";
 import {
+  useReachedBeforeOpening,
   useSandboxArrival,
   type SandboxArrival,
 } from "@/hooks/sandboxes/use-sandbox-arrival";
@@ -1405,6 +1410,28 @@ function computerAway(
   );
 }
 
+/**
+ * The arrival a chat says it waits for. A dropped chat is read from the cloud,
+ * so nothing arrives for it. One opened over the session waits for its sandbox
+ * only once refused for now, and until the cloud's copy leaves the tile: its
+ * message box may hold a word being composed.
+ */
+function useShownArrival(
+  tile: {
+    readonly arrival: SandboxArrival;
+    readonly reachedBeforeOpening: boolean;
+  },
+  opensForDropped: boolean,
+  arriving: boolean,
+  handle: ChatSessionStoreHandle | null,
+): SandboxArrival {
+  const [refused, setRefused] = useState(arriving);
+  const waits = arriving || (refused && handle?.servingHostId === POOL_HOST_ID);
+  if (waits !== refused) setRefused(waits);
+  if (opensForDropped) return null;
+  return tile.reachedBeforeOpening && !waits ? null : tile.arrival;
+}
+
 function useChatTileTranscript(
   node: EpicNodeRef,
   servingKey: ChatServingKey,
@@ -1413,6 +1440,7 @@ function useChatTileTranscript(
     readonly parked: boolean;
     readonly composing: boolean;
     readonly arrival: SandboxArrival;
+    readonly reachedBeforeOpening: boolean;
   },
 ) {
   const { hostId, chatId } = servingKey;
@@ -1492,6 +1520,7 @@ function useChatTileTranscript(
     cannotOpen,
     handle,
   });
+  const shownArrival = useShownArrival(tile, opensForDropped, arriving, handle);
   const streamEvidence = useChatTileStreamEvidence(handle, servingKey);
   const retryLiveAcquisition = useCallback(
     (beginWait: () => void) => {
@@ -1525,6 +1554,7 @@ function useChatTileTranscript(
       hostRefuses: hostRefuses && !arriving,
     },
     hostCannotOpen: cannotOpen,
+    shownArrival,
     ownerRead,
     ...streamEvidence,
   };
@@ -2318,6 +2348,7 @@ function LiveChatTile(props: ChatTileProps) {
     };
   }, [node.instanceId, composition.composing]);
   const arrival = useSandboxArrival(tabHostId);
+  const reachedBeforeOpening = useReachedBeforeOpening(tabHostId);
   const {
     handle,
     snapshotLoaded,
@@ -2333,6 +2364,7 @@ function LiveChatTile(props: ChatTileProps) {
     ownerHandle,
     eviction,
     hostCannotOpen,
+    shownArrival,
     ownerRead,
     identityMismatch,
     hostLetsAct,
@@ -2344,6 +2376,7 @@ function LiveChatTile(props: ChatTileProps) {
     parked,
     composing: useComposedWordHolds(composition.composing),
     arrival,
+    reachedBeforeOpening,
   });
   const unrecordedChat = useUnrecordedChat({
     epicId,
@@ -2384,19 +2417,24 @@ function LiveChatTile(props: ChatTileProps) {
   );
   const reachability = useHostReachability(servingHostId);
   const hostLabel = useChatTileHostLabel(reachability, servingHostId);
-  const { sandbox, sandboxState, startSandbox, explainsLoad, readOnlyNotice } =
-    useChatTileSandboxPresentation({
-      epicId,
-      node,
-      handle,
-      snapshotLoaded,
-      // A dropped chat is read from the cloud, so nothing arrives for it.
-      arrival: eviction.served ? null : arrival,
-      hostCannotOpen,
-      ownerRead,
-      tabHostId,
-      projectedOwnerUserId: chatRecord?.userId,
-    });
+  const {
+    sandbox,
+    sandboxState,
+    startSandbox,
+    explainsLoad,
+    sandboxBody,
+    readOnlyNotice,
+  } = useChatTileSandboxPresentation({
+    epicId,
+    node,
+    handle,
+    snapshotLoaded,
+    arrival: shownArrival,
+    hostCannotOpen,
+    ownerRead,
+    tabHostId,
+    projectedOwnerUserId: chatRecord?.userId,
+  });
   const liveCloneOwner =
     titleOwner.ownerUserId ?? snapshotOwnerUserId ?? undefined;
   const proposals = useTriggerSession({
@@ -2497,7 +2535,7 @@ function LiveChatTile(props: ChatTileProps) {
       originalComputerRetry,
       reachability,
       hasReadySession,
-      sandboxFooter: explainsLoad,
+      sandbox: sandboxBody,
     }),
     [
       wait,
@@ -2508,7 +2546,7 @@ function LiveChatTile(props: ChatTileProps) {
       originalComputerRetry,
       reachability,
       hasReadySession,
-      explainsLoad,
+      sandboxBody,
     ],
   );
   // A new task's chat is drawn from its first message by the record that
@@ -2612,7 +2650,7 @@ function LiveChatTile(props: ChatTileProps) {
           />
         </ChatStateLineContext>
         <ChatSandboxFooter
-          line={sandbox.line}
+          line={sandboxFooterLine(sandbox.line, !drawnOpening)}
           typingStarts={false}
           changeHost={<ChatFooterChangeHost chat={offerSource} />}
         />
@@ -2844,11 +2882,18 @@ function useChatTileSandboxPresentation(input: {
     copyFacts,
   });
   const { line } = sandbox;
+  const explainsLoad = line?.place === "footer" && !ownerReachable;
+  const sandboxBody = useMemo<ChatTilePreContentFrame["sandbox"]>(() => {
+    const wait = sandboxWaitLine(line);
+    if (wait === null) return explainsLoad ? "footer" : null;
+    return { line: wait, hostAnswers: ownerReachable };
+  }, [line, explainsLoad, ownerReachable]);
   return {
     sandbox,
     sandboxState,
     startSandbox: start.start,
-    explainsLoad: line?.place === "footer" && !ownerReachable,
+    explainsLoad,
+    sandboxBody,
     readOnlyNotice:
       line !== null && closesToItsSandbox(line, ownerSessionReady)
         ? line.text
@@ -4101,38 +4146,26 @@ function useDrawnOnce(
 }
 
 /**
- * The sandbox's line stands under the chat. Someone with no box of their own
- * reads a sandbox's on its way in the box's place instead.
+ * The sandbox's line stands under the chat. Of a sandbox on its way, a body
+ * that still loads the chat says it instead, and someone with no box of their
+ * own reads it in the box's place.
  */
 function useSandboxLinePlace(
   line: ChatSandboxLine | null,
-  isViewer: boolean,
+  chat: { readonly isViewer: boolean; readonly bodyLoads: boolean },
 ): {
   readonly boxStateLine: ChatStateLine | null;
   readonly footerLine: ChatSandboxLine | null;
 } {
+  const { isViewer, bodyLoads } = chat;
   const tileStateLine = use(ChatStateLineContext);
-  return useMemo(
-    () =>
-      isViewer && line?.place === "footer" && readInBoxPlace(line.state)
-        ? {
-            boxStateLine: chatSandboxStateLine(
-              { ...line, place: "slot" },
-              null,
-            ),
-            footerLine: null,
-          }
-        : { boxStateLine: tileStateLine, footerLine: line },
-    [isViewer, line, tileStateLine],
-  );
-}
-
-function readInBoxPlace(
-  state: Extract<ChatSandboxLine, { place: "footer" }>["state"],
-): boolean {
-  return (
-    state.kind === "moving" || (state.kind === "connecting" && !state.late)
-  );
+  return useMemo(() => {
+    const boxSays = isViewer ? sandboxWaitLine(line) : null;
+    return {
+      boxStateLine: boxSays ?? tileStateLine,
+      footerLine: sandboxFooterLine(line, isViewer || bodyLoads),
+    };
+  }, [isViewer, bodyLoads, line, tileStateLine]);
 }
 
 /** What picking a host in the message box's own computer control does. */
@@ -5068,10 +5101,11 @@ const ChatTileSessionViewBody = memo(function ChatTileSessionViewBody(
     dock,
     props,
   );
-  const { boxStateLine, footerLine } = useSandboxLinePlace(
-    props.sandboxLine,
-    view.lower.access.isViewer,
-  );
+  const { boxStateLine, footerLine } = useSandboxLinePlace(props.sandboxLine, {
+    isViewer: view.lower.access.isViewer,
+    bodyLoads:
+      !view.transcriptLoaded && !view.drawsOpening && view.preContent !== null,
+  });
 
   // Held here, over the transcript and the lower surfaces both: the arrows by
   // the message box step to a request, and its card in the transcript is marked.
@@ -6206,7 +6240,13 @@ function useStartSideChatFromComposer(tile: {
         startAsleepSandbox();
         return false;
       }
-      const side = sideConversationOf(epicId, chatId, hostId);
+      const sourceOwnerUserId = chat?.userId ?? null;
+      const side = sideConversationOf(
+        epicId,
+        chatId,
+        hostId,
+        sourceOwnerUserId,
+      );
       if (side.kind === "refused") {
         toast.error(side.message);
         return false;
@@ -6225,7 +6265,7 @@ function useStartSideChatFromComposer(tile: {
         userId: profile.userId,
         sourceChatId: chatId,
         sourceChatTitle: chat?.title ?? "",
-        sourceOwnerUserId: chat?.userId ?? null,
+        sourceOwnerUserId,
         command: input.command,
         browserAnnotations: input.browserAnnotations,
         content: input.content,
@@ -9842,15 +9882,13 @@ function useChatTileSessionViewModel(
     );
   }, [legacyPauseSkeleton, state.queue.items, userMessageIds]);
   const heldSends = useMemo(() => {
-    if (!steerByDefault) return null;
+    if (!foldServiceMessages) return null;
     return heldPromptActions(
       state.queue,
-      foldServiceMessages,
       queueStages.inFlight,
       canAct && !isCopy ? cancelQueuedItem : null,
     );
   }, [
-    steerByDefault,
     foldServiceMessages,
     state.queue,
     canAct,

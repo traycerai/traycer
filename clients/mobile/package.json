@@ -50,6 +50,7 @@
   "devDependencies": {
     "@capacitor/cli": "8.4.3",
     "@rolldown/plugin-babel": "catalog:",
+    "@sentry/browser-utils": "catalog:",
     "@sentry/vite-plugin": "catalog:",
     "@tailwindcss/vite": "catalog:",
     "@tanstack/router-plugin": "catalog:",

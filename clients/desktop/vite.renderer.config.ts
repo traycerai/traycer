@@ -235,6 +235,7 @@ export default defineConfig((): UserConfig => {
         keyFiles: [__filename, resolve(__dirname, "..", "..", "bun.lock")],
       }).then((plugin) => ({ ...plugin, enforce: "post" as const })),
       sentryVitePlugin({
+        telemetry: false,
         org: process.env.SENTRY_ORG,
         project: process.env.SENTRY_PROJECT,
         authToken: process.env.SENTRY_AUTH_TOKEN,

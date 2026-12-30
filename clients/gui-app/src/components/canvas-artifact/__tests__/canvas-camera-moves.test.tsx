@@ -77,7 +77,7 @@ vi.mock("@xyflow/react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@xyflow/react")>();
   const { memo } = await import("react");
   const EdgeReader = memo(function EdgeReader(): null {
-    actual.useStore((state) => state.edges);
+    actual.useEdgesStore((state) => state.edges);
     drawn.push("edges");
     return null;
   });

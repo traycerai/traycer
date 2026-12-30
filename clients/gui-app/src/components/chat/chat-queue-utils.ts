@@ -48,6 +48,27 @@ export function isManagedCommandQueueItem(
   return item.kind === "managed-command";
 }
 
+function messageCount(count: number): string {
+  return count === 1 ? "1 message" : `${count} messages`;
+}
+
+/**
+ * How many messages wait, split once agents are in it: "2 messages · 12 from
+ * agents" says how much of the queue is people's own pending sends and how
+ * much is replies they only read.
+ */
+export function queueSummary(items: ReadonlyArray<OpenChatQueuedItem>): string {
+  const count = items.length;
+  const agentCount = items.filter(isReceivedAgentResponse).length;
+  if (agentCount === 0) return messageCount(count);
+  if (agentCount === count) {
+    return `${messageCount(count)} from ${count === 1 ? "an agent" : "agents"}`;
+  }
+  const fromAgents =
+    agentCount === 1 ? "1 from an agent" : `${agentCount} from agents`;
+  return `${messageCount(count - agentCount)} · ${fromAgents}`;
+}
+
 export function isWaitingPersonSend(
   item: OpenChatQueuedItem,
 ): item is OpenChatQueuedPromptItem {
@@ -85,33 +106,35 @@ export function isHeldPrompt(
   );
 }
 
-/** Focused conversations show typed sends and service activity even when held.
- * Reactions belong with their target in either view. */
+/**
+ * Where a chat's waiting items are drawn. The Detailed view's panel lists every
+ * one. A focused conversation's panel lists only what people typed; its service
+ * messages are drawn in their activity line, held ones too, and other agents'
+ * messages and system deliveries nowhere. Reactions belong with their target in
+ * either view.
+ */
 export function splitWaitingPersonSends(
   queue: OpenChatQueueState,
-  steerByDefault: boolean,
+  focused: boolean,
 ): {
   readonly waiting: ReadonlyArray<OpenChatQueuedPromptItem>;
   readonly panel: OpenChatQueueState;
 } {
   const waiting: OpenChatQueuedPromptItem[] = [];
+  const panelItems: OpenChatQueuedItem[] = [];
   for (const item of queue.items) {
-    if (steerByDefault && isWaitingServiceMessage(item)) {
+    if (focused && isWaitingServiceMessage(item)) {
       // The queue can pause while a member is still marked pending or fallback.
       waiting.push({
         ...item,
         status: isHeldPrompt(item, queue) ? "paused" : "pending",
       });
-    } else if (
-      isQueuedPersonReaction(item) ||
-      (steerByDefault && isWaitingPersonSend(item))
-    ) {
+    } else if (isQueuedPersonReaction(item)) {
       waiting.push(item);
+    } else if (!focused || isWaitingPersonSend(item)) {
+      panelItems.push(item);
     }
   }
-  const panelItems = steerByDefault
-    ? []
-    : queue.items.filter((item) => !isQueuedPersonReaction(item));
   return {
     waiting: waiting.length === 0 ? NO_WAITING_SENDS : waiting,
     panel:

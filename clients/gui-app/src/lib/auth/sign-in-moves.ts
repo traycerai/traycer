@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import type { Query, QueryClient } from "@tanstack/react-query";
 import type {
   AuthEra,
@@ -86,6 +87,17 @@ export function signInMovedSince(
 const SIGN_IN_READ_OF = "signInReadOf";
 const FAILED_ANSWER = "signInReadFailedAnswer";
 
+type MarkReplacement = (queryHash: string) => void;
+const replacementListeners = new WeakMap<QueryClient, Set<MarkReplacement>>();
+
+/** A replacement inside the original query promise emits no new fetch event. */
+export function markSignInReadReplacement(
+  client: QueryClient,
+  queryHash: string,
+): void {
+  replacementListeners.get(client)?.forEach((mark) => mark(queryHash));
+}
+
 /**
  * The `meta` of a query that reads the sign-in service as `viewer`.
  * `failedAnswer` names an answer that is a failure held as data, or is `null`
@@ -116,12 +128,22 @@ export function subscribeSignInReadsReask(args: {
   const { auth, queryClient } = args;
   const cache = queryClient.getQueryCache();
   const sentAt = new WeakMap<Query, SignInMark>();
+  const listeners =
+    replacementListeners.get(queryClient) ?? new Set<MarkReplacement>();
+  const markReplacement = (queryHash: string) => {
+    const query = cache.get(queryHash);
+    if (query && sentAt.has(query)) sentAt.set(query, markSignIn(auth));
+  };
+  listeners.add(markReplacement);
+  replacementListeners.set(queryClient, listeners);
   const askAgain = (queries: readonly Query[]): void => {
     if (queries.length === 0) return;
     const picked = new Set(queries);
-    void queryClient.refetchQueries(
-      { predicate: (query) => picked.has(query) },
-      { cancelRefetch: false },
+    void withListTrigger(queryClient, "account-refresh:retry", () =>
+      queryClient.refetchQueries(
+        { predicate: (query) => picked.has(query) },
+        { cancelRefetch: false },
+      ),
     );
   };
   const clearInactiveFailure = (query: Query, viewer: string): void => {
@@ -195,6 +217,7 @@ export function subscribeSignInReadsReask(args: {
     askAgain(active);
   });
   return () => {
+    listeners.delete(markReplacement);
     stopReads();
     stopMoves();
   };

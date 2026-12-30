@@ -329,6 +329,7 @@ describe("the @ menu of a real task", () => {
       epicId: "epic-1",
       epicTitle: "Auth epic",
       currentChatId: input.currentChatId,
+      cloudOnly: { bots: [], threads: new Map() },
     });
     return context({
       query: input.query,

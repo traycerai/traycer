@@ -18,7 +18,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@noble/hashes": "^2.4.0",
+    "@noble/hashes": "^2.5.1",
     "uuid": "catalog:",
     "zod": "catalog:"
   },

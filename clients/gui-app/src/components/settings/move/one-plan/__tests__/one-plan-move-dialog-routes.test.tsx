@@ -1,3 +1,7 @@
+import {
+  githubAccount,
+  managedGithubServer,
+} from "@/components/settings/environment/__tests__/environment-connectors-support";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import {
@@ -334,9 +338,38 @@ function mountRoutesDialog(input: {
   ) =>
     | Promise<readonly Record<string, unknown>[]>
     | readonly Record<string, unknown>[];
+  readonly githubByEnvironment?: ReadonlyMap<
+    string,
+    { readonly key: string; readonly login: string; readonly number: number }
+  >;
   readonly warmSidebarCache?: boolean;
   readonly directoryGate?: Promise<void>;
 }): MountedRoutesHarness {
+  function githubAnswer(pathname: string) {
+    for (const [id, account] of input.githubByEnvironment ?? []) {
+      const base = `/api/v3/environments/${id}`;
+      if (pathname === `${base}/items`)
+        return jsonEnvironmentAnswer({ items: [] });
+      if (pathname === `${base}/mcp-servers`) {
+        const server = managedGithubServer(
+          githubAccount(account.number, { accountLogin: account.login }),
+        );
+        return jsonEnvironmentAnswer({
+          servers: [
+            {
+              ...server,
+              name: account.key,
+              managedGithub: {
+                ...server.managedGithub,
+                nativeKey: account.key,
+              },
+            },
+          ],
+        });
+      }
+    }
+    return null;
+  }
   const acceptances: Array<Record<string, unknown>> = [];
   let planIndex = 0;
   const verdictRequests: VerdictRequest[] = [];
@@ -485,7 +518,7 @@ function mountRoutesDialog(input: {
             ? { status: custom.status, text: JSON.stringify(custom.body) }
             : defaultRouteAcceptanceAnswer(body);
         }
-        return null;
+        return githubAnswer(pathname);
       },
     }),
   });
@@ -721,6 +754,80 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       expect(within(opencode).getByRole("listitem").textContent).toBe("OpenAI");
     },
   );
+
+  it("names GitHub on both sides of a move to a read-only team and hides unknown keys", async () => {
+    const source = { key: "gh_0123456789ab", login: "orbit-user", number: 1 };
+    const target = {
+      key: "gh_fedcba987654",
+      login: "northstar-labs",
+      number: 2,
+    };
+    mountRoutesDialog({
+      snapshot: makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: "personal",
+        environmentId: TEST_PERSONAL_ENV_ID,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {
+          providerEnabled: { claude: true },
+          mcpServers: [source.key, "gh_111122223333"].map((name) => ({
+            scope: "environment" as const,
+            name,
+            transport: "http" as const,
+            url: "https://tools.example",
+            enabledByHarness: { claude: true },
+          })),
+        },
+      }),
+      destSnapshot: makeCloudSnapshot({
+        kind: "team",
+        environmentId: TEST_TEAM_A_ENV_ID,
+        label: "Alpha",
+        teamId: TEST_TEAM_A_ID,
+        items: [
+          {
+            kind: "mcp_server",
+            key: target.key,
+            os: "any",
+            value: {
+              transport: "http",
+              url: "https://tools.example",
+              offFor: [],
+            },
+          },
+        ],
+      }),
+      githubByEnvironment: new Map([
+        [TEST_PERSONAL_ENV_ID, source],
+        [TEST_TEAM_A_ENV_ID, target],
+      ]),
+      storedSourceTeamSnapshot: null,
+      environments: [
+        personalDescriptor(1),
+        makeEnvironmentDescriptor({
+          environmentId: TEST_TEAM_A_ENV_ID,
+          label: "Alpha",
+          effectiveRole: "viewer",
+        }),
+      ],
+      registeredOwner: undefined,
+      online: true,
+      handshook: true,
+      activeTurns: 0,
+    });
+    openFor({
+      hostId: TEST_HOST_ID,
+      from: "personal",
+      to: { kind: "team", teamId: TEST_TEAM_A_ID },
+    });
+    const body = await screen.findByTestId("one-plan-move-review-body");
+    expect(body.textContent).not.toContain("gh_");
+    await within(body).findByText("GitHub (orbit-user)");
+    await within(body).findByText("GitHub (northstar-labs)");
+    expect(within(body).getByText("GitHub")).toBeTruthy();
+  });
 
   it("does not infer a provider was turned on from a default when keeping it Local", async () => {
     mountRoutesDialog({

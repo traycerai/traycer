@@ -20,7 +20,6 @@ declare global {
 const BOT_BUBBLE = "[data-courier-bubble]";
 const MASCOT = '[data-testid^="bot-mascot-"]';
 const AVATAR = '[data-testid="person-avatar"]';
-const AUTHOR = "[data-courier-author]";
 const STRIP = '[data-testid="courier-bubble-quote"]';
 /** The column a person's message stands in, whoever wrote it. */
 const PERSON_COLUMN = "[data-user-message-display]";
@@ -204,13 +203,15 @@ for (const layout of LAYOUTS) {
       expect(overflow).toBeLessThanOrEqual(0);
     });
 
-    test("a chat only the viewer writes in draws no faces, and the quote says You", async ({
+    test("a team's chat only the viewer has written in draws the bot's mascot and no other face, and the quote says You", async ({
       page,
     }) => {
       await openFixture(page, true);
 
-      await expect(page.locator(AUTHOR)).toHaveCount(0);
-      await expect(page.locator(MASCOT)).toHaveCount(0);
+      await expect(page.locator(MASCOT).first()).toBeVisible();
+      await expect(page.locator('[data-courier-author="person"]')).toHaveCount(
+        0,
+      );
       await expect(page.locator(AVATAR)).toHaveCount(0);
       await expect(page.locator(STRIP)).toContainText("You");
       await expect(page.locator(STRIP)).not.toContainText("Dana Okafor");
@@ -305,15 +306,13 @@ for (const layout of LAYOUTS) {
       );
       expect(id).not.toBe("");
       if (who === "teammate") {
-        // The bot's rows now sit beside the face column: the appended row
-        // itself is below what is drawn, so it is not what shows the change.
         await expect(page.locator(BOT_COLUMN).first()).toBeAttached();
       }
       await nextFrames(page, 60);
       return (await paragraphTop(page, "Paragraph 12")) - before;
     }
 
-    test("keeps the paragraph being read in place when a teammate's first message makes the chat a group chat", async ({
+    test("keeps the paragraph being read in place when a teammate's message comes as the chat turns out to be a team's", async ({
       page,
     }) => {
       expect(
@@ -422,7 +421,7 @@ for (const layout of WRAP_LAYOUTS) {
         );
     }
 
-    test("keeps the paragraph at the reading line in place when a teammate's first message re-wraps the bot's text", async ({
+    test("keeps the paragraph at the reading line in place when the chat turns out to be a team's and re-wraps the bot's text", async ({
       page,
     }) => {
       await readFromMiddle(page);
@@ -501,7 +500,6 @@ for (const layout of WRAP_LAYOUTS) {
     }) => {
       await openWrapped(page);
 
-      await expect(page.locator(AUTHOR)).toHaveCount(0);
       const botRow = page.locator(LONG_ROW);
       const column = await botRow
         .locator("[data-courier-bubble-group]")

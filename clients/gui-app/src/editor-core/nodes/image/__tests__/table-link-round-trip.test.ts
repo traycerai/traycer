@@ -328,17 +328,14 @@ it.each(["[x](y)", "![x](y)"])(
       const start = text.indexOf(piece);
       if (start < 0) continue;
       for (const place of places) {
-        checkSplit(
-          {
-            text,
-            href: "h",
-            prefix: "",
-            place,
-            start,
-            end: start + piece.length,
-          },
-          false,
-        );
+        checkSplit({
+          text,
+          href: "h",
+          prefix: "",
+          place,
+          start,
+          end: start + piece.length,
+        });
       }
     }
   },

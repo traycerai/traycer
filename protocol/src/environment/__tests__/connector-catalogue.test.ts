@@ -48,14 +48,7 @@ describe("connector catalogue provider mapping", () => {
       CONNECTOR_CATALOGUE.filter(({ id }) => !connectorOffered(id))
         .map(({ id }) => id)
         .sort(),
-    ).toEqual([
-      "circleci",
-      "dropbox",
-      "figma",
-      "intercom",
-      "pagerduty",
-      "vercel",
-    ]);
+    ).toEqual(["circleci", "dropbox", "figma", "intercom", "pagerduty"]);
     expect(connectorCatalogueProvider("pagerduty")).toBe("pagerduty");
   });
 
