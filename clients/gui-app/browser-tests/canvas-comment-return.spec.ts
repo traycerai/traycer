@@ -6,6 +6,7 @@ import {
   pickOnBoard,
   pointOnBoard,
   serveBoardsFromPage,
+  waitForViewportSteady,
   type ProbeWindow,
 } from "./support/canvas-play.ts";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
@@ -845,25 +846,51 @@ for (const control of [
     await expect(field(page)).toHaveText(WORDS);
   });
 
+// Placed by itself, so that both panes' copies of the board have it at one
+// spot: the outline that takes a drag is the same for both.
+const ANIMATED = '[data-tid="animated"]';
+
+/**
+ * Drags over words of the outlined element of board A, and waits until Copy has
+ * them: the page says what was selected a while after the drag.
+ */
+async function selectWords(page: Page): Promise<void> {
+  const words = await boxOnBoard(first(page), "A", ANIMATED);
+  const middle = words.y + words.height / 2;
+  await page.mouse.move(words.x + 2, middle);
+  await page.mouse.down();
+  await page.mouse.move(words.x + words.width / 2, middle, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(() => pressCopy(page)).toMatch(/^Ani/);
+}
+
+/**
+ * As a press on the chip of a comment attached to the animated element of board
+ * A. The chip is in a chat, which the fixture does not draw.
+ */
+async function openAttachedComment(page: Page): Promise<void> {
+  await page.evaluate(`(async () => {
+    const { requestAttachedCommentReveal } = await import("/src/lib/comments/comment-editor-registry.ts");
+    requestAttachedCommentReveal(
+      { epicId: "play-epic", artifactId: "play-artifact", viewTabId: "play-view", tileInstanceId: "play-tile" },
+      {
+        boardPath: "boards/a.html",
+        servedSha256: null,
+        element: { tid: "animated", selector: "", tagName: "div", elementId: null, classNames: [], ariaRole: null, accessibleName: null, textPreview: "Animated", sourceRange: null },
+      },
+    );
+  })()`);
+}
+
 // Board A stays loaded behind the other page, and its page knows of no turn.
 test("copies no words selected on a page the canvas has turned from, and outlines their element once turned back", async ({
   page,
 }) => {
   await open(page, "&twoPages");
   await keepBoardA(page);
-  // Placed by itself, so that both panes' copies of the board have it at one
-  // spot: the outline that takes the drag is the same for both.
-  const word = '[data-tid="animated"]';
-  await pickOnBoard(page, first(page), "A", word);
+  await pickOnBoard(page, first(page), "A", ANIMATED);
   await expect(outlines(page)).toHaveCount(1);
-  const words = await boxOnBoard(first(page), "A", word);
-  const middle = words.y + words.height / 2;
-  await page.mouse.move(words.x + 2, middle);
-  await page.mouse.down();
-  await page.mouse.move(words.x + words.width / 2, middle, { steps: 4 });
-  await page.mouse.up();
-  // The page says what was selected a while after the drag.
-  await expect.poll(() => pressCopy(page)).toMatch(/^Ani/);
+  await selectWords(page);
   await first(page)
     .getByRole("button", { name: "Comment", exact: true })
     .click();
@@ -880,6 +907,24 @@ test("copies no words selected on a page the canvas has turned from, and outline
 
   await turnTo(page, "Page");
   await expect(outlines(page)).toHaveCount(1);
+});
+
+// What a chip selects belongs to no view, so no turn lets go of it.
+test("copies no words of an attached comment's element once the canvas has turned from its board", async ({
+  page,
+}) => {
+  await open(page, "&twoPages");
+  await keepBoardA(page);
+  await openAttachedComment(page);
+  await expect(outlines(page)).toHaveCount(1);
+  // The chip glides the canvas to the board, which a drag has to wait out.
+  await waitForViewportSteady(first(page));
+  await selectWords(page);
+
+  await turnTo(page, "Page 2");
+  await takeKeyboardToCanvas(page);
+
+  expect(await pressCopy(page)).toBe("");
 });
 
 // A board kept loaded says nothing new of its element as it comes back on show.

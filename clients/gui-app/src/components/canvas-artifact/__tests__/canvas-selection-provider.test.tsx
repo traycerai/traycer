@@ -677,6 +677,48 @@ async function settle(): Promise<void> {
 describe("CanvasSelectionProvider comment mode", () => {
   const EPIC_ID = "epic-1";
 
+  // Turning from the board lets go of the pick, and its page still says what was
+  // pressed.
+  it.each([
+    { held: "nothing selected", before: () => undefined },
+    {
+      // A chip's selection belongs to no view, so it outlasts the turn.
+      held: "an attached comment's element selected",
+      before: () =>
+        useCanvasSelectionStore.getState().select({
+          artifactId: "artifact-a",
+          boardPath: BOARD,
+          page: null,
+          servedSha256: SHA,
+          element: element("div.attached"),
+          textRange: null,
+        }),
+    },
+  ])(
+    "opens no box for a pick answered once the canvas has turned from its board, with $held",
+    async ({ before }) => {
+      const provider = commentingOnBoard(Promise.resolve(null));
+      act(before);
+      const picked = provider.pick();
+      act(() =>
+        provider.events().onCanvasView?.({
+          ...canvasCommentView(true, () => undefined, []),
+          page: "second",
+          placedBoards: new Map([
+            [BOARD, { page: "first", frame: { x: 0, y: 0, w: 1, h: 1 } }],
+          ]),
+        }),
+      );
+
+      await answer(picked, element("div.a"));
+      await settle();
+
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID],
+      ).toBeUndefined();
+    },
+  );
+
   it("clears the active comment thread on a pick while commenting, without touching the mode itself", async () => {
     const provider = mountProvider("artifact-a");
     const setCommenting = vi.fn<(enabled: boolean) => void>();

@@ -68,6 +68,7 @@ import {
   adoptedFrameText,
   boardOutlineShown,
   CanvasFrameRegistry,
+  isBoardOnShow,
 } from "./canvas-frame-registry";
 import { CanvasEditingOverlay } from "./canvas-editing-overlay";
 import { CanvasTextUndo } from "./canvas-text-undo";
@@ -127,7 +128,10 @@ function commentedElement(
  */
 function copySelectedText(
   event: ClipboardEvent<HTMLElement>,
-  artifactId: string,
+  {
+    artifactId,
+    registry,
+  }: { readonly artifactId: string; readonly registry: CanvasFrameRegistry },
 ): void {
   if (
     event.target instanceof Element &&
@@ -135,7 +139,11 @@ function copySelectedText(
   )
     return;
   const { selection } = useCanvasSelectionStore.getState();
-  if (selection?.artifactId !== artifactId || selection.textRange === null)
+  if (
+    selection?.artifactId !== artifactId ||
+    selection.textRange === null ||
+    !isBoardOnShow(registry, selection.boardPath)
+  )
     return;
   event.preventDefault();
   event.clipboardData.setData("text/plain", selection.textRange.quote);
@@ -462,8 +470,12 @@ export function CanvasSelectionProvider(
           .getState()
           .completePick(selectionOwner, generation, selection);
         const openBefore = useAnchoredDraftStore.getState().byEpicId[epicId];
+        // The store takes no pick that was let go of before the page answered.
+        const isTaken =
+          useCanvasSelectionStore.getState().selection === selection;
         if (
           selection !== null &&
+          isTaken &&
           registry.view?.tool === "comment" &&
           holdsTurn()
         )
@@ -1063,7 +1075,7 @@ export function CanvasSelectionProvider(
         onCopy={
           props.viewOnly === true || artifactType !== "canvas"
             ? undefined
-            : (event) => copySelectedText(event, artifactId)
+            : (event) => copySelectedText(event, { artifactId, registry })
         }
       >
         <CanvasCommentedSpotProvider

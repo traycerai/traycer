@@ -284,8 +284,10 @@ export function canvasStage(page: Page) {
  * animation frames, so any 200ms glide (including one triggered on a frame
  * after a resize) has finished before measuring.
  */
-export async function waitForViewportSteady(page: Page): Promise<void> {
-  await page.locator(".react-flow__viewport").evaluate(
+export async function waitForViewportSteady(
+  within: Page | Locator,
+): Promise<void> {
+  await within.locator(".react-flow__viewport").evaluate(
     (element) =>
       new Promise<void>((resolve) => {
         let previous = getComputedStyle(element).transform;
