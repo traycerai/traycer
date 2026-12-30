@@ -701,6 +701,14 @@ async function namedFiles(page: Page): Promise<Record<string, Served>> {
     // Its bytes are UTF-8, and it says that they are not.
     "says-latin.css": sheet('@charset "windows-1252";.y::before{content:"é"}'),
     "letters.css": spoken("é→é→é→é→"),
+    "japanese.css": {
+      type: "text/css",
+      body: Buffer.concat([
+        Buffer.from('@charset "iso-2022-jp";.'),
+        Buffer.from("1b2442467c1b2842", "hex"),
+        Buffer.from("{background:#0a5}"),
+      ]),
+    },
     "figtree.woff2": figtree(),
     "yellow.png": await colourFile(page, "#ff0"),
     ...Object.fromEntries(
@@ -767,6 +775,17 @@ const REFUSED_ALONE: Record<string, string> = {
   "a rule for all but followed links": `<style>a:not(:visited){color:#d0d}</style><a href="#x">mine</a>`,
   // The link has a colour of its own, so that only the rule can refuse it.
   "a rule that a followed link meets": `<style>a:not(:link){color:#d0d}</style><a href="#x" style="color:#0a0">mine</a>`,
+  // The rule inside applies, though the one around it meets nothing.
+  "a rule in a rule that meets nothing itself": `<style>.unused{#target:not(&){background:red!important}}</style><div id="target" style="height:40px"></div>`,
+  "a linked sheet in seven-bit letters of another kind": `<link rel="stylesheet" href="japanese.css"><div class="日" style="height:40px"></div>`,
+  "a canvas blended with its ground": `<canvas id="k" width="80" height="40" style="background-blend-mode:multiply"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
+  "a canvas blended with what is behind it": `<canvas id="k" width="80" height="40" style="mix-blend-mode:multiply"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
+  // In the image the page is in a drawing, so the first of the two would win.
+  "a list for what is in a drawing, and for the page": `<style>svg .card,.card{background:red}.card{background:green}</style><div class="card" style="height:40px"></div>`,
+  "a canvas with a shadow inside it": `<canvas id="k" width="80" height="40" style="box-shadow:inset 0 0 0 4px red"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
+  "a gradient on the root of a page shorter than its view": `<style>:root{background:linear-gradient(red,blue)}</style>words`,
+  "a gradient on a root as high as its view, with the element past it": `<style>:root{height:100%;background:linear-gradient(red,blue)}</style>${styled("margin-top:700px")}x`,
+  "a ground of the body's, behind a clear root": `<style>:root{background:transparent}body{margin:20px;background:#0a5}</style>words`,
   "a font that a script added": `<div style="font:30px Extra,serif">x</div><script>new FontFace("Extra","url(figtree.woff2)").load().then((face)=>document.fonts.add(face))</script>`,
   // The image the copy goes into takes the 1x one.
   "an image set of two": `<div style="height:40px;background-image:image-set(url(still.png) 1x, url(yellow.png) 2x)"></div>`,
@@ -805,6 +824,7 @@ const DRAWN_ALONE: Record<string, string> = {
   "a comment of 1.52 million characters in a style": longStyle(1_520_000),
   "a long rule that chooses nothing": `<style id="s"></style><script>s.sheet.insertRule(${longRule("x")})</script>`,
   "rules for links where the page has none": `<style>a:link{color:red}a:visited{color:#000}</style>words`,
+  "a canvas with a shadow around it": `<canvas id="k" width="80" height="40" style="box-shadow:0 0 8px red"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
   "a clip of its own": `<svg width="0" height="0"><clipPath id="own"><rect width="30" height="80"/></clipPath></svg><div style="${BOX};clip-path:url(#own)"></div>`,
   "a still AVIF": `<img src="still.avif">`,
   "a still WebP": `<img src="still.webp">`,
@@ -869,6 +889,12 @@ const BEFORE_ASKING: Partial<
     frame.locator("input").pressSequentially("e"),
   "an ended animation that holds": haveEnded,
   "a number an ended animation holds": haveEnded,
+  // The page reads the class name as 日, so its rule applies.
+  "a linked sheet in seven-bit letters of another kind": (frame) =>
+    expect(frame.locator(".日")).toHaveCSS(
+      "background-color",
+      "rgb(0, 170, 85)",
+    ),
   "a font that a script added": (frame) =>
     expect
       .poll(() =>
@@ -1580,6 +1606,8 @@ const PLACES: Readonly<Record<string, readonly [number, number]>> = {
   third: [100, 100],
   within: [24, 6],
   past: [100, 6],
+  corner: [14, 14],
+  inside: [40, 42],
 };
 
 /** An unquoted address whose picture has braces and a rule for its own root. */
@@ -1621,6 +1649,28 @@ const AS_SHOWN: Readonly<
   ],
   "a rule for what is not visited, on a page with no link": [
     `<style>div>p{margin:0;height:40px}p:not(:visited){background:#0a5}</style><p></p>`,
+    { first: "#00aa55" },
+  ],
+  "a list for parts of drawings only": [
+    `<style>svg .t,svg .u{fill:#0a5}</style><svg width="200" height="40"><rect class="t" width="100" height="40"/><rect class="u" x="100" width="100" height="40"/></svg>`,
+    { within: "#00aa55", first: "#00aa55" },
+  ],
+  "a reset that names images and drawings": [
+    `<style>img,svg{display:block}</style><img src="still.png" width="200" height="40"><svg width="200" height="40"><rect width="200" height="40" fill="#ff0"/></svg>`,
+    { first: "#00aa55", second: "#ffff00" },
+  ],
+  // The canvas fills its content box, whose corner is round within the padding.
+  "a canvas with padding and round corners on a ground of its own": [
+    `<canvas id="k" width="100" height="60" style="display:block;padding:12px;border-radius:40px;background:#ff0"></canvas><script>const paint=k.getContext("2d");paint.fillStyle="#0a5";paint.fillRect(0,0,100,60);paint.fillStyle="#00f";paint.fillRect(50,0,50,60)</script>`,
+    { corner: "#ffff00", inside: "#00aa55" },
+  ],
+  "a gradient on the root of a page as high as its view": [
+    `<style>:root{min-height:100%;background:linear-gradient(#0a5 25%,#ff0 25%)}</style>`,
+    { first: "#00aa55", third: "#ffff00" },
+  ],
+  // What names a drawing under a class cannot reach the one the copy is in.
+  "a list for a drawing under a class, and a span": [
+    `<style>.bar svg path,.bar span{display:block;height:40px;background:#0a5}</style><div class="bar"><span></span></div>`,
     { first: "#00aa55" },
   ],
   "a link in a colour of its own": [
@@ -1974,4 +2024,196 @@ test("a chart below the view is drawn", async ({ page }) => {
   const { draw } = await openChart(page, styled("margin-top:700px"));
 
   expect((await rows(page, await draw("t", "div")))[0]).toBe("#00aa55");
+});
+
+/**
+ * A page whose card turns from green with a yellow part before it to red with a
+ * blue one as the page's own `fetch` gets the answer for this file, before the
+ * answer is handed over.
+ */
+const changingWith = (file: string): string =>
+  `<link rel="stylesheet" href="rows.css"><style id="rules">#card::before{content:"";display:block;width:100px;height:40px;background:#ff0}</style><div id="card" style="background:#0a5"></div><div style="background:url(picture.png)"></div><script>const fetched=window.fetch.bind(window);window.fetch=async(address,options)=>{const answer=await fetched(address,options);if(String(address).endsWith("/${file}")){card.style.background="#f00";rules.sheet.cssRules[0].style.background="#00f"}return answer}</script>`;
+
+/** The two parts of the card in the picture drawn while it changed. */
+async function drawnWhileChanging(
+  page: Page,
+  file: "rows.css" | "picture.png",
+): Promise<Record<string, unknown>> {
+  const { frame, draw } = await openAlone(page, changingWith(file), {
+    "rows.css": sheet("div>div{height:40px}"),
+    "picture.png": await colourFile(page, "#f0f"),
+  });
+  const picture = await draw("t", "div");
+  // The page did change meanwhile.
+  await expect(frame.locator("#card")).toHaveCSS(
+    "background-color",
+    "rgb(255, 0, 0)",
+  );
+  return read(page, picture, {
+    before: inPicture(50, 20),
+    card: inPicture(150, 20),
+  });
+}
+
+const AS_IT_WAS = {
+  size: size(200 + 2 * MARGIN, 120 + 2 * MARGIN),
+  before: "#ffff00",
+  card: "#00aa55",
+};
+
+test("a page that changes while its sheet is read is drawn as it was or as it is, never both", async ({
+  page,
+}) => {
+  const drawn = await drawnWhileChanging(page, "rows.css");
+
+  expect([
+    AS_IT_WAS,
+    { ...AS_IT_WAS, before: "#0000ff", card: "#ff0000" },
+  ]).toContainEqual(drawn);
+});
+
+test("a page that changes while a picture file is read is drawn as it was", async ({
+  page,
+}) => {
+  expect(await drawnWhileChanging(page, "picture.png")).toEqual(AS_IT_WAS);
+});
+
+test("a page with a content policy of its own has no file written into its picture", async ({
+  page,
+}) => {
+  const files = { "picture.png": await colourFile(page, "#0a5") };
+  const openPolicied = (body: string): Promise<OpenPage> =>
+    openPage(page, {
+      html: `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="img-src data:"></head><body><div data-tid="t" style="margin:40px;width:200px;height:120px">${body}</div></body></html>`,
+      kind: "board",
+      limit: "unhurried",
+      size: { width: 600, height: 420 },
+      files,
+    });
+
+  const named = await openPolicied(
+    `<div style="height:40px;background:url(picture.png)"></div>`,
+  );
+  // The policy holds: the page itself is not shown the file.
+  expect(
+    await named.frame.locator("body").evaluate(() => {
+      const image = new Image();
+      image.src = "picture.png";
+      return image.decode().then(
+        () => "shown",
+        () => "blocked",
+      );
+    }),
+  ).toBe("blocked");
+  expect(await named.draw("t", "div")).toBeNull();
+
+  const none = await openPolicied(
+    `<div style="height:40px;background:#0a5"></div>`,
+  );
+  expect(await rows(page, await none.draw("t", "div"))).toEqual([
+    "#00aa55",
+    BARE,
+    BARE,
+  ]);
+});
+
+/**
+ * A page longer than its view, with a footer that the page itself places at the
+ * foot of its first view. A copy that is moved would have it elsewhere.
+ */
+const footed = (margin: string, place: string): string =>
+  `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0"><div data-tid="t" style="margin:${margin};width:200px;height:120px;background:#0a5"></div><footer style="position:absolute;${place};left:40px;width:200px;height:60px;background:#f00"></footer></body></html>`;
+const FOOTED = {
+  kind: "page",
+  limit: "unhurried",
+  size: { width: 600, height: 420 },
+  files: {},
+} as const;
+
+test("a footer at the foot of the first view is not drawn over an element below it", async ({
+  page,
+}) => {
+  const { draw } = await openPage(page, {
+    ...FOOTED,
+    html: footed("700px 40px 40px", "bottom:0"),
+  });
+
+  expect(
+    await read(page, await draw("t", "div"), {
+      foot: inPicture(100, 110),
+      below: inPicture(100, 135),
+    }),
+  ).toEqual({
+    size: size(200 + 2 * MARGIN, 120 + 2 * MARGIN),
+    foot: "#00aa55",
+    below: BARE,
+  });
+});
+
+test("a scrolled page with such a footer over the element gets no picture", async ({
+  page,
+}) => {
+  const drawn: Record<string, boolean> = {};
+  for (const place of ["bottom:0", "top:100%;margin-top:-60px"]) {
+    // Its last 60px lie under the footer.
+    const { frame, draw } = await openPage(page, {
+      ...FOOTED,
+      html: footed("300px 40px 440px", place),
+    });
+    expect(
+      await frame.locator("body").evaluate(() => {
+        window.scrollTo(0, 100);
+        return window.scrollY;
+      }),
+    ).toBe(100);
+    drawn[place] = (await draw("t", "div")) !== null;
+  }
+
+  expect(drawn).toEqual({
+    "bottom:0": false,
+    "top:100%;margin-top:-60px": false,
+  });
+});
+
+test("the colour of a root as high as its view is under an element past it", async ({
+  page,
+}) => {
+  const { frame, draw } = await openPage(page, {
+    html: `<!doctype html><html><head><meta charset="utf-8"><style>:root{height:100%;background:#0a5}body{margin:40px}</style></head><body><div data-tid="t" style="margin-top:700px;width:200px;height:120px"></div></body></html>`,
+    kind: "page",
+    limit: "unhurried",
+    size: { width: 600, height: 420 },
+    files: {},
+  });
+  const picture = await draw("t", "div");
+  // The screen, scrolled to where the drawing took the page to be.
+  const target = frame.locator('[data-tid="t"]');
+  await target.evaluate((element) => {
+    element.scrollIntoView({ block: "center" });
+  });
+  const box = await target.boundingBox();
+  if (box === null) throw new Error("the element has no box");
+  const screen = await page.screenshot({
+    scale: "css",
+    clip: {
+      x: box.x - MARGIN,
+      y: box.y - MARGIN,
+      width: box.width + 2 * MARGIN,
+      height: box.height + 2 * MARGIN,
+    },
+  });
+
+  const ground = { around: "#00aa55", within: "#00aa55" };
+  expect(
+    await read(page, `data:image/png;base64,${screen.toString("base64")}`, {
+      around: [10, 10],
+      within: [120, 80],
+    }),
+  ).toMatchObject(ground);
+  expect(
+    await read(page, picture, {
+      around: inPicture(-10, -10),
+      within: inPicture(100, 60),
+    }),
+  ).toMatchObject(ground);
 });

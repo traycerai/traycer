@@ -1,5 +1,3 @@
-import type { CanvasBox } from "./canvas-bridge";
-
 export interface ElementDrawing {
   /** How much of the page around the element is drawn with it. */
   readonly margin: number;
@@ -15,7 +13,8 @@ export interface ElementDrawing {
   readonly mostCanvasPixels: number;
   /** The bytes of a file that came with the page. Any other can have changed. */
   readonly sizeOfOwnFile: (address: string) => number | null;
-  readonly fileOfCanvas: (canvas: HTMLCanvasElement) => string;
+  /** `null` for one that is known to be too heavy. */
+  readonly fileOfCanvas: (canvas: HTMLCanvasElement) => string | null;
   /** Ends the drawing, with the files it still reads. */
   readonly signal: AbortSignal;
 }
@@ -35,7 +34,6 @@ export interface ElementDrawing {
  */
 export async function drawElement(
   element: Element,
-  box: CanvasBox,
   drawing: ElementDrawing,
 ): Promise<string> {
   const refuse: (why: string) => never = (why) => {
@@ -52,14 +50,85 @@ export async function drawElement(
     right <= left || bottom <= top;
 
   drawing.signal.throwIfAborted();
+
+  let left = drawing.mostBytes;
+  /**
+   * All that is written into the image comes out of one budget, and is paid for
+   * before any work is done on it. A page that writes large photos into a copy
+   * is busy for longer than a picture may take, and cannot even say where to
+   * photograph the element.
+   */
+  const pay = (bytes: number): void => {
+    left -= bytes;
+    if (left < 0) refuse("too much to write");
+  };
+  const payForText = (text: string): void => pay(new Blob([text]).size);
+  /** As the page has it: in the address, or a file that came with it and stays. */
+  const fileAt = async (address: string): Promise<Blob> => {
+    const size = address.startsWith("data:")
+      ? address.length
+      : drawing.sizeOfOwnFile(address);
+    pay(size ?? refuse(`a file that is not the page's own: ${address}`));
+    const response = await fetch(address, {
+      signal: drawing.signal,
+      redirect: "error",
+    });
+    return response.ok ? response.blob() : refuse(`no file at ${address}`);
+  };
+
+  // A page can change whenever it is waited for, and a picture is of one moment.
+  // So what its own reading would have to wait for comes first: the rules in the
+  // files of sheets. After that all is taken from the page in one go, and then
+  // only files are waited for, which stay as they are.
+
+  /** A document in which the browser reads styles and applies none. */
+  const reader = document.implementation.createHTMLDocument("");
+  const applies = ({ disabled, media }: CSSStyleSheet): boolean =>
+    !disabled && matchMedia(media.mediaText).matches;
+  const readable = (sheet: CSSStyleSheet): CSSRule[] | null => {
+    try {
+      return Array.from(sheet.cssRules);
+    } catch {
+      return null;
+    }
+  };
+  /**
+   * A page may not read a sheet that it links, not even one of its own files.
+   * Then no script can have changed the rules, and the file says them. It has
+   * to be in the letters in which it is read here.
+   */
+  const rulesInFiles = new Map<CSSStyleSheet, CSSRule[]>();
+  const readFileOf = async (sheet: CSSStyleSheet): Promise<void> => {
+    if (!applies(sheet) || readable(sheet) !== null) return;
+    const file = await fileAt(sheet.href ?? refuse("a sheet of no file"));
+    const css = new TextDecoder("utf-8", { fatal: true }).decode(
+      await file.arrayBuffer(),
+    );
+    const isUtf8 =
+      document.characterSet === "UTF-8" &&
+      !/charset=(?!utf-8)/i.test(file.type) &&
+      !/^@charset (?!"utf-8";)/i.test(css) &&
+      document.querySelector("link[charset]") === null;
+    if (!isUtf8) refuse("a sheet in other letters");
+    const style = reader.createElement("style");
+    style.textContent = css;
+    reader.head.append(style);
+    rulesInFiles.set(
+      sheet,
+      Array.from(style.sheet?.cssRules ?? refuse("a style not read")),
+    );
+  };
+  await Promise.all(Array.from(document.styleSheets, readFileOf));
+
+  // What is drawn. Every box here is where the page has it now.
+
   const root = document.documentElement;
   const { body } = document;
   const own = getComputedStyle(root);
   /** What the page is laid out in: its view without its scroll bars. */
   const view = { width: root.clientWidth, height: root.clientHeight };
 
-  // What is drawn. Every box here is where the page has it now.
-
+  const box = element.getBoundingClientRect();
   const fits = (start: number, size: number, room: number): boolean =>
     start > -1 && start + size < room + 1;
   if (window.scrollX !== 0 || !fits(box.x, box.width, view.width))
@@ -146,9 +215,10 @@ export async function drawElement(
   const image = document.implementation.createDocument(SVG, "svg");
   const makeStyle = (): SVGStyleElement => image.createElementNS(SVG, "style");
   // Of what is important in layers, the first goes before all others.
-  const [looks, helpers, styles] = [makeStyle(), makeStyle(), makeStyle()];
+  const [looks, helpers] = [makeStyle(), makeStyle()];
+  const [fonts, styles] = [makeStyle(), makeStyle()];
   const holder = image.createElementNS(SVG, "foreignObject");
-  image.documentElement.append(looks, helpers, styles, holder);
+  image.documentElement.append(looks, helpers, fonts, styles, holder);
   image.documentElement.setAttribute("width", String(window.innerWidth));
   image.documentElement.setAttribute("height", String(window.innerHeight));
   holder.setAttribute("width", String(view.width));
@@ -168,30 +238,6 @@ export async function drawElement(
 
   // What goes into the image, each file as an address that holds it.
 
-  let left = drawing.mostBytes;
-  /**
-   * All that is written into the image comes out of one budget, and is paid for
-   * before any work is done on it. A page that writes large photos into a copy
-   * is busy for longer than a picture may take, and cannot even say where to
-   * photograph the element.
-   */
-  const pay = (bytes: number): void => {
-    left -= bytes;
-    if (left < 0) refuse("too much to write");
-  };
-  const payForText = (text: string): void => pay(new Blob([text]).size);
-  /** As the page has it: in the address, or a file that came with it and stays. */
-  const fileAt = async (address: string): Promise<Blob> => {
-    const size = address.startsWith("data:")
-      ? address.length
-      : drawing.sizeOfOwnFile(address);
-    pay(size ?? refuse(`a file that is not the page's own: ${address}`));
-    const response = await fetch(address, {
-      signal: drawing.signal,
-      redirect: "error",
-    });
-    return response.ok ? response.blob() : refuse(`no file at ${address}`);
-  };
   /**
    * Of a picture of several moments, a copy shows the first. Every GIF counts
    * as one: only reading all of it would tell.
@@ -252,6 +298,16 @@ export async function drawElement(
         "marquee, svg :is(animate, animateTransform, animateMotion, set, feImage)",
       ) !== null;
     if (isInMotion) refuse("a page in motion");
+    const isBare = (style: CSSStyleDeclaration): boolean =>
+      style.backgroundImage === "none" &&
+      style.backgroundColor === "rgba(0, 0, 0, 0)";
+    // The page takes the body's then. A picture of its own it shows again and
+    // again, where its root is not as high as all of it.
+    if (
+      (isBare(own) && !isBare(getComputedStyle(body))) ||
+      (own.backgroundImage !== "none" && root.offsetHeight < root.scrollHeight)
+    )
+      refuse("a ground that is not the copy's");
     // What a search in the page found is marked by the app.
     const marks = "highlights" in CSS ? Array.from(CSS.highlights.keys()) : [];
     if (marks.some((name) => !name.startsWith("traycer-")))
@@ -272,6 +328,21 @@ export async function drawElement(
   const isStuck = (node: Element): boolean => {
     const { position, bottom } = getComputedStyle(node);
     return position === "sticky" && (scrollTop !== 0 || bottom !== "auto");
+  };
+  /** By the height of the page's view, for which its moved copy has its own. */
+  const isPlacedByView = (node: Element): boolean => {
+    if (!(node instanceof HTMLElement) || node.offsetParent !== body)
+      return false;
+    const said = node.computedStyleMap();
+    const byHeight = ["top", "height", "min-height", "max-height"];
+    return (
+      scrollTop !== 0 &&
+      own.position === "static" &&
+      getComputedStyle(body).position === "static" &&
+      String(said.get("position")) === "absolute" &&
+      (String(said.get("bottom")) !== "auto" ||
+        byHeight.some((name) => String(said.get(name)).includes("%")))
+    );
   };
   /** In the browser's own colour, which no script is told for one followed. */
   const isPlainLink = (node: Element): boolean =>
@@ -308,6 +379,7 @@ export async function drawElement(
       getComputedStyle(node).backgroundAttachment.includes("fixed")) ||
     isScrolled(node) ||
     isStuck(node) ||
+    isPlacedByView(node) ||
     isOddField(node);
   /** WebGL reads empty, and another site's pixels not at all. */
   const checkReadsWell = (canvas: HTMLCanvasElement): void => {
@@ -355,21 +427,24 @@ export async function drawElement(
     if (address.startsWith("#")) return;
     for (const name of ["href", "xlink:href"]) copy.removeAttribute(name);
     if (inPicture.has(node) || isEmpty(node.getBoundingClientRect()))
-      files.push([copy, "href", address]);
+      files.push([copy, "href", new URL(address, document.baseURI).href]);
   };
   const writeCanvas = (node: HTMLCanvasElement): void => {
     // Where no script runs, a canvas is an empty box.
     copyOf.get(node)?.replaceChildren();
     keepBox(node);
     if (!inPicture.has(node)) return;
-    const { backgroundImage, objectFit } = getComputedStyle(node);
-    if (objectFit !== "fill" || backgroundImage !== "none")
+    const style = getComputedStyle(node);
+    const look = `${style.objectFit} ${style.backgroundImage} ${style.backgroundBlendMode} ${style.mixBlendMode} ${String(style.boxShadow.includes("inset"))}`;
+    if (look !== "fill none normal normal false")
       refuse("a canvas that is more than its pixels");
     checkReadsWell(node);
-    const file = drawing.fileOfCanvas(node);
+    const file = drawing.fileOfCanvas(node) ?? refuse("a heavy canvas");
     pay(file.length);
     setStyles(node, {
-      "background-image": inStyle(file),
+      // Its pixels end at the round corners of its content, its colour does not.
+      "background-clip": `content-box, ${style.backgroundClip}`,
+      "background-image": `${inStyle(file)}, none`,
       "background-origin": "content-box",
       "background-position": "0 0",
       "background-repeat": "no-repeat",
@@ -429,8 +504,6 @@ export async function drawElement(
   // same elements as on the page. A kind of rule that is not here ends the
   // drawing.
 
-  /** A document in which the browser reads styles and applies none. */
-  const reader = document.implementation.createHTMLDocument("");
   // In the image the page's root is no longer the root: it goes by a name.
   const ROOT = "data-traycer-root";
   /** What a selector is made of, or an escape or a string, which can look like it. */
@@ -459,13 +532,24 @@ export async function drawElement(
         /url|image|src|\\/i.test(style.getPropertyValue(name)),
     );
 
-  const faces: { rule: CSSFontFaceRule; base: string }[] = [];
+  const faces: { css: string; base: string }[] = [];
   const written: CSSRule[] = [];
   const sayStyle = (rule: CSSStyleRule): string => {
     const { selectorText, style, cssRules } = rule;
-    if (chosenBy(rule, document).length === 0) return "";
-    const selector = inImage(selectorText);
     if (cssRules.length > 0) refuse("a rule in a rule");
+    const chosen = chosenBy(rule, document);
+    if (chosen.length === 0) return "";
+    // One of a list could choose the same by the drawing that the copy is in.
+    const names = selectorText.replace(PART, "");
+    if (
+      names.includes(",") &&
+      /(?:^|[,(])\s*(?:svg|foreignObject)(?![\w-])[^,]*[\s>+~][^,\s]/.test(
+        names,
+      ) &&
+      chosen.some((node) => node.closest("svg") === null)
+    )
+      refuse("a style for what is in a drawing, and for others");
+    const selector = inImage(selectorText);
     if (namesPicture(style)) refuse("a picture in a variable");
     const css = style.cssText;
     // The style of such a part, as of a first letter, no script can ask for.
@@ -486,7 +570,7 @@ export async function drawElement(
       return applies ? sayAll(rule.cssRules, base) : "";
     }
     if (rule instanceof CSSFontFaceRule) {
-      faces.push({ rule, base });
+      faces.push({ css: rule.cssText, base });
       return "";
     }
     const kind = rule.constructor.name;
@@ -536,9 +620,9 @@ export async function drawElement(
       );
     return rule instanceof CSSContainerRule && again instanceof CSSContainerRule
       ? rule.conditionText === again.conditionText
-      : withoutFiles(rule.cssText) === withoutFiles(again.cssText);
+      : rule.cssText === again.cssText;
   };
-  const checkSaysTheSame = (rules: readonly CSSRule[]): void => {
+  const checkSaysTheSame = (): void => {
     const flat = (some: CSSRuleList): CSSRule[] =>
       Array.from(some).flatMap((rule) =>
         "cssRules" in rule && rule.cssRules instanceof CSSRuleList
@@ -547,8 +631,8 @@ export async function drawElement(
       );
     const there = flat(styles.sheet?.cssRules ?? refuse("a style not read"));
     if (
-      there.length !== rules.length ||
-      !rules.every((rule, index) => isSame(rule, there[index]))
+      there.length !== written.length ||
+      !written.every((rule, index) => isSame(rule, there[index]))
     )
       refuse("a style that its rules do not say");
   };
@@ -562,35 +646,6 @@ export async function drawElement(
     if (declared(again.style) !== declared(style))
       refuse("a style that its text does not say");
     if (namesPicture(style)) refuse("a picture in a variable");
-  };
-
-  /**
-   * A page may not read a sheet that it links, not even one of its own files.
-   * Then no script can have changed the rules, and the file says them. It has
-   * to be in letters that are the same however the browser took them.
-   */
-  const rulesOf = async (sheet: CSSStyleSheet): Promise<CSSRule[]> => {
-    if (sheet.disabled || !matchMedia(sheet.media.mediaText).matches) return [];
-    try {
-      return Array.from(sheet.cssRules);
-    } catch {
-      // Its file is read below.
-    }
-    const file = await fileAt(sheet.href ?? refuse("a sheet of no file"));
-    const css = new TextDecoder("utf-8", { fatal: true }).decode(
-      await file.arrayBuffer(),
-    );
-    const isUtf8 =
-      document.characterSet === "UTF-8" &&
-      !/charset=(?!utf-8)/i.test(file.type) &&
-      !/^@charset (?!"utf-8")/i.test(css) &&
-      document.querySelector("link[charset]") === null;
-    // Of as many letters as bytes, it is in those that are the same in all.
-    if (css.length !== file.size && !isUtf8) refuse("a sheet in other letters");
-    const style = reader.createElement("style");
-    style.textContent = css;
-    reader.head.append(style);
-    return Array.from(style.sheet?.cssRules ?? refuse("a style not read"));
   };
 
   // The files that styles name.
@@ -660,13 +715,16 @@ export async function drawElement(
     if (part === "") styleOf(copy)?.removeProperty("background-image");
   };
 
-  const writeStyles = async (): Promise<void> => {
+  const writeStyles = (): void => {
     const sheets = [...document.styleSheets, ...document.adoptedStyleSheets];
-    const read = await Promise.all(sheets.map(rulesOf));
-    const said = sheets
-      .map(({ href }, index) => sayAll(read[index], href ?? document.baseURI))
-      .join("\n");
-    payForText(said);
+    const said = sheets.filter(applies).map((sheet) => {
+      const rules = readable(sheet) ?? rulesInFiles.get(sheet);
+      const base = sheet.href ?? document.baseURI;
+      return sayAll(rules ?? refuse("a sheet that just came"), base);
+    });
+    payForText(said.join("\n"));
+    styles.textContent = said.join("\n");
+    checkSaysTheSame();
     for (const node of visible)
       for (const part of ["", "::before", "::after"])
         noteBackground(node, part);
@@ -676,28 +734,34 @@ export async function drawElement(
       /loading|error/.test(fontsThere.join())
     )
       refuse("a font that is not there, or of a script");
-    const [fonts, shows] = await Promise.all([
-      Promise.all(faces.map(({ rule, base }) => withFiles(rule.cssText, base))),
+    [...nodes, ...copies].forEach(checkOwnStyle);
+  };
+  const writeFiles = async (): Promise<void> => {
+    const [fontRules, shows] = await Promise.all([
+      Promise.all(faces.map(({ css, base }) => withFiles(css, base))),
       Promise.all(backgrounds.map((rule) => withFiles(rule, document.baseURI))),
       ...files.map(async ([copy, name, address]) => {
-        const { href } = new URL(address, document.baseURI);
-        copy.setAttribute(name, await dataOf(href));
+        copy.setAttribute(name, await dataOf(address));
       }),
     ]);
-    styles.textContent = [...fonts, said].join("\n");
+    fonts.textContent = fontRules.join("\n");
+    const fontsSay = Array.from(fonts.sheet?.cssRules ?? [], (rule) =>
+      withoutFiles(rule.cssText),
+    );
+    if (fontsSay.join() !== faces.map(({ css }) => withoutFiles(css)).join())
+      refuse("a font that its rule does not say");
     // As important ones in a layer, they go before all that the page has.
     helpers.textContent = `@namespace html "http://www.w3.org/1999/xhtml";
 @layer traycer{:root,:root>foreignObject{all:initial!important;direction:ltr!important;display:block!important;overflow:visible!important}
-:root{width:100%!important;height:100%!important;font-size:${own.fontSize}!important;color-scheme:${colorScheme}!important}
+:root{width:100%!important;height:100%!important;font-size:${fontSize}!important;color-scheme:${colorScheme}!important}
 :root>foreignObject{width:${view.width}px!important;height:${view.height}px!important}
 html|a[href]{text-decoration:underline}
 ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
-    checkSaysTheSame([...faces.map(({ rule }) => rule), ...written]);
-    [...nodes, ...copies].forEach(checkOwnStyle);
   };
 
   // The page itself.
 
+  const { fontSize, backgroundColor } = own;
   const isDark =
     own.colorScheme.includes("dark") &&
     (!own.colorScheme.includes("light") ||
@@ -712,6 +776,8 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
       "min-height": "100%",
       color: own.color,
       "color-scheme": colorScheme,
+      // It is under all of the page, however high the root is.
+      "background-color": "transparent",
       // The view cuts what the root and the body say to cut.
       overflow: "visible",
     });
@@ -796,14 +862,16 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
   // Its own text, without the styles and pictures that are yet to be written.
   payForText(page.outerHTML);
   for (const canvas of document.querySelectorAll("canvas")) writeCanvas(canvas);
-  await writeStyles();
+  writeStyles();
+  // From here on the page is not looked at any more.
+  await writeFiles();
   copyOf.get(placed)?.setAttribute(PLACED, "");
   await checkBox();
   const background =
     colorScheme === drawing.colorScheme ? drawing.backdrop : "Canvas";
   const longest = Math.max(inView.width, inView.height);
   const canvas = await paint(
-    `:root{background:${background}!important}`,
+    `:root{background:${background}!important}:root>foreignObject{background:${backgroundColor}!important}`,
     Math.min(drawing.scale, drawing.longestEdge / longest),
   );
   return canvas.toDataURL("image/png");

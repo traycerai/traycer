@@ -1176,7 +1176,11 @@ export function canvasBootstrap(
     // Its scroll event can come after the next question.
     scrolledLists.add(list);
   };
+  const POLICY = 'meta[http-equiv="content-security-policy" i]';
+  const appPolicies = document.querySelectorAll(POLICY).length;
+  /** `null` for a file that is not the artifact's, or that the page can refuse. */
   const sizeOfOwnFile = (address: string): number | null => {
+    if (document.querySelectorAll(POLICY).length > appPolicies) return null;
     const { protocol, host, pathname } = new URL(address);
     if (protocol !== location.protocol || host !== location.host) return null;
     // Where the host does not name the mount, the path begins with it.
@@ -1201,22 +1205,22 @@ export function canvasBootstrap(
       (colorScheme !== "light" && colorScheme !== "dark")
     )
       return { picture: null };
-    const box = boxOf(element.getBoundingClientRect());
     const { maxChars, timeoutMs, mostParts, margin, ...size } = config.picture;
     if (document.querySelectorAll("*").length > mostParts)
       return { picture: null };
     const timeLimit = AbortSignal.timeout(timeoutMs);
-    // Making one takes long, and a second drawing needs the same.
-    const canvasFiles = new Map<HTMLCanvasElement, string>();
-    const fileOfCanvas = (canvas: HTMLCanvasElement): string => {
-      const file = canvasFiles.get(canvas) ?? canvas.toDataURL();
-      canvasFiles.set(canvas, file);
+    // One that is too heavy for a drawing is so for the next, and long to read.
+    const heavyCanvases = new Set<HTMLCanvasElement>();
+    const fileOfCanvas = (canvas: HTMLCanvasElement): string | null => {
+      if (heavyCanvases.has(canvas)) return null;
+      const file = canvas.toDataURL();
+      if (file.length > size.mostBytes) heavyCanvases.add(canvas);
       return file;
     };
     const drawWithin = async (around: number): Promise<string | null> => {
       const attempt = new AbortController();
       try {
-        return await given.drawElement(element, box, {
+        return await given.drawElement(element, {
           ...size,
           sizeOfOwnFile,
           fileOfCanvas,
