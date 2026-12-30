@@ -1,3 +1,5 @@
+import type { ProviderDestination } from "@/stores/settings/settings-host-scope-store";
+import { armSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import type { ChosenSignIn } from "@/lib/auth/auth-service";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
 import type { ReactNode } from "react";
@@ -1561,7 +1563,7 @@ import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 import { toast } from "sonner";
 import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
 import {
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
@@ -2431,6 +2433,20 @@ afterEach(() => {
   environmentPage.drawn = false;
 });
 
+function openProviderLink(
+  hostId: string | null,
+  provider: ProviderDestination,
+): void {
+  armSettingsOpenIntent({
+    section: "providers",
+    hostId,
+    provider,
+    tab: null,
+    draft: null,
+    resetToGeneral: false,
+  });
+}
+
 describe("<ProvidersSettingsPanel />", () => {
   it.each([true, false])(
     "uses the managed local sign-in badge to decide whether Settings shows the ambient row (%s)",
@@ -3123,10 +3139,7 @@ describe("<ProvidersSettingsPanel />", () => {
       "agent.gui.listHarnesses": agentGuiListHarnessesV91.schemaVersion,
     });
     guiHarnessesCatalogMock.data = { harnesses: DEFAULT_CATALOG_HARNESSES };
-    useProvidersFocusStore.setState({
-      focusHarnessId: null,
-      focusTab: null,
-    });
+    useSettingsHostScopeStore.setState({ providerRequest: null });
     providerMocks.listResult.data = {
       providers: [
         providerState({
@@ -3221,7 +3234,7 @@ describe("<ProvidersSettingsPanel />", () => {
     hostScopeMocks.client = null;
     providersChangedMock.onChanged = null;
     providersChangedMock.hostId = "host-panel-notification";
-    useProvidersFocusStore.getState().clearFocusHarnessId();
+    useSettingsHostScopeStore.setState({ providerRequest: null });
     resetHostConnectionRegistryForTest();
   });
 
@@ -3607,9 +3620,8 @@ describe("<ProvidersSettingsPanel />", () => {
         hostName: "dev-box",
       },
     });
-    useProvidersFocusStore.getState().setProfileFocus({
+    openProviderLink("host-reauth-page", {
       harnessId: "claude",
-      hostId: "host-reauth-page",
       profileId: existingProfile.profileId,
       startSignIn: true,
     });
@@ -3676,15 +3688,7 @@ describe("<ProvidersSettingsPanel />", () => {
     // test's timers (and Testing Library's own unmount work).
     vi.useRealTimers();
     resetNegotiatedManifests();
-    useProvidersFocusStore.getState().clearFocusHarnessId();
     cleanup();
-    useProvidersFocusStore.setState({
-      focusHarnessId: null,
-      focusHostId: null,
-      focusProfileId: null,
-      startSignIn: false,
-      focusTab: null,
-    });
     useDesktopDialogStore.setState({
       activeDialog: null,
       reportIssueAvailable: false,
@@ -3747,9 +3751,8 @@ describe("<ProvidersSettingsPanel />", () => {
     }>;
   }): void {
     listCodexProfiles(input.removed);
-    useProvidersFocusStore.getState().setProfileFocus({
+    openProviderLink("host-a", {
       harnessId: "codex",
-      hostId: "host-a",
       profileId: input.profileId,
       startSignIn: false,
     });
@@ -3807,12 +3810,13 @@ describe("<ProvidersSettingsPanel />", () => {
     // away WHICH host they belonged to — and the next reachable host the user
     // picked consumed them, in the worst case starting an automatic sign-in
     // there. The retained target is what makes the remainder refusable.
-    useProvidersFocusStore.setState({
-      focusHarnessId: "cursor",
-      focusHostId: null,
-      focusTargetHostId: "host-that-needs-reauth",
-      focusProfileId: "profile-1",
-      startSignIn: true,
+    useSettingsHostScopeStore.setState({
+      providerRequest: {
+        harnessId: "cursor",
+        hostId: "host-that-needs-reauth",
+        profileId: "profile-1",
+        startSignIn: true,
+      },
     });
     hostScopeMocks.hostId = "some-other-host";
     providerMocks.listResult.data = {
@@ -3853,9 +3857,7 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toBe("active");
     expect(screen.queryByTestId("provider-mcp-tab")).toBeNull();
     // ...and it is cancelled rather than left armed for the next host.
-    expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
-    expect(useProvidersFocusStore.getState().focusProfileId).toBeNull();
-    expect(useProvidersFocusStore.getState().startSignIn).toBe(false);
+    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
   });
 
   /** Two computers with Local rows; Settings shows host-a's. */
@@ -3885,7 +3887,6 @@ describe("<ProvidersSettingsPanel />", () => {
 
     expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
     expect(useSettingsEnvironmentPickStore.getState().acts).toBe(acts);
-    expect(screen.queryByTestId("providers-deep-link-pending")).toBeNull();
   });
 
   it("moves Settings to a deep link's computer before any rail can take the rest of the link", () => {
@@ -3907,8 +3908,8 @@ describe("<ProvidersSettingsPanel />", () => {
           order.push(`pick:${state.pick.hostId}`);
         }
       }),
-      useProvidersFocusStore.subscribe((state, prev) => {
-        if (prev.focusProfileId !== null && state.focusProfileId === null) {
+      useSettingsHostScopeStore.subscribe((state, prev) => {
+        if (prev.providerRequest !== null && state.providerRequest === null) {
           order.push("link-taken");
         }
       }),
@@ -3916,9 +3917,8 @@ describe("<ProvidersSettingsPanel />", () => {
     onTestFinished(() => {
       for (const stop of stops) stop();
     });
-    useProvidersFocusStore.getState().setProfileFocus({
+    openProviderLink("host-b", {
       harnessId: "codex",
-      hostId: "host-b",
       profileId: "work-row",
       startSignIn: false,
     });
@@ -3947,9 +3947,8 @@ describe("<ProvidersSettingsPanel />", () => {
       providers: [codePasteReauthProviderState()],
     };
     carryViewedHostIntoSettingsScope("host-b");
-    useProvidersFocusStore.getState().setProfileFocus({
+    openProviderLink("host-a", {
       harnessId: "codex",
-      hostId: "host-a",
       profileId: "managed-1",
       startSignIn: true,
     });
@@ -3977,9 +3976,8 @@ describe("<ProvidersSettingsPanel />", () => {
     );
 
     act(() => {
-      useProvidersFocusStore.getState().setProfileFocus({
+      openProviderLink("host-b", {
         harnessId: "codex",
-        hostId: "host-b",
         profileId: "work-row",
         startSignIn: false,
       });
@@ -3992,7 +3990,7 @@ describe("<ProvidersSettingsPanel />", () => {
       hostName: "host-b",
     });
     expect(currentProfileLabel()).toBe("Work");
-    expect(useProvidersFocusStore.getState().focusHostId).toBeNull();
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
   });
 
   /**
@@ -4035,9 +4033,8 @@ describe("<ProvidersSettingsPanel />", () => {
       providers: [codePasteReauthProviderState()],
     };
     // What the chat banner's Sign in writes for an account on host-a.
-    useProvidersFocusStore.getState().setProfileFocus({
+    openProviderLink("host-a", {
       harnessId: "codex",
-      hostId: "host-a",
       profileId: "managed-1",
       startSignIn: true,
     });
@@ -4068,14 +4065,13 @@ describe("<ProvidersSettingsPanel />", () => {
     rememberTeamPage();
     listCodexProfiles([]);
     // What the model picker's account settings link writes.
-    const focus = useProvidersFocusStore.getState();
-    focus.setProfileFocus({
+
+    openProviderLink("host-a", {
       harnessId: "codex",
-      hostId: "host-a",
       profileId: "work-row",
       startSignIn: false,
+      tab: "usage",
     });
-    focus.setFocusTab("usage");
 
     render(<PickedProvidersPage />);
 
@@ -4094,7 +4090,7 @@ describe("<ProvidersSettingsPanel />", () => {
     return null;
   }
 
-  it("holds a provider link naming no computer for the computer Settings is entering, then opens it there", () => {
+  it("places the computer and provider named by Manage provider together", () => {
     rememberTeamPage();
     providerMocks.listResult.data = {
       providers: [
@@ -4115,8 +4111,7 @@ describe("<ProvidersSettingsPanel />", () => {
       ],
     };
     // What Usage's Manage provider writes for Cursor as host-a shows it.
-    useProvidersFocusStore.getState().setFocusHarnessId("cursor");
-    carryViewedHostIntoSettingsScope("host-a");
+    openProviderLink("host-a", { harnessId: "cursor" });
 
     render(
       <>
@@ -4172,9 +4167,8 @@ describe("<ProvidersSettingsPanel />", () => {
       defaultOptions: { queries: { retry: false } },
     });
     const status = await seedFailedStatusRead(queryClient, "answers");
-    useProvidersFocusStore.getState().setProfileFocus({
+    openProviderLink("host-a", {
       harnessId: "codex",
-      hostId: "host-a",
       profileId: "managed-1",
       startSignIn: true,
     });
@@ -4202,7 +4196,7 @@ describe("<ProvidersSettingsPanel />", () => {
     });
   });
 
-  it("leaves Settings where it was when the read for a chat's Sign in fails", async () => {
+  it("keeps the requested computer blocked when a chat's Sign in fails", async () => {
     rememberTeamPage();
     providerMocks.listResult.data = {
       providers: [codePasteReauthProviderState()],
@@ -4211,9 +4205,8 @@ describe("<ProvidersSettingsPanel />", () => {
       defaultOptions: { queries: { retry: false } },
     });
     const status = await seedFailedStatusRead(queryClient, "fails");
-    useProvidersFocusStore.getState().setProfileFocus({
+    openProviderLink("host-a", {
       harnessId: "codex",
-      hostId: "host-a",
       profileId: "managed-1",
       startSignIn: true,
     });
@@ -4224,9 +4217,10 @@ describe("<ProvidersSettingsPanel />", () => {
       </QueryClientProvider>,
     );
 
-    await screen.findByTestId("environment-providers-page");
+    await screen.findByRole("button", { name: "Try again" });
+    expect(screen.queryByTestId("environment-providers-page")).toBeNull();
     expect(status.reads()).toBe(2);
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
+    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
       kind: "team",
       environmentId: "team-env",
@@ -5802,14 +5796,12 @@ describe("<ProvidersSettingsPanel />", () => {
   ] as const)(
     "opens one focused Kiro terminal for target $target with a $report local account",
     async ({ target, report, tab }) => {
-      const focus = useProvidersFocusStore.getState();
-      focus.setProfileFocus({
+      openProviderLink(hostScopeMocks.hostId, {
         harnessId: "kiro",
-        hostId: hostScopeMocks.hostId,
         profileId: target ?? "ambient",
         startSignIn: true,
+        ...(tab === null ? {} : { tab }),
       });
-      if (tab !== null) focus.setFocusTab(tab);
       const state = kiroWithKeyAndProfiles();
       const ambient = profile({
         kind: "ambient",
@@ -5860,9 +5852,8 @@ describe("<ProvidersSettingsPanel />", () => {
 
   it("opens a focused Kiro terminal when an older host only reports provider authentication", async () => {
     settingsFileMocks.unsupportedMethods.add("providers.createKiroProfile");
-    useProvidersFocusStore.getState().setProfileFocus({
+    openProviderLink(hostScopeMocks.hostId, {
       harnessId: "kiro",
-      hostId: hostScopeMocks.hostId,
       profileId: "ambient",
       startSignIn: true,
     });
@@ -5884,15 +5875,13 @@ describe("<ProvidersSettingsPanel />", () => {
   });
 
   it("keeps an ordinary Kiro Account link on the key form until a profile sign-in arrives", async () => {
-    const focus = useProvidersFocusStore.getState();
     const hostId = hostScopeMocks.hostId;
-    focus.setProfileFocus({
+    openProviderLink(hostId, {
       harnessId: "kiro",
-      hostId,
       profileId: "ambient",
       startSignIn: false,
+      tab: "account",
     });
-    focus.setFocusTab("account");
     const { messenger } = renderKiroAccounts(kiroWithKeyAndProfiles());
     await screen.findByLabelText("API key");
     expect(
@@ -5900,9 +5889,8 @@ describe("<ProvidersSettingsPanel />", () => {
     ).toBeDefined();
     expect(screen.queryByRole("dialog")).toBeNull();
     act(() =>
-      focus.setProfileFocus({
+      openProviderLink(hostId, {
         harnessId: "kiro",
-        hostId,
         profileId: "managed-1",
         startSignIn: true,
       }),
@@ -5921,16 +5909,15 @@ describe("<ProvidersSettingsPanel />", () => {
   ] as const)(
     "does not reuse a $harnessId profile focus for another Kiro account",
     async ({ harnessId, profileId }) => {
-      const focus = useProvidersFocusStore.getState();
-      focus.setProfileFocus({
+      openProviderLink(hostScopeMocks.hostId, {
         harnessId,
-        hostId: hostScopeMocks.hostId,
         profileId,
         startSignIn: true,
+        tab: "usage",
       });
-      focus.setFocusTab("usage");
       const { messenger } = renderKiroAccounts(kiroWithKeyAndProfiles());
-      await screen.findByRole("button", { name: "Add a profile" });
+      if (harnessId === "codex") await screen.findByLabelText("API key");
+      else await screen.findByRole("button", { name: "Add a profile" });
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(
         messenger.calls.some(
@@ -7177,9 +7164,8 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(screen.getByText("Variables")).toBeDefined();
   });
 
-  it("deep-links focusTab once-and-clear alongside focusHarnessId", () => {
-    useProvidersFocusStore.getState().setFocusHarnessId("cursor");
-    useProvidersFocusStore.getState().setFocusTab("plugins");
+  it("opens the requested provider and tab once", () => {
+    openProviderLink(null, { harnessId: "cursor", tab: "plugins" });
 
     providerMocks.listResult.data = {
       providers: [
@@ -7209,13 +7195,11 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(
       screen.getByRole("tab", { name: "Plugins" }).getAttribute("data-state"),
     ).toBe("active");
-    expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
-    expect(useProvidersFocusStore.getState().focusTab).toBeNull();
+    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
   });
 
   it("opens a deep link's MCP tab on Providers, and clears the link", () => {
-    useProvidersFocusStore.getState().setFocusHarnessId("cursor");
-    useProvidersFocusStore.getState().setFocusTab("mcp");
+    openProviderLink(null, { harnessId: "cursor", tab: "mcp" });
 
     providerMocks.listResult.data = {
       providers: [
@@ -7239,20 +7223,11 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(
       screen.getByRole("tab", { name: "MCP" }).getAttribute("data-state"),
     ).toBe("active");
-    expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
-    expect(useProvidersFocusStore.getState().focusTab).toBeNull();
+    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
   });
 
   it("opens the FOCUSED provider's own first tab when no focusTab is given", () => {
-    // The "Add API key" CTA sets `focusHarnessId` and no `focusTab`, so the
-    // initial tab falls out of the default rule. That default is now
-    // provider-dependent (account -> usage -> ...), which makes deriving it
-    // from the RAIL'S FIRST provider actively wrong: opencode has no API key
-    // and defaults to `usage`, and because amp also advertises `usage` the
-    // stale value survives `resolveTabForProvider` and the pane settles on
-    // the usage tab - never showing the key field the CTA exists to
-    // reach.
-    useProvidersFocusStore.getState().setFocusHarnessId("amp");
+    openProviderLink(null, { harnessId: "amp" });
 
     providerMocks.listResult.data = {
       providers: [
@@ -7290,12 +7265,11 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(account.queryByRole("region", { name: "Key" })).toBeNull();
     expect(account.getByLabelText("API key")).toBeDefined();
     expect(account.getByRole("button", { name: "Save" })).toBeDefined();
-    expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
+    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
   });
 
   it("keeps a preferred account tab on Account when usage is also supported", () => {
-    useProvidersFocusStore.getState().setFocusHarnessId("cursor");
-    useProvidersFocusStore.getState().setFocusTab("account");
+    openProviderLink(null, { harnessId: "cursor", tab: "account" });
     providerMocks.listResult.data = {
       providers: [
         providerState({
@@ -7329,15 +7303,14 @@ describe("<ProvidersSettingsPanel />", () => {
         name: "Key",
       }),
     ).toBeNull();
-    expect(useProvidersFocusStore.getState().focusTab).toBeNull();
+    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
   });
 
   it.each([
     { focusTab: "general", why: "the target provider does not support it" },
     { focusTab: "skills", why: "it names the skills a computer advertises" },
   ])("ignores a focusTab of $focusTab, when $why", ({ focusTab }) => {
-    useProvidersFocusStore.getState().setFocusHarnessId("cursor");
-    useProvidersFocusStore.getState().setFocusTab(focusTab);
+    openProviderLink(null, { harnessId: "cursor", tab: focusTab });
 
     providerMocks.listResult.data = {
       providers: [
@@ -8360,7 +8333,7 @@ describe("<ProvidersSettingsPanel />", () => {
                 kind: "personal",
               });
             } else if (failureMode === "provider focus changed before commit") {
-              useProvidersFocusStore.getState().setFocusHarnessId("claude");
+              openProviderLink(null, { harnessId: "claude" });
             } else {
               scopeHosts.splice(0);
             }
@@ -8399,9 +8372,9 @@ describe("<ProvidersSettingsPanel />", () => {
               hostId,
             });
             if (failureMode === "provider focus changed before commit") {
-              expect(useProvidersFocusStore.getState().focusHarnessId).toBe(
-                null,
-              );
+              expect(
+                useSettingsHostScopeStore.getState().providerRequest,
+              ).toBeNull();
             } else {
               expect(scopeHosts).toEqual([]);
             }
@@ -10087,9 +10060,11 @@ describe("<ProvidersSettingsPanel />", () => {
       within(normalAmbientRow).queryByRole("button", { name: "Sign in" }),
     ).toBeNull();
 
-    useProvidersFocusStore.getState().setProfileFocus({
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "local", hostName: "dev-box" },
+    });
+    openProviderLink("local", {
       harnessId: "codex",
-      hostId: "local",
       profileId: "ambient",
       startSignIn: true,
     });
@@ -10183,9 +10158,11 @@ describe("<ProvidersSettingsPanel />", () => {
     providerMocks.listResult.data = {
       providers: [uncoveredLocalSignInProviderState()],
     };
-    useProvidersFocusStore.getState().setProfileFocus({
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "local", hostName: "dev-box" },
+    });
+    openProviderLink("local", {
       harnessId: "codex",
-      hostId: "local",
       profileId: "ambient",
       startSignIn: true,
     });
@@ -10262,9 +10239,11 @@ describe("<ProvidersSettingsPanel />", () => {
     providerMocks.listResult.data = {
       providers: [uncoveredLocalSignInProviderState()],
     };
-    useProvidersFocusStore.getState().setProfileFocus({
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "local", hostName: "dev-box" },
+    });
+    openProviderLink("local", {
       harnessId: "codex",
-      hostId: "local",
       profileId: "ambient",
       startSignIn: true,
     });
@@ -10325,9 +10304,11 @@ describe("<ProvidersSettingsPanel />", () => {
     providerMocks.listResult.data = {
       providers: [uncoveredLocalSignInProviderState()],
     };
-    useProvidersFocusStore.getState().setProfileFocus({
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "local", hostName: "dev-box" },
+    });
+    openProviderLink("local", {
       harnessId: "codex",
-      hostId: "local",
       profileId: "ambient",
       startSignIn: true,
     });
@@ -10389,9 +10370,11 @@ describe("<ProvidersSettingsPanel />", () => {
     providerMocks.listResult.data = {
       providers: [uncoveredLocalSignInProviderState()],
     };
-    useProvidersFocusStore.getState().setProfileFocus({
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "local", hostName: "dev-box" },
+    });
+    openProviderLink("local", {
       harnessId: "codex",
-      hostId: "local",
       profileId: "ambient",
       startSignIn: true,
     });
@@ -11151,9 +11134,11 @@ describe("<ProvidersSettingsPanel />", () => {
         },
       ],
     };
-    useProvidersFocusStore.getState().setProfileFocus({
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "local", hostName: "dev-box" },
+    });
+    openProviderLink("local", {
       harnessId: "claude",
-      hostId: "local",
       profileId: "work-profile",
       startSignIn: true,
     });
@@ -11268,9 +11253,11 @@ describe("<ProvidersSettingsPanel />", () => {
         },
       ],
     };
-    useProvidersFocusStore.getState().setProfileFocus({
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "local", hostName: "dev-box" },
+    });
+    openProviderLink("local", {
       harnessId: "claude",
-      hostId: "local",
       profileId: "work-profile",
       startSignIn: true,
     });
@@ -11361,9 +11348,11 @@ describe("<ProvidersSettingsPanel />", () => {
         },
       ],
     };
-    useProvidersFocusStore.getState().setProfileFocus({
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "local", hostId: "local", hostName: "dev-box" },
+    });
+    openProviderLink("local", {
       harnessId: "claude",
-      hostId: "local",
       profileId: "ambient",
       startSignIn: true,
     });
@@ -11435,14 +11424,13 @@ describe("<ProvidersSettingsPanel />", () => {
         }),
       ],
     };
-    const focus = useProvidersFocusStore.getState();
-    focus.setProfileFocus({
+
+    openProviderLink(null, {
       harnessId: "claude",
-      hostId: null,
       profileId: "ambient",
       startSignIn: false,
+      tab: "usage",
     });
-    focus.setFocusTab("usage");
 
     render(
       <TooltipProvider>
@@ -13200,14 +13188,7 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
       configurable: true,
       value: 400,
     });
-    useProvidersFocusStore.setState({
-      focusHarnessId: null,
-      focusHostId: null,
-      focusTargetHostId: null,
-      focusProfileId: null,
-      startSignIn: false,
-      focusTab: null,
-    });
+    useSettingsHostScopeStore.setState({ providerRequest: null });
     hostScopeMocks.hostId = "host-a";
     hostScopeMocks.host = undefined;
     hostScopeMocks.hosts = undefined;
@@ -13242,14 +13223,7 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
       configurable: true,
       value: 1024,
     });
-    useProvidersFocusStore.setState({
-      focusHarnessId: null,
-      focusHostId: null,
-      focusTargetHostId: null,
-      focusProfileId: null,
-      startSignIn: false,
-      focusTab: null,
-    });
+    useSettingsHostScopeStore.setState({ providerRequest: null });
   });
 
   it("reveals the already selected provider without invoking selection again", () => {
@@ -13346,14 +13320,7 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
     fireEvent.click(phoneProviderButton("claude-code"));
     fireEvent.click(screen.getByTestId("providers-phone-back"));
     act(() => {
-      useProvidersFocusStore.setState({
-        focusHarnessId: "codex",
-        focusHostId: null,
-        focusTargetHostId: null,
-        focusProfileId: null,
-        startSignIn: false,
-        focusTab: "env",
-      });
+      openProviderLink(null, { harnessId: "codex", tab: "env" });
     });
 
     expect(await screen.findByTestId("providers-phone-back")).toBeTruthy();
@@ -13521,9 +13488,8 @@ describe("<ProvidersSettingsPanel /> mobile section picker", () => {
         }),
       ],
     };
-    useProvidersFocusStore.setState({
-      focusHarnessId: "opencode",
-      focusTab: "env",
+    useSettingsHostScopeStore.setState({
+      providerRequest: { hostId: null, harnessId: "opencode", tab: "env" },
     });
 
     render(

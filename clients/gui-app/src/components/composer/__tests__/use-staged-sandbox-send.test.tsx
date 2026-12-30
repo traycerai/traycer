@@ -292,7 +292,14 @@ const hostBinding = vi.hoisted(() => {
       supportsCapacityWait: (): boolean => mocks.capacityWaitSupported,
       cancelSandboxWake: mocks.cancelSandboxWake,
     },
-    directory: { refresh: () => Promise.resolve(), findById: mocks.findById },
+    directory: {
+      refresh: () => Promise.resolve([]),
+      refreshAfterJoinedMiss: () => undefined,
+      findById: mocks.findById,
+    } satisfies Pick<
+      StagedSandboxRunDeps["directory"],
+      "refresh" | "refreshAfterJoinedMiss" | "findById"
+    >,
   };
 });
 vi.mock("@/lib/host", () => ({

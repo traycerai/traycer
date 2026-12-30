@@ -25,6 +25,7 @@ import {
 } from "@/lib/settings-environment-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  currentConfirmedMove,
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
@@ -141,16 +142,25 @@ export function EnvironmentPickUpkeep(): ReactNode {
     }
   }, [removedHostId]);
   const { hosts, listsResolved, listsFailed } = useHostOptions();
+  const editing = useSettingsHostScopeStore((state) => state.editing);
   const chosen = useSettingsHostScopeStore((state) => state.hostByEnvironment);
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const pick = useEnvironmentPick();
+  const confirmed = useSettingsEnvironmentPickStore(currentConfirmedMove);
   const pickEnvironment = environmentPickValue(pick);
   const pickHostId = chosen[pickEnvironment]?.hostId ?? null;
+  // The directory can confirm Personal membership after the stale Local
+  // pick has already moved. Only the same computer may follow it.
+  const local = editing?.startsWith("local:") ? chosen[editing] : undefined;
   useEffect(() => {
     if (!listsResolved || listsFailed) return;
     const listed = new Set(hosts.map((host) => host.hostId));
     const removed = Object.entries(chosen).filter(
-      ([, host]) => host !== undefined && !listed.has(host.hostId),
+      ([key, host]) =>
+        key !== editing &&
+        host !== undefined &&
+        !listed.has(host.hostId) &&
+        !(key === pickEnvironment && host.hostId === confirmed?.hostId),
     );
     if (removed.length === 0) return;
     // These lists judge this account's choices, as they stood when rendered:
@@ -161,22 +171,39 @@ export function EnvironmentPickUpkeep(): ReactNode {
     useSettingsHostScopeStore.setState((state) => {
       const hostByEnvironment = { ...state.hostByEnvironment };
       for (const [environment, host] of removed) {
-        if (hostByEnvironment[environment]?.hostId === host?.hostId) {
+        if (
+          state.editing !== environment &&
+          hostByEnvironment[environment]?.hostId === host?.hostId
+        ) {
           delete hostByEnvironment[environment];
         }
       }
       return { hostByEnvironment };
     });
-  }, [hosts, listsResolved, listsFailed, chosen, userId]);
+  }, [
+    hosts,
+    listsResolved,
+    listsFailed,
+    chosen,
+    userId,
+    editing,
+    confirmed,
+    pickEnvironment,
+  ]);
   const configuration = configurationOf(pick);
   return (
     <>
+      {pick.kind === "personal" && local !== undefined ? (
+        <FollowLocalEditor host={local} />
+      ) : null}
       {moved === null ? null : (
         <MovedPickCarry key={moved.hostId} pick={moved} />
       )}
       {configuration !== null &&
       leavesWithConfiguration(configuration) &&
-      pickHostId !== null ? (
+      editing !== pickEnvironment &&
+      pickHostId !== null &&
+      pickHostId !== confirmed?.hostId ? (
         <LeftConfigurationUpkeep
           key={JSON.stringify([pickEnvironment, pickHostId])}
           configuration={configuration}
@@ -231,7 +258,10 @@ function LeftConfigurationUpkeep(props: {
       if ((useAuthStore.getState().contextMetadata?.userId ?? null) !== userId)
         return;
       useSettingsHostScopeStore.setState((state) => {
-        if (state.hostByEnvironment[environment]?.hostId !== hostId)
+        if (
+          state.editing === environment ||
+          state.hostByEnvironment[environment]?.hostId !== hostId
+        )
           return state;
         const hostByEnvironment = { ...state.hostByEnvironment };
         delete hostByEnvironment[environment];
@@ -241,5 +271,29 @@ function LeftConfigurationUpkeep(props: {
     retry();
     return watching;
   }, [entryHash, queryClient, retry, userId, environment, hostId]);
+  return null;
+}
+
+function FollowLocalEditor({
+  host,
+}: {
+  readonly host: SettingsHostSelection;
+}): ReactNode {
+  const { membership, listed } = useHostsRunningConfigurationRead(
+    { kind: "personal" },
+    true,
+  );
+  const verified =
+    listed?.hosts.some((row) => row.hostId === host.hostId) === true &&
+    membership.hosts.some((row) => row.hostId === host.hostId);
+  useEffect(() => {
+    if (!verified) return;
+    const current = useSettingsHostScopeStore.getState();
+    if (
+      current.editing === `local:${host.hostId}` &&
+      current.pendingHostId === null
+    )
+      current.editHost(environmentPickValue(PERSONAL_PICK), host);
+  }, [host, verified]);
   return null;
 }

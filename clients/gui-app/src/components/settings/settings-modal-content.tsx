@@ -57,7 +57,7 @@ import { revealSandboxesSetup } from "@/lib/settings-search/reveal-sandboxes-set
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
 import { SettingsRetiredHostTabContext } from "@/components/settings/panels/host-overview-tab-state";
 import { PersonalPageFrame } from "@/components/settings/personal/personal-page-frame";
-import { useSkillReviewEndsWithSkills } from "@/stores/tabs/settings-open-intent-store";
+import { useSettingsSectionDeparture } from "@/stores/tabs/settings-open-intent-store";
 import { ChevronLeft } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useIsNarrowWindow } from "@/hooks/ui/use-narrow-window";
@@ -90,7 +90,6 @@ export function SettingsModalContent(
   const section: SettingsSectionId = isSettingsSectionVisible(shown)
     ? shown
     : "general";
-  useSkillReviewEndsWithSkills(section);
   useAdoptRetiredLayout(props.section, setSection);
   const held = useOpenSettingsHost();
   const paneRef = useRef<HTMLDivElement | null>(null);
@@ -112,6 +111,7 @@ export function SettingsModalContent(
       (reveal !== null && listFrom.reveal !== reveal))
   )
     setListFrom(null);
+  useSettingsSectionDeparture(listFrom === null ? section : null);
   const showBack = narrow && listFrom === null;
   const backRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {

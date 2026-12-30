@@ -2144,7 +2144,6 @@ describe("<ShellSettingsPanel /> E30 Local Variables & shells subtitle", () => {
     expect(await screen.findByText("on Mac.dlink")).toBeTruthy();
     expect(await screen.findByText("Startup flags for zsh")).toBeTruthy();
     expect(screen.queryByTestId("settings-scope-host")).toBeNull();
-    expect(screen.queryByTestId("differs-on-link")).toBeNull();
 
     // Switch to a second Local computer over normal RPC.
     first.unmountPanel();
@@ -2178,7 +2177,6 @@ describe("<ShellSettingsPanel /> E30 Local Variables & shells subtitle", () => {
     expect(await screen.findByText("on Linux Studio")).toBeTruthy();
     expect(screen.queryByText("on Mac.dlink")).toBeNull();
     expect(screen.queryByTestId("settings-scope-host")).toBeNull();
-    expect(screen.queryByTestId("differs-on-link")).toBeNull();
 
     // Fallback shell (stopped local host over CLI bridge) also renders "on <resolved Local host>".
     second.unmountPanel();
@@ -2225,7 +2223,6 @@ describe("<ShellSettingsPanel /> E30 Local Variables & shells subtitle", () => {
     expect(await screen.findByText("on MacBook Pro")).toBeTruthy();
     expect(await screen.findByText("Startup flags for zsh")).toBeTruthy();
     expect(screen.queryByTestId("settings-scope-host")).toBeNull();
-    expect(screen.queryByTestId("differs-on-link")).toBeNull();
   });
 
   it("falls back cleanly when the Local host is unavailable and preserves the Personal control subtitle", () => {

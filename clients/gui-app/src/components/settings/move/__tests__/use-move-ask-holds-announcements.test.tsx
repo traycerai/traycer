@@ -20,8 +20,8 @@ import {
   provider,
 } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import {
-  markMoveInvitationAnswered,
-  markMoveInvitationShown,
+  publishOnboardingToast,
+  retireOnboardingReminder,
 } from "@/lib/toast/onboarding-reminder-toast";
 import { useMoveAskHoldsAnnouncements } from "@/components/settings/move/use-move-ask-holds-announcements";
 import {
@@ -47,7 +47,7 @@ afterEach(() => {
     keptLocalByAccount: {},
   });
   useOnboardingStore.setState({ moveInvitationAnswered: false });
-  markMoveInvitationAnswered();
+  retireOnboardingReminder();
   agent = "authenticated";
   agentReads = 0;
   agentGate = Promise.resolve();
@@ -313,9 +313,11 @@ describe("useMoveAskHoldsAnnouncements", () => {
 
       await waitFor(() => expect(hold.current()).toBe(false));
 
-      act(() => markMoveInvitationShown());
+      act(() => {
+        publishOnboardingToast("invitation", "user", HOST_ID);
+      });
       expect(hold.current()).toBe(true);
-      act(() => markMoveInvitationAnswered());
+      act(retireOnboardingReminder);
       expect(hold.current()).toBe(false);
     },
   );
