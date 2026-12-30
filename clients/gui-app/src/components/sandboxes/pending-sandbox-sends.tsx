@@ -240,7 +240,10 @@ import {
   type SendableContent,
 } from "@/lib/composer/message-files";
 import { resolveSeededProfileId } from "@/lib/composer/resolve-seeded-profile-id";
-import { useFirstMessageDefaultProfileId } from "@/hooks/providers/use-first-message-default-profile-id";
+import {
+  useFirstMessageDefaultProfileId,
+  type PendingOpeningScope,
+} from "@/hooks/providers/use-first-message-default-profile-id";
 import {
   removedProfilesForProvider,
   type RemovedProviderProfile,
@@ -1493,7 +1496,7 @@ function PendingSendDelivery(
   const { client, requested, model, environment } = usePendingDeliveryReadiness(
     send,
     stage,
-    sandbox.environment,
+    sandbox,
     props.chatLineReady,
   );
   useEarlyImageUpload(send, stage, client);
@@ -1920,7 +1923,13 @@ interface PendingAgentReadiness {
 function usePendingDeliveryReadiness(
   send: PendingSandboxSend,
   stage: StagedSandbox | null,
-  sandbox: PendingSendFacts,
+  {
+    environment: sandbox,
+    opening,
+  }: {
+    readonly environment: PendingSendFacts;
+    readonly opening: PendingOpeningScope | null;
+  },
   chatLineReady: boolean,
 ): {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -1941,6 +1950,7 @@ function usePendingDeliveryReadiness(
     hostId,
     active,
     early,
+    opening,
     send,
     opencodeLine,
   });
@@ -1976,17 +1986,36 @@ function usePendingDeliveryReadiness(
   return { client, requested, model, environment };
 }
 
+function accountClient(
+  input: {
+    readonly client: HostClient<HostRpcRegistry> | null;
+    readonly early: boolean;
+    readonly opening: PendingOpeningScope | null;
+    readonly send: PendingSandboxSend;
+  },
+  activeChat: boolean,
+) {
+  if (activeChat) return input.client;
+  return input.early &&
+    input.opening &&
+    input.send.accountFollowsDefault &&
+    input.client?.getRequestContextUserId() === input.send.userId
+    ? input.client
+    : null;
+}
+
 /**
  * The agent's setup readiness on the sandbox. Requests with an inherited
- * profile also resolve it here. Requests start once the sandbox is active; only
- * the agents are asked for early. The provider list is not: accounts still
- * arrive while the settings apply, and an account is chosen from that list.
+ * profile also resolve it here. A filtered lookup can start with the harness
+ * check. Keep the full list and the account decision at handoff because
+ * accounts can still change while settings apply.
  */
 function useRequestedAgentOnHost(input: {
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly active: boolean;
   readonly early: boolean;
+  readonly opening: PendingOpeningScope | null;
   readonly send: PendingSandboxSend;
   readonly opencodeLine: OpencodeLine | null;
 }): PendingAgentReadiness {
@@ -2027,11 +2056,12 @@ function useRequestedAgentOnHost(input: {
   const launchReady = baseReadiness?.kind === "ready";
   const defaultAccount = useFirstMessageDefaultProfileId({
     pendingSandbox: {
+      opening: input.opening,
       fullEntryHash: providers.entryHash,
       hintBuilt: (attempt) =>
         markSandboxDelivery(send.id, attempt === 1 ? "hint1" : "hint2"),
     },
-    client: activeChat ? client : null,
+    client: accountClient(input, activeChat),
     requestId: send.id,
     active: activeChat && launchReady,
     hostId,
@@ -2446,6 +2476,45 @@ function admittedSettingsProof(
     : null;
 }
 
+function useOpeningScope(
+  row: PendingSandboxRowFacts,
+  send: PendingSandboxSend | null,
+  stage: StagedSandbox | null,
+  settings: { readonly episode: string; readonly episodeNow: () => string },
+): PendingOpeningScope | null {
+  const binding = useHostBinding();
+  const target = row.row;
+  if (
+    !binding ||
+    !send?.userId ||
+    !target?.environmentId ||
+    !row.ready ||
+    target.id !== stage?.createdSandboxId ||
+    target.hostId !== stage.createdHostId ||
+    !setup.admitted(target)
+  )
+    return null;
+  const stamp = readyStamp(target);
+  if (!stamp) return null;
+  const generation = binding.auth.getAccountGeneration();
+  const { episode, episodeNow } = settings;
+  return {
+    environmentId: target.environmentId,
+    identity: JSON.stringify([
+      send.userId,
+      generation,
+      target.id,
+      target.environmentId,
+      episode,
+    ]),
+    current: () =>
+      binding.auth.getAccountGeneration() === generation &&
+      useAuthStore.getState().profile?.userId === send.userId &&
+      readyStamp(target) === stamp &&
+      episodeNow() === episode,
+  };
+}
+
 function useWatchedSandboxRow(
   sandboxId: string | null,
   surfaceKey: string,
@@ -2456,6 +2525,7 @@ function useWatchedSandboxRow(
   readonly refetch: () => Promise<unknown>;
   readonly environment: PendingSendFacts;
   readonly confirmedStart: () => ConfirmedClaim | null;
+  readonly opening: PendingOpeningScope | null;
   readonly rowState: HostSandboxState | null;
 } {
   const stage = readStagedSandbox(surfaceKey) ?? send?.stopStage ?? null;
@@ -2469,6 +2539,7 @@ function useWatchedSandboxRow(
   const rowState = row.row?.state ?? null;
   const stamp = useReadyStamp(row.row);
   const { episode, episodeNow, failureNow } = settings;
+
   const renderedFailure = settings.isError ? null : settings.failure;
   useEffect(() => {
     if (!row.ready || !renderedFailure) return;
@@ -2561,6 +2632,7 @@ function useWatchedSandboxRow(
     ready: row.ready,
     refetch: row.refetch,
     environment,
+    opening: useOpeningScope(row, send, stage, settings),
     confirmedStart: () =>
       environment.host === "awake" &&
       !environment.frozen &&

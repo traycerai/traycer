@@ -356,6 +356,7 @@ function codexCatalogClient(
 }
 
 async function mountWithCodexCatalog(
+  phase: "creating" | "handoff",
   send: Partial<PendingSandboxSend>,
   listHarnesses: () =>
     | Promise<ListGuiHarnessesResponse>
@@ -364,7 +365,9 @@ async function mountWithCodexCatalog(
     params: RequestOfMethod<HostRpcRegistry, "providers.list">,
   ) => Promise<ProvidersListResponse> | ProvidersListResponse,
 ): Promise<MockHostMessenger<HostRpcRegistry>> {
-  seed({ ...SEEDED, send });
+  seed({ ...SEEDED, phase, send });
+  if (phase === "creating")
+    useStagedSandboxStore.getState().report(SURFACE, { step: "applying" });
   answerHost(SANDBOX_HOST, CODEX_READY);
   const { client, messenger } = codexCatalogClient(
     listHarnesses,
@@ -1295,6 +1298,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const startedAt = Date.now();
       const requestTimes: number[] = [];
       await mountWithCodexCatalog(
+        "handoff",
         {},
         () => {
           requestTimes.push(Date.now() - startedAt);
@@ -1323,6 +1327,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const startedAt = Date.now();
       const requestTimes: number[] = [];
       await mountWithCodexCatalog(
+        "handoff",
         {},
         () => {
           requestTimes.push(Date.now() - startedAt);
@@ -1349,6 +1354,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const startedAt = Date.now();
       const requestTimes: number[] = [];
       await mountWithCodexCatalog(
+        "handoff",
         {},
         async () => {
           requestTimes.push(Date.now() - startedAt);
@@ -1380,6 +1386,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const slowRead = deferred<ListGuiHarnessesResponse>();
       const requestTimes: number[] = [];
       await mountWithCodexCatalog(
+        "handoff",
         {},
         () => {
           requestTimes.push(Date.now());
@@ -1417,6 +1424,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const requestTimes: number[] = [];
       let ready = false;
       await mountWithCodexCatalog(
+        "handoff",
         {},
         () => {
           requestTimes.push(Date.now() - start);
@@ -1448,6 +1456,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const providerTimes: number[] = [];
       let installed = false;
       await mountWithCodexCatalog(
+        "handoff",
         {},
         () => {
           harnessTimes.push(Date.now() - start);
@@ -1486,6 +1495,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         const answer = waitingCodexList(mode === "10.23" ? "no-home" : mode);
         const hints: (string | undefined)[] = [];
         await mountWithCodexCatalog(
+          "handoff",
           {
             accountFollowsDefault: true,
             settings: { ...PICKED_SETTINGS, profileId: "work" },
@@ -1595,6 +1605,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
             const account = useFirstMessageDefaultProfileId({
               requestId: SEND_ID,
               pendingSandbox: {
+                opening: null,
                 hintBuilt: attempts,
                 fullEntryHash: full.entryHash,
               },
@@ -1714,7 +1725,13 @@ describe("a send waiting for the requested agent on its sandbox", () => {
           useFirstMessageDefaultProfileId({
             requestId: sandbox ? SEND_ID : "landing",
             ...(sandbox
-              ? { pendingSandbox: { hintBuilt: attempts, fullEntryHash } }
+              ? {
+                  pendingSandbox: {
+                    opening: null,
+                    hintBuilt: attempts,
+                    fullEntryHash,
+                  },
+                }
               : {}),
             active: true,
             client,
@@ -1809,6 +1826,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         let fullReads = 0;
         let namedReads = 0;
         await mountWithCodexCatalog(
+          "handoff",
           {
             accountFollowsDefault: true,
             settings: { ...PICKED_SETTINGS, profileId: "work" },
@@ -1951,6 +1969,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         const nextFull = deferred<ProvidersListResponse>();
         let reads = 0;
         await mountWithCodexCatalog(
+          "handoff",
           {
             accountFollowsDefault: true,
             settings: { ...PICKED_SETTINGS, profileId: "work" },
@@ -1995,6 +2014,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       const fullList = deferred<ProvidersListResponse>();
       let fullListReads = 0;
       const messenger = await mountWithCodexCatalog(
+        "handoff",
         FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
         () => ({
           harnesses: [
@@ -2015,7 +2035,11 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       expect(messenger.calls).toContainEqual(
         expect.objectContaining({
           method: "providers.list",
-          params: { native: null, onlyProvider: "codex" },
+          params: {
+            native: null,
+            onlyProvider: "codex",
+            expectedEnvironmentId: PERSONAL_ENVIRONMENT_ID,
+          },
         }),
       );
       expect(createChatCalls()).toMatchObject([
@@ -2028,6 +2052,54 @@ describe("a send waiting for the requested agent on its sandbox", () => {
           },
         },
       ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts the selected account lookup while applying, scoped to the current environment, without dispatching early", async () => {
+    vi.useFakeTimers();
+    try {
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 2 },
+        "agent.gui.listHarnesses": { major: 1, minor: 0 },
+        "providers.list": { major: 10, minor: 24 },
+      });
+      const requests: RequestOfMethod<HostRpcRegistry, "providers.list">[] = [];
+      await mountWithCodexCatalog(
+        "creating",
+        {
+          accountFollowsDefault: true,
+          settings: { ...PICKED_SETTINGS, profileId: "work" },
+        },
+        () => codexCatalog(true),
+        (params) => {
+          requests.push(params);
+          return "onlyProvider" in params
+            ? waitingCodexList("no-home")
+            : codexOnlyAccounts(false, false);
+        },
+      );
+      await advanceReadinessClock(0);
+
+      expect(requests).toEqual([
+        {
+          native: null,
+          onlyProvider: "codex",
+          waitingProfileId: "work",
+          expectedEnvironmentId: PERSONAL_ENVIRONMENT_ID,
+        },
+      ]);
+      expect(createChatCalls()).toEqual([]);
+
+      act(() => {
+        useStagedSandboxStore
+          .getState()
+          .report(SURFACE, { phase: "handoff", step: "delivering" });
+      });
+      await advanceReadinessClock(0);
+      expect(createChatCalls()).toHaveLength(1);
+      expect(requests.slice(1)).toEqual([{ native: null }]);
     } finally {
       vi.useRealTimers();
     }
@@ -2049,6 +2121,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         const fullList = deferred<ProvidersListResponse>();
         const scoped: RequestOfMethod<HostRpcRegistry, "providers.list">[] = [];
         await mountWithCodexCatalog(
+          "handoff",
           {
             ...(accountFollowsDefault
               ? { accountFollowsDefault: true as const }
@@ -2074,7 +2147,11 @@ describe("a send waiting for the requested agent on its sandbox", () => {
           expect(createChatCalls()).toEqual([]);
           await advanceReadinessClock(2_000);
           expect(scoped.length).toBeGreaterThan(1);
-          const filtered = { native: null, onlyProvider: "codex" };
+          const filtered = {
+            native: null,
+            onlyProvider: "codex",
+            expectedEnvironmentId: PERSONAL_ENVIRONMENT_ID,
+          };
           expect(scoped[0]).toEqual(
             profileId === null
               ? filtered
@@ -2110,6 +2187,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         });
         const fullList = deferred<ProvidersListResponse>();
         const messenger = await mountWithCodexCatalog(
+          "handoff",
           FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
           () => ({
             harnesses: [
@@ -2127,7 +2205,11 @@ describe("a send waiting for the requested agent on its sandbox", () => {
         expect(messenger.calls).toContainEqual(
           expect.objectContaining({
             method: "providers.list",
-            params: { native: null, onlyProvider: "codex" },
+            params: {
+              native: null,
+              onlyProvider: "codex",
+              expectedEnvironmentId: PERSONAL_ENVIRONMENT_ID,
+            },
           }),
         );
         expect(createChatCalls()).toEqual([]);
@@ -2146,6 +2228,7 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       });
       const fullList = deferred<ProvidersListResponse>();
       const messenger = await mountWithCodexCatalog(
+        "handoff",
         FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
         () => ({
           harnesses: [
