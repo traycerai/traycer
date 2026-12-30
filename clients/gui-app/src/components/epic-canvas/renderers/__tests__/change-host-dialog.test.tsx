@@ -21,6 +21,7 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   recordNegotiatedHostMethods,
+  recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
@@ -297,6 +298,15 @@ function button(name: string): HTMLButtonElement {
   return screen.getByRole<HTMLButtonElement>("button", { name });
 }
 
+function openDestinations(): void {
+  fireEvent.click(button("Move to"));
+}
+
+function pickHost(name: RegExp): void {
+  openDestinations();
+  fireEvent.click(screen.getByRole("option", { name }));
+}
+
 function noButton(name: string): boolean {
   return screen.queryByRole("button", { name }) === null;
 }
@@ -361,6 +371,9 @@ beforeEach(() => {
   request.mockResolvedValue(ACCEPTED);
   harness.client = chatMoveClient(request);
   resetNegotiatedManifests();
+  recordNegotiatedHostManifest(TARGET_HOST_ID, {
+    "chat.continueHere": { major: 1, minor: 2 },
+  });
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false } },
@@ -378,12 +391,14 @@ afterEach(() => {
 describe("choosing a computer", () => {
   it("asks once before moving, then sends one request to the picked host and opens the chat there", async () => {
     openDialog(null);
-    expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("option", { name: /This Mac/ }));
+    expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
+    pickHost(/This Mac/);
 
-    const confirmation = screen.getByRole("dialog", {
-      name: "Move to This Mac?",
-    });
+    const confirmation = screen.getByRole("dialog", { name: "Move agent" });
+    expect(
+      screen.getByText("Update Traycer on This Mac to choose its folders."),
+    ).toBeTruthy();
+    expect(button("Move to")).toBeTruthy();
     expect(confirmation.textContent).toContain(
       "Commands this chat is running on the current computer will stop. If that computer doesn’t respond, they may keep running and only saved messages will move.",
     );
@@ -398,6 +413,7 @@ describe("choosing a computer", () => {
         expect.objectContaining({ chatId: "chat-1", force: false }),
       ]),
     );
+    expect(request.mock.calls[0]).not.toHaveProperty("1.worktreeIntent");
     expect(harness.clientHostIds.at(-1)).toBe(TARGET_HOST_ID);
     expect(harness.openTile.mock.calls[0][0].node).toMatchObject({
       id: "chat-1",
@@ -584,6 +600,7 @@ describe("choosing a computer", () => {
     onTestFinished(registerChatCloneOpener(CHAT, vi.fn()));
     harness.directory.push(computer("other", "Other"));
     openDialog("other");
+    openDestinations();
     expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
     expect(noButton("Fork conversation")).toBe(true);
     act(() => {
@@ -592,10 +609,34 @@ describe("choosing a computer", () => {
     expect(screen.getByText(/check the computer you picked/)).toBeTruthy();
     expect(button("Fork conversation")).toBeTruthy();
     fireEvent.click(screen.getByRole("option", { name: /This Mac/ }));
-    expect(
-      screen.getByRole("dialog", { name: "Move to This Mac?" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first picked computer when another computer answers between presses", async () => {
+    harness.directory.push(computer("host-late", "Late Mac"));
+    onTestFinished(registerChatCloneOpener(CHAT, vi.fn()));
+    const view = openDialog(null);
+    expect(screen.getByText("Checking other computers…")).toBeTruthy();
+    pickHost(/This Mac/);
+
+    harness.bindings.set("host-late", personalBinding("host-late"));
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <Opener chat={CHAT} pickedHostId={null} />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
+    expect(button("Move to").textContent).toContain("This Mac");
+    fireEvent.click(button("Move"));
+
+    await waitFor(() => expect(harness.openTile).toHaveBeenCalledTimes(1));
+    expect(harness.clientHostIds.at(-1)).toBe(TARGET_HOST_ID);
+    expect(request).toHaveBeenCalledWith(
+      "chat.continueHere",
+      expect.objectContaining({ chatId: CHAT.chatId }),
+    );
   });
 
   it("keeps the Local explanation when only an unrelated computer is slow", () => {
@@ -614,6 +655,7 @@ describe("choosing a computer", () => {
       vi.advanceTimersByTime(5000);
     });
     expect(screen.getByText(/uses its own settings/)).toBeTruthy();
+    openDestinations();
     expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
     expect(noButton("Fork conversation")).toBe(true);
   });
@@ -647,9 +689,7 @@ describe("choosing a computer", () => {
   it("goes straight to the question for a host picked elsewhere", () => {
     openDialog(TARGET_HOST_ID);
 
-    expect(
-      screen.getByRole("dialog", { name: "Move to This Mac?" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
     expect(screen.queryByRole("option")).toBeNull();
   });
 
@@ -657,8 +697,9 @@ describe("choosing a computer", () => {
     harness.directory.push(teamComputer("host-team", TEAM_ID));
     openDialog("host-team");
 
-    expect(screen.getByRole("dialog", { name: "Change host" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Move agent" })).toBeTruthy();
     expect(screen.getByText(ELSEWHERE)).toBeTruthy();
+    openDestinations();
     expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
     expect(noButton("Clone")).toBe(true);
   });
@@ -686,6 +727,7 @@ describe("who can receive the chat", () => {
       addComputerElsewhere();
       openDialog(pickedHostId);
 
+      openDestinations();
       expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
       expect(screen.queryByRole("option", { name: /Work Mac/ })).toBeNull();
       expect(screen.getAllByText(ELSEWHERE)).toHaveLength(1);
@@ -695,6 +737,7 @@ describe("who can receive the chat", () => {
   it("says nothing of it over a list that leaves none of their computers out", () => {
     openDialog(null);
 
+    openDestinations();
     expect(screen.getByRole("option", { name: /This Mac/ })).toBeTruthy();
     expect(screen.queryByText(ELSEWHERE)).toBeNull();
   });
@@ -708,6 +751,7 @@ describe("who can receive the chat", () => {
     ];
     openDialog(null);
 
+    openDestinations();
     expect(screen.getAllByRole("option")).toHaveLength(1);
     expect(
       screen.getAllByText(
@@ -735,6 +779,7 @@ describe("who can receive the chat", () => {
     );
 
     expect(screen.queryByText("Looking for computers…")).toBeNull();
+    openDestinations();
     const [only, ...others] = screen.getAllByRole("option");
     expect(others).toEqual([]);
     expect(only.textContent).toContain(
@@ -783,6 +828,7 @@ describe("a sleeping destination", () => {
     const reached = Promise.withResolvers<boolean>();
     harness.reach.mockReturnValue(reached.promise);
     openDialog(null);
+    openDestinations();
     const row = screen.getByRole("option", { name: /Box/ });
     expect(row.textContent).toMatch(/Wakes on selection · .+ while awake/);
     fireEvent.click(row);
