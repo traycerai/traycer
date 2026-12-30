@@ -160,6 +160,26 @@ const CHAT_ONE: ChatProjection = chatProjection("chat-1", {
   hostId: SCOPE.hostId,
 });
 
+/** How wide the board's frame is in the window, which a test can change. */
+let frameWidth = 640;
+
+/**
+ * A frame that measures as a browser measures one, at nothing once it is out of
+ * the window. jsdom lays nothing out; the capture rect is the frame's box.
+ */
+function boardFrame(): HTMLIFrameElement {
+  const frame = document.createElement("iframe");
+  Object.defineProperty(frame, "clientWidth", {
+    get: () => (frame.isConnected ? frameWidth : 0),
+  });
+  Object.defineProperty(frame, "clientHeight", {
+    get: () => (frame.isConnected ? 360 : 0),
+  });
+  frame.getBoundingClientRect = () =>
+    frame.isConnected ? new DOMRect(0, 0, frameWidth, 360) : new DOMRect();
+  return frame;
+}
+
 function mountOverlay() {
   return mountOverlayOver([CHAT_ONE]);
 }
@@ -184,12 +204,8 @@ function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
   stage = document.createElement("div");
   stage.className = "react-flow";
   document.body.append(stage);
-  const frame = document.createElement("iframe");
+  const frame = boardFrame();
   stage.append(frame);
-  Object.defineProperty(frame, "clientWidth", { value: 640 });
-  Object.defineProperty(frame, "clientHeight", { value: 360 });
-  // jsdom lays nothing out; the capture rect is the frame's box on screen.
-  frame.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
   registry.update(BOARD_PATH, {
     frame,
     source: {
@@ -258,6 +274,7 @@ beforeEach(() => {
   idbKeyvalMock.set.mockReset();
   outside.source.current = { kind: "text", text: HTML };
   outside.capture.current = null;
+  frameWidth = 640;
   // The desktop's bridge, where a test gives the window one.
   vi.stubGlobal("runnerHost", {
     platform: {
@@ -637,7 +654,7 @@ describe("attaching a selected range to a chat", () => {
     frame.getBoundingClientRect = () => new DOMRect(0, 0, 320, 180);
   }
 
-  it("sends the page's drawing at once, with no photograph and the selection left as it is", async () => {
+  it("sends the page's drawing once the list is gone, with no photograph and the selection left as it is", async () => {
     const captureRegion = vi.fn(() => Promise.resolve(new ArrayBuffer(1)));
     outside.capture.current = { captureRegion };
     const selectionHidden = vi.fn();
@@ -646,8 +663,7 @@ describe("attaching a selected range to a chat", () => {
         if (state.capturing) selectionHidden();
       }),
     );
-    // Never finished: a drawing has nothing of the app in it to wait out.
-    holdListExitAnimation();
+    const exitAnimation = holdListExitAnimation();
     const bridge = mountOverlay();
     const drawing = pngBytesWithHeader(10, 10, 64);
     const draw = vi
@@ -661,20 +677,16 @@ describe("attaching a selected range to a chat", () => {
     zoomOut();
     select(LITERAL);
     await screen.findByRole("button", SEND_TO_CHAT_ONE);
-    await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
-    const row = screen.getByRole("menuitem", { name: "Chat one" });
-    // The wait for a closing list gives up in time: the clock stands still,
-    // so a drawing that waited for the list would never arrive.
-    vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
-    fireEvent.click(row);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
+    await chooseChatOneFromList();
+    const fading = await screen.findByRole("menu");
+    // Asked for while the list is still on screen.
+    expect(draw).toHaveBeenCalledOnce();
+    expect(outside.attach).not.toHaveBeenCalled();
+    exitAnimation.finish(fading);
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledWith("chat-1");
     });
 
-    expect(screen.getByRole("menu").getAttribute("data-state")).toBe("closed");
     expect(outside.attach.mock.calls[0][0].crop).toEqual(drawing);
     expect(draw).toHaveBeenCalledExactlyOnceWith(
       { node: "1", tagName: "p", inFile: { tid: "t" } },
@@ -849,6 +861,64 @@ describe("attaching a selected range to a chat", () => {
     expect(draw).toHaveBeenCalledOnce();
     expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  /** A window that can be photographed, and a list that stays until told. */
+  function holdSendAtTheList() {
+    const png = pngBytesWithHeader(10, 10, 64);
+    const captureRegion = vi.fn(() => Promise.resolve(png.buffer.slice(0)));
+    outside.capture.current = { captureRegion };
+    const exitAnimation = holdListExitAnimation();
+    const bridge = mountOverlay();
+    return {
+      captureRegion,
+      draw: vi.spyOn(bridge, "drawElement"),
+      /** Sends, does `change` while the list is closing, and lets it close. */
+      sendWith: async (change: () => void): Promise<void> => {
+        select(LITERAL);
+        await screen.findByRole("button", SEND_TO_CHAT_ONE);
+        await chooseChatOneFromList();
+        const fading = await screen.findByRole("menu");
+        change();
+        exitAnimation.finish(fading);
+        await waitFor(() => {
+          expect(outside.reveal).toHaveBeenCalledWith("chat-1");
+        });
+      },
+    };
+  }
+
+  it("sends the card without a picture, asking the page nothing, when a new frame takes the board's place while the list closes", async () => {
+    const held = holdSendAtTheList();
+
+    await held.sendWith(() => {
+      const next = boardFrame();
+      stage?.querySelector("iframe")?.replaceWith(next);
+      act(() => registry.update(BOARD_PATH, { frame: next }));
+    });
+
+    expect(held.captureRegion).not.toHaveBeenCalled();
+    expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
+    expect(held.draw).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("crops the box as it was clipped at the press, and no wider, when the frame grows while the list closes", async () => {
+    // The frame's edge cuts the element, which is 200 wide from 40.
+    frameWidth = 180;
+    const held = holdSendAtTheList();
+
+    await held.sendWith(() => {
+      frameWidth = 640;
+    });
+
+    expect(held.captureRegion).toHaveBeenCalledExactlyOnceWith({
+      x: 20,
+      y: 80,
+      width: 180,
+      height: 64,
+      edges: "inside",
+    });
   });
 
   it("does not wait on animation frames the window will never paint while hidden", async () => {

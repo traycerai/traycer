@@ -6,21 +6,29 @@ import { useSendToRecipients } from "@/components/task-bots/use-send-to-recipien
 import { useRevealChatInTab } from "@/components/epic-canvas/renderers/use-reveal-chat-in-tab";
 import { commentDraftText } from "@/lib/comments/comment-draft-text";
 import type { CanvasAnnotationScope } from "@/components/canvas-artifact/canvas-annotation-action";
-import { canvasElementPicture } from "@/components/canvas-artifact/canvas-element-picture";
 import {
   canvasSelectionAnnotationRecord,
   captureAndAttachCanvasAnnotation,
 } from "@/components/canvas-artifact/canvas-annotation-send";
+import { drawPickedElement } from "@/components/canvas-artifact/canvas-element-drawing";
 import type { CanvasSelectionFrame } from "@/components/canvas-artifact/canvas-frame-registry";
+import {
+  canvasSelectionCaptureRect,
+  canvasSelectionShowsWell,
+} from "@/components/canvas-artifact/canvas-selection-geometry";
 import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import { useCanvasAnnotationNewChat } from "@/components/canvas-artifact/use-canvas-annotation-new-chat";
 import { useArtifactObjectTextQuery } from "@/hooks/files/use-artifact-object-text-query";
 import { canvasMutationKeys } from "@/lib/query-keys/canvas-mutation-keys";
-import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
+import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 
 /** What the draft box needs from the surface to send its element to a chat. */
 export interface AnchoredDraftSendToChatSurface {
   readonly scope: CanvasAnnotationScope;
+  /** The mounted frame the selection's board is showing in, if any. */
+  readonly frameFor: (boardPath: string) => HTMLIFrameElement | null;
+  /** What the board is read under now (`canvasSourceAuthority`). */
+  readonly authorityFor: (boardPath: string) => number | null;
   /** The selection's board as it is mounted now, if it is. */
   readonly mountedBoard: (boardPath: string) => CanvasSelectionFrame;
 }
@@ -58,9 +66,7 @@ export function AnchoredDraftSendToChatSlot(
 }
 
 function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
-  const { scope } = props.surface;
-  const mountedBoard = () =>
-    props.surface.mountedBoard(props.selection.boardPath);
+  const { scope, frameFor } = props.surface;
   // An artifact is on every computer serving the task, so any bot can read it.
   const recipients = useSendToRecipients({
     epicId: scope.epicId,
@@ -85,12 +91,31 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
         props.selection,
         {
           source: source.data,
-          authority: canvasSourceAuthority(mountedBoard().source),
+          authority: props.surface.authorityFor(props.selection.boardPath),
         },
         commentDraftText(props.readDraft()),
       );
       const capture = {
-        ...canvasElementPicture(mountedBoard, props.selection),
+        captureRect: (): CanvasBox | null => {
+          const frame = frameFor(props.selection.boardPath);
+          return frame === null
+            ? null
+            : canvasSelectionCaptureRect(frame, props.selection.element.box);
+        },
+        drawing: {
+          showsWell: (): boolean => {
+            const frame = frameFor(props.selection.boardPath);
+            return (
+              frame !== null &&
+              canvasSelectionShowsWell(frame, props.selection.element.box)
+            );
+          },
+          draw: () =>
+            drawPickedElement(
+              () => props.surface.mountedBoard(props.selection.boardPath),
+              props.selection,
+            ),
+        },
         awaitPickerClosed: menuClosed.awaitClosed,
       };
       if (chatId === null) {

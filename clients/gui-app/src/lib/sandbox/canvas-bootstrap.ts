@@ -234,8 +234,8 @@ export function canvasBootstrap(
     const { node } = params;
     if (typeof node !== "string" || !node.startsWith(documentName))
       return locate(params);
-    const picked = namedNodes.get(node)?.deref() ?? null;
-    return document.contains(picked) ? picked : null;
+    // One taken out of the page is not drawn, wherever it is now.
+    return namedNodes.get(node)?.deref() ?? null;
   };
   const textSnapshot = (element: Element): CanvasTextSnapshot | null => {
     const content = element.textContent;

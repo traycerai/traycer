@@ -30,6 +30,7 @@ import {
   CanvasCommentsControl,
 } from "./canvas-comments";
 import { useHtmlCommentedSurface } from "./canvas-commented-surface";
+import { NO_DRAWING } from "./canvas-element-drawing";
 import { commentedOnPage, useCommentedInPage } from "./commented-in-page";
 import { CanvasCommentedSpotProvider } from "./canvas-commented-spot-provider";
 import { CanvasNoteOutline } from "./canvas-outlines";
@@ -79,7 +80,6 @@ import {
   CanvasAnnotationAction,
   type CanvasAnnotationScope,
 } from "./canvas-annotation-action";
-import { NO_ELEMENT_PICTURE } from "./canvas-element-picture";
 
 /**
  * The selection owners whose pane has focus, each with the tile it is in. Every
@@ -655,6 +655,9 @@ export function CanvasSelectionProvider(
           }}
           sendToChat={{
             scope,
+            frameFor: (path) => registry.get(path).frame,
+            authorityFor: (path) =>
+              canvasSourceAuthority(registry.get(path).source),
             mountedBoard: (path) => registry.get(path),
           }}
         />
@@ -1026,7 +1029,8 @@ export function CanvasSelectionProvider(
               <CanvasAnnotationAction
                 key={`${errorAttachment.path}:${errorAttachment.error.message}:${errorAttachment.error.stack}`}
                 scope={scope}
-                picture={() => NO_ELEMENT_PICTURE}
+                captureRect={() => null}
+                drawing={NO_DRAWING}
                 record={() => ({
                   kind: "browser-annotation",
                   annotationId: crypto.randomUUID(),

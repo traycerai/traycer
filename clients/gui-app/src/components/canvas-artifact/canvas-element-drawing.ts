@@ -4,33 +4,23 @@ import { followInsertedIds } from "@/lib/comments/board-file-order";
 import { sniffImageDimensions } from "@/lib/composer/composer-image-preparation-session";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import { decodeBitmap } from "@/lib/images/bitmap-codec";
-import {
-  CANVAS_PICTURE,
-  type CanvasBox,
-  type CanvasPick,
-} from "@/lib/sandbox/canvas-bridge";
+import { CANVAS_PICTURE } from "@/lib/sandbox/canvas-bridge";
 import { abortedAfter, untilAborted } from "@/lib/until-aborted";
 import { frameLocator } from "./canvas-element-locator";
 import type { CanvasSelectionFrame } from "./canvas-frame-registry";
-import {
-  canvasSelectionCaptureRect,
-  canvasSelectionShowsWell,
-} from "./canvas-selection-geometry";
 import type { CanvasSelection } from "./canvas-selection-store";
 
-/** Where in the window an element is, by the box that it had at the pick. */
-export interface CanvasElementPicture {
-  /** What to photograph, if any of it shows. */
-  readonly captureRect: () => CanvasBox | null;
-  /** Whether a photograph is as good a picture of it as its page could draw. */
+/** What a send tries before a photograph. */
+export interface CanvasElementDrawing {
+  /** Whether a photograph is as good a picture of the element as a drawing. */
   readonly showsWell: () => boolean;
   /** `null` where its page cannot draw it, or not in time. */
   readonly draw: () => Promise<ImageBytes | null>;
 }
 
-export const NO_ELEMENT_PICTURE: CanvasElementPicture = {
-  captureRect: () => null,
-  showsWell: () => false,
+/** For what is no element of a page. */
+export const NO_DRAWING: CanvasElementDrawing = {
+  showsWell: () => true,
   draw: () => Promise.resolve(null),
 };
 
@@ -69,58 +59,54 @@ async function drawnPicture(drawing: string): Promise<ImageBytes | null> {
 }
 
 /**
- * Called at the press. A drawing is of the page that is shown then: one that
- * takes its place while it is drawn shows something else. In the same frame it
- * does so from the moment it is asked for, as it can be painted before it says
- * that it is there.
+ * Has its page draw the element. The drawing is of the page that is shown at the
+ * call: one that takes its place meanwhile shows something else. In the same
+ * frame it does so from the moment it is asked for, as it can be painted before
+ * it says that it is there.
  */
-export function canvasElementPicture(
+async function drawingBy(
   mounted: () => Pick<CanvasSelectionFrame, "frame" | "bridge" | "sha256">,
   selection: CanvasSelection,
-): CanvasElementPicture {
+): Promise<ImageBytes | null> {
   const { frame, bridge, sha256 } = mounted();
+  if (frame === null || bridge === null) return null;
   const { element } = selection;
   // Without an id, only its place in the file it was picked in names it there.
   const inThisFile =
     element.tid !== null || sha256 === null
       ? selection
       : followInsertedIds(selection, sha256);
-  const pick: CanvasPick = {
-    node: element.node,
-    tagName: element.tagName,
-    inFile: inThisFile === null ? null : frameLocator(inThisFile.element),
-  };
-  const generation = bridge?.servedDocumentGeneration();
-  const isOfShownPage = (): boolean =>
-    mounted().frame === frame &&
-    mounted().bridge === bridge &&
-    bridge?.isBeingReplaced() === false &&
-    bridge.servedDocumentGeneration() === generation;
-  const drawn = async (): Promise<ImageBytes | null> => {
-    if (frame === null || bridge === null) return null;
-    const drawing = await bridge.drawElement(pick, {
+  const generation = bridge.servedDocumentGeneration();
+  const drawing = await bridge.drawElement(
+    {
+      node: element.node,
+      tagName: element.tagName,
+      inFile: inThisFile === null ? null : frameLocator(inThisFile.element),
+    },
+    {
       backdrop: backdropOf(frame),
       colorScheme:
         window.getComputedStyle(frame).colorScheme === "dark"
           ? "dark"
           : "light",
-    });
-    const picture = drawing === null ? null : await drawnPicture(drawing);
-    return isOfShownPage() ? picture : null;
-  };
-  return {
-    captureRect: () => {
-      const shown = mounted().frame;
-      return shown === null
-        ? null
-        : canvasSelectionCaptureRect(shown, element.box);
     },
-    showsWell: () =>
-      frame !== null && canvasSelectionShowsWell(frame, element.box),
-    // Decoding it, too, has to be done in time.
-    draw: () =>
-      untilAborted(drawn(), abortedAfter(CANVAS_PICTURE.timeoutMs)).catch(
-        () => null,
-      ),
-  };
+  );
+  const picture = drawing === null ? null : await drawnPicture(drawing);
+  const isOfShownPage =
+    mounted().frame === frame &&
+    mounted().bridge === bridge &&
+    !bridge.isBeingReplaced() &&
+    bridge.servedDocumentGeneration() === generation;
+  return isOfShownPage ? picture : null;
+}
+
+/** The picture of an element by its page, within the time that a send has for it. */
+export function drawPickedElement(
+  mounted: () => Pick<CanvasSelectionFrame, "frame" | "bridge" | "sha256">,
+  selection: CanvasSelection,
+): Promise<ImageBytes | null> {
+  return untilAborted(
+    drawingBy(mounted, selection),
+    abortedAfter(CANVAS_PICTURE.timeoutMs),
+  ).catch(() => null);
 }

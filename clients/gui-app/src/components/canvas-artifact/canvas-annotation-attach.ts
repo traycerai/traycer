@@ -175,16 +175,15 @@ export async function attachCanvasAnnotation(input: {
 }): Promise<CanvasAnnotationRecord | null> {
   const { lifetime } = input;
   if (lifetime === null || !draftOwnerLifetimeCurrent(lifetime)) return null;
-  const { record, crop, limit } = input;
   return placeCanvasAnnotationPicture({
-    record,
-    crop,
-    limit,
-    place: (placed) => {
+    record: input.record,
+    crop: input.crop,
+    limit: input.limit,
+    place: (record) => {
       useComposerDraftStore
         .getState()
-        .addBrowserAnnotation(input.address, placed);
-      return placed;
+        .addBrowserAnnotation(input.address, record);
+      return record;
     },
     isCurrent: () => draftOwnerLifetimeCurrent(lifetime),
   });

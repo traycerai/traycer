@@ -18,6 +18,7 @@ import {
   onTestFinished,
   vi,
   type Mock,
+  type MockInstance,
 } from "vitest";
 import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
@@ -50,13 +51,17 @@ import { readNewConversationAnnotations } from "@/stores/epics/new-conversation-
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
+import type { AnchoredDraftSendToChatSurface } from "@/components/comments/anchored-draft-send-to-chat";
+import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import {
   BOARD_PATH,
   disposeBridges,
   pendingSaves,
   quotedSelection,
   realBridge,
+  registryServing,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
+import { pngBytesWithHeader } from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
 import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import {
@@ -128,7 +133,6 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/components/canvas-artifact/canvas-annotation-attach")
     >()),
-    canvasWindowCaptureBridge: () => null,
     attachCanvasAnnotation: outside.attach,
   }),
 );
@@ -146,6 +150,8 @@ const SCOPE = {
 };
 const SURFACE = {
   scope: SCOPE,
+  frameFor: (path: string) => new CanvasFrameRegistry().get(path).frame,
+  authorityFor: () => null,
   mountedBoard: (path: string) => new CanvasFrameRegistry().get(path),
 };
 const onClosed = vi.fn<() => void>();
@@ -183,7 +189,7 @@ const CHAT_ONE = chatProjection("chat-1", {
 });
 
 function popoverTree(
-  sendToChat: typeof SURFACE | null,
+  sendToChat: AnchoredDraftSendToChatSurface | null,
   hostClient: HostClient<HostRpcRegistry> | null,
 ): ReactNode {
   const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -212,7 +218,7 @@ function popoverTree(
 }
 
 function renderPopover(
-  sendToChat: typeof SURFACE | null,
+  sendToChat: AnchoredDraftSendToChatSurface | null,
   hostClient: HostClient<HostRpcRegistry> | null,
 ): RenderResult {
   warmSendToTask(EPIC_ID, [CHAT_ONE]);
@@ -424,6 +430,7 @@ afterEach(() => {
   useNewConversationModalOpenStore.setState({ request: null });
   useNewConversationModalStore.setState({ draftPatchesByEpicId: {} });
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   cleanup();
   disposeBridges();
   coolAllEpics();
@@ -736,6 +743,108 @@ describe("the comment draft box's Send to", () => {
     expect(
       screen.queryByRole("button", { name: "Choose who to send to" }),
     ).toBeNull();
+  });
+});
+
+describe("the comment draft box's Send to, where the window can be photographed", () => {
+  interface Desktop {
+    readonly captureRegion: Mock<() => Promise<ArrayBuffer>>;
+    readonly draw: MockInstance<SandboxBridgeHost["drawElement"]>;
+    readonly drawing: PromiseWithResolvers<string | null>;
+    /** Where the board's left edge is in the window, and at what zoom. */
+    readonly showAt: (x: number, scale: number) => void;
+    readonly surface: AnchoredDraftSendToChatSurface;
+  }
+
+  /**
+   * A desktop with the draft's board mounted, a later board over part of it, and
+   * a page whose drawing a test settles. The element is at (40, 100), 200 by 24,
+   * on a board of 640 by 360.
+   */
+  function desktop(): Desktop {
+    const canvas = document.createElement("div");
+    const [own, later] = [0, 1].map((order) => {
+      const node = document.createElement("div");
+      node.className = "react-flow__node-board";
+      node.style.zIndex = String(order);
+      canvas.append(node);
+      return node;
+    });
+    later.getBoundingClientRect = () => new DOMRect(0, 0, 320, 360);
+    const frame = document.createElement("iframe");
+    own.append(frame);
+    document.body.append(canvas);
+    onTestFinished(() => canvas.remove());
+    let shown = { x: 0, scale: 1 };
+    Object.defineProperty(frame, "clientWidth", { value: 640 });
+    Object.defineProperty(frame, "clientHeight", { value: 360 });
+    frame.getBoundingClientRect = () =>
+      new DOMRect(shown.x, 0, 640 * shown.scale, 360 * shown.scale);
+    const captureRegion = vi.fn(() =>
+      Promise.resolve(pngBytesWithHeader(10, 10, 64).buffer),
+    );
+    vi.stubGlobal("runnerHost", { platform: { window: { captureRegion } } });
+    const bridge = realBridge();
+    const drawing = Promise.withResolvers<string | null>();
+    const draw = vi
+      .spyOn(bridge, "drawElement")
+      .mockReturnValue(drawing.promise);
+    const registry = registryServing(bridge, "sha-served");
+    registry.update(BOARD_PATH, { frame });
+    return {
+      captureRegion,
+      draw,
+      drawing,
+      showAt: (x, scale) => {
+        shown = { x, scale };
+      },
+      surface: {
+        scope: SCOPE,
+        frameFor: (path) => registry.get(path).frame,
+        authorityFor: () => null,
+        mountedBoard: (path) => registry.get(path),
+      },
+    };
+  }
+
+  /** Sends, moves the board while the drawing is pending, and has it refused. */
+  async function sendAndMove(desk: Desktop, move: () => void): Promise<void> {
+    storeDraft({});
+    renderPopover(desk.surface, null);
+    await userEvent.click(sendButton());
+    await waitFor(() => {
+      expect(desk.draw).toHaveBeenCalledOnce();
+    });
+    move();
+    desk.drawing.resolve(null);
+    await waitFor(() => {
+      expect(reveal).toHaveBeenCalledWith("chat-1");
+    });
+  }
+
+  it("photographs nothing of an element that was out of the pane at the press, though it is panned back behind another board while its drawing is pending", async () => {
+    const shown = desktop();
+    shown.showAt(-2000, 1);
+
+    await sendAndMove(shown, () => shown.showAt(0, 1));
+
+    expect(shown.captureRegion).not.toHaveBeenCalled();
+    expect(attach.mock.calls[0][0].crop).toBeNull();
+  });
+
+  it("photographs an element that was in the pane and did not show well, where it is at the capture, when its page draws nothing", async () => {
+    const shown = desktop();
+    shown.showAt(0, 0.5);
+
+    await sendAndMove(shown, () => shown.showAt(100, 0.5));
+
+    expect(shown.captureRegion).toHaveBeenCalledExactlyOnceWith({
+      x: 110,
+      y: 40,
+      width: 120,
+      height: 32,
+      edges: "inside",
+    });
   });
 });
 

@@ -1,5 +1,6 @@
 import { act } from "@testing-library/react";
 import { useLayoutEffect, useState } from "react";
+import { vi, type MockInstance } from "vitest";
 import type { SandboxFrameProps } from "@/components/sandbox/sandbox-frame";
 import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
 import { markMayHaveReachedHost } from "@traycer/protocol/host-transport/remote/rpc-types";
@@ -209,6 +210,14 @@ export function quotedSelection(
   };
 }
 
+/** An element that a script made: nothing in its file names it. */
+export const SCRIPT_MADE = quotedSelection("Hello", 0, 5, {
+  node: "1",
+  generated: true,
+  marker: null,
+  tid: null,
+});
+
 /** The address a page answers with when it has drawn these bytes. */
 export function drawingOf(bytes: Uint8Array): string {
   return `data:image/png;base64,${btoa(String.fromCharCode(...bytes))}`;
@@ -273,6 +282,32 @@ export function realBridgeWithPages(
 
 export function disposeBridges(): void {
   for (const host of bridges.splice(0)) host.dispose();
+}
+
+export interface MountedTestBoard {
+  readonly frame: HTMLIFrameElement;
+  readonly bridge: SandboxBridgeHost;
+  /** The version of the file it shows: the one the element was picked in. */
+  readonly sha256: string;
+  readonly draw: MockInstance<SandboxBridgeHost["drawElement"]>;
+}
+
+/**
+ * A board of 640 by 360 in the window's corner. Its page draws nothing until a
+ * test says what it draws.
+ */
+export function mountedTestBoard(bridge: SandboxBridgeHost): MountedTestBoard {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  Object.defineProperty(frame, "clientWidth", { value: 640 });
+  Object.defineProperty(frame, "clientHeight", { value: 360 });
+  frame.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
+  return {
+    frame,
+    bridge,
+    sha256: SCRIPT_MADE.servedSha256,
+    draw: vi.spyOn(bridge, "drawElement").mockResolvedValue(null),
+  };
 }
 
 /** A registry whose board is mounted, answering through `bridge`, serving `sha256`. */

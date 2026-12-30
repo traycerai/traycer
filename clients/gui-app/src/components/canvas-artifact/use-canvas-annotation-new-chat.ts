@@ -22,7 +22,7 @@ import {
 } from "./canvas-annotation-attach";
 import {
   takeElementPicture,
-  type CanvasPictureCapture,
+  type CanvasAnnotationCapture,
 } from "./canvas-annotation-send";
 
 export interface CanvasAnnotationNewChat {
@@ -38,7 +38,7 @@ export interface CanvasAnnotationNewChat {
    * created until the user sends.
    */
   readonly send: (
-    input: CanvasPictureCapture & {
+    input: CanvasAnnotationCapture & {
       readonly record: CanvasAnnotationRecord;
     },
   ) => Promise<boolean>;
@@ -60,7 +60,7 @@ export function useCanvasAnnotationNewChat(
   const { epicId, viewTabId } = scope;
   const send = useCallback(
     async (
-      input: CanvasPictureCapture & {
+      input: CanvasAnnotationCapture & {
         readonly record: CanvasAnnotationRecord;
       },
     ): Promise<boolean> => {

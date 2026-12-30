@@ -538,7 +538,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       sendMod,
       attachMod,
       draftOwnerMod,
-      pictureMod,
+      drawingMod,
     ] = await Promise.all([
       import("@/stores/auth/auth-store"),
       import("@/stores/composer/composer-draft-store"),
@@ -546,13 +546,12 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       import("@/components/canvas-artifact/canvas-annotation-send"),
       import("@/components/canvas-artifact/canvas-annotation-attach"),
       import("@/lib/persist/draft-owner"),
-      import("@/components/canvas-artifact/canvas-element-picture"),
+      import("@/components/canvas-artifact/canvas-element-drawing"),
     ]);
 
-    // A page that says nothing of the element: the window is photographed where
-    // it was picked.
+    // What is no element of a page: the window is photographed.
     const onScreen = {
-      ...pictureMod.NO_ELEMENT_PICTURE,
+      drawing: drawingMod.NO_DRAWING,
       captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
     };
     const captureBytes = pngBytes(77);

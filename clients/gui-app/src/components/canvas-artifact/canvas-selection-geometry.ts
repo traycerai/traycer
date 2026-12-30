@@ -1,4 +1,4 @@
-import { CANVAS_PICTURE, type CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import { shownArea } from "./shown-area";
 
 export interface CanvasFrameTransform {
@@ -46,41 +46,9 @@ function isBoardShown(board: HTMLElement): boolean {
   return window.getComputedStyle(board).visibility === "visible";
 }
 
-/** Where the window has what the page's own view shows of `box`, covered or not. */
-function boxInWindow(
-  frame: HTMLIFrameElement,
-  box: CanvasBox,
-): CanvasBox | null {
+function isOnHiddenBoard(frame: HTMLIFrameElement): boolean {
   const board = boardOnCanvas(frame);
-  if (board !== null && !isBoardShown(board)) return null;
-  const { clientWidth, clientHeight } = frame;
-  if (clientWidth === 0 || clientHeight === 0) return null;
-  const inPage = clipCanvasBox(box, {
-    x: 0,
-    y: 0,
-    width: clientWidth,
-    height: clientHeight,
-  });
-  if (inPage === null) return null;
-  const bounds = frame.getBoundingClientRect();
-  return transformCanvasBox(inPage, {
-    x: bounds.x,
-    y: bounds.y,
-    scaleX: bounds.width / clientWidth,
-    scaleY: bounds.height / clientHeight,
-  });
-}
-
-/**
- * An element can have no width or height of its own, as one that only holds
- * placed boxes. It counts as one pixel there, and would never show otherwise.
- */
-function atLeastOnePixel(box: CanvasBox): CanvasBox {
-  return {
-    ...box,
-    width: box.width === 0 ? 1 : box.width,
-    height: box.height === 0 ? 1 : box.height,
-  };
+  return board !== null && !isBoardShown(board);
 }
 
 /**
@@ -94,19 +62,43 @@ export function canvasSelectionCaptureRect(
   frame: HTMLIFrameElement,
   box: CanvasBox,
 ): CanvasBox | null {
+  if (isOnHiddenBoard(frame)) return null;
+  const { clientWidth, clientHeight } = frame;
   const shown = shownArea(frame);
-  if (shown === null) return null;
+  if (clientWidth === 0 || clientHeight === 0 || shown === null) return null;
+  const bounds = frame.getBoundingClientRect();
   const shownPart = (part: CanvasBox): CanvasBox | null => {
-    const inWindow = boxInWindow(frame, part);
-    return inWindow === null ? null : clipCanvasBox(inWindow, shown);
+    const inPage = clipCanvasBox(part, {
+      x: 0,
+      y: 0,
+      width: clientWidth,
+      height: clientHeight,
+    });
+    return inPage === null
+      ? null
+      : clipCanvasBox(
+          transformCanvasBox(inPage, {
+            x: bounds.x,
+            y: bounds.y,
+            scaleX: bounds.width / clientWidth,
+            scaleY: bounds.height / clientHeight,
+          }),
+          shown,
+        );
   };
-  if (shownPart(atLeastOnePixel(box)) === null) return null;
-  const { margin } = CANVAS_PICTURE;
+  // An element can have no width or height of its own, as one that only holds
+  // placed boxes. It counts as one pixel there, and would never show otherwise.
+  const element = {
+    ...box,
+    width: box.width === 0 ? 1 : box.width,
+    height: box.height === 0 ? 1 : box.height,
+  };
+  if (shownPart(element) === null) return null;
   return shownPart({
-    x: box.x - margin,
-    y: box.y - margin,
-    width: box.width + 2 * margin,
-    height: box.height + 2 * margin,
+    x: box.x - 20,
+    y: box.y - 20,
+    width: box.width + 40,
+    height: box.height + 40,
   });
 }
 
@@ -148,10 +140,25 @@ export function canvasSelectionShowsWell(
   frame: HTMLIFrameElement,
   box: CanvasBox,
 ): boolean {
-  const inWindow = boxInWindow(frame, atLeastOnePixel(box));
+  const { clientWidth, clientHeight } = frame;
   const shown = shownArea(frame);
-  if (inWindow === null || shown === null) return false;
-  const zoom = frame.getBoundingClientRect().width / frame.clientWidth;
+  // One of no size counts as a pixel, as for the crop.
+  const element = { ...box, width: box.width || 1, height: box.height || 1 };
+  const inPage = clipCanvasBox(element, {
+    x: 0,
+    y: 0,
+    width: clientWidth,
+    height: clientHeight,
+  });
+  if (isOnHiddenBoard(frame) || shown === null || inPage === null) return false;
+  const bounds = frame.getBoundingClientRect();
+  const zoom = bounds.width / clientWidth;
+  const inWindow = transformCanvasBox(inPage, {
+    x: bounds.x,
+    y: bounds.y,
+    scaleX: zoom,
+    scaleY: bounds.height / clientHeight,
+  });
   const covers = [
     ...document.querySelectorAll(APP_COVERS),
     ...boardsInFrontOf(frame),
