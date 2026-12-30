@@ -1,3 +1,4 @@
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -36,7 +37,7 @@ import {
 } from "@/components/settings/host-scope/host-scope-fixture";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { dropLibraryStylesheets } from "@/__tests__/drop-library-stylesheets";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -443,14 +444,7 @@ afterEach(() => {
   }
   spyState.scope = null;
   useSettingsEnvironmentPickStore.setState({ pick: null });
-  useProvidersFocusStore.setState({
-    focusHarnessId: null,
-    focusHostId: null,
-    focusTargetHostId: null,
-    focusProfileId: null,
-    startSignIn: false,
-    focusTab: null,
-  });
+  useSettingsHostScopeStore.setState({ providerRequest: null });
 });
 
 function openCodeLastGoodEnvelope(): ProviderRateLimitEnvelope {
@@ -912,13 +906,14 @@ async function mountInventoryConsumers(
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "local", hostId: HOST_ID, hostName: HOST_NAME },
   });
-  useProvidersFocusStore.setState({
-    focusHarnessId: "qwen",
-    focusHostId: null,
-    focusTargetHostId: null,
-    focusProfileId: "unreadable-profile",
-    startSignIn: false,
-    focusTab: "usage",
+  useSettingsHostScopeStore.setState({
+    providerRequest: {
+      harnessId: "qwen",
+      hostId: null,
+      profileId: "unreadable-profile",
+      startSignIn: false,
+      tab: "usage",
+    },
   });
 
   const profileSelection: RateLimitProfileSelection = {

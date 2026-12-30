@@ -21,8 +21,11 @@ import {
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
 import { ConfigurationScopePanel } from "@/components/settings/environment/configuration-scope-panel";
 import { HostProvidersTab } from "@/components/settings/hosts/tabs/host-providers-tab";
-import { environmentMutationKeys } from "@/lib/query-keys";
-import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import { hostQueryKeys, environmentMutationKeys } from "@/lib/query-keys";
+import {
+  useSettingsVisit,
+  useSettingsScopeStore,
+} from "@/stores/settings/settings-scope-store";
 import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
 import { negotiateMethodsOn, reachableHost } from "./mcp-skills-test-support";
 import {
@@ -37,6 +40,11 @@ import {
   railPieces,
 } from "./team-providers-test-support";
 
+function ProvidersVisit() {
+  useSettingsVisit("tab");
+  return <EnvironmentProviderSource />;
+}
+
 describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_options, permissions & model providers", () => {
   it("retains Claude and Env when a tab click is promoted", async () => {
     const harness = await mountProvidersPage({
@@ -44,7 +52,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       extraHandlers: {},
     });
     useSettingsScopeStore.getState().reset();
-    const view = render(<EnvironmentProviderSource />, {
+    const view = render(<ProvidersVisit />, {
       wrapper: harness.Wrapper,
     });
 
@@ -52,9 +60,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
     await userEvent.click(await screen.findByRole("tab", { name: "Env" }));
     await waitFor(() => {
-      expect(
-        useSettingsScopeStore.getState().entries.providers?.provider,
-      ).toEqual({
+      expect(useSettingsScopeStore.getState().location?.provider).toEqual({
         providerId: "claude-code",
         segment: "env",
         environmentTab: "env",
@@ -62,7 +68,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     });
     useSettingsScopeStore.getState().beginHandoff();
     view.unmount();
-    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    render(<ProvidersVisit />, { wrapper: harness.Wrapper });
 
     expect(railButton("Claude Code").getAttribute("aria-current")).toBe("true");
     expect(
@@ -85,11 +91,8 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         }),
       },
     });
-    useSettingsScopeStore.setState({
-      entries: { providers: null, shell: null },
-      handoffPending: false,
-    });
-    const view = render(<EnvironmentProviderSource />, {
+    useSettingsScopeStore.getState().reset();
+    const view = render(<ProvidersVisit />, {
       wrapper: harness.Wrapper,
     });
     await userEvent.click(
@@ -98,18 +101,13 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.click(
       await screen.findByRole("menuitem", { name: /Scope host/ }),
     );
-    expect(useSettingsScopeStore.getState().entries.providers).toMatchObject({
-      hostId: "host-scope",
-    });
     expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
     await userEvent.click(railButton("Codex"));
     await userEvent.click(
       await screen.findByRole("tab", { name: "Permissions" }),
     );
     await waitFor(() => {
-      expect(
-        useSettingsScopeStore.getState().entries.providers?.provider,
-      ).toEqual({
+      expect(useSettingsScopeStore.getState().location?.provider).toEqual({
         providerId: "codex",
         segment: "permissions",
         environmentTab: null,
@@ -117,21 +115,77 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     });
     useSettingsScopeStore.getState().beginHandoff();
     view.unmount();
-    render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
+    render(<ProvidersVisit />, { wrapper: harness.Wrapper });
     expect(await screen.findByTestId("host-providers-tab")).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Host: Scope host" }),
-    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Scope host" })).toBeTruthy();
     const rail = screen.getByRole("navigation", { name: "Providers" });
     expect(
       within(rail)
-        .getByRole("button", { name: "Codex" })
+        .getByRole("button", { name: /^CodexOn$/ })
         .getAttribute("aria-current"),
     ).toBe("true");
     expect(
       screen.getByRole("tab", { name: "Permissions", selected: true }),
     ).toBeTruthy();
     expect(useSettingsScopeStore.getState().handoffPending).toBe(false);
+  });
+
+  it("closes the variable editor when its host leaves during an edit", async () => {
+    let member = true;
+    const harness = await mountProvidersPage({
+      items: () => [
+        configurationItem({
+          kind: "variable",
+          key: "REGION",
+          os: "any",
+          value: { value: "north" },
+        }),
+      ],
+      extraHandlers: {
+        "environment.host.list": () => ({
+          hosts: member ? [reachableHost] : [],
+        }),
+      },
+    });
+    harness.cloudResponses.set(
+      "GET /api/v3/environments/env-a/host-overrides",
+      () => jsonEnvironmentAnswer({ overrides: [] }),
+    );
+    render(
+      <ConfigurationScopePanel section="shell" environmentId="env-a">
+        {(scope) => (
+          <button
+            type="button"
+            onClick={() => scope.chooseHost(reachableHost.hostId, null)}
+          >
+            Environment editor
+          </button>
+        )}
+      </ConfigurationScopePanel>,
+      { wrapper: harness.Wrapper },
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Environment editor" }),
+    );
+    const field = await screen.findByLabelText(/Value for REGION/);
+    await userEvent.type(field, "west");
+    expect(
+      await screen.findByRole("button", { name: /^Save for/ }),
+    ).toBeTruthy();
+    member = false;
+    await act(() =>
+      harness.queryClient.refetchQueries({
+        predicate: (q) =>
+          hostQueryKeys.matchesMethodOnAnyHost(
+            q.queryKey,
+            "environment.host.list",
+          ),
+      }),
+    );
+    expect(await screen.findByText(/This host isn’t available/)).toBeTruthy();
+    expect(field.isConnected).toBe(false);
+    expect(screen.queryByText("Environment editor")).toBeNull();
+    expect(harness.cloudRequests.filter((r) => r.method === "PUT")).toEqual([]);
   });
 
   it("waits for the environment host list before rejecting a remembered host", async () => {
@@ -208,7 +262,11 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     await userEvent.click(
       screen.getByRole("button", { name: "Pick removed host" }),
     );
-    expect(await screen.findByText("Couldn’t load the hosts.")).toBeTruthy();
+    expect(await screen.findByText("Can't reach")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toHaveProperty(
+      "disabled",
+      false,
+    );
     expect(screen.queryByTestId("editable-host-content")).toBeNull();
     expect(screen.queryByText(/Changes apply only to/)).toBeNull();
     view.unmount();
@@ -251,7 +309,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       screen.getByRole("tab", { name: "CLI & Args", selected: true }),
     ).toBeTruthy();
     expect(screen.getByTestId("settings-scope-host").textContent).toContain(
-      "Host: Linux box",
+      "Linux box",
     );
   });
 
@@ -295,7 +353,7 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       screen.getByRole("tab", { name: "Env", selected: true }),
     ).toBeTruthy();
     expect(screen.getByTestId("settings-scope-host").textContent).toContain(
-      "Host: Linux box",
+      "Linux box",
     );
   });
 
@@ -644,7 +702,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
 
     render(
       <HostProvidersTab
-        layout="menu"
         environmentId="env-a"
         hostId="host-offline"
         canEdit
@@ -671,9 +728,8 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
         "Plugins",
       ]);
     });
-    await userEvent.click(screen.getByTestId("host-provider-menu-trigger"));
     expect(
-      within(document.body).getByRole("menuitem", { name: /^OpenCode/ }),
+      within(screen.getByTestId("host-providers-tab")).getByText("OpenCode"),
     ).toBeTruthy();
   });
 

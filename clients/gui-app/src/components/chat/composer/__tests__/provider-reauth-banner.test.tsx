@@ -613,7 +613,6 @@ vi.mock("@/lib/reportable-error-toast", () => ({
 }));
 
 import { ProviderReauthBanner } from "../provider-reauth-banner";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 
 // TokenReauthForm reads/writes the TanStack Query cache (useQueryClient +
 // useTabRefreshProviders), so every banner render needs a QueryClient in scope.
@@ -1021,6 +1020,7 @@ async function saveClaudeToken(): Promise<void> {
 describe("<ProviderReauthBanner />", () => {
   beforeEach(() => {
     resetNegotiatedManifests();
+    mocks.openSettings.mockClear();
     mocks.startLoginMutate.mockReset();
     mocks.awaitLoginMutate.mockClear();
     mocks.cancelLoginMutate.mockClear();
@@ -1055,7 +1055,6 @@ describe("<ProviderReauthBanner />", () => {
     mocks.reportableErrorToast.mockClear();
     mocks.hostKind = "local";
     mocks.reportContexts.length = 0;
-    useProvidersFocusStore.getState().clearFocusHarnessId();
   });
 
   it("offers the OAuth button on a local host", () => {
@@ -3459,21 +3458,20 @@ describe("<ProviderReauthBanner />", () => {
       fireEvent.click(
         screen.getByRole("button", { name: "Manage in Settings" }),
       );
-      expect(useProvidersFocusStore.getState()).toEqual(
-        expect.objectContaining({
-          focusHarnessId: "claude",
-          focusHostId: "host-1",
-          focusProfileId: "removed-profile",
-          startSignIn: false,
-        }),
-      );
-      expect(mocks.openSettings).toHaveBeenCalledWith({
-        section: "providers",
-        resetToGeneral: false,
-        tab: null,
-        draft: null,
-        hostId: null,
-      });
+      expect(mocks.openSettings.mock.calls).toMatchObject([
+        [
+          {
+            section: "providers",
+            hostId: "host-1",
+            provider: {
+              harnessId: "claude",
+
+              profileId: "removed-profile",
+              startSignIn: false,
+            },
+          },
+        ],
+      ]);
     });
 
     it("names the profile for profile_unauthenticated and still offers the ambient fallback", () => {
@@ -3498,21 +3496,20 @@ describe("<ProviderReauthBanner />", () => {
       expect(onContinueOnAmbient).toHaveBeenCalledTimes(1);
 
       fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
-      expect(useProvidersFocusStore.getState()).toEqual(
-        expect.objectContaining({
-          focusHarnessId: "claude",
-          focusHostId: "host-1",
-          focusProfileId: "work-profile",
-          startSignIn: true,
-        }),
-      );
-      expect(mocks.openSettings).toHaveBeenCalledWith({
-        section: "providers",
-        resetToGeneral: false,
-        tab: null,
-        draft: null,
-        hostId: null,
-      });
+      expect(mocks.openSettings.mock.calls).toMatchObject([
+        [
+          {
+            section: "providers",
+            hostId: "host-1",
+            provider: {
+              harnessId: "claude",
+
+              profileId: "work-profile",
+              startSignIn: true,
+            },
+          },
+        ],
+      ]);
     });
 
     it("opens the exact signed-out Codex profile in Settings", () => {
@@ -3531,21 +3528,20 @@ describe("<ProviderReauthBanner />", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
 
-      expect(useProvidersFocusStore.getState()).toEqual(
-        expect.objectContaining({
-          focusHarnessId: "codex",
-          focusHostId: "host-1",
-          focusProfileId: "codex-work-profile",
-          startSignIn: true,
-        }),
-      );
-      expect(mocks.openSettings).toHaveBeenCalledWith({
-        section: "providers",
-        resetToGeneral: false,
-        tab: null,
-        draft: null,
-        hostId: null,
-      });
+      expect(mocks.openSettings.mock.calls).toMatchObject([
+        [
+          {
+            section: "providers",
+            hostId: "host-1",
+            provider: {
+              harnessId: "codex",
+
+              profileId: "codex-work-profile",
+              startSignIn: true,
+            },
+          },
+        ],
+      ]);
     });
   });
 });

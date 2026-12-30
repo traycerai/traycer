@@ -38,7 +38,7 @@ import {
 } from "@/lib/settings-sections";
 import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
 
 export type RetrospectivePageId = Extract<
@@ -302,8 +302,12 @@ function SharedInUseLink(props: {
 
 /** A Local computer's own MCP servers are in Providers, a tab per provider. */
 function openLocalMcpServers(): void {
-  const focus = useProvidersFocusStore.getState();
-  focus.setFocusHarnessId(ORDERED_PROVIDERS[0].harnessId);
-  focus.setFocusTab("mcp");
-  navigateToSettingsSection("providers");
+  getSystemTabModalApi()?.openSettings({
+    section: "providers",
+    resetToGeneral: false,
+    hostId: null,
+    draft: null,
+    tab: null,
+    provider: { harnessId: ORDERED_PROVIDERS[0].harnessId, tab: "mcp" },
+  });
 }

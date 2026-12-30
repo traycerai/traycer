@@ -2488,7 +2488,7 @@ for (const [scene, id, name, beside] of [
   ["slackOnly", "slack", "Slack", "3 bots"],
   ["unreadBots", "slack", "Slack", "Bot count unavailable"],
   ["one", "notion", "Notion", null],
-  ["services", "notion", "Notion", "Differs on Sam's Mac"],
+  ["services", "notion", "Notion", "1 host has its own"],
 ] as const) {
   test(`${scene}: ⋯ aligns with the name at 320 and the whole label at 704`, async ({
     page,

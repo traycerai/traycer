@@ -1,3 +1,4 @@
+import { HostSettingsEntry } from "../environment/host-settings-entry";
 import {
   ComputerProviderSection,
   ProviderEnabledAction,
@@ -68,8 +69,9 @@ import { catalogLineKnowsAutoMode } from "@/components/home/data/landing-options
 import { useProviderProfileSwitchHeld } from "@/hooks/providers/use-providers-set-profile-enabled-mutation";
 import { useHostClient } from "@/lib/host";
 import { useServedByCloud } from "@/lib/host/serving-decision";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
-import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
+import { ProviderEntry } from "../environment/provider-entry";
+import type { ProviderRequest } from "@/stores/settings/settings-host-scope-store";
+
 import {
   HostScopeConnecting,
   HostScopeGate,
@@ -175,7 +177,6 @@ import {
 type ProviderId = ProviderCliState["providerId"];
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
 import { EnvironmentProviderSource } from "@/components/settings/environment/environment-provider-source";
-import { ProvidersDeepLink } from "./providers-deep-link";
 import { ProvidersGlobalStatus } from "./providers-global-status";
 
 type ProviderProfile = ProviderCliState["profiles"][number];
@@ -227,7 +228,7 @@ function localProvidersDescription(hostName: string): string {
 function initialActiveTab(
   state: ProviderCliState,
   permissionsTab: boolean,
-  resumedTab: ProviderTabKey | undefined,
+  resumedTab: string | undefined,
   startProfileSignIn: boolean,
 ): ProviderTabKey {
   const tabs = providerTabs(state, permissionsTab);
@@ -238,9 +239,7 @@ function initialActiveTab(
     tabs.includes("usage")
   )
     return "usage";
-  // `focusTab` is a plain `string` in the store, so a deep link CAN name the
-  // client-only `account` tab even though it is absent from the wire enum.
-  const focusTab = useProvidersFocusStore.getState().focusTab ?? resumedTab;
+  const focusTab = resumedTab;
   if (focusTab !== undefined) {
     const match = tabs.find((tab) => tab === focusTab);
     if (match !== undefined) return match;
@@ -285,13 +284,16 @@ function focusedSettingsProfile(
 }
 
 export function ProvidersSettingsPanel() {
+  return (
+    <HostSettingsEntry>
+      <ProvidersForSource />
+    </HostSettingsEntry>
+  );
+}
+function ProvidersForSource() {
   const source = useConfigurationSource();
   if (source.kind === "pool") {
-    return (
-      <ProvidersDeepLink shownHostId={null}>
-        <EnvironmentProviderSource key={source.environmentId} />
-      </ProvidersDeepLink>
-    );
+    return <EnvironmentProviderSource key={source.environmentId} />;
   }
   return <HostProvidersSettingsPanel />;
 }
@@ -310,24 +312,6 @@ function HostProvidersSettingsPanel() {
   // statuses re-provide and why.
   const scopedBinding = useScopedHostBinding(scope);
 
-  // A deep link that already knows which machine needs attention — the
-  // composer's provider re-auth banner knows exactly whose profile expired —
-  // moves Settings to that machine's configuration before anything below
-  // mounts, so the rail that consumes the rest of the intent first mounts
-  // already pointed at it. The hold is READ LIVE from the store, never
-  // captured at mount:
-  //
-  //   - The rail's mount effect consumes and clears the provider/profile half
-  //     of the intent, and child passive effects run BEFORE the parent's — so
-  //     a rail mounted for host A would consume the intent there (in the worst
-  //     case starting a re-auth sign-in against A) one commit before Settings
-  //     could move to B. The hold removes that race rather than outrunning it.
-  //   - The panel OUTLIVES its mount. The top-level keep-alive host retains
-  //     this component while its tab is hidden, so a re-auth banner click
-  //     arms a new intent with no fresh mount to capture it.
-  //
-  // The hold sits outside the re-provided binding: it reads Settings' own
-  // scope, never the page's host.
   const inner = (
     <ProvidersSettingsPanelInner
       scope={scope}
@@ -337,15 +321,13 @@ function HostProvidersSettingsPanel() {
   );
   return (
     <ScopedLocalSignInOwner scope={scope}>
-      <ProvidersDeepLink shownHostId={scope.hostId}>
-        {scopedBinding === null ? (
-          inner
-        ) : (
-          <HostRuntimeContext.Provider value={scopedBinding}>
-            {inner}
-          </HostRuntimeContext.Provider>
-        )}
-      </ProvidersDeepLink>
+      {scopedBinding === null ? (
+        inner
+      ) : (
+        <HostRuntimeContext.Provider value={scopedBinding}>
+          {inner}
+        </HostRuntimeContext.Provider>
+      )}
     </ScopedLocalSignInOwner>
   );
 }
@@ -472,7 +454,7 @@ function ProvidersPanelBody({
     useAntigravityAccountTabsAllowed(hostId);
   const signInWaiting = useSignInWaitingOnHost(hostId);
   const signInHolds = useProvidersPageSignInHolds();
-  const linkEpoch = useProviderLinkEpoch();
+
   const localSignIn = useContext(ScopedLocalSignInContext);
   const withKeptSaves = useWithKeptSaves(keptProviderSaves, hostId);
   if (query.isPending) {
@@ -645,13 +627,17 @@ function ProvidersPanelBody({
   );
   const rail = (
     <ProvidersPageSignInHoldProvider value={signInHolds.hold}>
-      <ProvidersRailLayout
-        key={linkEpoch}
-        providers={providers}
-        profileRecordsEnvironmentId={list.profileRecordsEnvironmentId}
-        hostId={hostId}
-        isSelectedHostLocal={isSelectedHostLocal}
-      />
+      <ProviderEntry>
+        {(request) => (
+          <ProvidersRailLayout
+            request={request}
+            providers={providers}
+            profileRecordsEnvironmentId={list.profileRecordsEnvironmentId}
+            hostId={hostId}
+            isSelectedHostLocal={isSelectedHostLocal}
+          />
+        )}
+      </ProviderEntry>
     </ProvidersPageSignInHoldProvider>
   );
   if (!canReset || !wholeFileUnreadable) {
@@ -797,29 +783,14 @@ function UnreadableProviderRows({
   );
 }
 
-/**
- * Counts links into Providers that arrive while its rail is mounted. The rail
- * reads a link only when it mounts, so each new link remounts it: on the
- * provider and tab a provider link names, or fresh for a plain one.
- */
-function useProviderLinkEpoch(): string {
-  const opens = useSettingsScopeStore((state) => state.opens.providers);
-  const link = useProvidersFocusStore((state) => state.focusHarnessId);
-  const [seen, setSeen] = useState(link);
-  const [epoch, setEpoch] = useState(0);
-  if (link !== seen) {
-    setSeen(link);
-    if (link !== null) setEpoch((count) => count + 1);
-  }
-  return `${epoch}:${opens}`;
-}
-
 function ProvidersRailLayout({
+  request,
   providers,
   profileRecordsEnvironmentId,
   hostId,
   isSelectedHostLocal,
 }: {
+  readonly request: ProviderRequest | null;
   readonly providers: readonly ProviderListState[];
   readonly profileRecordsEnvironmentId: string | undefined;
   readonly hostId: string | null;
@@ -831,23 +802,12 @@ function ProvidersRailLayout({
     [providers],
   );
   const [initialFocus, setInitialFocus] = useState(() => {
-    const focus = useProvidersFocusStore.getState();
-    // The intent is consumed only by the rail of the host it NAMES. A profile
-    // deep link whose target is unreachable never mounts a rail
-    // there, so the harness / profile / sign-in halves stay armed; without
-    // this check the next reachable host the user picked consumed them and
-    // could start an automatic sign-in on that machine whenever the same
-    // profile id existed. `null` target = "no host in particular".
-    if (
-      focus.focusTargetHostId !== null &&
-      focus.focusTargetHostId !== hostId
-    ) {
-      return { harnessId: null, profileId: null, startSignIn: false };
-    }
+    const focus =
+      request?.hostId === null || request?.hostId === hostId ? request : null;
     return {
-      harnessId: focus.focusHarnessId,
-      profileId: focus.focusProfileId,
-      startSignIn: focus.startSignIn,
+      harnessId: focus?.harnessId ?? null,
+      profileId: focus?.profileId ?? null,
+      startSignIn: focus?.startSignIn === true,
     };
   });
   const onInitialSignInOpened = useCallback(() => {
@@ -855,10 +815,6 @@ function ProvidersRailLayout({
       focus.startSignIn ? { ...focus, startSignIn: false } : focus,
     );
   }, []);
-  // A deep-link entry point (e.g. the model picker's "Add API key" CTA) can ask
-  // the panel to open on a specific provider (and optional tab) via the focus
-  // store. Read both once for the initial selection, then clear so a later
-  // manual open starts on the first provider / first tab again.
   const resumedAttempt =
     initialFocus.harnessId === null ? localSignIn?.attempt : null;
   const initialHarnessId = resumedAttempt
@@ -870,15 +826,6 @@ function ProvidersRailLayout({
   const active =
     orderedProviders.find((p) => p.providerId === activeId) ??
     orderedProviders[0];
-  // Same provider id as `activeId` above, deliberately: the default tab is now
-  // provider-dependent (account → usage → …), so deriving it from the rail's
-  // first provider lands the deep link on the wrong tab. The "Add API key" CTA
-  // sets `focusHarnessId` with no `focusTab`; with a first provider defaulting
-  // to `usage`, a focused provider that also supports `usage` would keep
-  // "Profiles & Limits" instead of opening its own first tab, "Account" — the
-  // one field the CTA exists to reach. When the deep link is not consumed (no
-  // focus, or a different host) `initialFocus.harnessId` is already null, so
-  // this stays the rail's first provider.
   // Whether the Permissions tab is drawn at all: only a host that supports
   // auto mode has a judge to name. Every provider gets the tab then - the
   // section inside decides between a switch, a read-only line and the
@@ -930,20 +877,18 @@ function ProvidersRailLayout({
     initialActiveTab(
       active,
       permissionsTab,
-      resumedAttempt?.tab,
+      profileFocus === null ? resumedAttempt?.tab : request?.tab,
       startProfileSignIn,
     ),
   );
-  useEffect(() => {
-    const store = useProvidersFocusStore.getState();
-    store.clearFocusHarnessId();
-    store.clearFocusTab();
-  }, []);
   const resolvedTab = resolveTabForProvider(active, activeTab, permissionsTab);
 
+  const leaveDestination = (): void => {
+    setInitialFocus({ harnessId: null, profileId: null, startSignIn: false });
+  };
   const onSelectProvider = (providerId: ProviderId): void => {
     if (providerId !== active.providerId) localSignIn?.close();
-    setInitialFocus({ harnessId: null, profileId: null, startSignIn: false });
+    leaveDestination();
     setActiveId(providerId);
     const next =
       orderedProviders.find((p) => p.providerId === providerId) ??
@@ -963,7 +908,8 @@ function ProvidersRailLayout({
       onSelect={onSelectProvider}
       phone={{
         revealKey: initialFocus.harnessId === null ? null : 0,
-        onReopen: () => undefined,
+        onReopen: leaveDestination,
+        onBack: leaveDestination,
       }}
     >
       <ProviderDetail
@@ -972,7 +918,10 @@ function ProvidersRailLayout({
         providers={orderedProviders}
         profileRecordsEnvironmentId={profileRecordsEnvironmentId}
         activeTab={resolvedTab}
-        onActiveTabChange={setActiveTab}
+        onActiveTabChange={(tab) => {
+          leaveDestination();
+          setActiveTab(tab);
+        }}
         hostId={hostId}
         isSelectedHostLocal={isSelectedHostLocal}
         initialProfileId={profileFocus?.profileId ?? null}
@@ -1029,18 +978,6 @@ interface ScopedLocalSignInContextValue {
 const ScopedLocalSignInContext =
   createContext<ScopedLocalSignInContextValue | null>(null);
 
-function scopedLocalSignInMatchesFocus(
-  attempt: ScopedLocalSignInAttempt,
-  focusTargetHostId: string | null,
-  focusHarnessId: GuiHarnessId | null,
-): boolean {
-  return (
-    (focusTargetHostId === null || focusTargetHostId === attempt.hostId) &&
-    (focusHarnessId === null ||
-      focusHarnessId === providerIdToGuiHarnessId(attempt.state.providerId))
-  );
-}
-
 function ScopedLocalSignInOwner(props: {
   readonly scope: HostScope;
   readonly children: ReactNode;
@@ -1052,18 +989,15 @@ function ScopedLocalSignInOwner(props: {
   const selectedHostId = pick.kind === "local" ? pick.hostId : scope.hostId;
   const scopeUsable =
     isHostScopeUsable(scope.status) && !hostScopeNeedsUpdate(scope.host);
-  const focusTargetHostId = useProvidersFocusStore(
-    (state) => state.focusTargetHostId,
-  );
-  const focusHarnessId = useProvidersFocusStore(
-    (state) => state.focusHarnessId,
+  const replacing = useSettingsHostScopeStore(
+    (s) => s.providerRequest !== null,
   );
   const [attempt, setAttempt] = useState<ScopedLocalSignInAttempt | null>(null);
   const active =
     attempt !== null &&
     scope.status !== "vanished" &&
     attempt.hostId === selectedHostId &&
-    scopedLocalSignInMatchesFocus(attempt, focusTargetHostId, focusHarnessId)
+    !replacing
       ? attempt
       : null;
   if (active !== attempt) setAttempt(null);
@@ -1108,13 +1042,12 @@ function scopedLocalSignInSelectionIsCurrent(
   attempt: ScopedLocalSignInAttempt,
 ): boolean {
   const pick = readEnvironmentPickSnapshot();
-  const { pendingHostId } = useSettingsHostScopeStore.getState();
-  const { focusTargetHostId, focusHarnessId } =
-    useProvidersFocusStore.getState();
+  const { pendingHostId, providerRequest } =
+    useSettingsHostScopeStore.getState();
   return (
     environmentPickValue(pick) === attempt.pickValue &&
     (pendingHostId === null || pendingHostId === attempt.hostId) &&
-    scopedLocalSignInMatchesFocus(attempt, focusTargetHostId, focusHarnessId) &&
+    providerRequest === null &&
     (pick.kind === "local" ||
       readEffectiveHostIdSnapshot() === attempt.servingHostId)
   );

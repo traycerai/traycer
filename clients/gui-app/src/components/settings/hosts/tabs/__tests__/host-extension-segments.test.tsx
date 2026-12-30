@@ -507,7 +507,7 @@ describe("host extension segments", () => {
     const conflict = "Changed by another member a moment ago";
     expect(await screen.findByText(conflict)).toBeTruthy();
     expect(toggle.getAttribute("aria-checked")).toBe("true");
-    await user.click(screen.getByRole("button", { name: "Use default" }));
+    await user.click(screen.getByRole("button", { name: /^Use .+’s$/ }));
     await user.click(
       await screen.findByRole("button", { name: "Turn on for Mock Mac" }),
     );
@@ -911,7 +911,7 @@ describe("host connector status words", () => {
     });
     expect(await within(row).findByText("Disabled")).toBeTruthy();
 
-    await user.click(within(row).getByRole("button", { name: "Use default" }));
+    await user.click(within(row).getByRole("button", { name: /^Use .+’s$/ }));
     await user.click(
       await screen.findByRole("button", { name: "Turn on for Mock Mac" }),
     );
@@ -1056,11 +1056,17 @@ describe("host connector status words", () => {
       revision: "1",
       updatedAt: "2026-12-22T00:00:00.000Z",
     };
+    const providerConfigured: HostOverrideRow = {
+      ...hostAdded,
+      key: "claude:provider-added",
+      value: { transport: "stdio", command: "provider-cmd", enabled: true },
+      origin: "provider_config",
+    };
 
     const view = render(
       <HostConnectorsSegment
         {...emptySegmentProps()}
-        overrides={[hostAdded]}
+        overrides={[hostAdded, providerConfigured]}
       />,
       { wrapper: harness.Wrapper },
     );
@@ -1071,6 +1077,7 @@ describe("host connector status words", () => {
       "oauth-headers",
       "oauth-token",
       "local-added",
+      "provider-added",
     ]) {
       const row = await waitFor(() => connectorRowByName(label));
       await waitFor(() => {
@@ -1078,11 +1085,18 @@ describe("host connector status words", () => {
       });
     }
 
+    const providerRow = connectorRowByName("provider-added");
+    expect(within(providerRow).getByText("From Claude Code")).toBeTruthy();
+    expect(providerRow.hasAttribute("data-host-override-row")).toBe(false);
+    expect(
+      within(providerRow).getByRole("button", { name: "Remove" }),
+    ).toBeTruthy();
+
     view.rerender(
       <HostConnectorsSegment
         {...emptySegmentProps()}
         environmentId={null}
-        overrides={[hostAdded]}
+        overrides={[hostAdded, providerConfigured]}
       />,
     );
     const personalRow = connectorRowByName("local-added");
