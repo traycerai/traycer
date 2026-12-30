@@ -76,6 +76,7 @@ const screen = query.get("screen");
 const longTable = screen === null && !query.has("connectors");
 const team = screen === "15" || longTable;
 const local = screen === "16";
+const leavingTeam = screen === "team-to-local";
 
 function machineConnector(
   harnessId: string,
@@ -93,18 +94,32 @@ function machineConnector(
   };
 }
 
+function sourceBinding() {
+  if (leavingTeam)
+    return {
+      bindingKind: "team" as const,
+      environmentId: TEST_TEAM_A_ENV_ID,
+      teamId: TEST_TEAM_A_ID,
+    };
+  if (local || team)
+    return {
+      bindingKind: "personal" as const,
+      environmentId: TEST_PERSONAL_ENV_ID,
+      teamId: null,
+    };
+  return { bindingKind: "local" as const, environmentId: null, teamId: null };
+}
+
 function example(
   hostName: string,
   declarative: Partial<HostEffectiveDeclarativeSettings>,
   destSnapshot: MoveCloudEnvironmentSnapshot | null,
 ): MoveReview {
-  const bindingKind = local || team ? "personal" : "local";
+  const sourceLabel = leavingTeam ? "Orchard" : "Personal";
   const sourceSnapshot = makeEffectiveSnapshot({
     hostId: TEST_HOST_ID,
-    hostOs: "macos",
-    bindingKind,
-    environmentId: bindingKind === "personal" ? TEST_PERSONAL_ENV_ID : null,
-    teamId: null,
+    hostOs: leavingTeam ? "linux" : "macos",
+    ...sourceBinding(),
     declarative,
     detectedPathVersions: {},
     nativeMcpServers: local
@@ -114,6 +129,7 @@ function example(
   let direction: MoveDirection = "local_to_personal";
   if (local) direction = "personal_to_local";
   if (team) direction = "personal_to_team";
+  if (leavingTeam) direction = "team_to_local";
   const { response: plan } = buildServerMovePlanResponse({
     planIndex: 1,
     hostId: TEST_HOST_ID,
@@ -121,8 +137,9 @@ function example(
     sourceHostOs: sourceSnapshot.hostOs,
     direction,
     sourceEnvironmentId: sourceSnapshot.environmentId,
-    sourceEnvironmentLabel: bindingKind === "personal" ? "Personal" : null,
-    sourceTeamId: null,
+    sourceEnvironmentLabel:
+      sourceSnapshot.bindingKind === "local" ? null : sourceLabel,
+    sourceTeamId: sourceSnapshot.teamId ?? null,
     sourceSnapshot,
     destSnapshot,
     storedSourceTeamSnapshot: null,
@@ -133,7 +150,7 @@ function example(
   return buildMoveReview({
     plan,
     hostName,
-    sourceLabel: "Personal",
+    sourceLabel,
     snapshot: sourceSnapshot,
     destination: destSnapshot === null ? { kind: "local" } : destSnapshot,
   });
@@ -249,6 +266,25 @@ function fixtureReview(): MoveReview {
     path: null,
     pinnedVersion: null,
   } as const;
+  if (leavingTeam) {
+    return example(
+      "Atlas",
+      {
+        providerEnabled: { claude: true, codex: true, droid: false },
+        cliSelections: {
+          claude: installed,
+          codex: installed,
+          droid: {
+            selection: "custom",
+            path: "/usr/bin/true",
+            pinnedVersion: null,
+          },
+        },
+        variables: { MOVE_TEAM: "sample" },
+      },
+      null,
+    );
+  }
   const connectors = ["computer-use", "node_repl"].map((name) =>
     machineConnector("codex", name, "native_config"),
   );
@@ -331,7 +367,7 @@ export function WindowFixture() {
           ) : null
         }
         footerWarning={team ? <TeamTransferWarning /> : null}
-        onBack={team || local ? () => undefined : null}
+        onBack={team || local || leavingTeam ? () => undefined : null}
         onClose={() => undefined}
         onConfirm={() => undefined}
       />

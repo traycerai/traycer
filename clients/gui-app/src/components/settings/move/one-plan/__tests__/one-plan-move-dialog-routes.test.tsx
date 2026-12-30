@@ -558,7 +558,7 @@ afterEach(() => {
 });
 
 describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
-  it("shows OpenCode key loss and a bare provider when personal_to_team turns it on", async () => {
+  it("shows OpenCode key loss without preserving a lost connection when personal_to_team turns it on", async () => {
     mountRoutesDialog({
       snapshot: makeEffectiveSnapshot({
         hostId: TEST_HOST_ID,
@@ -623,7 +623,6 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         ["OpenCode", "Off", "On"],
         ["OpenCode · OPENAI_API_KEY", "•••", "Not in Alpha"],
       ],
-      ["Stays the same on this Mac", ["OpenCode", "OpenAI"]],
     ]);
   });
 
@@ -672,7 +671,15 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
           environmentId: TEST_TEAM_A_ENV_ID,
           label: "Alpha",
           teamId: TEST_TEAM_A_ID,
-          items,
+          items: [
+            {
+              kind: "provider_enabled",
+              key: "opencode",
+              os: "any",
+              value: { enabled: true },
+            },
+            ...items,
+          ],
         }),
         storedSourceTeamSnapshot: null,
         environments: [
@@ -703,6 +710,12 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         ["Setting", "Now", "After the move"],
         ["OPENAI_API_KEY", "•••", after],
       ]);
+      if (!destinationValue) {
+        expect(
+          within(body).queryByTestId("one-plan-move-section-stay"),
+        ).toBeNull();
+        return;
+      }
       const stay = within(body).getByTestId("one-plan-move-section-stay");
       const opencode = within(stay).getByTestId("move-group-opencode");
       expect(within(opencode).getByRole("listitem").textContent).toBe("OpenAI");
@@ -1683,6 +1696,15 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         providerAccounts: [
           { harnessId: "claude", label: "Team seat", shared: true },
         ],
+        cliSelections: {
+          claude: { selection: "path", path: null, pinnedVersion: null },
+          codex: { selection: "bundled", path: null, pinnedVersion: "1.2.3" },
+          droid: {
+            selection: "path",
+            path: "/opt/droid-cli",
+            pinnedVersion: null,
+          },
+        },
         variables: { TEAM_TOKEN_NAME: "prod" },
         shell: { path: "/bin/bash", args: [] },
         mcpServers: [
@@ -1755,8 +1777,17 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       ["Who can reach this computer", "Members of Alpha→Only you"],
       [
         "Removed from this Mac",
-        ["Claude Code", "Account: Team seat"],
-        ["Codex", "Connectors: team-on, team-off (off)"],
+        [
+          "Claude Code",
+          "Account: Team seat",
+          "No longer uses the Claude Code installed on this Mac",
+        ],
+        [
+          "Codex",
+          "No longer uses version 1.2.3",
+          "Connectors: team-on, team-off (off)",
+        ],
+        ["Droid", "No longer uses /opt/droid-cli"],
         ["Variables", "TEAM_TOKEN_NAME"],
         ["Shell", "/bin/bash"],
         ["Connectors", "shared-removed"],
@@ -2671,7 +2702,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     ).toBeTruthy();
   });
 
-  it("keeps mixed connector states and shows only the toggle for an OpenCode connection switched off by a team", async () => {
+  it("keeps mixed connector states and shows the lost key alongside the OpenCode toggle", async () => {
     const snapshot = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,
       hostOs: "macos",
@@ -2714,7 +2745,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
             name: "wiki",
             transport: "http",
             url: "https://wiki.example",
-            enabledByHarness: { codex: false },
+            enabledByHarness: { claude: true, codex: false },
           },
           {
             scope: "machine_only",
@@ -2833,6 +2864,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         ["Cursor", "Off", "On"],
         ["TEAM_REPLACED_ONE", "local-1", "team-1"],
         ["TEAM_REPLACED_TWO", "local-2", "team-2"],
+        ["OpenCode · OPENAI_API_KEY", "•••", "Not in Alpha"],
         ["Cursor · REGION", "local", "team"],
         ["Antigravity CLI", "PATH", "Managed"],
       ],

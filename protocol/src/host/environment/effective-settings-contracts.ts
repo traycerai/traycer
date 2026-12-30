@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { defineRpcContract } from "@traycer/protocol/framework/index";
+import {
+  defineRpcContract,
+  defineUpgradePath,
+} from "@traycer/protocol/framework/index";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
   canonicalJsonSha256,
@@ -8,7 +11,7 @@ import {
 import { HOST_OS_VALUES } from "@traycer/protocol/host/environment/host-os";
 
 /**
- * `host.effectiveSettings.read@1.0` — fast disk + in-memory cache read of what
+ * `host.effectiveSettings.read` — fast disk + in-memory cache read of what
  * this host effectively uses right now, split cleanly into:
  *
  * - `declarative`: hashed into `snapshotHash` (provider On/Off, CLI selections/
@@ -306,24 +309,52 @@ export const hostEffectiveSettingsSnapshotSchemaV10 = lazySchema(() =>
     overrideRevision: z.string().min(1).nullable(),
     snapshotHash: sha256HexSchema,
     declarative: hostEffectiveDeclarativeSettingsSchema,
-    telemetry: hostEffectiveTelemetrySchema,
+    // Keep the released 1.0 response independent of later probe fields.
+    telemetry: hostEffectiveTelemetrySchema.pick({
+      detectedVersions: true,
+      detectedPathVersions: true,
+      accountLabels: true,
+      probedAt: true,
+      probeTimestamps: true,
+    }),
   }),
 );
 export type HostEffectiveSettingsSnapshotV10 = z.infer<
   typeof hostEffectiveSettingsSnapshotSchemaV10
 >;
-export type HostEffectiveSettingsSnapshot = HostEffectiveSettingsSnapshotV10;
-
-export const hostEffectiveSettingsReadResponseSchema =
-  hostEffectiveSettingsSnapshotSchemaV10;
-export type HostEffectiveSettingsReadResponse =
-  HostEffectiveSettingsSnapshotV10;
-
 export const hostEffectiveSettingsReadV10 = defineRpcContract({
   method: "host.effectiveSettings.read",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: hostEffectiveSettingsReadRequestSchema,
   responseSchema: hostEffectiveSettingsSnapshotSchemaV10,
+});
+
+/** 1.1 adds optional move telemetry. Absence on older hosts means unknown. */
+export const hostEffectiveSettingsReadResponseSchema = lazySchema(() =>
+  hostEffectiveSettingsSnapshotSchemaV10.extend({
+    telemetry: hostEffectiveTelemetrySchema,
+  }),
+);
+export type HostEffectiveSettingsReadResponse = z.infer<
+  typeof hostEffectiveSettingsReadResponseSchema
+>;
+export type HostEffectiveSettingsSnapshot = HostEffectiveSettingsReadResponse;
+
+export const hostEffectiveSettingsReadV11 = defineRpcContract({
+  method: "host.effectiveSettings.read",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: hostEffectiveSettingsReadRequestSchema,
+  responseSchema: hostEffectiveSettingsReadResponseSchema,
+});
+
+export const hostEffectiveSettingsReadUpgradeV10ToV11 = defineUpgradePath<
+  typeof hostEffectiveSettingsReadV10,
+  typeof hostEffectiveSettingsReadV11
+>({
+  from: hostEffectiveSettingsReadV10.schemaVersion,
+  to: hostEffectiveSettingsReadV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 /** Locale-independent UTF-16 code-unit string comparator. */

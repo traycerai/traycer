@@ -274,7 +274,7 @@ export function mountShell(
     | { readonly providers: Parameters<typeof mountWindowHost>[0] }
     | undefined,
 ): {
-  readonly reviewMove: (route: ReviewRoute) => void;
+  readonly reviewMove: (route: ReviewRoute, keepVariable: boolean) => void;
   readonly holdReturningBinding: () => {
     requested: () => boolean;
     release: () => void;
@@ -340,6 +340,8 @@ export function mountShell(
   let returningBinding: Deferred | null = null;
   let returningReads = 0;
   let review: ReviewRoute = "personal_to_team";
+  let personalOverrideMove = false;
+  let personalOverrideCommitted = false;
   let stale = false;
   const snapshot = () =>
     makeEffectiveSnapshot({
@@ -369,6 +371,15 @@ export function mountShell(
       machine.restart = deferred();
       if (review === "team_to_personal") {
         members.set(PERSONAL_ENV, [WINDOW_HOST_ID, OTHER_HOST_ID]);
+        if (personalOverrideMove) {
+          personalOverrideCommitted = true;
+          return {
+            outcome: "completed",
+            newEnvironmentId: PERSONAL_ENV,
+            newSharingGeneration: 3,
+            profileResults: [],
+          };
+        }
         return {
           outcome: "conflict",
           reason: "owed",
@@ -428,6 +439,23 @@ export function mountShell(
     () => jsonEnvironmentAnswer({ overrides: [] }),
   );
   harness.cloudResponses.set(
+    `GET /api/v3/environments/${PERSONAL_ENV}/host-overrides/summary`,
+    () =>
+      jsonEnvironmentAnswer({
+        hosts: personalOverrideCommitted
+          ? [
+              {
+                hostId: WINDOW_HOST_ID,
+                overrideRevision: "2",
+                entries: [
+                  { kind: "variable", key: "SOURCE", effectiveEnvOs: "any" },
+                ],
+              },
+            ]
+          : [],
+      }),
+  );
+  harness.cloudResponses.set(
     `GET /api/v3/environments/${PERSONAL_ENV}/items`,
     () => jsonEnvironmentAnswer({ items: [] }),
   );
@@ -442,8 +470,10 @@ export function mountShell(
       onTestFinished(hold.resolve);
       return { requested: () => returningReads > 0, release: hold.resolve };
     },
-    reviewMove: (route) => {
+    reviewMove: (route, keepVariable) => {
       review = route;
+      personalOverrideMove = keepVariable;
+      personalOverrideCommitted = false;
       // The owner and membership can change before the host returns its
       // next binding. Keep that cached source through the keyed page remount.
       harness.queryClient.setDefaultOptions({
@@ -497,7 +527,20 @@ export function mountShell(
               storedSourceTeamSnapshot: null,
               destSnapshot:
                 route === "team_to_personal"
-                  ? makeCloudSnapshot({ environmentId: PERSONAL_ENV })
+                  ? makeCloudSnapshot({
+                      environmentId: PERSONAL_ENV,
+                      hostCount: personalOverrideMove ? 1 : 0,
+                      items: personalOverrideMove
+                        ? [
+                            {
+                              kind: "variable",
+                              key: "SOURCE",
+                              os: "any",
+                              value: { value: "different" },
+                            },
+                          ]
+                        : [],
+                    })
                   : makeCloudSnapshot({
                       kind: "team",
                       teamId: TEST_TEAM_B_ID,

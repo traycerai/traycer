@@ -326,3 +326,22 @@ test("move footer note keeps a consistent computed size and remains the dialog d
   }
   expect(new Set(fontSizes).size).toBe(1);
 });
+
+test("leaving a team lists the installed and custom CLIs the computer stops using", async ({
+  page,
+}) => {
+  await page.goto(`${fixture("one-plan-move")}?screen=team-to-local`);
+  const removed = page.getByTestId("one-plan-move-section-depart");
+  await expect(
+    removed.getByText("Removed from this computer", { exact: true }),
+  ).toBeVisible();
+  for (const cli of [
+    "the Claude Code installed on this computer",
+    "the Codex installed on this computer",
+    "/usr/bin/true",
+  ]) {
+    await expect(
+      removed.getByText(`No longer uses ${cli}`, { exact: true }),
+    ).toBeVisible();
+  }
+});

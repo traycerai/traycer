@@ -39,6 +39,7 @@ import {
   WINDOW_HOST_ID,
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import {
@@ -48,6 +49,44 @@ import {
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 describe("Settings after the window's computer moved out of a team", () => {
+  it("shows the committed Personal host override in Variables & shells without reopening Overview", async () => {
+    const { tree, reviewMove, harness } = mountShell(() => 2);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    saveTeamPick();
+    reviewMove("team_to_personal", true);
+    const key = hostOverrideQueryKeys.summary(PERSONAL_ENV, "user-me");
+    harness.queryClient.setQueryDefaults(key, { staleTime: Infinity });
+    harness.queryClient.setQueryData(key, []);
+    render(tree());
+    await showsMac("source Overview");
+    const variables = await findSettingsElement("host-settings-link-variables");
+    expect(variables.textContent).not.toContain("Own settings");
+
+    act(() =>
+      useOnePlanMoveStore.getState().open({
+        hostId: WINDOW_HOST_ID,
+        from: "team",
+        to: { kind: "personal" },
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole("radio", { name: /Keep this Mac's/u }),
+    );
+    fireEvent.click(await findSettingsElement("one-plan-move-confirm"));
+    await waitFor(() =>
+      expect(useOnePlanMoveStore.getState().request).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("host-settings-link-variables")?.textContent,
+      ).toContain("Own settings"),
+    );
+    expect(variables.isConnected).toBe(false);
+  });
+
   it.each<{
     readonly name: string;
     readonly destination: MoveDestination;
@@ -222,7 +261,7 @@ describe("Settings after the window's computer moved out of a team", () => {
         members.set(TEAM_ID, []);
         members.set(PERSONAL_ENV, [WINDOW_HOST_ID, OTHER_HOST_ID]);
       } else saveTeamPick();
-      reviewMove(route);
+      reviewMove(route, false);
       render(tree());
       await showsMac("source Overview");
       if (from === "personal") {
