@@ -964,6 +964,8 @@ function rowLine(
   slack: SlackStanding,
   usedBy: ConnectorBots | null,
 ): StandingLine | null {
+  if (page.disconnectingKey === listing.key)
+    return { tone: "waiting", line: "Disconnecting" };
   const need = shownNeed(listing);
   if (need !== null) return linearStandingLine(need, personal);
   if (listing.jiraWait !== null)
