@@ -1426,8 +1426,9 @@ describe("a card whose draft a blocker has parked", () => {
       expect(openDraftId()).toBe("draft-x");
     });
 
-    it("still asks about a press on the frame when only the guest's own document carries the mark", () => {
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    // A page cannot mark itself as an opener, which would keep a draft open at
+    // every press inside it.
+    it("closes an empty draft at a press on the frame when only the guest's own document carries the mark", () => {
       render(pane(null));
       fireEvent.click(screen.getByRole("button", { name: "Expand" }));
       const frame = frameElement();
@@ -1447,11 +1448,11 @@ describe("a card whose draft a blocker has parked", () => {
           retargeted: false,
         }),
       );
-      typeIntoEditor(composerEditorAt(0), "unsent words");
+      expect(openDraftId()).toBe("draft-x");
 
       pressInFrame();
 
-      expect(confirm).toHaveBeenCalledExactlyOnceWith(DISCARD_QUESTION);
+      expect(openDraftId()).toBeUndefined();
     });
   });
 

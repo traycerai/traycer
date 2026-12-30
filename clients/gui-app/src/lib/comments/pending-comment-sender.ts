@@ -315,7 +315,7 @@ export async function savePendingComment(
     !commentOriginStands(origin) ||
     peer === null ||
     author === null ||
-    draft.submission !== undefined ||
+    draft.submissions !== undefined ||
     draft.insertedId !== undefined
   )
     return null;
@@ -365,7 +365,7 @@ export async function savePendingComment(
       },
     },
     // As it was picked: by the time Edit opens it, the page has lost the id.
-    draft: { ...draft, content, selectAgain: undefined },
+    draft: { ...draft, content, elementLost: undefined },
     status: { state: "saving" },
   });
   const delivery: Delivery = {

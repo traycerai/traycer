@@ -28,6 +28,11 @@ export type CommentedAway =
 
 export type CommentedWhere = CommentedPlace | CommentedAway;
 
+/** Whether the reader has the page or board in front that the subject is on. */
+export function isAtElement(where: CommentedWhere): boolean {
+  return where !== "another-page" && where !== "not-shown";
+}
+
 /** The view a comment is written in, as far as the comment's box needs it. */
 export interface CommentedSurface {
   /** What the box stays inside. */
@@ -47,6 +52,11 @@ export interface CommentedSurface {
   readonly bringIntoView: (draft: AnchoredCommentDraft) => void;
   /** Takes a wheel turned over the box, where the view moves under it. */
   readonly takeWheel?: (event: WheelEvent) => void;
+  /**
+   * Uses an Escape pressed outside the box, as on the tab of its tile, for
+   * something closer to undo there. `false` leaves it to the box.
+   */
+  readonly takeEscape?: () => boolean;
 }
 
 type Pane = { readonly current: HTMLElement | null };
