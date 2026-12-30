@@ -52,7 +52,10 @@ import {
   userMessage,
   snapshot as windowedSnapshot,
 } from "@/stores/chats/__tests__/held-records-host-fixture";
-import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
+import {
+  keepUnsentMessage,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
 import {
   readComposerDraftSnapshot,
   useComposerDraftStore,
@@ -800,6 +803,47 @@ describe("a spoken send", () => {
     return lastSend();
   }
 
+  function expectOnlyTypedCheckAfterRestart(frame: SendFrame): void {
+    act(() => harness.handle.dispose());
+    const spokenId = frame.messageId;
+    const { messages, unsavedIds } = useUnsentMessageStore.getState();
+    const { spoken, ...row } = messages[spokenId];
+    expect(spoken).toBe(true);
+    expect(row.unconfirmedActionId).toBe(frame.clientActionId);
+    expect(row.reason).toBeNull();
+    expect(row.editing).toBeUndefined();
+    expect(unsavedIds.has(spokenId)).toBe(false);
+
+    // The two saved offers differ only in identity and the speech flag.
+    const typedId = `${spokenId}-typed-control`;
+    const typedActionId = `${spokenId}-typed-action`;
+    expect(
+      keepUnsentMessage({
+        ...row,
+        messageId: typedId,
+        unconfirmedActionId: typedActionId,
+      }),
+    ).toBe(true);
+    harness = createLegacyChatSessionHarness(IDENTITY);
+    harness.enableSendCheck?.();
+    snapshot({ status: "idle", items: [] });
+    expect(harness.handle.store.getState().pendingActions).toEqual({});
+    expect(harness.handle.store.getState().pendingUserMessages).toEqual([]);
+
+    const hook = mountUnsent(true);
+    expect(hook.result.current.ids).toHaveLength(2);
+    expect(hook.result.current.ids).toEqual(
+      expect.arrayContaining([spokenId, typedId]),
+    );
+    expect(offerFor(hook, spokenId).reason).toBeNull();
+    expect(offerFor(hook, typedId).reason).toBeNull();
+    const checks = harness.sent.filter((entry) => entry.kind === "checkSend");
+    expect(checks).toHaveLength(1);
+    expect(checks[0]).toMatchObject({
+      target: { messageId: typedId, clientActionId: typedActionId },
+    });
+  }
+
   it("records the id for a spoken message dispatched after reconnect", () => {
     const frame = sendKeptWords();
     expect(savedAtDispatch.get(frame.clientActionId)).toContain(
@@ -811,9 +855,7 @@ describe("a spoken send", () => {
       spoken: true,
       unconfirmedActionId: frame.clientActionId,
     });
-    expect(harness.sent.filter((entry) => entry.kind === "checkSend")).toEqual(
-      [],
-    );
+    expectOnlyTypedCheckAfterRestart(frame);
   });
 
   it("saves a spoken retry id before dispatch and keeps it through the ack and session end", async () => {
@@ -837,11 +879,8 @@ describe("a spoken send", () => {
     };
     expect(saved()).toMatchObject(expected);
     cleanup();
-    harness.handle.dispose();
+    expectOnlyTypedCheckAfterRestart(frame);
     expect(saved()).toMatchObject(expected);
-    expect(harness.sent.filter((entry) => entry.kind === "checkSend")).toEqual(
-      [],
-    );
   });
 
   it("sends words kept while a held connection was down when it goes on, with no new snapshot", () => {
