@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { boxOf, fixture } from "./support/fixtures.ts";
+import { boxOf, fixture, waitForFiniteAnimations } from "./support/fixtures.ts";
 
 test("long move reviews scroll between fixed controls within the safe viewport", async ({
   page,
@@ -57,29 +57,119 @@ test("long move reviews scroll between fixed controls within the safe viewport",
   }
 });
 
-test("a host with many connectors lists each once, folded until opened", async ({
+test("a Personal review keeps provider lines together, below the provider on a phone", async ({
   page,
 }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(`${fixture("one-plan-move")}?screen=3`);
+  const dialog = page.getByRole("dialog", {
+    name: "Move Studio-MacBook-Pro to Personal",
+  });
+  const shared = dialog.getByTestId("one-plan-move-section-move");
+  const stay = dialog.getByTestId("one-plan-move-section-stay");
+  await expect(dialog.getByRole("heading", { level: 3 })).toHaveText([
+    "Shared with your computers in Personal",
+    "Stays the same on this Mac",
+  ]);
+  await expect(
+    shared.getByTestId("move-group-opencode").getByRole("listitem"),
+  ).toHaveText("Turned on");
+  await expect(
+    shared.getByTestId("move-group-cursor").getByRole("listitem"),
+  ).toHaveText("Turned on");
+  const claude = stay.getByTestId("move-group-claude");
+  await expect(claude.getByRole("listitem")).toHaveText([
+    "Uses the Claude Code installed on this Mac",
+    "ANTHROPIC_API_KEY stays cleared",
+  ]);
+  await expect(
+    stay.getByTestId("move-group-codex").getByRole("listitem"),
+  ).toHaveText([
+    "Uses the Codex installed on this Mac",
+    "Connectors: node_repl, computer-use (off)",
+  ]);
+  await expect(
+    stay.getByTestId("move-group-opencode").getByRole("listitem"),
+  ).toHaveText("Connected to OpenAI");
+  await waitForFiniteAnimations(page);
+  const name = claude.getByText("Claude Code", { exact: true });
+  const details = claude.getByRole("list");
+  expect((await boxOf(details)).x).toBeGreaterThan((await boxOf(name)).x);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await waitForFiniteAnimations(page);
+  const phoneName = await boxOf(name);
+  const phoneDetails = await boxOf(details);
+  expect(phoneDetails.x).toBe(phoneName.x);
+  expect(phoneDetails.y).toBeGreaterThanOrEqual(phoneName.y + phoneName.height);
+  const bounds = await boxOf(dialog);
+  expect(bounds.y + bounds.height).toBe(844);
+  await expect(
+    dialog.getByRole("button", { name: "Move to Personal" }),
+  ).toBeInViewport({ ratio: 1 });
+});
+
+test("each provider expands and folds its own connectors", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.goto(`${fixture("one-plan-move")}?connectors=1`);
   const dialog = page.getByRole("dialog");
   const stay = dialog.getByTestId("one-plan-move-section-stay");
-  await expect(stay.getByText("30 connectors", { exact: true })).toBeVisible();
-  await expect(stay.getByText(/and 25 more$/u)).toBeVisible();
-  await expect(stay.getByText("write-changelog")).toHaveCount(0);
+  for (const [provider, label] of [
+    ["claude", "Claude Code"],
+    ["codex", "Codex"],
+    ["copilot", "Copilot"],
+    ["cursor", "Cursor"],
+    ["opencode", "OpenCode"],
+  ] as const) {
+    const group = stay.getByTestId(`move-group-${provider}`);
+    await expect(group.getByText(label, { exact: true })).toBeVisible();
+    await expect(group.getByText(/and 25 more$/u)).toBeVisible();
+    await expect(
+      group.getByText("write-changelog", { exact: true }),
+    ).toHaveCount(0);
 
-  const folded = await boxOf(stay);
-  await stay.getByRole("button", { name: "Show all 30" }).click();
-  const last = stay.getByText("write-changelog", { exact: true });
-  await expect(last).toHaveCount(1);
-  await last.scrollIntoViewIfNeeded();
-  await expect(last).toBeInViewport({ ratio: 1 });
-  // The list scrolls inside its card instead of growing by its whole height.
-  expect((await boxOf(stay)).height - folded.height).toBeLessThan(270);
+    const folded = await boxOf(stay);
+    await group.getByRole("button", { name: "Show all" }).click();
+    const last = group.getByText("write-changelog", { exact: true });
+    await expect(last).toHaveCount(1);
+    await last.scrollIntoViewIfNeeded();
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await expect(
+      group.getByRole("button", { name: "Show less" }),
+    ).toBeVisible();
+    expect((await boxOf(stay)).height - folded.height).toBeLessThan(270);
+    await expect(
+      dialog.getByRole("button", { name: "Move to Personal" }),
+    ).toBeInViewport({ ratio: 1 });
+    await group.getByRole("button", { name: "Show less" }).click();
+    await expect(last).toHaveCount(0);
+  }
+});
+
+test("choice variables are named radio groups and respond to keyboard input", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto(`${fixture("one-plan-move")}?screen=4`);
+  const dialog = page.getByRole("dialog", {
+    name: "Move Work-MacBook to Personal",
+  });
+  const nodeOptions = dialog.getByRole("radiogroup", { name: "NODE_OPTIONS" });
+  const ghHost = dialog.getByRole("radiogroup", { name: "GH_HOST" });
+  await expect(nodeOptions).toBeVisible();
+  await expect(ghHost).toBeVisible();
+  const personal = nodeOptions.getByRole("radio", { name: /Use Personal's/u });
+  const keep = nodeOptions.getByRole("radio", { name: /Keep this Mac's/u });
+  await personal.focus();
+  await expect(personal).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(keep).toBeChecked();
+  await page.keyboard.press("Tab");
+  const next = ghHost.getByRole("radio", { name: /Use Personal's/u });
+  await expect(next).toBeFocused();
+  await expect(next).toBeChecked();
+  await page.keyboard.press("ArrowDown");
   await expect(
-    dialog.getByRole("button", { name: "Move to Personal" }),
-  ).toBeInViewport({ ratio: 1 });
-
-  await stay.getByRole("button", { name: "Hide list" }).click();
-  await expect(last).toHaveCount(0);
+    ghHost.getByRole("radio", { name: /Keep this Mac's/u }),
+  ).toBeChecked();
+  await expect(keep).toBeChecked();
 });

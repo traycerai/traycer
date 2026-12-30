@@ -61,6 +61,7 @@ import {
 } from "@/components/settings/move/one-plan/move-placement";
 import {
   buildMoveReview,
+  choosableRows,
   destinationLabel,
   personalMoveIntro,
   plannedMoveCount,
@@ -164,7 +165,7 @@ const EMPTY_ENV_LIST_PARAMS = {};
 /**
  * The unified one-plan move dialog ("Move to Personal…" / "Move to…"),
  * mounted once app-wide in `EnvironmentSheetsHost`. Every route renders the
- * rows authn's `move-plan` returned and confirms only that plan's id and hash.
+ * rows authn's `move-plan` returned and confirms that reading with the person's choices.
  */
 export function OnePlanMoveDialog(): ReactNode {
   const request = useOnePlanMoveStore((state) => state.request);
@@ -877,6 +878,49 @@ function placementFenceOf(
   return ambiguousPlacement === null ? null : ambiguousPlacement.fence;
 }
 
+// The session is keyed by opening, computer, direction and destination. Keep
+// picks through a refetch only for the same *unmasked* pair on the new plan.
+function useKeptRows(reading: OnePlanMoveReading | undefined) {
+  const [selection, setSelection] = useState<{
+    reading: OnePlanMoveReading | undefined;
+    ids: ReadonlySet<string>;
+  }>({ reading, ids: new Set() });
+  if (reading !== undefined && selection.reading !== reading) {
+    const previous = selection.reading?.plan;
+    const ids = new Set<string>();
+    if (
+      previous &&
+      previous.targetEnvironmentId === reading.plan.targetEnvironmentId &&
+      previous.targetTeamId === reading.plan.targetTeamId
+    ) {
+      const old = new Map(choosableRows(previous).map((row) => [row.id, row]));
+      for (const row of choosableRows(reading.plan)) {
+        const prior = old.get(row.id);
+        if (
+          selection.ids.has(row.id) &&
+          prior &&
+          prior.before === row.before &&
+          prior.after === row.after
+        )
+          ids.add(row.id);
+      }
+    }
+    setSelection({ reading, ids });
+  }
+  return {
+    ids: selection.ids,
+    change: (id: string, keep: boolean) => {
+      setSelection((current) => {
+        if (current.reading !== reading) return current;
+        const ids = new Set(current.ids);
+        if (keep) ids.add(id);
+        else ids.delete(id);
+        return { reading, ids };
+      });
+    },
+  };
+}
+
 function PlannedRouteSession(props: {
   readonly request: MoveDialogRequest;
   readonly hostName: string;
@@ -940,6 +984,7 @@ function PlannedRouteSession(props: {
     opening: request.opening,
     enabled: true,
   });
+  const choices = useKeptRows(planQuery.data);
   const confirm = useOnePlanMoveConfirmMutation({
     hostId: request.hostId,
     hostVersion,
@@ -1066,6 +1111,7 @@ function PlannedRouteSession(props: {
       reading: planQuery.data,
       review: buildMoveReview({
         plan: planQuery.data.plan,
+        snapshot: planQuery.data.target.sourceSnapshot,
         hostName,
         // A Local computer uses its owner's Personal skills.
         sourceLabel:
@@ -1212,6 +1258,7 @@ function PlannedRouteSession(props: {
     void confirm
       .mutateAsync({
         reading,
+        keptRowIds: [...choices.ids],
         sourceEnvironmentId,
         profileMode,
         profileSignIns,
@@ -1291,7 +1338,7 @@ function PlannedRouteSession(props: {
         review={
           request.purpose ? { ...review, subtitle: request.purpose } : review
         }
-        destination={reviewDestination}
+        choices={choices}
         staleNotice={staleNotice}
         confirmPending={confirmPending}
         confirmDisabled={

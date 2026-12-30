@@ -45,7 +45,6 @@ import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-
 import {
   buildMoveReview,
   plannedMoveCount,
-  type MoveReviewGroup,
 } from "@/components/settings/move/one-plan/move-review-model";
 import { OnePlanMoveReviewView } from "@/components/settings/move/one-plan/one-plan-move-review";
 import { TeamTransferWarning } from "@/components/settings/move/one-plan/team-transfer-warning";
@@ -721,9 +720,7 @@ describe("Move review", () => {
               sections: [
                 {
                   kind: "replaced",
-                  heading: "Replaced by Personal",
-                  description:
-                    "Personal's values will replace these on this host.",
+                  heading: "Changes to Personal's settings",
                   rows: [
                     {
                       id: "shell",
@@ -737,7 +734,7 @@ describe("Move review", () => {
                 },
               ],
             }}
-            destination={{ kind: "personal" }}
+            choices={{ ids: new Set(), change: vi.fn() }}
             staleNotice={false}
             confirmPending
             confirmDisabled={false}
@@ -820,7 +817,7 @@ describe("Move review", () => {
     },
   );
 
-  it("counts and lists only the rows it knows from a store's answer", () => {
+  it("groups only recognized rows from a store's answer", () => {
     const stays = makeMoveRow({
       id: "stay-mcp",
       category: "stay",
@@ -876,16 +873,23 @@ describe("Move review", () => {
       destination: { kind: "personal" },
     });
 
-    expect(review.subtitle).toBe("1 setting moves · 1 item stays host-only");
+    expect(review.subtitle).toBeNull();
     expect(
       review.sections.map((section) =>
         section.kind === "stay" || section.kind === "move"
-          ? [section.kind, section.groups.map((group) => group.title)]
+          ? [
+              section.kind,
+              section.groups.map((group) => [
+                group.title,
+                group.connectors,
+                group.variables,
+              ]),
+            ]
           : [section.kind],
       ),
     ).toEqual([
-      ["stay", ["1 connector"]],
-      ["move", ["1 variable"]],
+      ["move", [["Variables", [], ["MOVED_VAR"]]]],
+      ["stay", [["Claude Code", ["local-mcp"], []]]],
     ]);
   });
 
@@ -919,15 +923,15 @@ describe("Move review", () => {
         kind: "depart",
         groups: [
           {
-            title: "1 skill",
-            names: [{ name: "team-review", detail: null }],
+            title: "Skills",
+            lines: ["team-review"],
           },
         ],
       },
       {
         kind: "gain",
-        title: "From Personal · 1",
-        names: [{ name: "my-review", detail: null }],
+        title: "From Personal",
+        names: ["my-review"],
       },
     ]);
     expect(sectionsFor([lost]).map((section) => section.kind)).toEqual([
@@ -957,18 +961,18 @@ describe("Move review", () => {
       case: "alone",
       rows: [skillMove],
       subtitle: null,
-      groups: [],
-      count: 0,
+      groups: [["Skills"]],
+      count: 1,
     },
     {
       case: "beside a variable",
       rows: [skillMove, variableMove],
-      subtitle: "1 setting moves",
-      groups: [["1 variable"]],
-      count: 1,
+      subtitle: null,
+      groups: [["Skills", "Variables"]],
+      count: 2,
     },
   ])(
-    "leaves an older store's skill move $case out of the list and the counts",
+    "includes an older store's skill move $case in the review and progress count",
     ({ rows, subtitle, groups, count }) => {
       const plan = planOfRows("local_to_personal", rows);
       const review = buildMoveReview({
@@ -1006,7 +1010,7 @@ describe("Move review", () => {
         <DialogContent>
           <OnePlanMoveReviewView
             review={review}
-            destination={destination}
+            choices={{ ids: new Set(), change: vi.fn() }}
             staleNotice={false}
             confirmPending={false}
             confirmDisabled={false}
@@ -1075,23 +1079,19 @@ describe("Move review", () => {
       ),
     ).toEqual(["API_KEY", "docs"]);
     const card = screen.getByTestId("one-plan-move-section-lost-skills");
-    expect(within(card).getByText("Skills not in Acme · 2")).toBeTruthy();
-    expect(
-      within(card)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent),
-    ).toEqual(["zeta-review", "alpha-review"]);
-    expect(review.subtitle).toBe("2 settings replaced");
+    expect(within(card).getByText("Skills not in Acme")).toBeTruthy();
+    expect(card.textContent).toContain("zeta-review, alpha-review");
+    expect(review.subtitle).toBe("This computer will use Acme's settings.");
   });
 
-  it("shows no table and counts nothing as replaced when only skills are lost", () => {
+  it("shows no changes table when only skills are lost", () => {
     const { review, sectionIds } = renderCloudReview(
       [replacedRow("skill", "review")],
       { kind: "team", label: "Acme" },
     );
 
     expect(sectionIds).toEqual(["one-plan-move-section-lost-skills"]);
-    expect(review.subtitle).toBeNull();
+    expect(review.subtitle).toBe("This computer will use Acme's settings.");
   });
 
   it("folds a long list of lost skills until Show all", async () => {
@@ -1110,17 +1110,13 @@ describe("Move review", () => {
         "skill-01, skill-02, skill-03, skill-04, skill-05 and 75 more",
       ),
     ).toBeTruthy();
-    expect(within(card).queryAllByRole("listitem")).toEqual([]);
-
     await userEvent.click(
-      within(card).getByRole("button", { name: "Show all 80" }),
+      within(card).getByRole("button", { name: "Show all" }),
     );
-
+    for (const name of names) expect(card.textContent).toContain(name);
     expect(
-      within(card)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent),
-    ).toEqual(names);
+      within(card).getByRole("button", { name: "Show less" }),
+    ).toBeTruthy();
   });
 
   it.each([
@@ -1174,20 +1170,17 @@ describe("Move review", () => {
           destination,
         }).sections.flatMap((section) => {
           if (section.kind === "depart")
-            return section.groups.map((group) => [
-              group.title,
-              group.names.map((entry) => entry.name),
-            ]);
+            return section.groups.map((group) => [group.title, group.lines]);
           return section.kind === "lost_skills" || section.kind === "gain"
-            ? [[section.title, section.names.map((entry) => entry.name)]]
+            ? [[section.title, section.names]]
             : [];
         });
       const lostTitle = {
-        local_to_team: "Skills not in Acme · 1",
-        personal_to_team: "Skills not in Acme · 1",
-        team_to_team: "Skills not in Acme · 1",
-        team_to_personal: "Skills not in Personal · 1",
-        team_to_local: "1 skill",
+        local_to_team: "Skills not in Acme",
+        personal_to_team: "Skills not in Acme",
+        team_to_team: "Skills not in Acme",
+        team_to_personal: "Skills not in Personal",
+        team_to_local: "Skills",
       }[direction];
       const gainFrom = {
         local_to_team: "From Acme",
@@ -1207,11 +1200,11 @@ describe("Move review", () => {
         ]),
       ).toEqual([
         [lostTitle, ["only-lost"]],
-        [`${gainFrom} · 2`, [replacedByName, "only-gained"]],
+        [gainFrom, [replacedByName, "only-gained"]],
       ]);
       expect(
         skillLists([row("lost", "triage-bugs"), row("gain", "triage-bugs")]),
-      ).toEqual([[`${gainFrom} · 1`, [replacedByName]]]);
+      ).toEqual([[gainFrom, [replacedByName]]]);
     },
   );
 
@@ -1242,18 +1235,18 @@ describe("Move review", () => {
       destination: { kind: "team", label: "Acme" },
     });
 
-    expect(
-      review.sections.map((section) => {
-        if (section.kind === "replaced")
-          return section.rows.map((row) => row.label);
-        return section.kind === "lost_skills" || section.kind === "gain"
-          ? section.names.map((entry) => entry.name)
-          : [];
-      }),
-    ).toEqual([["docs"], ["work"], ["work", "docs"]]);
+    expect(review.sections).toMatchObject([
+      { kind: "replaced", rows: [{ label: "docs" }] },
+      { kind: "lost_skills", names: ["work"] },
+      { kind: "gain", names: ["docs"] },
+      {
+        kind: "received",
+        groups: [{ title: "Claude Code", lines: ["Account: work"] }],
+      },
+    ]);
   });
 
-  it("dedupes connector copies across providers, computes details and section counts, and never merges non-copy rows", () => {
+  it("keeps accounts, variables and connector states separate for each provider", () => {
     const baseSummary = {
       replacedCount: 0,
       gainCount: 1,
@@ -1280,95 +1273,29 @@ describe("Move review", () => {
       overrideRevision: "1",
       sharingGeneration: 1,
       rows: [
-        // 3 providers sharing 3 connectors -> 3 entries (not 9), with distinct Off details
-        makeMoveRow({
-          id: "own-1-c",
-          category: "stay",
-          settingKind: "machine_connector",
-          harnessId: "claude",
-          label: "shared-all-off · Off",
-          before: "Off",
-        }),
-        makeMoveRow({
-          id: "own-1-x",
-          category: "stay",
-          settingKind: "machine_connector",
-          harnessId: "codex",
-          label: "shared-all-off · Off",
-          before: "Off",
-        }),
-        makeMoveRow({
-          id: "own-1-o",
-          category: "stay",
-          settingKind: "machine_connector",
-          harnessId: "opencode",
-          label: "shared-all-off · Off",
-          before: "Off",
-        }),
-        makeMoveRow({
-          id: "own-2-c",
-          category: "stay",
-          settingKind: "machine_connector",
-          harnessId: "claude",
-          label: "shared-codex-off",
-          before: null,
-        }),
-        makeMoveRow({
-          id: "own-2-x",
-          category: "stay",
-          settingKind: "machine_connector",
-          harnessId: "codex",
-          label: "shared-codex-off · Off",
-          before: "Off",
-        }),
-        makeMoveRow({
-          id: "own-2-o",
-          category: "stay",
-          settingKind: "machine_connector",
-          harnessId: "opencode",
-          label: "shared-codex-off",
-          before: null,
-        }),
-        makeMoveRow({
-          id: "own-3-c",
-          category: "stay",
-          settingKind: "machine_connector",
-          harnessId: "claude",
-          label: "shared-all-on",
-          before: null,
-        }),
-        makeMoveRow({
-          id: "own-3-x",
-          category: "stay",
-          settingKind: "machine_connector",
-          harnessId: "codex",
-          label: "shared-all-on",
-          before: null,
-        }),
-        makeMoveRow({
-          id: "own-3-o",
-          category: "stay",
-          settingKind: "machine_connector",
-          harnessId: "opencode",
-          label: "shared-all-on",
-          before: null,
-        }),
-        // 2 providers sharing 1 connector -> 1 entry
-        makeMoveRow({
-          id: "cn-1-c",
-          category: "stay",
-          settingKind: "machine_connector",
-          harnessId: "claude",
-          label: "shared-mcp",
-          before: null,
-        }),
-        makeMoveRow({
-          id: "cn-1-x",
-          category: "stay",
-          settingKind: "machine_connector",
-          harnessId: "codex",
-          label: "shared-mcp",
-          before: null,
+        ...[
+          "shared-all-off",
+          "shared-codex-off",
+          "shared-all-on",
+          "shared-mcp",
+        ].flatMap((name) => {
+          const holders =
+            name === "shared-mcp"
+              ? ["claude", "codex"]
+              : ["claude", "codex", "opencode"];
+          return holders.map((harnessId) => {
+            const off =
+              name === "shared-all-off" ||
+              (name === "shared-codex-off" && harnessId === "codex");
+            return makeMoveRow({
+              id: `${harnessId}:${name}`,
+              category: "stay",
+              settingKind: "machine_connector",
+              harnessId,
+              label: off ? `${name} · Off` : name,
+              before: off ? "Off" : "On",
+            });
+          });
         }),
         // Non-copy rows with identical labels must NEVER merge
         makeMoveRow({
@@ -1457,9 +1384,7 @@ describe("Move review", () => {
       destination: { kind: "personal" },
     });
 
-    expect(personalReview.subtitle).toBe(
-      "1 setting moves · 10 items stay host-only",
-    );
+    expect(personalReview.subtitle).toBeNull();
 
     const review = buildMoveReview({
       plan: cloudPlan,
@@ -1468,64 +1393,29 @@ describe("Move review", () => {
       destination: { kind: "team", label: "Alpha" },
     });
 
-    expect(review.subtitle).toBe(
-      "10 items stay host-only · 1 setting already the same",
-    );
+    expect(review.subtitle).toBe("This computer will use Alpha's settings.");
     const stay = review.sections.find((s) => s.kind === "stay");
     const gain = review.sections.find((s) => s.kind === "gain");
-    const same = review.sections.find((s) => s.kind === "same");
     const move = review.sections.find((s) => s.kind === "move");
     if (stay?.kind !== "stay") throw new Error("Expected stay section");
     if (gain?.kind !== "gain") throw new Error("Expected gain section");
-    if (same?.kind !== "same") throw new Error("Expected same section");
     if (move?.kind !== "move") throw new Error("Expected move section");
-    expect(stay.heading).toBe("Stays on this host only · 10 items");
-    expect(gain.names).toEqual([{ name: "team-skill", detail: null }]);
-    expect(same.names).toEqual([{ name: "SAME_VAR", detail: null }]);
-    expect(move.groups.map((g: MoveReviewGroup) => [g.title, g.names])).toEqual(
-      [["1 variable", [{ name: "MOVED_VAR", detail: null }]]],
-    );
-    expect(stay.groups.map((g: MoveReviewGroup) => [g.title, g.names])).toEqual(
-      [
-        [
-          "2 provider accounts",
-          [
-            { name: "Work", detail: null },
-            { name: "Work", detail: null },
-          ],
-        ],
-        [
-          "2 variables",
-          [
-            { name: "API_KEY", detail: null },
-            { name: "API_KEY", detail: null },
-          ],
-        ],
-        [
-          "4 connectors",
-          [
-            { name: "shared-all-off", detail: "Off" },
-            { name: "shared-codex-off", detail: "Off in Codex" },
-            { name: "shared-all-on", detail: null },
-            { name: "shared-mcp", detail: null },
-          ],
-        ],
-        [
-          "2 provider variables",
-          [
-            { name: "TOKEN", detail: null },
-            { name: "TOKEN", detail: null },
-          ],
-        ],
-      ],
-    );
-
+    expect(gain.names).toEqual(["team-skill"]);
+    expect(move.groups.map((group) => [group.title, group.variables])).toEqual([
+      ["Variables", ["MOVED_VAR"]],
+    ]);
+    expect(stay.groups.map((group) => group.title)).toEqual([
+      "Claude Code",
+      "Codex",
+      "OpenCode",
+      "Variables",
+    ]);
     render(
       <Dialog open>
         <DialogContent>
           <OnePlanMoveReviewView
             review={review}
-            destination={{ kind: "team", label: "Alpha" }}
+            choices={{ ids: new Set(), change: vi.fn() }}
             staleNotice={false}
             confirmPending={false}
             confirmDisabled={false}
@@ -1541,27 +1431,25 @@ describe("Move review", () => {
     );
 
     const stayEl = screen.getByTestId("one-plan-move-section-stay");
-    expect(
-      within(stayEl).getByText("Stays on this host only · 10 items"),
-    ).toBeTruthy();
-    expect(within(stayEl).getByText("4 connectors")).toBeTruthy();
-    expect(
-      within(stayEl)
+    expect(stayEl.textContent).toContain("Stays the same on this computer");
+    const lines = (id: string) =>
+      within(within(stayEl).getByTestId(`move-group-${id}`))
         .getAllByRole("listitem")
-        .map((el) => el.textContent),
-    ).toEqual([
-      "Work",
-      "Work",
-      "API_KEY",
-      "API_KEY",
-      "shared-all-offOff",
-      "shared-codex-offOff in Codex",
-      "shared-all-on",
-      "shared-mcp",
+        .map((item) => item.textContent);
+    expect(lines("claude")).toEqual([
+      "Account: Work",
       "TOKEN",
-      "TOKEN",
+      "Connectors: shared-all-off (off), shared-codex-off, shared-all-on, shared-mcp",
     ]);
-    expect(within(stayEl).queryByText(/Claude Code|OpenCode/)).toBeNull();
+    expect(lines("codex")).toEqual([
+      "Account: Work",
+      "TOKEN",
+      "Connectors: shared-all-off (off), shared-codex-off (off), shared-all-on, shared-mcp",
+    ]);
+    expect(lines("opencode")).toEqual([
+      "Connectors: shared-all-off (off), shared-codex-off, shared-all-on",
+    ]);
+    expect(lines("shared:variable")).toEqual(["API_KEY, API_KEY, SAME_VAR"]);
     expect(
       within(stayEl).queryByRole("button", { name: /^Show all/ }),
     ).toBeNull();
@@ -1624,20 +1512,18 @@ describe("Move review", () => {
     const keepSection = localReview.sections.find((s) => s.kind === "keep");
     if (keepSection?.kind !== "keep") throw new Error("Expected keep section");
     expect(
-      keepSection.groups.map((g: MoveReviewGroup) => [g.title, g.names]),
+      keepSection.groups.map((group) => [
+        group.title,
+        group.connectors,
+        group.lines,
+      ]),
     ).toEqual([
-      [
-        "2 provider accounts",
-        [
-          { name: "Personal", detail: null },
-          { name: "Personal", detail: null },
-        ],
-      ],
-      ["1 connector", [{ name: "keep-mcp", detail: "Off" }]],
+      ["Claude Code", ["keep-mcp (off)"], ["Account: Personal"]],
+      ["Codex", ["keep-mcp (off)"], ["Account: Personal"]],
     ]);
   });
 
-  it("dedupes multiple copies on the same provider and marks own host keep entries that share a name", async () => {
+  it("dedupes machine connectors within each provider and keeps shared connector rows separate", async () => {
     const baseSummary = {
       replacedCount: 0,
       gainCount: 0,
@@ -1789,31 +1675,31 @@ describe("Move review", () => {
 
     const keep = review.sections.find((s) => s.kind === "keep");
     if (keep?.kind !== "keep") throw new Error("Expected keep section");
-    expect(keep.groups.map((g: MoveReviewGroup) => [g.title, g.names])).toEqual(
-      [
-        [
-          "9 connectors",
-          [
-            { name: "dup-both-off", detail: "Off in Claude Code" },
-            { name: "dup-all-off", detail: "Off" },
-            { name: "dup-one-on", detail: null },
-            { name: "review", detail: null },
-            { name: "review", detail: "Installed on this host" },
-            { name: "lint", detail: null },
-            { name: "lint", detail: "Installed on this host · Off" },
-            { name: "docs", detail: null },
-            { name: "docs", detail: "Installed on this host · Off in Codex" },
-          ],
-        ],
-      ],
-    );
+    const byId = new Map(keep.groups.map((group) => [group.id, group]));
+    expect(byId.get("claude")?.connectors).toEqual([
+      "dup-both-off (off)",
+      "dup-all-off (off)",
+      "dup-one-on",
+      "review",
+      "lint (off)",
+      "docs",
+    ]);
+    expect(byId.get("codex")?.connectors).toEqual([
+      "dup-both-off",
+      "docs (off)",
+    ]);
+    expect(byId.get("shared:connector")?.connectors).toEqual([
+      "review",
+      "lint",
+      "docs",
+    ]);
 
     render(
       <Dialog open>
         <DialogContent>
           <OnePlanMoveReviewView
             review={review}
-            destination={{ kind: "local" }}
+            choices={{ ids: new Set(), change: vi.fn() }}
             staleNotice={false}
             confirmPending={false}
             confirmDisabled={false}
@@ -1829,25 +1715,16 @@ describe("Move review", () => {
     );
 
     const keepEl = screen.getByTestId("one-plan-move-section-keep");
-    expect(within(keepEl).getByText("9 connectors")).toBeTruthy();
+    const claude = within(keepEl).getByTestId("move-group-claude");
+    expect(claude.textContent).toContain("dup-one-on");
     await userEvent.click(
-      within(keepEl).getByRole("button", { name: "Show all 9" }),
+      within(claude).getByRole("button", { name: "Show all" }),
     );
+    expect(claude.textContent).toContain("dup-both-off (off)");
+    expect(claude.textContent).toContain("docs");
     expect(
-      within(keepEl)
-        .getAllByRole("listitem")
-        .map((el) => el.textContent),
-    ).toEqual([
-      "dup-both-offOff in Claude Code",
-      "dup-all-offOff",
-      "dup-one-on",
-      "review",
-      "reviewInstalled on this host",
-      "lint",
-      "lintInstalled on this host · Off",
-      "docs",
-      "docsInstalled on this host · Off in Codex",
-    ]);
+      within(claude).getByRole("button", { name: "Show less" }),
+    ).toBeTruthy();
   });
 });
 
