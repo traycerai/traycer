@@ -1,35 +1,40 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index bc8b2ae67ccd77ba690a9615d72fd4203364a4f3..bac1c7ea8db4bfed1a321deb0643a48dd4f63707 100644
+index 247ad82..669fdb9 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -4540,100 +4540,246 @@ function createInlineMarkdownSpec(options) {
- //#endregion
- //#region src/utilities/markdown/parseIndentedBlocks.ts
- /**
--* Parses markdown text into hierarchical indented blocks with proper nesting.
--*
--* This utility handles:
--* - Line-by-line parsing with pattern matching
--* - Hierarchical nesting based on indentation levels
--* - Nested content collection and parsing
--* - Empty line handling
--* - Content dedenting for nested blocks
--*
--* The key difference from flat parsing is that this maintains the hierarchical
--* structure where nested items become `nestedTokens` of their parent items,
--* rather than being flattened into a single array.
--*
--* @param src - The markdown source text to parse
--* @param config - Configuration object defining how to parse and create tokens
--* @param lexer - Markdown lexer for parsing nested content
--* @returns Parsed result with hierarchical items, or undefined if no matches
+@@ -4619,131 +4619,247 @@ function createInlineMarkdownSpec(options) {
+ 	};
+ }
+ // src/utilities/markdown/parseIndentedBlocks.ts
+-function dedentLine(line, indentSize) {
+-	return line.replace(/^[ \t]*/, (whitespace) => {
+-		const tabSize = 4;
+-		let columns = 0;
+-		for (const character of whitespace) columns += character === "	" ? tabSize - columns % tabSize : 1;
+-		return " ".repeat(Math.max(0, columns - indentSize));
+-	});
++/**
 +* Whether a line is blank: spaces and tabs only, as CommonMark defines it.
 +* marked tests `!line.trim()`, which also counts a line of no-break spaces as
 +* blank and then drops them; that is the one place this port departs from it.
 +*/
 +function isBlankLine(line) {
 +	return !/[^ \t]/.test(line);
-+}
+ }
+-function continuesParagraph(line, blockTokens) {
+-	const source = `text\n${line}\n`;
+-	const token = blockTokens(source)[0];
+-	return ((token === null || token === void 0 ? void 0 : token.type) === "paragraph" || (token === null || token === void 0 ? void 0 : token.type) === "text") && token.raw === source;
+-}
+-/** Joins paragraph continuation lines and leaves nested blocks for separate parsing. */
+-function parseContinuation(mainContent, nestedContent, lexer) {
+-	var _lexer$isParagraphCon;
+-	const lines = nestedContent.split("\n");
+-	const isContinuation = (_lexer$isParagraphCon = lexer.isParagraphContinuation) !== null && _lexer$isParagraphCon !== void 0 ? _lexer$isParagraphCon : ((line) => continuesParagraph(line, lexer.blockTokens));
+-	let continuationLength = 0;
+-	for (const line of lines) {
+-		if (!line.trim() || !isContinuation(line)) break;
+-		continuationLength += 1;
 +/**
 +* marked's `expandTabs` (src/helpers.ts): a tab advances to the next stop of 4,
 +* counted from `column`.
@@ -109,14 +114,33 @@ index bc8b2ae67ccd77ba690a9615d72fd4203364a4f3..bac1c7ea8db4bfed1a321deb0643a48d
 +		blankLine = isBlankLine(nextLine);
 +		end += 1;
 +		line = nextLineWithoutTabs.slice(indent);
-+	}
-+	return {
+ 	}
+ 	return {
+-		mainContent: [mainContent, ...lines.slice(0, continuationLength).map((line) => line.trimStart())].join("\n"),
+-		nestedContent: lines.slice(continuationLength).join("\n")
 +		text,
 +		end,
 +		indent
-+	};
-+}
-+/**
+ 	};
+ }
+ /**
+-* Parses markdown text into hierarchical indented blocks with proper nesting.
+-*
+-* This utility handles:
+-* - Line-by-line parsing with pattern matching
+-* - Hierarchical nesting based on indentation levels
+-* - Nested content collection and parsing
+-* - Empty line handling
+-* - Content dedenting for nested blocks
+-*
+-* The key difference from flat parsing is that this maintains the hierarchical
+-* structure where nested items become `nestedTokens` of their parent items,
+-* rather than being flattened into a single array.
+-*
+-* @param src - The markdown source text to parse
+-* @param config - Configuration object defining how to parse and create tokens
+-* @param lexer - Markdown lexer for parsing nested content
+-* @returns Parsed result with hierarchical items, or undefined if no matches
 +* A block-level `text` token as the paragraph it is: marked lexes an item's
 +* blocks outside top mode, where a paragraph is a `text` token, and an item
 +* holds no bare text.
@@ -272,7 +296,9 @@ index bc8b2ae67ccd77ba690a9615d72fd4203364a4f3..bac1c7ea8db4bfed1a321deb0643a48d
 -		let nestedTokens;
 -		const nestedContent = itemContent.slice(1);
 -		if (nestedContent.length > 0) {
--			const dedentedNested = nestedContent.map((nestedLine) => nestedLine.slice(indentLevel + baseIndentSize)).join("\n");
+-			const continuation = parseContinuation(mainContent, nestedContent.map((nestedLine) => dedentLine(nestedLine, indentLevel + baseIndentSize)).join("\n"), lexer);
+-			itemData.mainContent = continuation.mainContent;
+-			const dedentedNested = continuation.nestedContent;
 -			if (dedentedNested.trim()) {
 -				if (config.customNestedParser) nestedTokens = config.customNestedParser(dedentedNested);
 -				else nestedTokens = lexer.blockTokens(dedentedNested);
@@ -305,7 +331,7 @@ index bc8b2ae67ccd77ba690a9615d72fd4203364a4f3..bac1c7ea8db4bfed1a321deb0643a48d
 +	});
  	return {
 -		items,
--		raw: totalRaw
+-		raw: totalRaw.slice(0, src.length)
 +		items: read.map(({ item, task, tokens }) => {
 +			if (!item.task && config.createPlainToken !== void 0) return config.createPlainToken({
 +				raw: item.raw,
@@ -332,10 +358,29 @@ index bc8b2ae67ccd77ba690a9615d72fd4203364a4f3..bac1c7ea8db4bfed1a321deb0643a48d
 +		loose
  	};
  }
- //#endregion
-@@ -4727,11 +4873,14 @@ function renderNestedMarkdownContent(node, h, prefixOrGenerator, ctx, options) {
- //#endregion
- //#region src/utilities/markdown/index.ts
+ // src/utilities/markdown/renderNestedMarkdownContent.ts
+@@ -4818,7 +4934,7 @@ function renderNestedMarkdownContent(node, h, prefixOrGenerator, ctx, options) {
+ 	const prefix = typeof prefixOrGenerator === "function" ? prefixOrGenerator(ctx) : prefixOrGenerator;
+ 	const [content, ...children] = node.content;
+ 	const mainContent = h.renderChildren([content]);
+-	let output = `${prefix}${(options === null || options === void 0 ? void 0 : options.indentMainContent) ? mainContent.split("\n").map((line, index) => index === 0 ? line : h.indent(line)).join("\n") : mainContent}`;
++	let output = prefix === "- " && !mainContent ? "-" : `${prefix}${(options === null || options === void 0 ? void 0 : options.indentMainContent) ? mainContent.split("\n").map((line, index) => index === 0 ? line : h.indent(line)).join("\n") : mainContent}`;
+ 	if (children && children.length > 0) children.forEach((child, index) => {
+ 		var _h$renderChild, _h$renderChild2;
+ 		const childContent = (_h$renderChild = (_h$renderChild2 = h.renderChild) === null || _h$renderChild2 === void 0 ? void 0 : _h$renderChild2.call(h, child, index + 1)) !== null && _h$renderChild !== void 0 ? _h$renderChild : h.renderChildren([child]);
+@@ -4830,18 +4946,23 @@ function renderNestedMarkdownContent(node, h, prefixOrGenerator, ctx, options) {
+ 				return (columnWidth(configured) >= prefixWidth ? configured : " ".repeat(prefixWidth)) + line;
+ 			};
+ 			const indentedChild = childContent.split("\n").map((line) => line ? indentLine(line) : indentLine("")).join("\n");
+-			output += child.type === "paragraph" ? `\n\n${indentedChild}` : `\n${indentedChild}`;
++			const bareBullet = child.type === "bulletList" && /^-[ \t]*(?:\n|$)/.test(childContent);
++			const separate = (index > 0 || !!mainContent) && (child.type === "paragraph" || bareBullet);
++			output += separate ? `\n\n${indentedChild}` : `\n${indentedChild}`;
+ 		}
+ 	});
+ 	return output;
+ }
+ // src/utilities/markdown/index.ts
  var markdown_exports = /* @__PURE__ */ __exportAll({
 +	collectMarkdownListItem: () => collectMarkdownListItem,
  	createAtomBlockMarkdownSpec: () => createAtomBlockMarkdownSpec,
@@ -348,7 +393,7 @@ index bc8b2ae67ccd77ba690a9615d72fd4203364a4f3..bac1c7ea8db4bfed1a321deb0643a48d
  	renderNestedMarkdownContent: () => renderNestedMarkdownContent,
  	serializeAttributes: () => serializeAttributes
  });
-@@ -8069,6 +8218,7 @@ exports.WidgetDecoration = WidgetDecoration;
+@@ -8170,6 +8291,7 @@ exports.WidgetDecoration = WidgetDecoration;
  exports.attrsEqual = attrsEqual;
  exports.callOrReturn = callOrReturn;
  exports.canInsertNode = canInsertNode;
@@ -356,7 +401,7 @@ index bc8b2ae67ccd77ba690a9615d72fd4203364a4f3..bac1c7ea8db4bfed1a321deb0643a48d
  exports.combineTransactionSteps = combineTransactionSteps;
  Object.defineProperty(exports, "commands", {
  	enumerable: true,
-@@ -8183,6 +8333,7 @@ Object.defineProperty(exports, "markdown", {
+@@ -8284,6 +8406,7 @@ Object.defineProperty(exports, "markdown", {
  		return markdown_exports;
  	}
  });
@@ -364,7 +409,7 @@ index bc8b2ae67ccd77ba690a9615d72fd4203364a4f3..bac1c7ea8db4bfed1a321deb0643a48d
  exports.marksEqual = marksEqual;
  exports.mergeAttributes = mergeAttributes;
  exports.mergeDeep = mergeDeep;
-@@ -8194,6 +8345,7 @@ exports.parseAttributes = parseAttributes;
+@@ -8295,6 +8418,7 @@ exports.parseAttributes = parseAttributes;
  exports.parseIndentedBlocks = parseIndentedBlocks;
  exports.pasteRulesPlugin = pasteRulesPlugin;
  exports.posToDOMRect = posToDOMRect;
@@ -373,13 +418,13 @@ index bc8b2ae67ccd77ba690a9615d72fd4203364a4f3..bac1c7ea8db4bfed1a321deb0643a48d
  exports.renderNestedMarkdownContent = renderNestedMarkdownContent;
  exports.resolveExtensions = resolveExtensions;
 diff --git a/dist/index.d.cts b/dist/index.d.cts
-index e2d9029b0e534120d7d09de476365d24001def06..43aefd5247c34416a811363c54012e3bafb0733a 100644
+index 3009f5f..6e3a79f 100644
 --- a/dist/index.d.cts
 +++ b/dist/index.d.cts
-@@ -2279,6 +2279,14 @@ type MarkdownLexerConfiguration = {
-    * @returns Array of block-level tokens
-    */
+@@ -2261,6 +2261,14 @@ export type MarkdownLexerConfiguration = {
    blockTokens: (src: string) => MarkdownToken[];
+   /** Returns whether a line continues an existing paragraph without starting a block. */
+   isParagraphContinuation?: (line: string) => boolean;
 +  /**
 +   * Transforms a list item's content into block-level tokens as marked's list
 +   * tokenizer lexes an item's: outside top mode, so the item's first
@@ -390,11 +435,11 @@ index e2d9029b0e534120d7d09de476365d24001def06..43aefd5247c34416a811363c54012e3b
 +  listItemBlockTokens: (src: string) => MarkdownToken[];
  };
  /** Custom tokenizer function for marked.js extensions */
- type MarkdownTokenizer = {
-@@ -5645,7 +5653,11 @@ interface ParsedBlock {
+ export type MarkdownTokenizer = {
+@@ -5260,7 +5268,11 @@ export interface ParsedBlock {
    [key: string]: any;
  }
- interface BlockParserConfig {
+ export interface BlockParserConfig {
 -  /** Regex pattern to match block items */
 +  /**
 +   * Regex pattern to match block items: its first group is the indent before
@@ -404,7 +449,7 @@ index e2d9029b0e534120d7d09de476365d24001def06..43aefd5247c34416a811363c54012e3b
    itemPattern: RegExp;
    /** Function to extract data from regex match */
    extractItemData: (match: RegExpMatchArray) => {
-@@ -5655,58 +5667,96 @@ interface BlockParserConfig {
+@@ -5270,59 +5282,97 @@ export interface BlockParserConfig {
    };
    /** Function to create the final token */
    createToken: (data: any, nestedTokens?: any[]) => ParsedBlock;
@@ -438,8 +483,8 @@ index e2d9029b0e534120d7d09de476365d24001def06..43aefd5247c34416a811363c54012e3b
 + * marked's `nextBulletRegex` (src/rules.ts): a list marker that starts a new
 + * item instead of continuing an item whose content starts at `indent`.
 + */
-+declare function markdownNextBulletRegex(indent: number): RegExp;
-+interface MarkdownListItemOptions {
++export declare function markdownNextBulletRegex(indent: number): RegExp;
++export interface MarkdownListItemOptions {
 +  /**
 +   * Whether `line` starts a new item, for an item whose content starts at
 +   * `indent`; marked's `nextBulletRegex(indent)` for a bullet or task list.
@@ -500,7 +545,7 @@ index e2d9029b0e534120d7d09de476365d24001def06..43aefd5247c34416a811363c54012e3b
 + * the item's content, every line dedented as marked dedents it, and the index
 + * of the first line after the item. The cited line numbers are marked's.
 + */
-+declare function collectMarkdownListItem(lines: string[], start: number, markerEnd: number, rest: string, options: MarkdownListItemOptions): {
++export declare function collectMarkdownListItem(lines: string[], start: number, markerEnd: number, rest: string, options: MarkdownListItemOptions): {
 +  text: string;
 +  end: number;
 +  indent: number;
@@ -513,7 +558,7 @@ index e2d9029b0e534120d7d09de476365d24001def06..43aefd5247c34416a811363c54012e3b
 + * plain items too. `tokens` are the item's blocks as lexed, for the list's
 + * loose test.
 + */
-+declare function readMarkdownTaskItem(text: string, lexer: {
++export declare function readMarkdownTaskItem(text: string, lexer: {
 +  inlineTokens: (src: string) => any[];
 +  listItemBlockTokens: (src: string) => any[];
 +}): {
@@ -531,42 +576,35 @@ index e2d9029b0e534120d7d09de476365d24001def06..43aefd5247c34416a811363c54012e3b
 + * reads it. With `config.createPlainToken`, a plain item keeps its blocks as
 + * marked lexes and finishes them.
   */
- declare function parseIndentedBlocks(src: string, config: BlockParserConfig, lexer: {
+ export declare function parseIndentedBlocks(src: string, config: BlockParserConfig, lexer: {
    inlineTokens: (src: string) => any[];
    blockTokens: (src: string) => any[];
+   isParagraphContinuation?: (line: string) => boolean;
 +  listItemBlockTokens: (src: string) => any[];
  }): {
    items: ParsedBlock[];
    raw: string;
 +  loose: boolean;
  } | undefined;
- //#endregion
- //#region src/utilities/markdown/renderNestedMarkdownContent.d.ts
-@@ -5734,7 +5784,7 @@ declare function renderNestedMarkdownContent(node: JSONContent, h: {
+ export declare function renderNestedMarkdownContent(node: JSONContent, h: {
+   renderChildren: (nodes: JSONContent[]) => string;
+@@ -5348,7 +5398,7 @@ export declare function renderNestedMarkdownContent(node: JSONContent, h: {
   */
- declare function serializeAttributes(attributes: Record<string, any>): string;
+ export declare function serializeAttributes(attributes: Record<string, any>): string;
  declare namespace index_d_exports$2 {
 -  export { AllowedAttribute, AtomBlockMarkdownSpecOptions, BlockMarkdownSpecOptions, BlockParserConfig, InlineMarkdownSpecOptions, ParsedBlock, createAtomBlockMarkdownSpec, createBlockMarkdownSpec, createInlineMarkdownSpec, parseAttributes, parseIndentedBlocks, renderNestedMarkdownContent, serializeAttributes };
 +  export { AllowedAttribute, AtomBlockMarkdownSpecOptions, BlockMarkdownSpecOptions, BlockParserConfig, InlineMarkdownSpecOptions, MarkdownListItemOptions, ParsedBlock, collectMarkdownListItem, createAtomBlockMarkdownSpec, createBlockMarkdownSpec, createInlineMarkdownSpec, markdownNextBulletRegex, parseAttributes, parseIndentedBlocks, readMarkdownTaskItem, renderNestedMarkdownContent, serializeAttributes };
  }
- //#endregion
- //#region src/utilities/marksEqual.d.ts
-@@ -5784,5 +5834,5 @@ declare function removeDuplicates<T>(array: T[], by?: {
-   (value: any, replacer?: (number | string)[] | null, space?: string | number): string;
- }): T[];
- //#endregion
--export { AllowedAttribute, AnyCommands, AnyConfig, AnyExtension, AtomBlockMarkdownSpecOptions, Attribute, Attributes, type BaseDecorationSpec, BlockMarkdownSpecOptions, BlockParserConfig, CanCommands, ChainedCommands, ChangedRange, type ChangedRangesDecorationSpec, Command, CommandManager, CommandProps, CommandSpec, Commands, Content, CreateNodeFromContentOptions, type CreateWidgetDecorationOptions, DECORATION_MANAGER_PLUGIN_KEY, DOMNode, DOMOutputSpecArray, Decoration, type DecorationCreateProps, DecorationManager, type DecorationManagerEntry, type DecorationManagerState, type DecorationRangeProps, type DecorationShouldUpdateProps, type DecorationSpec, DecorationType, type DecorationUpdateStrategy, DecorationWithType, Diff, Dispatch, DispatchTransactionProps, type DocumentDecorationSpec, DocumentType, Editor, EditorEvents, EditorOptions, EnableRules, Extendable, ExtendableConfig, ExtendedRegExpMatchArray, Extension, ExtensionAttribute, ExtensionConfig, Extensions, FocusPosition, Fragment, FullMarkdownHelpers, GetUpdatedPositionResult, GlobalAttributes, HTMLContent, InlineDecoration, InlineMarkdownSpecOptions, InputRule, InputRuleFinder, InputRuleMatch, type InsertContentAtOptions, type InsertContentOptions, type InsertDefaultBlockOptions, JSONContent, KeyboardShortcutCommand, KeysWithTypeOf, type ManualDecorationSpec, MappablePosition, Mark, MarkConfig, MarkLike, MarkRange, MarkType, MarkView, MarkViewProps, MarkViewRenderer, MarkViewRendererOptions, MarkViewRendererProps, MarkdownExtensionSpec, MarkdownHelpers, MarkdownLexerConfiguration, MarkdownParseHelpers, MarkdownParseResult, MarkdownRendererHelpers, MarkdownToken, MarkdownTokenizer, MaybeReturnType, MaybeThisParameterType, Node, NodeConfig, NodeDecoration, NodePos, NodeRange, NodeType, NodeView, NodeViewProps, NodeViewRenderer, NodeViewRendererOptions, NodeViewRendererProps, NodeWithPos, Overwrite, ParentConfig, ParsedBlock, PasteRule, PasteRuleFinder, PasteRuleMatch, PickValue, Predicate, Primitive, Range, RawCommands, RemoveThis, RenderContext, ResizableNodeDimensions, ResizableNodeView, ResizableNodeViewDirection, ResizableNodeViewOptions, ResizableNodeview, type ResolvedDecorationEntry, type SetContentOptions, SingleCommands, Storage, TextSerializer, TextType, TiptapEditorHTMLElement, Tracker, TrackerResult, UnionCommands, UnionToIntersection, Utils, ValuesOf, WidgetDecoration, type WidgetDecorationOptions, type WidgetRenderer, attrsEqual, type blur, callOrReturn, canInsertNode, type clearContent, type clearNodes, combineTransactionSteps, type command, index_d_exports as commands, createAtomBlockMarkdownSpec, createBlockMarkdownSpec, createChainableState, createDocument, h as createElement, h, createInlineMarkdownSpec, createMappablePosition, createNodeFromContent, type createParagraphNear, createStyleTag, createWidgetDecoration, type cut, decodeHtmlEntities, defaultBlockAt, type deleteCurrentNode, type deleteNode, deleteProps, type deleteRange, type deleteSelection, elementFromString, encodeHtmlEntities, type enter, escapeForRegEx, type exitCode, type extendMarkRange, index_d_exports$1 as extensions, findChildren, findChildrenInRange, findDuplicates, findParentNode, findParentNodeClosestToPos, type first, flattenExtensions, type focus, type forEach, fromString, generateHTML, generateJSON, generateText, getAttributes, getAttributesFromExtensions, getChangedRanges, getDebugJSON, getExtensionField, getHTMLFromFragment, getMarkAttributes, getMarkRange, getMarkType, getMarksBetween, getNodeAtPosition, getNodeAttributes, getNodeType, getPreviousBlockSibling, getRenderedAttributes, getSchema, getSchemaByResolvedExtensions, getSchemaTypeByName, getSchemaTypeNameByName, getSplittedAttributes, getStyleProperty, getText, getTextBetween, getTextContentFromNodes, getTextSerializersFromSchema, getUpdatedPosition, injectExtensionAttributesToParseRule, inputRulesPlugin, type insertContent, type insertContentAt, type insertDefaultBlock, isActive, isAndroid, isAtEndOfNode, isAtStartOfNode, isEmptyObject, isExtensionRulesEnabled, isFirefox, isFunction, isList, isMacOS, isMarkActive, isNodeActive, isNodeEmpty, isNodeSelection, isNodeViewSelected, isNumber, isPlainObject, isProseMirrorAddMarkStep, isProseMirrorAddNodeMarkStep, isProseMirrorAttrStep, isProseMirrorCellSelection, isProseMirrorDocAttrStep, isProseMirrorFragment, isProseMirrorNodeSelection, isProseMirrorRemoveMarkStep, isProseMirrorRemoveNodeMarkStep, isProseMirrorReplaceAroundStep, isProseMirrorReplaceStep, isProseMirrorSlice, isProseMirrorStep, isProseMirrorStepResult, isRegExp, isSafari, isString, isTextSelection, isValidCSSStyleValue, isiOS, type joinBackward, type joinDown, type joinForward, type joinItemBackward, type joinItemForward, type joinTextblockBackward, type joinTextblockForward, type joinUp, type keyboardShortcut, type lift, type liftEmptyBlock, type liftListItem, liveWidgetKeys, markInputRule, markPasteRule, index_d_exports$2 as markdown, marksEqual, mergeAttributes, mergeDeep, minMax, type newlineInCode, nodeInputRule, nodePasteRule, objectIncludes, parseAttributes, parseIndentedBlocks, pasteRulesPlugin, posToDOMRect, removeDuplicates, renderNestedMarkdownContent, type resetAttributes, resolveExtensions, resolveFocusPosition, rewriteUnknownContent, type scrollIntoView, type selectAll, type selectNodeBackward, type selectNodeForward, type selectParentNode, type selectTextblockEnd, type selectTextblockStart, selectionToInsertionEnd, serializeAttributes, type setContent, type setMark, type setMeta, type setNode, type setNodeSelection, type setTextDirection, type setTextSelection, type sinkListItem, sortExtensions, type splitBlock, splitExtensions, type splitListItem, textInputRule, textPasteRule, textblockTypeInputRule, type toggleList, type toggleMark, type toggleNode, type toggleWrap, type undoInputRule, type unsetAllMarks, type unsetMark, type unsetTextDirection, type updateAttributes, type updateDecorations, updateMarkViewAttributes, type wrapIn, type wrapInList, wrappingInputRule };
-+export { AllowedAttribute, AnyCommands, AnyConfig, AnyExtension, AtomBlockMarkdownSpecOptions, Attribute, Attributes, type BaseDecorationSpec, BlockMarkdownSpecOptions, BlockParserConfig, CanCommands, ChainedCommands, ChangedRange, type ChangedRangesDecorationSpec, Command, CommandManager, CommandProps, CommandSpec, Commands, Content, CreateNodeFromContentOptions, type CreateWidgetDecorationOptions, DECORATION_MANAGER_PLUGIN_KEY, DOMNode, DOMOutputSpecArray, Decoration, type DecorationCreateProps, DecorationManager, type DecorationManagerEntry, type DecorationManagerState, type DecorationRangeProps, type DecorationShouldUpdateProps, type DecorationSpec, DecorationType, type DecorationUpdateStrategy, DecorationWithType, Diff, Dispatch, DispatchTransactionProps, type DocumentDecorationSpec, DocumentType, Editor, EditorEvents, EditorOptions, EnableRules, Extendable, ExtendableConfig, ExtendedRegExpMatchArray, Extension, ExtensionAttribute, ExtensionConfig, Extensions, FocusPosition, Fragment, FullMarkdownHelpers, GetUpdatedPositionResult, GlobalAttributes, HTMLContent, InlineDecoration, InlineMarkdownSpecOptions, InputRule, InputRuleFinder, InputRuleMatch, type InsertContentAtOptions, type InsertContentOptions, type InsertDefaultBlockOptions, JSONContent, KeyboardShortcutCommand, KeysWithTypeOf, type ManualDecorationSpec, MappablePosition, Mark, MarkConfig, MarkLike, MarkRange, MarkType, MarkView, MarkViewProps, MarkViewRenderer, MarkViewRendererOptions, MarkViewRendererProps, MarkdownExtensionSpec, MarkdownHelpers, MarkdownLexerConfiguration, MarkdownListItemOptions, MarkdownParseHelpers, MarkdownParseResult, MarkdownRendererHelpers, MarkdownToken, MarkdownTokenizer, MaybeReturnType, MaybeThisParameterType, Node, NodeConfig, NodeDecoration, NodePos, NodeRange, NodeType, NodeView, NodeViewProps, NodeViewRenderer, NodeViewRendererOptions, NodeViewRendererProps, NodeWithPos, Overwrite, ParentConfig, ParsedBlock, PasteRule, PasteRuleFinder, PasteRuleMatch, PickValue, Predicate, Primitive, Range, RawCommands, RemoveThis, RenderContext, ResizableNodeDimensions, ResizableNodeView, ResizableNodeViewDirection, ResizableNodeViewOptions, ResizableNodeview, type ResolvedDecorationEntry, type SetContentOptions, SingleCommands, Storage, TextSerializer, TextType, TiptapEditorHTMLElement, Tracker, TrackerResult, UnionCommands, UnionToIntersection, Utils, ValuesOf, WidgetDecoration, type WidgetDecorationOptions, type WidgetRenderer, attrsEqual, type blur, callOrReturn, canInsertNode, type clearContent, type clearNodes, collectMarkdownListItem, combineTransactionSteps, type command, index_d_exports as commands, createAtomBlockMarkdownSpec, createBlockMarkdownSpec, createChainableState, createDocument, h as createElement, h, createInlineMarkdownSpec, createMappablePosition, createNodeFromContent, type createParagraphNear, createStyleTag, createWidgetDecoration, type cut, decodeHtmlEntities, defaultBlockAt, type deleteCurrentNode, type deleteNode, deleteProps, type deleteRange, type deleteSelection, elementFromString, encodeHtmlEntities, type enter, escapeForRegEx, type exitCode, type extendMarkRange, index_d_exports$1 as extensions, findChildren, findChildrenInRange, findDuplicates, findParentNode, findParentNodeClosestToPos, type first, flattenExtensions, type focus, type forEach, fromString, generateHTML, generateJSON, generateText, getAttributes, getAttributesFromExtensions, getChangedRanges, getDebugJSON, getExtensionField, getHTMLFromFragment, getMarkAttributes, getMarkRange, getMarkType, getMarksBetween, getNodeAtPosition, getNodeAttributes, getNodeType, getPreviousBlockSibling, getRenderedAttributes, getSchema, getSchemaByResolvedExtensions, getSchemaTypeByName, getSchemaTypeNameByName, getSplittedAttributes, getStyleProperty, getText, getTextBetween, getTextContentFromNodes, getTextSerializersFromSchema, getUpdatedPosition, injectExtensionAttributesToParseRule, inputRulesPlugin, type insertContent, type insertContentAt, type insertDefaultBlock, isActive, isAndroid, isAtEndOfNode, isAtStartOfNode, isEmptyObject, isExtensionRulesEnabled, isFirefox, isFunction, isList, isMacOS, isMarkActive, isNodeActive, isNodeEmpty, isNodeSelection, isNodeViewSelected, isNumber, isPlainObject, isProseMirrorAddMarkStep, isProseMirrorAddNodeMarkStep, isProseMirrorAttrStep, isProseMirrorCellSelection, isProseMirrorDocAttrStep, isProseMirrorFragment, isProseMirrorNodeSelection, isProseMirrorRemoveMarkStep, isProseMirrorRemoveNodeMarkStep, isProseMirrorReplaceAroundStep, isProseMirrorReplaceStep, isProseMirrorSlice, isProseMirrorStep, isProseMirrorStepResult, isRegExp, isSafari, isString, isTextSelection, isValidCSSStyleValue, isiOS, type joinBackward, type joinDown, type joinForward, type joinItemBackward, type joinItemForward, type joinTextblockBackward, type joinTextblockForward, type joinUp, type keyboardShortcut, type lift, type liftEmptyBlock, type liftListItem, liveWidgetKeys, markInputRule, markPasteRule, index_d_exports$2 as markdown, markdownNextBulletRegex, marksEqual, mergeAttributes, mergeDeep, minMax, type newlineInCode, nodeInputRule, nodePasteRule, objectIncludes, parseAttributes, parseIndentedBlocks, pasteRulesPlugin, posToDOMRect, readMarkdownTaskItem, removeDuplicates, renderNestedMarkdownContent, type resetAttributes, resolveExtensions, resolveFocusPosition, rewriteUnknownContent, type scrollIntoView, type selectAll, type selectNodeBackward, type selectNodeForward, type selectParentNode, type selectTextblockEnd, type selectTextblockStart, selectionToInsertionEnd, serializeAttributes, type setContent, type setMark, type setMeta, type setNode, type setNodeSelection, type setTextDirection, type setTextSelection, type sinkListItem, sortExtensions, type splitBlock, splitExtensions, type splitListItem, textInputRule, textPasteRule, textblockTypeInputRule, type toggleList, type toggleMark, type toggleNode, type toggleWrap, type undoInputRule, type unsetAllMarks, type unsetMark, type unsetTextDirection, type updateAttributes, type updateDecorations, updateMarkViewAttributes, type wrapIn, type wrapInList, wrappingInputRule };
- //# sourceMappingURL=index.d.cts.map
-\ No newline at end of file
+ /**
+  * Shape accepted by marksEqual, works with both JSONContent marks
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index f93c4e43ae534e28dd08976b309e51643d2de4de..489efffa5eadc5b2059f25e0b6da14e7f7e28f53 100644
+index ae3ca20..7509de9 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
-@@ -2278,6 +2278,14 @@ type MarkdownLexerConfiguration = {
-    * @returns Array of block-level tokens
-    */
+@@ -2261,6 +2261,14 @@ export type MarkdownLexerConfiguration = {
    blockTokens: (src: string) => MarkdownToken[];
+   /** Returns whether a line continues an existing paragraph without starting a block. */
+   isParagraphContinuation?: (line: string) => boolean;
 +  /**
 +   * Transforms a list item's content into block-level tokens as marked's list
 +   * tokenizer lexes an item's: outside top mode, so the item's first
@@ -577,11 +615,11 @@ index f93c4e43ae534e28dd08976b309e51643d2de4de..489efffa5eadc5b2059f25e0b6da14e7
 +  listItemBlockTokens: (src: string) => MarkdownToken[];
  };
  /** Custom tokenizer function for marked.js extensions */
- type MarkdownTokenizer = {
-@@ -5644,7 +5652,11 @@ interface ParsedBlock {
+ export type MarkdownTokenizer = {
+@@ -5260,7 +5268,11 @@ export interface ParsedBlock {
    [key: string]: any;
  }
- interface BlockParserConfig {
+ export interface BlockParserConfig {
 -  /** Regex pattern to match block items */
 +  /**
 +   * Regex pattern to match block items: its first group is the indent before
@@ -591,7 +629,7 @@ index f93c4e43ae534e28dd08976b309e51643d2de4de..489efffa5eadc5b2059f25e0b6da14e7
    itemPattern: RegExp;
    /** Function to extract data from regex match */
    extractItemData: (match: RegExpMatchArray) => {
-@@ -5654,58 +5666,96 @@ interface BlockParserConfig {
+@@ -5270,59 +5282,97 @@ export interface BlockParserConfig {
    };
    /** Function to create the final token */
    createToken: (data: any, nestedTokens?: any[]) => ParsedBlock;
@@ -625,8 +663,8 @@ index f93c4e43ae534e28dd08976b309e51643d2de4de..489efffa5eadc5b2059f25e0b6da14e7
 + * marked's `nextBulletRegex` (src/rules.ts): a list marker that starts a new
 + * item instead of continuing an item whose content starts at `indent`.
 + */
-+declare function markdownNextBulletRegex(indent: number): RegExp;
-+interface MarkdownListItemOptions {
++export declare function markdownNextBulletRegex(indent: number): RegExp;
++export interface MarkdownListItemOptions {
 +  /**
 +   * Whether `line` starts a new item, for an item whose content starts at
 +   * `indent`; marked's `nextBulletRegex(indent)` for a bullet or task list.
@@ -687,7 +725,7 @@ index f93c4e43ae534e28dd08976b309e51643d2de4de..489efffa5eadc5b2059f25e0b6da14e7
 + * the item's content, every line dedented as marked dedents it, and the index
 + * of the first line after the item. The cited line numbers are marked's.
 + */
-+declare function collectMarkdownListItem(lines: string[], start: number, markerEnd: number, rest: string, options: MarkdownListItemOptions): {
++export declare function collectMarkdownListItem(lines: string[], start: number, markerEnd: number, rest: string, options: MarkdownListItemOptions): {
 +  text: string;
 +  end: number;
 +  indent: number;
@@ -700,7 +738,7 @@ index f93c4e43ae534e28dd08976b309e51643d2de4de..489efffa5eadc5b2059f25e0b6da14e7
 + * plain items too. `tokens` are the item's blocks as lexed, for the list's
 + * loose test.
 + */
-+declare function readMarkdownTaskItem(text: string, lexer: {
++export declare function readMarkdownTaskItem(text: string, lexer: {
 +  inlineTokens: (src: string) => any[];
 +  listItemBlockTokens: (src: string) => any[];
 +}): {
@@ -718,66 +756,64 @@ index f93c4e43ae534e28dd08976b309e51643d2de4de..489efffa5eadc5b2059f25e0b6da14e7
 + * reads it. With `config.createPlainToken`, a plain item keeps its blocks as
 + * marked lexes and finishes them.
   */
- declare function parseIndentedBlocks(src: string, config: BlockParserConfig, lexer: {
+ export declare function parseIndentedBlocks(src: string, config: BlockParserConfig, lexer: {
    inlineTokens: (src: string) => any[];
    blockTokens: (src: string) => any[];
+   isParagraphContinuation?: (line: string) => boolean;
 +  listItemBlockTokens: (src: string) => any[];
  }): {
    items: ParsedBlock[];
    raw: string;
 +  loose: boolean;
  } | undefined;
- //#endregion
- //#region src/utilities/markdown/renderNestedMarkdownContent.d.ts
-@@ -5733,7 +5783,7 @@ declare function renderNestedMarkdownContent(node: JSONContent, h: {
+ export declare function renderNestedMarkdownContent(node: JSONContent, h: {
+   renderChildren: (nodes: JSONContent[]) => string;
+@@ -5348,7 +5398,7 @@ export declare function renderNestedMarkdownContent(node: JSONContent, h: {
   */
- declare function serializeAttributes(attributes: Record<string, any>): string;
+ export declare function serializeAttributes(attributes: Record<string, any>): string;
  declare namespace index_d_exports$2 {
 -  export { AllowedAttribute, AtomBlockMarkdownSpecOptions, BlockMarkdownSpecOptions, BlockParserConfig, InlineMarkdownSpecOptions, ParsedBlock, createAtomBlockMarkdownSpec, createBlockMarkdownSpec, createInlineMarkdownSpec, parseAttributes, parseIndentedBlocks, renderNestedMarkdownContent, serializeAttributes };
 +  export { AllowedAttribute, AtomBlockMarkdownSpecOptions, BlockMarkdownSpecOptions, BlockParserConfig, InlineMarkdownSpecOptions, MarkdownListItemOptions, ParsedBlock, collectMarkdownListItem, createAtomBlockMarkdownSpec, createBlockMarkdownSpec, createInlineMarkdownSpec, markdownNextBulletRegex, parseAttributes, parseIndentedBlocks, readMarkdownTaskItem, renderNestedMarkdownContent, serializeAttributes };
  }
- //#endregion
- //#region src/utilities/marksEqual.d.ts
-@@ -5783,5 +5833,5 @@ declare function removeDuplicates<T>(array: T[], by?: {
-   (value: any, replacer?: (number | string)[] | null, space?: string | number): string;
- }): T[];
- //#endregion
--export { AllowedAttribute, AnyCommands, AnyConfig, AnyExtension, AtomBlockMarkdownSpecOptions, Attribute, Attributes, type BaseDecorationSpec, BlockMarkdownSpecOptions, BlockParserConfig, CanCommands, ChainedCommands, ChangedRange, type ChangedRangesDecorationSpec, Command, CommandManager, CommandProps, CommandSpec, Commands, Content, CreateNodeFromContentOptions, type CreateWidgetDecorationOptions, DECORATION_MANAGER_PLUGIN_KEY, DOMNode, DOMOutputSpecArray, Decoration, type DecorationCreateProps, DecorationManager, type DecorationManagerEntry, type DecorationManagerState, type DecorationRangeProps, type DecorationShouldUpdateProps, type DecorationSpec, DecorationType, type DecorationUpdateStrategy, DecorationWithType, Diff, Dispatch, DispatchTransactionProps, type DocumentDecorationSpec, DocumentType, Editor, EditorEvents, EditorOptions, EnableRules, Extendable, ExtendableConfig, ExtendedRegExpMatchArray, Extension, ExtensionAttribute, ExtensionConfig, Extensions, FocusPosition, Fragment, FullMarkdownHelpers, GetUpdatedPositionResult, GlobalAttributes, HTMLContent, InlineDecoration, InlineMarkdownSpecOptions, InputRule, InputRuleFinder, InputRuleMatch, type InsertContentAtOptions, type InsertContentOptions, type InsertDefaultBlockOptions, JSONContent, KeyboardShortcutCommand, KeysWithTypeOf, type ManualDecorationSpec, MappablePosition, Mark, MarkConfig, MarkLike, MarkRange, MarkType, MarkView, MarkViewProps, MarkViewRenderer, MarkViewRendererOptions, MarkViewRendererProps, MarkdownExtensionSpec, MarkdownHelpers, MarkdownLexerConfiguration, MarkdownParseHelpers, MarkdownParseResult, MarkdownRendererHelpers, MarkdownToken, MarkdownTokenizer, MaybeReturnType, MaybeThisParameterType, Node, NodeConfig, NodeDecoration, NodePos, NodeRange, NodeType, NodeView, NodeViewProps, NodeViewRenderer, NodeViewRendererOptions, NodeViewRendererProps, NodeWithPos, Overwrite, ParentConfig, ParsedBlock, PasteRule, PasteRuleFinder, PasteRuleMatch, PickValue, Predicate, Primitive, Range, RawCommands, RemoveThis, RenderContext, ResizableNodeDimensions, ResizableNodeView, ResizableNodeViewDirection, ResizableNodeViewOptions, ResizableNodeview, type ResolvedDecorationEntry, type SetContentOptions, SingleCommands, Storage, TextSerializer, TextType, TiptapEditorHTMLElement, Tracker, TrackerResult, UnionCommands, UnionToIntersection, Utils, ValuesOf, WidgetDecoration, type WidgetDecorationOptions, type WidgetRenderer, attrsEqual, type blur, callOrReturn, canInsertNode, type clearContent, type clearNodes, combineTransactionSteps, type command, index_d_exports as commands, createAtomBlockMarkdownSpec, createBlockMarkdownSpec, createChainableState, createDocument, h as createElement, h, createInlineMarkdownSpec, createMappablePosition, createNodeFromContent, type createParagraphNear, createStyleTag, createWidgetDecoration, type cut, decodeHtmlEntities, defaultBlockAt, type deleteCurrentNode, type deleteNode, deleteProps, type deleteRange, type deleteSelection, elementFromString, encodeHtmlEntities, type enter, escapeForRegEx, type exitCode, type extendMarkRange, index_d_exports$1 as extensions, findChildren, findChildrenInRange, findDuplicates, findParentNode, findParentNodeClosestToPos, type first, flattenExtensions, type focus, type forEach, fromString, generateHTML, generateJSON, generateText, getAttributes, getAttributesFromExtensions, getChangedRanges, getDebugJSON, getExtensionField, getHTMLFromFragment, getMarkAttributes, getMarkRange, getMarkType, getMarksBetween, getNodeAtPosition, getNodeAttributes, getNodeType, getPreviousBlockSibling, getRenderedAttributes, getSchema, getSchemaByResolvedExtensions, getSchemaTypeByName, getSchemaTypeNameByName, getSplittedAttributes, getStyleProperty, getText, getTextBetween, getTextContentFromNodes, getTextSerializersFromSchema, getUpdatedPosition, injectExtensionAttributesToParseRule, inputRulesPlugin, type insertContent, type insertContentAt, type insertDefaultBlock, isActive, isAndroid, isAtEndOfNode, isAtStartOfNode, isEmptyObject, isExtensionRulesEnabled, isFirefox, isFunction, isList, isMacOS, isMarkActive, isNodeActive, isNodeEmpty, isNodeSelection, isNodeViewSelected, isNumber, isPlainObject, isProseMirrorAddMarkStep, isProseMirrorAddNodeMarkStep, isProseMirrorAttrStep, isProseMirrorCellSelection, isProseMirrorDocAttrStep, isProseMirrorFragment, isProseMirrorNodeSelection, isProseMirrorRemoveMarkStep, isProseMirrorRemoveNodeMarkStep, isProseMirrorReplaceAroundStep, isProseMirrorReplaceStep, isProseMirrorSlice, isProseMirrorStep, isProseMirrorStepResult, isRegExp, isSafari, isString, isTextSelection, isValidCSSStyleValue, isiOS, type joinBackward, type joinDown, type joinForward, type joinItemBackward, type joinItemForward, type joinTextblockBackward, type joinTextblockForward, type joinUp, type keyboardShortcut, type lift, type liftEmptyBlock, type liftListItem, liveWidgetKeys, markInputRule, markPasteRule, index_d_exports$2 as markdown, marksEqual, mergeAttributes, mergeDeep, minMax, type newlineInCode, nodeInputRule, nodePasteRule, objectIncludes, parseAttributes, parseIndentedBlocks, pasteRulesPlugin, posToDOMRect, removeDuplicates, renderNestedMarkdownContent, type resetAttributes, resolveExtensions, resolveFocusPosition, rewriteUnknownContent, type scrollIntoView, type selectAll, type selectNodeBackward, type selectNodeForward, type selectParentNode, type selectTextblockEnd, type selectTextblockStart, selectionToInsertionEnd, serializeAttributes, type setContent, type setMark, type setMeta, type setNode, type setNodeSelection, type setTextDirection, type setTextSelection, type sinkListItem, sortExtensions, type splitBlock, splitExtensions, type splitListItem, textInputRule, textPasteRule, textblockTypeInputRule, type toggleList, type toggleMark, type toggleNode, type toggleWrap, type undoInputRule, type unsetAllMarks, type unsetMark, type unsetTextDirection, type updateAttributes, type updateDecorations, updateMarkViewAttributes, type wrapIn, type wrapInList, wrappingInputRule };
-+export { AllowedAttribute, AnyCommands, AnyConfig, AnyExtension, AtomBlockMarkdownSpecOptions, Attribute, Attributes, type BaseDecorationSpec, BlockMarkdownSpecOptions, BlockParserConfig, CanCommands, ChainedCommands, ChangedRange, type ChangedRangesDecorationSpec, Command, CommandManager, CommandProps, CommandSpec, Commands, Content, CreateNodeFromContentOptions, type CreateWidgetDecorationOptions, DECORATION_MANAGER_PLUGIN_KEY, DOMNode, DOMOutputSpecArray, Decoration, type DecorationCreateProps, DecorationManager, type DecorationManagerEntry, type DecorationManagerState, type DecorationRangeProps, type DecorationShouldUpdateProps, type DecorationSpec, DecorationType, type DecorationUpdateStrategy, DecorationWithType, Diff, Dispatch, DispatchTransactionProps, type DocumentDecorationSpec, DocumentType, Editor, EditorEvents, EditorOptions, EnableRules, Extendable, ExtendableConfig, ExtendedRegExpMatchArray, Extension, ExtensionAttribute, ExtensionConfig, Extensions, FocusPosition, Fragment, FullMarkdownHelpers, GetUpdatedPositionResult, GlobalAttributes, HTMLContent, InlineDecoration, InlineMarkdownSpecOptions, InputRule, InputRuleFinder, InputRuleMatch, type InsertContentAtOptions, type InsertContentOptions, type InsertDefaultBlockOptions, JSONContent, KeyboardShortcutCommand, KeysWithTypeOf, type ManualDecorationSpec, MappablePosition, Mark, MarkConfig, MarkLike, MarkRange, MarkType, MarkView, MarkViewProps, MarkViewRenderer, MarkViewRendererOptions, MarkViewRendererProps, MarkdownExtensionSpec, MarkdownHelpers, MarkdownLexerConfiguration, MarkdownListItemOptions, MarkdownParseHelpers, MarkdownParseResult, MarkdownRendererHelpers, MarkdownToken, MarkdownTokenizer, MaybeReturnType, MaybeThisParameterType, Node, NodeConfig, NodeDecoration, NodePos, NodeRange, NodeType, NodeView, NodeViewProps, NodeViewRenderer, NodeViewRendererOptions, NodeViewRendererProps, NodeWithPos, Overwrite, ParentConfig, ParsedBlock, PasteRule, PasteRuleFinder, PasteRuleMatch, PickValue, Predicate, Primitive, Range, RawCommands, RemoveThis, RenderContext, ResizableNodeDimensions, ResizableNodeView, ResizableNodeViewDirection, ResizableNodeViewOptions, ResizableNodeview, type ResolvedDecorationEntry, type SetContentOptions, SingleCommands, Storage, TextSerializer, TextType, TiptapEditorHTMLElement, Tracker, TrackerResult, UnionCommands, UnionToIntersection, Utils, ValuesOf, WidgetDecoration, type WidgetDecorationOptions, type WidgetRenderer, attrsEqual, type blur, callOrReturn, canInsertNode, type clearContent, type clearNodes, collectMarkdownListItem, combineTransactionSteps, type command, index_d_exports as commands, createAtomBlockMarkdownSpec, createBlockMarkdownSpec, createChainableState, createDocument, h as createElement, h, createInlineMarkdownSpec, createMappablePosition, createNodeFromContent, type createParagraphNear, createStyleTag, createWidgetDecoration, type cut, decodeHtmlEntities, defaultBlockAt, type deleteCurrentNode, type deleteNode, deleteProps, type deleteRange, type deleteSelection, elementFromString, encodeHtmlEntities, type enter, escapeForRegEx, type exitCode, type extendMarkRange, index_d_exports$1 as extensions, findChildren, findChildrenInRange, findDuplicates, findParentNode, findParentNodeClosestToPos, type first, flattenExtensions, type focus, type forEach, fromString, generateHTML, generateJSON, generateText, getAttributes, getAttributesFromExtensions, getChangedRanges, getDebugJSON, getExtensionField, getHTMLFromFragment, getMarkAttributes, getMarkRange, getMarkType, getMarksBetween, getNodeAtPosition, getNodeAttributes, getNodeType, getPreviousBlockSibling, getRenderedAttributes, getSchema, getSchemaByResolvedExtensions, getSchemaTypeByName, getSchemaTypeNameByName, getSplittedAttributes, getStyleProperty, getText, getTextBetween, getTextContentFromNodes, getTextSerializersFromSchema, getUpdatedPosition, injectExtensionAttributesToParseRule, inputRulesPlugin, type insertContent, type insertContentAt, type insertDefaultBlock, isActive, isAndroid, isAtEndOfNode, isAtStartOfNode, isEmptyObject, isExtensionRulesEnabled, isFirefox, isFunction, isList, isMacOS, isMarkActive, isNodeActive, isNodeEmpty, isNodeSelection, isNodeViewSelected, isNumber, isPlainObject, isProseMirrorAddMarkStep, isProseMirrorAddNodeMarkStep, isProseMirrorAttrStep, isProseMirrorCellSelection, isProseMirrorDocAttrStep, isProseMirrorFragment, isProseMirrorNodeSelection, isProseMirrorRemoveMarkStep, isProseMirrorRemoveNodeMarkStep, isProseMirrorReplaceAroundStep, isProseMirrorReplaceStep, isProseMirrorSlice, isProseMirrorStep, isProseMirrorStepResult, isRegExp, isSafari, isString, isTextSelection, isValidCSSStyleValue, isiOS, type joinBackward, type joinDown, type joinForward, type joinItemBackward, type joinItemForward, type joinTextblockBackward, type joinTextblockForward, type joinUp, type keyboardShortcut, type lift, type liftEmptyBlock, type liftListItem, liveWidgetKeys, markInputRule, markPasteRule, index_d_exports$2 as markdown, markdownNextBulletRegex, marksEqual, mergeAttributes, mergeDeep, minMax, type newlineInCode, nodeInputRule, nodePasteRule, objectIncludes, parseAttributes, parseIndentedBlocks, pasteRulesPlugin, posToDOMRect, readMarkdownTaskItem, removeDuplicates, renderNestedMarkdownContent, type resetAttributes, resolveExtensions, resolveFocusPosition, rewriteUnknownContent, type scrollIntoView, type selectAll, type selectNodeBackward, type selectNodeForward, type selectParentNode, type selectTextblockEnd, type selectTextblockStart, selectionToInsertionEnd, serializeAttributes, type setContent, type setMark, type setMeta, type setNode, type setNodeSelection, type setTextDirection, type setTextSelection, type sinkListItem, sortExtensions, type splitBlock, splitExtensions, type splitListItem, textInputRule, textPasteRule, textblockTypeInputRule, type toggleList, type toggleMark, type toggleNode, type toggleWrap, type undoInputRule, type unsetAllMarks, type unsetMark, type unsetTextDirection, type updateAttributes, type updateDecorations, updateMarkViewAttributes, type wrapIn, type wrapInList, wrappingInputRule };
- //# sourceMappingURL=index.d.ts.map
-\ No newline at end of file
+ /**
+  * Shape accepted by marksEqual, works with both JSONContent marks
 diff --git a/dist/index.js b/dist/index.js
-index 957903bc2f41b88239c054bb3f8a56829acdd9c6..c36379dfc4e8e62680074441c5440cb07f2c6fa4 100644
+index d08e982..56a8c26 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -4528,100 +4528,246 @@ function createInlineMarkdownSpec(options) {
- //#endregion
- //#region src/utilities/markdown/parseIndentedBlocks.ts
- /**
--* Parses markdown text into hierarchical indented blocks with proper nesting.
--*
--* This utility handles:
--* - Line-by-line parsing with pattern matching
--* - Hierarchical nesting based on indentation levels
--* - Nested content collection and parsing
--* - Empty line handling
--* - Content dedenting for nested blocks
--*
--* The key difference from flat parsing is that this maintains the hierarchical
--* structure where nested items become `nestedTokens` of their parent items,
--* rather than being flattened into a single array.
--*
--* @param src - The markdown source text to parse
--* @param config - Configuration object defining how to parse and create tokens
--* @param lexer - Markdown lexer for parsing nested content
--* @returns Parsed result with hierarchical items, or undefined if no matches
+@@ -4608,131 +4608,247 @@ function createInlineMarkdownSpec(options) {
+ 	};
+ }
+ // src/utilities/markdown/parseIndentedBlocks.ts
+-function dedentLine(line, indentSize) {
+-	return line.replace(/^[ \t]*/, (whitespace) => {
+-		const tabSize = 4;
+-		let columns = 0;
+-		for (const character of whitespace) columns += character === "	" ? tabSize - columns % tabSize : 1;
+-		return " ".repeat(Math.max(0, columns - indentSize));
+-	});
++/**
 +* Whether a line is blank: spaces and tabs only, as CommonMark defines it.
 +* marked tests `!line.trim()`, which also counts a line of no-break spaces as
 +* blank and then drops them; that is the one place this port departs from it.
 +*/
 +function isBlankLine(line) {
 +	return !/[^ \t]/.test(line);
-+}
+ }
+-function continuesParagraph(line, blockTokens) {
+-	const source = `text\n${line}\n`;
+-	const token = blockTokens(source)[0];
+-	return ((token === null || token === void 0 ? void 0 : token.type) === "paragraph" || (token === null || token === void 0 ? void 0 : token.type) === "text") && token.raw === source;
+-}
+-/** Joins paragraph continuation lines and leaves nested blocks for separate parsing. */
+-function parseContinuation(mainContent, nestedContent, lexer) {
+-	var _lexer$isParagraphCon;
+-	const lines = nestedContent.split("\n");
+-	const isContinuation = (_lexer$isParagraphCon = lexer.isParagraphContinuation) !== null && _lexer$isParagraphCon !== void 0 ? _lexer$isParagraphCon : ((line) => continuesParagraph(line, lexer.blockTokens));
+-	let continuationLength = 0;
+-	for (const line of lines) {
+-		if (!line.trim() || !isContinuation(line)) break;
+-		continuationLength += 1;
 +/**
 +* marked's `expandTabs` (src/helpers.ts): a tab advances to the next stop of 4,
 +* counted from `column`.
@@ -857,14 +893,33 @@ index 957903bc2f41b88239c054bb3f8a56829acdd9c6..c36379dfc4e8e62680074441c5440cb0
 +		blankLine = isBlankLine(nextLine);
 +		end += 1;
 +		line = nextLineWithoutTabs.slice(indent);
-+	}
-+	return {
+ 	}
+ 	return {
+-		mainContent: [mainContent, ...lines.slice(0, continuationLength).map((line) => line.trimStart())].join("\n"),
+-		nestedContent: lines.slice(continuationLength).join("\n")
 +		text,
 +		end,
 +		indent
-+	};
-+}
-+/**
+ 	};
+ }
+ /**
+-* Parses markdown text into hierarchical indented blocks with proper nesting.
+-*
+-* This utility handles:
+-* - Line-by-line parsing with pattern matching
+-* - Hierarchical nesting based on indentation levels
+-* - Nested content collection and parsing
+-* - Empty line handling
+-* - Content dedenting for nested blocks
+-*
+-* The key difference from flat parsing is that this maintains the hierarchical
+-* structure where nested items become `nestedTokens` of their parent items,
+-* rather than being flattened into a single array.
+-*
+-* @param src - The markdown source text to parse
+-* @param config - Configuration object defining how to parse and create tokens
+-* @param lexer - Markdown lexer for parsing nested content
+-* @returns Parsed result with hierarchical items, or undefined if no matches
 +* A block-level `text` token as the paragraph it is: marked lexes an item's
 +* blocks outside top mode, where a paragraph is a `text` token, and an item
 +* holds no bare text.
@@ -1020,7 +1075,9 @@ index 957903bc2f41b88239c054bb3f8a56829acdd9c6..c36379dfc4e8e62680074441c5440cb0
 -		let nestedTokens;
 -		const nestedContent = itemContent.slice(1);
 -		if (nestedContent.length > 0) {
--			const dedentedNested = nestedContent.map((nestedLine) => nestedLine.slice(indentLevel + baseIndentSize)).join("\n");
+-			const continuation = parseContinuation(mainContent, nestedContent.map((nestedLine) => dedentLine(nestedLine, indentLevel + baseIndentSize)).join("\n"), lexer);
+-			itemData.mainContent = continuation.mainContent;
+-			const dedentedNested = continuation.nestedContent;
 -			if (dedentedNested.trim()) {
 -				if (config.customNestedParser) nestedTokens = config.customNestedParser(dedentedNested);
 -				else nestedTokens = lexer.blockTokens(dedentedNested);
@@ -1053,7 +1110,7 @@ index 957903bc2f41b88239c054bb3f8a56829acdd9c6..c36379dfc4e8e62680074441c5440cb0
 +	});
  	return {
 -		items,
--		raw: totalRaw
+-		raw: totalRaw.slice(0, src.length)
 +		items: read.map(({ item, task, tokens }) => {
 +			if (!item.task && config.createPlainToken !== void 0) return config.createPlainToken({
 +				raw: item.raw,
@@ -1080,10 +1137,29 @@ index 957903bc2f41b88239c054bb3f8a56829acdd9c6..c36379dfc4e8e62680074441c5440cb0
 +		loose
  	};
  }
- //#endregion
-@@ -4715,11 +4861,14 @@ function renderNestedMarkdownContent(node, h, prefixOrGenerator, ctx, options) {
- //#endregion
- //#region src/utilities/markdown/index.ts
+ // src/utilities/markdown/renderNestedMarkdownContent.ts
+@@ -4807,7 +4923,7 @@ function renderNestedMarkdownContent(node, h, prefixOrGenerator, ctx, options) {
+ 	const prefix = typeof prefixOrGenerator === "function" ? prefixOrGenerator(ctx) : prefixOrGenerator;
+ 	const [content, ...children] = node.content;
+ 	const mainContent = h.renderChildren([content]);
+-	let output = `${prefix}${(options === null || options === void 0 ? void 0 : options.indentMainContent) ? mainContent.split("\n").map((line, index) => index === 0 ? line : h.indent(line)).join("\n") : mainContent}`;
++	let output = prefix === "- " && !mainContent ? "-" : `${prefix}${(options === null || options === void 0 ? void 0 : options.indentMainContent) ? mainContent.split("\n").map((line, index) => index === 0 ? line : h.indent(line)).join("\n") : mainContent}`;
+ 	if (children && children.length > 0) children.forEach((child, index) => {
+ 		var _h$renderChild, _h$renderChild2;
+ 		const childContent = (_h$renderChild = (_h$renderChild2 = h.renderChild) === null || _h$renderChild2 === void 0 ? void 0 : _h$renderChild2.call(h, child, index + 1)) !== null && _h$renderChild !== void 0 ? _h$renderChild : h.renderChildren([child]);
+@@ -4819,18 +4935,23 @@ function renderNestedMarkdownContent(node, h, prefixOrGenerator, ctx, options) {
+ 				return (columnWidth(configured) >= prefixWidth ? configured : " ".repeat(prefixWidth)) + line;
+ 			};
+ 			const indentedChild = childContent.split("\n").map((line) => line ? indentLine(line) : indentLine("")).join("\n");
+-			output += child.type === "paragraph" ? `\n\n${indentedChild}` : `\n${indentedChild}`;
++			const bareBullet = child.type === "bulletList" && /^-[ \t]*(?:\n|$)/.test(childContent);
++			const separate = (index > 0 || !!mainContent) && (child.type === "paragraph" || bareBullet);
++			output += separate ? `\n\n${indentedChild}` : `\n${indentedChild}`;
+ 		}
+ 	});
+ 	return output;
+ }
+ // src/utilities/markdown/index.ts
  var markdown_exports = /* @__PURE__ */ __exportAll({
 +	collectMarkdownListItem: () => collectMarkdownListItem,
  	createAtomBlockMarkdownSpec: () => createAtomBlockMarkdownSpec,
@@ -1096,23 +1172,23 @@ index 957903bc2f41b88239c054bb3f8a56829acdd9c6..c36379dfc4e8e62680074441c5440cb0
  	renderNestedMarkdownContent: () => renderNestedMarkdownContent,
  	serializeAttributes: () => serializeAttributes
  });
-@@ -8032,6 +8181,6 @@ var Tracker = class {
+@@ -8134,6 +8255,6 @@ var Tracker = class {
+ 		};
  	}
  };
- //#endregion
 -export { CommandManager, DECORATION_MANAGER_PLUGIN_KEY, Decoration, DecorationManager, Editor, Extendable, Extension, Fragment, InlineDecoration, InputRule, MappablePosition, Mark, MarkView, Node, NodeDecoration, NodePos, NodeView, PasteRule, ResizableNodeView, ResizableNodeview, Tracker, WidgetDecoration, attrsEqual, callOrReturn, canInsertNode, combineTransactionSteps, commands_exports as commands, createAtomBlockMarkdownSpec, createBlockMarkdownSpec, createChainableState, createDocument, h as createElement, h, createInlineMarkdownSpec, createMappablePosition, createNodeFromContent, createStyleTag, createWidgetDecoration, decodeHtmlEntities, defaultBlockAt, deleteProps, elementFromString, encodeHtmlEntities, escapeForRegEx, extensions_exports as extensions, findChildren, findChildrenInRange, findDuplicates, findParentNode, findParentNodeClosestToPos, flattenExtensions, fromString, generateHTML, generateJSON, generateText, getAttributes, getAttributesFromExtensions, getChangedRanges, getDebugJSON, getExtensionField, getHTMLFromFragment, getMarkAttributes, getMarkRange, getMarkType, getMarksBetween, getNodeAtPosition, getNodeAttributes, getNodeType, getPreviousBlockSibling, getRenderedAttributes, getSchema, getSchemaByResolvedExtensions, getSchemaTypeByName, getSchemaTypeNameByName, getSplittedAttributes, getStyleProperty, getText, getTextBetween, getTextContentFromNodes, getTextSerializersFromSchema, getUpdatedPosition, injectExtensionAttributesToParseRule, inputRulesPlugin, isActive, isAndroid, isAtEndOfNode, isAtStartOfNode, isEmptyObject, isExtensionRulesEnabled, isFirefox, isFunction, isList, isMacOS, isMarkActive, isNodeActive, isNodeEmpty, isNodeSelection, isNodeViewSelected, isNumber, isPlainObject, isProseMirrorAddMarkStep, isProseMirrorAddNodeMarkStep, isProseMirrorAttrStep, isProseMirrorCellSelection, isProseMirrorDocAttrStep, isProseMirrorFragment, isProseMirrorNodeSelection, isProseMirrorRemoveMarkStep, isProseMirrorRemoveNodeMarkStep, isProseMirrorReplaceAroundStep, isProseMirrorReplaceStep, isProseMirrorSlice, isProseMirrorStep, isProseMirrorStepResult, isRegExp, isSafari, isString, isTextSelection, isValidCSSStyleValue, isiOS, liveWidgetKeys, markInputRule, markPasteRule, markdown_exports as markdown, marksEqual, mergeAttributes, mergeDeep, minMax, nodeInputRule, nodePasteRule, objectIncludes, parseAttributes, parseIndentedBlocks, pasteRulesPlugin, posToDOMRect, removeDuplicates, renderNestedMarkdownContent, resolveExtensions, resolveFocusPosition, rewriteUnknownContent, selectionToInsertionEnd, serializeAttributes, sortExtensions, splitExtensions, textInputRule, textPasteRule, textblockTypeInputRule, updateMarkViewAttributes, wrappingInputRule };
 +export { CommandManager, DECORATION_MANAGER_PLUGIN_KEY, Decoration, DecorationManager, Editor, Extendable, Extension, Fragment, InlineDecoration, InputRule, MappablePosition, Mark, MarkView, Node, NodeDecoration, NodePos, NodeView, PasteRule, ResizableNodeView, ResizableNodeview, Tracker, WidgetDecoration, attrsEqual, callOrReturn, canInsertNode, collectMarkdownListItem, combineTransactionSteps, commands_exports as commands, createAtomBlockMarkdownSpec, createBlockMarkdownSpec, createChainableState, createDocument, h as createElement, h, createInlineMarkdownSpec, createMappablePosition, createNodeFromContent, createStyleTag, createWidgetDecoration, decodeHtmlEntities, defaultBlockAt, deleteProps, elementFromString, encodeHtmlEntities, escapeForRegEx, extensions_exports as extensions, findChildren, findChildrenInRange, findDuplicates, findParentNode, findParentNodeClosestToPos, flattenExtensions, fromString, generateHTML, generateJSON, generateText, getAttributes, getAttributesFromExtensions, getChangedRanges, getDebugJSON, getExtensionField, getHTMLFromFragment, getMarkAttributes, getMarkRange, getMarkType, getMarksBetween, getNodeAtPosition, getNodeAttributes, getNodeType, getPreviousBlockSibling, getRenderedAttributes, getSchema, getSchemaByResolvedExtensions, getSchemaTypeByName, getSchemaTypeNameByName, getSplittedAttributes, getStyleProperty, getText, getTextBetween, getTextContentFromNodes, getTextSerializersFromSchema, getUpdatedPosition, injectExtensionAttributesToParseRule, inputRulesPlugin, isActive, isAndroid, isAtEndOfNode, isAtStartOfNode, isEmptyObject, isExtensionRulesEnabled, isFirefox, isFunction, isList, isMacOS, isMarkActive, isNodeActive, isNodeEmpty, isNodeSelection, isNodeViewSelected, isNumber, isPlainObject, isProseMirrorAddMarkStep, isProseMirrorAddNodeMarkStep, isProseMirrorAttrStep, isProseMirrorCellSelection, isProseMirrorDocAttrStep, isProseMirrorFragment, isProseMirrorNodeSelection, isProseMirrorRemoveMarkStep, isProseMirrorRemoveNodeMarkStep, isProseMirrorReplaceAroundStep, isProseMirrorReplaceStep, isProseMirrorSlice, isProseMirrorStep, isProseMirrorStepResult, isRegExp, isSafari, isString, isTextSelection, isValidCSSStyleValue, isiOS, liveWidgetKeys, markInputRule, markPasteRule, markdown_exports as markdown, markdownNextBulletRegex, marksEqual, mergeAttributes, mergeDeep, minMax, nodeInputRule, nodePasteRule, objectIncludes, parseAttributes, parseIndentedBlocks, pasteRulesPlugin, posToDOMRect, readMarkdownTaskItem, removeDuplicates, renderNestedMarkdownContent, resolveExtensions, resolveFocusPosition, rewriteUnknownContent, selectionToInsertionEnd, serializeAttributes, sortExtensions, splitExtensions, textInputRule, textPasteRule, textblockTypeInputRule, updateMarkViewAttributes, wrappingInputRule };
  
  //# sourceMappingURL=index.js.map
 \ No newline at end of file
 diff --git a/src/types.ts b/src/types.ts
-index 0fdbb9f8a835b3bb43310ce5ebc1ef4b10595558..b87796beeed9e3839aad8ec21d6b43f4b90dc71a 100644
+index 8993089..5cbdd17 100644
 --- a/src/types.ts
 +++ b/src/types.ts
-@@ -1023,6 +1023,15 @@ export type MarkdownLexerConfiguration = {
-    * @returns Array of block-level tokens
-    */
-   blockTokens: (src: string) => MarkdownToken[]
+@@ -1035,6 +1035,15 @@ export type MarkdownLexerConfiguration = {
+ 
+   /** Returns whether a line continues an existing paragraph without starting a block. */
+   isParagraphContinuation?: (line: string) => boolean
 +
 +  /**
 +   * Transforms a list item's content into block-level tokens as marked's list
@@ -1126,7 +1202,7 @@ index 0fdbb9f8a835b3bb43310ce5ebc1ef4b10595558..b87796beeed9e3839aad8ec21d6b43f4
  
  /** Custom tokenizer function for marked.js extensions */
 diff --git a/src/utilities/markdown/parseIndentedBlocks.ts b/src/utilities/markdown/parseIndentedBlocks.ts
-index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fab6a1dfc1 100644
+index 5135bd6..22933e2 100644
 --- a/src/utilities/markdown/parseIndentedBlocks.ts
 +++ b/src/utilities/markdown/parseIndentedBlocks.ts
 @@ -17,7 +17,11 @@ export interface ParsedBlock {
@@ -1142,7 +1218,7 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
    itemPattern: RegExp
    /** Function to extract data from regex match */
    extractItemData: (match: RegExpMatchArray) => {
-@@ -27,52 +31,268 @@ export interface BlockParserConfig {
+@@ -27,105 +31,268 @@ export interface BlockParserConfig {
    }
    /** Function to create the final token */
    createToken: (data: any, nestedTokens?: any[]) => ParsedBlock
@@ -1174,24 +1250,11 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
 +  }) => ParsedBlock
  }
  
- /**
-- * Parses markdown text into hierarchical indented blocks with proper nesting.
-- *
-- * This utility handles:
-- * - Line-by-line parsing with pattern matching
-- * - Hierarchical nesting based on indentation levels
-- * - Nested content collection and parsing
-- * - Empty line handling
-- * - Content dedenting for nested blocks
-- *
-- * The key difference from flat parsing is that this maintains the hierarchical
-- * structure where nested items become `nestedTokens` of their parent items,
-- * rather than being flattened into a single array.
-- *
-- * @param src - The markdown source text to parse
-- * @param config - Configuration object defining how to parse and create tokens
-- * @param lexer - Markdown lexer for parsing nested content
-- * @returns Parsed result with hierarchical items, or undefined if no matches
+-function dedentLine(line: string, indentSize: number) {
+-  return line.replace(/^[ \t]*/, whitespace => {
+-    const tabSize = 4
+-    let columns = 0
++/**
 + * Whether a line is blank: spaces and tabs only, as CommonMark defines it.
 + * marked tests `!line.trim()`, which also counts a line of no-break spaces as
 + * blank and then drops them; that is the one place this port departs from it.
@@ -1199,7 +1262,9 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
 +function isBlankLine(line: string): boolean {
 +  return !/[^ \t]/.test(line)
 +}
-+
+ 
+-    for (const character of whitespace) {
+-      columns += character === '\t' ? tabSize - (columns % tabSize) : 1
 +/**
 + * marked's `expandTabs` (src/helpers.ts): a tab advances to the next stop of 4,
 + * counted from `column`.
@@ -1215,11 +1280,18 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
 +    } else {
 +      expanded += char
 +      col += 1
-+    }
+     }
+-
+-    return ' '.repeat(Math.max(0, columns - indentSize))
+-  })
 +  }
 +  return expanded
-+}
-+
+ }
+ 
+-function continuesParagraph(line: string, blockTokens: (src: string) => any[]) {
+-  // "text" simulates an open paragraph and is never included in the result.
+-  const source = `text\n${line}\n`
+-  const token = blockTokens(source)[0]
 +/**
 + * marked's `nextBulletRegex` (src/rules.ts): a list marker that starts a new
 + * item instead of continuing an item whose content starts at `indent`.
@@ -1229,7 +1301,8 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
 +    `^ {0,${Math.min(3, indent - 1)}}(?:[*+-]|\\d{1,9}[.)])((?:[ \\t][^\\n]*)?(?:\\n|$))`,
 +  )
 +}
-+
+ 
+-  return (token?.type === 'paragraph' || token?.type === 'text') && token.raw === source
 +export interface MarkdownListItemOptions {
 +  /**
 +   * Whether `line` starts a new item, for an item whose content starts at
@@ -1244,8 +1317,25 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
 +   * `column` from that line on. marked would end the item there instead.
 +   */
 +  legacy?: { column: number; opens: (text: string) => boolean }
-+}
-+
+ }
+ 
+-/** Joins paragraph continuation lines and leaves nested blocks for separate parsing. */
+-function parseContinuation(
+-  mainContent: string,
+-  nestedContent: string,
+-  lexer: {
+-    blockTokens: (src: string) => any[]
+-    isParagraphContinuation?: (line: string) => boolean
+-  },
+-) {
+-  const lines = nestedContent.split('\n')
+-  const isContinuation =
+-    lexer.isParagraphContinuation ?? (line => continuesParagraph(line, lexer.blockTokens))
+-  // Number of leading lines to merge into the opening paragraph.
+-  let continuationLength = 0
+-
+-  for (const line of lines) {
+-    if (!line.trim() || !isContinuation(line)) {
 +/**
 + * A list item as marked 17.0.6's list tokenizer reads it (`Tokenizer.list`,
 + * src/Tokenizer.ts), for the marker line `lines[start]` whose marker, with any
@@ -1323,9 +1413,10 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
 +      options.endsItem(nextLine, indent) ||
 +      opens.hr.test(nextLine)
 +    ) {
-+      break
-+    }
-+
+       break
+     }
+ 
+-    continuationLength += 1
 +    // 346-369: a line indented to the content column, or blank, is dedented;
 +    // a shorter one is a lazy paragraph continuation, kept as written, unless
 +    // it follows a blank line or a line that cannot be continued.
@@ -1348,8 +1439,8 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
 +    blankLine = isBlankLine(nextLine)
 +    end += 1
 +    line = nextLineWithoutTabs.slice(indent)
-+  }
-+
+   }
+ 
 +  return { text, end, indent }
 +}
 +
@@ -1381,24 +1472,7 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
 + * This is the one reader of a task item, whether its list holds only tasks or
 + * plain items too. `tokens` are the item's blocks as lexed, for the list's
 + * loose test.
-  *
-- * @example
-- * ```ts
-- * const result = parseIndentedBlocks(src, {
-- *   itemPattern: /^(\s*)([-+*])\s+\[([ xX])\]\s+(.*)$/,
-- *   extractItemData: (match) => ({
-- *     indentLevel: match[1].length,
-- *     mainContent: match[4],
-- *     checked: match[3].toLowerCase() === 'x'
-- *   }),
-- *   createToken: (data, nestedTokens) => ({
-- *     type: 'taskItem',
-- *     checked: data.checked,
-- *     text: data.mainContent,
-- *     nestedTokens
-- *   })
-- * }, lexer)
-- * ```
++ *
 + * Tokenizer.ts 391, 415-421: the checkbox is lexed with the text, so that text
 + * is never read as a block of its own, and taken off the first block after.
 + * Text after the checkbox's space may start with a no-break space, which
@@ -1429,7 +1503,12 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
 +  const opensWithText =
 +    first !== -1 && (tokens[first].type === 'text' || tokens[first].type === 'paragraph')
 +  const firstText: string = opensWithText ? tokens[first].text : ''
-+  return {
+   return {
+-    mainContent: [
+-      mainContent,
+-      ...lines.slice(0, continuationLength).map(line => line.trimStart()),
+-    ].join('\n'),
+-    nestedContent: lines.slice(continuationLength).join('\n'),
 +    checked: checkbox[1].toLowerCase() === 'x',
 +    tokens,
 +    mainContent: task ? firstText.replace(/^\[[ xX]\] +/, '') : firstText,
@@ -1437,10 +1516,45 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
 +      .slice(opensWithText ? first + 1 : Math.max(first, 0))
 +      .filter(token => first !== -1 || token.type !== 'space')
 +      .map(asParagraph),
-+  }
-+}
-+
-+/**
+   }
+ }
+ 
+ /**
+- * Parses markdown text into hierarchical indented blocks with proper nesting.
+- *
+- * This utility handles:
+- * - Line-by-line parsing with pattern matching
+- * - Hierarchical nesting based on indentation levels
+- * - Nested content collection and parsing
+- * - Empty line handling
+- * - Content dedenting for nested blocks
+- *
+- * The key difference from flat parsing is that this maintains the hierarchical
+- * structure where nested items become `nestedTokens` of their parent items,
+- * rather than being flattened into a single array.
+- *
+- * @param src - The markdown source text to parse
+- * @param config - Configuration object defining how to parse and create tokens
+- * @param lexer - Markdown lexer for parsing nested content
+- * @returns Parsed result with hierarchical items, or undefined if no matches
+- *
+- * @example
+- * ```ts
+- * const result = parseIndentedBlocks(src, {
+- *   itemPattern: /^(\s*)([-+*])\s+\[([ xX])\]\s+(.*)$/,
+- *   extractItemData: (match) => ({
+- *     indentLevel: match[1].length,
+- *     mainContent: match[4],
+- *     checked: match[3].toLowerCase() === 'x'
+- *   }),
+- *   createToken: (data, nestedTokens) => ({
+- *     type: 'taskItem',
+- *     checked: data.checked,
+- *     text: data.mainContent,
+- *     nestedTokens
+- *   })
+- * }, lexer)
+- * ```
 + * Parses a list as marked 17.0.6's list tokenizer does (`Tokenizer.list`,
 + * src/Tokenizer.ts:231-475; the cited line numbers are marked's): the list is
 + * bound to its first item's marker, each item is read by
@@ -1451,10 +1565,11 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
   */
  export function parseIndentedBlocks(
    src: string,
-@@ -80,115 +300,123 @@ export function parseIndentedBlocks(
+@@ -133,121 +300,123 @@ export function parseIndentedBlocks(
    lexer: {
      inlineTokens: (src: string) => any[]
      blockTokens: (src: string) => any[]
+-    isParagraphContinuation?: (line: string) => boolean
 +    listItemBlockTokens: (src: string) => any[]
    },
  ):
@@ -1583,10 +1698,15 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
 -    const nestedContent = itemContent.slice(1)
 -
 -    if (nestedContent.length > 0) {
--      // Remove the base indentation from nested content
--      const dedentedNested = nestedContent
--        .map(nestedLine => nestedLine.slice(indentLevel + baseIndentSize)) // Remove base indent + 2 spaces
--        .join('\n')
+-      const continuation = parseContinuation(
+-        mainContent,
+-        nestedContent
+-          .map(nestedLine => dedentLine(nestedLine, indentLevel + baseIndentSize))
+-          .join('\n'),
+-        lexer,
+-      )
+-      itemData.mainContent = continuation.mainContent
+-      const dedentedNested = continuation.nestedContent
 -
 -      if (dedentedNested.trim()) {
 -        // Use custom nested parser if provided, otherwise fall back to default
@@ -1657,8 +1777,35 @@ index ae4956bd21ffe5489a64d08486cf323e82859c06..fd4e74603097cf90bedc4a48b14458fa
  
    return {
      items,
--    raw: totalRaw,
+-    raw: totalRaw.slice(0, src.length),
 +    raw: sourceOf(0, i).replace(/([^ \t\n])[ \t\n]+$|^[ \t\n]+$/, '$1'),
 +    loose,
    }
  }
+diff --git a/src/utilities/markdown/renderNestedMarkdownContent.ts b/src/utilities/markdown/renderNestedMarkdownContent.ts
+index dda334a..a71d8f0 100644
+--- a/src/utilities/markdown/renderNestedMarkdownContent.ts
++++ b/src/utilities/markdown/renderNestedMarkdownContent.ts
+@@ -107,7 +107,8 @@ export function renderNestedMarkdownContent(
+         .map((line, index) => (index === 0 ? line : h.indent(line)))
+         .join('\n')
+     : mainContent
+-  let output = `${prefix}${indentedMain}`
++  // A dash followed by a space on its own line can start a paragraph.
++  let output = prefix === '- ' && !mainContent ? '-' : `${prefix}${indentedMain}`
+ 
+   // Handle nested children with proper indentation
+   if (children && children.length > 0) {
+@@ -136,7 +137,11 @@ export function renderNestedMarkdownContent(
+           .map(line => (line ? indentLine(line) : indentLine('')))
+           .join('\n')
+ 
+-        output += child.type === 'paragraph' ? `\n\n${indentedChild}` : `\n${indentedChild}`
++        // A bare '-' directly below text is a setext underline. Separate
++        // the list instead of filling its first item with literal entity text.
++        const bareBullet = child.type === 'bulletList' && /^-[ \t]*(?:\n|$)/.test(childContent)
++        const separate = (index > 0 || !!mainContent) && (child.type === 'paragraph' || bareBullet)
++        output += separate ? `\n\n${indentedChild}` : `\n${indentedChild}`
+       }
+     })
+   }
