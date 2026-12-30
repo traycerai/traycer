@@ -102,6 +102,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
+import { appLogger } from "@/lib/logger";
 
 // These cases exercise the public local builder: the default path negotiates
 // a shared stream carrier, while the renderer kill switch keeps explicit
@@ -3470,6 +3471,140 @@ describe("buildHostStreamClient for a local host", () => {
       stream.close();
       secondStream?.close();
       client.close("test-finished");
+    }
+  });
+  it.each([true, false])(
+    "logs the scheduled delay when a PID change precedes legacy data (replay eligible %s)",
+    async (replay) => {
+      localStorage.setItem("traycer:disable-local-stream-mux", "");
+      const socketCreated = nextCreatedSocket();
+      const provider = newProvider();
+      signIn(provider, USER_A, "token-a");
+      const client = replay
+        ? await buildDurableFor(
+            provider,
+            cloudVerdictOf(provider),
+            mockLocalHostEntry,
+            null,
+          )
+        : await build(provider, cloudVerdictOf(provider));
+      const earlyExit = Promise.withResolvers<unknown>();
+      const info = vi
+        .spyOn(appLogger, "info")
+        .mockImplementation((message, fields) => {
+          if (message === "[stream] early exit") earlyExit.resolve(fields);
+        });
+      let stream: IStreamSession | null = null;
+      try {
+        const opened = Promise.withResolvers<void>();
+        const subscribed = Promise.withResolvers<void>();
+        stream = client.subscribe("epic.subscribe", {
+          epicId: "epic-diagnostic",
+        });
+        const native = await socketCreated;
+        native.onTextSend = (data) => {
+          const frame = JSON.parse(data) as { readonly kind?: unknown };
+          if (frame.kind === "open") opened.resolve();
+          if (frame.kind === "subscribe") subscribed.resolve();
+        };
+        native.fireOpen();
+        await opened.promise;
+        native.fireMessage(openAckFrame([], null));
+        await subscribed.promise;
+        expect(sentFramesOfKind(native, "subscribe")).toHaveLength(1);
+        expect(native.sentBinary).toHaveLength(0);
+
+        // The socket owns the earlier instance; changing the observed owner
+        // before its first application frame makes that frame stale.
+        observeFreshHostInstance(mockLocalHostEntry.hostId);
+        native.fireMessage(
+          JSON.stringify({
+            kind: "permissionChanged",
+            epicId: "epic-diagnostic",
+            permissionRole: "editor",
+            hasBinaryPayload: false,
+          }),
+        );
+        const fields = await earlyExit.promise;
+        expect(FakeNativeWebSocket.instances).toHaveLength(1);
+        expect(info).toHaveBeenCalledTimes(1);
+        expect(fields).toEqual({
+          attempt: 1,
+          lane: "legacy",
+          method: "epic.subscribe",
+          endpointSame: true,
+          instanceChangedAtOpen: false,
+          instanceChangedAtAck: false,
+          ack: "accepted",
+          closeClass: "earlier-host-instance",
+          rung: 1,
+          delayMs: 1_000,
+        });
+        expect(JSON.stringify(fields)).not.toContain("token-a");
+        expect(JSON.stringify(fields)).not.toContain("epic-diagnostic");
+      } finally {
+        stream?.close();
+        client.close("test-finished");
+        info.mockRestore();
+      }
+    },
+  );
+
+  it("logs the local mux wait once without copying the peer's close reason", async () => {
+    const provider = newProvider();
+    signIn(provider, USER_A, "token-a");
+    const client = await buildDurableFor(
+      provider,
+      cloudVerdictOf(provider),
+      mockLocalHostEntry,
+      null,
+    );
+    const logged = Promise.withResolvers<void>();
+    const info = vi.spyOn(appLogger, "info").mockImplementation((name) => {
+      if (name === "[stream] local carrier early exit") logged.resolve();
+    });
+    try {
+      const first = nextCreatedSocket();
+      client.subscribe("epic.subscribe", { epicId: "discovery" });
+      const discovery = await first;
+      const opened = waitForTextFrame(discovery, "open");
+      discovery.fireOpen();
+      await opened;
+      const subscribed = waitForTextFrame(discovery, "subscribe");
+      discovery.fireMessage(openAckFrame(["stream.mux.v1"], "active"));
+      await subscribed;
+      const next = nextCreatedSocket();
+      client.subscribe("epic.subscribe", { epicId: "carrier" });
+      const carrier = await next;
+      const sent = waitForTextFrame(carrier, "open");
+      carrier.fireOpen();
+      await sent;
+      expect(sentFramesOfKind(carrier, "open")[0].capabilities).toContain(
+        "stream.mux.v1",
+      );
+      carrier.fireClose(1006, "private peer text");
+      await logged.promise;
+      const reports = info.mock.calls.filter(
+        ([name]) => name === "[stream] local carrier early exit",
+      );
+      const delayMs: unknown = expect.any(Number);
+      expect(reports).toEqual([
+        [
+          "[stream] local carrier early exit",
+          {
+            attempt: 1,
+            lane: "local-mux",
+            endpointSame: true,
+            closeClass: "transport",
+            rung: 1,
+            delayMs,
+            resumeTried: false,
+          },
+        ],
+      ]);
+    } finally {
+      client.close("test-finished");
+      info.mockRestore();
     }
   });
 });
