@@ -60,7 +60,7 @@ const retryGuard = new WeakMap<
   Error,
   {
     current: () => boolean;
-    retire?: () => void;
+    retire?: () => Promise<SandboxListResponse | null> | null;
   }
 >();
 
@@ -146,24 +146,6 @@ export async function readSandboxListForPress(
   });
 }
 
-// A reverted fetch can return the old cache entry or reject. In either
-// case only the replacement started for this exact read can answer for it.
-export async function followSandboxListReplacement<T>(
-  result: Promise<T>,
-  pending: Promise<unknown> | undefined,
-) {
-  const replacement = () => pending && retiredReads.get(pending)?.replacement;
-  let answer: T;
-  try {
-    answer = await result;
-  } catch (error) {
-    const next = replacement();
-    if (!next) throw error;
-    return next;
-  }
-  return replacement() ?? answer;
-}
-
 export function sandboxListReadAfter(
   client: QueryClient,
   queryKey: QueryKey,
@@ -177,7 +159,7 @@ export function sandboxListReadAfter(
     if (!pending || (listReadInFlight.get(pending) ?? 0) <= boundary)
       return null;
     listActivity.count("chat-lifecycle:reconcile", "join", 1);
-    return followSandboxListReplacement(pending, pending).catch(() => null);
+    return pending;
   }
   if (
     status === "success" &&
@@ -296,11 +278,7 @@ export async function fetchSandboxListObservation(
     options.queryKey,
   );
   const sequence = previous && sandboxListReadSequence(previous);
-  const result = client.fetchQuery({ ...options, staleTime: 0 });
-  const answer = await followSandboxListReplacement(
-    result,
-    cachedSandboxListQuery(client, options.queryKey)?.promise,
-  );
+  const answer = await client.fetchQuery({ ...options, staleTime: 0 });
   if (answer && previous && sandboxListReadSequence(answer) === sequence)
     return null;
   return answer;
@@ -325,17 +303,16 @@ export function sandboxListQueryOptions(
   return queryOptions<SandboxListResponse | null>({
     queryKey: sandboxQueryKeys.list(auth, userId),
     meta: { ...signInReadMeta(userId, null), listRead: source },
-    queryFn: async (context) => {
+    queryFn: async function fetchList(
+      context,
+    ): Promise<SandboxListResponse | null> {
       clearOnAccountChange(setup.resetSandboxSetupOwner);
       const query = cachedSandboxListQuery(context.client, context.queryKey);
       const previous = query?.state.fetchFailureReason;
       if (previous instanceof Error) {
         const guard = retryGuard.get(previous);
         if (userId !== signedInUserId()) return null;
-        if (guard && !guard.current()) {
-          guard.retire?.();
-          return null;
-        }
+        if (guard && !guard.current()) return guard.retire?.() ?? null;
       }
       const sentAt = Date.now();
       const read = setup.beginSandboxListRead(userId);
@@ -369,35 +346,34 @@ export function sandboxListQueryOptions(
           session.current() ||
           !pendingHere()
         )
-          return;
-        // Resolving null would advance freshness and stop a row-driven poll.
-        // Cancel only this fetch, keeping invalidations made while it ran.
-        const invalidated = query.state.isInvalidated;
+          return null;
         const retired: RetiredRead = {
           current: read.current,
           replacement: undefined,
         };
         if (pending) retiredReads.set(pending, retired);
-        void query.cancel({ revert: true });
-        if (invalidated) query.invalidate();
-        // Reverting can restore a successful but stale pre-mutation list.
-        // Each replacement requires another credential advance in this sign-in.
+        // Keep the shared promise pending for every waiter, including callers
+        // of refetch and invalidateQueries. Each new attempt requires another
+        // credential advance within the original sign-in.
         if (
           session.rotated() &&
           query.isActive() &&
-          read.current() &&
           auth?.beginSandboxListQuery?.(userId)?.current()
         ) {
-          void withListTrigger(context.client, "account-refresh:retry", () =>
-            context.client.refetchQueries(
-              { predicate: (item) => item === query },
-              { cancelRefetch: false },
-            ),
+          // A press can still observe a rejection even if refetch swallows it.
+          retired.replacement = pending;
+          // A retry waking from backoff must leave the old failure guard behind.
+          if (query.state.fetchFailureReason !== null)
+            query.setState({ fetchFailureCount: 0, fetchFailureReason: null });
+          return withListTrigger(context.client, "account-refresh:retry", () =>
+            fetchList(context),
           );
-          // refetchQueries handles failures for background observers. A press
-          // needs the actual result of the request it started.
-          retired.replacement = query.promise;
         }
+        // Resolving null would advance freshness and stop a row-driven poll.
+        const invalidated = query.state.isInvalidated;
+        void query.cancel({ revert: true });
+        if (invalidated) query.invalidate();
+        return null;
       }
       const request = session
         ? readCheckedSandboxList(session, attribution, current, read.sequence)
@@ -414,19 +390,12 @@ export function sandboxListQueryOptions(
         throw failure;
       });
       function deliver() {
-        if (!result) {
-          retire();
-          return null;
-        }
-        // Consume the signal only after the shared request so the last
-        // observer can unmount without cancelling the transport.
-        const aborted = context.signal.aborted;
+        if (!result) return retire();
         const discard = () => {
           if ("discard" in result) result.discard();
-          retire();
           if (result.kind === "ok")
             listActivity.count(attribution, "discard", 1);
-          return null;
+          return retire();
         };
         if (!read.sameLifetime()) return discard();
         // A cancelled transport can still deliver a response. Its send stamp
@@ -437,7 +406,9 @@ export function sandboxListQueryOptions(
             sequence: read.sequence,
           });
         }
-        if (aborted || !current()) return discard();
+        // A stale candidate can still start a replacement. Reading the signal
+        // before that decision would let unmount cancel the shared request.
+        if (!current() || context.signal.aborted) return discard();
         if (result.kind === "ok") {
           if ("commit" in result) result.commit();
           observeSandboxList(userId, result.response, read.sequence, current);

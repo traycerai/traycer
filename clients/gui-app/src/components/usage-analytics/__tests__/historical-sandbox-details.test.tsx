@@ -1,6 +1,10 @@
 import type { ReactNode } from "react";
 import { hostRpcRegistry } from "@traycer/protocol/host";
-import type { SandboxCostFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxListTransport,
+  SandboxListExchange,
+  SandboxCostFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   HostRuntimeProvider,
   getHostBindingSnapshot,
@@ -179,11 +183,8 @@ async function mountHistory(failure: "list" | "directory" | "none") {
     if (!binding) throw new Error("Waiting for runtime binding");
     return binding;
   });
-  await accountsOn({ runnerHost: harness.runnerHost, auth }).signInAs(
-    TEAM_TEST_VIEWER,
-    "history",
-    "first",
-  );
+  const accounts = accountsOn({ runnerHost: harness.runnerHost, auth });
+  await accounts.signInAs(TEAM_TEST_VIEWER, "history", "first");
   mountTestSelectionAuthority({ hosts: [] });
   harness.cloudResponses.set(
     "GET /api/v3/environments/me/settings-summary",
@@ -229,6 +230,7 @@ async function mountHistory(failure: "list" | "directory" | "none") {
   view.rerender(<DetailsHarness />);
   return {
     harness,
+    accounts,
     directory,
     list,
     getSandbox,
@@ -252,6 +254,64 @@ function expectPending(button: HTMLElement, name: string) {
 }
 
 describe("HistoricalSandboxDetails with the real query and authority stores", () => {
+  it("reads the historical ledger on the first Details press through a rotated list refresh", async () => {
+    const user = userEvent.setup();
+    const { harness, accounts, listKey, getSandboxCost } =
+      await mountHistory("none");
+    const details = await screen.findByRole("button", { name: "Details" });
+    const first = Promise.withResolvers<SandboxListExchange>();
+    const next = Promise.withResolvers<SandboxListExchange>();
+    const started = Promise.withResolvers<void>();
+    const replacement = Promise.withResolvers<void>();
+    const send = vi
+      .fn<SandboxListTransport["send"]>()
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return first.promise;
+      })
+      .mockImplementationOnce(() => {
+        replacement.resolve();
+        return next.promise;
+      });
+    let id = 0;
+    Object.assign(harness.runnerHost, {
+      sandboxListTransport: {
+        prepare: () =>
+          Promise.resolve({ id: ++id, serverBaseUrl: "https://server.test" }),
+        send,
+        finish: () => Promise.resolve(),
+      } satisfies SandboxListTransport,
+    });
+    const poll = harness.queryClient.refetchQueries({
+      queryKey: listKey,
+      exact: true,
+    });
+    await started.promise;
+    await user.click(details);
+    await accounts.signInAs(TEAM_TEST_VIEWER, "history", "second");
+    const answer = {
+      kind: "response",
+      status: 200,
+      hint: null,
+      text: JSON.stringify({ sandboxes: [] }),
+    } as const;
+    await act(async () => {
+      first.resolve(answer);
+      await replacement.promise;
+    });
+    await waitFor(() => expectPending(details, "Details"));
+    await act(async () => {
+      next.resolve(answer);
+      await poll;
+    });
+    expect(getSandboxCost).toHaveBeenCalledExactlyOnceWith(
+      row.id,
+      getViewerTimeZone(),
+    );
+    await screen.findByRole("region", { name: "Historical sandbox details" });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["list", "directory", "stale list"] as const)(
     "recovers a %s failure before an explicit Details read",
     async (failure) => {
