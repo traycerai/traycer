@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  CancelledError,
+  queryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { Check, ChevronsUpDown, RotateCcw, X } from "lucide-react";
 import type {
   ConfigDetectedShell,
@@ -225,7 +230,8 @@ export function ShellProgramCombobox(props: {
       );
       if (canAddShell(result)) commitAdd(picked);
     } catch (error) {
-      toastFromRunnerError(error, "Failed to browse for a shell");
+      if (!(error instanceof CancelledError))
+        toastFromRunnerError(error, "Failed to browse for a shell");
     }
   };
 
