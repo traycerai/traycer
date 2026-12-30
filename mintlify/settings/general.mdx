@@ -16,8 +16,8 @@ These settings apply to the app on this device, whichever host you are looking a
 | **Voice input** | Off | Dictate prompts with the mic button or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> (the same keys on macOS). The microphone opens only while you dictate. In the desktop app, your audio is [transcribed on the host the app is using](/bots/chat#voice-input): normally this computer, sometimes another of your own computers, never a sandbox. In the mobile app, it is transcribed on the phone. |
 | **Voice for calls** | Traycer's default voice | The voice you hear when you [call a bot](/bots/calls). A change applies to your next call. |
 | **Quote reply on text selection** | On | Selecting text in a reply shows a button that quotes it in the composer. |
-| **Steer with ⌘+Enter** (**Ctrl+Enter** on Windows and Linux) | On | Sends your message into the running turn, ahead of the queue, on coding agents that support it. Plain <kbd>Enter</kbd> queues, except in a bot's or thread's chat outside Detailed view, where it steers too. See [Message queue](/bots/message-queue). |
-| **Ask before ending a turn to send a message** | On | Asks before a message ends the current turn. |
+| **Steer with ⌘+Enter** (**Ctrl+Enter** on Windows and Linux) | On | Sends your message into the running turn, ahead of the queue. If the coding agent can't take it mid-turn, the turn ends after its current step and your message starts the next one. Plain <kbd>Enter</kbd> queues, except in a bot's or thread's chat outside Detailed view, where it steers too. See [Message queue](/bots/message-queue). |
+| **Ask before ending a turn to send a message** | On | Asks before a message ends the current turn, in [some cases](/bots/message-queue#steering-after-changing-settings). When off, Traycer never asks. |
 
 On desktop, the mic button works once a one-time download finishes after you turn voice input on. To hide the button but keep the shortcut, use [Appearance](/settings/appearance#composer) › **Layout** instead of turning voice input off.
 
