@@ -169,8 +169,6 @@ function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
   const bridge = realBridge();
   const place = { x: 40, y: 100, width: 200, height: 24 };
   vi.spyOn(bridge, "elementBox").mockResolvedValue(place);
-  // Asked at a send, for the picture.
-  vi.spyOn(bridge, "pickedPlace").mockResolvedValue(place);
   vi.spyOn(bridge, "describeElement").mockResolvedValue(null);
   // An element with neither a tid nor a marker (one a script generated) is
   // found again by what is at its centre, so the page must answer that with
@@ -661,8 +659,6 @@ describe("attaching a selected range to a chat", () => {
     stage.style.backgroundColor = "rgb(1, 2, 3)";
     frame.style.colorScheme = "dark";
     zoomOut();
-    // Where the element is now is asked of the page before its drawing is.
-    vi.spyOn(bridge, "pickedPlace").mockResolvedValue(LITERAL.element.box);
     select(LITERAL);
     await screen.findByRole("button", SEND_TO_CHAT_ONE);
     await userEvent.click(screen.getByRole("button", CHOOSE_WHO));

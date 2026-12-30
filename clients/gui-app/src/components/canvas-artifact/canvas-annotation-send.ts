@@ -1,10 +1,7 @@
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
-import type {
-  CanvasBox,
-  CanvasElementPlace,
-} from "@/lib/sandbox/canvas-bridge";
+import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import {
   captureDraftOwnerLifetime,
@@ -94,9 +91,9 @@ export async function captureCanvasAnnotationCrop(
   return crop === null ? null : new Uint8Array(crop);
 }
 
-/** How a send pictures its element, once the caller's picker is gone. */
-export type CanvasPictureCapture = CanvasElementPicture &
-  Pick<CanvasAnnotationCapture, "awaitPickerClosed">;
+/** What a send can do for a picture of its element. */
+export type CanvasPictureCapture = CanvasAnnotationCapture &
+  CanvasElementPicture;
 
 /**
  * The picture of a send's element. An element that shows well in the window is
@@ -111,33 +108,11 @@ export async function takeElementPicture(
 ): Promise<ImageBytes | null> {
   if (limit !== null)
     return untilAborted(capture.draw(), limit).catch(() => null);
-  const rectAt = (place: CanvasElementPlace | null): CanvasBox | null => {
-    // It can still have a box, where something else shows.
-    if (place === "not-drawn") return null;
-    // One that is gone, or whose page is silent, is where it was picked.
-    return capture.captureRect(place === "not-there" ? null : place);
-  };
-  let place = await capture.askPlace();
-  if (place === "not-drawn") return null;
-  const showsWell =
-    place === null || place === "not-there"
-      ? rectAt(place) !== null
-      : capture.showsWell(place);
-  if (!showsWell) {
+  if (!capture.showsWell()) {
     const drawing = await capture.draw();
     if (drawing !== null) return drawing;
   }
-  return captureCanvasAnnotationCrop({
-    captureRect: () => rectAt(place),
-    awaitPickerClosed: async () => {
-      await capture.awaitPickerClosed();
-      // It can have moved since. Nothing waits for this answer: it counts if it
-      // is there once the window is ready.
-      void capture.askPlace().then((now) => {
-        place = now ?? place;
-      });
-    },
-  });
+  return captureCanvasAnnotationCrop(capture);
 }
 
 /**

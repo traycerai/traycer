@@ -216,7 +216,10 @@ export function drawingOf(bytes: Uint8Array): string {
 
 const bridges: SandboxBridgeHost[] = [];
 
-function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {
+function createRealBridge(
+  pages: SandboxServedPages | null,
+  post: (message: unknown) => void,
+): SandboxBridgeHost {
   const host = new SandboxBridgeHost({
     document: {
       kind: "served",
@@ -233,7 +236,7 @@ function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {
       platform: "desktop",
     },
     hostVersion: "9.9.9",
-    post: () => undefined,
+    post,
     events: {
       onStatus: () => undefined,
       onSize: () => undefined,
@@ -251,14 +254,21 @@ function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {
 
 /** A real single-document bridge for tests that replace one method with `vi.spyOn`. */
 export function realBridge(): SandboxBridgeHost {
-  return createRealBridge(null);
+  return createRealBridge(null, () => undefined);
+}
+
+/** A real bridge whose test hears all that it posts to its page. */
+export function realBridgePosting(
+  post: (message: unknown) => void,
+): SandboxBridgeHost {
+  return createRealBridge(null, post);
 }
 
 /** A real multi-page bridge for tests that exercise served-document changes. */
 export function realBridgeWithPages(
   pages: SandboxServedPages,
 ): SandboxBridgeHost {
-  return createRealBridge(pages);
+  return createRealBridge(pages, () => undefined);
 }
 
 export function disposeBridges(): void {

@@ -12,3 +12,9 @@ export function untilAborted<T>(
     });
   });
 }
+
+export function abortedAfter(milliseconds: number): AbortSignal {
+  const controller = new AbortController();
+  window.setTimeout(() => controller.abort(), milliseconds);
+  return controller.signal;
+}

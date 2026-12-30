@@ -291,12 +291,6 @@ const MAX_OPEN_CANVAS_REQUESTS = 32;
 /** From mount until the written page proves itself with its nonce. */
 export const LOAD_TIMEOUT_MS = 15_000;
 export const PING_TIMEOUT_MS = 5_000;
-/**
- * How long a send waits for its element's page to say where the element is. A
- * page answers in a few milliseconds, and one that redraws its charts in 50, on
- * a crowded computer too. A silent one must not hold the photograph up.
- */
-export const PICKED_PLACE_TIMEOUT_MS = 100;
 /** A page that hangs must not hold up the one that replaces it. */
 const SCROLL_POSITION_TIMEOUT_MS = 500;
 /**
@@ -558,15 +552,6 @@ function changedContext(
   return changed;
 }
 
-/** What a page answers of where an element is. */
-function placeIn(
-  answer: Record<string, unknown> | null,
-): CanvasElementPlace | null {
-  if (answer === null) return null;
-  if (answer.box === null) return "not-there";
-  return answer.drawn === true ? parseCanvasBox(answer.box) : "not-drawn";
-}
-
 export class SandboxBridgeHost {
   private readonly options: SandboxBridgeHostOptions;
   private phase: Phase = "awaiting-proxy";
@@ -746,24 +731,10 @@ export class SandboxBridgeHost {
   async elementPlace(
     locator: CanvasElementLocator,
   ): Promise<CanvasElementPlace | null> {
-    return placeIn(await this.canvasRequest("element-box", locator));
-  }
-
-  /**
-   * Where a picked element is now. `null` where the page does not say so at once.
-   */
-  async pickedPlace({
-    node,
-    inFile,
-  }: CanvasPick): Promise<CanvasElementPlace | null> {
-    return placeIn(
-      await this.canvasRequestWithin(
-        "picked-place",
-        { node, ...inFile },
-        PICKED_PLACE_TIMEOUT_MS,
-        "json",
-      ),
-    );
+    const result = await this.canvasRequest("element-box", locator);
+    if (result === null) return null;
+    if (result.box === null) return "not-there";
+    return result.drawn === true ? parseCanvasBox(result.box) : "not-drawn";
   }
 
   /**

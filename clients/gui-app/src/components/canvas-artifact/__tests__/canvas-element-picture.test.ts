@@ -5,10 +5,12 @@ import {
   expect,
   it,
   vi,
+  type Mock,
   type MockInstance,
 } from "vitest";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
+import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import {
   IMAGE_MAX,
@@ -32,6 +34,7 @@ import {
   drawingOf,
   quotedSelection,
   realBridge,
+  realBridgePosting,
 } from "./canvas-edit-test-support";
 
 const { idb, idbStringKey, idbKeyvalMock } = await vi.hoisted(
@@ -89,26 +92,88 @@ interface Board {
   /** The version of the file it shows: the one the element was picked in. */
   readonly sha256: string;
   readonly draw: MockInstance<SandboxBridgeHost["drawElement"]>;
-  readonly pickedPlace: MockInstance<SandboxBridgeHost["pickedPlace"]>;
 }
 
 /** A mounted board, whose page answers as the test says. */
 function board(): Board {
+  return boardOver(realBridge());
+}
+
+function boardOver(bridge: SandboxBridgeHost): Board {
   const frame = document.createElement("iframe");
   document.body.append(frame);
   Object.defineProperty(frame, "clientWidth", { value: 640 });
   Object.defineProperty(frame, "clientHeight", { value: 360 });
   frame.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
-  const bridge = realBridge();
   return {
     frame,
     bridge,
     sha256: SELECTION.servedSha256,
     draw: vi.spyOn(bridge, "drawElement").mockResolvedValue(null),
-    pickedPlace: vi
-      .spyOn(bridge, "pickedPlace")
-      .mockResolvedValue(SELECTION.element.box),
   };
+}
+
+/** What the window is asked to photograph of the element, as it was picked. */
+const PICKED_RECT = {
+  x: 20,
+  y: 80,
+  width: 240,
+  height: 64,
+  edges: "inside",
+} as const;
+
+/** A question of where an element is, whichever way the app words it. */
+function asksWhere(message: unknown): message is { readonly id: string } {
+  return (
+    typeof message === "object" &&
+    message !== null &&
+    "method" in message &&
+    (message.method === "traycer/canvas/element-box" ||
+      message.method === "traycer/canvas/picked-place")
+  );
+}
+
+/**
+ * A board whose page has proven itself and hears what the app posts. Asked
+ * where the element is, it says `where()`; with `null` it is silent.
+ */
+function boardWithPage(
+  where: (() => CanvasBox) | null,
+): Board & { readonly posted: Mock<(message: unknown) => void> } {
+  const posted = vi.fn<(message: unknown) => void>();
+  const bridge = realBridgePosting(posted);
+  bridge.receive({
+    jsonrpc: "2.0",
+    method: "traycer/notifications/document-ready",
+    params: { nonce: "n", height: 360 },
+  });
+  // What the app says to every page as it proves itself is not asked at a send.
+  posted.mockReset().mockImplementation((message) => {
+    if (where === null || !asksWhere(message)) return;
+    queueMicrotask(() =>
+      bridge.receive({
+        jsonrpc: "2.0",
+        id: message.id,
+        result: { nonce: "n", box: where(), drawn: true },
+      }),
+    );
+  });
+  return { ...boardOver(bridge), posted };
+}
+
+/** Puts the frame's board on a canvas, with a later board over `rect`. */
+function beforeLaterBoard(frame: HTMLIFrameElement, rect: DOMRect): void {
+  const canvas = document.createElement("div");
+  const [own, later] = [0, 1].map((order) => {
+    const node = document.createElement("div");
+    node.className = "react-flow__node-board";
+    node.style.zIndex = String(order);
+    canvas.append(node);
+    return node;
+  });
+  later.getBoundingClientRect = () => rect;
+  own.append(frame);
+  document.body.append(canvas);
 }
 
 /** At half size a photograph does not show the element well: its page draws it. */
@@ -283,86 +348,77 @@ describe("a drawing its page gives", () => {
 });
 
 describe("the photograph", () => {
-  it("is of the element where its page has it now, not where it was at the press", async () => {
-    const mounted = board();
-    mounted.pickedPlace.mockResolvedValue({
-      x: 300,
-      y: 200,
-      width: 100,
-      height: 50,
-    });
+  it("asks its page nothing where the element shows well", async () => {
+    const mounted = boardWithPage(() => SELECTION.element.box);
+    // A drawing asked for would be posted too.
+    mounted.draw.mockRestore();
 
-    await takeElementPicture(
-      press(() => mounted),
-      null,
-    );
+    await send(press(() => mounted));
 
-    expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
-      x: 280,
-      y: 180,
-      width: 140,
-      height: 90,
-      edges: "inside",
-    });
+    expect(mounted.posted).not.toHaveBeenCalled();
+    expect(captureRegion).toHaveBeenCalledExactlyOnceWith(PICKED_RECT);
   });
 
-  it.each([
-    ["does not answer", null],
-    ["no longer has the element", "not-there" as const],
-  ])(
-    "is of the box of the pick, with no drawing, where the page %s",
-    async (_name, answer) => {
-      // At this size a box that the page reports would be drawn first.
-      const mounted = zoomedOut(board());
-      mounted.pickedPlace.mockResolvedValue(answer);
-
-      await takeElementPicture(
-        press(() => mounted),
-        null,
-      );
-
-      expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
-        x: 10,
-        y: 40,
-        width: 120,
-        height: 32,
-        edges: "inside",
-      });
-      expect(mounted.draw).not.toHaveBeenCalled();
-    },
-  );
-
-  it("is asked for once a silent page has had its 100 ms, at the box of the pick", async () => {
+  it("is of the box of the pick, with none of the board in front, though the element moves under it as the picker closes", async () => {
     vi.useFakeTimers();
-    const mounted = board();
-    // A page that has proven itself, and answers nothing.
-    mounted.bridge.receive({
-      jsonrpc: "2.0",
-      method: "traycer/notifications/document-ready",
-      params: { nonce: "n", height: 360 },
+    let place = SELECTION.element.box;
+    const mounted = boardWithPage(() => place);
+    beforeLaterBoard(mounted.frame, new DOMRect(400, 0, 640, 360));
+    const closed = Promise.withResolvers<void>();
+    const sending = send({
+      ...press(() => mounted),
+      awaitPickerClosed: () => closed.promise,
     });
-    mounted.pickedPlace.mockRestore();
+    await vi.advanceTimersByTimeAsync(0);
+
+    place = { ...place, x: 300 };
+    closed.resolve();
+    // The two frames that the photograph waits for.
+    await vi.advanceTimersByTimeAsync(40);
+    await sending;
+
+    expect(captureRegion).toHaveBeenCalledExactlyOnceWith(PICKED_RECT);
+  });
+
+  it("is the one of the press, with no drawing asked for, where the page is silent and the canvas moves soon after", async () => {
+    vi.useFakeTimers();
+    const mounted = boardWithPage(null);
+    const sending = send(press(() => mounted));
+    window.setTimeout(() => {
+      mounted.frame.getBoundingClientRect = () => new DOMRect(200, 0, 640, 360);
+    }, 97);
+
+    await vi.advanceTimersByTimeAsync(200);
+    await sending;
+
+    expect(captureRegion).toHaveBeenCalledExactlyOnceWith(PICKED_RECT);
+    expect(mounted.draw).not.toHaveBeenCalled();
+  });
+
+  it("is taken half a second on, where a drawing is still being decoded", async () => {
+    vi.useFakeTimers();
+    const mounted = boardWithPage(() => SELECTION.element.box);
+    zoomedOut(mounted).draw.mockResolvedValue(
+      drawingOf(pngBytesWithHeader(16, 10, 64)),
+    );
+    vi.spyOn(globalThis, "createImageBitmap").mockReturnValueOnce(never());
     const sending = send(press(() => mounted));
 
-    await vi.advanceTimersByTimeAsync(99);
-    expect(useCanvasSelectionStore.getState().capturing).toBe(false);
-    // The 100th millisecond, and the two frames that the photograph waits for.
+    await vi.advanceTimersByTimeAsync(499);
+    expect(captureRegion).not.toHaveBeenCalled();
+    // The half second's last millisecond, and the two frames.
     await vi.advanceTimersByTimeAsync(41);
-    expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
-      x: 20,
-      y: 80,
-      width: 240,
-      height: 64,
-      edges: "inside",
-    });
+    expect(captureRegion).toHaveBeenCalledOnce();
     await sending;
+
+    expect([...idb.images().values()]).toEqual([PHOTOGRAPH]);
+    expect(sentPictures()).toEqual([...idb.images().keys()]);
   });
 
-  it("gives way to a drawing where the page is silent and the box of the pick shows nothing in the window", async () => {
+  it("gives way to a drawing where nothing of the box of the pick is in the window", async () => {
     const mounted = board();
     // Panned out of the window.
     mounted.frame.getBoundingClientRect = () => new DOMRect(-2000, 0, 640, 360);
-    mounted.pickedPlace.mockResolvedValue(null);
     const drawing = pngBytesWithHeader(10, 10, 64);
     mounted.draw.mockResolvedValue(drawingOf(drawing));
 
@@ -373,75 +429,6 @@ describe("the photograph", () => {
       ),
     ).resolves.toEqual(drawing);
     expect(captureRegion).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    {
-      answer: "is there in time",
-      again: () => Promise.resolve({ x: 300, y: 200, width: 100, height: 50 }),
-      rect: { x: 280, y: 180, width: 140, height: 90 },
-    },
-    {
-      answer: "does not come",
-      again: never,
-      rect: { x: 20, y: 80, width: 240, height: 64 },
-    },
-  ])(
-    "is of the element where it is once the picker has closed, if the page's second answer $answer",
-    async ({ again, rect }) => {
-      vi.useFakeTimers();
-      const mounted = board();
-      mounted.pickedPlace
-        .mockResolvedValueOnce(SELECTION.element.box)
-        .mockImplementationOnce(again);
-      const closed = Promise.withResolvers<void>();
-      const sending = send({
-        ...press(() => mounted),
-        awaitPickerClosed: () => closed.promise,
-      });
-
-      // Not asked again while the picker is still there.
-      await vi.advanceTimersByTimeAsync(0);
-      expect(mounted.pickedPlace).toHaveBeenCalledOnce();
-      closed.resolve();
-      // The two frames that the photograph waits for, and nothing more.
-      await vi.advanceTimersByTimeAsync(40);
-
-      expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
-        ...rect,
-        edges: "inside",
-      });
-      await sending;
-    },
-  );
-
-  it("is not taken of an element hidden while the picker closed", async () => {
-    vi.useFakeTimers();
-    const mounted = board();
-    mounted.pickedPlace
-      .mockResolvedValueOnce(SELECTION.element.box)
-      .mockResolvedValueOnce("not-drawn");
-    const sending = send(press(() => mounted));
-
-    await vi.advanceTimersByTimeAsync(40);
-    await sending;
-
-    expect(captureRegion).not.toHaveBeenCalled();
-    expect(sentPictures()).toEqual([null]);
-  });
-
-  it("is not taken of an element that is not drawn, nor is a drawing", async () => {
-    const mounted = zoomedOut(board());
-    mounted.pickedPlace.mockResolvedValue("not-drawn");
-
-    await expect(
-      takeElementPicture(
-        press(() => mounted),
-        null,
-      ),
-    ).resolves.toBeNull();
-    expect(captureRegion).not.toHaveBeenCalled();
-    expect(mounted.draw).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -598,7 +585,7 @@ describe("where no window can be photographed", () => {
     expect(sentPictures()).toEqual([null]);
   });
 
-  it("places the card without a drawing still being decoded when the second is over, and no other when it is", async () => {
+  it("places the card without a drawing still being decoded after its half second, and no other when it is", async () => {
     vi.useFakeTimers();
     const mounted = drawingBoard(15);
     const decoded = Promise.withResolvers<ImageBitmap>();
@@ -608,7 +595,7 @@ describe("where no window can be photographed", () => {
     const done = vi.fn();
     void send(press(() => mounted)).then(done);
 
-    await vi.advanceTimersByTimeAsync(999);
+    await vi.advanceTimersByTimeAsync(499);
     expect(done).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(done).toHaveBeenCalledOnce();

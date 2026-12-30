@@ -12,7 +12,7 @@ import {
 } from "@/lib/composer/composer-image-preparation";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { startImageWrite } from "@/lib/composer/landing-image-store";
-import { untilAborted } from "@/lib/until-aborted";
+import { abortedAfter, untilAborted } from "@/lib/until-aborted";
 import {
   draftOwnerLifetimeCurrent,
   type DraftOwnerLifetime,
@@ -199,10 +199,9 @@ const PICTURE_LIMIT_MS = 1_000;
  * long for it. `null` where it can: a photograph takes as long as it takes.
  */
 export function pictureLimit(): AbortSignal | null {
-  if (canvasWindowCaptureBridge() !== null) return null;
-  const limit = new AbortController();
-  window.setTimeout(() => limit.abort(), PICTURE_LIMIT_MS);
-  return limit.signal;
+  return canvasWindowCaptureBridge() === null
+    ? abortedAfter(PICTURE_LIMIT_MS)
+    : null;
 }
 
 /**

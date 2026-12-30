@@ -112,12 +112,6 @@ export function canvasBootstrap(
       })
     );
   };
-  const placeOf = (
-    element: Element | null,
-  ): { box: CanvasBox | null; drawn: boolean } => ({
-    box: element === null ? null : boxOf(rectOf(element)),
-    drawn: element !== null && isDrawn(element),
-  });
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
   const pathOf = (element: Element, maxDepth: number): string => {
@@ -1295,8 +1289,13 @@ export function canvasBootstrap(
     "traycer/canvas/literal-ancestor": literalAncestor,
     "traycer/canvas/text-range-rect": textRangeRect,
     "traycer/canvas/passage-box": passageBox,
-    "traycer/canvas/element-box": (params) => placeOf(locate(params)),
-    "traycer/canvas/picked-place": (params) => placeOf(locatePicked(params)),
+    "traycer/canvas/element-box": (params) => {
+      const element = locate(params);
+      return {
+        box: element === null ? null : boxOf(rectOf(element)),
+        drawn: element !== null && isDrawn(element),
+      };
+    },
     "traycer/canvas/draw-element": drawPicture,
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/keep-element-in-view": keepElementInView,

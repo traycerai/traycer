@@ -7,9 +7,9 @@ import { decodeBitmap } from "@/lib/images/bitmap-codec";
 import {
   CANVAS_PICTURE,
   type CanvasBox,
-  type CanvasElementPlace,
   type CanvasPick,
 } from "@/lib/sandbox/canvas-bridge";
+import { abortedAfter, untilAborted } from "@/lib/until-aborted";
 import { frameLocator } from "./canvas-element-locator";
 import type { CanvasSelectionFrame } from "./canvas-frame-registry";
 import {
@@ -18,23 +18,20 @@ import {
 } from "./canvas-selection-geometry";
 import type { CanvasSelection } from "./canvas-selection-store";
 
-/** What a send can ask about its element, and the picture its page draws. */
+/** Where in the window an element is, by the box that it had at the pick. */
 export interface CanvasElementPicture {
-  /** Where its page has it now. `null` where the page does not say so at once. */
-  readonly askPlace: () => Promise<CanvasElementPlace | null>;
+  /** What to photograph, if any of it shows. */
+  readonly captureRect: () => CanvasBox | null;
   /** Whether a photograph is as good a picture of it as its page could draw. */
-  readonly showsWell: (box: CanvasBox) => boolean;
+  readonly showsWell: () => boolean;
   /** `null` where its page cannot draw it, or not in time. */
   readonly draw: () => Promise<ImageBytes | null>;
-  /** Where in the window it can be photographed now; `null` is where it was picked. */
-  readonly captureRect: (box: CanvasBox | null) => CanvasBox | null;
 }
 
 export const NO_ELEMENT_PICTURE: CanvasElementPicture = {
-  askPlace: () => Promise.resolve(null),
+  captureRect: () => null,
   showsWell: () => false,
   draw: () => Promise.resolve(null),
-  captureRect: () => null,
 };
 
 /** The first colour behind a frame, which shows through a page without one. */
@@ -99,26 +96,31 @@ export function canvasElementPicture(
     mounted().bridge === bridge &&
     bridge?.isBeingReplaced() === false &&
     bridge.servedDocumentGeneration() === generation;
+  const drawn = async (): Promise<ImageBytes | null> => {
+    if (frame === null || bridge === null) return null;
+    const drawing = await bridge.drawElement(pick, {
+      backdrop: backdropOf(frame),
+      colorScheme:
+        window.getComputedStyle(frame).colorScheme === "dark"
+          ? "dark"
+          : "light",
+    });
+    const picture = drawing === null ? null : await drawnPicture(drawing);
+    return isOfShownPage() ? picture : null;
+  };
   return {
-    askPlace: () => bridge?.pickedPlace(pick) ?? Promise.resolve(null),
-    showsWell: (box) => frame !== null && canvasSelectionShowsWell(frame, box),
-    draw: async () => {
-      if (frame === null || bridge === null) return null;
-      const drawing = await bridge.drawElement(pick, {
-        backdrop: backdropOf(frame),
-        colorScheme:
-          window.getComputedStyle(frame).colorScheme === "dark"
-            ? "dark"
-            : "light",
-      });
-      const picture = drawing === null ? null : await drawnPicture(drawing);
-      return isOfShownPage() ? picture : null;
-    },
-    captureRect: (box) => {
+    captureRect: () => {
       const shown = mounted().frame;
       return shown === null
         ? null
-        : canvasSelectionCaptureRect(shown, box ?? element.box);
+        : canvasSelectionCaptureRect(shown, element.box);
     },
+    showsWell: () =>
+      frame !== null && canvasSelectionShowsWell(frame, element.box),
+    // Decoding it, too, has to be done in time.
+    draw: () =>
+      untilAborted(drawn(), abortedAfter(CANVAS_PICTURE.timeoutMs)).catch(
+        () => null,
+      ),
   };
 }
