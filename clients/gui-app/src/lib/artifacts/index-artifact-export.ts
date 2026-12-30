@@ -1,9 +1,5 @@
-import type { JSONContent } from "@tiptap/core";
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
-import {
-  serializeMarkdownSnapshot,
-  yieldBetweenExports,
-} from "./export-markdown";
+import { prepareMarkdown } from "./export-markdown";
 import { abortCauseOf } from "@traycer-clients/shared/auth/request-abort";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type {
@@ -176,13 +172,14 @@ function openPlan(
 interface BodyReadOptions {
   signal: AbortSignal;
   park: () => boolean;
+  format: ArtifactExportFormat | undefined;
 }
 
 async function readBody(
   client: ExportStreamClient,
   entry: ExportBodyIdentity & { readonly epicId: string },
   options: BodyReadOptions,
-): Promise<JSONContent | null | typeof BODY_RETRY> {
+): Promise<SerializedBody | null | typeof BODY_RETRY> {
   const request = { ...entry, identityGuard: null };
   const open = (): Promise<BodyRead> => {
     options.signal.throwIfAborted();
@@ -198,12 +195,16 @@ async function readBody(
   return reopened === BODY_MOVED ? null : reopened;
 }
 
-type BodyRead = JSONContent | null | typeof BODY_MOVED | typeof BODY_RETRY;
+type SerializedBody = Pick<
+  ArtifactExportSource,
+  "markdown" | "markdownInput" | "pdfBody"
+>;
+type BodyRead = SerializedBody | null | typeof BODY_MOVED | typeof BODY_RETRY;
 
 function waitForBody(
   session: IStreamSession,
   entry: ExportBodyIdentity,
-  { signal, park }: BodyReadOptions,
+  { signal, park, format }: BodyReadOptions,
 ): Promise<BodyRead> {
   const result = Promise.withResolvers<BodyRead>();
   let doc: Y.Doc | null = null;
@@ -216,7 +217,12 @@ function waitForBody(
       const fragment = doc.getXmlFragment(
         artifactBodyFragmentName(entry.artifactId),
       );
-      result.resolve(artifactDocumentBundle.snapshot(fragment));
+      const snapshot = artifactDocumentBundle.snapshot(fragment);
+      result.resolve(
+        format === "pdf"
+          ? { markdown: null, pdfBody: JSON.stringify(snapshot) }
+          : prepareMarkdown(snapshot),
+      );
     } catch {
       result.resolve(null);
     }
@@ -410,25 +416,13 @@ export async function readArtifactExportBodies({
         const body = await readBody(
           client,
           { epicId, artifactId: source.id, authorityEpoch },
-          { signal: bodySignal, park },
+          { signal: bodySignal, park, format },
         );
         bodySignal.throwIfAborted();
         if (body === BODY_RETRY) {
           pending.add(entry);
         } else if (body !== null) {
-          if (format !== "pdf" && read > 0) {
-            await yieldBetweenExports();
-            bodySignal.throwIfAborted();
-          }
-          try {
-            artifacts[index] =
-              format === "pdf"
-                ? { ...source, markdown: null, pdfBody: JSON.stringify(body) }
-                : { ...source, markdown: serializeMarkdownSnapshot(body) };
-          } catch {
-            // Skip an unreadable body just as for a failed snapshot.
-            return;
-          }
+          artifacts[index] = { ...source, ...body };
           read += 1;
         }
       })

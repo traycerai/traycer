@@ -5,6 +5,7 @@ import type { JsonContent } from "@traycer/protocol/common/registry";
 import { artifactDocumentBundle as bundle } from "@/editor-core/artifact-document-bundle";
 import { guiReader } from "@/editor-core/__tests__/artifact-ingest-readers";
 import { createArtifactExport } from "../artifact-export";
+import { prepareMarkdown } from "../export-markdown";
 import { exported, paragraph, text } from "./export-fixtures";
 
 const edge = [text("a"), text("!", "bold")];
@@ -156,7 +157,12 @@ it.each(cases)(
       ).toBe(true);
       expect(exported(...(stored.content ?? []))).toBe(markdown);
     } else expect(markdown).toBe(before);
-    const leaf = { id: "leaf", title: "Note", parentId: "root", markdown };
+    const leaf = {
+      id: "leaf",
+      title: "Note",
+      parentId: "root",
+      ...prepareMarkdown(doc),
+    };
     const common = { format: "markdown", archiveTitle: "Pages" } as const;
     const single = await createArtifactExport({
       ...common,

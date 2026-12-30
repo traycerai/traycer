@@ -64,14 +64,15 @@ const renderer = new FileRenderer({
 });
 const { schema, markdownManager: base } = bundle;
 
+function withinBudget(doc: JSONContent, original: string): boolean {
+  return (
+    (doc.content?.length ?? 0) <= maxBlocks && original.length <= fileLimit
+  );
+}
+
 function choose(doc: JSONContent, original: string) {
   const blocks = doc.content ?? [];
-  if (
-    !blocks.length ||
-    blocks.length > maxBlocks ||
-    original.length > fileLimit
-  )
-    return null;
+  if (!blocks.length || !withinBudget(doc, original)) return null;
   const before = schema.nodeFromJSON(base.parse(original));
   if (before.childCount !== blocks.length) return null;
   const expected = [];
@@ -122,11 +123,20 @@ function verifyFile(markdown: string, expected: Node[]) {
 }
 
 export function serializeArtifactMarkdown(fragment: Y.XmlFragment): string {
-  return serializeMarkdownSnapshot(bundle.snapshot(fragment));
+  const doc = bundle.snapshot(fragment);
+  return verifiedMarkdown(doc, base.serialize(doc));
 }
 
-export function serializeMarkdownSnapshot(doc: JSONContent): string {
-  const original = base.serialize(doc);
+// Keep local checks out of the read deadline. Only strings travel from
+// a completed read to the archive, never a room or a live editor document.
+export function prepareMarkdown(doc: JSONContent) {
+  const markdown = base.serialize(doc);
+  if (!withinBudget(doc, markdown) || !doc.content?.some(selfContained))
+    return { markdown };
+  return { markdown, markdownInput: JSON.stringify(doc) };
+}
+
+export function verifiedMarkdown(doc: JSONContent, original: string): string {
   try {
     const selected = choose(doc, original);
     if (!selected) return original;
