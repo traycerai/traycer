@@ -97,7 +97,7 @@ function cachedSandboxListQuery(client: QueryClient, queryKey: QueryKey) {
 
 interface RetiredRead {
   current: () => boolean;
-  replacement: Promise<unknown> | undefined;
+  replacement: Promise<SandboxListResponse | null> | undefined;
 }
 const retiredReads = new WeakMap<Promise<unknown>, RetiredRead>();
 
@@ -146,6 +146,23 @@ export async function readSandboxListForPress(
   });
 }
 
+// A reverted fetch can return the old cache entry or reject. In either
+// case only the replacement started for this exact read can answer for it.
+function followSandboxListReplacement(
+  result: Promise<SandboxListResponse | null>,
+  pending: Promise<unknown> | undefined,
+) {
+  const replacement = () => pending && retiredReads.get(pending)?.replacement;
+  return result.then(
+    (answer) => replacement() ?? answer,
+    (error: unknown) => {
+      const next = replacement();
+      if (!next) throw error;
+      return next;
+    },
+  );
+}
+
 export function sandboxListReadAfter(
   client: QueryClient,
   queryKey: QueryKey,
@@ -159,7 +176,7 @@ export function sandboxListReadAfter(
     if (!pending || (listReadInFlight.get(pending) ?? 0) <= boundary)
       return null;
     listActivity.count("chat-lifecycle:reconcile", "join", 1);
-    return pending;
+    return followSandboxListReplacement(pending, pending).catch(() => null);
   }
   if (
     status === "success" &&
@@ -278,7 +295,11 @@ export async function fetchSandboxListObservation(
     options.queryKey,
   );
   const sequence = previous && sandboxListReadSequence(previous);
-  const answer = await client.fetchQuery({ ...options, staleTime: 0 });
+  const result = client.fetchQuery({ ...options, staleTime: 0 });
+  const answer = await followSandboxListReplacement(
+    result,
+    cachedSandboxListQuery(client, options.queryKey)?.promise,
+  );
   if (answer && previous && sandboxListReadSequence(answer) === sequence)
     return null;
   return answer;
@@ -763,12 +784,13 @@ async function runSandboxListCatchUp(
       )
         return;
       noteListJoin(client, listOptions.queryKey, "sandbox-row:mismatch");
-      const ok = await client
-        .fetchQuery({ ...listOptions, staleTime: 0, retry: false })
-        .then(
-          () => true,
-          () => false,
-        );
+      const ok = await fetchSandboxListObservation(client, {
+        ...listOptions,
+        retry: false,
+      }).then(
+        () => true,
+        () => false,
+      );
       if (!ok) return;
     }
   } finally {

@@ -15,6 +15,7 @@ import {
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import {
+  fetchSandboxListObservation,
   sandboxListQueryOptions,
   sandboxListReadAfter,
   sandboxListReadBoundary,
@@ -300,15 +301,15 @@ function useSandboxLifecycleRead(
         if (shared === null)
           noteListJoin(queryClient, queryKey, "chat-lifecycle:reconcile");
         await (shared ??
-          queryClient.fetchQuery({
-            ...sandboxListQueryOptions(
+          fetchSandboxListObservation(
+            queryClient,
+            sandboxListQueryOptions(
               auth,
               userId,
               true,
               "chat-lifecycle:reconcile",
             ),
-            staleTime: 0,
-          }));
+          ));
       } catch {
         // The shared query retains its error and last good answer.
       }
