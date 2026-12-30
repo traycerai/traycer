@@ -377,6 +377,17 @@ describe("useLayoutStore", () => {
   });
 
   describe("rehydration", () => {
+    it("keeps message buttons below the message on the next launch", async () => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "below" });
+
+      const { basePreset, overrides } = (await relaunchStore()).state();
+      expect(
+        effectiveLayoutValues(basePreset, overrides).messageButtons.position,
+      ).toBe("below");
+    });
+
     it("drops a value this build has no case for and a region it does not know, and keeps a pick the base already makes", async () => {
       await rehydrateFrom({
         basePreset: "compact",
@@ -385,14 +396,19 @@ describe("useLayoutStore", () => {
           // and it costs nothing, since nothing measures presence (L-133).
           model: { style: "bars" },
           mic: { shown: "sideways" },
+          messageButtons: { position: "floating" },
           nowhere: { shown: "hidden" },
           timestamps: { shown: "hidden" },
         },
         arrangement: DEFAULT_ARRANGEMENT,
       });
 
-      expect(getLayoutSnapshot().basePreset).toBe("compact");
-      expect(getLayoutSnapshot().overrides).toEqual({
+      const { basePreset, overrides } = getLayoutSnapshot();
+      expect(basePreset).toBe("compact");
+      expect(
+        effectiveLayoutValues(basePreset, overrides).messageButtons.position,
+      ).toBe("above");
+      expect(overrides).toEqual({
         model: { style: "bars" },
         timestamps: { shown: "hidden" },
       });

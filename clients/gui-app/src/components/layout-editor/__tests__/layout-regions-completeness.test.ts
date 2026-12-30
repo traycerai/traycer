@@ -54,6 +54,9 @@ const STATE_WORDS: ReadonlyArray<string> = [
   "Icon and label",
   "Left",
   "Right",
+  "Above",
+  "Beside",
+  "Below",
   // The two bar readings say both halves of where they are (L-156).
   "Status bar, left",
   "Status bar, right",
@@ -114,8 +117,6 @@ const EVERY_REGION_HIDDEN: LayoutOverrides = {
   todo: { shown: "hidden" },
   goal: { shown: "hidden" },
   attachImage: { shown: "hidden" },
-  // Access, Model and Tool activity have no Shown - each floor is never
-  // hidden.
   mic: { shown: "hidden" },
   call: { shown: "hidden" },
   railBots: { shown: "hidden" },
@@ -176,9 +177,10 @@ function keysReachableFromRows(region: RegionId): ReadonlyArray<string> {
 }
 
 describe("the region registry covers every region", () => {
-  it("lists all thirty regions, grouped by surface", () => {
-    expect(LAYOUT_REGION_IDS).toHaveLength(30);
-    expect(new Set(LAYOUT_REGION_IDS).size).toBe(30);
+  it("lists every region once, grouped by surface", () => {
+    expect([...LAYOUT_REGION_IDS].sort()).toEqual(
+      Object.keys(SHIPPED_DEFAULT_VALUES).sort(),
+    );
     const surfaceOrder = LAYOUT_REGION_IDS.map(
       (id) => regionFacts(id).surface,
     ).map((surface) =>
@@ -326,7 +328,6 @@ describe("state words", () => {
   it("says Hidden wherever the region is switched off", () => {
     const hidden = effectiveLayoutValues("default", EVERY_REGION_HIDDEN);
     for (const id of LAYOUT_REGION_IDS) {
-      // Access and Model have no Shown - never reads Hidden.
       if (!("shown" in SHIPPED_DEFAULT_VALUES[id])) continue;
       // Bots always stays shown: a saved Hidden reads Shown (see below).
       if (id === "railBots") continue;

@@ -37,8 +37,8 @@ import {
 } from "@/lib/settings/settings-availability";
 
 /**
- * The disclosure setting is the default a new row opens in: a row the user has opened or closed in a chat
- * keeps that choice, so the setting never folds what someone is reading.
+ * Disclosure settings apply to new rows. A row the user opened or closed
+ * in a chat keeps that choice.
  */
 export const TOOL_ACTIVITY_REGION: LayoutRegion<"toolActivity"> = {
   id: "toolActivity",
@@ -127,12 +127,15 @@ export const MESSAGE_BUTTONS_REGION: LayoutRegion<"messageButtons"> = {
   name: "Message buttons",
   surface: "chat",
   icon: MousePointerClick,
-  where: "Messages - actions on each message in Focused view",
+  where: "Messages - when you hover over a message in Focused view",
   whereByHost: null,
   hint: null,
   keywords: [
     "actions",
+    "position",
+    "focused",
     "hover",
+    ...BUTTON_POSITIONS,
     "reply",
     "react",
     "edit",

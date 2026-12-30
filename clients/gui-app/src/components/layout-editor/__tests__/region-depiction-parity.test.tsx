@@ -389,7 +389,7 @@ describe("the depictions drawn from their own markup", () => {
    * identity check above, and the only way to make that pass is to declare it
    * here - which moves this list and fails again, in front of a reviewer.
    */
-  it("are the six the module declares, and no more", () => {
+  it("are limited to the declared exceptions", () => {
     const ownMarkup = LAYOUT_REGION_IDS.filter((regionId) =>
       REGION_PARITY[regionId].some(
         (parityCase) => parityCase.kind === "own-markup",
