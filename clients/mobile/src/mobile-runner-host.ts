@@ -569,6 +569,7 @@ export class MobileRunnerHost implements IRunnerHost {
   };
   readonly fileSave: IFileSaveHost | null;
   readonly canCopyImages: boolean;
+  readonly readsClipboardQuietly = false;
   readonly zoom = null;
   readonly service = null;
   readonly traycerCli = null;

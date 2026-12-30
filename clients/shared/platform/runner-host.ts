@@ -955,6 +955,21 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   readonly canCopyImages: boolean;
 
   /**
+   * Whether this shell lets the page read the system clipboard's text without
+   * asking the person.
+   *
+   * `true` on desktop, whose main process grants the read. `false` in a
+   * browser tab, which answers the first read with a permission prompt, and in
+   * the phone shells: iOS shows its Paste bubble on every read, and Android's
+   * WebView refuses a page read outright.
+   *
+   * A capability rather than a platform identity: a surface that wants to see
+   * what is on the clipboard before it writes there again asks this, and does
+   * without the look where the answer is `false`.
+   */
+  readonly readsClipboardQuietly: boolean;
+
+  /**
    * Subscribes to local-host snapshot changes. The handler fires
    * synchronously on subscribe with the current snapshot (or `null`), then
    * again whenever the snapshot transitions. Mobile shells emit a single
