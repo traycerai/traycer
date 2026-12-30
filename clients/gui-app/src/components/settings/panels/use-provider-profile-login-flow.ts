@@ -626,9 +626,10 @@ interface UseProviderProfileLoginFlowInput {
   readonly existingProfileId: string | null;
   readonly listedEnvironmentId?: string | null;
   readonly retainAwaitOnUnmount?: boolean;
-  /** The caller mounts this before the computer has answered what it supports
-   *  and holds the press until then, so only the press judges the target. */
-  readonly computerUnanswered?: boolean;
+  /** The caller holds the start back: what the computer supports or the team
+   *  allows is unanswered, or says no. The target is then judged at the press,
+   *  and a rejected code does not start the sign-in again by itself. */
+  readonly startHeld?: boolean;
   readonly onAmbientAuthenticated?: () => void;
   /** Source of the `codePaste` capability gate - see
    *  `ProviderProfileLoginFlowCodePaste.enabled`. */
@@ -770,7 +771,7 @@ export function useProviderDestinationLoginFlow(
   } = input;
   const [state, setState] = useState<ProviderProfileLoginFlowState>(() =>
     target !== null &&
-    input.computerUnanswered !== true &&
+    input.startHeld !== true &&
     !providerLoginDestinationSupported(targetClient)
       ? { kind: "target-refused", targetRefusal: "unsupported-computer" }
       : { kind: "start" },
@@ -882,6 +883,7 @@ export function useProviderDestinationLoginFlow(
     readonly shareSkillsAndPlugins: boolean;
     readonly antigravityMethod?: AntigravityLoginMethod | null;
   }>({ label: null, shareSkillsAndPlugins: false });
+  const startHeldRef = useRef(false);
   // Forwarding ref breaks the `restart` <-> `beginLogin` cycle: `restart`
   // must be declared before `beginLogin` (which depends on it), so it can't
   // reference `beginLogin` directly.
@@ -1149,6 +1151,10 @@ export function useProviderDestinationLoginFlow(
         finishCancellation(null);
         return;
       }
+      if (startHeldRef.current) {
+        fail(failureMessages.notFinished, "authentication", null, false);
+        return;
+      }
       if (restartCountRef.current >= CODE_PASTE_RESTART_CAP) {
         fail(CODE_PASTE_RESTART_LIMIT_MESSAGES[cause], "timeout", null, false);
         return;
@@ -1160,7 +1166,7 @@ export function useProviderDestinationLoginFlow(
         false,
       );
     },
-    [fail, finishCancellation],
+    [fail, failureMessages, finishCancellation],
   );
 
   /**
@@ -1777,6 +1783,7 @@ export function useProviderDestinationLoginFlow(
   // from inside async mutation callbacks, well after the first commit.
   useEffect(() => {
     beginLoginRef.current = beginLogin;
+    startHeldRef.current = input.startHeld === true;
     settleOwedReleasesRef.current = settleOwedReleases;
     releaseLeaveOnUnmountRef.current = () => {
       if (

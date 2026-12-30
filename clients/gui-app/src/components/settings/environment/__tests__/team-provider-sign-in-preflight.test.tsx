@@ -17,6 +17,7 @@ import {
   teamProfileRecordReadCount,
   teamAwaitLoginOutcomeAnswer,
   teamLoginStartedAnswer,
+  type TeamAwaitLoginWireAnswer,
 } from "./team-configuration-test-support";
 import { renderAdmittedTeamPage } from "./team-provider-boundary-render-support";
 import { negotiateMethods, reachableHost } from "./mcp-skills-test-support";
@@ -189,6 +190,71 @@ describe("Team Providers sign-in preflight", () => {
     await waitFor(() =>
       expect(harness.paramsOf("providers.startLogin")).toHaveLength(1),
     );
+  });
+
+  it("does not start again after a rejected code once the person may no longer sign in", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: teamProfileRecordsBody([]),
+    };
+    const rejected = Promise.withResolvers<TeamAwaitLoginWireAnswer>();
+    const harness = mountTeamPageThroughBoundary(
+      "admin",
+      {
+        ...handlers(() => []),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+        "providers.list": () => ({
+          providers: [claudeLoginProviderRow()],
+          native: null,
+          offersSignIns: true,
+        }),
+        "providers.startLogin": () => teamLoginStartedAnswer(),
+        "providers.awaitLogin": () => rejected.promise,
+        "providers.cancelLogin": () => ({ cancelled: true }),
+      },
+      "providers",
+    );
+    negotiateMethods({
+      "providers.startLogin": { major: 1, minor: 5 },
+      "providers.awaitLogin": { major: 2, minor: 5 },
+    });
+    await renderAdmittedTeamPage(harness);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Add a profile" }),
+    );
+    const dialog = await screen.findByRole("dialog", {
+      name: "Add a profile",
+    });
+    const signIn = within(dialog).getByRole("button", { name: "Sign in" });
+    await waitFor(() => expect(signIn).toHaveProperty("disabled", false));
+    await userEvent.click(signIn);
+    await waitFor(() =>
+      expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1),
+    );
+
+    const setRole = async (role: "viewer" | "admin"): Promise<void> => {
+      harness.environmentListState.currentRole = role;
+      await harness.rereadEnvironmentList();
+    };
+    const refusal = "Only admins and editors of Acme can sign in for it.";
+    await setRole("viewer");
+    expect(await within(dialog).findByText(refusal)).toBeTruthy();
+    await act(async () => {
+      rejected.resolve({
+        ...teamAwaitLoginOutcomeAnswer({ kind: "account-mismatch" }),
+        profileOutcome: null,
+        codeRejected: true,
+      });
+      await rejected.promise;
+    });
+    await setRole("admin");
+
+    expect(
+      await within(dialog).findByText(
+        "Sign-in did not finish. Retry when you are ready.",
+      ),
+    ).toBeTruthy();
+    expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
   });
 
   it("cancels nothing when Sign in again is closed before the pre-start read answers", async () => {

@@ -324,7 +324,7 @@ function TeamProfileReauthDialog(
       providerId: props.providerId,
       existingProfileId: null,
       loginCapability,
-      computerUnanswered: !ready,
+      startHeld: !ready,
       startLogin,
       awaitLogin,
       cancelLogin,

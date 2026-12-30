@@ -240,7 +240,7 @@ export function AddProviderProfileDialog(
       providerId={props.state.providerId}
       profiles={props.state.profiles}
       checking={false}
-      computerUnanswered={false}
+      startHeld={false}
       blocked={null}
       switchSourceProfileId={null}
     />
@@ -266,7 +266,7 @@ export function PendingAddProviderProfileDialog(
   return (
     <ProviderProfileSignInDialog
       {...props}
-      computerUnanswered
+      startHeld={props.checking || props.blocked !== null}
       switchSourceProfileId={null}
     />
   );
@@ -283,7 +283,7 @@ export function SwitchAccountSignInDialog(
       providerId={props.state.providerId}
       profiles={props.state.profiles}
       checking={false}
-      computerUnanswered={false}
+      startHeld={false}
       blocked={null}
     />
   );
@@ -297,7 +297,7 @@ function ProviderProfileSignInDialog({
   profiles,
   state,
   checking,
-  computerUnanswered,
+  startHeld,
   blocked,
   client,
   isLocalHost,
@@ -313,8 +313,7 @@ function ProviderProfileSignInDialog({
   readonly profiles: readonly ProviderProfile[];
   readonly state: ProviderCliState | null;
   readonly checking: boolean;
-  /** Opened before the computer has said what it supports. */
-  readonly computerUnanswered: boolean;
+  readonly startHeld: boolean;
   readonly blocked: ReactNode | null;
   readonly switchSourceProfileId: string | null;
 }): ReactNode {
@@ -414,7 +413,7 @@ function ProviderProfileSignInDialog({
       providerId,
       existingProfileId: null,
       loginCapability,
-      computerUnanswered,
+      startHeld,
       startLogin,
       awaitLogin,
       cancelLogin,
@@ -1164,18 +1163,17 @@ function AddProfileOutcomeFooter({
   const resultSentence = resultWithoutRow(flowState);
   if (resultSentence !== null) {
     return (
-      <DialogFooter>
-        <FooterSentence>{resultSentence}</FooterSentence>
+      <OneRowFooter text={resultSentence}>
         <Button type="button" size="sm" onClick={onDone}>
           Done
         </Button>
-      </DialogFooter>
+      </OneRowFooter>
     );
   }
   if (!offersSignIns) return null;
   if (flowState.kind === "list-unread") {
     return (
-      <DialogFooter>
+      <OneRowFooter text={PROVIDER_STATE_UNREADABLE_COPY}>
         <Button
           type="button"
           size="sm"
@@ -1186,8 +1184,7 @@ function AddProfileOutcomeFooter({
           {listRereadPending ? <MutedAgentSpinner /> : null}
           Retry
         </Button>
-        <FooterSentence>{PROVIDER_STATE_UNREADABLE_COPY}</FooterSentence>
-      </DialogFooter>
+      </OneRowFooter>
     );
   }
   if (
@@ -1196,24 +1193,20 @@ function AddProfileOutcomeFooter({
     showsSignedIn
   ) {
     return (
-      <SettlingFooter
-        text={signedInAsText(flowState.profile.label)}
-        pending={finalizing}
-      />
+      <OneRowFooter text={signedInAsText(flowState.profile.label)}>
+        {finalizing ? <MutedAgentSpinner /> : null}
+      </OneRowFooter>
     );
   }
   if (flowState.kind === "already-signed-in") {
     const { profile } = flowState;
     if (sameAccountProfileId === profile.profileId) {
       return (
-        <DialogFooter>
-          <FooterSentence>
-            {alreadySignedInAsText(profile.label)}
-          </FooterSentence>
+        <OneRowFooter text={alreadySignedInAsText(profile.label)}>
           <Button type="button" size="sm" onClick={onDone}>
             Done
           </Button>
-        </DialogFooter>
+        </OneRowFooter>
       );
     }
     return (
@@ -2032,18 +2025,21 @@ function SignInStage(props: {
   );
 }
 
-/** A footer with nothing to press, as tall as one with a button. */
-export function SettlingFooter(props: {
+/** A footer of one height at any width: one line, and one button at most. */
+export function OneRowFooter(props: {
   readonly text: string;
-  readonly pending: boolean;
+  readonly children: ReactNode;
 }): ReactNode {
   return (
     <DialogFooter>
       <div className="flex min-h-7 w-full items-center justify-between gap-2">
-        <p role="status" className="min-w-0 text-ui-sm text-foreground">
+        <p
+          role="status"
+          className="min-w-0 truncate text-ui-sm text-foreground"
+        >
           {props.text}
         </p>
-        {props.pending ? <MutedAgentSpinner /> : null}
+        {props.children}
       </div>
     </DialogFooter>
   );

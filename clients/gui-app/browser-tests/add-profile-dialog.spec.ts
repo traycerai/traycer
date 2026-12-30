@@ -16,8 +16,8 @@ const VIEWPORTS = [
 ] as const;
 const PROVIDERS = ["claude-code", "codex"] as const;
 
-async function openDialog(page: Page, provider: string): Promise<Locator> {
-  await page.goto(`${fixture("add-profile-dialog")}?provider=${provider}`);
+async function openDialog(page: Page, query: string): Promise<Locator> {
+  await page.goto(`${fixture("add-profile-dialog")}?provider=${query}`);
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("button", { name: "Sign in" })).toBeEnabled();
   await waitForFiniteAnimations(page);
@@ -39,7 +39,7 @@ async function untilWaiting(page: Page, dialog: Locator): Promise<Box[]> {
 
 async function endSignIn(
   page: Page,
-  end: "signed-in" | "not-finished" | "code-rejected",
+  end: "signed-in" | "not-finished" | "not-named" | "code-rejected",
 ): Promise<void> {
   await page.evaluate(
     (detail) =>
@@ -77,6 +77,52 @@ for (const { name, width, height } of VIEWPORTS) {
       await expect(dialog.getByRole("button", { name: "Retry" })).toBeVisible();
 
       expect(await boxOf(dialog)).toEqual(box);
+    });
+
+    test("an account that is not ready yet and a long name keep the box too", async ({
+      page,
+    }) => {
+      const dialog = await openDialog(page, "claude-code&names");
+      const [box] = await untilWaiting(page, dialog);
+      await endSignIn(page, "not-named");
+      await expect(dialog.getByText("Not ready yet")).toBeVisible();
+      expect(await boxOf(dialog)).toEqual(box);
+
+      await endSignIn(page, "signed-in");
+      await expect(dialog.getByText(/^Signed in as The shared/)).toBeVisible();
+      expect(await boxOf(dialog)).toEqual(box);
+    });
+
+    test("a color another profile uses keeps the box too", async ({ page }) => {
+      const dialog = await openDialog(page, "claude-code");
+      const box = await boxOf(dialog);
+      await dialog
+        .getByRole("button", { name: /^Use color/ })
+        .first()
+        .click();
+      await expect(dialog.getByText("Already used by Work")).toBeVisible();
+      expect(await boxOf(dialog)).toEqual(box);
+    });
+
+    test("a computer that answers after the dialog opened keeps the box too", async ({
+      page,
+    }) => {
+      await page.goto(
+        `${fixture("add-profile-dialog")}?provider=claude-code&unanswered`,
+      );
+      const dialog = page.getByRole("dialog");
+      const signIn = dialog.getByRole("button", { name: "Sign in" });
+      await expect(signIn).toBeDisabled();
+      await waitForFiniteAnimations(page);
+      const box = await boxOf(dialog);
+
+      await page.evaluate(() =>
+        window.dispatchEvent(new Event("computer-answers")),
+      );
+      await expect(signIn).toBeEnabled();
+      const boxes = await untilWaiting(page, dialog);
+      await expect(dialog.getByText("7CH1-OXNVU")).toBeVisible();
+      expect(boxes).toEqual(boxes.map(() => box));
     });
 
     test("a code that did not work keeps the box too", async ({ page }) => {

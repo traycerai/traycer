@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import { SUBMIT_ERROR_MESSAGE } from "./code-paste-field";
 import { waitingStepCopy } from "./waiting-step-copy";
@@ -69,27 +69,41 @@ export const PASTE_FALLBACK_GUIDANCE =
   "If the browser shows a code, paste it here.";
 
 /**
- * Whether to keep room for a pasted code. Before the computer has said, the
- * provider decides; the field itself only ever follows the computer.
- */
-function roomTakesPaste(props: {
-  readonly providerId: ProviderCliState["providerId"];
-  readonly loginCapability: ProviderCliState["loginCapability"] | null;
-}): boolean {
-  if (props.loginCapability === null) return props.providerId === "claude-code";
-  return Boolean(props.loginCapability.codePaste);
-}
-
-/**
  * The space this provider's waiting step fills at its fullest. Drawn in the
  * same grid cell as the steps, it keeps them all one height at any width.
+ * Opened before the computer has said how it signs in, it holds the space of
+ * both ways Claude can, and keeps it once the computer has answered.
  */
 export function WaitingStepRoom(props: {
   readonly providerId: ProviderCliState["providerId"];
   readonly loginCapability: ProviderCliState["loginCapability"] | null;
 }): ReactNode {
+  const [openedUnanswered] = useState(props.loginCapability === null);
+  const eitherWay = openedUnanswered && props.providerId === "claude-code";
+  const takesPaste =
+    props.providerId === "antigravity" ||
+    Boolean(props.loginCapability?.codePaste);
+  return (
+    <>
+      {eitherWay || takesPaste ? (
+        <WaitingStepRoomLayout providerId={props.providerId} takesPaste />
+      ) : null}
+      {eitherWay || !takesPaste ? (
+        <WaitingStepRoomLayout
+          providerId={props.providerId}
+          takesPaste={false}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function WaitingStepRoomLayout(props: {
+  readonly providerId: ProviderCliState["providerId"];
+  readonly takesPaste: boolean;
+}): ReactNode {
+  const { takesPaste } = props;
   const antigravity = props.providerId === "antigravity";
-  const takesPaste = antigravity || roomTakesPaste(props);
   const { title, guidance } = waitingStepCopy({
     phase: "idle",
     queuePending: false,

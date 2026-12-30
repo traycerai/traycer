@@ -19,7 +19,10 @@ import {
 import { providerLoginRetryLabel } from "@/lib/providers/provider-login-retry-label";
 import { teamSignInRefusalText } from "./team-profile-login-copy";
 import { Button } from "@/components/ui/button";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import {
+  AgentSpinningDots,
+  MutedAgentSpinner,
+} from "@/components/ui/agent-spinning-dots";
 import { DialogFooter } from "@/components/ui/dialog";
 import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
@@ -28,7 +31,7 @@ import type { QueryAnswers } from "@/hooks/use-query-answers";
 import type { ProviderTargetLoginControls } from "@/components/settings/panels/add-provider-profile-dialog";
 import {
   DuplicateAccountNotice,
-  SettlingFooter,
+  OneRowFooter,
 } from "@/components/settings/panels/add-provider-profile-dialog";
 import {
   classifyProfileAwaitResult,
@@ -327,7 +330,11 @@ function TeamNamedLoginResult(props: {
     void saveColor();
   });
   if (target === null && !answered.failed)
-    return <SettlingFooter text="Finishing profile setup" pending />;
+    return (
+      <OneRowFooter text="Finishing profile setup">
+        <MutedAgentSpinner />
+      </OneRowFooter>
+    );
   if (target?.kind === "removed")
     return (
       <ResultFooter
@@ -482,10 +489,9 @@ function TeamNamedSuccessFooter(props: {
       </DialogFooter>
     );
   return (
-    <SettlingFooter
-      text={signedInAsText(props.profile.label)}
-      pending={props.saving}
-    />
+    <OneRowFooter text={signedInAsText(props.profile.label)}>
+      {props.saving ? <MutedAgentSpinner /> : null}
+    </OneRowFooter>
   );
 }
 
