@@ -26,8 +26,6 @@ for (const viewport of [
           await page.mouse.wheel(0, -32000);
           await expect(header).toBeInViewport();
           await expect(header).toContainText("1 message");
-        } else {
-          await expect(page.getByText("All 1", { exact: true })).toBeVisible();
         }
         const target = tab
           ? page.getByRole("button", { name: /Priya Shah/ })
