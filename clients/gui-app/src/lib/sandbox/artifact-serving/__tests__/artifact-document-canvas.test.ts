@@ -184,7 +184,7 @@ describe("a commentable html page", () => {
       ...optionsFor(true),
       canvasLinks: "native",
     });
-    const selection = buildHtmlSelectionPrelude(NONCE, {});
+    const selection = buildHtmlSelectionPrelude(NONCE, {}, false);
 
     // A board would swap the viewer prelude for the canvas channel and set
     // the bootstrap's canvas flag. A commentable page adds to the plain one.
@@ -2323,6 +2323,56 @@ describe("startup errors in a real composed document", () => {
         (message) => message.method === "traycer/notifications/early-error",
       ),
     ).toBe(true);
+  });
+});
+
+describe("the calls that the canvas bootstrap watches", () => {
+  it("are watched before the page's first script, and are passed on as they were made, with their answer and what they throw", () => {
+    // Stand in for the browser's two calls, before the bootstrap takes them.
+    const lastCall: { on: unknown } = { on: null };
+    function native(this: unknown, ...given: unknown[]): string {
+      lastCall.on = this;
+      if (given[0] === "taken") throw new Error("taken");
+      return `answer to ${given.join(" and ")}`;
+    }
+    const { window } = new JSDOM(
+      buildArtifactDocument(
+        "<script>window.foundWatched = [CSS.registerProperty, Element.prototype.attachShadow].every((call) => call !== window.native)</script>",
+        optionsFor(true),
+      ),
+      {
+        runScripts: "dangerously",
+        url: "https://sandbox.test/page.html",
+        beforeParse(window) {
+          Object.assign(window, { native });
+          Object.assign(window.CSS, { registerProperty: native });
+          Object.assign(window.Element.prototype, { attachShadow: native });
+          window.postMessage = () => undefined;
+          window.ResizeObserver = class {
+            observe(): void {
+              return;
+            }
+            unobserve(): void {
+              return;
+            }
+          };
+          window.requestAnimationFrame = () => 0;
+          installPaintObserver(window);
+        },
+      },
+    );
+    windows.push(window);
+    const run = (code: string): unknown => window.eval(code);
+
+    expect(run("window.foundWatched")).toBe(true);
+    for (const [call, on] of [
+      ["CSS.registerProperty", "CSS"],
+      ["document.body.attachShadow", "document.body"],
+    ]) {
+      expect(run(`${call}("a", 2)`)).toBe("answer to a and 2");
+      expect(lastCall.on).toBe(run(on));
+      expect(() => run(`${call}("taken")`)).toThrow("taken");
+    }
   });
 });
 

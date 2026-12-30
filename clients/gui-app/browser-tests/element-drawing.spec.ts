@@ -486,10 +486,8 @@ body{margin:0;background:#111}
 <img class="item" data-tid="picture" alt="" src="${ELSEWHERE}/picture.png" style="left:400px;top:40px">
 <div class="item" data-tid="background" style="left:580px;top:40px;background:url(${ELSEWHERE}/picture.png)"></div>
 <div class="item" data-tid="shadow" style="left:40px;top:180px"></div>
-<closed-part class="item" data-tid="closed" style="left:220px;top:180px"></closed-part>
 <open-part class="item" data-tid="open" style="left:400px;top:180px"></open-part>
 <div class="item" data-tid="frame" style="left:580px;top:180px;background:#333"><iframe srcdoc="inside"></iframe></div>
-<div class="item" data-tid="popover" popover="manual" style="inset:auto;left:40px;top:320px;background:#333">menu</div>
 <div class="item" data-tid="beside" style="left:400px;top:320px;background:#0f0"></div>
 <video class="item" style="left:510px;top:320px"></video>
 <div class="item" data-tid="alone" style="left:220px;top:460px;background:#00f"></div>
@@ -500,8 +498,7 @@ body{margin:0;background:#111}
 half.indeterminate=true;
 const gl=document.querySelector("canvas").getContext("webgl");gl.clearColor(1,0,1,1);gl.clear(gl.COLOR_BUFFER_BIT);
 document.querySelector("[data-tid=shadow]").attachShadow({mode:"open"}).textContent="in the shadow";
-for(const [name,mode] of [["closed-part","closed"],["open-part","open"]])customElements.define(name,class extends HTMLElement{connectedCallback(){this.attachShadow({mode}).textContent="part"}});
-document.querySelector("[popover]").showPopover();
+customElements.define("open-part",class extends HTMLElement{connectedCallback(){this.attachShadow({mode:"open"}).textContent="part"}});
 </script></body></html>`;
 
 test("what a picture cannot show refuses its own, and leaves the margin out beside it", async ({
@@ -543,10 +540,8 @@ test("what a picture cannot show refuses its own, and leaves the margin out besi
     picture: "img",
     background: "div",
     shadow: "div",
-    closed: "closed-part",
     open: "open-part",
     frame: "div",
-    popover: "div",
     imageSet: "div",
     imageButton: "div",
     neither: "div",
@@ -930,6 +925,24 @@ const REFUSED_ALONE: Record<string, string> = {
   "a shorthand of a variable, in an adopted sheet": `<div class="v" style="height:40px"></div><script>const sheet=new CSSStyleSheet();sheet.replaceSync(".v{${VARIABLE_SHORTHAND}}");document.adoptedStyleSheets=[sheet]</script>`,
   "a shorthand of a variable, in a style attribute a script changed": `<div id="v" style="height:40px;--x:red;background:var(--x)"></div><script>v.style.backgroundSize="10px"</script>`,
   "a text that a script marked": marked("mine"),
+  // What no script can ask for later.
+  "a property that a script registered": `<script>CSS.registerProperty({name:"--c",syntax:"<color>",inherits:false,initialValue:"green"})</script>`,
+  "a closed shadow that a script made": `<div id="h" style="${BOX}"></div><script>h.attachShadow({mode:"closed"}).textContent="in"</script>`,
+  "a closed shadow written in the page": `<div style="${BOX}"><template shadowrootmode="closed">in</template></div>`,
+  "two sets of styles with titles": `<style title="a">.c{color:red}</style><style title="b">.c{color:blue}</style>`,
+  "an alternate sheet with a title": `<link rel="alternate stylesheet" title="b" href="own.css">`,
+  "a ground that the body takes from the root": `<style>body{background:inherit}</style>`,
+  "a ground that the body's own style takes from the root": `<script>document.body.style.background="inherit"</script>`,
+  "all that the body takes from the root": `<style>body{all:inherit}</style>`,
+  // In the image the page is in a drawing.
+  "a drawing in brackets, in a rule for what is in none": `<style>:is(svg,.none) .card,.card{color:red}</style><div class="card">word</div>`,
+  "a dialog open over the page, in a corner": `<dialog id="d" style="margin:auto 0 0 auto;width:60px;height:30px">Hi</dialog><script>d.showModal();d.blur()</script>`,
+  "a popover with a backdrop, in a corner": `<style>#d::backdrop{background:#0008}</style><div id="d" popover="manual" style="margin:auto 0 0 auto;width:60px;height:30px">Hi</div><script>d.showPopover()</script>`,
+  "a ground picture blended with its colour": `<style>html{height:100%;background:linear-gradient(90deg,#fff,#f80) #37a!important;background-blend-mode:multiply!important}</style>`,
+  // Shown twice as large, its shadow is as well: it reaches 140 px.
+  "a preview shown larger, whose shadow reaches in": `<iframe srcdoc="Preview" style="position:absolute;left:390px;top:60px;width:25px;height:32px;transform:scale(2);transform-origin:0 0;border:0;box-shadow:-70px 0 0 #ed1837"></iframe>`,
+  "a picture reflected into the picture": `<img src="still.png" style="position:absolute;top:0;left:60px;width:40px;height:20px;-webkit-box-reflect:below 30px">`,
+  "a canvas reflected into the picture": `<canvas id="k" width="40" height="20" style="position:absolute;top:0;left:60px;-webkit-box-reflect:below 30px"></canvas><script>k.getContext("2d").fillRect(0,0,40,20)</script>`,
 };
 
 const DRAWN_ALONE: Record<string, string> = {
@@ -940,7 +953,6 @@ const DRAWN_ALONE: Record<string, string> = {
   "a canvas with a shadow around it": `<canvas id="k" width="80" height="40" style="box-shadow:0 0 8px red"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
   "a picture of another density that fills its box": `<img src="still.png" srcset="yellow.png 2x" style="width:40px;height:40px;object-fit:cover">`,
   "a notes field with no grip": `<textarea style="resize:none"></textarea>`,
-  "a clip of its own": `<svg width="0" height="0"><clipPath id="own"><rect width="30" height="80"/></clipPath></svg><div style="${BOX};clip-path:url(#own)"></div>`,
   "a still AVIF": `<img src="still.avif">`,
   "a still WebP": `<img src="still.webp">`,
   "a still PNG": `<img src="still.png">`,
@@ -962,6 +974,12 @@ const DRAWN_ALONE: Record<string, string> = {
   "an outline away from its box": styled(
     "outline:3px dashed red;outline-offset:5px",
   ),
+  "one set of styles with a title": `<style title="a">.c{background:#0a5}</style><div class="c" style="height:40px"></div>`,
+  "a property registered in a sheet": `<style>@property --c{syntax:"<color>";inherits:false;initial-value:green}</style><div style="${BOX};background:var(--c)"></div>`,
+  "an open shadow far from the picture": `<div id="h" style="position:absolute;top:800px">far</div><script>h.attachShadow({mode:"open"}).textContent="in"</script>`,
+  "registrations that failed": `<script>try{CSS.registerProperty({name:"c"})}catch{}try{document.createElement("input").attachShadow({mode:"closed"})}catch{}</script>`,
+  "a rule for what is not a drawing": `<style>.card>:not(svg),.none{color:red}</style><div class="card"><p>word</p></div>`,
+  "a rule for what holds a drawing": `<style>.card:has(svg),.none{color:red}</style><div class="card"><svg width="20" height="20"></svg></div>`,
 };
 
 /**
@@ -1549,7 +1567,7 @@ const WIDE = {
   files: {},
 } as const;
 
-test("where the page's bars take room, what is fixed to its foot is drawn in place, and a fixed ground is refused", async ({
+test("where bars take room, what is fixed to the page's foot or cut by a list is drawn in place, and a fixed ground is refused", async ({
   page,
   playwright,
   launchOptions,
@@ -1589,6 +1607,21 @@ test("where the page's bars take room, what is fixed to its foot is drawn in pla
 
     const ground = await openPage(shown, { ...WIDE, html: FIXED_GROUND });
     expect(await ground.draw("t", "div")).toBeNull();
+
+    // A row that a list cuts off ends at its bar, also in a box shown larger.
+    for (const shownAt of [1, 1.5]) {
+      const list = await openPage(shown, {
+        ...WIDE,
+        html: `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0"><div style="transform:scale(${String(shownAt)});transform-origin:0 0"><div data-tid="t" style="margin:40px;width:200px;background:#eee"><div style="overflow:auto;width:180px;height:70px;border:2px solid #bbb"><p style="width:260px;height:30px;margin:0;background:#9cf">One</p><p style="height:90px;margin:0;background:#fc9">Two</p></div></div></div></body></html>`,
+      });
+      // The first row, and the second under it, both up to where they end.
+      expect(
+        await read(shown, await list.draw("t", "div"), {
+          first: inPicture(150 * shownAt, 10 * shownAt),
+          second: inPicture(150 * shownAt, 50 * shownAt),
+        }),
+      ).toMatchObject({ first: "#99ccff", second: "#ffcc99" });
+    }
 
     // A notes field is as wide as it is for its bar, which it does not show.
     const notes = await openPage(shown, {
@@ -2559,8 +2592,13 @@ test("a line under rows that a picture makes taller gets no picture, and one und
  * A script that registers a property, which is not there in the copy: what uses
  * it lands elsewhere there. No rule of the page sets it.
  */
-const registered = (name: string): string =>
-  `<script>CSS.registerProperty({name:"${name}",syntax:"<length>",inherits:false,initialValue:"40px"})</script>`;
+/**
+ * Gives the copy these variables and not the page, on the root of the image as
+ * it is written out. By them a rule that reads one, with what the page is to
+ * have as its fallback, lays the copy out otherwise. Once in a page.
+ */
+const copyHas = (variables: string): string =>
+  `<script>const write=XMLSerializer.prototype.serializeToString;XMLSerializer.prototype.serializeToString=function(node){return write.call(this,node).replace("<svg",'<svg style="${variables}"')}</script>`;
 
 /** A page, by name, with where it is scrolled to and the tag of its element `t`. */
 type Asked = readonly [
@@ -2584,11 +2622,8 @@ async function answersFor(
   return answers;
 }
 
-/**
- * A margin of 40 px on the page, by what `registered("--off")` says, and of 77
- * in the copy.
- */
-const MOVED = "margin-left:var(--off,77px);";
+/** A margin of 40 px on the page, and of 77 in a copy that has `--off`. */
+const MOVED = "margin-left:var(--off,40px);";
 const OVER = "position:absolute;inset:0;";
 
 const layer = (style: string): string =>
@@ -2596,12 +2631,12 @@ const layer = (style: string): string =>
 
 /** A card of a badge, moved in the copy unless not, and what comes after it. */
 const stack = (style: string, layers: string): string =>
-  `${registered("--off")}<div data-tid="t" style="position:relative;margin:40px;width:300px;height:120px;background:#eee"><b style="position:absolute;left:20px;top:20px;width:60px;height:24px;background:#ed1837;${style}">Paid</b>${layers}</div>`;
+  `${copyHas("--off:77px")}<div data-tid="t" style="position:relative;margin:40px;width:300px;height:120px;background:#eee"><b style="position:absolute;left:20px;top:20px;width:60px;height:24px;background:#ed1837;${style}">Paid</b>${layers}</div>`;
 
 test("an element that stands elsewhere in the copy than on the page gets no picture, also where the picture's edge or the view's would hide it", async ({
   page,
 }) => {
-  const above = `${registered("--above")}<div style="height:var(--above)"></div>`;
+  const above = `${copyHas("--above:0px")}<div style="height:var(--above,40px)"></div>`;
   const box = (width: string): string =>
     `<div data-tid="t" style="width:${width};margin:40px auto;height:80px;background:#07c"></div>`;
   const lines = "a line of code\n".repeat(60);
@@ -2611,13 +2646,13 @@ test("an element that stands elsewhere in the copy than on the page gets no pict
       "a box wider to both sides",
       "div",
       0,
-      `${registered("--width")}${box("var(--width)")}`,
+      `${copyHas("--width:77px")}${box("var(--width,40px)")}`,
     ],
     [
       "a part wider to one side",
       "div",
       0,
-      `${registered("--indent")}<div data-tid="t" style="margin:40px;width:300px;background:#eee"><div style="margin-left:var(--indent);height:40px;background:#07c"></div></div>`,
+      `${copyHas("--indent:0px")}<div data-tid="t" style="margin:40px;width:300px;background:#eee"><div style="margin-left:var(--indent,40px);height:40px;background:#07c"></div></div>`,
     ],
     [
       "a bar of a chart that stands higher",
@@ -2666,15 +2701,48 @@ test("a part that the copy does not show, or a picked shape that moved in its dr
     `<svg width="390" height="165" viewBox="0 0 390 165" style="display:block;margin:60px 0 0 50px;${style}"><rect width="390" height="165" fill="#eee"/>${inner}</svg>`;
   const dot =
     "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFElEQVR4nGP8z8DAwMDAxAADCBYAFQYCAS0n2mEAAAAASUVORK5CYII=";
-  const badge = `${registered("--badge")}<div data-tid="t" style="position:relative;margin:60px 0 0 50px;width:300px;height:145px;background:#eee;overflow:hidden"><div style="position:absolute;left:var(--badge,415px);top:30px;width:82px;height:39px;background:#ed1837">Paid</div><div style="position:absolute;left:190px;top:45px;width:82px;height:45px;background:#047b51">Balance</div></div>`;
-  const bar = `${registered("--bar")}${chart('<rect data-tid="t" x="80" y="55" width="56" height="64" fill="#ed1837" style="x:var(--bar,300px)"/>', "")}`;
+  const badge = `${copyHas("--badge:415px")}<div data-tid="t" style="position:relative;margin:60px 0 0 50px;width:300px;height:145px;background:#eee;overflow:hidden"><div style="position:absolute;left:var(--badge,40px);top:30px;width:82px;height:39px;background:#ed1837">Paid</div><div style="position:absolute;left:190px;top:45px;width:82px;height:45px;background:#047b51">Balance</div></div>`;
+  const bar = `${copyHas("--bar:300px")}${chart('<rect data-tid="t" x="80" y="55" width="56" height="64" fill="#ed1837" style="x:var(--bar,40px)"/>', "")}`;
   const rail = (style: string): string =>
     card(
       `<p>Text</p><i style="display:block;width:80px;height:3px;background:#07c;${style}"></i>`,
     );
   // The chart goes there after the page was read.
   const intoGrey = `<section style="filter:grayscale(1)"></section><script>const decode=HTMLImageElement.prototype.decode;HTMLImageElement.prototype.decode=async function(){await decode.call(this);document.querySelector("section").append(document.querySelector("svg"))}</script>`;
+  /** A card whose foot is under the view's, with a badge as its only part. */
+  const low = (copy: string): string =>
+    `${copy === "" ? "" : copyHas(copy)}<div data-tid="t" style="position:absolute;left:40px;top:300px;width:300px;height:200px;background:#eee"><b style="position:absolute;left:20px;top:100px;width:60px;height:40px;background:#ed1837;margin-left:var(--aside,0px);margin-top:var(--down,0px)">Paid</b></div>`;
+  /** A card of so many parts, each a square of 6px. */
+  const many = (parts: number): string =>
+    `<div data-tid="t" style="margin:40px;width:300px;line-height:0;background:#eee">${'<i style="display:inline-block;width:6px;height:6px;background:#07c"></i>'.repeat(parts)}</div>`;
+  /** A word in a box that cuts it, lower than its letters. */
+  const cut = (height: number): string =>
+    card(
+      `<div style="width:60px;height:${height}px;overflow:hidden;font:30px/${height}px monospace"><b>word</b></div>`,
+    );
   const pages: readonly Asked[] = [
+    ["a badge across the view's foot, aside", "div", 0, low("--aside:37px")],
+    ["a badge across the view's foot, lower", "div", 0, low("--down:15px")],
+    ["a badge across the view's foot", "div", 0, low("")],
+    [
+      "a part that goes on past both sides of the view",
+      "div",
+      0,
+      '<div data-tid="t" style="position:relative;margin:40px 0;height:100px;background:#eee"><i style="position:absolute;left:-50px;top:20px;width:700px;height:30px;background:#07c"></i></div>',
+    ],
+    ["a word that goes on past both ends of its box", "div", 0, cut(18)],
+    ["a word a little taller than its box", "div", 0, cut(30)],
+    ["more parts than can be told apart", "div", 0, many(1025)],
+    ["as many parts as can be told apart", "div", 0, many(1024)],
+    [
+      // Past the card, the check finds it where it stands.
+      "a badge out of its card's corner",
+      "div",
+      0,
+      card(
+        '<p>Text</p><b style="position:absolute;right:-8px;top:-8px;width:40px;height:20px;background:#ed1837">9</b>',
+      ),
+    ],
     ["a badge gone out of its card", "div", 0, badge],
     ["a bar moved inside its chart", "rect", 0, bar],
     [
@@ -2690,30 +2758,11 @@ test("a part that the copy does not show, or a picked shape that moved in its dr
       stack(`${MOVED}z-index:2`, layer("z-index:1")),
     ],
     [
-      "a badge left in view by a clipped layer, moved",
+      "a rail of 3 px, moved",
       "div",
       0,
-      stack(MOVED, layer("z-index:3;clip-path:inset(60px 0 0 0)")),
+      `${copyHas("--off:77px")}${rail(MOVED)}`,
     ],
-    [
-      "a badge left in view by a masked layer, moved",
-      "div",
-      0,
-      stack(
-        MOVED,
-        layer("z-index:3;mask-image:linear-gradient(transparent 50%,#000 50%)"),
-      ),
-    ],
-    [
-      "a badge over a faded group's higher layer, moved",
-      "div",
-      0,
-      stack(
-        `${MOVED}z-index:1`,
-        `<div style="${OVER}opacity:.9">${layer("z-index:5")}</div>`,
-      ),
-    ],
-    ["a rail of 3 px, moved", "div", 0, `${registered("--off")}${rail(MOVED)}`],
     ["a rail of 3 px", "div", 0, rail("")],
     [
       "a table with columns of their own",
@@ -2729,14 +2778,6 @@ test("a part that the copy does not show, or a picked shape that moved in its dr
       0,
       card(
         '<p>Under</p><div style="position:absolute;inset:0;background:#0008"></div>',
-      ),
-    ],
-    [
-      "a faded row",
-      "div",
-      0,
-      card(
-        '<div style="opacity:.5"><p>Old</p><span>row</span></div><p>New</p>',
       ),
     ],
     [
@@ -2773,15 +2814,6 @@ test("a part that the copy does not show, or a picked shape that moved in its dr
       ),
     ],
     [
-      "a shape cut by a clip path",
-      "rect",
-      0,
-      chart(
-        '<clipPath id="c"><rect x="60" y="20" width="100" height="100"/></clipPath><g clip-path="url(#c)"><rect data-tid="t" x="100" y="20" width="200" height="140" fill="#0a7"/></g>',
-        "",
-      ),
-    ],
-    [
       "a shape in a drawing with round corners",
       "rect",
       0,
@@ -2790,41 +2822,41 @@ test("a part that the copy does not show, or a picked shape that moved in its dr
   ];
 
   expect(await answersFor(page, pages)).toEqual({
+    "a badge across the view's foot, aside": "refused",
+    "a badge across the view's foot, lower": "refused",
+    "a badge across the view's foot": "drawn",
+    "a part that goes on past both sides of the view": "refused",
+    "a word that goes on past both ends of its box": "refused",
+    "a word a little taller than its box": "drawn",
+    "more parts than can be told apart": "refused",
+    "as many parts as can be told apart": "drawn",
+    "a badge out of its card's corner": "drawn",
     "a badge gone out of its card": "refused",
     "a bar moved inside its chart": "refused",
     "a bar moved in its chart, which then goes into a grey section": "refused",
     "a badge over its backing by z-index, moved": "refused",
-    "a badge left in view by a clipped layer, moved": "refused",
-    "a badge left in view by a masked layer, moved": "refused",
-    "a badge over a faded group's higher layer, moved": "refused",
     "a rail of 3 px, moved": "refused",
     "a rail of 3 px": "drawn",
     "a table with columns of their own": "drawn",
-    "a part wholly under another": "drawn",
-    "a faded row": "drawn",
+    "a part wholly under another": "refused",
     "a picture that fills its box": "drawn",
     "parts cut by a box around them": "drawn",
     "a wide line": "drawn",
     "a shape used again": "drawn",
-    "a shape cut by a clip path": "drawn",
     "a shape in a drawing with round corners": "drawn",
   });
 });
 
-test("an element under a veil, or with nothing but veiled parts to tell its place, gets no picture, and one with a part that can tell it gets one", async ({
+test("a pick with parts gets no picture under an effect on it, in it or around it, and one without parts gets one of its box", async ({
   page,
 }) => {
   const card = (inner: string, style: string): string =>
     `<div data-tid="t" style="margin:40px;width:260px;padding:10px;background:#eee;${style}">${inner}</div>`;
   const orders = '<p style="margin:0">Paid orders</p>';
-  const fadedBadge =
-    '<b style="display:block;width:60px;opacity:.5;background:#ed1837">Paid</b>';
   const drawing = (held: string): string =>
     `<svg width="300" height="120" style="display:block;margin:40px"><rect width="300" height="120" fill="#eee"/>${held}</svg>`;
-  const chart = drawing(
-    '<rect data-tid="t" x="60" y="30" width="40" height="60" fill="#07c"/>',
-  );
-  // Over a corner of the bar, so in its picture also without surroundings.
+  const bar =
+    '<rect data-tid="t" x="60" y="30" width="40" height="60" fill="#07c"/>';
   const label =
     '<foreignObject x="80" y="70" width="40" height="30"><div>Sum</div></foreignObject>';
   const section = (style: string, what: string): string =>
@@ -2837,66 +2869,36 @@ test("an element under a veil, or with nothing but veiled parts to tell its plac
       section("opacity:.8", card(orders, "")),
     ],
     [
-      "a bar of a chart in a faded section",
-      "rect",
-      0,
-      section("opacity:.8", chart),
-    ],
-    [
-      "a bar of a chart in a darker section",
-      "rect",
-      0,
-      section("filter:brightness(.9)", chart),
-    ],
-    [
-      // By what is cut off it cannot be told where it stands.
-      "a card with a part cut off, in a faded section",
+      "a card with a filter of its own",
       "div",
       0,
-      section(
-        "opacity:.8",
-        card(
-          '<div style="height:20px;overflow:hidden"><p style="margin:0;height:60px">Long</p></div>',
-          "",
-        ),
-      ),
-    ],
-    [
-      "words in a drawing, faded, beside a label",
-      "foreignobject",
-      0,
-      drawing(
-        `<foreignObject data-tid="t" x="20" y="20" width="120" height="40"><div style="opacity:.5">Paid</div></foreignObject>${label}`,
-      ),
-    ],
-    [
-      "a bar of a chart with a label beside it",
-      "rect",
-      0,
-      drawing(
-        `<rect data-tid="t" x="60" y="30" width="40" height="60" fill="#07c"/>${label}`,
-      ),
-    ],
-    [
-      "words in a faded section",
-      "p",
-      0,
-      section("opacity:.8", '<p data-tid="t" style="margin:40px">Words</p>'),
+      card(orders, "filter:brightness(.9)"),
     ],
     ["a card that is faded itself", "div", 0, card(orders, "opacity:.8")],
-    ["a card of only faded parts", "div", 0, card(fadedBadge, "")],
     [
       "a card of a faded part and a plain one",
       "div",
       0,
-      card(fadedBadge + orders, ""),
+      card(
+        `<b style="display:block;width:60px;opacity:.5;background:#ed1837">Paid</b>${orders}`,
+        "",
+      ),
     ],
     [
-      "words for a screen reader",
+      "a badge left in view by a clipped layer",
       "div",
       0,
       card(
-        `${orders}<div style="padding:8px 0;height:20px"><span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Close</span></div>`,
+        '<b style="display:block;width:60px;height:60px;background:#ed1837">Paid</b><i style="position:absolute;left:10px;top:10px;width:60px;height:60px;background:#cde;clip-path:inset(30px 0 0 0)"></i>',
+        "position:relative",
+      ),
+    ],
+    [
+      "a card with an icon that has a clip and a fade in it",
+      "div",
+      0,
+      card(
+        `<svg width="24" height="24"><clipPath id="c"><rect width="20" height="20"/></clipPath><g clip-path="url(#c)"><rect width="24" height="24" fill="#07c" opacity=".5"/></g></svg>${orders}`,
         "",
       ),
     ],
@@ -2910,13 +2912,26 @@ test("an element under a veil, or with nothing but veiled parts to tell its plac
       ),
     ],
     [
-      "a part tucked behind its card",
+      "words for a screen reader",
       "div",
       0,
       card(
-        `${orders}<div style="position:relative;z-index:-1;margin-top:8px"><p style="margin:0">Tucked</p></div>`,
+        `${orders}<div style="padding:8px 0;height:20px"><span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0)">Close</span></div>`,
         "",
       ),
+    ],
+    [
+      // Its page shows none, and its copy gives it one, which holds the badge.
+      "a fixed badge in a card that has a filter in the copy alone",
+      "div",
+      0,
+      `${copyHas("--f:brightness(1)")}<div data-tid="t" style="margin:60px 0 0 50px;width:300px;height:160px;background:#eee;filter:var(--f,none)"><b style="position:fixed;left:60px;top:70px;width:40px;height:20px;background:#ed1837">9</b></div>`,
+    ],
+    [
+      "a bar of a chart in a faded section",
+      "rect",
+      0,
+      section("opacity:.8", drawing(bar)),
     ],
     [
       "a bar that a mask fades out in its chart",
@@ -2924,23 +2939,66 @@ test("an element under a veil, or with nothing but veiled parts to tell its plac
       0,
       '<svg width="390" height="165" style="display:block;margin:60px 0 0 50px"><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset=".4" stop-color="#fff"/><stop offset=".7" stop-color="#000"/></linearGradient><mask id="fade"><rect width="390" height="165" fill="url(#g)"/></mask><rect width="390" height="165" fill="#eee"/><g mask="url(#fade)"><rect data-tid="t" x="80" y="55" width="56" height="64" fill="#ed1837"/></g></svg>',
     ],
+    [
+      "a bar that its chart cuts by a clip around it",
+      "rect",
+      0,
+      drawing(
+        `<clipPath id="c"><rect x="0" y="0" width="300" height="60"/></clipPath><g clip-path="url(#c)">${bar}</g>`,
+      ),
+    ],
+    [
+      "a bar that its chart cuts by a clip in the copy alone",
+      "rect",
+      0,
+      `${copyHas("--clip:inset(30px 0 0 0)")}${drawing(`<g style="clip-path:var(--clip,none)">${bar}</g>`)}`,
+    ],
+    [
+      "words picked in a drawing, with no part of their own",
+      "foreignobject",
+      0,
+      drawing(
+        `<foreignObject data-tid="t" x="20" y="20" width="120" height="30">Paid</foreignObject>${label}`,
+      ),
+    ],
+    [
+      "a bar of a chart with a label beside it",
+      "rect",
+      0,
+      drawing(`${bar}${label}`),
+    ],
+    [
+      "words in a faded section",
+      "p",
+      0,
+      section("opacity:.8", '<p data-tid="t" style="margin:40px">Words</p>'),
+    ],
+    [
+      "a card with a tip that is not shown",
+      "div",
+      0,
+      card(`<b style="position:absolute;opacity:0">Tip</b>${orders}`, ""),
+    ],
   ];
 
   expect(await answersFor(page, pages)).toEqual({
     "a card in a faded section": "refused",
+    "a card with a filter of its own": "refused",
+    "a card that is faded itself": "refused",
+    "a card of a faded part and a plain one": "refused",
+    "a badge left in view by a clipped layer": "refused",
+    "a card with an icon that has a clip and a fade in it": "refused",
+    "a blended part": "refused",
+    "words for a screen reader": "refused",
+    "a fixed badge in a card that has a filter in the copy alone": "refused",
     "a bar of a chart in a faded section": "refused",
-    "a bar of a chart in a darker section": "refused",
-    "a card with a part cut off, in a faded section": "refused",
-    "words in a drawing, faded, beside a label": "refused",
+    "a bar that a mask fades out in its chart": "refused",
+    "a bar that its chart cuts by a clip around it": "refused",
+    "a bar that its chart cuts by a clip in the copy alone": "refused",
+    "words picked in a drawing, with no part of their own": "refused",
     "a bar of a chart with a label beside it": "drawn",
     "words in a faded section": "drawn",
-    "a card that is faded itself": "drawn",
-    "a card of only faded parts": "refused",
-    "a card of a faded part and a plain one": "drawn",
-    "words for a screen reader": "drawn",
-    "a blended part": "drawn",
-    "a part tucked behind its card": "drawn",
-    "a bar that a mask fades out in its chart": "drawn",
+    "a card with a tip that is not shown": "drawn",
   });
 });
 
@@ -3243,11 +3301,34 @@ test("a box that the copy cannot have gets no picture also where no element of i
       barWith('content:"";position:absolute;visibility:hidden'),
     ],
     [
-      "a stuck bar with a part that is not placed",
+      // In the flow of the foot, and shown above it.
+      "a part before a stuck foot that a transform moves up",
+      "div",
+      0,
+      `<style>.f{position:sticky;bottom:0;height:30px}.f::before{content:"";display:block;height:72px;transform:translateY(-72px);background:#0a5}</style><div style="height:300px"></div>${total}<div style="height:400px"></div><div class="f">Pay</div>`,
+    ],
+    [
+      "the shadow of a stuck head's words",
       "div",
       5,
-      barWith('content:"New "'),
+      above(stuck("height:20px;text-shadow:0 130px 0 #0a5", "HEAD")),
     ],
+    [
+      "the outline of a stuck head",
+      "div",
+      5,
+      above(stuck("height:20px;outline:130px solid #0a5", "HEAD")),
+    ],
+    [
+      "a closed shadow written in a page a person comments on",
+      "div",
+      0,
+      card(
+        '<div style="height:40px"><template shadowrootmode="closed">in</template></div>',
+      ),
+    ],
+    // The app's own scroll bars are in a closed shadow.
+    ["a plain card of an html page", "div", 0, card("<p>Body</p>")],
     ["the shadow of a stuck head, far above", "div", 10, head(140)],
     [
       "a stuck bar with a height, above the picture",
@@ -3298,7 +3379,11 @@ test("a box that the copy cannot have gets no picture also where no element of i
     "a stuck foot with no part before or after it": "drawn",
     "a stuck bar with a placed part of no content": "drawn",
     "a stuck bar with a placed part that is hidden": "drawn",
-    "a stuck bar with a part that is not placed": "drawn",
+    "a part before a stuck foot that a transform moves up": "refused",
+    "the shadow of a stuck head's words": "refused",
+    "the outline of a stuck head": "refused",
+    "a closed shadow written in a page a person comments on": "refused",
+    "a plain card of an html page": "drawn",
     "the shadow of a stuck head, far above": "drawn",
     "a stuck bar with a height, above the picture": "drawn",
     "a scrolled list above the picture, whose rows would reach it": "drawn",
@@ -3307,33 +3392,34 @@ test("a box that the copy cannot have gets no picture also where no element of i
   });
 });
 
-test("a part that others lie over is looked for again without them, and gets no picture out of its place", async ({
+test("a part that something covers gets no picture, on the page or in the copy alone", async ({
   page,
 }) => {
   // Not in the colour of a plain link, which is refused by itself.
   const link = `<a href="#t" style="${OVER}color:#111"></a>`;
+  /** A tile of the card's colours, over which the badge lies on the page. */
+  const tile = (left: number): string =>
+    `<i style="position:absolute;left:${left}px;top:20px;width:30px;height:24px;background:#cde;z-index:var(--tiles,0)"></i>`;
   const pages: readonly Asked[] = [
-    ["under a link over the card, moved", "div", 0, stack(MOVED, link)],
     ["under a link over the card", "div", 0, stack("", link)],
     [
-      "under two layers that show it, moved",
+      "under two layers that show it",
       "div",
       0,
-      stack(MOVED, `<i style="${OVER}"></i><i style="${OVER}"></i>`),
+      stack("", `<i style="${OVER}"></i><i style="${OVER}"></i>`),
     ],
     [
-      "covered on the page and in the copy, moved",
+      "under two tiles in the copy alone",
       "div",
       0,
-      stack(`${MOVED}z-index:1`, layer("z-index:2")),
+      `${copyHas("--tiles:2")}<div data-tid="t" style="position:relative;margin:40px;width:300px;height:120px;background:#eee">${tile(20)}${tile(50)}<b style="position:absolute;left:20px;top:20px;width:60px;height:24px;background:#ed1837;z-index:1">Paid</b></div>`,
     ],
   ];
 
   expect(await answersFor(page, pages)).toEqual({
-    "under a link over the card, moved": "refused",
-    "under a link over the card": "drawn",
-    "under two layers that show it, moved": "refused",
-    "covered on the page and in the copy, moved": "refused",
+    "under a link over the card": "refused",
+    "under two layers that show it": "refused",
+    "under two tiles in the copy alone": "refused",
   });
 });
 
@@ -3367,6 +3453,64 @@ test("what stands before a box that has none, and the shadow of a hidden box, ar
   expect(colours).toEqual({
     "a picture before a box that has none": "#ff0000",
     "the shadow that a hidden box casts by its part": "#0000ff",
+  });
+});
+
+test("what only seems to hide something, or to be missing, is drawn as the page shows it", async ({
+  page,
+}) => {
+  const files = { "red.png": await colourFile(page, "#f00") };
+  const card = (inner: string): string =>
+    `<div data-tid="t" style="margin:40px;width:200px;height:80px;background:#0a5">${inner}</div>`;
+  /** Each with its element's tag, and where in it a colour is read. */
+  const pages = [
+    [
+      "a picture that its drawing shows again, from elsewhere in it",
+      '<svg width="380" height="260" style="display:block"><g id="badge"><image href="red.png" x="300" y="200" width="40" height="40"/></g><use data-tid="t" href="#badge" x="-260" y="-160"/></svg>',
+      "use",
+      inPicture(20, 20),
+    ],
+    [
+      "a dialog that is not over the page, away from the card",
+      `${card("")}<dialog open style="margin:200px 0 0 auto;width:60px;height:30px">Hi</dialog>`,
+      "div",
+      inPicture(10, 10),
+    ],
+    [
+      "a preview shown larger with no shadow, away from the card",
+      `${card("")}<iframe srcdoc="Preview" style="position:absolute;left:390px;top:60px;width:25px;height:32px;transform:scale(2);transform-origin:0 0;border:0"></iframe>`,
+      "div",
+      inPicture(10, 10),
+    ],
+    [
+      "a ground picture of the root's, blended as usual",
+      '<style>html{height:100%;background:linear-gradient(#f80,#f80) #37a!important}</style><div data-tid="t" style="margin:40px;width:200px;height:80px"></div>',
+      "div",
+      inPicture(10, 10),
+    ],
+    [
+      "a line of text that says to cut",
+      card(
+        '<span style="overflow:hidden"><b style="background:#ed1837;color:#ed1837">Bold</b></span>',
+      ),
+      "div",
+      inPicture(5, 8),
+    ],
+  ] as const;
+
+  const colours: Record<string, unknown> = {};
+  for (const [name, html, tagName, there] of pages) {
+    const { draw } = await openBare(page, html, files);
+    const picture = await draw("t", tagName);
+    colours[name] = (await read(page, picture, { there })).there;
+  }
+
+  expect(colours).toEqual({
+    "a picture that its drawing shows again, from elsewhere in it": "#ff0000",
+    "a dialog that is not over the page, away from the card": "#00aa55",
+    "a preview shown larger with no shadow, away from the card": "#00aa55",
+    "a ground picture of the root's, blended as usual": "#ff8800",
+    "a line of text that says to cut": "#ed1837",
   });
 });
 

@@ -101,6 +101,8 @@ function documentParts(
   const stamped = stampPositions(html, {
     attributeName: "data-traycer-pos",
   }).text;
+  // Also in a sample of code, which costs that page its drawings and no more.
+  const hasClosedShadow = /shadowrootmode\s*=\s*["']?closed/i.test(html);
   if (options.canvasLinks === "native")
     return {
       html: stamped,
@@ -110,14 +112,21 @@ function documentParts(
       extraScript:
         buildHtmlViewerPrelude() +
         buildPageFindPrelude() +
-        buildHtmlSelectionPrelude(options.nonce, options.artifactFiles ?? {}),
+        buildHtmlSelectionPrelude(
+          options.nonce,
+          options.artifactFiles ?? {},
+          hasClosedShadow,
+        ),
       canvas: false,
     };
   return {
     html: stamped,
     extraScript:
-      buildCanvasPrelude(options.nonce, options.artifactFiles ?? {}) +
-      buildPageFindPrelude(),
+      buildCanvasPrelude(
+        options.nonce,
+        options.artifactFiles ?? {},
+        hasClosedShadow,
+      ) + buildPageFindPrelude(),
     canvas: true,
   };
 }

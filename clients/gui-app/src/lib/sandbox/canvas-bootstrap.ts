@@ -33,6 +33,8 @@ export interface CanvasBootstrapConfig {
   readonly readPageMaxChars: number;
   readonly picture: typeof CANVAS_PICTURE;
   readonly artifactFiles: Readonly<Record<string, number>>;
+  /** Whether the page's own text makes a closed shadow: no script is told. */
+  readonly hasClosedShadow: boolean;
 }
 /** What the script takes from other modules, serialized along with it. */
 const GIVEN_FUNCTIONS = {
@@ -66,6 +68,36 @@ export function canvasBootstrap(
   let hasTextTarget = false;
   const record = (value: unknown): value is Record<string, unknown> =>
     typeof value === "object" && value !== null && !Array.isArray(value);
+  // What the page's scripts make that no script can ask for later. A drawing
+  // would miss it: a property of their own, and a closed shadow.
+  let hasUnseen = config.hasClosedShadow;
+  const APP_BARS = "[data-traycer-html-scrollbars]";
+  const noteCalls = (
+    owner: object,
+    name: string,
+    isUnseen: (made: unknown, self: unknown) => boolean,
+  ): void => {
+    const call: unknown = Reflect.get(owner, name);
+    if (typeof call !== "function") return;
+    const noted = new Proxy(call, {
+      apply: (target, self, args: unknown[]): unknown => {
+        const made: unknown = Reflect.apply(target, self, args);
+        if (isUnseen(made, self)) hasUnseen = true;
+        return made;
+      },
+    });
+    Reflect.set(owner, name, noted);
+  };
+  noteCalls(CSS, "registerProperty", () => true);
+  noteCalls(
+    Element.prototype,
+    "attachShadow",
+    // The app's own scroll bars are in one, and in no drawing.
+    (shadow, host) =>
+      shadow instanceof ShadowRoot &&
+      shadow.mode === "closed" &&
+      !(host instanceof Element && host.matches(APP_BARS)),
+  );
   const notify = (method: string, params: Record<string, unknown>): void => {
     if (ready)
       host.postMessage(
@@ -1253,7 +1285,7 @@ export function canvasBootstrap(
     )
       return { picture: null };
     const { maxChars, timeoutMs, mostParts, margin, ...size } = config.picture;
-    if (document.querySelectorAll("*").length > mostParts)
+    if (hasUnseen || document.querySelectorAll("*").length > mostParts)
       return { picture: null };
     const timeLimit = AbortSignal.timeout(timeoutMs);
     // One that is too heavy for a drawing is so for the next, and long to read.
@@ -1928,10 +1960,12 @@ const PRELUDE_LIMITS = {
 export function buildCanvasPrelude(
   nonce: string,
   artifactFiles: Readonly<Record<string, number>>,
+  hasClosedShadow: boolean,
 ): string {
   return renderCanvasPrelude({
     nonce,
     artifactFiles,
+    hasClosedShadow,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
   });
@@ -1940,10 +1974,12 @@ export function buildCanvasPrelude(
 export function buildHtmlSelectionPrelude(
   nonce: string,
   artifactFiles: Readonly<Record<string, number>>,
+  hasClosedShadow: boolean,
 ): string {
   return renderCanvasPrelude({
     nonce,
     artifactFiles,
+    hasClosedShadow,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
     canvasLinks: "native",
