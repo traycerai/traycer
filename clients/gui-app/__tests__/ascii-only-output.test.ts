@@ -384,4 +384,13 @@ describe("shiftMappingColumns", () => {
 
     expect(shiftMappingColumns(mappings, new Map())).toBe(mappings);
   });
+
+  it("preserves trailing VLQ fields, handles non-monotonic columns, and rejects bad VLQ digits", () => {
+    // 4-field segments: column 0 (`AAAA`), column 10 (`UAAU`), column 4 (`NAAI`).
+    const edits = new Map([[0, [{ column: 2, removed: 1, inserted: 6 }]]]);
+    const shifted = shiftMappingColumns("AAAA,UAAU,NAAI", edits);
+    // Column 0 -> 0 (`A`), column 10 -> 15 (`e`), column 4 -> 9 (delta -6 = `N`).
+    expect(shifted).toBe("AAAA,eAAU,NAAI");
+    expect(() => shiftMappingColumns("AA$A", edits)).toThrow(/bad VLQ digit/);
+  });
 });

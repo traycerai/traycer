@@ -5,6 +5,8 @@ import { createRequire } from "node:module";
 import {
   mkdirSync,
   mkdtempSync,
+  chmodSync,
+  existsSync,
   readFileSync,
   readdirSync,
   rmSync,
@@ -216,6 +218,59 @@ it("drops an old companion when afterExtract cannot run its target", async () =>
       },
     });
 
+    expect(readdirSync(output)).toEqual(["index.js"]);
+    expect(readFileSync(join(output, "index.js"))).toEqual(
+      readFileSync(join(input, "index.js")),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("skips spawning a foreign-arch Electron binary and stages the ordinary entry", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "desktop-cross-arch-"));
+  try {
+    const { Arch } = load("electron-builder");
+    const { afterExtract } = load(join(root, build.afterExtract));
+    const foreignArch = process.arch === "arm64" ? Arch.x64 : Arch.arm64;
+    const appDir = join(dir, "app");
+    const appOutDir = join(dir, "extracted-runtime");
+    const input = join(appDir, "dist", "main");
+    const output = join(
+      appDir,
+      "dist",
+      "packaged-main",
+      `test-platform-${Arch[foreignArch]}`,
+    );
+    const binaryRel = {
+      darwin: "Electron.app/Contents/MacOS/Electron",
+      linux: "electron",
+      win32: "electron.exe",
+    }[process.platform];
+    mkdirSync(input, { recursive: true });
+    writeFileSync(join(input, "index.js"), 'console.log("ordinary")');
+    const sentinel = join(dir, "foreign-electron-invoked");
+    if (binaryRel !== undefined) {
+      const binaryPath = join(appOutDir, binaryRel);
+      mkdirSync(join(binaryPath, ".."), { recursive: true });
+      writeFileSync(
+        binaryPath,
+        `#!/bin/sh\necho invoked > ${JSON.stringify(sentinel)}\nexit 0\n`,
+      );
+      chmodSync(binaryPath, 0o755);
+    }
+
+    await afterExtract({
+      appOutDir,
+      electronPlatformName: process.platform,
+      arch: foreignArch,
+      packager: {
+        info: { appDir },
+        platform: { buildConfigurationKey: "test-platform" },
+      },
+    });
+
+    expect(existsSync(sentinel)).toBe(false);
     expect(readdirSync(output)).toEqual(["index.js"]);
     expect(readFileSync(join(output, "index.js"))).toEqual(
       readFileSync(join(input, "index.js")),

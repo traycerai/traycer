@@ -40,7 +40,10 @@ exports.afterExtract = async function afterExtract(context) {
 
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
-  if (platform === process.platform && binary) {
+  // V8's code cache tag is architecture-specific, and spawning a cross-arch
+  // Electron binary on a native runner stalls until `timeout` when translation
+  // is unavailable or cold. Only the native target generates a companion.
+  if (platform === process.platform && arch === process.arch && binary) {
     try {
       for (const action of ["generate", "verify"]) {
         const result = execFileSync(

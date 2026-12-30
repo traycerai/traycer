@@ -91,9 +91,16 @@ export function asciiOnlyOutput(): Plugin {
           if (rewrite === null) continue;
           output.code = rewrite.code;
           if (output.map !== null) {
-            output.map = withShiftedSourceMap(output.map, rewrite.lineEdits);
+            const originalMappings = output.map.mappings;
+            const shifted = withShiftedSourceMap(output.map, rewrite.lineEdits);
+            output.map = shifted;
+            shiftMapAsset(bundle, output.fileName, rewrite.lineEdits, {
+              originalMappings,
+              shiftedMappings: shifted.mappings,
+            });
+          } else {
+            shiftMapAsset(bundle, output.fileName, rewrite.lineEdits, null);
           }
-          shiftMapAsset(bundle, output.fileName, rewrite.lineEdits);
         } else if (JAVASCRIPT_FILE_RE.test(output.fileName)) {
           const rewrite = escapeNonAsciiJavaScript(
             assetText(output.source),
@@ -101,7 +108,7 @@ export function asciiOnlyOutput(): Plugin {
           );
           if (rewrite === null) continue;
           output.source = rewrite.code;
-          shiftMapAsset(bundle, output.fileName, rewrite.lineEdits);
+          shiftMapAsset(bundle, output.fileName, rewrite.lineEdits, null);
         }
       }
     },
@@ -117,18 +124,28 @@ function assetText(source: string | Uint8Array): string {
   return typeof source === "string" ? source : UTF8.decode(source);
 }
 
+interface PrecomputedMapShift {
+  readonly originalMappings: string;
+  readonly shiftedMappings: string;
+}
+
 /** Shifts the columns of `<fileName>.map`, when the bundle carries one. */
 function shiftMapAsset(
   bundle: Rolldown.OutputBundle,
   fileName: string,
   lineEdits: ReadonlyMap<number, readonly ColumnEdit[]>,
+  precomputed: PrecomputedMapShift | null,
 ): void {
   const mapFileName = `${fileName}.map`;
   if (!(mapFileName in bundle)) return;
   const mapAsset = bundle[mapFileName];
   if (mapAsset.type !== "asset") return;
   // An asset's source can be bytes as well as text; both carry the mappings.
-  mapAsset.source = withShiftedMappings(assetText(mapAsset.source), lineEdits);
+  mapAsset.source = withShiftedMappings(
+    assetText(mapAsset.source),
+    lineEdits,
+    precomputed,
+  );
 }
 
 /**
@@ -552,6 +569,7 @@ function lineIndexOf(lineStarts: readonly number[], offset: number): number {
 function withShiftedMappings(
   source: string,
   lineEdits: ReadonlyMap<number, readonly ColumnEdit[]>,
+  precomputed: PrecomputedMapShift | null,
 ): string {
   const map: unknown = JSON.parse(source);
   if (
@@ -562,9 +580,13 @@ function withShiftedMappings(
   ) {
     return source;
   }
+  const mappings =
+    precomputed !== null && map.mappings === precomputed.originalMappings
+      ? precomputed.shiftedMappings
+      : shiftMappingColumns(map.mappings, lineEdits);
   return JSON.stringify({
     ...map,
-    mappings: shiftMappingColumns(map.mappings, lineEdits),
+    mappings,
   });
 }
 
@@ -572,81 +594,131 @@ function withShiftedMappings(
  * `mappings` with every generated column moved to where its character sits
  * after the edits on its line. A column inside a replaced range lands on the
  * start of its replacement.
+ *
+ * Only the first VLQ field of each segment is the generated-column delta; the
+ * remaining fields (source index, original line/column, name index) are copied
+ * verbatim, and the sorted `edits` cursor advances monotonically in O(N + M).
  */
 export function shiftMappingColumns(
   mappings: string,
   lineEdits: ReadonlyMap<number, readonly ColumnEdit[]>,
 ): string {
+  if (lineEdits.size === 0 || mappings.length === 0) return mappings;
   const lines = mappings.split(";");
   return lines
     .map((line, lineIndex) => {
       const edits = lineEdits.get(lineIndex);
-      if (edits === undefined || line.length === 0) return line;
-      let previousColumn = 0;
-      let previousShifted = 0;
-      return line
-        .split(",")
-        .map((segment) => {
-          const fields = decodeVlqSegment(segment);
-          const column = previousColumn + fields[0];
-          previousColumn = column;
-          const shifted = shiftedColumn(column, edits);
-          fields[0] = shifted - previousShifted;
-          previousShifted = shifted;
-          return encodeVlqSegment(fields);
-        })
-        .join(",");
+      if (edits === undefined || edits.length === 0 || line.length === 0) {
+        return line;
+      }
+      return shiftLineSegments(line, edits);
     })
     .join(";");
 }
 
-function shiftedColumn(column: number, edits: readonly ColumnEdit[]): number {
+function shiftLineSegments(line: string, edits: readonly ColumnEdit[]): string {
+  const out: string[] = [];
+  let previousColumn = 0;
+  let previousShifted = 0;
+  let editIndex = 0;
   let delta = 0;
-  for (const edit of edits) {
-    if (edit.column >= column) break;
-    if (column < edit.column + edit.removed) return edit.column + delta;
-    delta += edit.inserted - edit.removed;
+  let segStart = 0;
+  while (segStart < line.length) {
+    const comma = line.indexOf(",", segStart);
+    const segEnd = comma === -1 ? line.length : comma;
+    const { deltaColumn, restStart } = decodeFirstVlqField(
+      line,
+      segStart,
+      segEnd,
+    );
+    const column = previousColumn + deltaColumn;
+    if (column < previousColumn) {
+      editIndex = 0;
+      delta = 0;
+    }
+    previousColumn = column;
+    while (editIndex < edits.length) {
+      const edit = edits[editIndex];
+      if (edit.column >= column || column < edit.column + edit.removed) break;
+      delta += edit.inserted - edit.removed;
+      editIndex += 1;
+    }
+    const current = editIndex < edits.length ? edits[editIndex] : undefined;
+    const shifted =
+      current !== undefined && current.column < column
+        ? current.column + delta
+        : column + delta;
+    const shiftedDelta = shifted - previousShifted;
+    previousShifted = shifted;
+    out.push(
+      restStart < segEnd
+        ? `${encodeVlqInt(shiftedDelta)}${line.slice(restStart, segEnd)}`
+        : encodeVlqInt(shiftedDelta),
+    );
+    if (comma === -1) break;
+    segStart = comma + 1;
   }
-  return column + delta;
+  return out.join(",");
 }
 
 const BASE64 =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const BASE64_VALUE = new Map(
-  Array.from(BASE64, (character, index) => [character, index]),
-);
+const BASE64_DIGITS = (() => {
+  const table = new Int8Array(128).fill(-1);
+  for (let index = 0; index < BASE64.length; index += 1) {
+    table[BASE64.charCodeAt(index)] = index;
+  }
+  return table;
+})();
 
-function decodeVlqSegment(segment: string): number[] {
-  const values: number[] = [];
+function vlqDigitAt(line: string, index: number): number {
+  const code = line.charCodeAt(index);
+  const digit = code < 128 ? BASE64_DIGITS[code] : -1;
+  if (digit < 0) {
+    throw new Error(`ascii-only-output: bad VLQ digit ${line[index]}`);
+  }
+  return digit;
+}
+
+function decodeFirstVlqField(
+  line: string,
+  segStart: number,
+  segEnd: number,
+): { readonly deltaColumn: number; readonly restStart: number } {
   let value = 0;
   let shift = 0;
-  for (const character of segment) {
-    const digit = BASE64_VALUE.get(character);
-    if (digit === undefined) {
-      throw new Error(`ascii-only-output: bad VLQ digit ${character}`);
-    }
+  let cursor = segStart;
+  while (cursor < segEnd) {
+    const digit = vlqDigitAt(line, cursor);
+    cursor += 1;
     value += (digit & 31) << shift;
     if ((digit & 32) !== 0) {
       shift += 5;
       continue;
     }
-    values.push((value & 1) === 1 ? -(value >>> 1) : value >>> 1);
-    value = 0;
-    shift = 0;
+    let tailContinuation = false;
+    for (let index = cursor; index < segEnd; index += 1) {
+      tailContinuation = (vlqDigitAt(line, index) & 32) !== 0;
+    }
+    if (tailContinuation) {
+      throw new Error("ascii-only-output: truncated VLQ segment");
+    }
+    return {
+      deltaColumn: (value & 1) === 1 ? -(value >>> 1) : value >>> 1,
+      restStart: cursor,
+    };
   }
-  return values;
+  throw new Error("ascii-only-output: truncated VLQ segment");
 }
 
-function encodeVlqSegment(values: readonly number[]): string {
+function encodeVlqInt(signed: number): string {
   let out = "";
-  for (const signed of values) {
-    let value = signed < 0 ? (-signed << 1) | 1 : signed << 1;
-    do {
-      let digit = value & 31;
-      value >>>= 5;
-      if (value > 0) digit |= 32;
-      out += BASE64[digit];
-    } while (value > 0);
-  }
+  let value = signed < 0 ? (-signed << 1) | 1 : signed << 1;
+  do {
+    let digit = value & 31;
+    value >>>= 5;
+    if (value > 0) digit |= 32;
+    out += BASE64[digit];
+  } while (value > 0);
   return out;
 }
