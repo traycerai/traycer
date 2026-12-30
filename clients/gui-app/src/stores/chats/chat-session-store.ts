@@ -7413,7 +7413,7 @@ function buildChatSessionStore(
     const heldTurns = new HeldTurnRanges();
     let bufferedDeltas: BufferedBlockDelta[] = [];
     let draftBlockId: string | null = null;
-    let pendingIsDrawn = false;
+    let pendingIsDrawn = true;
 
     // `providers.list` nudge driven by the DURABLE auth-failure signal: an
     // error block tagged `code: "auth"` persisted on the latest assistant row
@@ -8177,6 +8177,7 @@ function buildChatSessionStore(
       if (retryTurnRead !== undefined) window.clearTimeout(retryTurnRead);
       retryTurnRead = undefined;
       recordBatch = [];
+      draftBlockId = null;
       if (!session) return;
       if (discard) {
         session = null;
@@ -8281,10 +8282,12 @@ function buildChatSessionStore(
       publishWindowedTranscript(evicted, null);
     }
 
+    const hasPending = () =>
+      bufferedDeltas.length > 0 || recordBatch.length > 0;
     const lease = options.streamFlushCoordinator.register({
       flush: applyBufferedDeltas,
-      hasPending: () => bufferedDeltas.length > 0 || recordBatch.length > 0,
-      pendingIsDrawn: () => recordBatch.length > 0 || pendingIsDrawn,
+      hasPending,
+      pendingIsDrawn: () => pendingIsDrawn,
     });
     flushLease = lease;
 
@@ -8293,24 +8296,44 @@ function buildChatSessionStore(
       draftBlockId = null;
     };
 
-    const bufferBlockDelta = (
-      event: OpenRuntimeEvent,
+    // Only continuations of the same undrawn block may wait. A new block
+    // changes the working line even when Focused omits its contents.
+    function notePending(
+      event: OpenRuntimeEvent | null,
       turnId: string | null,
-    ): void => {
-      const empty = bufferedDeltas.length === 0;
-      if (empty) pendingIsDrawn = false;
-      const draftOf = draftBlockOf(get(), event, turnId, draftBlockId);
-      if (draftOf === null || draftOf !== draftBlockId) pendingIsDrawn = true;
-      // Wait until buffered drawn work is applied so `drawnTextInTurn` can see it.
-      if (empty || draftBlockId !== null) draftBlockId = draftOf;
-      bufferedDeltas.push({ event, turnId, writeMark: bodyWriteMark });
-      lease.requestFlush();
-    };
+      messageId: string | null,
+    ): void {
+      const state = get();
+      let draft: string | null = null;
+      if (
+        state.transcriptWindow.focused !== null &&
+        (event?.type === "reasoning.delta" || event?.type === "text.delta")
+      ) {
+        const { type, parentBlockId, blockId } = event;
+        const scope = [turnId, messageId, type, parentBlockId, blockId];
+        const key = JSON.stringify(scope);
+        if (
+          type === "reasoning.delta" ||
+          (event.browserSession === undefined &&
+            event.answersEvent === undefined &&
+            (key === draftBlockId ||
+              !drawnTextInTurn(state, turnId, messageId, blockId)))
+        ) {
+          draft = key;
+        }
+      }
+      const empty = !hasPending();
+      const drawn = draft === null || draft !== draftBlockId;
+      pendingIsDrawn = drawn || (!empty && pendingIsDrawn);
+      // Wait for buffered stamps to reach the row before remembering a new draft.
+      if (empty || draftBlockId !== null) draftBlockId = draft;
+    }
 
     // Synchronous pre-frame flush used by consuming frames. The coordinator's
     // armed tick then no-ops for this store (`hasPending` is false).
     const flushBlockDeltasOnRecords = () => {
       if (recordBatch.length) applyBufferedDeltas();
+      if (session) draftBlockId = null;
     };
     const flushBlockDeltas = (): void => {
       applyBufferedDeltas();
@@ -18018,7 +18041,13 @@ function buildChatSessionStore(
           // an already in-flight range without disturbing an unrelated turn.
           bodyWriteMark += 1;
         }
-        bufferBlockDelta(frame.event, writingTurn);
+        notePending(frame.event, writingTurn, null);
+        bufferedDeltas.push({
+          event: frame.event,
+          turnId: writingTurn,
+          writeMark: bodyWriteMark,
+        });
+        lease.requestFlush();
       }
     }
 
@@ -18219,6 +18248,15 @@ function buildChatSessionStore(
             return;
           case "record":
             if (!session) return;
+            notePending(
+              frame.change.op === "delta" &&
+                frame.recordKind === "message" &&
+                get().transcriptWindow.turns?.frozen.has(frame.turnId) === false
+                ? frame.change.event
+                : null,
+              frame.turnId,
+              frame.id,
+            );
             recordBatch.push(frame);
             if (
               frame.change.op === "delta" &&
@@ -26307,62 +26345,29 @@ function deferredSeatDeltaDisposition(
   return "retain";
 }
 
-function rowTextDraws(
-  blocks: ReadonlyArray<OpenContentBlock>,
-  blockId: string,
-): boolean {
-  return blocks.some(
-    (b) =>
-      b.type === "text" &&
-      b.blockId === blockId &&
-      (focusedWorkDraws(b) || b.providerNotice !== null),
-  );
-}
-
 function drawnTextInTurn(
   state: ChatSessionState,
   turnId: string | null,
+  messageId: string | null,
   blockId: string,
 ): boolean {
-  for (let i = state.messages.length - 1; i >= 0; i -= 1) {
-    const m = state.messages[i];
-    if (
-      m.role === "assistant" &&
-      m.turnId === turnId &&
-      rowTextDraws(m.blocks, blockId)
-    ) {
-      return true;
-    }
+  const draws = (blocks: readonly OpenContentBlock[]) =>
+    blocks.some(
+      (b) =>
+        b.type === "text" &&
+        b.blockId === blockId &&
+        (focusedWorkDraws(b) || b.providerNotice !== null),
+    );
+  // A record's owner ID may differ from the turn ID on its message.
+  if (messageId !== null) {
+    const row = state.transcriptWindow.records.messages.get(messageId)?.record;
+    return row?.role !== "assistant" || draws(row.blocks);
   }
-  return (
-    state.liveAssistantMessage?.turnId === turnId &&
-    rowTextDraws(state.liveAssistantMessage.blocks, blockId)
+  const live = state.liveAssistantMessage;
+  if (live?.turnId === turnId && draws(live.blocks)) return true;
+  return state.messages.some(
+    (m) => m.role === "assistant" && m.turnId === turnId && draws(m.blocks),
   );
-}
-
-// The Focused view omits plain streaming prose and reasoning; only a new
-// block or drawn work changes what is on screen.
-function draftBlockOf(
-  state: ChatSessionState,
-  event: OpenRuntimeEvent,
-  turnId: string | null,
-  current: string | null,
-): string | null {
-  if (
-    state.transcriptWindow.focused === null ||
-    (event.type !== "reasoning.delta" && event.type !== "text.delta")
-  ) {
-    return null;
-  }
-  const scope = `${turnId ?? ""}:${event.parentBlockId ?? ""}:${event.blockId}`;
-  if (event.type === "reasoning.delta") return `r:${scope}`;
-  if (event.browserSession !== undefined || event.answersEvent !== undefined) {
-    return null;
-  }
-  const key = `t:${scope}`;
-  return key === current || !drawnTextInTurn(state, turnId, event.blockId)
-    ? key
-    : null;
 }
 
 function applyBlockDelta(
