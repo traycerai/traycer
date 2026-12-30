@@ -66,6 +66,14 @@ export const providerIdSchemaV20 = lazySchema(() =>
 );
 export type ProviderIdV20 = z.infer<typeof providerIdSchemaV20>;
 
+/** Providers whose own sign-in the host can verify at boot to turn them on. */
+export const AMBIENT_AUTH_PROVIDER_IDS = [
+  "cursor",
+  "openrouter",
+  "huggingface",
+  "kilocode",
+] as const satisfies readonly ProviderId[];
+
 /** Providers whose installed API key enables them without an explicit switch. */
 export const PROVIDER_KEY_PROVIDER_IDS = [
   "cursor",

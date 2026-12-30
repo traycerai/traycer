@@ -5,6 +5,7 @@ import {
   canonicalJsonStringify,
 } from "@traycer/protocol/environment/canonical-sha256";
 import {
+  AMBIENT_AUTH_PROVIDER_IDS,
   PROVIDER_ID_VALUES,
   PROVIDER_KEY_PROVIDER_IDS,
   type ProviderId,
@@ -2456,6 +2457,14 @@ function planToCloudEnvironment(
       // A switch row can explain an inactive setting only on a move
       // without clearing. Crossing a team boundary erases it independently.
       if (isFromLocalToPersonal) toggledHarnesses.add(id);
+      const dependsOnSignIn =
+        context.direction === "personal_to_team" &&
+        sEnabled &&
+        explicitDest === undefined &&
+        !storedKey &&
+        AMBIENT_AUTH_PROVIDER_IDS.some(
+          (provider) => harnessIdOfProvider(provider) === id,
+        );
       rows.push(
         makeRow(
           "replaced",
@@ -2464,7 +2473,9 @@ function planToCloudEnvironment(
           id,
           harnessName(id),
           onOff(sEnabled),
-          onOff(dEnabled),
+          dependsOnSignIn
+            ? "On only if signed in on this computer"
+            : onOff(dEnabled),
         ),
       );
     }
@@ -2484,24 +2495,24 @@ function planToCloudEnvironment(
     const dAcc = dest.accountsByHarness.get(id) ?? [];
     // Key slots are separate from profiles and never staged as accounts.
     const labels = new Set(sAcc.map((a) => a.label));
-    const personalKey =
-      context.direction === "personal_to_team" &&
-      telemetry?.personalKeyHarnessIds?.includes(id);
-    if (personalKey) labels.add("API key");
-    else if (
-      context.direction === "personal_to_team" &&
-      telemetry?.storedKeyHarnessIds?.includes(id)
-    )
-      labels.add("API key on this computer");
+    if (context.direction === "personal_to_team") {
+      if (telemetry?.personalKeyHarnessIds?.includes(id)) {
+        const teamHasKey = destSnapshot.providerKeys?.some(
+          (key) => key.harnessId === id,
+        );
+        labels.add(teamHasKey ? "API key from Personal" : "API key");
+      } else if (telemetry?.storedKeyHarnessIds?.includes(id))
+        labels.add("API key on this computer");
+    }
     if (labels.size === 0 && dAcc.length === 0) continue;
     const hName = harnessName(id);
     const sLabels = [...labels].sort(compareCodeUnits);
     const dLabels = [...dAcc].sort(compareCodeUnits);
-    const sameLabels = stringArraysEqual(sLabels, dLabels);
+    const isSame = stringArraysEqual(sLabels, dLabels);
     const sSum = sLabels.length > 0 ? sLabels.join(", ") : null;
     const dSum = dLabels.length > 0 ? dLabels.join(", ") : null;
     // Quote only collisions so other reviews keep their plan hash.
-    const ambiguous = !sameLabels && sSum === dSum;
+    const ambiguous = !isSame && sSum === dSum;
     scalar({
       kind: "provider_account",
       key: `acct:${id}`,
@@ -2512,8 +2523,7 @@ function planToCloudEnvironment(
       sameLabel: `${hName} · ${dSum ?? ""}`,
       source: ambiguous ? quotedAccountLabels(sLabels) : sSum,
       dest: ambiguous ? quotedAccountLabels(dLabels) : dSum,
-      // A team's key replaces Personal's even when both have the same label.
-      isSame: sameLabels && !personalKey,
+      isSame,
       canMove: isFromLocalToPersonal,
       onMove: () => {
         const seen = new Set<string>();

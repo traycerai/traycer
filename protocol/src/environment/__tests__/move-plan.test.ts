@@ -30,6 +30,7 @@ import {
   type HostEffectiveSettingsSnapshot,
   type HostEffectiveTelemetry,
 } from "@traycer/protocol/host/environment/effective-settings-contracts";
+import { AMBIENT_AUTH_PROVIDER_IDS } from "@traycer/protocol/host/provider-ids";
 
 function makeDeclarative(
   overrides: Partial<HostEffectiveDeclarativeSettings>,
@@ -4505,6 +4506,7 @@ describe("Team boundary CLI and provider defaults", () => {
     const source = makeDeclarative({
       providerEnabled: {
         cursor: false,
+        kilocode: true,
         opencode: true,
         amp: true,
         kiro: true,
@@ -4571,6 +4573,14 @@ describe("Team boundary CLI and provider defaults", () => {
         ),
       );
       const row = (key: string) => plan.rows.find((r) => r.key === key);
+      expect(row("pon:kilocode")).toMatchObject({
+        category: "replaced",
+        before: "On",
+        after:
+          direction === "personal_to_team"
+            ? "On only if signed in on this computer"
+            : "Off",
+      });
       expect(row("pon:cursor")).toMatchObject({
         category: "replaced",
         before: "Off",
@@ -5116,6 +5126,13 @@ it("reviews stored and Personal Cursor keys without persisting key telemetry", (
       context,
     ),
   );
+  const personalKeyWithoutTeamKey = parsePlan(
+    computeMovePlan(
+      makeSource({ personalKeyHarnessIds: ["cursor"] }),
+      destinationWithoutKey,
+      context,
+    ),
+  );
   const teamWithKey = makeCloudSnapshot({
     kind: "team",
     label: "Team",
@@ -5162,12 +5179,94 @@ it("reviews stored and Personal Cursor keys without persisting key telemetry", (
     expect.objectContaining({
       category: "replaced",
       settingKind: "provider_account",
-      before: "API key",
+      before: "API key from Personal",
       after: "API key",
     }),
   ]);
-  for (const plan of [storedComputerKey, storedWithTeamKey, personalKey]) {
+  expect(
+    personalKeyWithoutTeamKey.rows.filter((row) => row.key === "acct:cursor"),
+  ).toEqual([
+    expect.objectContaining({
+      category: "replaced",
+      settingKind: "provider_account",
+      before: "API key",
+      after: "Not in Team",
+    }),
+  ]);
+  for (const plan of [
+    storedComputerKey,
+    storedWithTeamKey,
+    personalKey,
+    personalKeyWithoutTeamKey,
+  ]) {
     expect(plan.operations).toEqual(oldHost.operations);
     expect(plan.sourceSnapshotHash).toBe(oldHost.sourceSnapshotHash);
   }
+});
+
+it("shows when a Personal provider needs this computer's sign-in to stay on in a team", () => {
+  const switches = (
+    enabled: boolean,
+    destination: Partial<MoveCloudEnvironmentSnapshot>,
+  ) => {
+    const plan = parsePlan(
+      computeMovePlan(
+        makeDeclarative({
+          providerEnabled: Object.fromEntries(
+            AMBIENT_AUTH_PROVIDER_IDS.map((id) => [id, enabled]),
+          ),
+        }),
+        makeCloudSnapshot({
+          kind: "team",
+          label: "Team",
+          environmentId: "env-team",
+          teamId: "team-a",
+          ...destination,
+        }),
+        makeContext({
+          direction: "personal_to_team",
+          sourceEnvironmentId: "env-personal",
+        }),
+      ),
+    );
+    return plan.rows.filter((row) => row.settingKind === "provider_enabled");
+  };
+
+  const undecided = switches(true, {});
+  for (const id of AMBIENT_AUTH_PROVIDER_IDS) {
+    expect(undecided.filter((row) => row.key === `pon:${id}`)).toMatchObject([
+      {
+        category: "replaced",
+        before: "On",
+        after: "On only if signed in on this computer",
+      },
+    ]);
+  }
+  expect(switches(false, {})).toEqual([]);
+  expect(
+    switches(true, {
+      providerKeys: [{ harnessId: "cursor" }, { harnessId: "openrouter" }],
+      items: [
+        {
+          kind: "provider_enabled",
+          key: "kilocode",
+          os: "any",
+          value: { enabled: true },
+        },
+        {
+          kind: "provider_enabled",
+          key: "huggingface",
+          os: "any",
+          value: { enabled: false },
+        },
+      ],
+    }),
+  ).toMatchObject([
+    {
+      key: "pon:huggingface",
+      category: "replaced",
+      before: "On",
+      after: "Off",
+    },
+  ]);
 });
