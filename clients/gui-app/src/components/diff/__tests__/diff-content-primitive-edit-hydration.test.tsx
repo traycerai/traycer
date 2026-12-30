@@ -1,10 +1,11 @@
+import type { DiffEditorOptions } from "@/components/diff/use-diff-click-to-edit";
 /**
  * Independent regression coverage for the click-to-edit partial-diff attach fix.
  *
  * Unlike `diff-content-primitive.test.tsx` (which mocks `@pierre/diffs`) and
  * unlike `pierre-diffs-partial-diff-hydration.test.ts` (library-only, no React),
  * this suite mounts the real production `DiffContentPrimitive` against the real
- * unmocked `@pierre/diffs@1.3.1` parse/hydrate APIs.
+ * unmocked `@pierre/diffs` parse/hydrate APIs.
  *
  * The React `<FileDiff>` leaf is instrumented (not replaced with a fake parse
  * pipeline) so we can observe the `FileDiffMetadata` objects the primitive
@@ -36,7 +37,7 @@ import {
   type FileContents,
   type FileDiffMetadata,
 } from "@pierre/diffs";
-import { Editor, type EditorOptions } from "@pierre/diffs/edit";
+import { Editor } from "@pierre/diffs/edit";
 import type { WorkerPoolManager } from "@pierre/diffs/worker";
 import type { ReactNode } from "react";
 import { DiffContentPrimitive } from "@/components/diff/diff-content-primitive";
@@ -91,7 +92,7 @@ vi.mock("@pierre/diffs/react", async (importOriginal) => {
     FileDiff: (props: {
       readonly fileDiff: FileDiffMetadata;
       readonly edit?: boolean;
-      readonly editorOptions?: EditorOptions<undefined>;
+      readonly editorOptions?: DiffEditorOptions;
       readonly options?: unknown;
     }): ReactNode => {
       capturedFileDiffs.push(props.fileDiff);
@@ -108,7 +109,7 @@ vi.mock("@pierre/diffs/react", async (importOriginal) => {
     File: (props: {
       readonly file: FileContents;
       readonly edit?: boolean;
-      readonly editorOptions?: EditorOptions<undefined>;
+      readonly editorOptions?: DiffEditorOptions;
       readonly options?: unknown;
     }): ReactNode => {
       capturedFileRenders.push({ file: props.file, edit: props.edit === true });
@@ -141,8 +142,7 @@ beforeAll(() => {
     }),
   });
   const realPostMessage = window.postMessage.bind(window);
-  window.postMessage = ((message: unknown) =>
-    realPostMessage(message, "*")) as typeof window.postMessage;
+  window.postMessage = (message: unknown) => realPostMessage(message, "*");
 });
 
 const CHANGE_PATCH = `diff --git a/src/app.ts b/src/app.ts
@@ -203,15 +203,9 @@ const CHANGE_NEW: FileContents = {
   contents: "context before\nnew line\ncontext after\n",
 };
 
-const EMPTY_EDITOR_OPTIONS: EditorOptions<undefined> = {};
+const EMPTY_EDITOR_OPTIONS: DiffEditorOptions = {};
 
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-function applyEditError(editor: Editor<undefined>): string | null {
+function applyEditError(editor: Editor<"file-diff">): string | null {
   try {
     editor.applyEdits([
       {
@@ -248,11 +242,15 @@ async function assertLibraryAcceptsHydratedDiff(
   expect(first.isPartial).toBe(false);
   const container = document.createElement("div");
   document.body.appendChild(container);
-  const instance = new FileDiffCore({}, undefined, true);
+  const instance = new FileDiffCore({ useTokenTransformer: true });
   instance.hydrate({ fileDiff: first, fileContainer: container });
-  const editor = new Editor<undefined>({});
+  const attached = Promise.withResolvers<void>();
+  const editor = new Editor("file-diff", {
+    onAttach: () => attached.resolve(),
+  });
+  await instance.prepareForEditing();
   const detach = editor.edit(instance);
-  await wait(50);
+  await attached.promise;
   expect(applyEditError(editor)).toBeNull();
   if (second !== null) {
     expect(second.isPartial).toBe(false);
@@ -263,26 +261,20 @@ async function assertLibraryAcceptsHydratedDiff(
   container.remove();
 }
 
-/**
- * Prove the real library never attaches for a still-partial diff - the
- * "legitimately missing required side" case: no `contentEditable` surface
- * ever attaches, and applying an edit fails the same way it does for a
- * fresh, never-hydrated diff (`pierre-diffs-partial-diff-hydration.test.ts`'s
- * untracked/new-file case).
- */
 async function assertLibraryRejectsPartialDiff(
   fileDiff: FileDiffMetadata,
 ): Promise<void> {
   expect(fileDiff.isPartial).toBe(true);
   const container = document.createElement("div");
   document.body.appendChild(container);
-  const instance = new FileDiffCore({}, undefined, true);
+  const instance = new FileDiffCore({ useTokenTransformer: true });
   instance.hydrate({ fileDiff, fileContainer: container });
-  const editor = new Editor<undefined>({});
-  const detach = editor.edit(instance);
-  await wait(50);
-  expect(applyEditError(editor)).toBe("Editor is not attached");
-  detach();
+  const editor = new Editor("file-diff", {});
+  await expect(instance.prepareForEditing()).rejects.toThrow(
+    "loadDiffFiles is required",
+  );
+  expect(instance.isReadyToEdit()).toBe(false);
+  expect(() => editor.edit(instance)).toThrow("not ready to edit");
   container.remove();
 }
 

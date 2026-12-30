@@ -1,3 +1,4 @@
+import type { DiffEditorOptions } from "@/components/diff/use-diff-click-to-edit";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import {
   useCallback,
@@ -11,7 +12,7 @@ import {
 } from "react";
 import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import type { FileContents, FileDiffContentsLoader } from "@pierre/diffs";
-import type { EditorOptions } from "@pierre/diffs/edit";
+
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type {
   HostRpcError,
@@ -120,7 +121,7 @@ export interface EditableDiffFiles {
 
 /** The `editSession` prop shape `DiffContentPrimitive`/`FileDiffContent` expect. */
 export interface GitDiffEditSession {
-  readonly editorOptions: EditorOptions<undefined>;
+  readonly editorOptions: DiffEditorOptions;
   readonly oldFile: FileContents | null;
   readonly newFile: FileContents;
 }
@@ -857,7 +858,7 @@ function computeGitDiffEditSession(
   active: boolean,
   hydrated: boolean,
   editableFiles: EditableDiffFiles | null,
-  editorOptions: EditorOptions<undefined>,
+  editorOptions: DiffEditorOptions,
 ): GitDiffEditSession | undefined {
   if (!active || !hydrated || editableFiles === null) return undefined;
   return {

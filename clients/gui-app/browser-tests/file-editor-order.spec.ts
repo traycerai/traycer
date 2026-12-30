@@ -298,15 +298,16 @@ for (const { revert, undo, failures } of [
         lines(page).first().locator("span[style]").first(),
       ).toBeAttached();
     } else {
-      // Fail after the first row has already changed.
+      // The renderer leaves unchanged rows alone. Interrupt the changed row
+      // after its new text has reached the DOM.
       await lines(page)
-        .last()
+        .first()
         .evaluate((row, remaining) => {
-          Object.defineProperty(row, "replaceChildren", {
+          Object.defineProperty(row, "innerHTML", {
             configurable: true,
-            value() {
-              if (--remaining === 0)
-                Reflect.deleteProperty(row, "replaceChildren");
+            set(html: string) {
+              Reflect.set(Element.prototype, "innerHTML", html, row);
+              if (--remaining === 0) Reflect.deleteProperty(row, "innerHTML");
               throw new Error("interrupted file refresh");
             },
           });

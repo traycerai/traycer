@@ -1,3 +1,4 @@
+import type { DiffEditorOptions } from "@/components/diff/use-diff-click-to-edit";
 import {
   useLayoutEffect,
   useMemo,
@@ -8,7 +9,7 @@ import {
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createTwoFilesPatch } from "diff";
-import type { EditorOptions } from "@pierre/diffs/edit";
+
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
@@ -19,7 +20,7 @@ import {
   type GitChangedFile,
   type GitGetFileDiffResponse,
 } from "@traycer/protocol/host";
-import { File as FileView, getSharedHighlighter } from "@pierre/diffs";
+import { FileRenderer, getSharedHighlighter } from "@pierre/diffs";
 import { useDiffClickToEdit } from "@/components/diff/use-diff-click-to-edit";
 import { WorkspaceFileRenderer } from "@/components/epic-canvas/workspace-file/workspace-file-renderer";
 import { useFileEditSession } from "@/hooks/workspace/use-file-edit-session";
@@ -269,26 +270,22 @@ export function DiffEditFocusFixture() {
     state.setAttribute("data-comparison-identity", harness.comparisonIdentity);
   };
   const editing = useFixtureEditing("diff-edit-browser-regression");
-  const editorOptions = useMemo<EditorOptions<undefined>>(
+  const editorOptions = useMemo<DiffEditorOptions>(
     () => ({
       ...editing.editAdapter.editorOptions,
-      onAttach: (editor, fileInstance) => {
+      onAttach: (editor) => {
         attachCountRef.current += 1;
         writeTestState();
-        editing.editAdapter.editorOptions.onAttach?.(editor, fileInstance);
+        editing.editAdapter.editorOptions.onAttach?.(editor);
       },
-      onChange: (file, lineAnnotations, event) => {
+      onChange: ({ file }) => {
         testStateRef.current?.setAttribute(
           "data-line",
           file.contents.split("\n")[29],
         );
         changeCountRef.current += 1;
         writeTestState();
-        editing.editAdapter.editorOptions.onChange?.(
-          file,
-          lineAnnotations,
-          event,
-        );
+        editing.editAdapter.editorOptions.onChange?.({ file });
       },
       onBlur: () => {
         blurCountRef.current += 1;
@@ -406,14 +403,14 @@ if (params.has("file")) harness.worktreeContent = initialText;
 
 // Leave the formatted rows in the cache and interrupt rollback before it can replace them.
 function interruptCacheUpdates() {
-  const prototype = FileView.prototype;
-  const method = "updateRenderCache";
+  const prototype = FileRenderer.prototype;
+  const method = "applyChange";
   const original = Object.getOwnPropertyDescriptor(prototype, method);
   if (!original) throw new Error("Missing file render cache updater");
-  prototype.updateRenderCache = function (...args) {
+  prototype.applyChange = function (...args) {
     Object.defineProperty(prototype, method, original);
-    this.updateRenderCache(...args);
-    prototype.updateRenderCache = function () {
+    this.applyChange(...args);
+    prototype.applyChange = function () {
       Object.defineProperty(prototype, method, original);
       throw new Error("interrupted cache rollback");
     };
@@ -519,26 +516,23 @@ if (params.has("missing") || params.has("cold")) {
   // The worker can colour the read view even when the editor's own
   // highlighter cannot load a grammar. Hold the editor cold through autosave.
   const highlighter = await getSharedHighlighter({ themes: [], langs: [] });
-  const load = highlighter.loadLanguage.bind(highlighter);
-  const loaded = highlighter.getLoadedLanguages.bind(highlighter);
+  const load = highlighter.loadLanguages.bind(highlighter);
+  const loaded = highlighter.hasLoadedLanguages.bind(highlighter);
   const grammarReady = new Promise<void>((resolve) => {
     window.addEventListener("release-grammar", () => resolve(), { once: true });
   });
-  if (params.has("cold")) {
-    // Full renders use the shared highlighter independently of the editor.
-    const render = highlighter.codeToHast.bind(highlighter);
-    highlighter.codeToHast = (text, options) =>
-      render(text, { ...options, lang: "text" });
-    void grammarReady.then(() => {
-      highlighter.codeToHast = render;
-    });
-  }
-  highlighter.getLoadedLanguages = () => [];
-  highlighter.loadLanguage = async (...languages) => {
+  const render = highlighter.codeToTokens.bind(highlighter);
+  highlighter.codeToTokens = (text, options) =>
+    render(text, { ...options, lang: "text" });
+  highlighter.hasLoadedLanguages = (languages) =>
+    languages.every((lang) => lang === "text") && loaded(languages);
+  highlighter.loadLanguages = async (languages) => {
+    if (languages.every((lang) => lang === "text")) return load(languages);
     if (params.has("missing")) throw new Error("test grammar unavailable");
     await grammarReady;
-    await load(...languages);
-    highlighter.getLoadedLanguages = loaded;
+    await load(languages);
+    highlighter.hasLoadedLanguages = loaded;
+    highlighter.codeToTokens = render;
     document.documentElement.dataset.grammarLoaded = "true";
   };
 }

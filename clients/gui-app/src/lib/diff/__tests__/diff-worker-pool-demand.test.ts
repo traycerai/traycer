@@ -56,6 +56,11 @@ const LIVE_STATS: WorkerStats = {
   managerState: "initialized",
   workersFailed: false,
   totalWorkers: 1,
+
+  configuredWorkers: 1,
+  readyWorkers: 1,
+  retryingWorkerSlots: 0,
+  failedWorkerSlots: 0,
   busyWorkers: 0,
   queuedTasks: 0,
   activeTasks: 0,

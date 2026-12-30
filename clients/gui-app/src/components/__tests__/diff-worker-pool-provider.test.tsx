@@ -46,6 +46,11 @@ function fakeWorkerPoolManager(): FakeWorkerPoolManager {
       managerState: totalWorkers === 0 ? "waiting" : "initialized",
       workersFailed: false,
       totalWorkers,
+
+      configuredWorkers: totalWorkers,
+      readyWorkers: totalWorkers,
+      retryingWorkerSlots: 0,
+      failedWorkerSlots: 0,
       busyWorkers: 0,
       queuedTasks: 0,
       activeTasks: 0,

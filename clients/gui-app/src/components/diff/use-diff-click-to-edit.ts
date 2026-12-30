@@ -2,25 +2,29 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import type { Editor, EditorOptions } from "@pierre/diffs/edit";
+import type { FileContents } from "@pierre/diffs";
 import type { FileDiffProps, FileOptions } from "@pierre/diffs/react";
 import {
   focusRegisteredDiffEditor,
   isDiffEditActivationGesture,
   registerDiffEditor,
+  type AttachedEditor,
   resolveLineCaretCharacter,
   resolveTokenCaretCharacter,
   type DiffEditCaret,
 } from "@/components/diff/diff-click-to-edit";
 import { preloadDiffEditProvider } from "@/components/diff/diff-edit-provider-loader";
 
-type DiffInteractionOptions = NonNullable<FileDiffProps<undefined>["options"]>;
+type DiffInteractionOptions = NonNullable<
+  FileDiffProps<undefined, undefined>["options"]
+>;
 
 /**
  * Opportunistic preloads (hover, pointerdown) are fire-and-forget - nothing
@@ -47,9 +51,16 @@ export type DiffEditActivationResult =
 /** Caret an empty-origin activation (no clickable line exists) starts at. */
 const EMPTY_ORIGIN_CARET: DiffEditCaret = { lineNumber: 1, character: 0 };
 
+/** A file and a diff both report the complete editable document. */
+export interface DiffEditorOptions {
+  readonly onAttach?: (editor: AttachedEditor) => void;
+  readonly onChange?: (event: { readonly file: FileContents }) => void;
+  readonly onBlur?: () => void;
+}
+
 export interface DiffClickToEditAdapter {
   readonly fileOptions: Pick<
-    FileOptions<undefined>,
+    FileOptions<undefined, undefined>,
     | "enableTokenInteractionsOnWhitespace"
     | "onLineClick"
     | "onLineEnter"
@@ -64,7 +75,8 @@ export interface DiffClickToEditAdapter {
     | "onTokenClick"
     | "onTokenEnter"
   >;
-  readonly editorOptions: EditorOptions<undefined>;
+  readonly editStateKey: string;
+  readonly editorOptions: DiffEditorOptions;
   readonly onKeyDownCapture: (event: KeyboardEvent<HTMLElement>) => void;
   readonly onPointerDownCapture: (
     event: ReactPointerEvent<HTMLElement>,
@@ -102,7 +114,7 @@ export function useDiffClickToEdit(props: {
     seenTokenEventsRef.current = new WeakSet<Event>();
   }
   const unregisterEditorRef = useRef<(() => void) | null>(null);
-  const attachedEditorRef = useRef<Editor<undefined> | null>(null);
+  const attachedEditorRef = useRef<AttachedEditor | null>(null);
   const [attached, setAttached] = useState(false);
   // Render-phase reset (React's documented "storing information from
   // previous renders" pattern - not an effect body, avoiding the
@@ -111,9 +123,14 @@ export function useDiffClickToEdit(props: {
   // moment `active` goes false, `attached` must reflect it immediately,
   // since a fresh activation cycle can start again before any effect would
   // otherwise run.
+  // Pierre can restore a detached editor during a remount. Only the app's
+  // draft may seed a new activation, especially after discard or a host change.
+  const instance = useId();
+  const [session, setSession] = useState(0);
   const [wasActive, setWasActive] = useState(props.active);
   if (wasActive !== props.active) {
     setWasActive(props.active);
+    if (props.active) setSession((value) => value + 1);
     if (!props.active && attached) setAttached(false);
   }
 
@@ -252,9 +269,8 @@ export function useDiffClickToEdit(props: {
     };
   }, [activate, preloadIfEnabled, props.enabled]);
 
-  const editorOptions = useMemo<EditorOptions<undefined>>(
+  const editorOptions = useMemo<DiffEditorOptions>(
     () => ({
-      persistState: true,
       onAttach: (editor) => {
         unregisterEditorRef.current?.();
         attachedEditorRef.current = editor;
@@ -284,8 +300,8 @@ export function useDiffClickToEdit(props: {
           editor.focus({ lineNumber: "first-visible", preventScroll: true });
         });
       },
-      onChange: (changedFile) => {
-        propsRef.current.onChange(changedFile.contents);
+      onChange: ({ file }) => {
+        propsRef.current.onChange(file.contents);
       },
       onBlur: () => {
         propsRef.current.onBlur();
@@ -345,6 +361,7 @@ export function useDiffClickToEdit(props: {
   return {
     fileOptions,
     diffOptions,
+    editStateKey: `${instance}:${session}`,
     editorOptions,
     onKeyDownCapture,
     onPointerDownCapture,

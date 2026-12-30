@@ -1,0 +1,576 @@
+diff --git a/dist/components/File.js b/dist/components/File.js
+--- a/dist/components/File.js
++++ b/dist/components/File.js
+@@ -542,7 +542,9 @@
+ 		if (highlighter != null) syncEditor(highlighter);
+ 		else getSharedHighlighter({
+ 			themes: getThemes(theme),
+-			langs: Array.from(/* @__PURE__ */ new Set(["text", lang])),
++			// Attach as soon as plain text is ready. A slow or unavailable grammar
++			// must not prevent the first keystroke from reaching the document.
++			langs: ["text"],
+ 			preferredHighlighter: resolvePreferredHighlighter(this.workerManager, this.options)
+ 		}).then(syncEditor).catch((error) => {
+ 			if (!(error instanceof HighlighterDisposedError)) console.error(error);
+@@ -779,7 +781,7 @@
+ 			this.finalizeRender();
+ 			if (this.editor != null) this.syncRenderViewToEditor();
+ 		} catch (error) {
+-			if (disableErrorHandling) throw error;
++			if (disableErrorHandling || this.editSession != null) throw error;
+ 			console.error(error);
+ 			if (error instanceof Error) this.applyErrorToDOM(error, fileContainer);
+ 		}
+diff --git a/dist/highlighter/shiki-editor.js b/dist/highlighter/shiki-editor.js
+--- a/dist/highlighter/shiki-editor.js
++++ b/dist/highlighter/shiki-editor.js
+@@ -21,6 +21,7 @@
+ 	backend;
+ 	#highlighter;
+ 	#grammar;
++	#reportedGrammarError = false;
+ 	#themeName;
+ 	#colorMap;
+ 	#textDocument;
+@@ -42,9 +43,17 @@
+ 	#primeLater = debounce(async (end) => {
+ 		if (this.#disposed) return;
+ 		if (this.#grammar == null && !isGrammarlessLanguage(this.#textDocument.languageId)) {
+-			await this.backend?.loadLanguages([this.#textDocument.languageId]);
+-			if (this.#disposed) return;
+-			this.#grammar = this.#highlighter.getLanguage(this.#textDocument.languageId);
++			try {
++				await this.backend?.loadLanguages([this.#textDocument.languageId]);
++				if (this.#disposed) return;
++				this.#grammar = this.#highlighter.getLanguage(this.#textDocument.languageId);
++			} catch (error) {
++				if (!this.#disposed && !this.#reportedGrammarError) {
++					this.#reportedGrammarError = true;
++					console.error("[diffs/editor] grammar unavailable", error);
++				}
++				return;
++			}
+ 		}
+ 		this.#ensureActiveTheme();
+ 		this.#coldTarget = Math.max(this.#coldTarget, end);
+@@ -77,7 +86,8 @@
+ 	applyChange(change, window) {
+ 		this.#ensureGrammar();
+ 		this.#ensureActiveTheme();
+-		if (this.#grammar == null && !isGrammarlessLanguage(this.#textDocument.languageId)) throw new Error(`Grammar for language "${this.#textDocument.languageId}" not loaded`);
++		// advance leaves the changed rows dirty until prime loads their grammar.
++		// The renderer paints their new text in the meantime.
+ 		const lineChanges = lineChangesOf(change);
+ 		this.#lines = moveLineEntries(this.#lines, lineChanges, () => void 0).entries;
+ 		this.#moveDirtyLines(lineChanges);
+@@ -211,7 +221,7 @@
+ 		this.#schedule();
+ 	}
+ 	#schedule() {
+-		if (this.#paused || this.#disposed || this.#dirty.length === 0 && this.#coldTarget < 0 || isGrammarlessLanguage(this.#textDocument.languageId)) {
++		if (this.#paused || this.#disposed || this.#dirty.length === 0 && this.#coldTarget < 0 || this.#grammar == null) {
+ 			this.#stopListening();
+ 			return;
+ 		}
+diff --git a/dist/components/FileDiff.js b/dist/components/FileDiff.js
+--- a/dist/components/FileDiff.js
++++ b/dist/components/FileDiff.js
+@@ -513,6 +513,13 @@
+ 		const fileDiff = this.getInputDiff();
+ 		const target = fileDiff?.isPartial === true ? fileDiff : this.getWorkingDiff();
+ 		if (!areDiffTargetsEqual(this.getRenderedDiff(), target)) return;
++		if (direction === "collapse") {
++			const expanded = this.hunksRenderer.getExpandedHunksMap();
++			expanded.delete(hunkIndex);
++			this.hunksRenderer.handleExpansionChange();
++			this.rerender();
++			return;
++		}
+ 		if (typeof this.options.hunkSeparators === "function") {
+ 			this.expandHunk(hunkIndex, direction, expansionLineCountOverride);
+ 			return;
+@@ -828,7 +835,7 @@
+ 			this.finalizeRender();
+ 			if (this.editor != null) this.syncRenderViewToEditor(editorRenderRange);
+ 		} catch (error) {
+-			if (disableErrorHandling) throw error;
++			if (disableErrorHandling || this.editSession != null) throw error;
+ 			console.error(error);
+ 			if (error instanceof Error) this.applyErrorToDOM(error, fileContainer);
+ 		}
+diff --git a/dist/managers/InteractionManager.js b/dist/managers/InteractionManager.js
+--- a/dist/managers/InteractionManager.js
++++ b/dist/managers/InteractionManager.js
+@@ -235,7 +235,7 @@
+ 				}
+ 				if (isExpandoPointerTarget(target) && onHunkExpand != null) {
+ 					const all = target.all || event.shiftKey;
+-					onHunkExpand(target.hunkIndex, all ? "both" : target.direction, all ? Number.POSITIVE_INFINITY : void 0, target.side);
++					onHunkExpand(target.hunkIndex, target.collapse ? "collapse" : all ? "both" : target.direction, all && !target.collapse ? Number.POSITIVE_INFINITY : void 0, target.side);
+ 					break;
+ 				}
+ 				if (!isHoverableLinePointerTarget(target)) break;
+@@ -1030,7 +1030,7 @@
+ 				};
+ 				continue;
+ 			}
+-			if (expandInfo == null && (element.hasAttribute("data-expand-button") || element.hasAttribute("data-unmodified-lines"))) {
++			if (expandInfo == null && (element.hasAttribute("data-expand-button") || element.hasAttribute("data-unmodified-lines") || element.hasAttribute("data-collapse-button"))) {
+ 				expandInfo = {
+ 					hunkIndex: void 0,
+ 					direction: (() => {
+@@ -1038,7 +1038,8 @@
+ 						if (element.hasAttribute("data-expand-down")) return "down";
+ 						return "both";
+ 					})(),
+-					all: element.hasAttribute("data-expand-all-button")
++					all: element.hasAttribute("data-expand-all-button"),
++					collapse: element.hasAttribute("data-collapse-button")
+ 				};
+ 				continue;
+ 			}
+@@ -1059,6 +1060,7 @@
+ 			hunkIndex: expandInfo.hunkIndex,
+ 			direction: expandInfo.direction,
+ 			all: expandInfo.all,
++			collapse: expandInfo.collapse,
+ 			side: codeElement?.hasAttribute("data-additions") === true ? "additions" : "deletions"
+ 		};
+ 		lineElement ??= lineIndexValue != null ? queryHTMLElement(codeElement, `[data-line][data-line-index="${lineIndexValue}"]`) : void 0;
+diff --git a/dist/utils/createSeparator.js b/dist/utils/createSeparator.js
+--- a/dist/utils/createSeparator.js
++++ b/dist/utils/createSeparator.js
+@@ -17,7 +17,25 @@
+ 		}
+ 	});
+ }
+-function createSeparator({ type, content, expandIndex, chunked = false, slotName, isFirstHunk, isLastHunk }) {
++function createCollapseButton() {
++	return createHastElement({
++		tagName: "button",
++		children: [createIconElement({
++			name: "diffs-icon-expand",
++			properties: { "data-icon": "" }
++		})],
++		properties: {
++			type: "button",
++			"aria-label": "Collapse expanded lines",
++			"aria-expanded": "true",
++			"data-expand-button": "",
++			"data-expand-down": "",
++			"data-collapse-button": "",
++			style: "appearance:none;border-top:0;border-bottom:0;border-left:0;padding:0"
++		}
++	});
++}
++function createSeparator({ type, content, expandIndex, chunked = false, slotName, isFirstHunk, isLastHunk, collapsible = false, collapseOnly = false }) {
+ 	let buttonCount = 0;
+ 	const children = [];
+ 	if (type === "metadata" && content != null) children.push(createHastElement({
+@@ -27,7 +45,11 @@
+ 	}));
+ 	if ((type === "line-info" || type === "line-info-basic") && content != null) {
+ 		const contentChildren = [];
+-		if (expandIndex != null) {
++		if (collapsible) {
++			contentChildren.push(createCollapseButton());
++			buttonCount++;
++		}
++		if (expandIndex != null && !collapseOnly) {
+ 			if (!chunked) {
+ 				contentChildren.push(createExpandButton(!isFirstHunk && !isLastHunk ? "both" : isFirstHunk ? "down" : "up"));
+ 				buttonCount++;
+@@ -47,11 +69,11 @@
+ 			children: [createHastElement({
+ 				tagName: "span",
+ 				children: [createTextNodeElement(content)],
+-				properties: { "data-unmodified-lines": "" }
++				properties: collapseOnly ? { "data-collapse-button": "" } : { "data-unmodified-lines": "" }
+ 			})],
+ 			properties: { "data-separator-content": "" }
+ 		}));
+-		if (chunked && expandIndex != null) contentChildren.push(createHastElement({
++		if (chunked && expandIndex != null && !collapseOnly) contentChildren.push(createHastElement({
+ 			tagName: "div",
+ 			children: [createTextNodeElement(i18n.t("expandAll"))],
+ 			properties: {
+diff --git a/dist/layout/DiffLayout.js b/dist/layout/DiffLayout.js
+--- a/dist/layout/DiffLayout.js
++++ b/dist/layout/DiffLayout.js
+@@ -169,6 +169,7 @@
+ 				content: createEmptyRowBuffer(size)
+ 			}));
+ 		};
++		const renderedCollapseHunks = new Set();
+ 		const pushSeparators = (props) => {
+ 			flushBuffer();
+ 			const types = unified ? ["unified"] : ["deletions", "additions"];
+@@ -204,9 +205,12 @@
+ 				lastNewFileLine = additionLine.lineNumber;
+ 			}
+ 			if (!unified && type !== "change") flushBuffer();
+-			if (collapsedBefore > 0) pushSeparators({
++			const collapsible = type === "context-expanded" && expandedHunks.has(hunkIndex) && !renderedCollapseHunks.has(hunkIndex) && (hunkSeparators === "line-info" || hunkSeparators === "line-info-basic");
++			if (collapsible) renderedCollapseHunks.add(hunkIndex);
++			if (collapsedBefore > 0 || collapsible) pushSeparators({
+ 				hunkIndex,
+ 				collapsedLines: collapsedBefore,
++				collapsible,
+ 				rangeSize: Math.max(hunk?.collapsedBefore ?? 0, 0),
+ 				hunkSpecs: hunk?.hunkSpecs,
+ 				isFirstHunk: hunkIndex === 0,
+@@ -437,8 +441,9 @@
+ 		};
+ 		return result;
+ 	}
+-	#pushSeparator(column, type, { hunkIndex, collapsedLines, rangeSize, hunkSpecs, isFirstHunk, isLastHunk, isExpandable }, hunkSeparators, expansionLineCount, hunkData) {
+-		if (typeof collapsedLines === "number" && collapsedLines <= 0) return false;
++	#pushSeparator(column, type, { hunkIndex, collapsedLines, rangeSize, hunkSpecs, isFirstHunk, isLastHunk, isExpandable, collapsible = false }, hunkSeparators, expansionLineCount, hunkData) {
++		const collapseOnly = typeof collapsedLines === "number" && collapsedLines <= 0;
++		if (collapseOnly && !collapsible) return false;
+ 		if (hunkSeparators === "metadata") {
+ 			if (hunkSpecs == null) return false;
+ 			const separator = () => createSeparator({
+@@ -468,18 +473,20 @@
+ 		}
+ 		const slotName = getHunkSeparatorSlotName(type, hunkIndex);
+ 		const chunked = rangeSize > expansionLineCount;
+-		const expandIndex = isExpandable ? hunkIndex : void 0;
+-		const content = typeof collapsedLines === "number" ? i18n.t("unmodifiedLines", { count: collapsedLines }) : i18n.t("unknownUnmodifiedLines");
++		const expandIndex = isExpandable || collapsible ? hunkIndex : void 0;
++		const content = collapseOnly ? "Collapse expanded lines" : typeof collapsedLines === "number" ? i18n.t("unmodifiedLines", { count: collapsedLines }) : i18n.t("unknownUnmodifiedLines");
+ 		const separator = () => createSeparator({
+ 			type: hunkSeparators,
+ 			content,
+ 			expandIndex,
+ 			chunked,
++			collapsible,
++			collapseOnly,
+ 			slotName,
+ 			isFirstHunk,
+ 			isLastHunk
+ 		});
+-		this.#cells.fixedRow(column, `sep:${slotName}`, `${hunkSeparators}|${content}|${expandIndex}|${chunked}|${isFirstHunk}|${isLastHunk}`, () => ({
++		this.#cells.fixedRow(column, `sep:${slotName}:${collapseOnly}`, `${hunkSeparators}|${collapsible}|${content}|${expandIndex}|${chunked}|${isFirstHunk}|${isLastHunk}`, () => ({
+ 			gutter: separator(),
+ 			content: readOnly(separator())
+ 		}));
+diff --git a/dist/utils/renderDiffWithHighlighter.js b/dist/utils/renderDiffWithHighlighter.js
+--- a/dist/utils/renderDiffWithHighlighter.js
++++ b/dist/utils/renderDiffWithHighlighter.js
+@@ -155,7 +155,7 @@
+ }
+ function renderTwoFiles({ lazyLineAST, deletionFile, additionFile, deletionInfo, additionInfo, highlighter, languageOverride, options: { theme, useTokenTransformer, tokenizeMaxLineLength } }) {
+ 	const renderFile = (file, lineInfo) => {
+-		if (file.contents === "") return [];
++		if (file.contents === "" && lineInfo.length === 0) return [];
+ 		return renderTokenLines(highlighter.codeToTokens(cleanLastNewline(file.contents), getTokenOptions(languageOverride ?? getFiletypeFromFileName(file.name), theme, tokenizeMaxLineLength)).tokens, {
+ 			state: { lineInfo },
+ 			useTokenTransformer,
+diff --git a/dist/editor/textDocument.js b/dist/editor/textDocument.js
+--- a/dist/editor/textDocument.js
++++ b/dist/editor/textDocument.js
+@@ -31,6 +31,17 @@
+ 		this.#pieceTable = new PieceTable(normalizeLineBreaks(text));
+ 		this.#editStack = editStack;
+ 	}
++	replaceText(text) {
++		const normalized = normalizeLineBreaks(text);
++		const end = this.#pieceTable.getText().length;
++		const change = this.#applyResolvedEditsToBuffer([{ start: 0, end, text: normalized }], new PieceTable(normalized));
++		this.#eol = lineEndingOf(text);
++		return change;
++	}
++	commitReset() {
++		this.#version++;
++		this.clearHistory();
++	}
+ 	get uri() {
+ 		return this.#uri;
+ 	}
+@@ -234,7 +245,7 @@
+ 		for (let i = 0; i < sortedEdits.length - 1; i++) if (sortedEdits[i].end > sortedEdits[i + 1].start) throw new Error("Overlapping text edits are not supported");
+ 		return sortedEdits;
+ 	}
+-	#applyResolvedEditsToBuffer(edits) {
++	#applyResolvedEditsToBuffer(edits, replacement) {
+ 		const table = this.#pieceTable;
+ 		const previousLineCount = table.lineCount;
+ 		const previousLastLineLength = table.getLineLength(previousLineCount - 1);
+@@ -242,10 +253,11 @@
+ 		const startPosition = editPositions[0];
+ 		const endPosition = editPositions[editPositions.length - 1];
+ 		const endedAtDocumentEnd = endPosition.line === previousLineCount - 1 && endPosition.character === previousLastLineLength;
+-		table.applyEdits(edits);
++		if (replacement) this.#pieceTable = replacement;
++		else table.applyEdits(edits);
+ 		this.#text = void 0;
+ 		const changedLineRange = this.#computeChangedLineRange(edits, editPositions, previousLineCount - 1, previousLastLineLength);
+-		const lineCount = table.lineCount;
++		const lineCount = this.#pieceTable.lineCount;
+ 		return {
+ 			changes: edits.map((edit, index) => ({
+ 				...edit,
+diff --git a/dist/editor/editor.d.ts b/dist/editor/editor.d.ts
+--- a/dist/editor/editor.d.ts
++++ b/dist/editor/editor.d.ts
+@@ -208,6 +208,7 @@
+   redo(): void;
+   getFile(): FileContents | undefined;
+   getText(): string;
++  refreshCleanFile(previous: string, next: string): boolean | "failed";
+   /** Return an isolated copy of selections and restorable view state. */
+   getViewState(): EditorViewState;
+   /**
+diff --git a/dist/editor/editor.js b/dist/editor/editor.js
+--- a/dist/editor/editor.js
++++ b/dist/editor/editor.js
+@@ -3,7 +3,7 @@
+ import { applyDeleteCharacterToSelections, applyDeleteHardLineForwardToSelections, applyDeleteSoftLineBackwardToSelections, applyDeleteWordBackwardToSelections, applyTextChangeToSelections, applyTextReplaceToSelections, applyTransposeToSelections, comparePosition, convertSelection, createSelectionFrom, expandCollapsedSelectionToWord, extendSelection, extendSelections, findNextMatch, getAutoSurroundReplacementTexts, getCaretPosition, getDocumentBoundarySelection, getDocumentFullSelection, getSearchQueryFromSelection, getSelectedLineBlocks, getSelectionAnchor, getSelectionClipboardTexts, getSelectionText, isCollapsedSelection, isLineEditable, mapCursorMove, mapSelectionShift, mergeOverlappingSelections, remapOffsetThroughEdits, remapSelectionsAfterEdits, resolveIndentEdits, resolveSelectionCut, selectionIntersects, shiftSelectionLines, snapCharacterToGraphemeBoundary } from "./selection.js";
+ import { dequeueRender, queueRender } from "../managers/UniversalRenderingManager.js";
+ import { isSafari } from "../utils/platform.js";
+-import { isMoveCursorShortcut, isPrimaryModifier } from "./platform.js";
++import { isMacLike, isMoveCursorShortcut, isPrimaryModifier } from "./platform.js";
+ import { resolveEditorCommandFromKeyboardEvent, resolveFindAgainShortcut } from "./command.js";
+ import { getCSSZoom } from "../utils/cssZoom.js";
+ import { getComposedSelectionRange } from "../utils/getComposedSelectionRange.js";
+@@ -127,7 +127,10 @@
+ 	#isContentMouseDown = false;
+ 	#altColumnDrag;
+ 	#shiftKeyPressed = false;
++	#pressPoint;
+ 	#selectionStart;
++	#placedSelection;
++	#reportedRenderError = false;
+ 	#deletedSelectionText = "";
+ 	#reservedSelections;
+ 	#initSelections;
+@@ -394,6 +397,54 @@
+ 		});
+ 		return file;
+ 	}
++	// Only the attached editor can confirm the version the next keystroke will edit.
++	refreshCleanFile(previous, next) {
++		const doc = this.#editSession?.document;
++		if (this.#isDiff || !doc || !this.#contentElement || !this.#tokenizer || doc.getText() !== previous) return false;
++		if (this.#isComposing || this.#isContentMouseDown || this.#isGutterMouseDown || this.#searchPanel || this.#selections?.some(s => !isCollapsedSelection(s))) return false;
++		// Keep carets in the unchanged prefix or suffix anchored to the same text.
++		const priorContents = previous;
++		const newContents = next;
++		previous = normalizeLineBreaks(previous);
++		next = normalizeLineBreaks(next);
++		let prefix = 0;
++		if (!next.endsWith(previous)) while (prefix < previous.length && previous[prefix] === next[prefix]) prefix++;
++		let suffix = 0;
++		while (suffix < previous.length - prefix && suffix < next.length - prefix && previous.at(-1 - suffix) === next.at(-1 - suffix)) suffix++;
++		const offsets = this.#selections?.map(s => doc.offsetAt(s.start));
++		const before = this.#selections;
++		const paint = (change, selections) => {
++			this.#applyChange(change, selections, void 0, { fromDisk: true, skipFocus: true });
++			if (this.#contentHasFocus && selections?.length) this.#setWindowSelection(selections.at(-1));
++		};
++		try {
++			const change = doc.replaceText(newContents);
++			const selections = before?.map((s, i) => {
++				const offset = offsets[i];
++				const position = offset <= prefix ? doc.positionAt(offset)
++					: offset >= previous.length - suffix ? doc.positionAt(offset + next.length - previous.length)
++					: doc.normalizePosition(s.start);
++				position.character = snapCharacterToGraphemeBoundary(doc.getLineText(position.line), position.character);
++				return { ...s, start: position, end: position };
++			});
++			paint(change, selections);
++		} catch (error) {
++			// Some rows may already have changed. Restore the whole document before the next input.
++			const rollback = doc.replaceText(priorContents);
++			try {
++				paint(rollback, before);
++			} catch {
++				// A half-applied cache must never be synced back into the restored file.
++				const file = this.#fileInstance;
++				file.fileRenderer.clearRenderCache();
++				file.installEditSession(file.editSession.inputFile, this.getFile());
++				file.rerender();
++			}
++			return "failed";
++		}
++		doc.commitReset();
++		return doc.getText() === newContents;
++	}
+ 	getText() {
+ 		return (this.#editSession ?? this.#initialState)?.document?.getText() ?? "";
+ 	}
+@@ -957,6 +1008,7 @@
+ 		this.#contentElement?.toggleAttribute("data-composing", composing);
+ 	}
+ 	#resetState(preserveCarets = false) {
++		this.#placedSelection = void 0;
+ 		this.#setComposing(false);
+ 		this.#searchHighlighter?.clear();
+ 		this.#searchHighlighter = void 0;
+@@ -1050,8 +1102,46 @@
+ 			this.#cancelFocusRequest();
+ 			this.#contentHasFocus = false;
+ 		};
++		const readSelection = () => {
++			const shadowRoot = this.#fileContainer?.shadowRoot;
++			if (shadowRoot == null || !this.#canReadNativeSelection()) return;
++			if (this.#selections !== void 0 && this.#selections.length > 1 && !this.#isContentMouseDown) return;
++			const composedRange = getComposedSelectionRange(shadowRoot);
++			if (composedRange === void 0 || !this.#rangeBelongsToEditor(composedRange)) return;
++			const selection = convertSelection(composedRange, 0);
++			if (selection === void 0) return;
++			const placed = this.#placedSelection;
++			if (!this.#isContentMouseDown && placed !== void 0 && comparePosition(placed.start, selection.start) === 0 && comparePosition(placed.end, selection.end) === 0) return;
++			this.#placedSelection = void 0;
++			if (this.#isContentMouseDown && this.#shiftKeyPressed && this.#selections !== void 0 && this.#selections.length > 0) {
++				const primarySelection = this.#selections.at(-1);
++				this.#updateSelections([extendSelection(primarySelection, selection)]);
++				return;
++			}
++			if (this.#selectionStart !== void 0) selection.direction = createSelectionFrom(this.#selectionStart, selection).direction;
++			else if (this.#isContentMouseDown) this.#selectionStart = selection;
++			else if (this.#selections !== void 0 && this.#selections.length === 1) {
++				const previous = this.#selections[0];
++				if (comparePosition(previous.start, selection.start) === 0 && comparePosition(previous.end, selection.end) === 0) selection.direction = previous.direction;
++			}
++			if (this.#altColumnDrag !== void 0) {
++				this.#altColumnDrag.focusLine = getCaretPosition(selection).line;
++				if (this.#updateAltColumnSelections()) return;
++			}
++			if (this.#reservedSelections !== void 0) this.#updateSelections([...this.#reservedSelections.filter((reservedSelection) => !selectionIntersects(reservedSelection, selection)), selection]);
++			else this.#updateSelections([selection]);
++		};
+ 		const finishMouseSelection = (event) => {
+ 			if (event.pointerType !== "mouse") return;
++			if (event.type === "pointerup" && event.button === 0 && !(isMacLike() && event.ctrlKey) && this.#isContentMouseDown && !this.#shiftKeyPressed && this.#selectionStart === void 0) {
++				// A stationary press on an existing selection can still report the old
++				// range at pointerup. Resolve the clicked caret before the next key.
++				if (!event.altKey && !isPrimaryModifier(event) && this.#pressPoint?.x === event.clientX && this.#pressPoint.y === event.clientY && this.#selections?.length === 1 && !isCollapsedSelection(this.#selections[0])) {
++					const point = document.caretPositionFromPoint?.(event.clientX, event.clientY, { shadowRoots: [this.#fileContainer.shadowRoot] });
++					if (point != null && this.#contentElement?.contains(point.offsetNode)) document.getSelection()?.collapse(point.offsetNode, point.offset);
++				}
++				readSelection();
++			}
+ 			const refocusEditor = this.#isGutterMouseDown;
+ 			this.#resetSelectionGesture();
+ 			if (refocusEditor) this.#focus();
+@@ -1074,32 +1164,7 @@
+ 				capture: true,
+ 				passive: true
+ 			}),
+-			addEventListener(document, "selectionchange", () => {
+-				const shadowRoot = this.#fileContainer?.shadowRoot;
+-				if (shadowRoot == null || !this.#canReadNativeSelection()) return;
+-				if (this.#selections !== void 0 && this.#selections.length > 1 && !this.#isContentMouseDown) return;
+-				const composedRange = getComposedSelectionRange(shadowRoot);
+-				if (composedRange === void 0 || !this.#rangeBelongsToEditor(composedRange)) return;
+-				const selection = convertSelection(composedRange, 0);
+-				if (selection === void 0) return;
+-				if (this.#isContentMouseDown && this.#shiftKeyPressed && this.#selections !== void 0 && this.#selections.length > 0) {
+-					const primarySelection = this.#selections.at(-1);
+-					this.#updateSelections([extendSelection(primarySelection, selection)]);
+-					return;
+-				}
+-				if (this.#selectionStart !== void 0) selection.direction = createSelectionFrom(this.#selectionStart, selection).direction;
+-				else if (this.#isContentMouseDown) this.#selectionStart = selection;
+-				else if (this.#selections !== void 0 && this.#selections.length === 1) {
+-					const previous = this.#selections[0];
+-					if (comparePosition(previous.start, selection.start) === 0 && comparePosition(previous.end, selection.end) === 0) selection.direction = previous.direction;
+-				}
+-				if (this.#altColumnDrag !== void 0) {
+-					this.#altColumnDrag.focusLine = getCaretPosition(selection).line;
+-					if (this.#updateAltColumnSelections()) return;
+-				}
+-				if (this.#reservedSelections !== void 0) this.#updateSelections([...this.#reservedSelections.filter((reservedSelection) => !selectionIntersects(reservedSelection, selection)), selection]);
+-				else this.#updateSelections([selection]);
+-			}, { passive: true }),
++			addEventListener(document, "selectionchange", readSelection, { passive: true }),
+ 			addEventListener(document, "pointerup", finishMouseSelection, { passive: true }),
+ 			addEventListener(document, "pointercancel", finishMouseSelection, { passive: true }),
+ 			addEventListener(document, "keydown", (e) => {
+@@ -1115,6 +1180,7 @@
+ 		];
+ 	}
+ 	#resetSelectionGesture() {
++		this.#pressPoint = void 0;
+ 		this.#selectEventDisposes?.forEach((dispose) => dispose());
+ 		this.#selectEventDisposes = void 0;
+ 		this.#isPointerOverAnnotation = false;
+@@ -1157,6 +1223,11 @@
+ 				this.#contentHasFocus = false;
+ 				onBlur?.();
+ 			}, { passive: true }),
++			addEventListener(contentEl, "mousedown", (e) => {
++				// Only mouse events carry the click count. A double or triple click
++				// must retain the word or line selected by the browser.
++				this.#pressPoint = e.detail === 1 ? { x: e.clientX, y: e.clientY } : void 0;
++			}, { passive: true }),
+ 			addEventListener(contentEl, "pointerdown", (e) => {
+ 				this.#canMountSelectionAction = true;
+ 				if (this.#focusRequest?.restore != null) this.#cancelFocusRequest();
+@@ -1179,6 +1250,7 @@
+ 					})]).flat();
+ 					selectEventDisposes.push(...annotationDisposes);
+ 				}
++				this.#placedSelection = void 0;
+ 				this.#isContentMouseDown = true;
+ 				const isAltColumnDrag = e.button === 0 && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+ 				this.#selectionStart = void 0;
+@@ -1871,6 +1943,8 @@
+ 		const gutterWidthChanged = this.#getGutterWidth() !== prevGutterWidth;
+ 		const contentWidthChanged = this.#getContentWidth() !== prevContentWidth;
+ 		if (!gutterWidthChanged && !contentWidthChanged) return;
++		// Caret reveal caches the column position, including the split pane's offset.
++		this.#computeContentOffset(this.#contentElement);
+ 		this.#lastAccessedCharX = void 0;
+ 		this.#metrics.clearTextWidthCache();
+ 		if (contentWidthChanged) {
+@@ -1879,10 +1953,9 @@
+ 		}
+ 		if (this.#selections !== void 0 || this.#matches !== void 0 || this.#markerRenderer !== void 0) {
+ 			this.#updateSelections(this.#selections ?? []);
+-			if (this.#selections !== void 0 && this.#contentHasFocus) this.focus();
++			if (this.#selections !== void 0 && this.#contentHasFocus) this.#scrollToPrimaryCaret();
+ 		}
+ 		this.#markerRenderer?.removePopover();
+-		this.#computeContentOffset(this.#contentElement);
+ 		this.#renderCarets();
+ 	};
+ 	#remeasureMetricsOnFontLoad() {
+@@ -2107,6 +2180,7 @@
+ 		];
+ 		try {
+ 			winSelection.setBaseAndExtent(anchorNode, clampDomOffset(anchorNode, anchorOffset), focusNode, clampDomOffset(focusNode, focusOffset));
++			this.#placedSelection = { start, end };
+ 			return true;
+ 		} catch (err) {
+ 			console.error("[diffs/editor] failed to update window selection:", err);
+@@ -3585,7 +3659,17 @@
+ 			else for (const line of this.#wrapLineOffsetsCache.keys()) if (line >= change.startLine) this.#wrapLineOffsetsCache.delete(line);
+ 		}
+ 		this.#lastAccessedCharX = void 0;
+-		if (this.#isRendering && this.#tokenizer != null && this.#contentElement != null) this.#rerender(change, newLineAnnotations);
++		if (this.#isRendering && this.#tokenizer != null && this.#contentElement != null) {
++			try {
++				this.#rerender(change, newLineAnnotations);
++			} catch (error) {
++				if (!this.#reportedRenderError) {
++					this.#reportedRenderError = true;
++					console.error("[diffs/editor] redraw failed", error);
++				}
++				if (options?.fromDisk || this.#fileDiffInstance?.getWorkingDiff()?.isPartial) throw error;
++			}
++		}
+ 		else if (textDocument != null) {
+ 			this.#applyComponentChange?.(textDocument, change, {
+ 				tokens: this.#tokenizer?.tokenize(change, this.#renderRange),
+@@ -3597,7 +3681,7 @@
+ 		this.#checkpointEditSessionState();
+ 		this.#recordEditPredictionHistory(change, options?.editSource ?? "user");
+ 		this.#scheduleEditPrediction();
+-		this.#emitChange(change.changes, newLineAnnotations ?? this.#lineAnnotations);
++		if (!options?.fromDisk) this.#emitChange(change.changes, newLineAnnotations ?? this.#lineAnnotations);
+ 		if (options?.skipSearchRefresh !== true && this.#searchPanel !== void 0) this.#searchPanel.updateMatches({ skipNavigation: true });
+ 		if (newSelections != null) {
+ 			if (options?.skipFocus !== true) {
