@@ -1043,10 +1043,10 @@ describe("computeMovePlan — local_to_personal", () => {
 });
 
 describe("computeMovePlan — remaining 6 directed routes", () => {
-  it("personal_to_local: emits keep rows, delete_all_host_overrides, materialize_local_settings (cleaning stale bundled paths, keeping custom path), and unbind_host_to_local", () => {
+  it("personal_to_local: separates retained local settings from departing connectors and cloud API keys", () => {
     const source = makeDeclarative({
       providerAccounts: [{ harnessId: "claude", label: "a@example.com" }],
-      providerEnabled: { claude: true, codex: true },
+      providerEnabled: { claude: true, codex: true, opencode: true },
       cliSelections: {
         claude: {
           selection: "bundled",
@@ -1080,9 +1080,19 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           scope: "machine_only",
           harnessId: "claude",
           name: "local-mcp",
+          sourceLabel: "native_config",
           transport: "stdio",
           command: "node",
           enabled: true,
+        },
+        {
+          scope: "machine_only",
+          harnessId: "codex",
+          name: "local-mcp",
+          sourceLabel: "host_override",
+          transport: "stdio",
+          command: "node",
+          enabled: false,
         },
       ],
       modelProviders: [
@@ -1091,6 +1101,20 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           modelProviderId: "openai",
           origin: "traycer_cloud",
           hidden: false,
+          sourceKind: "api_key",
+        },
+        {
+          harnessId: "opencode",
+          modelProviderId: "native-api-key",
+          origin: "local_native",
+          hidden: false,
+          sourceKind: "api_key",
+        },
+        {
+          harnessId: "opencode",
+          modelProviderId: "native-hidden-only",
+          origin: "local_native",
+          hidden: true,
         },
       ],
     });
@@ -1112,18 +1136,52 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       "keep:acct:claude",
       "keep:var:VAR_A",
       "keep:shell",
-      "keep:conn:github",
+      "depart:conn:github",
       "keep:xconn:claude::local-mcp",
+      "depart:xconn:codex::local-mcp",
       "keep:cli:claude",
       "keep:perm:claude",
       "keep:poptions:claude",
       "keep:penv:claude::API_BASE",
       "keep:cli:codex",
-      "keep:mprov:opencode::openai",
+      "keep:xmprov:opencode::native-api-key",
+      "keep:xmprov:opencode::native-hidden-only",
+      "depart:mprov:opencode::openai",
     ]);
     expect(plan.rows.find((row) => row.key === "conn:github")).toMatchObject({
       before: "Off for Codex",
-      after: "Off for Codex",
+      after: null,
+    });
+    expect(
+      plan.rows.find((row) => row.key === "xconn:codex::local-mcp"),
+    ).toMatchObject({
+      category: "depart",
+      label: "local-mcp · Off",
+      before: "Off",
+      after: null,
+    });
+    expect(
+      plan.rows.find((row) => row.key === "xconn:claude::local-mcp"),
+    ).toMatchObject({
+      category: "keep",
+      label: "local-mcp",
+      before: "On",
+      after: "On",
+    });
+    expect(
+      plan.rows.find((row) => row.key === "mprov:opencode::openai"),
+    ).toMatchObject({
+      category: "depart",
+      before: "Shown",
+      after: null,
+    });
+    expect(
+      plan.rows.find(
+        (row) => row.key === "xmprov:opencode::native-hidden-only",
+      ),
+    ).toMatchObject({
+      category: "keep",
+      label: "native-hidden-only · Hidden",
     });
     expect(plan.operations).toContainEqual({
       op: "delete_all_host_overrides",
@@ -1178,6 +1236,233 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
         keepLocal: false,
       }),
     );
+  });
+
+  it("shows a lost host connector even when the provider itself is disabled", () => {
+    const plan = computeMovePlan(
+      makeDeclarative({
+        providerEnabled: { codex: false },
+        mcpServers: [
+          {
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "manual",
+            transport: "stdio",
+            command: "tool",
+            enabled: true,
+            sourceLabel: "host_override",
+          },
+        ],
+      }),
+      null,
+      makeContext({
+        direction: "personal_to_local",
+        sourceEnvironmentId: "env-personal",
+      }),
+    );
+    expect(plan.rows).toContainEqual(
+      expect.objectContaining({
+        key: "xconn:codex::manual",
+        category: "depart",
+        before: "On",
+        after: null,
+      }),
+    );
+  });
+
+  it("uses the native switch on Personal return and leaves it unknown when only import origin is available", () => {
+    const snapshot = makeHostSnapshot(
+      {
+        providerEnabled: { codex: true },
+        mcpServers: [
+          {
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "edited-native",
+            sourceLabel: "host_override",
+            transport: "stdio",
+            command: "edited",
+            enabled: true,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "deleted-import",
+            sourceLabel: "host_override",
+            transport: "stdio",
+            command: "deleted",
+            enabled: true,
+          },
+          {
+            scope: "environment",
+            name: "shared-imported",
+            transport: "stdio",
+            command: "shared",
+            enabledByHarness: { codex: true },
+          },
+          {
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "shared-imported",
+            sourceLabel: "host_override",
+            transport: "stdio",
+            command: "native-backed",
+            enabled: true,
+          },
+        ],
+      },
+      {
+        nativeMcpServers: {
+          codex: {
+            "edited-native": false,
+            "native-on": true,
+            "shared-imported": false,
+          },
+        },
+      },
+      {
+        hostId: "host-1",
+        hostOs: "linux",
+        bindingKind: "personal",
+        environmentId: "env-personal",
+        teamId: null,
+        sharingGeneration: 1,
+      },
+    );
+    const context = makeContext({
+      direction: "personal_to_local",
+      sourceEnvironmentId: "env-personal",
+      providerConnectorKeys: new Set([
+        "codex:deleted-import",
+        "codex:shared-imported",
+      ]),
+    });
+    const plan = parsePlan(computeMovePlan(snapshot, null, context));
+    expect(plan.rows.map(({ id, label, after }) => [id, label, after])).toEqual(
+      [
+        ["depart:xconn:codex::deleted-import", "deleted-import", null],
+        ["keep:xconn:codex::edited-native", "edited-native · Off", "Off"],
+        ["keep:xconn:codex::native-on", "native-on", "On"],
+        ["keep:xconn:codex::shared-imported", "shared-imported · Off", "Off"],
+      ],
+    );
+    const empty = computeMovePlan(
+      {
+        ...snapshot,
+        telemetry: makeTelemetry({ nativeMcpServers: { codex: {} } }),
+      },
+      null,
+      context,
+    );
+    expect(empty.rows.map((row) => row.id)).toEqual([
+      "depart:xconn:codex::deleted-import",
+      "depart:xconn:codex::edited-native",
+      "depart:conn:shared-imported",
+      "depart:xconn:codex::shared-imported",
+    ]);
+    for (const missing of [{}, { nativeMcpServers: { claude: {} } }]) {
+      const fallback = computeMovePlan(
+        { ...snapshot, telemetry: makeTelemetry(missing) },
+        null,
+        context,
+      );
+      expect(
+        fallback.rows.find((row) => row.key === "xconn:codex::deleted-import"),
+      ).toMatchObject({
+        category: "keep",
+        before: null,
+        after: null,
+      });
+      expect(
+        fallback.rows.filter((row) => row.key.endsWith("shared-imported")),
+      ).toEqual([
+        expect.objectContaining({
+          id: "keep:xconn:codex::shared-imported",
+          before: null,
+          after: null,
+        }),
+      ]);
+    }
+  });
+
+  it("uses active native names to suppress shared connectors and never keeps connectors on Team departure", () => {
+    const snapshot = makeHostSnapshot(
+      {
+        providerEnabled: { claude: true, codex: false },
+        mcpServers: [
+          {
+            scope: "environment",
+            name: "active-native-name",
+            transport: "stdio",
+            command: "shared",
+            enabledByHarness: { claude: true },
+          },
+          {
+            scope: "environment",
+            name: "disabled-native-name",
+            transport: "stdio",
+            command: "shared",
+            enabledByHarness: { codex: true },
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "manual",
+            sourceLabel: "host_override",
+            transport: "stdio",
+            command: "manual",
+            enabled: true,
+          },
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "deleted-import",
+            sourceLabel: "host_override",
+            transport: "stdio",
+            command: "deleted",
+            enabled: false,
+          },
+        ],
+      },
+      {
+        nativeMcpServers: {
+          claude: { "active-native-name": false },
+          codex: { "disabled-native-name": true },
+        },
+      },
+      {
+        hostId: "host-1",
+        hostOs: "linux",
+        bindingKind: "team",
+        environmentId: "env-team",
+        teamId: "team-a",
+        sharingGeneration: 1,
+      },
+    );
+    const teamToLocal = parsePlan(
+      computeMovePlan(
+        snapshot,
+        null,
+        makeContext({
+          direction: "team_to_local",
+          sourceEnvironmentId: "env-team",
+          sourceTeamId: "team-a",
+        }),
+      ),
+    );
+    expect(
+      teamToLocal.rows
+        .filter(
+          (row) =>
+            row.settingKind === "connector" ||
+            row.settingKind === "machine_connector",
+        )
+        .map((row) => row.id),
+    ).toEqual([
+      "depart:xconn:claude::deleted-import",
+      "depart:conn:disabled-native-name",
+      "depart:xconn:claude::manual",
+    ]);
   });
 
   it("personal_to_local: keeps explicitly saved Managed paths and a selected custom path outside a full list", () => {
@@ -1548,6 +1833,16 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           args: [],
           enabled: true,
         },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "imported-from-provider",
+          sourceLabel: "host_override",
+          transport: "stdio",
+          command: "/usr/local/bin/imported-mcp",
+          args: [],
+          enabled: true,
+        },
       ],
       modelProviders: [
         {
@@ -1569,6 +1864,7 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           sourceEnvironmentLabel: "Acme",
           sourceTeamId: "team-1",
           isThisHost: true,
+          providerConnectorKeys: new Set(["claude:imported-from-provider"]),
         }),
       ),
     );
@@ -1596,6 +1892,11 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
     );
     expect(
       onlinePlan.rows.some((r) => r.key === "xconn:claude::native-only"),
+    ).toBe(false);
+    expect(
+      onlinePlan.rows.some(
+        (r) => r.key === "xconn:claude::imported-from-provider",
+      ),
     ).toBe(false);
     expect(onlinePlan.operations).toEqual([
       {
@@ -1663,8 +1964,18 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
                   enabled: false,
                 },
               },
+              {
+                kind: "host_mcp_server",
+                key: "claude:imported-from-provider",
+                value: {
+                  transport: "stdio",
+                  command: "/usr/local/bin/imported-mcp",
+                  enabled: true,
+                },
+              },
             ],
           },
+          providerConnectorKeys: new Set(["claude:imported-from-provider"]),
         }),
       ),
     );
@@ -1678,6 +1989,11 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
         before: "prod",
       }),
     );
+    expect(
+      offlineWithStored.rows.some(
+        (r) => r.key === "xconn:claude::imported-from-provider",
+      ),
+    ).toBe(false);
     expect(offlineWithStored.rows).toContainEqual(
       expect.objectContaining({
         category: "depart",
