@@ -1,7 +1,23 @@
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { locateTranscriptRowOrdinal } from "@traycer/protocol/persistence/chat-transcript/locate-row";
+import {
+  mountChat,
+  scene,
+  installOldHistoryEnvironment,
+  cleanUpOldHistoryEnvironment,
+  settle,
+} from "@/components/chat/__tests__/chat-messages-old-history-helpers";
+import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 import { runningTurn } from "./windowed-session-fixtures";
 import { findAssistantImageResolution } from "@/lib/images/assistant-image-resolution";
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   AssistantMarkdownImageNode,
@@ -391,55 +407,286 @@ describe("useRenderedMessages assistant image echo dedup", () => {
           ),
         ).toBe(1);
       });
-      it("keeps each worker's own answer and local navigation target", () => {
-        const messages = ["a", "b"].map((id, i) =>
-          record(id, [
-            {
-              type: "subagent",
-              agentType: null,
-              blockId: "agent-1",
-              name: id,
-              task: "task",
-              progressUpdates: [],
-              result: null,
-              status: "completed",
-              timestamp: 101 + 10 * i,
-              startedAt: 100,
-              spawnToolCallId: null,
-              stopped: false,
-              workflowMeta: null,
-            },
-            {
-              ...textBlock("p", 102 + 10 * i, "answer " + id),
-              parentBlockId: "agent-1",
-            },
-          ]),
-        );
-        const { result } = renderRenderedMessages({ recordView, messages });
-        const { landing } = link(result.current, "p");
-        if (!landing?.blockId) throw new Error("missing child");
-        const workers = result.current[0].segments;
-        expect(workers).toMatchObject([
-          { children: [{ markdown: "answer a" }] },
-          { children: [{ markdown: "answer b" }] },
+      const steer: ContentBlock = {
+        type: "steer",
+        blockId: "steer",
+        status: "completed",
+        timestamp: 103,
+        queueItemId: "queue",
+        messageId: "prompt",
+        mode: "safe_point",
+        sender: null,
+        content: CONTENT,
+      };
+
+      const workerBlock = (
+        blockId: string,
+        id: string,
+        timestamp: number,
+      ): ContentBlock => ({
+        type: "subagent",
+        agentType: null,
+        blockId,
+        name: id,
+        task: "task",
+        progressUpdates: [],
+        result: null,
+        status: "completed",
+        timestamp,
+        startedAt: 100,
+        spawnToolCallId: null,
+        stopped: false,
+        workflowMeta: null,
+      });
+      const answer = (
+        id: string,
+        parentBlockId: string,
+        timestamp: number,
+      ): ContentBlock => ({
+        ...textBlock("p", timestamp, "answer " + id),
+        parentBlockId,
+      });
+      it.each([false, true])(
+        "keeps each worker's answer and local navigation target (steer %s)",
+        (split) => {
+          const messages = ["a", "b"].map((id, i) =>
+            record(id, [
+              ...(split && i === 1 ? [steer] : []),
+              workerBlock("agent-1", id, 101 + i * 10),
+              answer(id, "agent-1", 102 + i * 10),
+            ]),
+          );
+          const { result } = renderRenderedMessages({ recordView, messages });
+          const { landing } = link(result.current, "p");
+          if (!landing?.blockId) throw new Error("missing child");
+          const workers = result.current.flatMap((row) =>
+            row.segments.filter((segment) => segment.kind === "subagent"),
+          );
+          expect(workers).toMatchObject([
+            { children: [{ markdown: "answer a" }] },
+            { children: [{ markdown: "answer b" }] },
+          ]);
+          const view = render(
+            <QueryClientProvider client={new QueryClient()}>
+              {workers.map((worker) => (
+                <SubagentConversation
+                  key={worker.sourceMessageId}
+                  entries={worker.children}
+                  isStreaming={false}
+                />
+              ))}
+            </QueryClientProvider>,
+          );
+          expect(
+            queryMountedChatBlock(view.container, landing.blockId)?.textContent,
+          ).toContain("answer b");
+        },
+      );
+
+      it("homes a continuation after a steer under the sole worker", () => {
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [
+            record("a", [workerBlock("agent-1", "a", 101)]),
+            record("b", [steer, answer("b", "agent-1", 110)]),
+          ],
+        });
+        expect(result.current[0].segments).toMatchObject([
+          {
+            sourceMessageId: "a",
+            children: [{ sourceMessageId: "b", markdown: "answer b" }],
+          },
         ]);
-        const view = render(
-          <QueryClientProvider client={new QueryClient()}>
-            {workers.map(
-              (worker) =>
-                worker.kind === "subagent" && (
-                  <SubagentConversation
-                    key={worker.sourceMessageId}
-                    entries={worker.children}
-                    isStreaming={false}
-                  />
+      });
+      describe("mounted picture and worker", () => {
+        beforeEach(installOldHistoryEnvironment);
+        afterEach(() => {
+          cleanup();
+          cleanUpOldHistoryEnvironment();
+          vi.restoreAllMocks();
+        });
+        it.each(["worker", "img"])(
+          "keeps the picture link when the worker id is %s",
+          async (id) => {
+            const source = "/workspace/chart.png";
+            const hash = "a".repeat(64);
+            const { result } = renderRenderedMessages({
+              recordView,
+              messages: [
+                {
+                  ...assistantMessage("t", 100),
+                  messageId: "a",
+                  blocks: [
+                    toolCallWithImages({
+                      blockId: "img",
+                      timestamp: 101,
+                      imageResults: [imageResult({ attachmentHash: hash })],
+                    }),
+                    textBlock("text", 102, "![chart](" + source + ")"),
+                  ],
+                  imageResolutions: [resolvedEntry(source, hash, {})],
+                },
+                record("b", [workerBlock(id, "b", 110), answer("b", id, 113)]),
+              ],
+            });
+            const segments = result.current[0].segments;
+            const target =
+              textSegmentContext(segments)?.deduplicatedTargetsBySource.get(
+                source,
+              );
+            if (!target) throw new Error("missing target");
+            mountChat(
+              { ...scene(null, result.current), courierSkin: false },
+              "agent",
+            );
+            await settle();
+            await act(async () => advanceLegendListTime(500));
+            await settle();
+            expect(
+              Array.from(
+                document.querySelectorAll<HTMLElement>(
+                  "[data-image-generation-card]",
                 ),
-            )}
-          </QueryClientProvider>,
+                (e) => e.dataset.imageGenerationCard,
+              ),
+            ).toContain(target.toolBlockId);
+            expect(
+              heldRowOfBlock(
+                result.current,
+                target.toolBlockId,
+                Object.assign(emptyTranscriptWindow(), { turns: {} }),
+              ),
+            ).toBe("assistant:t");
+            expect(segments[0].kind).toBe("tool");
+          },
         );
+      });
+      it("follows the host locator when a named picture moves to another turn", () => {
+        const current = [
+          record("a", [textBlock("x", 101, "moved")]),
+          {
+            ...assistantMessage("second", 200),
+            messageId: "b",
+            blocks: [picture],
+          },
+        ];
+        const rows = projectTranscriptRows({
+          messages: current,
+          activeTurnId: null,
+          chatId: "chat-1",
+          events: [],
+        });
+        const messages = renderRenderedMessages({
+          recordView,
+          messages: current,
+        }).result.current;
+        const input = {
+          target: { kind: "block" as const, messageId: "a", blockId: "img" },
+          messages,
+          transcriptWindow: Object.assign(emptyTranscriptWindow(), {
+            turns: {},
+            rowCount: rows.length,
+            skeleton: rows,
+            skeletonComplete: true,
+          }),
+          pendingInterviewBlockId: null,
+          locateGivenUp: false,
+        };
+        const locator = hostLocatorForJumpTarget(input);
+        if (!locator) throw new Error("missing locator");
+        expect(locator).toEqual({ kind: "block", blockId: "img" });
+        const ordinal = locateTranscriptRowOrdinal(
+          { rows, messages: current },
+          locator,
+        );
+        if (ordinal === null) throw new Error("missing host answer");
+        expect(ordinal).toBe(1);
+        const rowId = rows[ordinal].rowId;
+        const located = {
+          status: "found" as const,
+          ordinal,
+          row: recordView === "detailed" ? null : { rowId, blockId: "img" },
+        };
+        expect(landingOfJumpTarget({ ...input, located })).toEqual({
+          rowId,
+          blockId: 'image:["b","img"]',
+        });
+      });
+      it("waits for the host to choose between two loaded copies of an external block", () => {
+        const messages = renderRenderedMessages({
+          recordView,
+          messages: [
+            record("a", [picture]),
+            {
+              ...assistantMessage("other", 200),
+              messageId: "b",
+              blocks: [picture],
+            },
+          ],
+        }).result.current;
+        const input = {
+          target: { kind: "block" as const, blockId: "img" },
+          messages,
+          transcriptWindow: Object.assign(emptyTranscriptWindow(), {
+            turns: {},
+          }),
+          pendingInterviewBlockId: null,
+          locateGivenUp: false,
+        };
+        expect(hostLocatorForJumpTarget(input)).toEqual(input.target);
         expect(
-          queryMountedChatBlock(view.container, landing.blockId)?.textContent,
-        ).toContain("answer b");
+          landingOfJumpTarget({ ...input, located: { status: "waiting" } }),
+        ).toBeNull();
+        const rowId = "assistant:other";
+        expect(
+          landingOfJumpTarget({
+            ...input,
+            located: {
+              status: "found",
+              ordinal: 1,
+              row: { rowId, blockId: "img" },
+            },
+          }),
+        ).toEqual({ rowId, blockId: 'image:["b","img"]' });
+      });
+      it("does not hide a tool in another record as a worker spawn", () => {
+        const worker = workerBlock("worker", "worker", 110);
+        if (worker.type !== "subagent") throw new Error("expected worker");
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [
+            record("a", [picture]),
+            record("b", [{ ...worker, spawnToolCallId: "img" }]),
+          ],
+        });
+        expect(result.current[0].segments).toMatchObject([
+          { kind: "tool", sourceMessageId: "a" },
+          { kind: "subagent", sourceMessageId: "b" },
+        ]);
+      });
+      it("stamps only the last record's error for recovery across a steer", () => {
+        const error: ContentBlock = {
+          type: "error",
+          blockId: "fault",
+          message: "failed",
+          code: null,
+          recoverable: true,
+          failure: null,
+          status: "completed",
+          timestamp: 101,
+        };
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [
+            record("a", [error]),
+            record("b", [steer, { ...error, timestamp: 110 }]),
+          ],
+        });
+        expect(
+          result.current.flatMap((row) =>
+            row.manualRungAnchorId ? [row.manualRungAnchorId] : [],
+          ),
+        ).toEqual(['part:["b","error","fault"]']);
       });
       it("cuts at the text of b even when a has a tool with its id", () => {
         const { result } = renderRenderedMessages({
@@ -480,17 +727,6 @@ describe("useRenderedMessages assistant image echo dedup", () => {
         ]);
       });
       it("follows a moved picture across a steer in its own turn", () => {
-        const steer: ContentBlock = {
-          type: "steer",
-          blockId: "steer",
-          status: "completed",
-          timestamp: 103,
-          queueItemId: "queue",
-          messageId: "prompt",
-          mode: "safe_point",
-          sender: null,
-          content: CONTENT,
-        };
         const { result } = renderRenderedMessages({
           recordView,
           messages: [

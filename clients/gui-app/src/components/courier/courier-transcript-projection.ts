@@ -1,3 +1,4 @@
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import {
   isRecoveryReply,
   isReplyBubble,
@@ -1209,11 +1210,12 @@ function projectSegment(
     case "file_change":
       return segment.request === undefined ? [] : [segment];
     case "error":
-      return isSettledCardPart(row, segment.id) || isShownError(row, segment.id)
+      return isSettledCardPart(row, segmentKey(segment)) ||
+        isShownError(row, segmentKey(segment))
         ? [segment]
         : [];
     case "provider_notice":
-      return isShownNotice(row, segment.id) ? [segment] : [];
+      return isShownNotice(row, segment) ? [segment] : [];
     default:
       return [];
   }
@@ -1260,9 +1262,10 @@ function waitsForMessage(segment: MessageSegment): boolean {
  * (`shellGateUncheckedNotice`, block id `shell-gate-unchecked:<callId>`). A
  * safety warning, so it stays in the bot layout like a request card.
  */
-function isShownNotice(row: ChatMessage, segmentId: string): boolean {
+function isShownNotice(row: ChatMessage, segment: MessageSegment): boolean {
   return (
-    isSettledCardPart(row, segmentId) || isUncheckedCommandNotice(segmentId)
+    isSettledCardPart(row, segmentKey(segment)) ||
+    isUncheckedCommandNotice(segment.id)
   );
 }
 

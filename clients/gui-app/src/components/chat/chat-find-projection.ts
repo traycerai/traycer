@@ -616,7 +616,7 @@ function chatFindUnitsForMessage(
           return foldingCardUnits(card, rendering, []);
         }
         // Its failure holds its words.
-        if (item.segment.id === settled?.noticeId) return NO_UNITS;
+        if (segmentKey(item.segment) === settled?.noticeId) return NO_UNITS;
       }
       const units =
         settled !== null && item.kind === "segment"
@@ -1270,11 +1270,14 @@ function settledCardSearchUnits(
   settled: { readonly noticeId: string; readonly anchorId: string },
   reading: ChatFindUnitReading,
 ): ReadonlyArray<ChatFindUnit> {
-  if (segment.id === settled.anchorId) return [];
-  if (segment.id === settled.noticeId && segment.kind === "provider_notice") {
+  if (segmentKey(segment) === settled.anchorId) return [];
+  if (
+    segmentKey(segment) === settled.noticeId &&
+    segment.kind === "provider_notice"
+  ) {
     return compactUnits([
       chatFindUnit({
-        unitId: chatFindSegmentUnitId(segment.id),
+        unitId: chatFindSegmentUnitId(settled.noticeId),
         text: [segment.title, segment.message ?? ""].join(" "),
         owningChain: [],
       }),

@@ -1,11 +1,33 @@
 import type { TranscriptWindow } from "./transcript-window";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
-/** A list item belongs to a record. Its bare id is still the protocol address. */
-export function segmentKey(segment: MessageSegment): string {
-  return segment.sourceMessageId === undefined
-    ? segment.id
-    : `part:${JSON.stringify([segment.sourceMessageId, segment.kind, segment.id])}`;
+/** A protocol id is local to its source record. Only legacy segments lack one. */
+export type BlockKey = string & { readonly __blockKey: unique symbol };
+
+export function blockKey(
+  sourceMessageId: string | undefined,
+  block: string | Pick<MessageSegment, "id" | "kind">,
+): BlockKey {
+  if (typeof block === "string")
+    return (
+      sourceMessageId === undefined
+        ? block
+        : JSON.stringify([sourceMessageId, block])
+    ) as BlockKey;
+  // A command and its approval may share the same id within a record.
+  return (
+    sourceMessageId === undefined
+      ? block.id
+      : `part:${JSON.stringify([sourceMessageId, block.kind, block.id])}`
+  ) as BlockKey;
+}
+
+export function segmentBlockKey(segment: MessageSegment): BlockKey {
+  return blockKey(segment.sourceMessageId, segment.id);
+}
+
+export function segmentKey(segment: MessageSegment): BlockKey {
+  return blockKey(segment.sourceMessageId, segment);
 }
 
 /** For in-app navigation. A card can also be the target of a markdown echo. */
@@ -17,7 +39,7 @@ export function localBlockTarget(segment: MessageSegment): string {
 
 /** Local address for one generated card. Protocol and saved ids stay bare. */
 export function imageCardId(messageId: string, blockId: string): string {
-  return `image:${JSON.stringify([messageId, blockId])}`;
+  return `image:${blockKey(messageId, blockId)}`;
 }
 
 /** Local addresses must never reach durable open state or the host. */

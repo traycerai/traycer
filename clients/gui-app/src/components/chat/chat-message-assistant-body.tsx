@@ -190,7 +190,7 @@ import { SubagentSegment } from "./segments/subagent-segment";
 import { TextSegment } from "./segments/text-segment";
 import { TodoSegment } from "./segments/todo-segment";
 import { ToolSegment } from "./segments/tool-segment";
-import { distinctRenderKeys } from "./segment-render-keys";
+import { timelineRenderKeys } from "./segment-render-keys";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
 const COPIED_RESET_MS = 1600;
@@ -438,16 +438,7 @@ export function AssistantMessageBody({
   // it, so a hidden notice among them leaves each line drawn once. Only the
   // bot view's projection marks lines.
   const leadingLines = leadingLineCount(segments);
-  const timelineKeys = useMemo(
-    () =>
-      distinctRenderKeys(
-        timeline.map((item) => ({
-          id: item.kind === "segment" ? segmentKey(item.segment) : item.id,
-          kind: item.kind === "segment" ? item.segment.kind : item.kind,
-        })),
-      ),
-    [timeline],
-  );
+  const timelineKeys = useMemo(() => timelineRenderKeys(timeline), [timeline]);
   // The items THIS list item draws, with the keys the WHOLE turn assigned
   // them: `distinctRenderKeys` disambiguates across the turn, so slicing the
   // timeline before keying would let two parts mint the same key.
@@ -580,7 +571,7 @@ export function AssistantMessageBody({
                 />
               );
             }
-            const recovery = recoveryRoleOf(item.id, {
+            const recovery = recoveryRoleOf(segmentKey(item.segment), {
               manualRungAnchorId,
               turnId,
               settled,
@@ -751,7 +742,7 @@ function courierOwnItem(
     ),
   ];
   return (
-    <ChatBlockNavigationAnchor key={key} blockId={segment.id}>
+    <ChatBlockNavigationAnchor key={key} blockId={segment.id} segment={segment}>
       <FailureRun failures={failures} />
     </ChatBlockNavigationAnchor>
   );
@@ -805,6 +796,7 @@ function courierRequestItem(
   ) {
     const renderRequest: RenderProposalRequest = (request) => (
       <CourierRequestBubble
+        segment={segment}
         blockId={blockId}
         quotedBlockId={segment.id}
         text={request.subject}
@@ -885,6 +877,7 @@ function courierRequestItem(
   ) {
     return (
       <CourierRequestBubble
+        segment={segment}
         key={itemKey}
         blockId={blockId}
         quotedBlockId={segment.id}
@@ -900,6 +893,7 @@ function courierRequestItem(
   if (segment.kind === "interview") {
     return (
       <CourierRequestBubble
+        segment={segment}
         key={itemKey}
         blockId={blockId}
         quotedBlockId={segment.id}
@@ -924,6 +918,7 @@ function courierRequestItem(
  * it.
  */
 function CourierRequestBubble(props: {
+  readonly segment: MessageSegment;
   readonly blockId: string;
   readonly quotedBlockId: string;
   readonly text: string;
@@ -937,6 +932,7 @@ function CourierRequestBubble(props: {
     return (
       <ChatBlockNavigationAnchor
         blockId={props.blockId}
+        segment={props.segment}
         className="rounded-4xl"
       >
         {props.children}
@@ -950,6 +946,7 @@ function CourierRequestBubble(props: {
     >
       <ChatBlockNavigationAnchor
         blockId={props.blockId}
+        segment={props.segment}
         className={cn(
           "relative w-full rounded-4xl",
           // Give up the pointer margin before squeezing a request below
@@ -1066,7 +1063,11 @@ function CourierTextItem(props: CourierTextItemProps) {
   return post === undefined || !isBarePost(segment) ? (
     <CourierTextBubble {...props} />
   ) : (
-    <ChatBlockNavigationAnchor blockId={id} className="w-fit max-w-full">
+    <ChatBlockNavigationAnchor
+      blockId={id}
+      segment={segment}
+      className="w-fit max-w-full"
+    >
       <ConnectorPostMark blockId={segment.id} post={post} />
     </ChatBlockNavigationAnchor>
   );
@@ -1105,7 +1106,12 @@ function CourierTextBubble({
         scope={scope}
         author={scope.botName}
         more={[copyText]}
-        react={<CourierSendReactPicker blockId={segment.id} />}
+        react={
+          <CourierSendReactPicker
+            sourceMessageId={segment.sourceMessageId}
+            blockId={segment.id}
+          />
+        }
         edit={null}
         anchor={{
           messageId: segment.id,
@@ -1194,7 +1200,10 @@ function CourierTextBubble({
           segment={segment}
           inConversation={inConversation}
         />
-        <CourierSendReactions blockId={segment.id} />
+        <CourierSendReactions
+          sourceMessageId={segment.sourceMessageId}
+          blockId={segment.id}
+        />
         {scope === null ? null : (
           <CourierThreadChip
             scope={scope}
@@ -1343,7 +1352,8 @@ function lastSegmentDrawnOnItsOwn(
 ): MessageSegment | undefined {
   return segments.findLast(
     (segment) =>
-      segment.id !== absorbedNoticeId && !isWorkerSkillSegment(segment),
+      segmentKey(segment) !== absorbedNoticeId &&
+      !isWorkerSkillSegment(segment),
   );
 }
 
@@ -2396,6 +2406,7 @@ export function AssistantSegment({
           <ToolSegment
             id={segment.id}
             imageCardId={segment.imageCardId}
+            sourceMessageId={segment.sourceMessageId}
             toolName={segment.toolName}
             inputSummary={segment.inputSummary}
             inputDetail={segment.inputDetail}

@@ -38,6 +38,8 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
+  blockKey,
+  segmentBlockKey,
   isLocalBlockTarget,
   localBlockTarget,
   segmentBlockChildren,
@@ -98,6 +100,14 @@ function messageHoldingBlock(
   );
 }
 
+/** A protocol id alone cannot identify an occurrence in a record window. */
+function needsBlockLocator(
+  window: TranscriptWindow | null,
+  blockId: string,
+): boolean {
+  return window?.turns !== undefined && !isLocalBlockTarget(window, blockId);
+}
+
 /**
  * The held row a jump to a block lands on, or `null` for the host to say.
  *
@@ -112,6 +122,7 @@ export function heldRowOfBlock(
   blockId: string,
   transcriptWindow: TranscriptWindow | null,
 ): string | null {
+  if (needsBlockLocator(transcriptWindow, blockId)) return null;
   const owner = messageHoldingBlock(messages, blockId);
   if (owner === undefined) return null;
   const isHelperCard = owner.segments.some((segment) =>
@@ -351,7 +362,7 @@ function sentMessageAnchor(
     ) {
       candidates.push({
         messageId,
-        blockId: node.id,
+        blockId: localBlockTarget(node),
         distance: Math.abs(node.startedAt - target.timestamp),
       });
     }
@@ -392,20 +403,20 @@ export function landingOfJumpTarget(input: {
 }): LocatedRow | null {
   const { located, messages, target } = input;
   const landed = locatedLanding(located, messages);
-  if (target.kind === "block" && target.messageId !== undefined) {
-    return namedBlockLanding(
-      messages,
-      target.messageId,
-      target.blockId,
-      located.status === "missing" && located.cause === "absent",
-    );
-  }
-  if (target.kind === "block" && located.status === "found") {
-    const rowId =
-      landed?.rowId ??
-      input.transcriptWindow?.skeleton.at(located.ordinal)?.rowId;
-    const card = locatedBlock(messages, rowId, target.blockId);
-    if (card) return card;
+  if (target.kind === "block") {
+    const window = input.transcriptWindow;
+    if (
+      target.messageId !== undefined ||
+      needsBlockLocator(window, target.blockId)
+    )
+      return recordBlockLanding(messages, window, located, target);
+    if (located.status === "found") {
+      const rowId =
+        landed?.rowId ?? window?.skeleton.at(located.ordinal)?.rowId;
+      const card = locatedBlock(messages, rowId, target.blockId);
+      if (card && messageIdForBlock(messages, target.blockId) !== rowId)
+        return card;
+    }
   }
   const blockId =
     landingBlockIdForJumpTarget(messages, target) ?? landed?.blockId ?? null;
@@ -413,29 +424,54 @@ export function landingOfJumpTarget(input: {
   return rowId === null ? null : { rowId, blockId };
 }
 
+function recordBlockLanding(
+  messages: readonly ChatMessageModel[],
+  window: TranscriptWindow | null,
+  located: ChatLocateRowAnswer,
+  target: Extract<ChatTranscriptJumpTarget, { kind: "block" }>,
+): LocatedRow | null {
+  const { messageId, blockId } = target;
+  if (messageId !== undefined) {
+    const named = namedBlockLanding(
+      messages,
+      messageId,
+      blockId,
+      located.status === "missing" && located.cause === "absent",
+    );
+    // Until the named record loads, the locator names a message. Its answer
+    // cannot authorize a different record's card.
+    if (named || messageIdForTranscriptTarget(messages, messageId) === null)
+      return named;
+  }
+  if (window?.turns === undefined) return null;
+  return hostBlockLanding(messages, window, located, blockId);
+}
+
 // The record named by the link is preferred, but a later steer can
-// move the card to a sibling. Only an absent host answer releases the
-// message constraint. An unloaded record can still own its own copy.
+// move the card to a sibling. An unloaded record can still own its own
+// copy. Only definitive absence permits a fallback without a host row.
 function namedBlockLanding(
   messages: readonly ChatMessageModel[],
   messageId: string,
   blockId: string,
   absent: boolean,
 ): LocatedRow | null {
+  const key = blockKey(messageId, blockId);
   const named = messageIdForTranscriptTarget(messages, messageId);
   const turnId = messages.find((row) => row.id === named)?.turnId;
-  let sibling: LocatedRow | null = null;
-  let first: LocatedRow | null = null;
+  const candidates: LocatedRow[] = [];
+  const siblings: LocatedRow[] = [];
   for (const row of messages) {
     for (const segment of blocksIn(row.segments)) {
       if (segment.id !== blockId || !("sourceMessageId" in segment)) continue;
       const landing = { rowId: row.id, blockId: localBlockTarget(segment) };
-      if (segment.sourceMessageId === messageId) return landing;
-      if (turnId !== undefined && row.turnId === turnId) sibling ??= landing;
-      first ??= landing;
+      if (segmentBlockKey(segment) === key) return landing;
+      if (turnId !== undefined && row.turnId === turnId) siblings.push(landing);
+      candidates.push(landing);
     }
   }
-  return sibling ?? (absent ? first : null);
+  if (siblings.length === 1) return siblings[0];
+  return absent && candidates.length === 1 ? candidates[0] : null;
 }
 
 function* blocksIn(
@@ -447,14 +483,27 @@ function* blocksIn(
   }
 }
 
-// A host answer can disambiguate the same block id in two rows. An
-// unqualified link still uses the first occurrence, as on legacy windows.
+// An external reference has no record address. Resolve the protocol id
+// strictly within the row named by the host, even if another copy is hot.
+function hostBlockLanding(
+  messages: readonly ChatMessageModel[],
+  window: TranscriptWindow,
+  located: ChatLocateRowAnswer,
+  blockId: string,
+): LocatedRow | null {
+  if (located.status === "hidden") return located.row;
+  if (located.status !== "found") return null;
+  const rowId =
+    located.row?.rowId ?? window.skeleton.at(located.ordinal)?.rowId;
+  return locatedBlock(messages, rowId, blockId);
+}
+
 function locatedBlock(
   messages: readonly ChatMessageModel[],
   rowId: string | undefined,
   blockId: string,
 ): LocatedRow | null {
-  if (!rowId || messageIdForBlock(messages, blockId) === rowId) return null;
+  if (!rowId) return null;
   const row = messages.find((message) => message.id === rowId);
   for (const segment of blocksIn(row?.segments ?? [])) {
     if (segment.id === blockId && "sourceMessageId" in segment)
@@ -584,12 +633,22 @@ function personReplyAnchor(
     readonly text: string;
   }> = [];
   const visit = (rowId: string, node: SegmentBlockNode): void => {
-    const message =
-      "kind" in node && node.kind === "tool" ? personMessageOf(node) : null;
-    if (message !== null && message.reached) {
-      const text = message.text.trim();
-      if (text.length > 0) {
-        sends.push({ messageId: rowId, blockId: node.id, text });
+    if (
+      "kind" in node &&
+      node.kind === "tool" &&
+      (node.sourceMessageId === undefined ||
+        node.sourceMessageId === target.messageId)
+    ) {
+      const message = personMessageOf(node);
+      if (message !== null && message.reached) {
+        const text = message.text.trim();
+        if (text.length > 0) {
+          sends.push({
+            messageId: rowId,
+            blockId: localBlockTarget(node),
+            text,
+          });
+        }
       }
     }
     for (const child of segmentBlockChildren(node)) {
@@ -650,7 +709,7 @@ export function receiptAnchorBlockId(
       node.agentMessageReceipt !== null &&
       node.agentMessageReceipt.messageId === messageId
     ) {
-      return node.id;
+      return localBlockTarget(node);
     }
     for (const child of segmentBlockChildren(node)) {
       const found = visit(child);
@@ -702,7 +761,7 @@ function stampedRequestBlockId(
 ): string | null {
   const visit = (node: SegmentBlockNode): string | null => {
     if ("kind" in node && requestIdOfSegment(node) === requestId) {
-      return node.id;
+      return localBlockTarget(node);
     }
     for (const child of segmentBlockChildren(node)) {
       const found = visit(child);
@@ -794,7 +853,7 @@ export function planSegmentIdForApproval(
   for (const message of messages) {
     for (const segment of message.segments) {
       if (segment.kind === "plan" && segment.approvalId === approvalId) {
-        return segment.id;
+        return localBlockTarget(segment);
       }
     }
   }
@@ -1170,7 +1229,7 @@ export function buildReplyQuoteIndex(
       const send = node.agentMessageSend;
       if (send !== null) {
         sends.push({
-          blockId: node.id,
+          blockId: localBlockTarget(node),
           receiverAgentId: send.receiverAgentId,
           message: send.message,
           startedAt: node.startedAt,

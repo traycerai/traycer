@@ -1,3 +1,4 @@
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import type { RoutingSettledNotice } from "@/components/chat/fallback/routing-settled-card";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 
@@ -32,11 +33,11 @@ export function settledNoticeOnRow(
   const segment = segments.find(
     (candidate): candidate is ProviderNoticeMessageSegment =>
       candidate.kind === "provider_notice" &&
-      candidate.id === routingSettledNoticeId,
+      segmentKey(candidate) === routingSettledNoticeId,
   );
   if (segment === undefined || segment.receipt === null) return null;
   return {
-    id: segment.id,
+    id: routingSettledNoticeId,
     notice: {
       title: segment.title,
       message: segment.message,

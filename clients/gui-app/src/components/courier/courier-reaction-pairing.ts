@@ -232,11 +232,13 @@ function readRowReactionFacts(message: ChatMessageModel): RowReactionFacts {
       const reaction = personReactionOf(node);
       if (reaction !== null) drawn.push(reaction);
       if (personMessageOf(node)?.reached === true) {
-        const record = sendRecordIdOf(
-          message.persistentMessageId,
-          message.sendRecordIds,
-          node.id,
-        );
+        const record =
+          node.sourceMessageId ??
+          sendRecordIdOf(
+            message.persistentMessageId,
+            message.sendRecordIds,
+            node.id,
+          );
         if (record !== null) sendKeys.push(courierSendKey(record, node.id));
       }
     }

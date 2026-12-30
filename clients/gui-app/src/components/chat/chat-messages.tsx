@@ -453,7 +453,10 @@ import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
-import { segmentContainsBlockId } from "@/stores/chats/segment-block-ids";
+import {
+  localBlockTarget,
+  segmentContainsBlockId,
+} from "@/stores/chats/segment-block-ids";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 
 interface ChatMessagesProps {
@@ -2263,7 +2266,8 @@ function containersInTimeline(
     }
     if (item.kind !== "promoted_subagent") continue;
     const { segment } = item;
-    if (segment.id === blockId) return [];
+    if (segment.id === blockId || localBlockTarget(segment) === blockId)
+      return [];
     if (!segmentContainsBlockId(segment, blockId)) continue;
     return [
       // A turn draws its subagent under the item's id; a subagent's own

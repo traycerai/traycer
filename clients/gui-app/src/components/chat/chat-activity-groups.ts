@@ -1,4 +1,9 @@
 import {
+  blockKey,
+  segmentBlockKey,
+  segmentKey,
+} from "@/stores/chats/segment-block-ids";
+import {
   isWorkerSkillSegment,
   type WorkerSkillSegment,
 } from "@/components/chat/segments/worker-skills";
@@ -211,11 +216,15 @@ function buildChatActivityTimelineImpl(
   const deniedAttempts = deniedCommandAttemptIds(
     segments.map(commandAttemptEntryOf),
   );
-  const hasQuestionInterview = segments.some(
-    (segment) =>
-      segment.kind === "interview" &&
-      segment.toolName !== null &&
-      isKnownInterviewDisplayToolName(segment.toolName),
+  const questionRecords = new Set(
+    segments
+      .filter(
+        (segment) =>
+          segment.kind === "interview" &&
+          segment.toolName !== null &&
+          isKnownInterviewDisplayToolName(segment.toolName),
+      )
+      .map((segment) => segment.sourceMessageId),
   );
   const out: ChatActivityTimelineItem[] = [];
   let run: ActivityGroupDetailSegment[] = [];
@@ -257,7 +266,10 @@ function buildChatActivityTimelineImpl(
   };
 
   for (const segment of segments) {
-    if (deniedAttempts.has(segment.id) || isRepeatWaitingOnRequest(segment)) {
+    if (
+      deniedAttempts.has(segmentKey(segment)) ||
+      isRepeatWaitingOnRequest(segment)
+    ) {
       continue;
     }
     if (shouldSuppressInlineSegment(segment)) {
@@ -268,7 +280,7 @@ function buildChatActivityTimelineImpl(
       isSuppressedQuestionTool(
         segment,
         matchedQuestionToolIds,
-        hasQuestionInterview,
+        questionRecords.has(segment.sourceMessageId),
       )
     ) {
       continue;
@@ -767,7 +779,7 @@ function isActivitySegment(
 }
 
 function commandAttemptEntryOf(segment: MessageSegment): CommandAttemptEntry {
-  const { id } = segment;
+  const id = segmentKey(segment);
   if (segment.kind === "approval" && segment.decision?.approved === false) {
     const { toolName, inputSummary } = segment;
     return { id, kind: "deniedApproval", toolName, inputSummary };
@@ -807,7 +819,7 @@ function buildMatchedQuestionToolIds(
     const toolUseId = toolUseIdFromInterviewBlockId(segment.id);
     if (toolUseId === null) continue;
     if (ids === null) ids = new Set();
-    ids.add(toolUseId);
+    ids.add(blockKey(segment.sourceMessageId, toolUseId));
   }
   return ids ?? EMPTY_QUESTION_TOOL_IDS;
 }
@@ -820,7 +832,8 @@ function isSuppressedQuestionTool(
   return (
     segment.kind === "tool" &&
     isKnownInterviewDisplayToolName(segment.toolName) &&
-    (matchedQuestionToolIds.has(segment.id) || hasQuestionInterview)
+    (matchedQuestionToolIds.has(segmentBlockKey(segment)) ||
+      hasQuestionInterview)
   );
 }
 

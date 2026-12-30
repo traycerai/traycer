@@ -1,3 +1,4 @@
+import { localBlockTarget } from "@/stores/chats/segment-block-ids";
 import {
   courierFailuresOf,
   rowsFoldedIntoFailure,
@@ -54,7 +55,7 @@ function failureHolding(
       ? folded.some(({ id }) => id === messageId)
       : courierFailuresOf(drawn)?.some(
           ({ error, settled }) =>
-            error.id === blockId || settled?.id === blockId,
+            localBlockTarget(error) === blockId || settled?.id === blockId,
         );
-  return holds === true ? drawn.id : null;
+  return holds === true ? localBlockTarget(drawn) : null;
 }

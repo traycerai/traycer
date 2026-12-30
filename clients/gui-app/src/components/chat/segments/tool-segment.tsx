@@ -99,6 +99,7 @@ import {
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 
 interface ToolSegmentProps {
+  sourceMessageId?: string;
   imageCardId?: string;
   id: string;
   toolName: string;
@@ -1165,7 +1166,11 @@ function PersonMessageSegment(
     props.externalReply,
   );
   const settled = badgeState === "end-state" && endState === null;
-  const reactions = useCourierSendReactions(id);
+  const reactions = useCourierSendReactions(
+    props.sourceMessageId === undefined
+      ? id
+      : { blockId: id, sourceMessageId: props.sourceMessageId },
+  );
   return (
     <PersonMessageText
       message={send.message}

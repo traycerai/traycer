@@ -1,4 +1,3 @@
-import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { useMemo } from "react";
 import { useRegionGhost } from "@/components/layout-editor/use-layout-region";
 import { useRegionShown } from "@/lib/layout-overrides";
@@ -6,7 +5,7 @@ import { buildChatActivityTimeline } from "@/components/chat/chat-activity-group
 import { AssistantSegment } from "@/components/chat/chat-message-assistant-body";
 import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { ChatRowStreamingContext } from "@/components/chat/chat-row-turn-context";
-import { distinctRenderKeys } from "@/components/chat/segment-render-keys";
+import { timelineRenderKeys } from "@/components/chat/segment-render-keys";
 import { ThinkingTokensSourceContext } from "@/components/chat/thinking-tokens-source";
 import type {
   SubagentChildSegment,
@@ -55,16 +54,7 @@ export function SubagentConversation(props: SubagentConversationProps) {
       }),
     [entries, turnState, hideReasoning],
   );
-  const keys = useMemo(
-    () =>
-      distinctRenderKeys(
-        timeline.map((item) => ({
-          id: item.kind === "segment" ? segmentKey(item.segment) : item.id,
-          kind: item.kind === "segment" ? item.segment.kind : item.kind,
-        })),
-      ),
-    [timeline],
-  );
+  const keys = useMemo(() => timelineRenderKeys(timeline), [timeline]);
   if (timeline.length === 0) return null;
   return (
     // `useActiveThinkingTokensEstimate` reads the ACTIVE TURN's estimate, and
