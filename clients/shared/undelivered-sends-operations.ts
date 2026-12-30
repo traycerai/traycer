@@ -256,6 +256,12 @@ export function applyUndeliveredSendWrites(
         const current = next.get(write.key) ?? null;
         if (current === write.value) return "unchanged";
         if (!putMatches(current, write, judge)) return "conflict";
+        if (
+          current === null &&
+          write.key.startsWith(undeliveredSendRecordPrefix(PENDING_SENDS)) &&
+          landingSourceTaken(next, write.value)
+        )
+          return "conflict";
         return set(write.key, write.value);
       }
       case "put-retry": {
@@ -302,6 +308,39 @@ export function applyUndeliveredSendWrites(
       (key) => next.get(key) === UNDELIVERED_SEND_TOMBSTONE,
     ),
   };
+}
+
+/**
+ * Windows mint independent send ids. Arbitrate the draft itself in the
+ * same main-process write that publishes its first send, before either
+ * window can ask for a sandbox. A reload sees the same durable owner.
+ */
+function landingSourceTaken(
+  entries: ReadonlyMap<string, string>,
+  value: string,
+): boolean {
+  const send = parseRecord(value);
+  const source = asRecord(send?.landingSource);
+  if (
+    send?.epicConfirmed !== false ||
+    typeof send.userId !== "string" ||
+    typeof source?.draftId !== "string"
+  )
+    return false;
+  const prefix = undeliveredSendRecordPrefix(PENDING_SENDS);
+  for (const [key, text] of entries) {
+    if (!key.startsWith(prefix) || text === UNDELIVERED_SEND_TOMBSTONE)
+      continue;
+    const other = parseRecord(text);
+    if (other?.userId !== send.userId || other.delivery !== null) continue;
+    const held = asRecord(other.landingSource);
+    if (
+      held?.draftId === source.draftId &&
+      held.clearRevision === source.clearRevision
+    )
+      return true;
+  }
+  return false;
 }
 
 /**

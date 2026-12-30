@@ -861,6 +861,48 @@ describe("UndeliveredSendsStore", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
+  it("admits one landing send per account and draft across windows and reload", async () => {
+    const first = await launch();
+    const source = {
+      draftId: "draft",
+      windowId: "w1",
+      clearRevision: revisionOf(first),
+      ownershipEpoch: 1,
+    };
+    const initial = send("s1", { landingSource: source, epicConfirmed: false });
+    put(first, sendKey("s1"), initial, null);
+    const other = send("s2", {
+      landingSource: { ...source, windowId: "w2" },
+      epicConfirmed: false,
+    });
+    const submit = (process: Launch) =>
+      process.callAs("w2", {
+        kind: "write",
+        clearRevision: revisionOf(process),
+        writes: [
+          { kind: "put", key: sendKey("s2"), value: other, expected: null },
+        ],
+      });
+    expect(submit(first)).toMatchObject({ outcomes: ["conflict"] });
+    const reopened = await launch();
+    expect(submit(reopened)).toMatchObject({ outcomes: ["conflict"] });
+    expect(read(reopened, sendKey("s2"))).toBeNull();
+    expect(
+      put(
+        reopened,
+        sendKey("other"),
+        send("other", {
+          userId: "b",
+          landingSource: source,
+          epicConfirmed: false,
+        }),
+        null,
+      ),
+    ).toMatchObject({ outcomes: ["written"] });
+    put(reopened, sendKey("s1"), UNDELIVERED_TOMBSTONE, initial);
+    expect(submit(reopened)).toMatchObject({ outcomes: ["written"] });
+  });
+
   it("keeps an answered write across a relaunch", async () => {
     const first = await launch();
     const claimed = send("s1", { dispatch: { input: { chatId: "c" } } });
