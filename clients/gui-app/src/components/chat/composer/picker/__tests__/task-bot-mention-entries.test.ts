@@ -491,6 +491,7 @@ describe("taskBotMentionEntries entry shape", () => {
         parentId: null,
         updatedAt: 90,
         archived: false,
+        cloudRole: null,
       },
     ]);
   });
@@ -694,6 +695,7 @@ describe("chats only the cloud list has", () => {
         label: "Deploy",
         token: `chat:${EPIC_ID}/team-bot`,
         chatId: "team-bot",
+        cloudRole: "bot",
       },
     ]);
     expect(threads).toMatchObject([
@@ -702,6 +704,7 @@ describe("chats only the cloud list has", () => {
         description: "Deploy",
         chatId: "team-thread",
         parentId: "team-bot",
+        cloudRole: "thread",
       },
     ]);
   });
