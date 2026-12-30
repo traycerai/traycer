@@ -1245,8 +1245,9 @@ test.describe("message actions at the right", () => {
     }) => {
       await page.setViewportSize({ width: 1000, height: 768 });
       await page.goto(
-        `${fixture("chat-scroll-model")}?line=windowed&view=bots&question=${question}`,
+        `${fixture("chat-scroll-model")}?line=windowed&view=bots&question=${question}&messageButtons=beside`,
       );
+      await expectFixtureMessageButtonsPosition(page, "beside");
       await expect(page.getByTestId("chat-messages-scroll")).toBeVisible();
       await page.evaluate(() => window.__chatScrollProbe.askQuestion("q1"));
       const card = page.locator("[data-request-card]");
