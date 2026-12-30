@@ -286,7 +286,7 @@ export function CourierCapsule(props: {
     return () => {
       menus.disconnect();
       // A line removed with its menu open hands the pane back once it is gone.
-      queueMicrotask(markMenuOpen);
+      if (pane?.hasAttribute(MENU_OPEN)) queueMicrotask(markMenuOpen);
       stopFollowing();
       tracking.stop();
       line.removeEventListener("keydown", escape);

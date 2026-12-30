@@ -48,7 +48,10 @@ import {
 import { useCourierSkin } from "@/components/courier/courier-skin-context";
 import { CourierReactionChoices } from "@/components/courier/courier-reaction-choices";
 import { CourierFocusReactions } from "@/components/courier/courier-focus-menu";
-import { useCourierDotsMenu } from "@/components/courier/use-courier-action-room";
+import {
+  useCourierActionPopup,
+  useCourierDotsMenu,
+} from "@/components/courier/use-courier-action-room";
 import { useDotsSubmenu } from "@/components/courier/use-dots-submenu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
 import { scrollParent } from "@/components/courier/scroll-parent";
@@ -339,7 +342,7 @@ function CourierReactionRow(props: {
   const rowRef = useRef<HTMLDivElement>(null);
   const picked = useRef(false);
   const closing = useRef<RowClose>(null);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useCourierActionPopup(size);
   // The part of the conversation the row stays inside, found as it opens:
   // the list, so it flips under the button rather than covering the pane's
   // header, and keeps 8px from the list's edges.

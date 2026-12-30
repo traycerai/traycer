@@ -145,9 +145,20 @@ describe("an old chat once the person writes again", () => {
     expect(
       within(actions).queryByRole("button", { name: "Message actions" }),
     ).toBeNull();
+
+    fireEvent.click(
+      within(actions).getByRole("button", { name: "Message details" }),
+    );
+    expect(screen.getByTestId("courier-message-details")).not.toBeNull();
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "below" });
+    });
+    expect(screen.queryByTestId("courier-message-details")).toBeNull();
   });
 
-  it("uses Message actions when the measured action room is a narrow viewport", async () => {
+  it("releases the dots' space and restores direct actions on leaving Beside in a narrow viewport", async () => {
     setNarrowCourierLayout();
     setLegendListViewportSize(800, 700);
     useLayoutStore
@@ -166,6 +177,23 @@ describe("an old chat once the person writes again", () => {
         name: "Reply",
       }),
     ).toBeNull();
+
+    const transcript = bubbleRowNode.closest<HTMLElement>(
+      "[data-chat-transcript]",
+    );
+    if (transcript === null) throw new Error("the transcript is not drawn");
+    expect(transcript.style.getPropertyValue("--courier-dots-inset")).not.toBe(
+      "",
+    );
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "below" });
+    });
+    expect(transcript.style.getPropertyValue("--courier-dots-inset")).toBe("");
+    expect(
+      within(bubbleRowNode).getByRole("button", { name: "Reply" }),
+    ).not.toBeNull();
   });
 
   it("draws the old rows classic when opened: no bubble, and no thread action on them, while a bubble below offers one", async () => {

@@ -1,6 +1,7 @@
+import type { CourierActionSize } from "@/components/courier/use-courier-touch-line";
 import type { MessageButtonsPosition } from "@/lib/layout/layout-values";
 import { SHIPPED_DEFAULT_VALUES } from "@/lib/layout/layout-presets";
-import { createContext, use } from "react";
+import { createContext, use, useCallback, useState } from "react";
 import {
   CHAT_TURN_MINIMAP_EDGE_INSET_REM,
   CHAT_TURN_MINIMAP_HIT_STRIP_MAX_WIDTH,
@@ -54,12 +55,33 @@ export function courierActionRoom(input: {
 }
 
 /** One answer per conversation, including a side capsule that only fits the dots. */
-export const CourierActionPlacementContext = createContext<
-  MessageButtonsPosition | "dots"
->(SHIPPED_DEFAULT_VALUES.messageButtons.position);
+type ActionPlacement = MessageButtonsPosition | "dots";
+export const CourierActionPlacementContext = createContext<ActionPlacement>(
+  SHIPPED_DEFAULT_VALUES.messageButtons.position,
+);
 
-export function useCourierActionPlacement(): MessageButtonsPosition | "dots" {
+export function useCourierActionPlacement(): ActionPlacement {
   return use(CourierActionPlacementContext);
+}
+
+/** A popup belongs to the placement that opened it. Keep its trigger mounted
+ * when the buttons move so a focused key keeps its focus. */
+export function useCourierActionPopup(
+  size: CourierActionSize,
+): readonly [boolean, (next: boolean) => void] {
+  const position = useCourierActionPlacement();
+  const placement = size === "icon-sm-touch" ? "touch" : position;
+  const [openedAt, setOpenedAt] = useState<ActionPlacement | "touch" | null>(
+    null,
+  );
+  if (openedAt !== null && openedAt !== placement) setOpenedAt(null);
+  const setOpen = useCallback(
+    (next: boolean) => {
+      setOpenedAt(next ? placement : null);
+    },
+    [placement],
+  );
+  return [openedAt === placement, setOpen];
 }
 
 /**

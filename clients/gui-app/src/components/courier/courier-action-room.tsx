@@ -33,6 +33,9 @@ export function CourierActionRoom(props: {
   const listRef = useRef<HTMLDivElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
   const [buttonsFit, setButtonsFit] = useState(true);
+  // The pane can grow while the measuring node is gone. Reusing an old
+  // narrow result would unmount a focused button even when it still fits.
+  if (!measured && !buttonsFit) setButtonsFit(true);
   useLayoutEffect(() => {
     const list = listRef.current;
     const column = columnRef.current;
