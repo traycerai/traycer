@@ -1662,12 +1662,19 @@ function synthesizeStoredTeamDeclarative(
   };
 }
 
+// A host override is the effective definition. The native switch underneath
+// matters only when the host returns to Local. Keep a single executable
+// definition per provider and name, including for older move planners.
+export const HOST_OVERRIDE_NATIVE_ON = "host_override_over_native_on";
+export const HOST_OVERRIDE_NATIVE_OFF = "host_override_over_native_off";
+
 // ── Shared row collector for Local materialization (`keep`) & Team release (`depart`) ──
 
 function collectSourceSnapshotRows(
   rows: MoveRow[],
   d: HostEffectiveDeclarativeSettings,
   mode: "depart" | "keep",
+  providerConnectorKeys: ReadonlySet<string> | undefined,
   hostOs: HostOs,
   telemetryPathVersions: Readonly<Record<string, string | null>>,
 ): readonly string[] {
@@ -1740,32 +1747,63 @@ function collectSourceSnapshotRows(
     emitOs("shell", "shell", null, `Shell · ${s}`, s);
   }
 
+  // A shared definition can hide a native one. The review groups copies
+  // by name, so avoid saying the name disappears when a copy remains.
+  const retainedNames = new Set(
+    d.mcpServers.flatMap((s) =>
+      s.scope === "machine_only" &&
+      (s.sourceLabel !== "host_override" ||
+        providerConnectorKeys?.has(`${s.harnessId}:${s.name}`))
+        ? [s.name]
+        : [],
+    ),
+  );
   for (const s of [...d.mcpServers].sort(compareMcpServerByName)) {
     if (s.scope === "environment") {
+      if (retainedNames.has(s.name)) continue;
       const { label, state } = sharedItemDisplay(
         s.name,
         s.enabledByHarness,
         activeHarnesses,
       );
       emit("depart", "connector", `conn:${s.name}`, null, label, state);
-    } else {
-      if (
-        mode === "keep"
-          ? !activeSet.has(s.harnessId)
-          : s.sourceLabel !== "host_override"
-      )
-        continue;
-      emit(
-        s.sourceLabel === "host_override" ? "depart" : "keep",
-        "machine_connector",
-        `xconn:${s.harnessId}::${s.name}`,
-        s.harnessId,
-        mode === "depart"
+      continue;
+    }
+    const nativeEnabled =
+      s.sourceLabel === HOST_OVERRIDE_NATIVE_ON
+        ? true
+        : s.sourceLabel === HOST_OVERRIDE_NATIVE_OFF
+          ? false
+          : undefined;
+    const override =
+      s.sourceLabel === "host_override" || nativeEnabled !== undefined;
+    const imported =
+      providerConnectorKeys?.has(`${s.harnessId}:${s.name}`) === true;
+    const key = `xconn:${s.harnessId}::${s.name}`;
+    if (override && !imported) {
+      const label =
+        mode === "depart" || nativeEnabled !== undefined
           ? `${harnessName(s.harnessId)} · ${s.name}`
-          : s.enabled
-            ? s.name
-            : `${s.name} · Off`,
+          : s.name;
+      emit(
+        "depart",
+        "machine_connector",
+        key,
+        s.harnessId,
+        mode === "keep" && !s.enabled ? `${label} · Off` : label,
         onOff(s.enabled),
+      );
+      if (nativeEnabled === undefined) continue;
+    }
+    if (mode === "keep" && activeSet.has(s.harnessId)) {
+      const enabled = nativeEnabled ?? s.enabled;
+      emit(
+        "keep",
+        "machine_connector",
+        key,
+        s.harnessId,
+        enabled ? s.name : `${s.name} · Off`,
+        onOff(enabled),
       );
     }
   }
@@ -2052,6 +2090,7 @@ function planTeamToLocal(
       rows,
       effectiveSource,
       "depart",
+      context.providerConnectorKeys,
       context.sourceHostOs,
       telemetryPathVersions,
     );
@@ -2103,6 +2142,7 @@ function planPersonalToLocal(
     rows,
     sourceDeclarative,
     "keep",
+    context.providerConnectorKeys,
     context.sourceHostOs,
     telemetryPathVersions,
   );
@@ -2855,6 +2895,14 @@ function planToCloudEnvironment(
   }
   sourceMachineMcps.sort(compareMachineMcpServer);
   for (const e of sourceMachineMcps) {
+    // A native connector hidden by a shared one is relevant only on return
+    // to Local. Do not activate it as an override on another environment.
+    if (
+      context.sourceEnvironmentId !== null &&
+      e.sourceLabel === "native_config" &&
+      sourceEnvMcps.has(e.name)
+    )
+      continue;
     const key = `${e.harnessId}:${e.name}`;
     const fromProvider =
       e.sourceLabel === "native_config" ||
