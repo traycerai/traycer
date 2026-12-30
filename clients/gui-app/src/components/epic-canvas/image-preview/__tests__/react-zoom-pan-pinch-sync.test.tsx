@@ -181,53 +181,61 @@ describe("react-zoom-pan-pinch timing contract", () => {
     expect(reports.at(-1)?.state.scale).toBe(reportBeforeResize.state.scale);
   });
 
-  it("standalone Zoom In settles at an increased scale and stays there", () => {
-    vi.stubGlobal("ResizeObserver", ControllableResizeObserver);
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
-      function (this: HTMLElement) {
+  it.each([
+    { start: 25, button: "Zoom in", expected: 30 },
+    { start: 400, button: "Zoom out", expected: 327 },
+  ])(
+    "$button from $start% settles at $expected%",
+    ({ start, button, expected }) => {
+      vi.stubGlobal("ResizeObserver", ControllableResizeObserver);
+      vi.spyOn(
+        HTMLElement.prototype,
+        "getBoundingClientRect",
+      ).mockImplementation(function (this: HTMLElement) {
         if (this.classList.contains("image-preview-checkerboard")) {
           return new DOMRect(0, 0, 800, 600);
         }
         return new DOMRect();
-      },
-    );
+      });
 
-    const reports: Array<ImagePreviewTransformReport> = [];
-    render(
-      <ImagePreview
-        status="ready"
-        url="blob:animated"
-        meta={META}
-        servedFromCache={false}
-        fileName="photo.png"
-        compact={false}
-        gesturesEnabled
-        animationMs={200}
-        transformRef={null}
-        onTransformChange={(report) => reports.push(report)}
-        doubleClickOverride={null}
-        onDecodeError={null}
-        toolbarActions={null}
-        toolbarLabel={null}
-      />,
-    );
+      const reports: Array<ImagePreviewTransformReport> = [];
+      render(
+        <ImagePreview
+          status="ready"
+          url="blob:animated"
+          meta={META}
+          servedFromCache={false}
+          fileName="photo.png"
+          compact={false}
+          gesturesEnabled
+          animationMs={200}
+          transformRef={null}
+          onTransformChange={(report) => reports.push(report)}
+          doubleClickOverride={null}
+          onDecodeError={null}
+          toolbarActions={null}
+          toolbarLabel={null}
+        />,
+      );
 
-    const initialScale = reports.at(-1)?.state.scale;
-    if (initialScale === undefined) {
-      throw new Error("initial transform was not reported");
-    }
+      const level = screen.getByLabelText<HTMLInputElement>("Zoom level");
+      fireEvent.change(level, { target: { value: String(start) } });
+      fireEvent.keyDown(level, { key: "Enter" });
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(reports.at(-1)?.state.scale).toBe(start / 100);
 
-    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-    act(() => {
-      vi.advanceTimersByTime(300);
-    });
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(reports.at(-1)?.state.scale).toBe(expected / 100);
 
-    const finalScale = reports.at(-1)?.state.scale;
-    expect(finalScale).toBeGreaterThan(initialScale);
-
-    act(() => {
-      vi.advanceTimersByTime(100);
-    });
-    expect(reports.at(-1)?.state.scale).toBe(finalScale);
-  });
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(level.value).toBe(`${expected}%`);
+    },
+  );
 });

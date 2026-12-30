@@ -39,7 +39,7 @@ import {
   type ImagePreviewTransformState,
   type TransformOrigin,
 } from "./image-preview-transform";
-import { zoomInstanceTo } from "./zoom-instance-to";
+import { zoomInstanceByStep, zoomInstanceTo } from "./zoom-instance-to";
 
 export { DEFAULT_ANIMATION_MS };
 
@@ -412,14 +412,14 @@ export function ImagePreview(props: ImagePreviewProps) {
     const ref = transformRef.current;
     if (ref === null) return;
     pendingProgrammaticCountRef.current += 1;
-    void ref.zoomIn(ZOOM_STEP, animationMs);
+    zoomInstanceByStep(ref, "in", animationMs);
   }
 
   function handleZoomOut(): void {
     const ref = transformRef.current;
     if (ref === null) return;
     pendingProgrammaticCountRef.current += 1;
-    void ref.zoomOut(ZOOM_STEP, animationMs);
+    zoomInstanceByStep(ref, "out", animationMs);
   }
 
   function handleZoomTo(percent: number): void {

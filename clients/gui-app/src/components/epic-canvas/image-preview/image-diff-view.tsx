@@ -27,13 +27,12 @@ import {
 import { historyGestureOwnerAttribute } from "@/components/layout/shell/desktop-history-gesture-ownership";
 import { ImagePreview, type ImagePreviewStatus } from "./image-preview";
 import { fitInstance } from "./fit-instance";
-import { zoomInstanceTo } from "./zoom-instance-to";
+import { zoomInstanceByStep, zoomInstanceTo } from "./zoom-instance-to";
 import {
   clampPositionToVisibleBounds,
   MAX_SCALE,
   MIN_SCALE,
   SCALE_EPSILON,
-  ZOOM_STEP,
   type ImagePreviewTransformReport,
   type ImagePreviewTransformState,
 } from "./image-preview-transform";
@@ -440,10 +439,10 @@ export function ImageDiffView(props: ImageDiffViewProps): ReactNode {
     dualDispatch((instance) => void instance.centerView(1, 0));
   }, [dualDispatch]);
   const handleZoomIn = useCallback(() => {
-    dualDispatch((instance) => void instance.zoomIn(ZOOM_STEP, 0));
+    dualDispatch((instance) => zoomInstanceByStep(instance, "in", 0));
   }, [dualDispatch]);
   const handleZoomOut = useCallback(() => {
-    dualDispatch((instance) => void instance.zoomOut(ZOOM_STEP, 0));
+    dualDispatch((instance) => zoomInstanceByStep(instance, "out", 0));
   }, [dualDispatch]);
   const handleZoomTo = useCallback(
     (percent: number) => {
