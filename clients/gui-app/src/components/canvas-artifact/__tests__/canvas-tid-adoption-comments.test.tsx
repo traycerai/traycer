@@ -23,7 +23,10 @@ import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
-import { clearCommentEditorRegistryForTests } from "@/lib/comments/comment-editor-registry";
+import {
+  clearCommentEditorRegistryForTests,
+  requestAttachedCommentReveal,
+} from "@/lib/comments/comment-editor-registry";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useAnchorPositionsStore } from "@/stores/comments/anchor-positions-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
@@ -33,6 +36,7 @@ import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
 import { CanvasFrameEventsContext } from "../canvas-surface-context";
 import {
+  attachedElement,
   canvasElement,
   disposeBridges,
   realBridge,
@@ -378,7 +382,7 @@ describe("adopted board text after in-place tid insertion", () => {
   });
 });
 
-describe("the outline of a comment being written, with a thread opened in the tile", () => {
+describe("the outline of a comment being written, with a thread or an attached comment opened in the tile", () => {
   const selectedTid = (): string | null | undefined =>
     useCanvasSelectionStore.getState().selection?.element.tid;
 
@@ -449,6 +453,43 @@ describe("the outline of a comment being written, with a thread opened in the ti
     surface.returnToPane();
     await act(async () => {
       described.resolve(canvasElement({ tid: "existing" }));
+      await described.promise;
+    });
+
+    expect(selectedTid()).toBe("existing");
+    surface.dispose();
+  });
+
+  // A comment's chip has its element outlined outside comment mode too.
+  it("stays off after an attached comment is pressed until its element is described, which ends up selected", async () => {
+    const surface = await writing(false);
+    const attached = canvasElement({ tid: "existing" });
+    const described = createDeferred<CanvasElement | null>();
+    // Asked once to find the element, and again to select what was found.
+    const describe = vi
+      .spyOn(surface.host, "describeElement")
+      .mockResolvedValueOnce(attached)
+      .mockReturnValue(described.promise);
+    act(() =>
+      requestAttachedCommentReveal(
+        {
+          epicId: EPIC_ID,
+          artifactId: ARTIFACT_ID,
+          viewTabId: "tab-1",
+          tileInstanceId: "tile-1",
+        },
+        {
+          boardPath: BOARD,
+          element: attachedElement({ tid: "existing" }),
+          servedSha256: null,
+        },
+      ),
+    );
+    await waitFor(() => expect(describe).toHaveBeenCalledTimes(2));
+
+    surface.returnToPane();
+    await act(async () => {
+      described.resolve(attached);
       await described.promise;
     });
 

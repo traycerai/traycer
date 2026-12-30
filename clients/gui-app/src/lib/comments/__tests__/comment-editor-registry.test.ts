@@ -725,6 +725,16 @@ describe("watchReader", () => {
       run: () => openThreadIn("B"),
       acted: true,
     },
+    {
+      since: "an attached comment opened",
+      run: () =>
+        requestAttachedCommentReveal(PLACE, {
+          boardPath: "about.html",
+          element: attachedElement({}),
+          servedSha256: null,
+        }),
+      acted: true,
+    },
     { since: "a turn of what is on show", run: countTurn, acted: true },
     {
       since: "a turn taken back",

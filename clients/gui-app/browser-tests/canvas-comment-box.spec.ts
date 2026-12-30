@@ -1357,7 +1357,10 @@ test.describe("the box's label", () => {
     // The computer's refusal stands, so back there the next pick is asked for.
     await page.getByRole("button", { name: "Previous board" }).click();
     await expectSays(commentBox(page), IN_VIEW, SELECT_AGAIN);
-    await pickOnBoard(page, page, "A", "#unmarked");
+    // Outlined again with its board, it gets no second outline under the pointer.
+    await expectOutlined(page, "#unmarked");
+    const commented = await pointOnBoard(page, "A", "#unmarked");
+    await page.mouse.click(commented.x, commented.y);
 
     await expectSays(commentBox(page), IN_VIEW, null);
     await expect(field(page)).toHaveText(WORDS);
