@@ -129,6 +129,8 @@ declare global {
     /** Sets one row's height on its element, with no React commit. */
     __resizeRow?: (index: number, height: number) => void;
     __plainListLayout?: () => void;
+    __expireListLock?: () => void;
+    __publicOffsets?: number[];
     __cancelListCommand?: () => void;
     __measureRowNow?: (index: number, height: number) => void;
     __endMeasuredFrameInHeader?: () => Promise<{
@@ -775,6 +777,11 @@ export function Harness() {
       if (row === null) throw new Error(`row ${String(index)} is not mounted`);
       row.style.height = `${String(height)}px`;
     };
+    window.__expireListLock = () => {
+      const node = scrollerNode();
+      if (node === null) throw new Error("no scroller");
+      expireLock(node);
+    };
     window.__plainListLayout = () => {
       const node = scrollerNode();
       if (node === null) throw new Error("no scroller");
@@ -927,6 +934,9 @@ export function Harness() {
   return (
     <LegendList<Row>
       ref={listRef}
+      onScroll={(event) => {
+        window.__publicOffsets?.push(event.nativeEvent.contentOffset.y);
+      }}
       data={rows}
       keyExtractor={(row) => row.id}
       renderItem={({ item }) => (
