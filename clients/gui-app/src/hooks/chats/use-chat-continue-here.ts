@@ -8,10 +8,7 @@ import {
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
-import {
-  mayHaveReachedHost,
-  type HostRpcError,
-} from "@traycer-clients/shared/host-transport/host-messenger";
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import { hostAnswersNow } from "@/hooks/chats/use-chat-move-destinations";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -45,7 +42,8 @@ import { wakeSandboxOnPickAndReach } from "@/lib/sandboxes/sandbox-wake";
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
-import { captureMovedChatStaging } from "@/stores/worktree/worktree-intent-staging-store";
+import { clearMoveDestinationPick } from "@/stores/worktree/worktree-intent-staging-store";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicArtifactRef } from "@/stores/epics/canvas/types";
@@ -373,7 +371,6 @@ export function useChatMove(args: {
             press: variables.press,
             stay: { ownerHostId, ownerUserId, ownerEpoch },
             confirmed: answer.kind !== "accepted",
-            redirected: answer.kind === "refused",
           })
         ) {
           clearChatLiveMoveForOperation(epicId, chatId, variables.operationId);
@@ -476,7 +473,6 @@ export function useChatMove(args: {
           toastFromHostError(error, `Couldn't continue this ${noun} here.`);
         }
         failChatLiveMove({
-          outcomeUnknown: mayHaveReachedHost(error),
           epicId,
           chatId,
           operationId: variables.operationId,
@@ -494,11 +490,29 @@ export function useChatMove(args: {
   const start = useCallback(
     function sendMove() {
       if (targetHostId === null) return;
+      const ownerLookup = {
+        queryClient,
+        epicId,
+        chatId,
+        staleHostId: sourceHostId,
+        ownerUserId: undefined,
+        publicId: sourcePublicId,
+      };
+      // Another window can finish the move while this dialog or its retry
+      // stays open. Check before our own press makes the target look current.
+      const row = getOpenEpicRegistry().peek(epicId)?.store.getState().chats
+        .byId[chatId];
+      if (
+        targetHostId !== sourceHostId &&
+        row?.hostId !== targetHostId &&
+        resolveCurrentChatOwnerHostId(ownerLookup) !== targetHostId
+      ) {
+        clearMoveDestinationPick({ epicId, chatId, targetHostId });
+      }
       evictStaleNotVisibleChatSessions(epicId, chatId, targetHostId);
       // An id is sent once: a press after a lost answer is a new request.
       const operationId = crypto.randomUUID();
       const press = beginChatLiveMove({
-        onArrival: captureMovedChatStaging({ epicId, chatId, targetHostId }),
         epicId,
         chatId,
         operationId,
@@ -508,14 +522,7 @@ export function useChatMove(args: {
         ...movePreview(epicId, chatId, sourceHostId, sourceTileInstanceId),
         retry: sendMove,
       });
-      resolveCurrentChatOwnerHostId({
-        queryClient,
-        epicId,
-        chatId,
-        staleHostId: sourceHostId,
-        ownerUserId: undefined,
-        publicId: sourcePublicId,
-      });
+      resolveCurrentChatOwnerHostId(ownerLookup);
       setRejectedHost(null);
       mutate({
         operationId,

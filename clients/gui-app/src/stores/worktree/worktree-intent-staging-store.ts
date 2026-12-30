@@ -1968,36 +1968,27 @@ export function applyWorktreeStagingWrite(
   });
 }
 
-/** A choice left from a previous stay must not override the move on first send. */
-export function captureMovedChatStaging(input: {
+/** Discard only the destination choice observed when the move was requested. */
+export function clearMoveDestinationPick(input: {
   readonly epicId: string;
   readonly chatId: string;
   readonly targetHostId: string;
-}): (() => void) | null {
-  const key: WorktreeStagingKey = {
+}): void {
+  const slot = worktreeStagingKeyString({
     surface: "owner",
     hostId: input.targetHostId,
     epicId: input.epicId,
     ownerKind: "chat",
     ownerId: input.chatId,
-  };
-  const slot = worktreeStagingKeyString(key);
-  const observed = useWorktreeIntentStagingStore.getState();
-  if (observed.intentByKey[slot] === undefined) return null;
-  const release = guardedStagingSet(observed, slot, null, null);
-  const revision = stagedWorktreeIntentRevision(key);
-  const lifetime = captureAccountWriteLifetime();
-  return () => {
-    applyWorktreeStagingWrite(lifetime, () => {
-      if (stagedWorktreeIntentRevision(key) !== revision) return;
-      // Another window may have changed or consumed the pick during the move.
-      stageOperation(
-        release,
-        (state) => clearStagingSlots(state, [slot]),
-        null,
-      );
-    });
-  };
+  });
+  applyWorktreeStagingWrite(captureAccountWriteLifetime(), (observed) => {
+    if (observed.intentByKey[slot] === undefined) return;
+    stageOperation(
+      guardedStagingSet(observed, slot, null, null),
+      (state) => clearStagingSlots(state, [slot]),
+      null,
+    );
+  });
 }
 
 /**

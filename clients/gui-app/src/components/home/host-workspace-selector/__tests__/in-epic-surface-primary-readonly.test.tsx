@@ -56,7 +56,7 @@ import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-
 import { QUEUE_EDIT_FOLDERS_FIXED_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import {
-  captureMovedChatStaging,
+  clearMoveDestinationPick,
   openQueueEditStaging,
   queueEditStagingKey,
   useWorktreeIntentStagingStore,
@@ -1619,12 +1619,6 @@ it("shows the Local binding after returning to a computer and reloading", async 
   staging.getState().stageIntent(CHAT_STAGING_KEY, {
     entries: [{ ...newWorktreeIntent(path, "prior-branch"), isPrimary: true }],
   });
-  const arrive = captureMovedChatStaging({
-    chatId: CHAT_STAGING_KEY.ownerId,
-    epicId: CHAT_STAGING_KEY.epicId,
-    targetHostId: CHAT_STAGING_KEY.hostId,
-  });
-  if (!arrive) throw new Error("Expected the prior stay's pick");
   const view = renderBoundSurface("chat", true, null, {
     entries: [
       {
@@ -1636,7 +1630,13 @@ it("shows the Local binding after returning to a computer and reloading", async 
   const chip = () =>
     screen.getByTestId("workspace-summary-trigger").textContent;
   expect(chip()).toContain("prior-branch");
-  act(arrive);
+  act(() =>
+    clearMoveDestinationPick({
+      chatId: CHAT_STAGING_KEY.ownerId,
+      epicId: CHAT_STAGING_KEY.epicId,
+      targetHostId: CHAT_STAGING_KEY.hostId,
+    }),
+  );
   expect(chip()).toContain("main");
   await act(async () => {
     await staging.persist.rehydrate();
