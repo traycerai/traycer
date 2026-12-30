@@ -50,6 +50,7 @@ import {
   UNREAD_NAME_CLASS,
 } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { useUnreadReply } from "@/components/notifications/notification-indicator-context";
+import { cloudChatStartedByViewer } from "@/lib/chats/cloud-chat-view-ownership";
 import { LabelledStatusDot } from "@/components/notifications/status-dot";
 import {
   rowControlSize,
@@ -516,7 +517,9 @@ function TaskBotsList(
         const shown =
           threadFilter === "all"
             ? bot.threads
-            : bot.threads.filter((thread) => thread.isOwnedByViewer);
+            : bot.threads.filter((thread) =>
+                cloudChatStartedByViewer(thread, viewerId),
+              );
         return {
           rank: {
             rankKey: teammateBotRankKey(bot.chat.identity.chatId),
@@ -547,7 +550,7 @@ function TaskBotsList(
           ],
         };
       }),
-    [epicId, levels, open, tabId, teammateBots, threadFilter],
+    [epicId, levels, open, tabId, teammateBots, threadFilter, viewerId],
   );
   // This mounted list: the reorder line is drawn in the list under the
   // pointer only, though one task's list can be drawn twice in a view tab.
@@ -562,7 +565,9 @@ function TaskBotsList(
             const threads = threadsOfOwnBots
               .get(botId)
               ?.filter(
-                (thread) => threadFilter === "all" || thread.isOwnedByViewer,
+                (thread) =>
+                  threadFilter === "all" ||
+                  cloudChatStartedByViewer(thread, viewerId),
               );
             return threads === undefined || threads.length === 0
               ? block
@@ -589,6 +594,7 @@ function TaskBotsList(
       props.bots,
       threadFilter,
       threadsOfOwnBots,
+      viewerId,
     ],
   );
   const draftRows = useMemo(

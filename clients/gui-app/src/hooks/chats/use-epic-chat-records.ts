@@ -769,6 +769,8 @@ export function useEpicSyncChatRecords(
         chatId: row.chatId,
         ownerUserId: row.ownerUserId,
       },
+      creatorUserId:
+        row.starterUserId === "system" ? undefined : row.starterUserId,
       ownerHostId: row.originHostId,
       createdAt: row.createdAt,
       visibility: row.visibility,

@@ -41,6 +41,7 @@ import {
   type CourierActionLine,
 } from "@/components/courier/use-courier-touch-line";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -475,10 +476,11 @@ function CourierDotsMenuInView(props: {
 
 /**
  * An entry of a bubble's More: copying the bubble's text, with whether a copy
- * just landed.
+ * is still fetching what it carries and whether one just landed.
  */
 export interface CourierBubbleMoreEntry {
   readonly kind: "copy-text";
+  readonly copying: boolean;
   readonly copied: boolean;
   readonly onCopy: () => void;
 }
@@ -699,8 +701,9 @@ function soleEntryButton(entry: CourierBubbleMoreEntry): ReactNode {
 }
 
 /**
- * Copies the bubble's text, showing a check while the copy has just landed,
- * which a status beside it announces.
+ * Copies the bubble's text, showing a spinner while the copy fetches what it
+ * carries and a check once it has just landed, which a status beside it
+ * announces.
  */
 function CopyTextButton(props: {
   readonly entry: CourierBubbleMoreEntry;
@@ -708,16 +711,31 @@ function CopyTextButton(props: {
   return (
     <>
       <BubbleActionButton label="Copy text" onClick={props.entry.onCopy}>
-        {props.entry.copied ? (
-          <Check className="size-3.5" aria-hidden />
-        ) : (
-          <Copy className="size-3.5" aria-hidden />
-        )}
+        <CopyTextGlyph entry={props.entry} />
       </BubbleActionButton>
       <span className="sr-only" role="status">
         {props.entry.copied ? "Copied" : ""}
       </span>
     </>
+  );
+}
+
+function CopyTextGlyph(props: {
+  readonly entry: CourierBubbleMoreEntry;
+}): ReactNode {
+  if (props.entry.copying) {
+    return (
+      <AgentSpinningDots
+        className="size-3.5"
+        testId={undefined}
+        variant={undefined}
+      />
+    );
+  }
+  return props.entry.copied ? (
+    <Check className="size-3.5" aria-hidden />
+  ) : (
+    <Copy className="size-3.5" aria-hidden />
   );
 }
 

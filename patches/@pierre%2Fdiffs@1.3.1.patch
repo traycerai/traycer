@@ -29,10 +29,11 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  	#selections;
  	#matches;
  	#scrollingToLine;
-@@ -218,6 +222,46 @@
+@@ -217,6 +221,50 @@
+ 	}
  	getText() {
  		return this.#textDocument?.getText() ?? "";
- 	}
++	}
 +	// Only the attached editor can confirm the version the next keystroke will edit.
 +	refreshCleanFile(previous, next) {
 +		const doc = this.#textDocument;
@@ -66,17 +67,20 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
 +			try {
 +				paint(rollback, before);
 +			} catch {
++				// A half-applied cache must never be synced back into the restored file.
++				const renderer = this.#fileInstance.fileRenderer;
++				renderer.lineCache = void 0;
++				renderer.clearRenderCache();
 +				this.#fileInstance.rerender();
 +			}
 +			return "failed";
 +		}
 +		doc.commitReset();
 +		return doc.getText() === next;
-+	}
+ 	}
  	getState() {
  		const fileInstance = this.#fileInstance;
- 		return {
-@@ -669,6 +713,7 @@
+@@ -669,6 +717,7 @@
  		this.#lastAccessedCharX = void 0;
  	}
  	#resetState() {
@@ -84,7 +88,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		this.#setEditorActiveLineSafe(null);
  		this.#gutterWidthCache = void 0;
  		this.#contentWidthCache = void 0;
-@@ -740,6 +785,35 @@
+@@ -740,6 +789,35 @@
  			this.#contentHasFocus = false;
  			this.#shouldIgnoreSelectionChange = false;
  		};
@@ -120,7 +124,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		this.#globalEventDisposes = [
  			addEventListener(document, "focusin", (event) => {
  				if (!replacementFocusTargetIsContent(event)) cancelReplacementFocus();
-@@ -750,33 +824,11 @@
+@@ -750,33 +828,11 @@
  				capture: true,
  				passive: true
  			}),
@@ -157,7 +161,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  				this.#selectEventDisposes?.forEach((dispose) => dispose());
  				this.#selectEventDisposes = void 0;
  				if (this.#isGutterMouseDown) {
-@@ -832,6 +884,7 @@
+@@ -832,6 +888,7 @@
  			addEventListener(contentEl, "pointerdown", (e) => {
  				this.#canMountSelectionAction = true;
  				this.#suppressNativeSelectionSync = false;
@@ -165,7 +169,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  				if (e.pointerType !== "mouse") return;
  				if (this.#isDeletedLineTarget(e)) {
  					this.#setDeletedTextSelectionActive(true);
-@@ -860,6 +913,7 @@
+@@ -860,6 +917,7 @@
  							end: pos,
  							direction: 0
  						});
@@ -173,7 +177,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  					}
  					this.#shiftKeyPressed = true;
  				}
-@@ -1527,7 +1581,8 @@
+@@ -1527,7 +1585,8 @@
  		}
  		if (this.#selections !== void 0 || this.#matches !== void 0 || this.#markerRenderer !== void 0) {
  			this.#updateSelections(this.#selections ?? []);
@@ -183,7 +187,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		}
  		this.#markerRenderer?.removePopover();
  		this.#computeContentOffset(this.#contentElement);
-@@ -1816,6 +1871,7 @@
+@@ -1816,6 +1875,7 @@
  		];
  		try {
  			winSelection.setBaseAndExtent(anchorNode, clampDomOffset(anchorNode, anchorOffset), focusNode, clampDomOffset(focusNode, focusOffset));
@@ -191,7 +195,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		} catch (err) {
  			console.error("[diffs/editor] failed to update window selection:", err);
  		}
-@@ -2562,7 +2618,7 @@
+@@ -2562,7 +2622,7 @@
  	}
  	#applyChange(change, newSelections, newLineAnnotations, options) {
  		const fileRef = this.getFile();
@@ -200,7 +204,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (fileRef !== void 0 && onChange !== void 0) {
  			const lineAnnotations = newLineAnnotations ?? this.#lineAnnotations;
  			onChange(fileRef, lineAnnotations, {
-@@ -2597,8 +2653,19 @@
+@@ -2597,8 +2657,19 @@
  				} else shouldUpdateBuffer = true;
  			}
  		}
@@ -222,7 +226,7 @@ diff --git a/dist/editor/editor.js b/dist/editor/editor.js
  		if (newSelections !== void 0) {
  			this.#updateSelections(newSelections);
  			if (options?.skipFocus !== true) {
-@@ -2691,8 +2758,7 @@
+@@ -2691,8 +2762,7 @@
  		if (cachedY !== void 0) return cachedY;
  		const lineElement = this.#getLineElement(line);
  		if (lineElement === void 0) return -1;
