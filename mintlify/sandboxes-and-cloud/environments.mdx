@@ -4,7 +4,7 @@ description: "Choose whose settings a computer or sandbox uses, and where to put
 keywords: ['environment', 'personal', 'team', 'local', 'secrets', 'variables', 'roles', 'viewer', 'editor', 'admin']
 ---
 
-An **environment** is a set of settings that computers and sandboxes share: provider accounts, connectors, skills, permissions, variables and secrets. Set something up once in **Personal**, and it works on every computer and sandbox that runs Personal.
+An **environment** is a set of settings that computers and sandboxes share: provider accounts, connectors, skills, permissions, variables and secrets. Set something up once in **Personal**, and it works on every computer and sandbox that runs Personal. Some [secrets](#secrets) work only in sandboxes.
 
 ## Pick an environment
 
@@ -14,7 +14,7 @@ In **Settings**, use the picker at the top of the **Environment** group.
 |---|---|
 | **Personal** | Your own setup, shared by your computers and sandboxes that run Personal. |
 | A team | The team's setup. Changes affect everyone who uses the team's computers and sandboxes. |
-| **Local** | One computer's own settings. It has no **Connectors**, **Secrets**, **Sandboxes** or **Storage**. |
+| A computer under **Local** | That computer's own settings. It has no **Connectors**, **Secrets**, **Sandboxes** or **Storage**. A new computer starts here. |
 
 The picker only changes which settings you see. **Local** here has nothing to do with the **Local** choice for a folder, which means a bot works [in the folder itself](/concepts/worktrees).
 
@@ -36,13 +36,13 @@ To have a computer use Personal, [move it to Personal](/sandboxes-and-cloud/prof
 
 ## Variables
 
-Use **Variables & shells** for plain values, such as `NODE_ENV=test`. Choose **Add a variable**, enter the name and value, and save. The button names where it goes, such as **Save for Personal**.
+Use **Variables & shells** for plain values, such as `NODE_ENV=test`. Choose **Add a variable**, enter the name and value, and click the check mark. On a phone, the button names where it goes, such as **Save for Personal**.
 
 Anyone who can see the environment can read its variables. Use a secret for a token or password.
 
 ## Secrets
 
-Open **Secrets** in Personal or a team, and click **Add secret** or **Add a secret**. For a model provider's key, use **Providers** instead.
+In a team, only Admins and Editors can add secrets. Open **Secrets** in Personal or a team, and click **Add secret** or **Add a secret**. For a model provider's key, use **Providers** instead.
 
 What you do next depends on the form that opens:
 
@@ -56,7 +56,7 @@ What you do next depends on the form that opens:
 On a sandbox, a bot can use a secret without seeing its value. Still, give it a login with only the access it needs.
 
 <Warning>
-  Check the secret's entry to see whether computers receive its value. If they do, domain limits don't apply there, and anyone who can run work on a team computer can read it.
+  Computers can receive a secret's value too. The form says who can read it when you add or replace it, and a secret kept from computers is marked **Sandboxes only**. If computers receive it, domain limits don't apply there, and anyone who can run work on a team computer can read it.
 </Warning>
 
 If a credential leaks, revoke it at the service that issued it. Replacing it here isn't enough.
