@@ -1,10 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useRef, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import {
   GROUND_RESIZE_HANDLE_LINE_CLASS,
@@ -62,18 +56,18 @@ interface StripDragState {
  */
 export function SideStripResizeHandle(props: {
   readonly edge: EdgeSide;
+  /** The width the expanded strip draws at rest. */
+  readonly widthPx: number;
   readonly stripRef: RefObject<HTMLElement | null>;
   /** Eases the width change of the render it is called in. */
   readonly easeWidth: () => void;
   /** Ends any width easing synchronously, so the next width lands instantly. */
   readonly stopWidthEasing: () => void;
 }): ReactNode {
-  const { edge, stripRef, easeWidth, stopWidthEasing } = props;
-  const widthPx = useSideTabStripStore((state) => state.widthPx);
+  const { edge, widthPx, stripRef, easeWidth, stopWidthEasing } = props;
   const collapsed = useSideStripCollapsed();
   const dragRef = useRef<StripDragState | null>(null);
   const sign = edge === "right" ? -1 : 1;
-  const floorPx = useExpandedFloor(stripRef, collapsed);
 
   const sliderProps = usePointerDragCommit({
     axis: "horizontal",
@@ -115,11 +109,11 @@ export function SideStripResizeHandle(props: {
       dragRef.current = null;
       if (drag === null) return;
       stopWidthEasing();
-      // The width as rendered after the last frame, so a floor or cap the
-      // strip's own classes apply (including the 40vw cap) is what gets stored.
+      // The width as rendered after the last frame, so the 40vw cap the
+      // strip's own class applies is what gets stored.
       const renderedWidth = drag.strip.getBoundingClientRect().width;
       commitReleasedWidth(drag.latestWidth, renderedWidth);
-      settleStripWidth(drag.strip);
+      settleStripWidth(drag.strip, widthPx);
     },
     onDragCancel: () => {
       const drag = dragRef.current;
@@ -127,7 +121,7 @@ export function SideStripResizeHandle(props: {
       if (drag === null) return;
       stopWidthEasing();
       useSideTabStripStore.getState().setDragCollapsed(null);
-      settleStripWidth(drag.strip);
+      settleStripWidth(drag.strip, widthPx);
     },
     onReset: () => {
       const state = useSideTabStripStore.getState();
@@ -135,16 +129,14 @@ export function SideStripResizeHandle(props: {
       state.setCollapsed(false);
     },
     onKeyNudge: (direction) => {
-      nudgeWidth(direction === sign ? 1 : -1, stripRef.current);
+      nudgeWidth(widthPx, direction === sign ? 1 : -1);
     },
   });
 
   return (
     <div
       {...sliderProps}
-      aria-valuenow={
-        collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : Math.max(widthPx, floorPx)
-      }
+      aria-valuenow={collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : widthPx}
       aria-valuemin={SIDE_STRIP_RAIL_WIDTH_PX}
       aria-valuemax={SIDE_STRIP_MAX_WIDTH_PX}
       aria-valuetext={collapsed ? "Collapsed" : undefined}
@@ -203,68 +195,27 @@ function commitReleasedWidth(
  * Leaves the strip at the width its stored state renders. React skips a style
  * write whose value it rendered last, and after a crossing that is the drag's
  * layout's width, not the DOM's; so the width is written here rather than
- * handed back to an inline value React may never rewrite.
+ * handed back to an inline value React may never rewrite. `unresizedWidthPx` is
+ * the width of a strip the person has not resized.
  */
-function settleStripWidth(strip: HTMLElement): void {
-  const { collapsed, widthPx } = useSideTabStripStore.getState();
-  strip.style.width = `${collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : widthPx}px`;
-}
-
-/**
- * The narrowest the expanded strip draws: the minimum, or the strip's own
- * floor where its classes set a wider one (the title row's under the traffic
- * lights, which follows the interface size).
- */
-function expandedFloorOf(strip: HTMLElement): number {
-  const floor = Number.parseFloat(getComputedStyle(strip).minWidth);
-  return Number.isNaN(floor)
-    ? SIDE_STRIP_MIN_WIDTH_PX
-    : Math.max(SIDE_STRIP_MIN_WIDTH_PX, Math.ceil(floor));
-}
-
-/**
- * {@link expandedFloorOf} the strip, kept while it is expanded: the rail sets
- * a floor of its own. Measured again as the strip resizes, which a change of
- * interface size or of the traffic-light inset does to a strip at its floor.
- * Measured after layout effects: the strip is the handle's parent, and its
- * ref is attached only after the handle's own layout effects have run.
- */
-function useExpandedFloor(
-  stripRef: RefObject<HTMLElement | null>,
-  collapsed: boolean,
-): number {
-  const [floorPx, setFloorPx] = useState(SIDE_STRIP_MIN_WIDTH_PX);
-  useEffect(() => {
-    const strip = stripRef.current;
-    if (strip === null || collapsed) return;
-    const measure = (): void => {
-      setFloorPx(expandedFloorOf(strip));
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(strip);
-    return () => {
-      observer.disconnect();
-    };
-  }, [stripRef, collapsed]);
-  return floorPx;
+function settleStripWidth(strip: HTMLElement, unresizedWidthPx: number): void {
+  const { collapsed, resized, widthPx } = useSideTabStripStore.getState();
+  const expandedWidthPx = resized ? widthPx : unresizedWidthPx;
+  strip.style.width = `${collapsed ? SIDE_STRIP_RAIL_WIDTH_PX : expandedWidthPx}px`;
 }
 
 /**
  * One arrow press, `grow` already signed for the edge: from the rail a grow
- * expands; expanded, the width steps from the width the strip draws, never
- * under its floor, and a step below the floor collapses.
+ * expands; expanded, the width steps, and a step below the minimum collapses.
  */
-function nudgeWidth(grow: 1 | -1, strip: HTMLElement | null): void {
+function nudgeWidth(widthPx: number, grow: 1 | -1): void {
   const state = useSideTabStripStore.getState();
   if (state.collapsed) {
     if (grow === 1) state.setCollapsed(false);
     return;
   }
-  const floor =
-    strip === null ? SIDE_STRIP_MIN_WIDTH_PX : expandedFloorOf(strip);
-  const next = Math.max(state.widthPx, floor) + grow * KEYBOARD_RESIZE_STEP_PX;
-  if (next < floor) {
+  const next = widthPx + grow * KEYBOARD_RESIZE_STEP_PX;
+  if (next < SIDE_STRIP_MIN_WIDTH_PX) {
     state.setCollapsed(true);
     return;
   }
