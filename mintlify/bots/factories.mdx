@@ -12,13 +12,13 @@ A factory is made of the same parts as any other Task: bots, triggers, skills an
 
 <Steps>
   <Step title="Open a new Task">
-    Choose the computer and folders the work needs. The bot runs there, so pick a computer that stays on, or a [sandbox](/sandboxes-and-cloud/sandboxes).
+    Choose the computer and folders the work needs. The bot runs there, so pick a computer that stays on, or a [sandbox](/sandboxes-and-cloud/sandboxes). Triggers don't work on a computer in **Local**, so use one in **Personal** or a team.
   </Step>
   <Step title="Press Start a factory">
-    **Start a factory** is above the empty message box. It puts a starting message in the box. Nothing is sent yet.
+    **Start a factory** is above the empty message box. It puts a request in the box that asks the bot to look at your work and suggest what it could take over. Nothing is sent yet.
   </Step>
-  <Step title="Describe the job and send">
-    Name the job, what starts it, and where the result should go.
+  <Step title="Send it, or describe the job">
+    Send the request as it is, and the bot comes back with one or two jobs to pick from. If you already know the job, replace the sentence after the command with your own. Say what starts the job and where the result should go.
 
     > Build a factory for reviewing pull requests. When someone opens one in our checkout repository on GitHub, look for missing tests. Send the findings here and wait for me before posting a review.
   </Step>
@@ -39,11 +39,13 @@ Start with one job. Add another bot when you have a second job with different in
 
 Open **More** (…) beside the Task title and choose **Dashboard**. It shows what the Task delivered, what was revised, open defects and usage. See [Work items and the dashboard](/bots/work-items).
 
-To change what the dashboard shows, choose **Change dashboard** and describe it. An agent makes a preview, and nothing is saved until you choose **Keep**.
+To show something else on it, see [Change the dashboard](/bots/work-items#change-the-dashboard).
 
 ## List factories separately
 
-Right-click a Task in the task list and choose **Type** › **Factory**. The Task gets a factory badge. To list factories apart from other Tasks, open **View options** above the list and, under **Group by**, choose **Task / Factory**.
+A Task stays an ordinary Task until you set its type. Open [History](/concepts/history), right-click the Task and choose **Type** › **Factory**. On a phone, touch and hold the Task in the menu and choose **Factory** under **Type**. The Task gets a factory badge. If you can't choose **Factory**, the menu says why.
+
+To list factories apart from other Tasks, put the task list at the side on a computer. Open **View options** above it and, under **Group by**, choose **Task / Factory**.
 
 The type only changes how the Task is listed. It doesn't add triggers or start work.
 

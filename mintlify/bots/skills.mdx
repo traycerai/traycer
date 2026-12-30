@@ -16,13 +16,13 @@ Type `/` or `$` in the message box and pick a skill. A skill named `release-note
 
 > Save our checkout review checklist as a skill. Include how to run the tests, how to tell a flaky failure from a regression, and the format we use for findings.
 
-The new skill may need approval before agents can use it. Check **Needs approval** in **Settings › Skills**.
+By default, agents can use the new skill at once. To check new skills first, open **Settings › Skills** › **Sources** and set **New skills from agents start as** to **Supervised**. They then wait under **Needs approval**. In a team, an admin sets this.
 
 ## Add a skill yourself
 
 Open **Settings › Skills** for Personal or a team, and click **Add skill**.
 
-- **From your files.** Drop a skill folder, a `.zip` or a `SKILL.md`, or use **Choose file** or **Choose folder**. Set **Who gets it** and the mode, then click **Add**.
+- **From your files.** Drop a skill folder, a `.zip` or a `SKILL.md`, up to 12 MB, or use **Choose file** or **Choose folder**. Set **Who gets it** and the [mode](#choose-who-can-change-it), then click **Add**.
 - **From GitHub.** Under **From a repository**, enter `owner/repo` or a GitHub link and click **Find skills**. Then choose how to take them:
 
 | Choice | What happens |
@@ -30,11 +30,13 @@ Open **Settings › Skills** for Personal or a team, and click **Add skill**.
 | **Follow** | GitHub stays the source. Updates and new skills arrive by themselves. |
 | **Import** | You get copies to change in Traycer, and can still take GitHub's updates. |
 
-In a team, a member who isn't an admin sees **Ask to add**, and an admin decides.
+A link to a commit or a tag can only be imported, and gets no updates.
+
+In a team, only an admin can follow a repository or choose the mode. If the team's new skills wait for approval, other members see **Ask to add**, and an admin decides.
 
 ## Choose who gets it
 
-Open a skill and use **Who gets it**:
+Open a skill and use **Who gets it**. In a team, only an admin can change it.
 
 - **All your agents** in Personal, or all of a team's agents.
 - **A team and everyone's Personal**, which also reaches each member's own agents.
@@ -48,8 +50,8 @@ To see one bot's skills, open its **…** menu in **Bots** and choose **Skills**
 | --- | --- |
 | **Supervised** | Changes wait for approval. |
 | **Self-evolving** | Agents edit it at once. |
-| **Frozen** | Nobody can edit it. |
-| **Auto-update** | Follows GitHub. For an imported skill, changes made in Traycer wait for approval. |
+| **Frozen** | Nobody can edit it, and it takes no updates. |
+| **Auto-update** | Takes GitHub's updates by itself. If you follow the repository, agents can't edit the skill. If you imported it, changes made in Traycer wait for approval. |
 | **Auto-update, agents open PRs** | Follows GitHub. Agents suggest changes as pull requests. |
 
 The last one is only for repositories you follow where Traycer can open pull requests.
@@ -59,10 +61,27 @@ To stop agents from adding or editing any skills, open **Sources** and turn off 
 ## Approve a change
 
 1. In **Settings › Skills**, open **Needs approval**.
-2. Open the change and read it. **Review with an agent** opens a chat about it.
+2. Open the change and read it. **Review with an agent** writes a message about it for you to send.
 3. Choose **Approve** or **Decline**. In a team, an admin decides.
 
-If two changes to one skill are waiting, approving one drops the other. Use **Merge with an agent** to combine them.
+If two changes to one skill are waiting, approving one drops the other. To combine them, use **Merge with an agent**.
+
+The two agent buttons aren't in the phone app, and they need one of your own computers or sandboxes to be on.
+
+## Turn off, delete or restore a skill
+
+Open the skill in **Settings › Skills**.
+
+- **Turn off.** Use its switch. Agents stop using the skill until you turn it on again.
+- **Delete.** Click the bin.
+- **Go back to an earlier version.** Open the skill's **History**, pick a version and choose **Restore this version**.
+- **Bring back a deleted skill.** Open the **History** tab on the **Skills** page, open the deletion and choose **Restore**.
+
+Delete or restore a skill you follow on GitHub in its repository.
+
+To stop following a repository, open **Sources**, then the repository's **…** menu, and choose **Stop following…**. You can keep a copy of its skills or delete them.
+
+Skills marked **Traycer built-in** come with Traycer. You can turn them off but not delete them.
 
 ## Skills already on your computer
 

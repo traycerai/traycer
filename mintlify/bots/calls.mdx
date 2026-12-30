@@ -4,7 +4,7 @@ description: "Talk to a bot out loud, hear its replies, and answer its questions
 keywords: ["voice", "call", "phone", "captions", "microphone"]
 ---
 
-A call is a spoken version of the chat you're in. What you say is sent to the bot as a message, and the bot's reply is read aloud. You can call a bot or one of its threads. Workers don't take calls.
+A call is a spoken version of the chat you're in. What you say is sent to the bot as a message, and the bot's reply is read aloud. You can call a bot or one of its threads, on a computer or in the phone app. Workers don't take calls.
 
 ## Start a call
 
@@ -20,7 +20,9 @@ A call is a spoken version of the chat you're in. What you say is sent to the bo
   </Step>
 </Steps>
 
-If there's no phone button, calls aren't available for that chat or for your Traycer server right now.
+You can also start a Task with a call: click **Call** beside **Send** on the new Task screen. If you typed something first, it's sent as the first message.
+
+On a phone, pull up the one-line message box to see the phone button. If there still isn't one, calls aren't available right now, the bot's computer needs an [update](/settings/host), or **Call** is hidden in your [layout](/settings/appearance#layout).
 
 ## During a call
 
@@ -30,7 +32,9 @@ If there's no phone button, calls aren't available for that chat or for your Tra
 | Type instead | Use the message box as usual. It stays open during the call. |
 | Stop being heard | Press **Mute**. |
 | Go somewhere else in the app | Keep working. The call stays in the app's header, with **Mute** and **End**. Click the bot's name there to return to the chat. |
-| Hang up | Press **End**, or say only "hang up", "end call", "goodbye" or "bye". |
+| Hang up | Press **End**, or say only "hang up", "end call", "end the call", "goodbye" or "bye". |
+
+You can talk over the voice to interrupt it. Dictation is off during a call.
 
 Hanging up doesn't stop the bot. It finishes what it was doing, and the conversation stays in the chat.
 
@@ -38,13 +42,15 @@ Hanging up doesn't stop the bot. It finishes what it was doing, and the conversa
 
 When the bot asks a question or needs an approval, the call reads it aloud and waits for your answer. For an approval you'll hear "Allow or deny?", then your answer is read back for you to confirm before it's sent. The same card is on screen, so you can answer there instead.
 
-Some cards are only announced, and you answer them on screen: requests for a secret, and questions or approvals too long to read aloud. If a command isn't plain enough to say, you hear what it's for and that the full command is on screen. Read it before you allow it.
+A card that was already open when you called isn't read until you ask, "What's waiting for me?"
+
+The voice reads only the start of a long card and tells you there's more on screen. Requests for a secret, and questions with more than 20 options, are only announced, and you answer them on screen. If a command isn't plain enough to say, you hear what it's for and that the full command is on screen. Read it before you allow it. In a call with Tracy, you may have to answer such a command on screen.
 
 See [Approvals and questions](/bots/approvals-and-questions).
 
 ## What it costs
 
-Calls use credits from your personal account for as long as they're on, including while you're muted or waiting for a reply. A call shorter than 15 seconds is charged as 15 seconds. The bot's own work is billed the way it is in chat. If you run out of credits, the call ends.
+Calls use credits from your personal account for as long as they're on, including while you're muted or waiting for a reply. A call shorter than 15 seconds is charged as 15 seconds. Working out your spoken answer to a card also uses a small amount of credits. The bot's own work is billed the way it is in chat. If you run out of credits, the call ends.
 
 ## Change the voice
 

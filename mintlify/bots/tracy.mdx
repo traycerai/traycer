@@ -12,7 +12,7 @@ Tracy is your own assistant across your Tasks. Ask for something, and Tracy star
 2. Under **Beta**, turn on **Tracy**.
 3. Click **Tracy** in the task list. On a phone, it's in the menu.
 
-Tracy needs a connected computer of your own. It isn't available on a team's computer. Turning Tracy off closes its tab and removes it from the list. Your conversation is kept.
+Tracy needs a connected computer of your own. It isn't available on a team's computer. The switch applies to the device you're on. Turning Tracy off closes its tab and removes it from the list. Your conversation is kept, and so are [Tracy's triggers](#let-tracy-follow-your-tasks). Pause those first if you want Tracy to stop working.
 
 ## What to ask
 
@@ -27,15 +27,25 @@ Tracy can:
 - Start a Task with a brief, or add a bot to one.
 - Find your Tasks, read their chats and message their bots.
 - Check a finished result against what you asked for.
-- Delete Tasks it started, once they're finished or abandoned.
+- Go through the approvals and questions waiting for you, and send the answers you give.
+- Delete Tasks it started that are still your own, once they're finished or abandoned.
 
-Tracy doesn't build anything in its own chat, which has no folders. It also doesn't answer approvals or questions for you. It tells you what is waiting and where.
+Tracy doesn't build anything in its own chat, which has no folders.
 
-A message Tracy sends to a team's bot can be held for that team's review.
+A message Tracy sends to a team's bot goes through that team's [message review](/settings#message-review) before the bot gets it.
+
+## Answer what's waiting
+
+Ask Tracy what is waiting for you. It goes through the open approvals and questions in your Tasks one at a time, and sends only the answer you give. It skips requests you dismissed unless you ask for them.
+
+- **Approvals.** Tracy can deny one, or allow it once. Before anything is allowed, you see the original request and confirm it. To allow something for longer, use the card in its Task.
+- **On screen only.** You enter secrets, and answer some questions and approvals, on their own card. Tracy tells you which Task it's in.
+
+If the bot's computer needs a Traycer update, answer in the Task instead.
 
 ## Let Tracy follow your Tasks
 
-Traycer's notifications reach Tracy only after you allow it. When Tracy proposes a trigger for them, choose **Allow** or **Not now** on the card. After you allow one, Tracy can add and change these triggers without asking. To pause or remove them, open Tracy's **Edit bot** › **Triggers**.
+Traycer's notifications reach Tracy only after you allow it. When Tracy proposes a trigger for them, choose **Allow** or **Not now** on the card. After you allow one, Tracy can add and change these triggers without asking. To change one, ask Tracy. To pause or remove them, click the avatar above Tracy's chat, choose **Edit bot** and open **Triggers**.
 
 ## Mention Tracy in another Task
 
@@ -48,7 +58,7 @@ Type `@` in a Task's message box and pick **Tracy**. Tracy appears only in perso
 | Where it works | Across your Tasks | In one Task |
 | How many | One per person | As many as you add |
 | Threads | One chat, no threads | Yes |
-| Rename, archive or delete | No | Yes |
+| Archive or delete | No | Yes |
 
 Like other bots, Tracy can start [workers](/bots/threads-and-workers#ask-for-a-worker), and you can [call it](/bots/calls).
 

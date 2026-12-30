@@ -16,24 +16,30 @@ If the bot's computer is in **Local**, its owner has to move it to **Personal** 
     > When someone opens a pull request in our checkout repository on GitHub, review it for missing tests. Send the findings here and wait for me before posting a review.
   </Step>
   <Step title="Review the proposal">
-    Check the account, event and scope on the card, and what it allows for future events. Click **Connect** if the service isn't set up. Then choose **Allow** or **Not now**.
+    Check the account, the event and what the bot will do. Click **Connect** if the service isn't set up. Then choose **Allow** or **Not now**.
   </Step>
   <Step title="Check where events go">
-    Open **Edit bot** › **Triggers**. If the trigger shows **Goes to**, events go to that thread or worker instead of the bot's main chat. Click the name to open it.
+    Open **Edit bot** › **Triggers**. If the trigger's row names a thread or worker, events go there instead of the bot's main chat.
   </Step>
 </Steps>
 
 ## Add a trigger by hand
 
-In **Edit bot** › **Triggers**, click **Add by hand**. Choose the service and account, pick the events and places to watch, set any filters, and click **Save**.
+In **Edit bot** › **Triggers**, click **Add by hand**. Choose the service and account, pick the events and places to watch, set any filters, and click **Save**. A [webhook](/connectors/webhook) or [PagerDuty](/connectors/pagerduty) trigger is added as soon as you choose it, without **Save**.
 
-You need edit access to the Task and to the bot's environment. For a team, ask an admin.
+You need edit access to the Task and to the bot's environment. If you don't have it in a team, ask a team admin.
+
+## When a trigger fires
+
+The event arrives as a message in the bot's chat, and the bot starts work. If the bot is already working, it gets the event during that work or right after it. If its computer is off, the event waits until the computer is back. A webhook request waits up to 7 days.
 
 ## Pause, change or remove a trigger
 
 - **Pause.** Turn off the trigger's switch. The row shows **Paused**.
 - **Change.** Click the pencil.
-- **Remove.** Click the trash icon. **Undo** stays on the row for a while. Removing a [webhook](/connectors/webhook) can't be undone.
+- **Remove.** Click the trash icon. You can still press **Undo** on the row until you close **Edit bot**.
+
+To change a webhook, open its row. To remove it, open its **…** menu and choose **Remove**. You can't undo that.
 
 **Without asking** lists changes the bot may make on its own. Choose **Ask again** to require approval next time. This doesn't stop triggers that already exist.
 
@@ -46,3 +52,5 @@ Open **Background** above the message box to see the **Scheduled job**, its sche
 <Warning>
   Scheduled jobs last only as long as the session. They stop ten minutes after the last real activity, though a job already running then finishes first. For work that has to keep starting on its own, use a trigger.
 </Warning>
+
+No trigger starts a bot at a set time. If you need one, have a scheduler you already use send a request to the bot's [webhook](/connectors/webhook).
