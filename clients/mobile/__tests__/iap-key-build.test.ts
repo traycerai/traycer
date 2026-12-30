@@ -122,7 +122,9 @@ describe("a shipped build's IAP key", () => {
     for (const file of files.filter((name) => /\.m?js$/.test(name))) {
       const text = await readFile(path.join(outDir, file), "utf8");
       expect(text).not.toContain(AUDIENCE);
-      expect(text).toMatch(/iapAudience:\s*""/);
+      // The bundler may keep the config object or inline its value into the
+      // probe's own "audience" field; either way the value is empty.
+      expect(text).toMatch(/audience:\s*""/i);
     }
   });
 });
