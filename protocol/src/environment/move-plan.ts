@@ -1799,20 +1799,23 @@ function collectSourceSnapshotRows(
       ),
     );
   };
-  // A shared connector and a host override can have the same name on one provider.
-  const departingConnectors = new Set<string>();
+  const hostSwitches = new Map<string, Record<string, boolean>>();
+  for (const s of d.mcpServers) {
+    if (s.scope !== "machine_only" || s.sourceLabel !== "host_override")
+      continue;
+    const switches = hostSwitches.get(s.name) ?? {};
+    switches[s.harnessId] = s.enabled;
+    hostSwitches.set(s.name, switches);
+  }
   const departConnector = (
     id: string,
     name: string,
     enabled: boolean,
   ): void => {
-    const key = `xconn:${id}::${name}`;
-    if (departingConnectors.has(key)) return;
-    departingConnectors.add(key);
     emit(
       "depart",
       "machine_connector",
-      key,
+      `xconn:${id}::${name}`,
       id,
       mode === "depart"
         ? `${harnessName(id)} · ${name}`
@@ -1830,6 +1833,7 @@ function collectSourceSnapshotRows(
         Object.hasOwn(s.enabledByHarness, id),
       );
       if (known.length === 0) continue;
+      const overrides = hostSwitches.get(s.name);
       // When the name survives, only providers losing an active connection
       // belong in Removed. Otherwise retain the shared switch summary.
       const retained = new Set(
@@ -1837,7 +1841,7 @@ function collectSourceSnapshotRows(
       );
       if (retained.size > 0) {
         for (const id of known) {
-          if (!activeSet.has(id)) continue;
+          if (!activeSet.has(id) || overrides?.[id] !== undefined) continue;
           if (retained.has(id)) {
             if (mode === "keep")
               effectiveSwitches.set(`${id}:${s.name}`, s.enabledByHarness[id]);
@@ -1848,7 +1852,7 @@ function collectSourceSnapshotRows(
       } else {
         const { label, state } = sharedItemDisplay(
           s.name,
-          s.enabledByHarness,
+          { ...s.enabledByHarness, ...overrides },
           known,
         );
         emit("depart", "connector", `conn:${s.name}`, null, label, state);

@@ -1467,6 +1467,85 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
     }
   });
 
+  it.each([
+    { hostEnabled: false, hasNativeCopy: true },
+    { hostEnabled: true, hasNativeCopy: true },
+    { hostEnabled: false, hasNativeCopy: false },
+    { hostEnabled: true, hasNativeCopy: false },
+  ])(
+    "uses the Codex override ($hostEnabled) for departures with Claude native copy $hasNativeCopy",
+    ({ hostEnabled, hasNativeCopy }) => {
+      for (const direction of ["personal_to_local", "team_to_local"] as const) {
+        const team = direction === "team_to_local";
+        const environmentId = team ? "env-team" : "env-personal";
+        const teamId = team ? "team-a" : null;
+        const source = makeHostSnapshot(
+          {
+            providerEnabled: { claude: true, codex: true },
+            mcpServers: [
+              {
+                scope: "environment",
+                name: "docs",
+                transport: "stdio",
+                command: "fixture",
+                enabledByHarness: { claude: true, codex: !hostEnabled },
+              },
+              {
+                scope: "machine_only",
+                harnessId: "codex",
+                name: "docs",
+                sourceLabel: "host_override",
+                transport: "stdio",
+                command: "fixture-host",
+                enabled: hostEnabled,
+              },
+            ],
+          },
+          {
+            nativeMcpServers: {
+              claude: hasNativeCopy ? { docs: true } : {},
+              codex: {},
+            },
+          },
+          {
+            hostId: "host-1",
+            hostOs: "linux",
+            bindingKind: team ? "team" : "personal",
+            environmentId,
+            teamId,
+            sharingGeneration: 1,
+          },
+        );
+        const plan = parsePlan(
+          computeMovePlan(
+            source,
+            null,
+            makeContext({
+              direction,
+              sourceEnvironmentId: environmentId,
+              sourceTeamId: teamId,
+            }),
+          ),
+        );
+        const departures = plan.rows.filter(
+          (row) =>
+            row.category === "depart" &&
+            (row.settingKind === "connector" ||
+              row.settingKind === "machine_connector"),
+        );
+        expect(
+          departures.map(({ key, before }) => [key, before]),
+          direction,
+        ).toEqual([
+          ...(hasNativeCopy
+            ? []
+            : [["conn:docs", hostEnabled ? "On" : "Off for Codex"]]),
+          ["xconn:codex::docs", hostEnabled ? "On" : "Off"],
+        ]);
+      }
+    },
+  );
+
   it("uses active native names to suppress shared connectors and never keeps connectors on Team departure", () => {
     const snapshot = makeHostSnapshot(
       {

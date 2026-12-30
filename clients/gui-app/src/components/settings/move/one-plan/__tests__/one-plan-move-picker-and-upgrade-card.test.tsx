@@ -714,16 +714,25 @@ describe("Move review", () => {
       declarative: {
         providerEnabled: { claude: true, codex: true },
         mcpServers: [
-          {
-            scope: "environment",
-            name: "shared-c",
-            transport: "stdio",
-            command: "shared-c",
+          ...["shared-c", "disabled-c"].map((name) => ({
+            scope: "environment" as const,
+            name,
+            transport: "stdio" as const,
+            command: name,
             enabledByHarness: { claude: true, codex: true },
+          })),
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            name: "disabled-c",
+            transport: "stdio",
+            command: "disabled-c",
+            enabled: false,
+            sourceLabel: "host_override",
           },
         ],
       },
-      nativeMcpServers: { codex: { "shared-c": true } },
+      nativeMcpServers: { codex: { "shared-c": true, "disabled-c": true } },
     });
     const plan = buildServerMovePlanResponse({
       planIndex: 1,
@@ -755,12 +764,22 @@ describe("Move review", () => {
     expect(removed).toMatchObject({
       kind: "depart",
       groups: [
-        { id: "claude", title: "Claude Code", connectors: ["shared-c"] },
+        {
+          id: "claude",
+          title: "Claude Code",
+          connectors: ["shared-c", "disabled-c (off)"],
+        },
       ],
     });
     expect(kept).toMatchObject({
       kind: "keep",
-      groups: [{ id: "codex", title: "Codex", connectors: ["shared-c"] }],
+      groups: [
+        {
+          id: "codex",
+          title: "Codex",
+          connectors: ["disabled-c", "shared-c"],
+        },
+      ],
     });
   });
 
