@@ -7,7 +7,9 @@ Add a workstation or build box as a host, and you can run bots on it from this w
 
 ## Add a host
 
-On this computer, open **Settings › Hosts** and click **Add a host**. The dialog lists the commands to run on the other computer:
+If the other computer has Traycer Desktop, just sign in there with the same account. It adds itself as a host.
+
+Otherwise, use the Traycer CLI. On this computer, open **Settings**, pick **Personal** at the top of the **Environment** group, open **Hosts** and click **Add a host**. The button isn't shown while a local computer is picked. The dialog lists the commands to run on the other computer:
 
 <Steps>
   <Step title="Install the Traycer CLI">
@@ -26,7 +28,7 @@ On this computer, open **Settings › Hosts** and click **Add a host**. The dial
     traycer login
     ```
 
-    Open the link on any device, enter the code, and approve the sign-in.
+    Open the link on any device, enter the code, and approve the sign-in. Use the same Traycer account as on this computer.
   </Step>
   <Step title="Install and start the host">
     ```bash
@@ -46,8 +48,12 @@ The dialog shows the host when it joins your account:
 
 If the host doesn't start or connect, run `traycer host doctor` on that computer. On Linux, the host needs systemd. See [Doctor](/reference/troubleshooting#doctor).
 
+The other computer must stay on, with its host running, for its bots to work.
+
+A new host starts with its own settings. To share your provider accounts and settings with it, [move it to Personal](/sandboxes-and-cloud/profile-sync#move-a-computer-to-personal).
+
 To run a bot there, choose it in the computer picker when you start a Task. See [Work across two machines](/guides/work-across-machines).
 
 ## Remove a host
 
-Open **Settings › Hosts**, select the host, and choose **Remove from account** in its **⋯** menu. Nothing on that computer is uninstalled. See [Remove a host](/settings/host#remove-a-host).
+Open **Settings › Hosts**, select the host, and choose **Remove from account…** in its **⋯** menu. Nothing on that computer is uninstalled, and signing in there again adds it back. See [Remove a host](/settings/host#remove-a-host).
