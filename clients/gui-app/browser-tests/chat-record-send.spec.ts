@@ -121,8 +121,13 @@ function visible(
       (r) => r.pane === pane && r.id !== "assistant:live",
     );
     // A waiting item is in the Message queue until it has a transcript row.
-    if (queued && !published.has(pane) && rows.length === 1)
-      return rows[0].text.includes("Start here");
+    if (queued && !published.has(pane))
+      return (
+        rows.length === 1 &&
+        rows[0].id === "first" &&
+        rows[0].text.includes("Start here") &&
+        !rows[0].text.includes("Next prompt")
+      );
     return (
       rows.length === 2 &&
       rows[0].text.includes("Start here") &&

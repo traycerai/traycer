@@ -113,9 +113,23 @@ for (const scenario of [
                     node.textContent.includes(label) && node.checkVisibility(),
                 );
                 if (matches.length + waiting.length !== 1) return "lost";
-                return waiting.length === 1
-                  ? "queue"
-                  : matches[0].getBoundingClientRect().top;
+                // A hidden row still has text and can keep its layout box.
+                const row = waiting[0] ?? matches[0];
+                const box = row.getBoundingClientRect();
+                if (
+                  !row.checkVisibility({
+                    opacityProperty: true,
+                    visibilityProperty: true,
+                  }) ||
+                  box.width <= 0 ||
+                  box.height <= 0 ||
+                  box.top < 0 ||
+                  box.top >= innerHeight ||
+                  box.right <= 0 ||
+                  box.left >= innerWidth
+                )
+                  return "lost";
+                return waiting.length === 1 ? "queue" : box.top;
               }),
             );
           });
