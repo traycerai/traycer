@@ -987,6 +987,9 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.updateSandboxVersionPolicy,
           // The sandbox control plane, for traycer-server's CORS reason.
           RunnerHostInvoke.listSandboxes,
+          RunnerHostInvoke.prepareSandboxList,
+          RunnerHostInvoke.sendSandboxList,
+          RunnerHostInvoke.finishSandboxList,
           RunnerHostInvoke.listEnvironments,
           RunnerHostInvoke.saveAutoPolicy,
           RunnerHostInvoke.attachTaskEnvironment,
@@ -2235,7 +2238,11 @@ describe("RunnerIpcBridge", () => {
       destroyAfterRestingMinutes: null,
     };
     const calls: ReadonlyArray<readonly [string, Mock, readonly unknown[]]> = [
-      [RunnerHostInvoke.listSandboxes, listSandboxesViaHttpMock, []],
+      [
+        RunnerHostInvoke.listSandboxes,
+        listSandboxesViaHttpMock,
+        ["sandbox-page:user-action"],
+      ],
       [RunnerHostInvoke.getSandboxCosts, fetchSandboxCostsViaHttpMock, [null]],
       [
         RunnerHostInvoke.getSandboxCost,
@@ -2292,6 +2299,9 @@ describe("RunnerIpcBridge", () => {
         IAP_PROXY_TOKEN,
       ]);
     }
+    expect(listSandboxesViaHttpMock.mock.calls[0]?.[3]).toBe(
+      "sandbox-page:user-action",
+    );
     bridge.dispose();
   });
 

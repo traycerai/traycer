@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import type { Query, QueryClient } from "@tanstack/react-query";
 import type {
   AuthEra,
@@ -119,9 +120,11 @@ export function subscribeSignInReadsReask(args: {
   const askAgain = (queries: readonly Query[]): void => {
     if (queries.length === 0) return;
     const picked = new Set(queries);
-    void queryClient.refetchQueries(
-      { predicate: (query) => picked.has(query) },
-      { cancelRefetch: false },
+    void withListTrigger(queryClient, "account-refresh:retry", () =>
+      queryClient.refetchQueries(
+        { predicate: (query) => picked.has(query) },
+        { cancelRefetch: false },
+      ),
     );
   };
   const clearInactiveFailure = (query: Query, viewer: string): void => {

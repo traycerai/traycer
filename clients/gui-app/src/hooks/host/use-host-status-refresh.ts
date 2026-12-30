@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { useHostBinding } from "@/lib/host";
@@ -52,13 +53,17 @@ export function useHostPickerRefresh(): StatusRefresh | undefined {
     try {
       await Promise.all([
         directory.refresh(),
-        queryClient.refetchQueries(
-          { queryKey: registryKey, exact: true },
-          { cancelRefetch: false },
+        withListTrigger(queryClient, "registry-query:user-action", () =>
+          queryClient.refetchQueries(
+            { queryKey: registryKey, exact: true },
+            { cancelRefetch: false },
+          ),
         ),
-        queryClient.refetchQueries(
-          { queryKey: listKey, exact: true },
-          { cancelRefetch: false },
+        withListTrigger(queryClient, "sandbox-query:user-action", () =>
+          queryClient.refetchQueries(
+            { queryKey: listKey, exact: true },
+            { cancelRefetch: false },
+          ),
         ),
       ]);
     } finally {
