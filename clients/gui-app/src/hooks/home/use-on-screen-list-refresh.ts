@@ -56,7 +56,8 @@ function joinPage(pageIdentity: string, list: TickingList): () => void {
   };
   tickingPages.set(pageIdentity, page);
   page.lists.add(list);
-  const release = list.ticks === false ? holdFirstPage(pageIdentity) : null;
+  const release =
+    list.ticks === false ? holdFirstPage(pageIdentity, "selection") : null;
   const stopObserving = observeFirstPage(pageIdentity, () =>
     list.read(0, "resume"),
   );

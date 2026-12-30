@@ -125,7 +125,7 @@ async function openWindow(onScreen: boolean) {
       refresh({ notBefore, mayTakeShared: true }),
     show: () => visibility.setDesktopWindowOnScreen(true),
     readsOnShow: () => reads.claimPageReadOnShow(IDENTITY),
-    holdFirstPage: () => firstPage.holdFirstPage(IDENTITY),
+    holdFirstPage: () => firstPage.holdFirstPage(IDENTITY, "selection"),
     observeFirstPage: (onRelease: () => void) =>
       firstPage.observeFirstPage(IDENTITY, onRelease),
     listed: () =>
@@ -612,7 +612,7 @@ describe("a task list read for hidden windows", () => {
     let release: (() => void) | undefined;
     queryClient.getQueryCache().subscribe((event) => {
       if (event.type === "updated" && event.action.type === "success") {
-        release = holdFirstPage(IDENTITY);
+        release = holdFirstPage(IDENTITY, "selection");
       }
     });
 
@@ -626,12 +626,12 @@ describe("a task list read for hidden windows", () => {
       queryClient.getQueryData<ListTasksResponse>(QUERY_KEY)?.tasks[0]?.epic
         ?.light?.id,
     ).toBe("accepted");
-    expect(firstPageHeld(IDENTITY)).toBe(true);
+    expect(firstPageHeld(IDENTITY, true)).toBe(true);
     expect(() => checkFirstPageCommit(IDENTITY, query, false)).toThrow();
     expect(requestedFirstPage(IDENTITY, query, "resume", 0)).toBeNull();
 
     release?.();
-    expect(firstPageHeld(IDENTITY)).toBe(false);
+    expect(firstPageHeld(IDENTITY, true)).toBe(false);
     expect(requestedFirstPage(IDENTITY, query, "resume", 0)).toBe("list");
     completeFirstPageRefresh(query);
     expect(requestedFirstPage(IDENTITY, query, "resume", 0)).toBeNull();
@@ -659,8 +659,8 @@ describe("a task list read for hidden windows", () => {
       exact: true,
     });
     if (!query || !otherQuery) throw new Error("Expected both cached queries");
-    const releaseCursor = holdFirstPage(IDENTITY);
-    const releaseSelection = holdFirstPage(IDENTITY);
+    const releaseCursor = holdFirstPage(IDENTITY, "cursor");
+    const releaseSelection = holdFirstPage(IDENTITY, "selection");
     expect(() => checkFirstPageCommit(IDENTITY, query, true)).toThrow();
 
     const oldObserver = vi.fn();
@@ -670,7 +670,7 @@ describe("a task list read for hidden windows", () => {
     const stopCurrent = observeFirstPage(IDENTITY, currentObserver);
     releaseCursor();
     await Promise.resolve();
-    expect(firstPageHeld(IDENTITY)).toBe(true);
+    expect(firstPageHeld(IDENTITY, true)).toBe(true);
     expect(currentObserver).not.toHaveBeenCalled();
     expect(requestedFirstPage(IDENTITY, otherQuery, "resume", 0)).toBeNull();
 

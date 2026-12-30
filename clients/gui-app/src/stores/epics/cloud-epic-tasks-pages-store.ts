@@ -802,7 +802,7 @@ export async function readCloudEpicTasksFirstPageKeepingPages<Result>(
  */
 export function beginCloudEpicTasksNextPageRead(identity: string): () => void {
   const token = Symbol(identity);
-  const release = holdFirstPage(identity);
+  const release = holdFirstPage(identity, "cursor");
   const reads =
     inFlightNextPageReadsByIdentity.get(identity) ?? new Set<symbol>();
   reads.add(token);

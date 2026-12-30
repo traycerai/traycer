@@ -877,7 +877,7 @@ function applyPendingFirstPageCommit(
   const query = pending.queryClient
     .getQueryCache()
     .find({ queryKey: pending.queryKey, exact: true });
-  if (query && query.state.data !== undefined) {
+  if (query && firstPageBlocks.has(pending.signal)) {
     checkFirstPageCommit(
       pending.identity,
       query,
@@ -978,14 +978,16 @@ export function cloudEpicTasksFirstPageQueryOptions(
       // A read nobody asked for waits for the whole answer: the local half
       // alone is less than the page on screen, and its cloud half can fail.
       const unaskedReader = unaskedReaderOf(signal);
-      if (held !== undefined) {
+      // Keep explicit refetches (including invalidations after a mutation)
+      // on their existing replacement path. Holds govern automatic reads.
+      if (held !== undefined && unaskedReader !== null) {
         const yieldsToCursor =
           unaskedReader === "list" || unaskedReader === "tick";
         const steps = cloudEpicTasksCursorReadSteps(identity);
         firstPageBlocks.set(
           signal,
           () =>
-            firstPageHeld(identity) ||
+            firstPageHeld(identity, yieldsToCursor) ||
             (yieldsToCursor &&
               cloudEpicTasksCursorReadSteps(identity) !== steps),
         );

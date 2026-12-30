@@ -553,8 +553,51 @@ describe("History reads its page while it is on screen", () => {
     expect(screen.queryAllByText("late-rows")).toHaveLength(0);
   });
 
-  it.each(["during", "after"] as const)(
-    "picker filters keep Mine 4 when opened %s Show more settles",
+  it("keeps Select all through an activity reply while its last page is pending", async () => {
+    const server = await historyServerWithFacetOmission(shortFirstPage);
+    await mountPanel(server, {});
+    const activity = heldReply(() =>
+      Promise.resolve(
+        settledPoolHistoryPage([row("replacement")], false, undefined),
+      ),
+    );
+    const cursor = heldReply(shortFirstPage);
+    server.serve((params) =>
+      params.cursor === undefined
+        ? activity.reply(params)
+        : cursor.reply(params),
+    );
+    const before = server.reads().length;
+    ownActivity("top");
+    await tick(AFTER_ACTIVITY_DEBOUNCE_MS);
+    await startSelecting();
+    await press("Select all");
+    expect(
+      server
+        .reads()
+        .slice(before)
+        .map((read) => read.cursor),
+    ).toEqual([undefined, "page-two"]);
+
+    await activity.release(() =>
+      expect(server.queryClient.isFetching()).toBe(0),
+    );
+    expect(screen.queryAllByText("replacement")).toHaveLength(0);
+    expect(screen.getByText("top")).toBeTruthy();
+    await cursor.release(server.expectIdle);
+    expect(screen.getByRole("button", { name: "Deselect all" })).toBeTruthy();
+    expect(screen.queryAllByText("replacement")).toHaveLength(0);
+    for (const id of ["top", "bottom", "older"]) {
+      expect(
+        screen
+          .getByRole("checkbox", { name: `Select ${id}` })
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+    }
+  });
+
+  it.each(["before settlement", "before a save", "after settlement"] as const)(
+    "picker filters show Mine 4 when opened %s across Show more",
     async (when) => {
       const server = await historyServerWithFacetOmission(twoPages);
       const panel = await mountPanel(server, {});
@@ -582,14 +625,22 @@ describe("History reads its page while it is on screen", () => {
       await committed(() =>
         expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy(),
       );
-      if (when === "during") {
+      if (when !== "after settlement") {
         fireEvent.click(screen.getByRole("button", { name: "Filter" }));
         await committed(() =>
           expect(screen.getByTestId("epics-filter-popover")).toBeTruthy(),
         );
       }
+      if (when === "before a save") {
+        const popover = screen.getByTestId("epics-filter-popover");
+        expect(popover.textContent).toContain("Mine2");
+        ownActivity("alice");
+        await tick(AFTER_ACTIVITY_DEBOUNCE_MS);
+        await committed(() => expect(popover.textContent).toContain("Mine4"));
+        expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
+      }
       await cursor.release(server.expectIdle);
-      if (when === "after") {
+      if (when === "after settlement") {
         fireEvent.click(screen.getByRole("button", { name: "Filter" }));
         await committed(() =>
           expect(screen.getByTestId("epics-filter-popover")).toBeTruthy(),

@@ -134,9 +134,11 @@ export function readPageForActivity(
       const query = input.queryClient
         .getQueryCache()
         .find({ queryKey: input.queryKey, exact: true });
-      if (query && deferHeldFirstPage(input.identity, query)) return undefined;
+      // With a cursor in flight, mayTakeShared requires this window to
+      // read and reconcile its own page instead of taking the shared one.
       const recent = takeable(input);
       if (recent === null) return readAndShare(input);
+      if (query && deferHeldFirstPage(input.identity, query)) return undefined;
       const local = recent.localContribution;
       // Also with the clock set back while the app runs: this window's own
       // answer then looks newer until the clock has caught up.

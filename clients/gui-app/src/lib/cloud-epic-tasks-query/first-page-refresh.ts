@@ -6,12 +6,18 @@ import {
 
 // Holds belong to one window. Demand follows the exact cached query through
 // observer changes and vanishes with that query on account or peer removal.
-const holds = new Map<string, Set<symbol>>();
+const selections = new Map<string, Set<symbol>>();
+const cursors = new Map<string, Set<symbol>>();
 const observers = new Map<string, Set<() => void>>();
 const owed = new WeakSet<object>();
 
-export function firstPageHeld(identity: string): boolean {
-  return holds.has(identity);
+// An activity read reconciles the cursor itself. It still cannot replace
+// the rows being selected, even when another list requested the read.
+export function firstPageHeld(
+  identity: string,
+  yieldsToCursor: boolean,
+): boolean {
+  return selections.has(identity) || (yieldsToCursor && cursors.has(identity));
 }
 
 export function observeFirstPage(
@@ -31,12 +37,16 @@ export function observeFirstPage(
 // different list in the same commit, or the last observer can disappear.
 function wakeFirstPage(identity: string): void {
   queueMicrotask(() => {
-    if (firstPageHeld(identity)) return;
+    if (firstPageHeld(identity, true)) return;
     for (const listener of observers.get(identity) ?? []) listener();
   });
 }
 
-export function holdFirstPage(identity: string): () => void {
+export function holdFirstPage(
+  identity: string,
+  kind: "selection" | "cursor",
+): () => void {
+  const holds = kind === "selection" ? selections : cursors;
   const token = Symbol();
   const owners = holds.get(identity) ?? new Set<symbol>();
   holds.set(identity, owners);
@@ -66,7 +76,7 @@ export function requestedFirstPage(
   if (reason === "filters" && (due || needsFacetRead(query, idle)))
     owed.add(query);
   const full = owed.has(query);
-  if (full && firstPageHeld(identity)) return null;
+  if (full && firstPageHeld(identity, true)) return null;
   if (!idle && !(full && needsFacetRead(query, false))) return null;
   if (full) return "list";
   if (reason === "resume" || !due) return null;
@@ -78,13 +88,13 @@ export function requestedFirstPage(
 export function checkFirstPageCommit(
   identity: string,
   query: Query,
-  crossed: boolean,
+  blocked: boolean,
 ): void {
-  if (!firstPageHeld(identity) && !crossed) return;
+  if (!blocked && !selections.has(identity)) return;
   // If paging began AND finished inside a timer read, keep the cursor
   // rows until the next tick. Only an explicit demand needs a wake after
   // the release has already passed.
-  if (firstPageHeld(identity)) owed.add(query);
+  if (firstPageHeld(identity, true)) owed.add(query);
   else if (owed.has(query)) wakeFirstPage(identity);
   throw new UnaskedFirstPageReadError(
     new Error(
@@ -95,7 +105,7 @@ export function checkFirstPageCommit(
 }
 
 export function deferHeldFirstPage(identity: string, query: object): boolean {
-  if (!firstPageHeld(identity)) return false;
+  if (!firstPageHeld(identity, true)) return false;
   owed.add(query);
   return true;
 }
