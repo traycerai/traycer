@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { useRouter } from "@tanstack/react-router";
-import { modalLayerCoversApp } from "@/components/layout/shell/shell-gestures";
+import { blockingLayerClaimed } from "@/components/layout/shell/blocking-layer-claim";
 import {
   goBack,
   resolveEligibleHistoryTarget,
@@ -20,7 +20,7 @@ import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
  *    is asked to dismiss - through the same Escape its own primitive already
  *    answers, so nothing has to be enumerated and a surface that refuses Escape
  *    (a required dialog) keeps refusing. A browser tile's link sheet is one.
- * 2. The navigation drawer closes once nothing covers it.
+ * 2. The navigation drawer closes before a task dialog it made inert.
  * 3. What the screen shows takes its own step (`system-back-claims.ts`): a
  *    browser tile's text selection is dismissed, on the page too, as the
  *    phone's own browser does, or an unsent comment asks before it goes.
@@ -41,13 +41,18 @@ export function useSystemBack(): void {
     const systemBack = runnerHost?.systemBack ?? null;
     if (systemBack === null) return;
     const subscription = systemBack.onBack(() => {
-      // The navigation drawer stays open behind its dialogs and menus.
-      // Let the top layer handle Escape, even if it refuses to close.
-      if (modalLayerCoversApp() || anchoredLayerOpen() || coachmarkShown()) {
+      const nav = useMobileNavStore.getState();
+      // A task dialog keeps its blocking claim even while the drawer makes
+      // it inert. Sending Escape then would let it swallow the drawer's Back.
+      if (
+        document.body.style.pointerEvents === "none" ||
+        anchoredLayerOpen() ||
+        coachmarkShown() ||
+        (!nav.open && blockingLayerClaimed())
+      ) {
         dismissCoveringLayer();
         return;
       }
-      const nav = useMobileNavStore.getState();
       if (nav.open) {
         nav.setOpen(false);
         return;
