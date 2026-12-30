@@ -668,7 +668,7 @@ test("an element that would come out elsewhere in the picture gets none", async 
 // What follows stands alone on a page, since most of it refuses the whole page.
 const BOX = "width:80px;height:80px;background:red";
 const SHAPES =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><filter id="f"><feFlood flood-color="lime"/></filter><clipPath id="c"><rect width="30" height="80"/></clipPath><linearGradient id="g"><stop stop-color="lime"/></linearGradient><marker id="k" markerWidth="6" markerHeight="6" refX="3" refY="3"><circle cx="3" cy="3" r="3" fill="lime"/></marker></svg>';
+  '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><filter id="f"><feFlood flood-color="lime"/></filter><clipPath id="c"><rect width="30" height="80"/></clipPath><linearGradient id="g"><stop stop-color="lime"/></linearGradient><marker id="k" markerWidth="6" markerHeight="6" refX="3" refY="3"><circle cx="3" cy="3" r="3" fill="lime"/></marker><path id="p" d="M0 40H80" fill="none"/></svg>';
 const SPIN =
   '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="80"><rect width="80" height="80" fill="red"><animate attributeName="width" from="0" to="80" dur="3s"/></rect></svg>';
 /** A GIF of one red pixel, shown so many times over. */
@@ -723,6 +723,10 @@ const HALF_MEGABYTES = ["a", "b", "c", "d", "e"].map(
 /** Adds a style of so many characters, which nothing needs. */
 const longStyle = (characters: number): string =>
   `<script>const long=document.createElement("style");long.textContent="/*"+"a".repeat(${String(characters)})+"*/";document.head.append(long)</script>`;
+
+/** Two elements with one file behind each, in backgrounds that differ. */
+const behindTwo = (file: string): string =>
+  `<style>.one{background:url(${file})}.two{background:linear-gradient(transparent,transparent),url(${file})}</style><div class="one" style="height:40px"></div><div class="two" style="height:40px"></div>`;
 
 // What is only just too much is written out, not worked out from the limit, so
 // that a limit raised turns those rows red.
@@ -824,6 +828,14 @@ const REFUSED_ALONE: Record<string, string> = {
   "a fill of a file, by attribute": `<svg width="80" height="80"><rect width="80" height="80" fill="url(ref.svg#g)"/></svg>`,
   "a stroke of a file": `<svg width="80" height="80"><path d="M0 40H80" stroke-width="20" stroke="url('ref.svg#g')"/></svg>`,
   "a marker of a file": `<svg width="80" height="80"><path d="M10 40H60" stroke="red" style="marker-end:url(ref.svg#k)"/></svg>`,
+  "a first marker of a file": `<svg width="80" height="80"><path d="M10 40H60" stroke="red" style="marker-start:url(ref.svg#k)"/></svg>`,
+  "a middle marker of a file": `<svg width="80" height="80"><path d="M10 40H40V60" stroke="red" style="marker-mid:url(ref.svg#k)"/></svg>`,
+  "content of a file": `<style>.c::before{content:url(still.png)}</style><div class="c"></div>`,
+  "a mask of a file": `<div style="${BOX};-webkit-mask-image:url(still.png)"></div>`,
+  "a border image of a file": `<div style="${BOX};border:9px solid;border-image-source:url(still.png)"></div>`,
+  "a list mark of a file": `<ul><li style="list-style-image:url(still.png)">item</li></ul>`,
+  "a filter of a file": `<div style="${BOX};filter:url(ref.svg#f)"></div>`,
+  "a path of a file to move along": `<div style="${BOX};offset-path:url(ref.svg#p)"></div>`,
   "paint()": `<div style="${BOX};background-image:paint(dots)"></div>`,
   "a moving GIF": `<img src="anim.gif">`,
   "a moving GIF behind": `<div style="${BOX};background:url(anim.gif)"></div>`,
@@ -911,7 +923,8 @@ const REFUSED_ALONE: Record<string, string> = {
   "a canvas over a gradient": `<canvas id="k" width="80" height="40" style="background:linear-gradient(red,blue)"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
   "a long rule that a script put in a linked sheet": `<link rel="stylesheet" crossorigin href="linked.css">`,
   // Two rules of the image hold it, each in full.
-  "a photo of 1 MB behind two elements whose backgrounds differ": `<div style="height:40px;background:url(1000k.png)"></div><div style="height:40px;background:linear-gradient(transparent,transparent),url(1000k.png)"></div>`,
+  "a photo of 1 MB behind two elements whose backgrounds differ":
+    behindTwo("1000k.png"),
   "a picture of 0.3 MB that 200 elements show": `<style>i{display:inline-block;width:5px;height:5px;background:url(data:image/png;base64,${photo(300_000).toString("base64")})}</style>${"<i></i>".repeat(200)}`,
   "a shorthand of a variable, in a style a script added to": `<style id="s">.v{${VARIABLE_SHORTHAND}}</style><div class="v" style="height:40px"></div><script>s.sheet.insertRule("x{}")</script>`,
   "a shorthand of a variable, in an adopted sheet": `<div class="v" style="height:40px"></div><script>const sheet=new CSSStyleSheet();sheet.replaceSync(".v{${VARIABLE_SHORTHAND}}");document.adoptedStyleSheets=[sheet]</script>`,
@@ -940,6 +953,9 @@ const DRAWN_ALONE: Record<string, string> = {
   "a canvas a script drew": `<canvas id="k" width="80" height="40"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
   "a file called paint(1)": `<div style="${BOX};background:url('my paint(1).png')"></div>`,
   "a photo of 1 MB": `<img src="1000k.png">`,
+  // Both writings of it are within the limit.
+  "a photo of 0.5 MB behind two elements whose backgrounds differ":
+    behindTwo("500k-a.png"),
   // Counted once, with the text it is in.
   "a photo of 0.9 MB in the page's own text": `<img src="data:image/png;base64,${photo(900_000).toString("base64")}">`,
   "a text that the app marked": marked("traycer-find-match"),
