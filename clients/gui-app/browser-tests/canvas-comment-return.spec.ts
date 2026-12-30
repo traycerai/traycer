@@ -8,6 +8,7 @@ import {
   type ProbeWindow,
 } from "./support/canvas-play.ts";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { lineSays, NOT_FOUND } from "./support/comment-line.ts";
 
 // A comment being written on a canvas, after its reader has been away (another
 // tab, pane or task), has dragged the canvas, or has expanded the view: the box
@@ -721,5 +722,87 @@ test.describe("what the comment is on", () => {
     // it comes to rest is read, as the canvas settles.
     await expect(outline).toHaveCount(1);
     await expect.poll(offName).toBeLessThanOrEqual(1);
+  });
+});
+
+/**
+ * Comments on board A, then tries out board B of the canvas's other page.
+ * Returns the button that stops it.
+ */
+async function tryBoardOfAnotherPage(page: Page): Promise<Locator> {
+  await open(page, "&twoPages");
+  await commentBesideTools(page);
+  await first(page).getByRole("button", { name: "Pages", exact: true }).click();
+  await page.getByRole("button", { name: "Page 2", exact: true }).click();
+  await first(page).getByRole("button", { name: "Play B on canvas" }).click();
+  const stop = first(page).getByRole("button", { name: "Stop B (Escape)" });
+  await expect(stop).toHaveCount(1);
+  return stop;
+}
+
+// The press on the tab leaves the keyboard there, where the canvas hears no key.
+test("stops a board being tried out at the first Escape once the reader is back by the tile's tab, and asks about the comment at the next", async ({
+  page,
+}) => {
+  const asked = questions(page);
+  const stop = await tryBoardOfAnotherPage(page);
+  await pressBlankBeside(page);
+  await pressTab(page, "play-tile");
+  await nextFrames(page, 2);
+
+  await page.keyboard.press("Escape");
+
+  await expect(stop).toHaveCount(0);
+  await expect(field(page)).toHaveText(WORDS);
+  expect(asked).toEqual([]);
+
+  await page.keyboard.press("Escape");
+
+  await expect
+    .poll(() => asked)
+    .toEqual(["Discard this comment draft? Unsaved text will be lost."]);
+  await expect(field(page)).toHaveText(WORDS);
+});
+
+test.describe("what a returning reader is not given an outline of", () => {
+  test("an element off show while they try a board of another page, which Escape then stops", async ({
+    page,
+  }) => {
+    const asked = questions(page);
+    const stop = await tryBoardOfAnotherPage(page);
+    // Both panes of this task count as focused, so that leaving it is what
+    // takes the pane from the reader.
+    await page.getByRole("button", { name: "Other task" }).click();
+    await expect(field(page)).toBeHidden();
+    await page.getByRole("button", { name: "This task" }).click();
+    await nextFrames(page, 2);
+    // The canvas takes the key at any press, and this one picks nothing.
+    const blank = await blankOf(first(page));
+    await page.mouse.click(blank.x, blank.y, { button: "middle" });
+
+    await page.keyboard.press("Escape");
+
+    await expect(stop).toHaveCount(0);
+    await expect(field(page)).toHaveText(WORDS);
+    expect(asked).toEqual([]);
+  });
+
+  test("an element its page has lost", async ({ page }) => {
+    await open(page, "");
+    await comment(page);
+    await board(first(page), "A")
+      .locator('[data-tid="name"]')
+      .evaluate((name) => name.remove());
+    await expect.poll(() => lineSays(page.locator(BOX))).toEqual(NOT_FOUND);
+    await page.getByRole("button", { name: "Other task" }).click();
+    await expect(field(page)).toBeHidden();
+
+    await page.getByRole("button", { name: "This task" }).click();
+
+    // The box has its keyboard back a frame after an outline would have been.
+    await expect(field(page)).toBeFocused();
+    await expect(
+      first(page).locator("[data-canvas-selection-outline].ring-1"),
+    ).toHaveCount(0);
   });
 });

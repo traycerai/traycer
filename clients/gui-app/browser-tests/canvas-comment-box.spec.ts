@@ -39,6 +39,7 @@ import {
 } from "./support/fixtures.ts";
 import {
   holdAnswers,
+  holdBoardAnswers,
   installAnswerHold,
   releaseAnswers,
   waitForHeldAnswer,
@@ -1003,7 +1004,7 @@ test.describe("the box's label", () => {
     await page.mouse.move(700, 600);
     await pan(page, page, -900, 0);
     const pages = page.getByRole("button", { name: "Pages", exact: true });
-    await holdAnswers(page, "drawn");
+    await holdBoardAnswers(page, "drawn", "A");
     await label(page).click();
     await waitForHeldAnswer(page);
     await turnTo(page, "Page 2");
@@ -1016,6 +1017,94 @@ test.describe("the box's label", () => {
     await expect(pages).toHaveText("Page 2");
     await expect(field(page)).toHaveText(WORDS);
   });
+
+  /**
+   * The line of a comment on board A, off the pane, pressed, with A's page yet
+   * to answer. `before` sets the canvas up.
+   */
+  async function pressLineWhileAHolds(
+    page: Page,
+    before: () => Promise<unknown>,
+  ): Promise<void> {
+    await installAnswerHold(page);
+    await openCanvas(page, "");
+    await before();
+    // From the select tool, so that the pages menu is there.
+    await pickOnBoard(page, page, "A", NAME);
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await writeWords(page);
+    await page.mouse.move(700, 600);
+    await pan(page, page, -450, 0);
+    await waitForViewportSteady(page);
+    await holdBoardAnswers(page, "drawn", "A");
+    await label(page).click();
+    await waitForHeldAnswer(page);
+  }
+
+  /** Lets A's answer arrive, and expects `title`'s board where it was. */
+  async function expectAnswerMovesNothing(
+    page: Page,
+    title: "A" | "B",
+  ): Promise<void> {
+    const frame = page.locator(`iframe[title="${title}"]`);
+    await waitForViewportSteady(page);
+    const drawn = await boxOf(frame);
+
+    await releaseAnswers(page);
+
+    await nextFrames(page, 2);
+    await waitForViewportSteady(page);
+    expect(await boxOf(frame)).toEqual(drawn);
+    await expect(field(page)).toHaveText(WORDS);
+  }
+
+  test("stays on the thread opened on another board before the commented board's page answered a press on the line", async ({
+    page,
+  }) => {
+    await pressLineWhileAHolds(page, () =>
+      page.evaluate(() =>
+        (window as ProbeWindow).__playProbe?.showCommentsSidebar(true),
+      ),
+    );
+    await page
+      .getByRole("complementary", { name: "Comments sidebar" })
+      .getByRole("button", { name: /^Pin 2, / })
+      .click();
+    await expect(board(page, "B").locator(NAME)).toBeInViewport();
+
+    await expectAnswerMovesNothing(page, "B");
+  });
+
+  for (const since of [
+    {
+      what: "a full view was opened and closed",
+      act: async (page: Page): Promise<void> => {
+        await page.getByRole("button", { name: "Play B fullscreen" }).click();
+        await expect(
+          page.getByRole("button", { name: "Choose board" }),
+        ).toHaveText("B");
+        await page.getByRole("button", { name: "Back to canvas" }).click();
+      },
+    },
+    {
+      what: "a board was played",
+      act: async (page: Page): Promise<void> => {
+        await page.getByRole("button", { name: "Play B on canvas" }).click();
+        await expect(
+          page.getByRole("button", { name: "Stop B (Escape)" }),
+        ).toHaveCount(1);
+      },
+    },
+  ])
+    test(`leaves the canvas where it is when ${since.what} before the board's page answered a press on the line`, async ({
+      page,
+    }) => {
+      await pressLineWhileAHolds(page, () => Promise.resolve());
+
+      await since.act(page);
+
+      await expectAnswerMovesNothing(page, "A");
+    });
 
   test("brings the element back from another board's full view", async ({
     page,
@@ -1481,11 +1570,12 @@ test.describe("the box's label", () => {
     expect(asked).toEqual([]);
   });
 
-  // The outline that comes back with a board is not the reader's pick, which
-  // would drop the place of a thread just opened.
-  test("brings the element of a thread pressed from another page of the canvas into view, its board loading after the commented one", async ({
+  // What the opened thread's page is still to select is not for the comment's
+  // outline, back with its board, to take.
+  test("outlines the element of a thread pressed in comment mode from another page of the canvas, and brings it into view, described after the commented board is back", async ({
     page,
   }) => {
+    await installAnswerHold(page);
     await serveBoardsFromPage(page, NAME_BELOW_THE_FOLD);
     await loadCanvas(page, "");
     await page.evaluate(() =>
@@ -1501,24 +1591,19 @@ test.describe("the box's label", () => {
     // before that could have the button take it back from the sidebar.
     await expect(pages).toBeFocused();
     await expect.poll(() => lineSays(commentBox(page))).toEqual(ANOTHER_PAGE);
-    // Board B loads late, so that board A's outline is back before the thread's
-    // element can be shown.
-    let loadBoardB = (): void => undefined;
-    const held = new Promise<void>((resolve) => {
-      loadBoardB = resolve;
-    });
-    await page.route(/\/boards\/b\.html/, async (route) => {
-      await held;
-      await route.fallback();
-    });
+    await commentsToggle(page).click();
+    await holdBoardAnswers(page, "element", "B");
 
     await page
       .getByRole("complementary", { name: "Comments sidebar" })
       .getByRole("button", { name: /^Pin 2, / })
       .click();
-    await expectOutlined(page, TOKEN);
-    loadBoardB();
+    await waitForHeldAnswer(page);
+    // Board A has answered, and its element is off the pane to the left.
+    await expectPointing(commentBox(page), -90);
+    await releaseAnswers(page);
 
+    await expectOutlinedOn(page, "B", NAME);
     await expect
       .poll(() =>
         board(page, "B")

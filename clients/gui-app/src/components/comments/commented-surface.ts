@@ -52,6 +52,11 @@ export interface CommentedSurface {
   readonly bringIntoView: (draft: AnchoredCommentDraft) => void;
   /** Takes a wheel turned over the box, where the view moves under it. */
   readonly takeWheel?: (event: WheelEvent) => void;
+  /**
+   * Uses an Escape pressed outside the box, as on the tab of its tile, for
+   * something closer to undo there. `false` leaves it to the box.
+   */
+  readonly takeEscape?: () => boolean;
 }
 
 type Pane = { readonly current: HTMLElement | null };

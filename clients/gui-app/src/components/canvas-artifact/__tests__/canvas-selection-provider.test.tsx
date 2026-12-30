@@ -2107,27 +2107,38 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
 
     // A board out of view lets its page go, and with it what the view knows of
     // the page's revision.
-    it("selects nothing after Cancel to a pick on another board while the commented board has no page", async () => {
-      const { first, draftId } = await writingOnElement(element("div.a"));
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-      act(() => {
-        first.events().onServedSource?.(BOARD, null);
-        first.events().onBridge(BOARD, null);
-        first.events().onBridge(OTHER_BOARD, first.host);
-        first.events().onServedSource?.(OTHER_BOARD, SHA);
-        first.events().onFrame?.(OTHER_BOARD, document.createElement("iframe"));
-      });
+    it.each([
+      { known: "without an id", tid: null },
+      { known: "by its id", tid: "kept" },
+    ])(
+      "selects nothing after Cancel to a pick on another board while the commented board has no page, its element known $known",
+      async ({ tid }) => {
+        const { first, draftId } = await writingOnElement({
+          ...element("div.a"),
+          tid,
+        });
+        const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+        act(() => {
+          first.events().onServedSource?.(BOARD, null);
+          first.events().onBridge(BOARD, null);
+          first.events().onBridge(OTHER_BOARD, first.host);
+          first.events().onServedSource?.(OTHER_BOARD, SHA);
+          first
+            .events()
+            .onFrame?.(OTHER_BOARD, document.createElement("iframe"));
+        });
 
-      await answer(first.pickOn(OTHER_BOARD), {
-        ...element("div.b"),
-        marker: 2,
-      });
-      await settle();
+        await answer(first.pickOn(OTHER_BOARD), {
+          ...element("div.b"),
+          marker: 2,
+        });
+        await settle();
 
-      expect(confirm).toHaveBeenCalledOnce();
-      expect(selectedSelector()).toBeNull();
-      expect(openDraft()).toMatchObject({ draftId, content: WORDS });
-    });
+        expect(confirm).toHaveBeenCalledOnce();
+        expect(selectedSelector()).toBeNull();
+        expect(openDraft()).toMatchObject({ draftId, content: WORDS });
+      },
+    );
 
     it("answers a request to select the element again with a pick in the other pane", async () => {
       const { second, draftId } = await writingOnElement(element("div.a"));

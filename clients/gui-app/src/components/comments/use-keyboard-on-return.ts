@@ -1,6 +1,8 @@
 import { useEffect, useEffectEvent, useRef, type RefObject } from "react";
 import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
+import { watchReader } from "@/lib/comments/comment-editor-registry";
 import {
+  getActiveTileOwner,
   useIsActiveTileOwner,
   useIsTileCovered,
 } from "@/stores/active-tile-owner";
@@ -20,6 +22,7 @@ export function useKeyboardOnReturn({
   readonly boxRef: RefObject<HTMLElement | null>;
   readonly draft: AnchoredDraftOwner | null;
   readonly docked: boolean;
+  /** Focuses the box at once. */
   readonly focus: () => void;
 }): void {
   // A phone, where the box is docked, would raise its keyboard unasked.
@@ -34,7 +37,18 @@ export function useKeyboardOnReturn({
   // page has by the time it is told here.
   const hadKeyboard = useRef(false);
   const takeBack = useEffectEvent((): void => {
-    if (inUse && hadKeyboard.current) focus();
+    const tile = getActiveTileOwner();
+    if (tile?.tileInstanceId !== tileInstanceId || !hadKeyboard.current) return;
+    const hasActed = watchReader(tile);
+    // What brings the reader back still moves the keyboard, so it is taken a
+    // frame later. In a pane left by then, it would choose that for the reader.
+    requestAnimationFrame(() => {
+      if (
+        getActiveTileOwner()?.tileInstanceId === tileInstanceId &&
+        !hasActed()
+      )
+        focus();
+    });
   });
   const takeBackOnReturn = useEffectEvent((): void => {
     const tile = document.querySelector(

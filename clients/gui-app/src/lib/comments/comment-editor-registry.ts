@@ -1,7 +1,10 @@
 import type { Editor } from "@tiptap/core";
 import type { Transaction } from "@tiptap/pm/state";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
-import { subscribeToCanvasPicks } from "@/components/canvas-artifact/canvas-selection-store";
+import {
+  subscribeToCanvasPicks,
+  useCanvasSelectionStore,
+} from "@/components/canvas-artifact/canvas-selection-store";
 import {
   selectMobileSecondaryTile,
   selectMobileTile,
@@ -26,8 +29,14 @@ import {
 } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 
+/**
+ * `false` while the surface cannot show the thread, `"in-page"` once it has
+ * turned to a page that still has to bring the thread's place into view.
+ */
+type ThreadReveal = boolean | "in-page";
+
 interface RegisteredCommentEditor {
-  readonly reveal: (threadId: string) => boolean;
+  readonly reveal: (threadId: string) => ThreadReveal;
   readonly tileInstanceId: string | null;
   readonly isActive: boolean;
   readonly isOnScreen: boolean;
@@ -70,7 +79,7 @@ const surfaceListeners = new Set<() => void>();
 /** A new one each time, also for the same thread in the same tile. */
 export type RevealedThread = PendingReveal;
 
-/** By task, the opened thread its tile has turned to. */
+/** By task, the opened thread a page of its tile still has to show. */
 const revealedThreads = new Map<string, RevealedThread>();
 const revealListeners = new Set<() => void>();
 
@@ -92,6 +101,35 @@ export function finishRevealedThread(revealed: RevealedThread): boolean {
   if (revealedThreads.get(revealed.epicId) !== revealed) return false;
   retireRevealed(revealed.epicId);
   return true;
+}
+
+/** Threads brought into view, whose element their page has yet to describe. */
+const threadsBeingSelected = new Set<RevealedThread>();
+
+export async function selectRevealedThread(
+  revealed: RevealedThread,
+  select: () => Promise<void>,
+): Promise<void> {
+  threadsBeingSelected.add(revealed);
+  try {
+    await select();
+  } finally {
+    threadsBeingSelected.delete(revealed);
+  }
+}
+
+/**
+ * Whether a page of that tile still has to show or to select the thread opened
+ * last. Until it has, what is selected there is the thread's to say.
+ */
+export function awaitsOpenedThread({
+  epicId,
+  tileInstanceId,
+}: Pick<ReaderPlace, "epicId" | "tileInstanceId">): boolean {
+  return [...revealedThreads.values(), ...threadsBeingSelected].some(
+    (thread) =>
+      thread.epicId === epicId && thread.tileInstanceId === tileInstanceId,
+  );
 }
 
 /** Whether the thread is still the open one, and the person still at its tile. */
@@ -216,12 +254,57 @@ function isOpenThread(epicId: string, threadId: string): boolean {
  * to the front by itself, as one can while a task loads, is no such choice, and
  * neither is choosing this tile again.
  */
-function wentToAnotherTile(pending: PendingReveal): boolean {
-  const { epicId, viewTabId, tileInstanceId } = pending;
-  if (lastExplicitNestedFocusIntentSeq(epicId, viewTabId) <= pending.chosenSeq)
+function wentToAnotherTile({
+  epicId,
+  viewTabId,
+  tileInstanceId,
+  chosenSeq,
+}: ReaderPlace & Pick<PendingReveal, "chosenSeq">): boolean {
+  if (lastExplicitNestedFocusIntentSeq(epicId, viewTabId) <= chosenSeq)
     return false;
   const chosen = lastExplicitlyChosenTile(epicId, viewTabId);
   return chosen !== null && chosen.tileInstanceId !== tileInstanceId;
+}
+
+let threadsOpened = 0;
+let turns = 0;
+
+/**
+ * An artifact shows another of its pages, or a canvas has started or stopped
+ * playing a board, or opened or closed its full view.
+ */
+export function countTurn(): void {
+  turns += 1;
+}
+
+type ReaderPlace = Pick<
+  CommentThreadPlace,
+  "epicId" | "viewTabId" | "tileInstanceId"
+>;
+
+/**
+ * Tells, from now on, whether the reader has done something else since.
+ *
+ * The app gives a comment being written its outline back, its keyboard and,
+ * after a press on its line, its place in view. Each can come late. So each is
+ * given only where the reader is looking at that comment, and only if they have
+ * done nothing since it was asked for: no pick, no thread opened, no other tile
+ * chosen and no page turned, not even one turned back by now. Moving or
+ * zooming the canvas does not count. And none of the three may count as an act
+ * of the reader itself, or it would cancel what they did ask for.
+ */
+export function watchReader(place: ReaderPlace): () => boolean {
+  const { picks } = useCanvasSelectionStore.getState();
+  const before = { picks, threadsOpened, turns };
+  const chosenSeq = lastExplicitNestedFocusIntentSeq(
+    place.epicId,
+    place.viewTabId,
+  );
+  return () =>
+    before.picks !== useCanvasSelectionStore.getState().picks ||
+    before.threadsOpened !== threadsOpened ||
+    before.turns !== turns ||
+    wentToAnotherTile({ ...place, chosenSeq });
 }
 
 /**
@@ -306,12 +389,10 @@ function tryPendingReveal(
 ): void {
   const pending = pendingIn(place, editor.tileInstanceId);
   if (pending === undefined || !editor.isOnScreen) return;
-  if (
-    !editor.reveal(pending.threadId) ||
-    pendingReveals.get(place.epicId) !== pending
-  )
+  const revealed = editor.reveal(pending.threadId);
+  if (revealed === false || pendingReveals.get(place.epicId) !== pending)
     return;
-  revealedThreads.set(place.epicId, pending);
+  if (revealed === "in-page") revealedThreads.set(place.epicId, pending);
   retirePending(place.epicId);
   for (const listener of revealListeners) listener();
 }
@@ -325,6 +406,7 @@ export function requestCommentThreadAnchorReveal(
   threadId: string,
 ): void {
   const { epicId, artifactId, viewTabId, tileInstanceId } = place;
+  threadsOpened += 1;
   retireRevealed(epicId);
   if (tileInstanceId === null) {
     retirePending(epicId);
@@ -417,7 +499,7 @@ export type RegisterCommentEditorArgs = CommentEditorScope &
   (
     | { readonly editor: Editor; readonly reveal?: never }
     | {
-        readonly reveal: (threadId: string) => boolean;
+        readonly reveal: (threadId: string) => ThreadReveal;
         readonly editor?: never;
       }
   );
@@ -531,6 +613,7 @@ export function clearCommentEditorRegistryForTests(): void {
   editorsByArtifact.clear();
   pendingReveals.clear();
   revealedThreads.clear();
+  threadsBeingSelected.clear();
   unsubscribePending?.();
   unsubscribePending = null;
 }

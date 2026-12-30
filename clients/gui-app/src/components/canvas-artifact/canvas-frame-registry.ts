@@ -136,6 +136,21 @@ export function boardPinsShown(
   return view.commenting || view.playedBoard !== path;
 }
 
+/**
+ * Whether an outline on that board's page is drawn here. A board being tried
+ * out draws none, nor do the others then: what is selected would take the
+ * Escape that stops it.
+ */
+export function boardOutlineShown(
+  registry: CanvasFrameRegistry,
+  path: string,
+): boolean {
+  if (registry.get(path).bridge === null) return false;
+  const { view } = registry;
+  if (view === null || view.playedBoard === null) return true;
+  return view.commenting && (!view.play || view.playedBoard === path);
+}
+
 /** The mounted frame's immutable source identity and current DOM geometry. */
 export class CanvasFrameRegistry {
   private readonly frames = new Map<string, CanvasSelectionFrame>();

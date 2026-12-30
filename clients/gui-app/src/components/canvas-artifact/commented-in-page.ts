@@ -24,7 +24,8 @@ export interface CommentedInPage {
   /**
    * Has its page scroll to it if it is out of view there, as in a list scrolled
    * past it. Once answered, `placeOf` has it where that left it. `false` if the
-   * comment has been closed by then, or this was asked again since.
+   * comment has been closed by then, the reader has done something else, or
+   * this was asked again.
    */
   readonly reveal: () => Promise<boolean>;
   readonly subscribe: (listener: () => void) => () => void;
@@ -83,6 +84,7 @@ function samePlace(a: PlaceInPage, b: PlaceInPage): boolean {
  */
 export function useCommentedInPage({
   registry,
+  watchReader,
   selection,
   readDraft,
   hasLeft,
@@ -90,6 +92,8 @@ export function useCommentedInPage({
   onLost,
 }: {
   readonly registry: CanvasFrameRegistry;
+  /** Tells, from the call on, whether the reader has done something else. */
+  readonly watchReader: () => () => boolean;
   readonly selection: CanvasSelection | null;
   /**
    * The comment as it is when the page reports. The page can report between
@@ -161,6 +165,7 @@ export function useCommentedInPage({
         return;
       }
       let isNew = true;
+      const hasActed = watchReader();
       const measure = async (
         question: () => Promise<CanvasElementPlace | null>,
         isWanted: () => boolean,
@@ -182,7 +187,7 @@ export function useCommentedInPage({
         // A script can put the element in a while after the page has loaded.
         if (!isNew || typeof place === "string") return;
         isNew = false;
-        shown();
+        if (!hasActed()) shown();
       };
       stopAsking = measureOnLayout(bridge, (isWanted) =>
         measure(() => bridge.elementPlace(locator), isWanted),
@@ -203,7 +208,7 @@ export function useCommentedInPage({
       stopDrafts();
       stop();
     };
-  }, [registry, selection, listeners]);
+  }, [registry, watchReader, selection, listeners]);
   return useMemo(
     () => ({
       placeOf: (commented) =>
@@ -211,14 +216,15 @@ export function useCommentedInPage({
       reveal: async () => {
         reveals.current += 1;
         const reveal = reveals.current;
+        const hasActed = watchReader();
         const isOpen = await revealing.current();
-        return isOpen && reveal === reveals.current;
+        return isOpen && !hasActed() && reveal === reveals.current;
       },
       subscribe: (listener) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
     }),
-    [listeners],
+    [watchReader, listeners],
   );
 }

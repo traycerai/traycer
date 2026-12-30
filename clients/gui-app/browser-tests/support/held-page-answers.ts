@@ -6,6 +6,8 @@ import type { Page } from "@playwright/test";
 interface AnswerHold {
   /** What the answers to hold have in them; `null` holds none. */
   key: string | null;
+  /** The board whose page's answers to hold; `null` for every page's. */
+  from: string | null;
   readonly held: MessageEvent<unknown>[];
   readonly release: () => void;
 }
@@ -23,9 +25,11 @@ export async function installAnswerHold(page: Page): Promise<void> {
     const released = new WeakSet<Event>();
     const hold: AnswerHold = {
       key: null,
+      from: null,
       held: [],
       release: () => {
         hold.key = null;
+        hold.from = null;
         for (const { data, origin, source } of hold.held.splice(0)) {
           const again = new MessageEvent("message", { data, origin, source });
           released.add(again);
@@ -34,6 +38,24 @@ export async function installAnswerHold(page: Page): Promise<void> {
       },
     };
     window.__answerHold = hold;
+    // The app gives a page half a second to keep an element in view, and five to
+    // describe one, and then goes on without it, which a board's hold is not to
+    // run into.
+    const wait = window.setTimeout.bind(window);
+    Object.assign(window, {
+      setTimeout: (
+        run: TimerHandler,
+        delay: number | undefined,
+        ...args: unknown[]
+      ) =>
+        wait(
+          run,
+          hold.from !== null && (delay === 500 || delay === 5_000)
+            ? 60_000
+            : delay,
+          ...args,
+        ),
+    });
     window.addEventListener(
       "message",
       (event: MessageEvent<{ readonly result?: unknown } | null>) => {
@@ -41,6 +63,14 @@ export async function installAnswerHold(page: Page): Promise<void> {
         if (hold.key === null || released.has(event)) return;
         if (typeof result !== "object" || result === null) return;
         if (!(hold.key in result)) return;
+        if (
+          hold.from !== null &&
+          event.source !==
+            document.querySelector<HTMLIFrameElement>(
+              `iframe[title="${hold.from}"]`,
+            )?.contentWindow
+        )
+          return;
         event.stopImmediatePropagation();
         hold.held.push(event);
       },
@@ -57,6 +87,26 @@ export async function holdAnswers(
   await page.evaluate((name) => {
     if (window.__answerHold !== undefined) window.__answerHold.key = name;
   }, key);
+}
+
+/**
+ * As `holdAnswers` for one board's page alone, so that another's still arrive,
+ * and for as long as it takes: the app waits for a held answer until then.
+ * `element` is what a page says of the element it was asked to describe.
+ */
+export async function holdBoardAnswers(
+  page: Page,
+  key: "drawn" | "stamped" | "element",
+  board: string,
+): Promise<void> {
+  await page.evaluate(
+    ([name, title]) => {
+      if (window.__answerHold === undefined) return;
+      window.__answerHold.key = name;
+      window.__answerHold.from = title;
+    },
+    [key, board] as const,
+  );
 }
 
 export async function waitForHeldAnswer(page: Page): Promise<void> {

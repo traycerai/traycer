@@ -342,6 +342,7 @@ export function AnchoredDraftPopover(
     )
       return;
     event.preventDefault();
+    if (props.surface.takeEscape?.() === true) return;
     const anchor = props.anchorElement;
     if (dismiss() && anchor?.isConnected) anchor.focus({ preventScroll: true });
   });
@@ -449,7 +450,7 @@ export function AnchoredDraftPopover(
     boxRef: floatingRef,
     draft,
     docked: box.docked,
-    focus: () => composer.current?.focus(),
+    focus: () => composer.current?.focusNow(),
   });
   // The composer below is the only copy of what the reader typed, so a
   // transcript row the draft lives in stays mounted while it is open, raised

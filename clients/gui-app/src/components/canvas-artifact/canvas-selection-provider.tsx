@@ -20,6 +20,10 @@ import {
   noteServedRevision,
   showBoardFiles,
 } from "@/lib/comments/board-file-order";
+import {
+  awaitsOpenedThread,
+  watchReader,
+} from "@/lib/comments/comment-editor-registry";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { fullscreenSurface } from "@/lib/sandbox/overlay-owner";
@@ -63,7 +67,11 @@ import {
 import { frameLocator } from "./canvas-element-locator";
 import { CanvasFrameEventsContext } from "./canvas-surface-context";
 import type { CanvasFrameEvents } from "./canvas-frame";
-import { adoptedFrameText, CanvasFrameRegistry } from "./canvas-frame-registry";
+import {
+  adoptedFrameText,
+  boardOutlineShown,
+  CanvasFrameRegistry,
+} from "./canvas-frame-registry";
 import { CanvasEditingOverlay } from "./canvas-editing-overlay";
 import { CanvasTextUndo } from "./canvas-text-undo";
 import { FailedCommentToasts } from "./failed-comment-toasts";
@@ -315,25 +323,37 @@ export function CanvasSelectionProvider(
    */
   const outlineCommented = useCallback((): void => {
     const draft = openDraft(useAnchoredDraftStore.getState().byEpicId);
-    if (!paneFocused || draft === null) return;
+    if (!paneFocused || draft === null || draft.elementLost === "page") return;
     const commented = commentedElement(draft, { artifactId, registry });
-    if (commented === null) return;
-    const { view } = registry;
-    const isTriedOutInPlace =
-      view !== null &&
-      !view.play &&
-      !view.commenting &&
-      view.playedBoard === commented.boardPath;
-    // A selection is not drawn there, and keeps Escape from stopping the board.
-    if (isTriedOutInPlace) return;
+    if (commented === null || !boardOutlineShown(registry, commented.boardPath))
+      return;
+    // In comment mode a thread's page selects its element.
+    if (
+      registry.view?.commenting === true &&
+      awaitsOpenedThread({ epicId, tileInstanceId })
+    )
+      return;
     const { selection, pendingPick, selectCommented } =
       useCanvasSelectionStore.getState();
     // What the reader has picked since keeps its outline.
     if (selection !== null || pendingPick !== null) return;
     selectCommented(selectionOwner, commented);
-  }, [artifactId, registry, selectionOwner, openDraft, paneFocused]);
+  }, [
+    epicId,
+    artifactId,
+    registry,
+    selectionOwner,
+    tileInstanceId,
+    openDraft,
+    paneFocused,
+  ]);
+  const watchReaderHere = useCallback(
+    () => watchReader({ epicId, viewTabId, tileInstanceId }),
+    [epicId, viewTabId, tileInstanceId],
+  );
   const commentedInPage = useCommentedInPage({
     registry,
+    watchReader: watchReaderHere,
     onShown: outlineCommented,
     selection: useAnchoredDraftStore(
       ({ byEpicId }) => openDraft(byEpicId)?.selection ?? null,
@@ -371,6 +391,7 @@ export function CanvasSelectionProvider(
   );
   const htmlSurface = useHtmlCommentedSurface({
     registry,
+    watchReader: watchReaderHere,
     view: root,
     inPage: commentedInPage,
     draftId: useAnchoredDraftStore(
@@ -462,12 +483,15 @@ export function CanvasSelectionProvider(
             )
               return;
             const commented = commentedElement(draft, { artifactId, registry });
+            const isOwn = ownsAnchoredDraft(draft, owner);
             const selected = useCanvasSelectionStore.getState();
+            const isOutlined =
+              commented !== null &&
+              (!isOwn || boardOutlineShown(registry, commented.boardPath));
             // Another view's comment must not leave its outline to this view,
             // or closing that comment's box could not take it away.
-            if (commented === null || !ownsAnchoredDraft(draft, owner))
-              selected.clear();
-            if (commented !== null) selected.select(commented);
+            if (!isOutlined || !isOwn) selected.clear();
+            if (isOutlined) selected.select(commented);
           });
       });
     },

@@ -36,6 +36,7 @@ import {
   isStillAt,
   registerCommentEditor,
   revealedThread,
+  selectRevealedThread,
   subscribeToRevealedThreads,
   type RevealedThread,
 } from "@/lib/comments/comment-editor-registry";
@@ -377,7 +378,8 @@ export function CanvasCommentPins(props: {
       const inView = await bringIntoView();
       if (inView === null ? !isCurrent() : !isPageOnShow()) return;
       if (!finishRevealedThread(revealed)) return;
-      if (inView !== null && inView !== "quote") await select(inView);
+      if (inView !== null && inView !== "quote")
+        await selectRevealedThread(revealed, () => select(inView));
     };
     void showOpened().catch(() => undefined);
     return () => {
@@ -758,7 +760,7 @@ export function CanvasCommentIndex(props: {
         // Its page selects the thread's element there once it is ready.
         if (turnsOn || view.commenting)
           useCanvasSelectionStore.getState().clear();
-        return true;
+        return "in-page";
       },
     });
   }, [
