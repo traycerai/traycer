@@ -3067,6 +3067,293 @@ test("a box turned away, or piled in depth, gets no picture, and one that is onl
   });
 });
 
+test("a box that the copy cannot have gets no picture also where no element of it has a box, and one that shows nothing there is left out", async ({
+  page,
+}) => {
+  const card = (inner: string): string =>
+    `<div data-tid="t" style="margin:40px;width:300px;position:relative;background:#eee">${inner}</div>`;
+  /** A card to scroll to, with this at its top. */
+  const holding = (top: string): string =>
+    `<div style="height:100px"></div>${card(`${top}<p style="margin:0;padding:40px 0">Body</p>`)}<div style="height:600px"></div>`;
+  const stuck = (style: string, held: string): string =>
+    `<div style="position:sticky;top:0;${style}">${held}</div>`;
+  /** A stuck box, and after some room a card that it is out of the picture of. */
+  const above = (box: string): string =>
+    `${box}<div style="height:60px"></div>${card("<p>Body</p>")}<div style="height:600px"></div>`;
+  /** An element of the page's own, which has no box. */
+  const own = (name: string, shadow: string, held: string): string =>
+    `<script>customElements.define("${name}",class extends HTMLElement{constructor(){super();${shadow}}})</script>${card(`<p style="margin:0"><${name} style="display:contents">${held}</${name}> order</p>`)}`;
+  const turned = (style: string): string =>
+    `<style>.c::before{content:"Away";display:block;background:#fc0;backface-visibility:hidden;transform:rotateY(180deg);${style}}</style>`;
+  const total =
+    '<div data-tid="t" style="margin:0 40px;width:300px;height:50px;background:#eee">Total</div>';
+  /** A foot stuck to the view's end, with a placed part before or after it. */
+  const foot = (part: string, style: string, room: number): string =>
+    `<style>.f{position:sticky;bottom:0;height:30px;background:#333;color:#fff}.f${part}{content:"";position:absolute;${style}}</style><div style="height:${room}px"></div>${total}<div style="height:400px"></div><div class="f">Pay</div>`;
+  const fade = "left:0;right:0;background:linear-gradient(transparent,#ed1837)";
+  /** A stuck bar above the picture, with this before it. */
+  const barWith = (before: string): string =>
+    `<style>.b::before{${before}}</style>${above('<div class="b" style="position:sticky;top:0;height:20px;background:#fc0">Bar</div>')}`;
+  /** A head stuck to the view's start, with a shadow under it. */
+  const head = (room: number): string =>
+    `<div style="position:sticky;top:0;height:40px;background:#ddd;box-shadow:0 10px 30px #000">Head</div><div style="height:${room}px"></div>${total}<div style="height:600px"></div>`;
+  const pages: readonly Asked[] = [
+    [
+      "words in a stuck box of no height",
+      "div",
+      50,
+      holding(stuck("height:0", "Label")),
+    ],
+    [
+      "a badge after a stuck box of no height",
+      "div",
+      50,
+      `<style>.s::after{content:"NEW";position:absolute;right:0;background:#ed1837}</style>${holding('<div class="s" style="position:sticky;top:0;height:0"></div>')}`,
+    ],
+    [
+      "a bar in a stuck box of no height",
+      "div",
+      50,
+      holding(
+        stuck(
+          "height:0",
+          'Now<i style="display:block;width:80px;height:20px;background:#ed1837"></i>',
+        ),
+      ),
+    ],
+    ["words of an element without a box", "div", 0, own("x-label", "", "Paid")],
+    [
+      "a shadow of an element without a box",
+      "div",
+      0,
+      own("x-badge", 'this.attachShadow({mode:"open"}).textContent="Paid"', ""),
+    ],
+    [
+      "a turned part before a box without one",
+      "div",
+      0,
+      `${turned("")}${card('<span class="c" style="display:contents"><i>Text</i></span>')}`,
+    ],
+    [
+      "a turned part before a hidden box",
+      "div",
+      0,
+      `${turned("visibility:visible")}${card('<div class="c" style="visibility:hidden">x</div><p>Text</p>')}`,
+    ],
+    [
+      "words that hang below a stuck box into the picture",
+      "div",
+      5,
+      above(stuck("height:10px;white-space:pre", "1\n2\n3\n4\n5\n6\n7\n8")),
+    ],
+    [
+      "words that run out of a stuck box into the picture",
+      "div",
+      5,
+      `${stuck("width:10px;white-space:nowrap", "A long line of words")}<div data-tid="t" style="position:absolute;left:40px;top:10px;width:200px;height:60px;background:#eee"></div><div style="height:600px"></div>`,
+    ],
+    [
+      "a part that hangs above a stuck foot into the picture",
+      "div",
+      0,
+      `<div style="height:240px"></div>${card("<p>Body</p>")}<div style="height:400px"></div><div style="position:sticky;bottom:0;height:30px">Pay<b style="position:absolute;bottom:100%;left:60px;width:40px;height:100px;background:#ed1837">New</b></div>`,
+    ],
+    [
+      "the shadow that a stuck box casts into the picture",
+      "div",
+      5,
+      above(
+        stuck(
+          "height:20px;background:#fc0;filter:drop-shadow(0 100px 0 #000)",
+          "Bar",
+        ),
+      ),
+    ],
+    [
+      "a fade before a stuck foot",
+      "div",
+      0,
+      foot("::before", `${fade};bottom:100%;height:40px`, 300),
+    ],
+    [
+      "a fade that a transform moves up",
+      "div",
+      0,
+      foot(
+        "::before",
+        `${fade};top:0;height:40px;transform:translateY(-100%)`,
+        300,
+      ),
+    ],
+    [
+      "an arrow of borders after a stuck foot",
+      "div",
+      0,
+      foot(
+        "::after",
+        "left:150px;bottom:100%;border:20px solid transparent;border-bottom-color:#ed1837",
+        310,
+      ),
+    ],
+    [
+      "a fade as tall as its padding",
+      "div",
+      0,
+      foot("::before", `${fade};bottom:100%;height:0;padding-top:40px`, 300),
+    ],
+    ["the shadow of a stuck head", "div", 10, head(40)],
+    [
+      "words in a stuck box that is cut sideways",
+      "div",
+      50,
+      holding(stuck("height:0;overflow-x:clip", "Label")),
+    ],
+    [
+      "a stuck foot with no part before or after it",
+      "div",
+      0,
+      `<div style="height:300px"></div>${total}<div style="height:400px"></div><div style="position:sticky;bottom:0;height:30px;background:#333;color:#fff">Pay</div>`,
+    ],
+    [
+      "a stuck bar with a placed part of no content",
+      "div",
+      5,
+      barWith("position:absolute"),
+    ],
+    [
+      "a stuck bar with a placed part that is hidden",
+      "div",
+      5,
+      barWith('content:"";position:absolute;visibility:hidden'),
+    ],
+    [
+      "a stuck bar with a part that is not placed",
+      "div",
+      5,
+      barWith('content:"New "'),
+    ],
+    ["the shadow of a stuck head, far above", "div", 10, head(140)],
+    [
+      "a stuck bar with a height, above the picture",
+      "div",
+      5,
+      above(stuck("height:20px;background:#fc0", "Bar")),
+    ],
+    [
+      "a scrolled list above the picture, whose rows would reach it",
+      "div",
+      0,
+      `<ul style="height:40px;overflow:auto;margin:0">${"<li>A row</li>".repeat(20)}</ul><script>document.querySelector("ul").scrollTop=30</script>${card("<p>Body</p>")}`,
+    ],
+    [
+      "a stuck box that is hidden",
+      "div",
+      50,
+      holding(stuck("height:0;visibility:hidden", "Label")),
+    ],
+    [
+      "a box that keeps depth, faded out",
+      "div",
+      0,
+      card(
+        '<div style="opacity:0;transform-style:preserve-3d">x</div><p>Text</p>',
+      ),
+    ],
+  ];
+
+  expect(await answersFor(page, pages)).toEqual({
+    "words in a stuck box of no height": "refused",
+    "a badge after a stuck box of no height": "refused",
+    "a bar in a stuck box of no height": "refused",
+    "words of an element without a box": "refused",
+    "a shadow of an element without a box": "refused",
+    "a turned part before a box without one": "refused",
+    "a turned part before a hidden box": "refused",
+    "words that hang below a stuck box into the picture": "refused",
+    "words that run out of a stuck box into the picture": "refused",
+    "a part that hangs above a stuck foot into the picture": "refused",
+    "the shadow that a stuck box casts into the picture": "refused",
+    "a fade before a stuck foot": "refused",
+    "a fade that a transform moves up": "refused",
+    "an arrow of borders after a stuck foot": "refused",
+    "a fade as tall as its padding": "refused",
+    "the shadow of a stuck head": "refused",
+    "words in a stuck box that is cut sideways": "refused",
+    "a stuck foot with no part before or after it": "drawn",
+    "a stuck bar with a placed part of no content": "drawn",
+    "a stuck bar with a placed part that is hidden": "drawn",
+    "a stuck bar with a part that is not placed": "drawn",
+    "the shadow of a stuck head, far above": "drawn",
+    "a stuck bar with a height, above the picture": "drawn",
+    "a scrolled list above the picture, whose rows would reach it": "drawn",
+    "a stuck box that is hidden": "drawn",
+    "a box that keeps depth, faded out": "drawn",
+  });
+});
+
+test("a part that others lie over is looked for again without them, and gets no picture out of its place", async ({
+  page,
+}) => {
+  // Not in the colour of a plain link, which is refused by itself.
+  const link = `<a href="#t" style="${OVER}color:#111"></a>`;
+  const pages: readonly Asked[] = [
+    ["under a link over the card, moved", "div", 0, stack(MOVED, link)],
+    ["under a link over the card", "div", 0, stack("", link)],
+    [
+      "under two layers that show it, moved",
+      "div",
+      0,
+      stack(MOVED, `<i style="${OVER}"></i><i style="${OVER}"></i>`),
+    ],
+    [
+      "covered on the page and in the copy, moved",
+      "div",
+      0,
+      stack(`${MOVED}z-index:1`, layer("z-index:2")),
+    ],
+  ];
+
+  expect(await answersFor(page, pages)).toEqual({
+    "under a link over the card, moved": "refused",
+    "under a link over the card": "drawn",
+    "under two layers that show it, moved": "refused",
+    "covered on the page and in the copy, moved": "refused",
+  });
+});
+
+test("what stands before a box that has none, and the shadow of a hidden box, are drawn with their files", async ({
+  page,
+}) => {
+  const files = { "red.png": await colourFile(page, "#f00") };
+  const card = (inner: string): string =>
+    `<div data-tid="t" style="margin:40px;width:300px;height:80px;background:#eee">${inner}</div>`;
+  const pages = [
+    [
+      "a picture before a box that has none",
+      `<style>.c::before{content:"";display:block;width:80px;height:30px;background:url(red.png)}</style>${card('<span class="c" style="display:contents"></span>')}`,
+    ],
+    // The part that shows casts it from above the picture onto the card.
+    [
+      "the shadow that a hidden box casts by its part",
+      `<div style="visibility:hidden;filter:drop-shadow(0 60px 0 #00f)"><i style="display:block;visibility:visible;width:80px;height:20px;background:url(red.png)"></i></div>${card("")}`,
+    ],
+  ] as const;
+
+  const colours: Record<string, unknown> = {};
+  for (const [name, html] of pages) {
+    const { draw } = await openBare(page, html, files);
+    const picture = await draw("t", "div");
+    colours[name] = (
+      await read(page, picture, { there: inPicture(10, 10) })
+    ).there;
+  }
+
+  expect(colours).toEqual({
+    "a picture before a box that has none": "#ff0000",
+    "the shadow that a hidden box casts by its part": "#0000ff",
+  });
+});
+
 test("a chart that goes on changing while it is drawn gets the picture of its bar as it was picked", async ({
   page,
 }) => {
