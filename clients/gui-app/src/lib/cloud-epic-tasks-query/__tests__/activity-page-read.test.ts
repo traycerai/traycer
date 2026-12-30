@@ -125,9 +125,10 @@ async function openWindow(onScreen: boolean) {
       refresh({ notBefore, mayTakeShared: true }),
     show: () => visibility.setDesktopWindowOnScreen(true),
     readsOnShow: () => reads.claimPageReadOnShow(IDENTITY),
-    holdFirstPage: () => firstPage.holdFirstPage(IDENTITY, "selection"),
-    observeFirstPage: (onRelease: () => void) =>
-      firstPage.observeFirstPage(IDENTITY, onRelease),
+    holdFirstPage: (identity: string) =>
+      firstPage.holdFirstPage(identity, "selection"),
+    observeFirstPage: (identity: string, onRelease: () => void) =>
+      firstPage.observeFirstPage(identity, onRelease),
     listed: () =>
       queryClient
         .getQueryData<ListTasksResponse>(QUERY_KEY)
@@ -220,7 +221,7 @@ describe("a task list read for hidden windows", () => {
   it("keeps another window's shared page out while its first page is held", async () => {
     const reader = await openWindow(false);
     const held = await openWindow(false);
-    const release = held.holdFirstPage();
+    const release = held.holdFirstPage(IDENTITY);
 
     await reader.refreshSince(START);
     await held.refreshSince(START);
@@ -237,24 +238,47 @@ describe("a task list read for hidden windows", () => {
 
   it("wakes only the current observer after an unmount and remount", async () => {
     const window = await openWindow(false);
-    const release = window.holdFirstPage();
+    const release = window.holdFirstPage(IDENTITY);
     const oldObserver = vi.fn();
-    const currentObserver = vi.fn();
-    const unsubscribeOld = window.observeFirstPage(oldObserver);
+    const currentWake = Promise.withResolvers<void>();
+    const otherWake = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const currentObserver = vi.fn(() => {
+      events.push("current");
+      currentWake.resolve();
+    });
+    const otherObserver = vi.fn(() => {
+      events.push("other");
+      otherWake.resolve();
+    });
+    oldObserver.mockImplementation(() => events.push("old"));
+    const unsubscribeOld = window.observeFirstPage(IDENTITY, oldObserver);
     unsubscribeOld();
-    const unsubscribeCurrent = window.observeFirstPage(currentObserver);
+    const unsubscribeCurrent = window.observeFirstPage(
+      IDENTITY,
+      currentObserver,
+    );
 
     release();
-    const rehold = window.holdFirstPage();
-    await Promise.resolve();
+    const rehold = window.holdFirstPage(IDENTITY);
+    const releaseOther = window.holdFirstPage("other");
+    const unsubscribeOther = window.observeFirstPage("other", otherObserver);
     expect(oldObserver).not.toHaveBeenCalled();
+    expect(currentObserver).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+
+    releaseOther();
+    await otherWake.promise;
+    expect(events).toEqual(["other"]);
     expect(currentObserver).not.toHaveBeenCalled();
 
     rehold();
-    await Promise.resolve();
+    await currentWake.promise;
     expect(oldObserver).not.toHaveBeenCalled();
     expect(currentObserver).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(["other", "current"]);
     unsubscribeCurrent();
+    unsubscribeOther();
   });
 
   it("reads again once shown after taking another window's page", async () => {
@@ -599,7 +623,7 @@ describe("a task list read for hidden windows", () => {
     expect(hidden.serve).toHaveBeenCalledTimes(1);
   });
 
-  it("holds a synchronously accepted first page until its full renewal", async () => {
+  it("first-page-refresh helper holds a synchronously accepted page until renewal", async () => {
     const {
       checkFirstPageCommit,
       completeFirstPageRefresh,
@@ -665,23 +689,44 @@ describe("a task list read for hidden windows", () => {
 
     const oldObserver = vi.fn();
     const currentObserver = vi.fn();
+    const otherWake = Promise.withResolvers<void>();
+    const wake = Promise.withResolvers<void>();
+    const events: string[] = [];
+    oldObserver.mockImplementation(() => events.push("old"));
+    currentObserver.mockImplementation(() => {
+      events.push("current");
+      wake.resolve();
+    });
+    const otherObserver = vi.fn(() => {
+      events.push("other");
+      otherWake.resolve();
+    });
     const stopOld = observeFirstPage(IDENTITY, oldObserver);
     stopOld();
     const stopCurrent = observeFirstPage(IDENTITY, currentObserver);
+    const releaseOther = holdFirstPage("other", "cursor");
+    const stopOther = observeFirstPage("other", otherObserver);
     releaseCursor();
-    await Promise.resolve();
     expect(firstPageHeld(IDENTITY, true)).toBe(true);
     expect(currentObserver).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
     expect(requestedFirstPage(IDENTITY, otherQuery, "resume", 0)).toBeNull();
 
+    releaseOther();
+    await otherWake.promise;
+    expect(events).toEqual(["other"]);
+    expect(currentObserver).not.toHaveBeenCalled();
+
     releaseSelection();
-    await Promise.resolve();
+    await wake.promise;
     expect(oldObserver).not.toHaveBeenCalled();
     expect(currentObserver).toHaveBeenCalledTimes(1);
+    expect(events).toEqual(["other", "current"]);
     expect(requestedFirstPage(IDENTITY, query, "resume", 0)).toBe("list");
     expect(requestedFirstPage(IDENTITY, otherQuery, "resume", 0)).toBeNull();
     completeFirstPageRefresh(query);
     expect(requestedFirstPage(IDENTITY, query, "resume", 0)).toBeNull();
     stopCurrent();
+    stopOther();
   });
 });

@@ -654,6 +654,86 @@ describe("History reads its page while it is on screen", () => {
     },
   );
 
+  it.each(["failure", "cancellation", "failed fallback"] as const)(
+    "picker makes one full read after Show more and a joined save (%s)",
+    async (outcome) => {
+      const server = await historyServerWithFacetOmission(twoPages);
+      const panel = await mountPanel(server, {});
+      const cursor = heldReply(twoPages);
+      const activity = heldReply(unavailable);
+      const page = settledPoolHistoryPage(
+        [row("alice"), row("bob"), row("third")],
+        true,
+        "page-two",
+      );
+      const { facets: _facets, ...rowsOnly } = page;
+      server.serve(async (params) => {
+        if (params.cursor !== undefined) return cursor.reply(params);
+        return params.omitFacets === "all" ? rowsOnly : page;
+      });
+      await tick(15_000);
+      await server.settle();
+      expect(server.reads().at(-1)).toHaveProperty("omitFacets", "all");
+      await showMore();
+      await committed(() =>
+        expect(server.reads().at(-1)?.cursor).toBe("page-two"),
+      );
+      render(pickerPanel(server));
+      await committed(() =>
+        expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy(),
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Filter" }));
+      await committed(() =>
+        expect(
+          screen.getByTestId("epics-filter-popover").textContent,
+        ).toContain("Mine2"),
+      );
+      const readsBeforeActivity = server.reads().length;
+      server.serve(activity.reply);
+      ownActivity("alice");
+      await tick(AFTER_ACTIVITY_DEBOUNCE_MS);
+      await committed(() => expect(server.queryClient.isFetching()).toBe(1));
+      expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
+
+      await cursor.release(() =>
+        expect(server.queryClient.isMutating()).toBe(0),
+      );
+      expect(server.queryClient.isFetching()).toBe(1);
+      let fallbackReads = 0;
+      server.serve((params) => {
+        fallbackReads += 1;
+        if (outcome === "failed fallback" && fallbackReads === 1)
+          return unavailable(params);
+        return Promise.resolve(page);
+      });
+      panel.unmount();
+      if (outcome === "cancellation") {
+        await act(async () => {
+          await server.queryClient.cancelQueries({
+            queryKey: cloudEpicTasksQueryKey(
+              POOL_HOST_ID,
+              USER_ID,
+              LIST_CLOUD_TASKS_REQUEST,
+            ),
+          });
+        });
+      }
+      await activity.release(() => expect(fallbackReads).toBe(1));
+      await server.settle();
+      expect(screen.getByTestId("epics-filter-popover").textContent).toContain(
+        outcome === "failed fallback" ? "Mine2" : "Mine4",
+      );
+      const fullReads = server
+        .reads()
+        .slice(readsBeforeActivity)
+        .filter(
+          (read) => read.cursor === undefined && read.omitFacets === undefined,
+        );
+      expect(fullReads).toHaveLength(2);
+      expect(fallbackReads).toBe(1);
+    },
+  );
+
   it("does not duplicate a pending 1.11 tick when sidebar filters open", async () => {
     const server = await historyServer(onePage);
     await mountPanel(server, {});
