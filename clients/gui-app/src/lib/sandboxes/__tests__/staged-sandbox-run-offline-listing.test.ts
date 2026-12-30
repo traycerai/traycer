@@ -122,7 +122,8 @@ function start(
   useStagedSandboxStore.getState().report(surfaceKey, { sendTaken: true });
   onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
   onTestFinished(() => useStagedSandboxStore.getState().cancel(surfaceKey));
-  void runStagedSandbox(
+  const paused = Promise.withResolvers<void>();
+  const completed = runStagedSandbox(
     surfaceKey,
     false,
     { taskId: null, resume: false },
@@ -132,10 +133,15 @@ function start(
       readSettings: input.readSettings ?? base.deps.readSettings,
       directory: listing.directory,
       now: () => Date.now(),
-      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      sleep: (ms) => {
+        paused.resolve();
+        return new Promise((resolve) => setTimeout(resolve, ms));
+      },
     },
   );
   return {
+    paused: paused.promise,
+    completed,
     wake: base.wake,
     queryClient: base.deps.queryClient,
     stage: () => readStagedSandbox(surfaceKey),
@@ -282,11 +288,14 @@ it("asks once more when a pre-configuration directory read finishes offline", as
     list: awake,
   });
   // Keep the Create-time listing out until the configured row has joined it.
-  await vi.advanceTimersByTimeAsync(100);
+  await run.paused;
   expect(run.stage()?.step).toBe("applying");
-  expect(listing.reads).toHaveLength(2);
+  expect(listing.directory.isRefreshing()).toBe(true);
+  const joined = listing.directory.refresh();
   oldListing.resolve(offlineSandboxHost(NEW_HOST_ID));
-  await vi.advanceTimersByTimeAsync(149);
+  await joined;
+  expect(listing.directory.isRefreshing()).toBe(true);
+  await run.completed;
   expect(listing.reads).toHaveLength(3);
   expect(run.stage()?.phase).toBe("handoff");
 });
