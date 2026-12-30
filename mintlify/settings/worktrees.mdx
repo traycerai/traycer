@@ -32,7 +32,7 @@ Each row shows the branch, its pull requests, when it was last active, and the T
 | Status | Meaning |
 |---|---|
 | **Landed** | The work is merged: a merged PR matches the current commit, or the commits are in the default branch. |
-| **At base commit** | Nothing was committed or changed since the worktree was created. |
+| **At base commit** | Clean, with no commits made here, and its current commit is in the default branch. |
 | **Unreferenced** | Clean, fully pushed, and no Task or agent uses it. |
 | **Review** | Not proven safe to delete, for example because of uncommitted changes or unmerged commits. |
 | **In use** | An agent, or a command it started, is working in it. |
@@ -48,7 +48,7 @@ Agents can create worktrees themselves, for example when a bot splits work acros
 | Setting | What happens |
 |---|---|
 | **Allow** (default) | The agent creates the worktree. |
-| **Ask first** | You are asked first, in that agent's conversation. |
+| **Ask first** | You are asked first, in that agent's conversation. An agent running in a terminal can't ask, so it is refused. |
 | **Never** | Agents keep working in the folder they were given. |
 
 The setting applies to agents running on the selected host, from their next request. Worktrees you create yourself aren't affected.
@@ -73,9 +73,9 @@ Automatic cleanup deletes inactive worktrees on a host without asking. It is off
 1. Click **Cleanup off** and turn on **Automatic cleanup**.
 2. Under **Inactive for**, choose how many days, from 1 to 365. The default is 30.
 
-By default it deletes only worktrees that are **Landed**, **At base commit** or **Unreferenced**. An **Unreferenced** worktree stays if its branch has an open or closed pull request, or if the host can't check. The check needs the GitHub CLI (`gh`), signed in on that host.
+By default it deletes only worktrees that are **Landed**, **At base commit** or **Unreferenced**. An **Unreferenced** worktree is deleted only if the host confirms that its branch has no pull request, or that a merged one matches the current commit. The check needs the GitHub CLI (`gh`), signed in on that host.
 
-It never deletes a worktree that is in use, open in a terminal, orphaned, or locked with `git worktree lock`.
+It never deletes a worktree that is in use, open in a Traycer terminal, orphaned, or locked with `git worktree lock`. A terminal outside Traycer doesn't protect a worktree.
 
 Two switches let it delete more. Both are off by default, and the second appears once the first is on:
 
