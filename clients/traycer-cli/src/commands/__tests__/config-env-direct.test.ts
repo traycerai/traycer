@@ -100,6 +100,11 @@ interface FetchCall {
   readonly path: string;
   readonly body: unknown;
   readonly expectedHostId: string | null;
+  readonly listRead?: string;
+}
+
+function listReadHeader(init: RequestInit | undefined): string | undefined {
+  return new Headers(init?.headers).get("x-traycer-list-read") ?? undefined;
 }
 
 const HOSTS_PATH =
@@ -166,6 +171,9 @@ beforeEach(async () => {
         expectedHostId: new Headers(init?.headers).get(
           "x-traycer-expected-host-id",
         ),
+        ...(listReadHeader(init) === undefined
+          ? {}
+          : { listRead: listReadHeader(init) }),
       });
       const override = responseOverrides.get(
         `${method} ${url.pathname}${url.search}`,
@@ -1633,6 +1641,7 @@ describe("config env direct environment storage", () => {
     const local = await buildConfigEnvListCommand()(makeCtx());
     expect(local.data).toEqual([{ key: "FILE_VALUE", value: "file-value" }]);
     expect(calls.map((call) => call.path)).toEqual([HOSTS_PATH]);
+    expect(calls[0]?.listRead).toBe("cli-config:user-action");
   });
 
   it("fails to list when the enrollment record cannot be parsed and no host is running", async () => {
