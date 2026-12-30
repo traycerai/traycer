@@ -28,7 +28,10 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { useHostBinding } from "@/lib/host";
-import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import {
+  markSignInReadReplacement,
+  signInReadMeta,
+} from "@/lib/auth/sign-in-moves";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -365,6 +368,7 @@ export function sandboxListQueryOptions(
           // A retry waking from backoff must leave the old failure guard behind.
           if (query.state.fetchFailureReason !== null)
             query.setState({ fetchFailureCount: 0, fetchFailureReason: null });
+          markSignInReadReplacement(context.client, query.queryHash);
           return withListTrigger(context.client, "account-refresh:retry", () =>
             fetchList(context),
           );

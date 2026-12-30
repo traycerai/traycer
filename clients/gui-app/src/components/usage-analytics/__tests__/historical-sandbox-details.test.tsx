@@ -254,8 +254,7 @@ function expectPending(button: HTMLElement, name: string) {
 }
 
 describe("HistoricalSandboxDetails with the real query and authority stores", () => {
-  it("reads the historical ledger on the first Details press through a rotated list refresh", async () => {
-    const user = userEvent.setup();
+  async function refreshingHistory() {
     const { harness, accounts, listKey, getSandboxCost } =
       await mountHistory("none");
     const details = await screen.findByRole("button", { name: "Details" });
@@ -263,6 +262,12 @@ describe("HistoricalSandboxDetails with the real query and authority stores", ()
     const next = Promise.withResolvers<SandboxListExchange>();
     const started = Promise.withResolvers<void>();
     const replacement = Promise.withResolvers<void>();
+    const answer = {
+      kind: "response",
+      status: 200,
+      hint: null,
+      text: JSON.stringify({ sandboxes: [] }),
+    } as const;
     const send = vi
       .fn<SandboxListTransport["send"]>()
       .mockImplementationOnce(() => {
@@ -272,7 +277,8 @@ describe("HistoricalSandboxDetails with the real query and authority stores", ()
       .mockImplementationOnce(() => {
         replacement.resolve();
         return next.promise;
-      });
+      })
+      .mockResolvedValue(answer);
     let id = 0;
     Object.assign(harness.runnerHost, {
       sandboxListTransport: {
@@ -287,23 +293,57 @@ describe("HistoricalSandboxDetails with the real query and authority stores", ()
       exact: true,
     });
     await started.promise;
+    return {
+      accounts,
+      getSandboxCost,
+      details,
+      send,
+      status: () => harness.queryClient.getQueryState(listKey)?.status,
+      rotate: async (status: number) => {
+        await accounts.signInAs(TEAM_TEST_VIEWER, "history", "second");
+        await act(async () => {
+          first.resolve({ ...answer, status });
+          await replacement.promise;
+        });
+      },
+      finish: async (status: number) => {
+        await act(async () => {
+          next.resolve({ ...answer, status });
+          await poll;
+        });
+      },
+    };
+  }
+
+  it.each([
+    [503, 503],
+    [503, 200],
+    [200, 503],
+  ])(
+    "sends one replacement per sign-in move when the list returns %i then %i",
+    async (original, replaced) => {
+      const { rotate, finish, send, accounts, status } =
+        await refreshingHistory();
+      await rotate(original);
+      await finish(replaced);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(status()).toBe(replaced === 200 ? "success" : "error");
+      if (replaced === 503) {
+        await accounts.signInAs(TEAM_TEST_VIEWER, "history", "third");
+        await waitFor(() => expect(status()).toBe("success"));
+        expect(send).toHaveBeenCalledTimes(3);
+      }
+    },
+  );
+
+  it("reads the historical ledger on the first Details press through a rotated list refresh", async () => {
+    const user = userEvent.setup();
+    const { details, rotate, finish, getSandboxCost, send } =
+      await refreshingHistory();
     await user.click(details);
-    await accounts.signInAs(TEAM_TEST_VIEWER, "history", "second");
-    const answer = {
-      kind: "response",
-      status: 200,
-      hint: null,
-      text: JSON.stringify({ sandboxes: [] }),
-    } as const;
-    await act(async () => {
-      first.resolve(answer);
-      await replacement.promise;
-    });
+    await rotate(200);
     await waitFor(() => expectPending(details, "Details"));
-    await act(async () => {
-      next.resolve(answer);
-      await poll;
-    });
+    await finish(200);
     expect(getSandboxCost).toHaveBeenCalledExactlyOnceWith(
       row.id,
       getViewerTimeZone(),
