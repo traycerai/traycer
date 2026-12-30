@@ -1022,7 +1022,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
     ]);
   });
 
-  it("renders personal_to_local Kept as own copy and sends profileMode keep-personal on Confirm", async () => {
+  it("shows only Kept when all Personal connectors exist locally and confirms with keep-personal", async () => {
     const snapshot = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,
       hostOs: "macos",
@@ -1030,6 +1030,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       environmentId: TEST_PERSONAL_ENV_ID,
       teamId: null,
       detectedPathVersions: {},
+      nativeMcpServers: { codex: { docs: true, review: false } },
       declarative: {
         providerEnabled: { claude: true, codex: true, antigravity: true },
         cliSelections: {
@@ -1044,8 +1045,9 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
             name,
             transport: "stdio" as const,
             command: name,
-            enabled: name === "docs" || harnessId === "claude",
-            sourceLabel: "native_config" as const,
+            enabled: true,
+            sourceLabel:
+              harnessId === "codex" ? "host_override" : "native_config",
           })),
         ),
         skills: [],
@@ -1674,6 +1676,9 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       environmentId: TEST_TEAM_A_ENV_ID,
       teamId: TEST_TEAM_A_ID,
       detectedPathVersions: {},
+      nativeMcpServers: {
+        codex: { "native-only": true, "shared-native": false },
+      },
       declarative: {
         providerAccounts: [
           { harnessId: "claude", label: "Team seat", shared: true },
@@ -1708,6 +1713,20 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
             enabled: true,
             sourceLabel: "native_config",
           },
+          {
+            scope: "environment",
+            name: "shared-removed",
+            transport: "http",
+            url: "https://shared.example",
+            enabledByHarness: { codex: true },
+          },
+          {
+            scope: "environment",
+            name: "shared-native",
+            transport: "http",
+            url: "https://native.example",
+            enabledByHarness: { codex: true },
+          },
         ],
       },
     });
@@ -1740,6 +1759,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
         ["Codex", "Connectors: team-on, team-off (off)"],
         ["Variables", "TEAM_TOKEN_NAME"],
         ["Shell", "/bin/bash"],
+        ["Connectors", "shared-removed"],
       ],
     ]);
     expect(screen.queryByTestId("one-plan-move-offline-note")).toBeNull();

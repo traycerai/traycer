@@ -7,7 +7,6 @@ import {
   makeEffectiveSnapshot,
   makeCloudSnapshot,
   buildServerMovePlanResponse,
-  withRemovedCodexConnectors,
   TEST_PERSONAL_ENV_ID,
   TEST_TEAM_A_ID,
   TEST_TEAM_A_ENV_ID,
@@ -80,6 +79,7 @@ const local = screen === "16";
 function machineConnector(
   harnessId: string,
   name: string,
+  sourceLabel: "native_config" | "host_override",
 ): HostEffectiveMcpServer {
   return {
     scope: "machine_only",
@@ -88,7 +88,7 @@ function machineConnector(
     command: "example",
     transport: "stdio",
     enabled: name !== "computer-use",
-    sourceLabel: "native_config",
+    sourceLabel,
   };
 }
 
@@ -106,6 +106,9 @@ function example(
     teamId: null,
     declarative,
     detectedPathVersions: {},
+    nativeMcpServers: local
+      ? { codex: { "computer-use": false, node_repl: true } }
+      : undefined,
   });
   let direction: MoveDirection = "local_to_personal";
   if (local) direction = "personal_to_local";
@@ -127,7 +130,7 @@ function example(
     skills: { before: [], after: [] },
   });
   return buildMoveReview({
-    plan: local ? withRemovedCodexConnectors(plan) : plan,
+    plan,
     hostName,
     sourceLabel: "Personal",
     snapshot: sourceSnapshot,
@@ -167,7 +170,9 @@ function fixtureReview(): MoveReview {
           CONNECTOR_HOLDERS.map((id) => [id, true]),
         ),
         mcpServers: CONNECTOR_HOLDERS.flatMap((holder) =>
-          CONNECTOR_NAMES.map((name) => machineConnector(holder, name)),
+          CONNECTOR_NAMES.map((name) =>
+            machineConnector(holder, name, "native_config"),
+          ),
         ),
       },
       makeCloudSnapshot({ hostCount: 1 }),
@@ -243,7 +248,14 @@ function fixtureReview(): MoveReview {
     path: null,
     pinnedVersion: null,
   } as const;
-  const connectors = ["computer-use", "node_repl"];
+  const connectors = ["computer-use", "node_repl"].map((name) =>
+    machineConnector("codex", name, "native_config"),
+  );
+  if (local)
+    connectors.push(
+      machineConnector("codex", "GitHub", "host_override"),
+      machineConnector("codex", "internal-docs", "host_override"),
+    );
   const settings: Partial<HostEffectiveDeclarativeSettings> = {
     providerEnabled: {
       claude: true,
@@ -273,7 +285,7 @@ function fixtureReview(): MoveReview {
           shared: true,
         }))
       : [],
-    mcpServers: connectors.map((name) => machineConnector("codex", name)),
+    mcpServers: connectors,
     modelProviders: [
       {
         harnessId: "opencode",

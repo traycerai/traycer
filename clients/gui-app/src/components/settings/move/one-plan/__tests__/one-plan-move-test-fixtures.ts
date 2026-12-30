@@ -99,6 +99,7 @@ export function makeEffectiveSnapshot(input: {
   readonly environmentId: string | null;
   readonly teamId: string | null;
   readonly declarative: Partial<HostEffectiveDeclarativeSettings>;
+  readonly nativeMcpServers?: HostEffectiveSettingsSnapshot["telemetry"]["nativeMcpServers"];
   readonly detectedPathVersions: Readonly<Record<string, string | null>>;
 }): HostEffectiveSettingsSnapshot {
   const declarative = makeDeclarative(input.declarative);
@@ -114,6 +115,7 @@ export function makeEffectiveSnapshot(input: {
     snapshotHash: computeEffectiveSettingsSnapshotHash(declarative),
     declarative,
     telemetry: {
+      nativeMcpServers: input.nativeMcpServers,
       detectedVersions: {},
       detectedPathVersions: input.detectedPathVersions,
       accountLabels: {},
@@ -216,6 +218,7 @@ export function buildServerMovePlanResponse(input: {
   readonly storedSourceTeamSnapshot: MoveStoredTeamSource | null;
   readonly isThisHost: boolean;
   readonly sourceOnline: boolean;
+  readonly providerConnectorKeys?: ReadonlySet<string>;
   readonly skills: MoveSkills;
 }): {
   readonly response: OnePlanMovePlan;
@@ -232,6 +235,7 @@ export function buildServerMovePlanResponse(input: {
     isThisHost: input.isThisHost,
     sourceOnline: input.sourceOnline,
     storedSourceTeamSnapshot: input.storedSourceTeamSnapshot,
+    providerConnectorKeys: input.providerConnectorKeys,
     skills: input.skills,
   });
   return {
@@ -251,37 +255,6 @@ export function buildServerMovePlanResponse(input: {
       sourceSnapshotHash: computed.sourceSnapshotHash,
     },
     operations: computed.operations,
-  };
-}
-
-/** A Personal move response with two computer-only connectors marked for removal. */
-export function withRemovedCodexConnectors(
-  plan: OnePlanMovePlan,
-): OnePlanMovePlan {
-  const removed = ["GitHub", "internal-docs"].map((name) => {
-    const key = `xconn:codex::${name}`;
-    return {
-      id: `depart:${key}`,
-      category: "depart" as const,
-      settingKind: "machine_connector" as const,
-      key,
-      keys: [key],
-      harnessId: "codex",
-      os: null,
-      label: `Codex · ${name}`,
-      before: "On",
-      after: null,
-      beforeDetail: null,
-      afterDetail: null,
-    };
-  });
-  return {
-    ...plan,
-    rows: [...plan.rows, ...removed],
-    summary: {
-      ...plan.summary,
-      departCount: plan.summary.departCount + removed.length,
-    },
   };
 }
 

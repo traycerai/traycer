@@ -89,7 +89,6 @@ import {
 import {
   applyPlanOperationsToEffectiveSnapshot,
   buildServerMovePlanResponse,
-  withRemovedCodexConnectors,
   fullHostManifest,
   legacyHostManifest,
   makeCloudSnapshot,
@@ -322,6 +321,7 @@ function handleE2eMovePlan(
     readonly destSnapshot: MoveCloudEnvironmentSnapshot | null;
     readonly storedSourceTeamSnapshot: MoveStoredTeamSource | null;
     readonly plansServed: ServedPlan[];
+    readonly providerConnectorKeys: ReadonlySet<string> | undefined;
     readonly skills: MoveSkills;
   },
 ) {
@@ -353,6 +353,7 @@ function handleE2eMovePlan(
     storedSourceTeamSnapshot: ctx.storedSourceTeamSnapshot,
     isThisHost: body.isThisHost,
     sourceOnline: true,
+    providerConnectorKeys: ctx.providerConnectorKeys,
     skills: ctx.skills,
   });
   ctx.plansServed.push({
@@ -406,6 +407,7 @@ function handleE2eMoveAcceptance(
 
 function mountE2eDialog(input: {
   readonly strictMode?: boolean;
+  readonly providerConnectorKeys?: ReadonlySet<string>;
   readonly skills?: MoveSkills | undefined;
   readonly initialSnapshot: HostEffectiveSettingsSnapshot;
   readonly destSnapshot: MoveCloudEnvironmentSnapshot | null;
@@ -535,6 +537,7 @@ function mountE2eDialog(input: {
             destSnapshot: input.destSnapshot,
             storedSourceTeamSnapshot: input.storedSourceTeamSnapshot,
             plansServed,
+            providerConnectorKeys: input.providerConnectorKeys,
             skills: input.skills ?? { before: [], after: [] },
           });
         }
@@ -1431,7 +1434,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(harness.acceptanceRequests[0]?.keyChoices).toBeUndefined();
   });
 
-  it("lists removed connectors before kept ones when moving from Personal to Local", async () => {
+  it("separates lost Personal connectors and keys from connectors in the provider’s own setup", async () => {
     const snapshot = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,
       hostOs: "macos",
@@ -1439,45 +1442,54 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       environmentId: TEST_PERSONAL_ENV_ID,
       teamId: null,
       detectedPathVersions: {},
+      nativeMcpServers: { codex: { "computer-use": false, node_repl: true } },
       declarative: {
-        mcpServers: ["computer-use", "node_repl"].map((name) => ({
-          scope: "machine_only" as const,
-          harnessId: "codex",
-          sourceLabel: "native_config",
-          name,
-          transport: "stdio" as const,
-          command: name,
-          enabled: name === "node_repl",
-        })),
+        modelProviders: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "openai",
+            origin: "traycer_cloud",
+            sourceKind: "api_key",
+            hidden: false,
+          },
+        ],
+        mcpServers: [
+          ...["GitHub", "internal-docs", "computer-use"].map((name) => ({
+            scope: "machine_only" as const,
+            harnessId: "codex",
+            sourceLabel: "host_override",
+            name,
+            transport: "stdio" as const,
+            command: name,
+            enabled: true,
+          })),
+          ...["shared-removed", "computer-use"].map((name) => ({
+            scope: "environment" as const,
+            name,
+            transport: "stdio" as const,
+            command: name,
+            enabledByHarness: { codex: true },
+          })),
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            sourceLabel: "host_override",
+            name: "unknown-switch",
+            transport: "stdio",
+            command: "example",
+            enabled: false,
+          },
+        ],
       },
-    });
-    const { response } = buildServerMovePlanResponse({
-      planIndex: 1,
-      hostId: TEST_HOST_ID,
-      hostName: TEST_HOST_NAME,
-      sourceHostOs: snapshot.hostOs,
-      direction: "personal_to_local",
-      sourceEnvironmentId: TEST_PERSONAL_ENV_ID,
-      sourceEnvironmentLabel: "Personal",
-      sourceTeamId: null,
-      sourceSnapshot: snapshot,
-      destSnapshot: null,
-      storedSourceTeamSnapshot: null,
-      isThisHost: true,
-      sourceOnline: true,
-      skills: { before: [], after: [] },
     });
     mountE2eDialog({
       initialSnapshot: snapshot,
+      providerConnectorKeys: new Set(["claude:unknown-switch"]),
       destSnapshot: null,
       storedSourceTeamSnapshot: null,
       environments: [personalDescriptor(1)],
       registeredOwner: undefined,
       manifest: fullHostManifest(),
-      planResponder: () => ({
-        status: 200,
-        body: withRemovedCodexConnectors(response),
-      }),
       acceptanceResponder: () => null,
       executeResponder: null,
       extraHostHandlers: {},
@@ -1486,9 +1498,15 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(
       reviewCells(await screen.findByTestId("one-plan-move-review-body")),
     ).toEqual([
-      ["Removed from this Mac", ["Codex", "Connectors: GitHub, internal-docs"]],
+      [
+        "Removed from this Mac",
+        ["Codex", "Connectors: GitHub, internal-docs"],
+        ["OpenCode", "OpenAI"],
+        ["Connectors", "shared-removed"],
+      ],
       [
         "Kept on this Mac",
+        ["Claude Code", "Connectors: unknown-switch"],
         ["Codex", "Connectors: node_repl, computer-use (off)"],
       ],
     ]);
