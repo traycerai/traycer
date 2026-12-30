@@ -863,9 +863,9 @@ describe("<TraycerApp />", () => {
       expect(invitationIsPublished()).toBe(false);
       act(() => useOnboardingTourOpenStore.getState().setOpen(true));
       expect(invitationIsPublished()).toBe(false);
-      act(() => useOnboardingTourOpenStore.getState().setOpen(false));
-      expect(invitationIsPublished()).toBe(false);
       act(publishModalApi);
+      expect(invitationIsPublished()).toBe(false);
+      act(() => useOnboardingTourOpenStore.getState().setOpen(false));
       const onTask = await screen.findByRole("button", invitation);
       expect(followedHost.textContent).toBe(remoteId);
       expect(callsFor(localId)).toEqual([

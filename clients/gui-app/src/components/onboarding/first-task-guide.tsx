@@ -34,6 +34,7 @@ import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readine
 import { isMobileApp } from "@/lib/mobile-app";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import { useSystemTabModalApiPublished } from "@/stores/tabs/system-tab-modal-bridge";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 
@@ -116,7 +117,10 @@ function useCanPresentMoveInvitation(): boolean {
   const canPresent = useSystemTabModalApiPublished();
   const guide = useFirstTaskGuideStore((state) => state.status === "active");
   const tour = useOnboardingTourOpenStore((state) => state.open);
-  return canPresent && !guide && !tour;
+  // Reopening from the menu leaves the modal host mounted. The tour flag
+  // only goes up once the page has loaded.
+  const overApp = useWhatsNewStore((state) => state.phase === "over-app");
+  return canPresent && !guide && !tour && !overApp;
 }
 
 export function MoveInvitationToastController() {

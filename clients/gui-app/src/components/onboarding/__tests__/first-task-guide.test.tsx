@@ -1,6 +1,14 @@
 import { useState, type ReactNode } from "react";
 import type { QueryClient } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   act,
   cleanup,
@@ -57,6 +65,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { authQueryKeys } from "@/lib/query-keys/auth-query-keys";
 import { providersListQueryKey } from "@/lib/query-keys/providers-query-keys";
+import * as loaders from "@/components/whats-new/load-whats-new-page";
+import { WhatsNewTour } from "@/components/whats-new/whats-new-tour";
+import { useWhatsNewProgressStore } from "@/stores/onboarding/whats-new-progress-store";
+import { useWhatsNewStore } from "@/stores/onboarding/whats-new-store";
 import {
   clearModalApi,
   publishModalApi,
@@ -791,6 +803,58 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       await expectMoveInvitation();
     });
 
+    function openWhatsNewFromMenu(): void {
+      useWhatsNewStore.getState().close();
+      useWhatsNewStore.getState().openAgain("user-1");
+      onTestFinished(() => {
+        useWhatsNewStore.setState(useWhatsNewStore.getInitialState());
+        useWhatsNewProgressStore.setState(
+          useWhatsNewProgressStore.getInitialState(),
+        );
+      });
+    }
+
+    async function answerWhileWhatsNewLoads(): Promise<void> {
+      computerWithStatus(NOT_MOVED_STATUS);
+      openWhatsNewFromMenu();
+      const { queryClient } = mountGuide();
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryState(providersListQueryKey("old"))?.status,
+        ).toBe("success"),
+      );
+      expect(useWhatsNewStore.getState().phase).toBe("over-app");
+      expect(useOnboardingTourOpenStore.getState().open).toBe(false);
+      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
+    }
+
+    it("holds a new invitation through loading and drawing What's New from the menu", async () => {
+      await answerWhileWhatsNewLoads();
+      act(() => {
+        useOnboardingTourOpenStore.getState().setOpen(true);
+        useWhatsNewStore.getState().setDrawn(true);
+      });
+      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
+      act(() => {
+        useWhatsNewStore.getState().close();
+        useOnboardingTourOpenStore.getState().setOpen(false);
+        useWhatsNewStore.getState().setDrawn(false);
+      });
+      await expectMoveInvitation();
+    });
+
+    it("releases a held invitation when the What's New page fails to load", async () => {
+      await answerWhileWhatsNewLoads();
+      const load = vi
+        .spyOn(loaders, "loadWhatsNewPage")
+        .mockRejectedValue(new Error("What's New page unavailable"));
+      onTestFinished(() => load.mockRestore());
+      render(<WhatsNewTour setsUp={false} />);
+      await expectMoveInvitation();
+      expect(useWhatsNewStore.getState().phase).toBe("closed");
+      expect(useOnboardingTourOpenStore.getState().open).toBe(false);
+    });
+
     it("keeps an invitation through a failed provider refresh until a confirmed sign-out", async () => {
       computerWithStatus(NOT_MOVED_STATUS);
       agentIsSignedIn.unavailable = true;
@@ -903,9 +967,11 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
           name: "Move to Personal",
         });
         const show = (open: boolean) => {
-          if (surface === "tour")
+          if (surface === "tour") {
+            if (open) openWhatsNewFromMenu();
+            else useWhatsNewStore.getState().close();
             useOnboardingTourOpenStore.getState().setOpen(open);
-          else
+          } else
             useFirstTaskGuideStore.setState({
               status: open ? "active" : "inactive",
             });
