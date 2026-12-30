@@ -704,7 +704,7 @@ describe("a sandbox's page, asked for by its id", () => {
     expect(said()).not.toContain("Couldn't open");
   });
 
-  async function rotatingList(sandbox: SandboxSummary, change: string) {
+  async function rotatingList(sandbox: SandboxSummary | null, change: string) {
     const harness = mountAccount();
     const { auth, queryClient } = harness;
     if (change === "pending send")
@@ -718,7 +718,7 @@ describe("a sandbox's page, asked for by its id", () => {
       stop = new QueryObserver(queryClient, list).subscribe(() => undefined);
     } else await queryClient.fetchQuery(list);
     const serverBaseUrl = "https://server.test";
-    const text = JSON.stringify({ sandboxes: [sandbox] });
+    const text = JSON.stringify({ sandboxes: sandbox ? [sandbox] : [] });
     const answer = { kind: "response", status: 200, hint: null, text } as const;
     let generation = 1;
     const outcomes: string[] = [];
@@ -745,7 +745,10 @@ describe("a sandbox's page, asked for by its id", () => {
                 contextMetadata: { userId: "other", username: "other" },
               });
           }
-          if (change === "first read" && credentialGeneration === 2) {
+          if (
+            (change === "first read" || change === "held") &&
+            credentialGeneration === 2
+          ) {
             started.resolve();
             return replacement.promise.then(() => answer);
           }
@@ -781,6 +784,51 @@ describe("a sandbox's page, asked for by its id", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     return cancel;
   }
+
+  it("keeps Cancel disabled through the rotated post-cancel refresh", async () => {
+    account.sandboxes = [waiting];
+    const { harness, started, replacement, outcomes } = await rotatingList(
+      row({ state: "suspended" }),
+      "held",
+    );
+    const list = new QueryObserver(
+      harness.queryClient,
+      sandboxListQueryOptions(harness.auth, "user-me", true),
+    );
+    onTestFinished(list.subscribe(() => undefined));
+    const cancel = pressCancel(harness, waiting);
+    await act(() => started.promise);
+    const button = screen.getByRole("button", { name: "Cancel" });
+    expect(harness.queryClient.isMutating()).toBe(1);
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true));
+    fireEvent.click(button);
+    replacement.resolve();
+    await waitFor(() => expect(harness.queryClient.isMutating()).toBe(0));
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(SANDBOX_ID, operationId);
+    expect(list.getCurrentResult().data?.sandboxes[0].state).toBe("suspended");
+    expect(outcomes).toEqual(["discard", "accept"]);
+  });
+
+  it("keeps Try again disabled through the rotated list check before showing destroyed", async () => {
+    account.sandboxes = [row({})];
+    const { harness, started, replacement, outcomes } = await rotatingList(
+      null,
+      "held",
+    );
+    listSandboxHost(null);
+    renderAlone(harness);
+    act(() => requestSandboxPage(SANDBOX_ID, null));
+    const shown = await findDialog("Couldn't open this sandbox");
+    const button = within(shown).getByRole("button", { name: "Try again" });
+    fireEvent.click(button);
+    await act(() => started.promise);
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(1));
+    expect(button.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(button);
+    replacement.resolve();
+    await findDialog("This sandbox was destroyed");
+    expect(outcomes).toEqual(["discard", "accept"]);
+  });
 
   it.each(["Cancel", "Rename"])(
     "publishes the changed row immediately when credentials rotate during the refresh after %s",

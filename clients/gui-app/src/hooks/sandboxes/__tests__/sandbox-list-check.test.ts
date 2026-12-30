@@ -712,19 +712,24 @@ it("keeps a shared chat lifecycle read pending through its own credential replac
   await start();
   onTestFinished(new QueryObserver(client, options).subscribe(() => undefined));
   const boundary = sandboxListReadBoundary();
+  const started = Promise.withResolvers<void>();
   const held = Promise.withResolvers<SandboxListExchange>();
   send
     .mockImplementationOnce(async () => {
       await rotate();
       return response(unchanged, null);
     })
-    .mockReturnValueOnce(held.promise);
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return held.promise;
+    });
   const original = read();
   const shared = sandboxListReadAfter(client, options.queryKey, boundary);
   expect(shared).not.toBeNull();
-  await original;
+  await started.promise;
   held.resolve(response({ sandboxes: [] }, null));
   await expect(shared).resolves.toEqual({ sandboxes: [] });
+  expect(await original).toBe(await shared);
   expect(send).toHaveBeenCalledTimes(3);
 });
 

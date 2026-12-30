@@ -1,7 +1,6 @@
 import { withListTrigger } from "@/lib/list-reads";
 import { SANDBOX_CAPACITY_WAIT_CANCELLED } from "@traycer/protocol/host/sandbox-control";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
-import { followSandboxListReplacement } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxCostQueryOptions } from "@/hooks/sandboxes/use-sandbox-cost-query";
 import type {
   SandboxCost,
@@ -716,16 +715,12 @@ async function freshAnswers(
         // The old entry and this load can share a millisecond. Require an
         // update from the refetch or its own replacement before reading it.
         const updates = query.state.dataUpdateCount;
-        const result = withListTrigger(
-          queryClient,
-          "sandbox-query:user-action",
-          () =>
-            queryClient.refetchQueries(
-              { queryKey: query.queryKey, exact: true },
-              { throwOnError: true },
-            ),
+        await withListTrigger(queryClient, "sandbox-query:user-action", () =>
+          queryClient.refetchQueries(
+            { queryKey: query.queryKey, exact: true },
+            { throwOnError: true },
+          ),
         );
-        await followSandboxListReplacement(result, query.promise);
         if (
           cache.get(query.queryHash) !== query ||
           query.state.dataUpdateCount <= updates ||
