@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type CDPSession, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 
@@ -108,10 +108,7 @@ function scrollerSettled(page: Page): Promise<void> {
   );
 }
 
-/** A finger down and up on the scroller, no movement: what every fling begins
- *  with, and what leaves the list treating the scroller as a touch scroll's
- *  until it has been quiet. */
-async function touch(page: Page): Promise<void> {
+async function touchStart(page: Page): Promise<CDPSession> {
   const box = await page.locator(SCROLLER).boundingBox();
   if (box === null) throw new Error("no scroller box");
   const cdp = await page.context().newCDPSession(page);
@@ -119,6 +116,10 @@ async function touch(page: Page): Promise<void> {
     type: "touchStart",
     touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
   });
+  return cdp;
+}
+
+async function touchEnd(cdp: CDPSession): Promise<void> {
   await cdp.send("Input.dispatchTouchEvent", {
     type: "touchEnd",
     touchPoints: [],
@@ -158,7 +159,7 @@ test("a touch scroll's adjust waits in the layout and is committed once the scro
   const marker = 40;
   const before = await rowTop(page, marker);
 
-  await touch(page);
+  await touchEnd(await touchStart(page));
   await growRow(page, 38);
 
   // The commit, when the scroller has been quiet: one write, from the offset
@@ -204,10 +205,14 @@ function writes(page: Page): Promise<AnnouncedWrite[]> {
 
 /** A fling's reports: one offset per animation frame, in one page task, so
  *  the browser's `scrollend` comes once, after the last, as a fling's does. */
-async function fling(page: Page, tops: readonly number[]): Promise<void> {
-  await page.evaluate(
-    ([selector, offsets]) =>
-      new Promise<void>((resolve) => {
+async function fling(
+  page: Page,
+  cdp: CDPSession,
+  tops: readonly number[],
+): Promise<void> {
+  const flingOnLift = await page.evaluateHandle(
+    ([selector, offsets]) => ({
+      done: new Promise<void>((resolve) => {
         const scroller = document.querySelector(selector);
         if (!(scroller instanceof HTMLElement)) throw new Error("no scroller");
         let index = 0;
@@ -220,10 +225,21 @@ async function fling(page: Page, tops: readonly number[]): Promise<void> {
           index += 1;
           requestAnimationFrame(tick);
         };
-        requestAnimationFrame(tick);
+        scroller.addEventListener(
+          "touchend",
+          () => requestAnimationFrame(tick),
+          { once: true },
+        );
       }),
+    }),
     [SCROLLER, tops] as const,
   );
+  try {
+    await touchEnd(cdp);
+    await flingOnLift.evaluate(({ done }) => done);
+  } finally {
+    await flingOnLift.dispose();
+  }
 }
 
 test("a fling that reaches the end commits the pending adjust a step early, in full", async ({
@@ -232,7 +248,9 @@ test("a fling that reaches the end commits the pending adjust a step early, in f
   await open(page);
   await report(page, 50 * ROW);
   await recordWrites(page);
-  await touch(page);
+  // Keep the finger down until the adjustment is measurable. Slow CDP
+  // round trips after the lift can otherwise outlast the fling's quiet timer.
+  const cdp = await touchStart(page);
   await growRow(page, 48);
   // The adjust is in the pending term: the fling below starts from there.
   await expect.poll(() => pendingLog(page)).toEqual([GROWTH]);
@@ -248,6 +266,7 @@ test("a fling that reaches the end commits the pending adjust a step early, in f
   const end = await scrollEnd(page);
   await fling(
     page,
+    cdp,
     Array.from({ length: 12 }, (_, i) => end - 1000 + (i + 1) * 100),
   );
 
@@ -307,7 +326,7 @@ test("a finger lifting during a hold leaves the adjustment pending", async ({
   const before = await rowTop(page, 40);
   const hold = await takeTouchHold(page);
 
-  await touch(page);
+  await touchEnd(await touchStart(page));
   await growRow(page, 38);
 
   await expect.poll(() => pendingLog(page)).toEqual([GROWTH]);
@@ -331,18 +350,7 @@ test("releasing the last hold commits the adjustment while a finger is down", as
   await report(page, 40 * ROW);
   await recordWrites(page);
   const before = await rowTop(page, 40);
-  const scroller = await page.locator(SCROLLER).boundingBox();
-  if (scroller === null) throw new Error("no scroller box");
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Input.dispatchTouchEvent", {
-    type: "touchStart",
-    touchPoints: [
-      {
-        x: scroller.x + scroller.width / 2,
-        y: scroller.y + scroller.height / 2,
-      },
-    ],
-  });
+  const cdp = await touchStart(page);
   const hold = await takeTouchHold(page);
   await growRow(page, 38);
 
@@ -357,11 +365,7 @@ test("releasing the last hold commits the adjustment while a finger is down", as
     { from: 40 * ROW, to: 40 * ROW + GROWTH },
   ]);
 
-  await cdp.send("Input.dispatchTouchEvent", {
-    type: "touchEnd",
-    touchPoints: [],
-  });
-  await cdp.detach();
+  await touchEnd(cdp);
   await nextFrames(page, 3);
   expect(await writes(page)).toHaveLength(1);
   expect(await rowTop(page, 40)).toBe(before);
