@@ -1,7 +1,7 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { artifactDocumentBundle as bundle } from "@/editor-core/artifact-document-bundle";
 import { attachedFragmentOf } from "@/editor-core/__tests__/artifact-ingest-readers";
-import { serializeArtifactMarkdown } from "../export-markdown";
+import { markdownSerializerForExport } from "../export-markdown";
 
 export function text(value: string, ...marks: string[]): JsonContent {
   return { type: "text", text: value, marks: marks.map((type) => ({ type })) };
@@ -17,7 +17,7 @@ export function exported(...blocks: JsonContent[]) {
     content: blocks,
   });
   try {
-    return serializeArtifactMarkdown(fragment);
+    return markdownSerializerForExport("markdown", false, 1)(fragment);
   } finally {
     fragment.doc?.destroy();
   }

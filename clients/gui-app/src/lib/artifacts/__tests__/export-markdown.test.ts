@@ -1,4 +1,3 @@
-import { unzipSync } from "fflate";
 import { it, expect, vi } from "vitest";
 import { jsonContentToArtifactMarkdown } from "@traycer/protocol/common/json-content-serializer";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -137,7 +136,7 @@ const cases: [string, JsonContent[], boolean][] = [
   ["backtick beside code", [table([tick], last, null)], true],
 ];
 it.each(cases)(
-  "uses the same verified file for a download and a ZIP entry with %s",
+  "checks a single Markdown download with %s",
   async (_, blocks, repair) => {
     const doc = { type: "doc", content: blocks };
     const before = bundle.markdownManager.serialize(doc);
@@ -168,18 +167,7 @@ it.each(cases)(
       archive: false,
       artifacts: [leaf],
     });
-    const zip = await createArtifactExport({
-      ...common,
-      archive: true,
-      artifacts: [
-        { id: "root", title: "Plan", parentId: null, markdown: "index" },
-        leaf,
-      ],
-    });
     expect(await single.blob.text()).toBe(markdown);
-    expect(
-      unzipSync(new Uint8Array(await zip.blob.arrayBuffer()))["Plan/Note.md"],
-    ).toEqual(new Uint8Array(await single.blob.arrayBuffer()));
   },
 );
 

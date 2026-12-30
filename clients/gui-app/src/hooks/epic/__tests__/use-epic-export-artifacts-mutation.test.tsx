@@ -5,13 +5,6 @@ import type { ReactNode } from "react";
 import { createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { attachedFragmentOf } from "@/editor-core/__tests__/artifact-ingest-readers";
-import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
-
-// Local recovery has no live host session.
-vi.mock("@/lib/registries/epic-session-registry", async () => ({
-  EpicSessionHostClientContext: (await import("react")).createContext(null),
-}));
 
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), warning: vi.fn() },
@@ -33,7 +26,6 @@ vi.mock("@/lib/files/saved-file-toast", () => ({
   toastSavedFile: vi.fn(),
 }));
 
-const anySignal: unknown = expect.any(AbortSignal);
 const track = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/analytics", async (importOriginal) => {
@@ -288,19 +280,7 @@ describe("useEpicRecoveryExportArtifacts", () => {
       spec: { kind: "spec", title: "Spec" },
       ticket: { kind: "ticket", title: "Ticket" },
     };
-    const fragment = attachedFragmentOf(artifactDocumentBundle.schema, {
-      type: "doc",
-      content: [
-        {
-          type: "paragraph",
-          content: [
-            { type: "text", text: "a" },
-            { type: "text", text: "!", marks: [{ type: "bold" }] },
-          ],
-        },
-      ],
-    });
-    getArtifactFragment.mockReturnValue(fragment);
+    serializeArtifactMarkdown.mockImplementation(() => "# body");
     saveBlobToDiskWithAdmission.mockResolvedValue({
       name: "Spec.zip",
       path: null,
@@ -335,16 +315,14 @@ describe("useEpicRecoveryExportArtifacts", () => {
       "immediate",
     );
     expect(createArtifactExport).toHaveBeenCalledWith({
-      signal: anySignal,
       artifacts: [
-        { id: "spec", title: "Spec", parentId: null, markdown: "a**!**" },
-        { id: "ticket", title: "Ticket", parentId: "spec", markdown: "a**!**" },
+        { id: "spec", title: "Spec", parentId: null, markdown: "# body" },
+        { id: "ticket", title: "Ticket", parentId: "spec", markdown: "# body" },
       ],
       format: "pdf",
       archive: true,
       archiveTitle: "Spec",
     });
-    fragment.doc?.destroy();
     // One pick, two files: the event counts what the archive holds.
     expect(track).toHaveBeenCalledExactlyOnceWith(
       AnalyticsEvent.ArtifactExported,
@@ -387,7 +365,6 @@ describe("useEpicRecoveryExportArtifacts", () => {
       "immediate",
     );
     expect(createArtifactExport).toHaveBeenCalledWith({
-      signal: anySignal,
       artifacts: [
         { id: "spec", title: "Spec", parentId: null, markdown: "# body" },
         { id: "ticket", title: "Ticket", parentId: "spec", markdown: "# body" },
@@ -466,7 +443,6 @@ describe("useEpicRecoveryExportArtifacts", () => {
         await exportWithout(["Second"], 3);
 
         expect(createArtifactExport).toHaveBeenCalledExactlyOnceWith({
-          signal: anySignal,
           artifacts: [
             { id: "First", title: "First", parentId: null, markdown: "# body" },
             { id: "Third", title: "Third", parentId: null, markdown: "# body" },

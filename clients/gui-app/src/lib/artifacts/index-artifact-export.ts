@@ -1,4 +1,4 @@
-import { maxCheckedFiles } from "./export-markdown";
+import { markdownSerializerForExport } from "./export-markdown";
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
 import { abortCauseOf } from "@traycer-clients/shared/auth/request-abort";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
@@ -24,7 +24,6 @@ import { displayTitle } from "@/lib/display-title";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 import { waitUnlessAborted } from "@/lib/wait-unless-aborted";
 import {
-  serializeArtifactMarkdown,
   type ArtifactExportFormat,
   type ArtifactExportSource,
 } from "./artifact-export";
@@ -335,6 +334,7 @@ type RememberExportProgress = (
 export async function readArtifactExportBodies({
   client,
   format,
+  archive,
   epicId,
   authorityEpoch,
   sources,
@@ -345,6 +345,7 @@ export async function readArtifactExportBodies({
 }: {
   readonly client: ExportStreamClient;
   readonly format?: ArtifactExportFormat;
+  readonly archive?: boolean;
   readonly epicId: string;
   readonly authorityEpoch: string;
   readonly sources: ReadonlyArray<Omit<ArtifactExportSource, "markdown">>;
@@ -353,13 +354,11 @@ export async function readArtifactExportBodies({
   readonly rememberProgress: RememberExportProgress | undefined;
   readonly signal: AbortSignal;
 }): Promise<IndexedArtifactExport> {
-  // The plan includes unreadable bodies. Their completion order cannot affect spelling.
-  const markdown =
-    sources.length > maxCheckedFiles
-      ? artifactDocumentBundle.markdown.serialize.bind(
-          artifactDocumentBundle.markdown,
-        )
-      : serializeArtifactMarkdown;
+  const markdown = markdownSerializerForExport(
+    format,
+    archive ?? false,
+    sources.length,
+  );
   const serialize =
     format === "pdf"
       ? (fragment: Y.XmlFragment) =>
@@ -500,6 +499,7 @@ export async function readArtifactExportBodies({
 export async function readIndexedArtifactExport(args: {
   readonly client: ExportStreamClient;
   readonly format?: ArtifactExportFormat;
+  readonly archive?: boolean;
   readonly request: EpicIndexExportSelectionOpenRequestV10;
   readonly authorityEpoch: string;
   readonly beforeBody?: BeforeExportBody;
@@ -543,6 +543,7 @@ export async function readIndexedArtifactExport(args: {
         return await readArtifactExportBodies({
           client,
           format: args.format ?? "markdown",
+          archive: args.archive ?? false,
           epicId: request.epicId,
           authorityEpoch,
           sources,

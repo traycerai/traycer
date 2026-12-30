@@ -7,8 +7,11 @@ import { hasRawReferenceOrLineSeparator } from "@traycer/protocol/common/mark-ed
 import type * as Y from "yjs";
 import { artifactDocumentBundle as bundle } from "@/editor-core/artifact-document-bundle";
 import { createIsolatedMarked } from "@/lib/markdown/isolated-marked";
+import {
+  serializeArtifactMarkdown,
+  type ArtifactExportFormat,
+} from "./artifact-export";
 
-export const maxCheckedFiles = 100;
 const fileLimit = 32768;
 const blockLimit = 2048;
 const maxBlocks = 256;
@@ -59,10 +62,7 @@ class FileRenderer extends MarkdownManager {
   }
 }
 
-const renderer = new FileRenderer({
-  extensions: bundle.extensions,
-  marked: createIsolatedMarked(),
-});
+let fileRenderer: FileRenderer | undefined;
 const { schema, markdownManager: base } = bundle;
 
 function withinBudget(doc: JSONContent, original: string): boolean {
@@ -90,6 +90,10 @@ function choose(doc: JSONContent, original: string) {
   if (!differs) return null;
   const before = schema.nodeFromJSON(base.parse(original));
   if (before.childCount !== blocks.length) return null;
+  const renderer = (fileRenderer ??= new FileRenderer({
+    extensions: bundle.extensions,
+    marked: createIsolatedMarked(),
+  }));
   const expected = [];
   try {
     for (const [i, block] of blocks.entries()) {
@@ -134,7 +138,19 @@ function verifyFile(markdown: string, expected: Node[]) {
   }
 }
 
-export function serializeArtifactMarkdown(fragment: Y.XmlFragment): string {
+// Decide from the plan before reading. A skipped body cannot turn an archive
+// into a single download, and checks must never spend a shared read deadline.
+export function markdownSerializerForExport(
+  format: ArtifactExportFormat | undefined,
+  archive: boolean,
+  count: number,
+) {
+  return format !== "pdf" && !archive && count === 1
+    ? serializeSingleMarkdown
+    : serializeArtifactMarkdown;
+}
+
+function serializeSingleMarkdown(fragment: Y.XmlFragment): string {
   const doc = bundle.snapshot(fragment);
   const original = base.serialize(doc);
   try {
@@ -148,17 +164,4 @@ export function serializeArtifactMarkdown(fragment: Y.XmlFragment): string {
     // A parse or schema failure must never prevent the original download.
     return original;
   }
-}
-
-// A resolved promise alone cannot let the browser paint between ready pages.
-export function yieldExportTurn(): Promise<void> {
-  return new Promise((resolve) => {
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = () => {
-      port1.close();
-      port2.close();
-      resolve();
-    };
-    port2.postMessage(null);
-  });
 }

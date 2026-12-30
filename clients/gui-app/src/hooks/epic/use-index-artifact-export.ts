@@ -194,6 +194,7 @@ async function exportWithAuthority(
               const options = {
                 client: stream,
                 format: input.format,
+                archive: input.archive,
                 authorityEpoch,
                 signal,
                 beforeBody: (id: string, bodySignal: AbortSignal) =>

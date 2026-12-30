@@ -9,6 +9,7 @@ import type { ImageBytesResult } from "@/lib/attachments/image-blob-cache";
 import { sniffImageMimeType } from "@/lib/attachments/image-mime-signature";
 import { sniffImageDimensions } from "@/lib/composer/composer-image-preparation-session";
 import { sanitizeUntrustedSvg } from "@/lib/images/untrusted-svg";
+import type * as Y from "yjs";
 import type { JSONContent } from "@tiptap/core";
 import type {
   Content,
@@ -17,7 +18,6 @@ import type {
   TDocumentDefinitions,
 } from "pdfmake/interfaces";
 import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
-import { yieldExportTurn } from "./export-markdown";
 
 export type ArtifactExportFormat = "markdown" | "pdf";
 
@@ -266,7 +266,17 @@ function archivePaths(
   return paths;
 }
 
-export { serializeArtifactMarkdown } from "./export-markdown";
+/**
+ * The body of one artifact, as the export format wants it.
+ *
+ * Exported because the read and the build are now separate steps: the caller
+ * serializes each artifact while it holds that one lease, and hands the text
+ * on. Same serializer the builder used inline before, so the bytes are
+ * unchanged.
+ */
+export function serializeArtifactMarkdown(fragment: Y.XmlFragment): string {
+  return artifactDocumentBundle.markdown.serialize(fragment);
+}
 
 let pdfMakePromise: Promise<typeof import("pdfmake")> | null = null;
 
@@ -906,10 +916,6 @@ export async function createArtifactExport(
     throw new Error("No artifacts could be exported.");
   }
   if (request.archive) {
-    if (request.format === "markdown" && files.size > 1) {
-      await yieldExportTurn();
-      request.signal?.throwIfAborted();
-    }
     const { zipSync } = await import("fflate");
     return {
       blob: new Blob([zipSync(Object.fromEntries(files))], {
