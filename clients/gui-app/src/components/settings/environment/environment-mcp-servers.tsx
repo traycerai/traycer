@@ -176,7 +176,6 @@ import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import {
   useConfigurationName,
   useKnownConfigurationName,
-  providersUsing,
   useMcpProviders,
 } from "./mcp-servers-model";
 import { dropSecondPress } from "./drop-second-press";
@@ -187,7 +186,6 @@ import {
 } from "./mcp-skills-copy";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamReadFailed } from "./team-read-failed";
-import { reachedServer } from "./connector-reach";
 import { McpToolPolling } from "./connector-tool-reads";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import {
@@ -1988,45 +1986,32 @@ function EnvironmentMcpServers({
             }
             providers={providers}
           />
-          <McpToolPolling
-            providers={askedProviders(listings, reachProviders)}
-          />
-          <EnvironmentConnectorList
-            onSuggest={(suggestion) => {
-              setSearch(suggestion);
-              searchRef.current?.focus();
-            }}
-            page={settings}
-            services={services}
-            listings={listings}
-            github={githubListing}
-            addingKey={addingKey}
-            offersServices={!combinedUnavailable}
-            teams={listedTeams}
-            jiraAwaited={jiraBots.awaited}
-            saved={savedRow.count}
-            search={search}
-            onSearch={setSearch}
-            onAddCustom={onAddCustom}
-          />
+          <McpToolPolling providers={reachProviders} listings={listings}>
+            <EnvironmentConnectorList
+              onSuggest={(suggestion) => {
+                setSearch(suggestion);
+                searchRef.current?.focus();
+              }}
+              page={settings}
+              services={services}
+              listings={listings}
+              github={githubListing}
+              addingKey={addingKey}
+              offersServices={!combinedUnavailable}
+              teams={listedTeams}
+              jiraAwaited={jiraBots.awaited}
+              saved={savedRow.count}
+              search={search}
+              onSearch={setSearch}
+              onAddCustom={onAddCustom}
+            />
+          </McpToolPolling>
           {writeDialogs}
         </ReadConnectorList>
       </McpPage>
       <AskedJiraBot {...askedJiraBot} onConnectTools={pressConnector} />
     </>
   );
-}
-
-/** The providers some row asks whether its server answers. */
-function askedProviders(
-  listings: readonly ConnectorListing[],
-  providers: readonly ProviderId[],
-): readonly ProviderId[] {
-  const servers = listings.flatMap((listing) => reachedServer(listing) ?? []);
-  const asked = new Set(
-    servers.flatMap((server) => providersUsing(server, providers)),
-  );
-  return providers.filter((provider) => asked.has(provider));
 }
 
 /** The list once its servers are read, settled while nothing is on its way. */

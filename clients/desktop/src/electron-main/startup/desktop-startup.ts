@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
 import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
 import { loggableError } from "@traycer-clients/shared/platform/desktop-state-fault";
@@ -10,7 +11,7 @@ import { SandboxArtifactServer } from "../app/sandbox-artifact-server";
 import { createHostTokenSource } from "@traycer-clients/shared/auth/host-token-source";
 import { createHostTokenFilePersistence } from "@traycer-clients/shared/auth/host-token-file";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
-import { app, dialog, safeStorage } from "electron";
+import { app, BrowserWindow, dialog, safeStorage } from "electron";
 import { cliCredentialsPath } from "@traycer/protocol/config/paths";
 import { DesktopConnectorAttemptStore } from "../auth/connector-attempt-store";
 import { registerConnectorAttemptIpc } from "../ipc/connector-attempt-ipc";
@@ -724,6 +725,15 @@ async function runOnReady(state: BootState): Promise<void> {
   // host-management / ensure handlers) is installed in the window phase.
   // Synchronous and ordering-sensitive, so done first.
   setActiveEnvironment(state.config.environment);
+  app.once(
+    "will-quit",
+    listVolume.start(
+      "desktop",
+      app.getVersion(),
+      () => BrowserWindow.getFocusedWindow() !== null,
+      (interval) => log.info("[list volume]", interval),
+    ),
+  );
 
   await Promise.all([
     timed("on-ready", "app-protocol", () => installAppProtocolHandler()),

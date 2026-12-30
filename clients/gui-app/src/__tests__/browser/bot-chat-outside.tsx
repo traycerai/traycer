@@ -662,7 +662,6 @@ function askTranscript(state: string): ChatMessage[] {
 
 /** Why the bot needs somebody in each state its row in Teams is drawn in. */
 const TEAMS_NEEDS: Readonly<Record<string, BotServiceNeed["reason"]>> = {
-  removed: "removed",
   pick: "approved",
   approved: "approved",
   "each-approved": "approved",
@@ -875,8 +874,7 @@ function slackApp(): SlackAppState {
   if (ASK_STATE === "approval") {
     return { state: "waiting", installKey: INSTALL_KEY };
   }
-  // A bot removed in Slack is not in it any more.
-  if (ASK_STATE !== null || VIEW === "lines") {
+  if (ASK_STATE !== null) {
     return { state: "none", refusal: null };
   }
   return {
@@ -888,7 +886,6 @@ function slackApp(): SlackAppState {
 }
 
 function jiraApp(): JiraAppState {
-  if (VIEW === "lines") return jiraAppOf("removed_in_jira", "Reviewer");
   if (ASK_STATE === "added") return jiraAppOf("connected", "Reviewer");
   return jiraAppOf(ASK_STATE === "waiting" ? "install" : "none", "Reviewer");
 }
@@ -921,7 +918,6 @@ function service(): ChatService {
       requestText: "Please let me change the connectors of Acme Team.",
     };
   }
-  if (VIEW === "lines") return { ...base, removed: true };
   if (VIEW === "lines-permissions") {
     return { ...base, permissions: "needs_request" };
   }
@@ -1155,13 +1151,13 @@ if (TEAMS_STATE !== null) {
       reason: TEAMS_NEEDS[TEAMS_STATE],
     },
   ]);
-} else if (VIEW.startsWith("lines")) {
+} else if (VIEW === "lines-permissions") {
   setBotServiceNeeds(EPIC_ID, [
     {
       epicId: EPIC_ID,
       chatId: CHAT_ID,
       provider: SERVICE === "jira" ? "atlassian" : SERVICE,
-      reason: VIEW === "lines" ? "removed" : "permissions",
+      reason: "permissions",
     },
   ]);
 }

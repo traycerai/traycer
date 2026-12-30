@@ -573,23 +573,53 @@ const FORK: SideConversation = { kind: "fork" };
 
 /**
  * Where `/btw` and `/side` send a fork of `chatId`: the same place as an
- * explicit Fork ({@link forkDestinationOf}), except that the person's own bot
- * asked from another computer than its own, or from a chat that is not that
- * person's, is refused rather than forked without a word.
+ * explicit Fork ({@link forkDestinationOf}), except that two are refused
+ * rather than forked without a word: the person's own bot asked from another
+ * computer than its own or from a chat that is not that person's, and a
+ * chat whose bot the task's list does not have, unless it is known to be one
+ * person's: a team's bot is every member's and its side chat is a thread of it,
+ * and a chat still loading may be a team's.
  */
 export function sideConversationOf(
   taskId: string,
   chatId: string,
   hostId: string,
+  /** The chat's owner as its own session names it, `null` while unsaid. */
+  ownerUserId: string | null,
 ): SideConversation {
-  return threadOrForkOf(taskId, chatId, hostId, "side");
+  const side = threadOrForkOf(taskId, chatId, hostId, "side");
+  return side.kind === "fork" &&
+    (ownerUserId === null || ownerUserId.startsWith("env_")) &&
+    !botIsListed(taskId, chatId)
+    ? { kind: "refused", message: BOT_NOT_LISTED_MESSAGE }
+    : side;
+}
+
+const BOT_NOT_LISTED_MESSAGE =
+  "This bot isn't in the task's list yet. Try again in a moment.";
+
+/**
+ * Whether the task's list has the chat, and for a thread also its bot. The
+ * app's own stand-in for a chat it just made is no row of the list.
+ */
+function botIsListed(taskId: string, chatId: string): boolean {
+  const state = getOpenEpicRegistry().peek(taskId)?.store.getState();
+  if (state === undefined) return false;
+  const chats = state.chats.byId;
+  const listed = (id: string): boolean =>
+    Object.hasOwn(chats, id) &&
+    !state.recordStandIns.pendingChatIds.includes(id);
+  if (!listed(chatId)) return false;
+  const { chatKind, threadOf } = chats[chatId];
+  return chatKind !== "thread" || (!!threadOf && listed(threadOf));
 }
 
 /**
  * Where `ChatForkDialog` routes an explicit Fork: a same-host fork of the
- * viewer's live bot (or one of its threads) on a thread-capable computer makes
- * a thread of that bot, while cross-host, teammate, archived, worker, older-host
- * and unprojected forks stay plain forks. The assistant task refuses every
+ * viewer's live bot, their own or their team's, or of one of its threads, on a
+ * thread-capable computer makes a thread of that bot, while cross-host, archived,
+ * worker, older-host and unprojected forks, and forks of another person's own
+ * bot, stay plain forks. The assistant task refuses every
  * fork: it holds one chat.
  */
 export function forkDestinationOf(

@@ -73,10 +73,14 @@ function readTokens(tokens: Token[]): JsonContent[] {
       token.type === "escape" ||
       token.type === "br"
     ) {
-      const value =
-        token.type === "br"
-          ? "\n"
-          : (token as Tokens.Text | Tokens.Escape).text;
+      // Marked leaves references in text tokens for the consumer to decode.
+      let value = "\n";
+      if (token.type === "escape") value = (token as Tokens.Escape).text;
+      if (token.type === "text")
+        value = (token as Tokens.Text).text.replace(
+          /&#(\d+);/g,
+          (_, digits: string) => String.fromCodePoint(Number(digits)),
+        );
       const last = content.at(-1);
       if (last?.type === "text" && !last.marks)
         last.text = (last.text ?? "") + value;
@@ -262,78 +266,15 @@ type Split = {
   end: number;
 };
 
-// Punctuation on the bold side and a letter on the plain side can make
-// the emphasis delimiter literal, even without a link.
-function punctuationBoundary({ text, start, end }: Split) {
-  return (
-    (start > 0 &&
-      /[a-z]/i.test(text[start - 1]) &&
-      !/[a-z]/i.test(text[start])) ||
-    (end < text.length &&
-      /[a-z]/i.test(text[end]) &&
-      !/[a-z]/i.test(text[end - 1]))
-  );
-}
-
-function carriesLinkedText(label: JsonContent[], text: string, href: string) {
-  let typed = 0;
-  for (const run of label) {
-    const links = run.marks?.filter((mark) => mark.type === "link");
-    if (
-      run.type !== "text" ||
-      !run.text ||
-      links?.length !== 1 ||
-      !isDeepStrictEqual(links[0].attrs, { href, title: null })
-    )
-      return false;
-    for (const char of run.text) if (char === text[typed]) typed++;
-  }
-  return typed === text.length;
-}
-
-function keepsLink(
-  doc: JsonContent | undefined,
-  { text, href, prefix, place }: Split,
-) {
-  const block = doc?.content?.[0];
-  const paragraph =
-    place === "paragraph"
-      ? block
-      : block?.content?.[1]?.content?.[0]?.content?.[0];
-  const runs = paragraph?.content;
-  if (!runs) return false;
-  const label = runs.slice(prefix ? 1 : 0);
-  if (!carriesLinkedText(label, text, href)) return false;
-  if (prefix) label.unshift(inline(prefix, false, null));
-  return isDeepStrictEqual(doc, labelLayout(label, place));
-}
-
-export function checkSplit(input: Split, exactOnMain: boolean) {
+export function checkSplit(input: Split) {
   const { text, href, start, end, prefix, place } = input;
   const content = splitLabel(text, href, start, end);
   if (prefix) content.unshift(inline(prefix, false, null));
   const doc = labelLayout(content, place);
   const md = artifact(doc, output);
-  const limited = punctuationBoundary(input);
-  if (!limited || exactOnMain) {
-    const failure = checkLabel(doc, place, md);
-    if (failure) throw new Error(failure + " for " + md);
-  } else {
-    let links = 0;
-    const tokens = lexer.lexer(md);
-    void lexer.walkTokens(tokens, (token) => {
-      if (token.type === "link") links++;
-    });
-    if (
-      links !== 1 ||
-      !keepsLink(bundle.markdownManager.parse(md), input) ||
-      !keepsLink(fromMarked(tokens, place), input)
-    )
-      throw new Error("Changed link in " + md);
-    if (incremental(doc.content[0]) !== md)
-      throw new Error("Incremental mismatch for " + md);
-  }
-  return { md, limited };
+  const failure = checkLabel(doc, place, md);
+  if (failure) throw new Error(failure + " for " + md);
+  return md;
 }
 
 export function testLinkLabels(
@@ -344,7 +285,6 @@ export function testLinkLabels(
     const exact = membership(place, "split");
     const bytes = createHash("sha256");
     let index = 0;
-    let limited = 0;
     for (const { shape, prefix, tail } of labels()) {
       const { text, href } = labelFields(tail, shape);
       for (let at = 1; at < tail.length; at++) {
@@ -353,20 +293,13 @@ export function testLinkLabels(
           const start = left ? 0 : cut;
           const end = left ? cut : text.length;
           const wasExact = exact[index++] === 1;
-          const result = checkSplit(
-            { text, href, start, end, prefix, place },
-            wasExact,
-          );
-          if (result.limited) limited++;
+          const md = checkSplit({ text, href, start, end, prefix, place });
           if (wasExact)
-            bytes.update(
-              JSON.stringify([shape, prefix, tail, at, left, result.md]),
-            );
+            bytes.update(JSON.stringify([shape, prefix, tail, at, left, md]));
         }
       }
     }
     expect(index).toBe(exact.length);
-    expect(limited).toBe(2142);
     expect(bytes.digest("hex")).toBe(pins.split);
   }, 30000);
 

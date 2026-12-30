@@ -134,7 +134,10 @@ export const cloudChatSummaryV10Schema = lazySchema(() =>
      * permits exactly the overwrite the head digest exists to refuse.
      */
     throughRecordSeq: z.number().int().nonnegative().nullable(),
-    /** True when the signed-in user owns this chat (their private rows list too). */
+    /**
+     * True when the chat is the signed-in user's own or their team's, which every
+     * member has alike whoever started it (their private rows list too).
+     */
     isOwnedByViewer: z.boolean(),
   }),
 );
