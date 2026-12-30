@@ -147,10 +147,13 @@ const flow: FlowCapture = vi.hoisted(() => ({
 vi.mock("@/hooks/agent/use-image-waits-for-computer", () => ({
   useImageWaitsForComputer: () => null,
 }));
-vi.mock("@xyflow/react", async () => {
+vi.mock("@xyflow/react", async (importOriginal) => {
+  const { getViewportForBounds } =
+    await importOriginal<typeof import("@xyflow/react")>();
   const { createContext, useContext, useEffect } = await import("react");
   const NodeIdContext = createContext<string | null>(null);
   return {
+    getViewportForBounds,
     ReactFlow: (props: MockFlowProps) => {
       const { onInit } = props;
       useEffect(
