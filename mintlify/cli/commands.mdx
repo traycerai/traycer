@@ -304,7 +304,7 @@ When a sandbox can't start or resume yet, it shows **Waiting for room** and Tray
 | `--title <title>` | The Task's title. The default is a generated one. |
 | `--workspace <path>` | The full path of a folder on the computer that runs the Task. Repeatable. Without it, the agent has no folder. |
 | `--repo <owner/repo>` | A repository the Task is about. Repeatable. |
-| `--host <name-or-id>` | Run on another computer or sandbox. Can't be used with `--sandbox`. |
+| `--host <name-or-id>` | Run on another computer or sandbox. A sleeping sandbox wakes without asking, and its awake rate starts. Can't be used with `--sandbox`. |
 | `--sandbox` | Create a sandbox and run there. The command prints its size and hourly price, then creates it without asking. |
 | `--team <slug>` | With `--sandbox`: create it for a team, which pays for it. |
 | `--idempotency-key <key>` | Start at most one Task for this key in 24 hours, from this computer. Repeating the same command prints the first Task's IDs. |
@@ -356,7 +356,7 @@ Agents use these to work with the other agents in their Task. Most need [agent c
 | `traycer agent archive --agent-id <id>` | Archive an agent that isn't working. `--unarchive` brings it back. |
 | `traycer agent selection-guide` | Print the [guide](/settings/agents) for choosing a coding agent and model. |
 | `traycer agent list-harnesses` | List the coding agents turned on for this host. |
-| `traycer agent list-harness-models <harness>` | List a coding agent's models. Takes `--host <name-or-id>` and `--profile <profile>`. |
+| `traycer agent list-harness-models <harness>` | List a coding agent's models. Takes `--host <name-or-id>` and `--profile <profile>`. With `--host`, a sleeping sandbox wakes without asking, and its awake rate starts. |
 | `traycer agent list-profiles <harness>` | List a coding agent's accounts with their last known limits. |
 | `traycer agent profile-rate-limits <harness> --profile <profile>` | Read an account's current limits. |
 
@@ -367,7 +367,7 @@ Use full agent IDs.
 | Option | Applies to | Purpose |
 | --- | --- | --- |
 | `--name <name>` | `create`, `fork` | Display name. |
-| `--host <name-or-id>` | `create` | Run on another computer or sandbox. Folder paths then refer to that computer. |
+| `--host <name-or-id>` | `create` | Run on another computer or sandbox. A sleeping sandbox wakes without asking, and its awake rate starts. Folder paths then refer to that computer. |
 | `--harness <id>`, `--model <id>` | `create`, `configure` | Coding agent and model. |
 | `--reasoning-effort <effort>` | `create`, `configure` | Reasoning effort, for models that support it. |
 | `--fast` | all | Fast mode. It can cost more. `fork` also takes `--no-fast`. |
