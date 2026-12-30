@@ -3771,14 +3771,14 @@ function ComputerLandingComposer(
 
   // The toolbar and Call context keep the same handlers through unrelated
   // renders. A press still uses the values from the latest committed box.
-  const toolbarActions = useRef({ call: handleCall, submit: handleSubmit });
+  const toolbarActions = useRef({ call: handleCall });
   useLayoutEffect(() => {
-    toolbarActions.current = { call: handleCall, submit: handleSubmit };
-  }, [handleCall, handleSubmit]);
+    toolbarActions.current = { call: handleCall };
+  }, [handleCall]);
   const pressCall = useCallback(() => toolbarActions.current.call(), []);
   const pressSend = useCallback(
-    () => toolbarActions.current.submit(undefined, undefined),
-    [],
+    () => handleSubmit(undefined, undefined),
+    [handleSubmit],
   );
 
   useSendOnceReady({
