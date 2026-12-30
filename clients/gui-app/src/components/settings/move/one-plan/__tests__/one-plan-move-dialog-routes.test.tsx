@@ -1487,7 +1487,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
           expect(screen.queryByText(line)).toBeNull();
         }
         expect(
-          screen.getByText("Traycer restarts once on this computer."),
+          screen.getByText("Traycer restarts on this computer."),
         ).toBeTruthy();
 
         fireEvent.click(mark);
@@ -1497,7 +1497,7 @@ describe("<OnePlanMoveDialog /> routes and prototype copy", () => {
       } else {
         expect(screen.queryByTestId("one-plan-move-team-warning")).toBeNull();
         expect(
-          screen.queryByText("Traycer restarts once on this computer."),
+          screen.queryByText("Traycer restarts on this computer."),
         ).toBeNull();
       }
     },

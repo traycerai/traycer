@@ -12,6 +12,7 @@ import {
   TEST_TEAM_A_ENV_ID,
   TEST_HOST_ID,
 } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
+import { GIVE_RESTARTS } from "@/components/settings/panels/team-give-copy";
 import { TeamTransferWarning } from "@/components/settings/move/one-plan/team-transfer-warning";
 import { createRoot } from "react-dom/client";
 import type {
@@ -324,7 +325,11 @@ export function WindowFixture() {
         confirmPending={false}
         confirmDisabled={false}
         confirmError={null}
-        extraContent={null}
+        extraContent={
+          team ? (
+            <p className="text-ui-xs text-muted-foreground">{GIVE_RESTARTS}</p>
+          ) : null
+        }
         footerWarning={team ? <TeamTransferWarning /> : null}
         onBack={team || local ? () => undefined : null}
         onClose={() => undefined}

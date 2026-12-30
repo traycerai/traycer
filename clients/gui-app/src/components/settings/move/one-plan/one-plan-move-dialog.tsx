@@ -94,7 +94,7 @@ import {
 } from "@/components/settings/move/use-personal-leave";
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
 import { TeamTransferWarning } from "@/components/settings/move/one-plan/team-transfer-warning";
-import { GIVE_RESTARTS_ONCE } from "@/components/settings/panels/team-give-copy";
+import { GIVE_RESTARTS } from "@/components/settings/panels/team-give-copy";
 import { Button } from "@/components/ui/button";
 import {
   DialogDescription,
@@ -1420,7 +1420,7 @@ function RouteExtraContent(props: {
   return (
     <>
       {isIntoTeam(props.direction) ? (
-        <p className="text-ui-xs text-muted-foreground">{GIVE_RESTARTS_ONCE}</p>
+        <p className="text-ui-xs text-muted-foreground">{GIVE_RESTARTS}</p>
       ) : null}
       {props.direction === "team_to_local" || isIntoTeam(props.direction) ? (
         <ClaimRunningWork
