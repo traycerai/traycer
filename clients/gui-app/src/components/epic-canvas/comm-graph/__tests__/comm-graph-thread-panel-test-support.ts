@@ -108,19 +108,6 @@ export function cleanUpPanelAfterEach(): void {
 }
 
 export function messageRows(): ReadonlyArray<HTMLElement> {
-  const list = findEventList();
-  if (list !== null) {
-    const found: HTMLElement[] = [];
-    for (const child of Array.from(list.children)) {
-      if (
-        child instanceof HTMLElement &&
-        child.dataset.testid?.startsWith("comm-graph-detail-row-") === true
-      ) {
-        found.push(child);
-      }
-    }
-    if (found.length > 0) return found;
-  }
   return screen.getAllByTestId(/^comm-graph-detail-row-/u);
 }
 
@@ -164,34 +151,8 @@ export const LIST_HEIGHT = 400;
 export const ROW_HEIGHT = 20;
 const LIST_TEST_ID = "comm-graph-thread-panel-events";
 
-let cachedEventList: HTMLElement | null = null;
-
-export function findEventList(): HTMLElement | null {
-  if (cachedEventList !== null && cachedEventList.isConnected) {
-    return cachedEventList;
-  }
-  const panel = document.body.firstElementChild?.firstElementChild;
-  if (panel instanceof HTMLElement) {
-    for (const child of Array.from(panel.children)) {
-      if (
-        child instanceof HTMLElement &&
-        child.dataset.testid === LIST_TEST_ID
-      ) {
-        cachedEventList = child;
-        return child;
-      }
-    }
-  }
-  cachedEventList = null;
-  return null;
-}
-
 export function eventList(): HTMLElement {
-  const found = findEventList();
-  if (found !== null) return found;
-  const queried = screen.getByTestId(LIST_TEST_ID);
-  cachedEventList = queried;
-  return queried;
+  return screen.getByTestId(LIST_TEST_ID);
 }
 
 /** A message the layout below finds too long for its preview. */
@@ -203,31 +164,19 @@ export const WRAPPING_TEXT = "wraps past its preview";
  * browser's does. A row is `ROW_HEIGHT` tall, half of that without a text and
  * twice that once it has its toggle.
  */
-const ZERO_RECT = DOMRect.fromRect({ height: 0 });
-const LIST_RECT = DOMRect.fromRect({ height: LIST_HEIGHT });
-
 export function layOutList(): void {
   const scrollTops = new WeakMap<Element, number>();
-  let knownList: Element | null = null;
-  const isList = (element: Element): boolean => {
-    if (element === knownList) return true;
-    if (
-      element.tagName === "DIV" &&
-      element.getAttribute("data-testid") === LIST_TEST_ID
-    ) {
-      knownList = element;
-      return true;
-    }
-    return false;
-  };
+  const isList = (element: Element): boolean =>
+    element.getAttribute("data-testid") === LIST_TEST_ID;
   const heightOfRow = (row: Element): number => {
-    const isCollapsible =
-      row instanceof HTMLElement
-        ? row.dataset.collapsible
-        : row.getAttribute("data-collapsible");
+    const isCollapsible = row.getAttribute("data-collapsible");
     if (isCollapsible === "true") return ROW_HEIGHT * 2;
     const isBare = isCollapsible === "false" && row.childElementCount === 1;
     return isBare ? ROW_HEIGHT / 2 : ROW_HEIGHT;
+  };
+  const clampScrollTop = (held: number, totalHeight: number): number => {
+    const furthest = Math.max(0, totalHeight - LIST_HEIGHT);
+    return Math.min(furthest, Math.max(0, held));
   };
   const heightOfRows = (list: Element): number => {
     const { children } = list;
@@ -236,10 +185,6 @@ export function layOutList(): void {
       total += heightOfRow(children[index]);
     }
     return total;
-  };
-  const clampScrollTop = (held: number, totalHeight: number): number => {
-    const furthest = Math.max(0, totalHeight - LIST_HEIGHT);
-    return Math.min(furthest, Math.max(0, held));
   };
   const scrollTopOf = (element: Element): number => {
     const held = scrollTops.get(element) ?? 0;
@@ -274,7 +219,7 @@ export function layOutList(): void {
     function (this: Element) {
       const list = this.parentElement;
       if (list === null || !isList(list)) {
-        return isList(this) ? LIST_RECT : ZERO_RECT;
+        return DOMRect.fromRect({ height: isList(this) ? LIST_HEIGHT : 0 });
       }
       const { children } = list;
       let yBefore = 0;
@@ -306,20 +251,8 @@ export function scrollList(scrollTop: number): void {
   fireEvent.scroll(list);
 }
 
-export function findRowByTestId(testId: string): HTMLElement | null {
-  const list = findEventList();
-  if (list === null) return null;
-  for (const child of Array.from(list.children)) {
-    if (child instanceof HTMLElement && child.dataset.testid === testId) {
-      return child;
-    }
-  }
-  return null;
-}
-
 export function rowNumbered(id: number): HTMLElement {
-  const testId = `comm-graph-detail-row-host-a-${id}`;
-  return findRowByTestId(testId) ?? screen.getByTestId(testId);
+  return screen.getByTestId(`comm-graph-detail-row-host-a-${id}`);
 }
 
 /** Puts the drawn row numbered `id` at the top of the view. */

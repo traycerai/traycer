@@ -18,8 +18,6 @@ import type { StretchPlace, StretchRow } from "@/lib/comm-graph/held-stretch";
 import {
   AGENT_NAMES,
   eventList,
-  findEventList,
-  findRowByTestId,
   FOREIGN_END_OF,
   HELD,
   heldAt,
@@ -179,10 +177,8 @@ export const panel = (source: CommGraphPairSource): ReactNode =>
 export const emptyPanel = (source: CommGraphPairSource): ReactNode =>
   panelOn({ ...allOf(source), events: [] });
 
-export const rowNumbered = (id: number): HTMLElement => {
-  const testId = `comm-graph-detail-row-${cloudId(id)}`;
-  return findRowByTestId(testId) ?? screen.getByTestId(testId);
-};
+export const rowNumbered = (id: number): HTMLElement =>
+  screen.getByTestId(`comm-graph-detail-row-${cloudId(id)}`);
 
 /** Asserts the drawn rows are exactly `from` to `to`, in that order. */
 export function expectDrawn(from: number, to: number): void {
@@ -206,28 +202,7 @@ export function readAt(id: number): void {
 
 // By text: a role is looked for in every row, which takes long in a long list.
 export const BUTTON = { selector: "button" };
-function findOlderPagesButton(label: string): HTMLElement | null {
-  const container =
-    findEventList() ??
-    document.querySelector<HTMLElement>(
-      '[data-testid="comm-graph-thread-panel-empty"]',
-    );
-  if (container === null) return null;
-  for (const child of Array.from(container.children)) {
-    if (child.getAttribute("role") !== "status") continue;
-    const button = child.querySelector("button");
-    if (button instanceof HTMLElement && button.textContent.includes(label)) {
-      return button;
-    }
-  }
-  return null;
-}
 export const earlier = (): HTMLElement =>
-  findOlderPagesButton("Earlier messages") ??
   screen.getByText("Earlier messages", BUTTON);
-export const tryAgain = async (): Promise<HTMLElement> => {
-  await act(async () => {});
-  return (
-    findOlderPagesButton("Try again") ?? screen.findByText("Try again", BUTTON)
-  );
-};
+export const tryAgain = (): Promise<HTMLElement> =>
+  screen.findByText("Try again", BUTTON);
