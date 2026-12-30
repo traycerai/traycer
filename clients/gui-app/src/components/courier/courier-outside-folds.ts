@@ -43,7 +43,6 @@ import {
   groupPostedAnswers,
   hasReplyFor,
   previewConversations,
-  recordDelivery,
   type Delivery,
   type ActivityItem,
   type ActivityLine,
@@ -260,7 +259,12 @@ function addPart(walk: Walk, part: OutsidePart): void {
     if (part.arrival.deliveryId)
       walk.index.arrivals.set(part.arrival.deliveryId, part);
   }
-  if (part.post) recordDelivery(walk.index, part.post);
+  const post = part.post;
+  if (
+    post?.answers !== undefined &&
+    (post.status === "posted" || post.status === "checking")
+  )
+    walk.index[post.status].add(post.answers);
   if (part.stampedAnswer) walk.index.stampedAnswers.add(part.stampedAnswer);
 }
 
@@ -910,9 +914,7 @@ function sameDelivery(
 ): boolean {
   return (
     hasReplyFor(before.posted, arrival) === hasReplyFor(now.posted, arrival) &&
-    hasReplyFor(before.checking, arrival) ===
-      hasReplyFor(now.checking, arrival) &&
-    hasReplyFor(before.failed, arrival) === hasReplyFor(now.failed, arrival)
+    hasReplyFor(before.checking, arrival) === hasReplyFor(now.checking, arrival)
   );
 }
 

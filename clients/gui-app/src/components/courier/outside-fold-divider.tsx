@@ -52,8 +52,7 @@ function phoneCountOrder(count: string): string {
   if (isFailure(count)) return "@max-md/activity:order-first";
   if (count.endsWith("in progress") || count.endsWith(" held"))
     return "@max-md/activity:order-1";
-  if (count.endsWith("answered") || count.endsWith("resolved"))
-    return "@max-md/activity:order-2";
+  if (count.endsWith("resolved")) return "@max-md/activity:order-2";
   return "@max-md/activity:order-3";
 }
 
@@ -114,15 +113,6 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
                 </span>
               );
             })}
-            {line.complete &&
-            line.checkPostsAfter !== null &&
-            !line.answered ? (
-              <span
-                aria-hidden
-                data-answer={`${formatCount(line.count)} answered`}
-                className="invisible hidden whitespace-nowrap before:content-[attr(data-answer)] @min-[42rem]/activity:inline-flex"
-              />
-            ) : null}
           </span>
         </span>
         <Chevron className="size-3 shrink-0" aria-hidden />
@@ -516,7 +506,7 @@ function ConversationCardRow({
         ) : (
           <>
             <CardMessage part={latest} single />
-            {group.held || group.active || group.answered ? (
+            {group.held || group.active ? (
               <span
                 className={cn(
                   "shrink-0 text-ui-xs @max-sm:sr-only",
@@ -525,7 +515,7 @@ function ConversationCardRow({
                     : "text-muted-foreground",
                 )}
               >
-                {conversationStatus(group, "Answered")}
+                {conversationStatus(group, undefined)}
               </span>
             ) : null}
             <ActivityClock

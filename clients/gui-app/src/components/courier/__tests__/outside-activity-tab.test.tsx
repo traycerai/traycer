@@ -109,8 +109,6 @@ const LINE: ActivityLine = {
   name: "#eng",
   counts: [],
   conversations: [],
-  answered: 2,
-  unanswered: 5,
   count: 7,
   active: 0,
   failed: 0,
@@ -233,7 +231,7 @@ describe("useOpenActivityTab", () => {
       wrapper: wrapper(tabId),
     });
 
-    act(() => result.current(LINE, "unanswered"));
+    act(() => result.current(LINE, "all"));
 
     const expected = makeOutsideActivityTileRef({
       epicId: EPIC_ID,
@@ -245,7 +243,7 @@ describe("useOpenActivityTab", () => {
       day: LINE.day,
       place: null,
       name: LINE.name,
-      filter: "unanswered",
+      filter: "all",
     });
     const firstCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     const firstTile = Object.values(firstCanvas?.tilesByInstanceId ?? {}).find(
@@ -254,9 +252,9 @@ describe("useOpenActivityTab", () => {
     expect(
       collectPanes(firstCanvas?.root ?? null).map((pane) => pane.activeTabId),
     ).toEqual([CHAT_TILE.instanceId, firstTile?.instanceId]);
-    expect(firstTile).toMatchObject({ filter: "unanswered", courier: true });
+    expect(firstTile).toMatchObject({ filter: "all", courier: true });
 
-    act(() => result.current(LINE, "answered"));
+    act(() => result.current(LINE, "failed"));
 
     const restoredCanvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
     const activityTiles = Object.values(
@@ -265,7 +263,7 @@ describe("useOpenActivityTab", () => {
     expect(activityTiles).toHaveLength(1);
     expect(activityTiles[0]).toMatchObject({
       id: expected.id,
-      filter: "answered",
+      filter: "failed",
       ownerUserId: "viewer-a",
       courier: true,
     });

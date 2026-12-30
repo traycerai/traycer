@@ -26,13 +26,9 @@ function activityMembers(memberKey: unknown, siblingKeys: unknown) {
   return { memberKey, siblingKeys };
 }
 
-function isFilter(value: unknown): value is OutsideActivityTileRef["filter"] {
-  return (
-    value === "all" ||
-    value === "answered" ||
-    value === "unanswered" ||
-    value === "failed"
-  );
+function readFilter(value: unknown): OutsideActivityTileRef["filter"] | null {
+  if (value === "answered" || value === "unanswered") return "all";
+  return value === "all" || value === "failed" ? value : null;
 }
 
 function isDay(value: unknown): value is number {
@@ -77,8 +73,8 @@ export const outsideActivityTileSchema: TileSchema<OutsideActivityTileRef> = {
       place,
       courier,
       name,
-      filter,
     } = value;
+    const filter = readFilter(value.filter);
     const members = activityMembers(memberKey, siblingKeys);
     if (
       !isId(epicId) ||
@@ -91,7 +87,7 @@ export const outsideActivityTileSchema: TileSchema<OutsideActivityTileRef> = {
       typeof courier !== "boolean" ||
       typeof name !== "string" ||
       !isOptionalId(ownerUserId) ||
-      !isFilter(filter)
+      filter === null
     )
       return null;
     return activityTile(
