@@ -1398,6 +1398,59 @@ describe("attaching a selected range to a chat", () => {
     expect(cardsIn("chat-2")).toHaveLength(1);
   });
 
+  // The window losing focus ends the press for this bar with the pointer still
+  // down, so a comment box that closes after it must leave the bar as it was.
+  it("moves the card after a tap in the other pane during which the window lost focus and the comment box closed", async () => {
+    comments.enabled = true;
+    attachIntoDrafts();
+    mountViewOver([CHAT_ONE, CHAT_TWO]);
+    // No view's, as an attached comment's chip selects.
+    select({ ...LITERAL, textRange: null });
+    await screen.findByRole("button", CHOOSE_WHO);
+    await addToChat();
+    const draftId = await commentFromBar();
+    // Being saved, its box stands in for the bar until the computer answers.
+    act(() =>
+      useAnchoredDraftStore
+        .getState()
+        .updateDraft(SCOPE.epicId, draftId, { submitting: true }),
+    );
+    const { bridge, pane } = mountAnotherView("its board");
+    vi.spyOn(bridge, "hitTest").mockReturnValue(new Promise(() => undefined));
+
+    fireEvent.pointerDown(shield(pane), ON_BOARD);
+    fireEvent.blur(window);
+    // The save is answered, and its box goes.
+    cancelComment(draftId);
+    fireEvent.pointerUp(shield(pane), ON_BOARD);
+    // The other board was tapped, and its page has yet to say what is there.
+    expect(useCanvasSelectionStore.getState().pendingPick).not.toBeNull();
+    await chooseChatTwo();
+
+    expect(cardsIn("chat-1")).toHaveLength(0);
+    expect(cardsIn("chat-2")).toHaveLength(1);
+  });
+
+  it("makes a fresh card after a press on the board that becomes a drag", async () => {
+    attachIntoDrafts();
+    mountViewOver([CHAT_ONE, CHAT_TWO]);
+    select({ ...LITERAL, textRange: null });
+    await screen.findByRole("button", CHOOSE_WHO);
+    await addToChat();
+
+    // Away from the selected element, where a drag is not one over its words.
+    const from = { ...ON_BOARD, clientX: 400, clientY: 300 };
+    const to = { ...from, clientX: 460 };
+    fireEvent.pointerDown(shield(document), from);
+    fireEvent.pointerMove(shield(document), to);
+    fireEvent.pointerUp(shield(document), to);
+    expect(useCanvasSelectionStore.getState().pendingPick).toBeNull();
+    await chooseChatTwo();
+
+    expect(cardsIn("chat-1")).toHaveLength(1);
+    expect(cardsIn("chat-2")).toHaveLength(1);
+  });
+
   it("screenshots the window only once the list is gone and the selection chrome is hidden", async () => {
     // What the window looked like at the instant it was photographed. The
     // crop is cut from the app window as composited, so a list still fading

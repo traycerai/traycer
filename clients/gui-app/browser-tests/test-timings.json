@@ -47,7 +47,7 @@
   "browser-tests/canvas-play-comments.spec.ts": 268.9,
   "browser-tests/canvas-play.spec.ts": 304.4,
   "browser-tests/canvas-selection.spec.ts": 51.4,
-  "browser-tests/canvas-send-picture.spec.ts": 29.1,
+  "browser-tests/canvas-send-picture.spec.ts": 38,
   "browser-tests/canvas-tab-rename.spec.ts": 4.2,
   "browser-tests/canvas-tab-strip-overflow.spec.ts": 14.3,
   "browser-tests/canvas-touch-map.spec.ts": 7.3,

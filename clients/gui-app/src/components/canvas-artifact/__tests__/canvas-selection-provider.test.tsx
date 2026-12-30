@@ -334,9 +334,7 @@ function mountProviderView(
     pickOn,
     setOverlayShown: (shown) => act(() => showOverlay(shown)),
     shield: () => {
-      const found = view.container.querySelector(
-        "[data-canvas-selection-overlay] > div",
-      );
+      const found = view.container.querySelector("[data-canvas-board-shield]");
       if (!(found instanceof HTMLElement)) throw new Error("no shield");
       return found;
     },
