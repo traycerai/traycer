@@ -11,8 +11,10 @@ import {
 import {
   awaitComposerAccess,
   changeHeldComposerDraft,
+  hasHeldComposerWriting,
   heldComposerDraft,
   holdComposerDraft,
+  holdComposerSelection,
   openHeldComposerDraft,
   storeHeldComposerDraft,
 } from "@/stores/composer/held-composer-draft";
@@ -49,6 +51,7 @@ const draft = () => readComposerDraftSnapshot(CHAT);
 
 beforeEach(() => signIn("account-1"));
 afterEach(() => {
+  vi.restoreAllMocks();
   signIn("account-1");
   storeHeldComposerDraft(CHAT, HOST);
   useComposerDraftStore.setState({ drafts: {} });
@@ -99,55 +102,71 @@ async function reopenAfterReload() {
   return fresh.openHeldComposerDraft(CHAT);
 }
 
+function refuseWrite(): void {
+  vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
+    throw new DOMException("quota", "QuotaExceededError");
+  });
+}
+
 it("keeps another window's text durable when writing the merged replacement fails", async () => {
   const key = leaveBehind("other-window", "unsent words", 1);
   const original = window.localStorage.getItem(key);
-  const setItem = vi
-    .spyOn(Storage.prototype, "setItem")
-    .mockImplementationOnce(() => {
-      throw new DOMException("quota", "QuotaExceededError");
-    });
-
-  try {
-    expect(openHeldComposerDraft(CHAT)?.content).toEqual(typed("unsent words"));
-  } finally {
-    setItem.mockRestore();
-  }
+  refuseWrite();
+  expect(openHeldComposerDraft(CHAT)?.content).toEqual(typed("unsent words"));
 
   expect.soft(window.localStorage.getItem(key)).toBe(original);
   expect((await reopenAfterReload())?.content).toEqual(typed("unsent words"));
 });
 
-it("takes each source once across repeated opens after a failed save and removes only unchanged copies on handoff", () => {
+it("stores only current sources alongside local writing after repeated takeover failures", () => {
   saveDraft("changed");
+  holdComposerDraft(
+    CHAT,
+    { content: typed("mine"), selection: null },
+    typed("saved"),
+  );
   const first = leaveBehind("first", "one", 1);
   const second = leaveBehind("second", "two", 2);
-  const write = vi
-    .spyOn(Storage.prototype, "setItem")
-    .mockImplementation(() => {
-      throw new DOMException("quota", "QuotaExceededError");
-    });
-  try {
-    openHeldComposerDraft(CHAT);
-    expect(localStorage.getItem(first)).not.toBeNull();
-    expect(openHeldComposerDraft(CHAT)?.content.content).toEqual([
-      ...(typed("one").content ?? []),
-      ...(typed("two").content ?? []),
-    ]);
-  } finally {
-    write.mockRestore();
-  }
+  refuseWrite();
+  expect(openHeldComposerDraft(CHAT)?.content.content).toEqual([
+    ...(typed("one").content ?? []),
+    ...(typed("two").content ?? []),
+    ...(typed("mine").content ?? []),
+  ]);
+  holdComposerSelection(CHAT, { from: 1, to: 1 });
+  localStorage.removeItem(first);
   leaveBehind("second", "edited elsewhere", 2);
+  refuseWrite();
+  openHeldComposerDraft(CHAT);
+  leaveBehind("second", "newer still", 3);
   const updated = localStorage.getItem(second);
   expect(storeHeldComposerDraft(CHAT, HOST)).toBe(false);
   expect(draft().content.content).toEqual([
     ...(typed("changed").content ?? []),
-    ...(typed("one").content ?? []),
-    ...(typed("two").content ?? []),
+    ...(typed("edited elsewhere").content ?? []),
+    ...(typed("mine").content ?? []),
   ]);
-  expect(localStorage.getItem(first)).toBeNull();
   expect(localStorage.getItem(second)).toBe(updated);
   expect(heldComposerDraft(CHAT)).toBeNull();
+});
+
+it("counts only actual writing on close and keeps an edit when its own write also fails", () => {
+  const key = leaveBehind("writer", "other", 1);
+  refuseWrite();
+  openHeldComposerDraft(CHAT);
+  localStorage.removeItem(key);
+  expect(hasHeldComposerWriting(CHAT)).toBe(false);
+
+  refuseWrite();
+  holdComposerDraft(
+    CHAT,
+    { content: typed("my edit"), selection: null },
+    typed("saved"),
+  );
+  expect(hasHeldComposerWriting(CHAT)).toBe(true);
+  openHeldComposerDraft(CHAT);
+  storeHeldComposerDraft(CHAT, HOST);
+  expect(draft().content).toEqual(typed("my edit"));
 });
 
 it("retains held text when its replacement write throws", () => {
