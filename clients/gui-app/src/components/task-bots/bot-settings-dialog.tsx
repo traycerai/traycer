@@ -125,6 +125,7 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { BotSkillsField } from "@/components/task-bots/bot-skills-field";
 import { DeleteBotDialog } from "@/components/task-bots/delete-bot-dialog";
 import { chatRow } from "@/components/task-bots/chat-rows";
+import { BotAvatarSheetPicker } from "./bot-avatar-sheet-picker";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
 import {
   type BotWebhookOpening,
@@ -2633,6 +2634,12 @@ function MascotField(props: {
             </Button>
           ))}
         </div>
+        <BotAvatarSheetPicker
+          taskId={props.taskId}
+          mascot={props.mascot}
+          disabled={props.disabled}
+          onChange={props.onChange}
+        />
         <MascotEditor
           taskId={props.taskId}
           chatId={props.chatId}

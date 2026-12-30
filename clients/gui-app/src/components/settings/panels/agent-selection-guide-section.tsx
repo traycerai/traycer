@@ -29,9 +29,12 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 
 import { useConfigurationSource } from "@/components/settings/environment/configuration-source";
-import { EnvironmentAvatarSheets } from "@/components/settings/environment/environment-avatar-sheets";
-import { TeamGuide } from "@/components/settings/environment/team-guide";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
+import {
+  PersonalAvatarSheets,
+  EnvironmentAvatarSheets,
+} from "@/components/settings/environment/environment-avatar-sheets";
+import { TeamGuide } from "@/components/settings/environment/team-guide";
 
 const SAVE_DEBOUNCE_MS = 600;
 
@@ -115,15 +118,22 @@ export function AgentSelectionGuideSection() {
   // Keyed by configuration: a draft or a write's outcome stays with the
   // configuration it was made in.
   const configurationKey = useConfigurationKey();
-  return source.kind === "pool" ? (
+  const pick = useEnvironmentPick();
+  const cloud = source.kind === "pool";
+  return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="min-h-0 flex-1">
-        <TeamGuide key={configurationKey} />
+        {cloud ? (
+          <TeamGuide key={configurationKey} />
+        ) : (
+          <HostAgentSelectionGuideSection />
+        )}
       </div>
-      <EnvironmentAvatarSheets key={configurationKey} />
+      {cloud ? <EnvironmentAvatarSheets key={configurationKey} /> : null}
+      {!cloud && pick.kind === "personal" && (
+        <PersonalAvatarSheets key={configurationKey} />
+      )}
     </div>
-  ) : (
-    <HostAgentSelectionGuideSection />
   );
 }
 
