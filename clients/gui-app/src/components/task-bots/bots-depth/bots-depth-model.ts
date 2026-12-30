@@ -249,6 +249,8 @@ export interface ListedWorker {
 export interface WorkerBranch {
   readonly worker: ListedWorker;
   readonly workers: ReadonlyArray<WorkerBranch>;
+  /** How many workers are under it at any depth, also where only some are kept. */
+  readonly below: number;
 }
 
 /**
@@ -272,11 +274,33 @@ export function workerBranches(
     else siblings.push(chat);
   }
   const under = (parentId: string | null): ReadonlyArray<WorkerBranch> =>
-    (startedBy.get(parentId) ?? []).map((chat) => ({
-      worker: listedWorker(row, chat, archived),
-      workers: under(chat.id),
-    }));
+    (startedBy.get(parentId) ?? []).map((chat) => {
+      const workers = under(chat.id);
+      return {
+        worker: listedWorker(row, chat, archived),
+        workers,
+        below: workers.reduce((sum, { below }) => sum + 1 + below, 0),
+      };
+    });
   return under(null);
+}
+
+/** The first `limit` workers of `branches` from the top down, each still under its starter. */
+export function firstOfBranches(
+  branches: ReadonlyArray<WorkerBranch>,
+  limit: number,
+): ReadonlyArray<WorkerBranch> {
+  const kept: WorkerBranch[] = [];
+  let left = limit;
+  for (const branch of branches) {
+    if (left <= 0) break;
+    kept.push({
+      ...branch,
+      workers: firstOfBranches(branch.workers, left - 1),
+    });
+    left -= 1 + branch.below;
+  }
+  return kept;
 }
 
 function listedWorker(

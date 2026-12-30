@@ -12,6 +12,7 @@ import type { EpicAgentActivity } from "@/lib/agent-activity";
 import { displayTitle } from "@/lib/display-title";
 import { cn } from "@/lib/utils";
 import {
+  firstOfBranches,
   rowTree,
   workerBranches,
   type DepthRow,
@@ -172,7 +173,7 @@ function TreeWorker(props: {
       nested
       open={workers.length === 0 ? null : !tree.toggled.has(worker.chat.id)}
       onToggle={() => tree.onToggle(worker.chat.id)}
-      hidden={branchSize(branch) - 1}
+      hidden={branch.below}
       line={
         <div className="min-w-40 flex-1">
           <WorkerRow
@@ -193,10 +194,6 @@ function TreeWorker(props: {
   );
 }
 
-function branchSize(branch: WorkerBranch): number {
-  return branch.workers.reduce((sum, under) => sum + branchSize(under), 1);
-}
-
 /** A row's archived workers, behind their count until it is pressed. */
 function ArchivedWorkers(props: {
   readonly tree: WorkersTreeProps;
@@ -207,7 +204,7 @@ function ArchivedWorkers(props: {
   const { tree, part, branches } = props;
   const [limit, setLimit] = useState(ARCHIVED_STEP);
   const open = tree.toggled.has(part);
-  const left = branches.length - limit;
+  const left = props.count - limit;
   return (
     <li className="relative">
       <Elbow leaf={false} />
@@ -223,7 +220,7 @@ function ArchivedWorkers(props: {
       </button>
       {open ? (
         <ul className="ps-5">
-          {branches.slice(0, limit).map((branch) => (
+          {firstOfBranches(branches, limit).map((branch) => (
             <TreeWorker
               key={branch.worker.chat.id}
               tree={tree}

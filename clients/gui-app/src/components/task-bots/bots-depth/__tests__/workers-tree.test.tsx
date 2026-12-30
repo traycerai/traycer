@@ -189,11 +189,15 @@ describe("the Workers view in 2D", () => {
     expect(outline()).toEqual(folded);
   });
 
-  it("shows archived workers fifty at a time", () => {
+  it.each([
+    ["the bot", "a"],
+    ["one archived worker", "old-0"],
+  ])("shows archived workers started by %s fifty at a time", (_by, starter) => {
     mount([
       bot("a", 900),
-      ...Array.from({ length: 60 }, (_unused, index) =>
-        archived(worker(`old-${String(index)}`, "a", index + 1)),
+      archived(worker("old-0", "a", 1)),
+      ...Array.from({ length: 59 }, (_unused, index) =>
+        archived(worker(`old-${String(index + 1)}`, starter, index + 2)),
       ),
     ]);
     pick("2D");
