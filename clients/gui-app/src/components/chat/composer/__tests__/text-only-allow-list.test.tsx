@@ -1,9 +1,8 @@
 /**
- * While a box takes text only, nothing in it responds but its editor and the
- * button that queues a follow-up or says why Send is off
- * (`useTextOnlyAllowList`): everything else is
- * inert, however late it is drawn, and a press, click or key aimed at what
- * holds neither is stopped before anything there hears it.
+ * While a box takes text only, its editor, the button that queues what the
+ * editor holds, a Send that says why it is off, and the controls of an existing
+ * call respond (`useTextOnlyAllowList`). The gate makes other controls inert
+ * as they appear and stops presses, clicks and keys aimed at them.
  */
 import { useRef, type ReactNode } from "react";
 import {

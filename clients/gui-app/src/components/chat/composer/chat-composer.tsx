@@ -1933,7 +1933,8 @@ function useSendNotice(where: ChatComposerProps["sendDisabledNotice"]): {
 }
 
 /**
- * In `TextOnlyBoxGate`, the editor, Send and the existing call's controls
+ * In `TextOnlyBoxGate`, the editor, the button that queues what the editor
+ * holds, a Send that says why it is off, and the controls of an existing call
  * remain actionable (`useTextOnlyAllowList`). The editor takes plain text,
  * including from a paste, and ignores file drops and the dictation hotkey.
  */

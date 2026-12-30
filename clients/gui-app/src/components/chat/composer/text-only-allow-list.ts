@@ -6,8 +6,9 @@ import {
 } from "react";
 
 /**
- * The controls that respond while the box takes text only: its editor and
- * Send, plus the controls of an existing call.
+ * The controls that respond while the box takes text only: its editor, the
+ * button that queues what the editor holds, a Send that says why it is off,
+ * and the controls of an existing call.
  */
 const RESPONDS =
   "[data-composer-editor], [data-queues-follow-up], [data-send-off], [data-call-bar-control]";
