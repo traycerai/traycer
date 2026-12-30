@@ -215,6 +215,7 @@ function openFreshBrowserTab(args: {
       : `${hostId}\u0000${pageKey}`;
   const joined = key === null ? undefined : openTabsInFlight.get(key);
   if (joined !== undefined) {
+    joined.latestUrl = input.url;
     joinInFlightBrowserOpen({ joined, input, openTile, open });
     return;
   }
@@ -232,7 +233,8 @@ function openFreshBrowserTab(args: {
 
   const request = pending.request.send();
   if (key !== null) {
-    registerInFlightOpen(key, {
+    registerInFlightOpen(key, hostId, {
+      latestUrl: input.url,
       pendingNode: pending.node,
       promise: request,
     });
@@ -270,6 +272,7 @@ function joinInFlightBrowserOpen(args: {
 }
 
 interface InFlightBrowserOpen {
+  latestUrl: string;
   readonly pendingNode: PendingBrowserSessionTileRef | null;
   readonly promise: Promise<{
     readonly sessionId: string;
@@ -288,14 +291,27 @@ interface InFlightBrowserOpen {
  */
 const openTabsInFlight = new Map<string, InFlightBrowserOpen>();
 
-function registerInFlightOpen(key: string, entry: InFlightBrowserOpen): void {
+function registerInFlightOpen(
+  key: string,
+  hostId: string,
+  entry: InFlightBrowserOpen,
+): void {
+  const url = entry.latestUrl;
   openTabsInFlight.set(key, entry);
   const forget = (): void => {
     if (openTabsInFlight.get(key) === entry) openTabsInFlight.delete(key);
   };
-  // `then(forget, forget)`, not `finally`: this arm HANDLES the rejection, so
-  // the cleanup does not float a second unhandled copy of the caller's error.
-  void entry.promise.then(forget, forget);
+  // Navigate once, even when several clicks joined before the tab opened.
+  void entry.promise.then((opened) => {
+    forget();
+    if (
+      opened !== null &&
+      (hashOf(url) !== hashOf(entry.latestUrl) ||
+        isSecurityUpgrade(url, entry.latestUrl))
+    ) {
+      navigateTab(hostId, opened, entry.latestUrl);
+    }
+  }, forget);
 }
 
 function openTabOnce(
@@ -313,9 +329,16 @@ function openTabOnce(
   }
   const key = `${hostId}\u0000${pageKey}`;
   const joined = openTabsInFlight.get(key);
-  if (joined !== undefined) return joined.promise;
+  if (joined !== undefined) {
+    joined.latestUrl = input.url;
+    return joined.promise;
+  }
   const promise = send();
-  registerInFlightOpen(key, { pendingNode: null, promise });
+  registerInFlightOpen(key, hostId, {
+    latestUrl: input.url,
+    pendingNode: null,
+    promise,
+  });
   return promise;
 }
 
@@ -504,7 +527,11 @@ function findSamePageTab(
  * upgrade path is a `navigateTab` frame on `browser.sessions`, after which
  * that tab can be reused like an Electron one.
  */
-function navigateTab(hostId: string, tab: MatchedTab, url: string): void {
+function navigateTab(
+  hostId: string,
+  tab: Pick<MatchedTab, "sessionId" | "tabId">,
+  url: string,
+): void {
   const binding = electronTabBinding(hostId, tab.sessionId, tab.tabId);
   if (binding === null) return;
   void binding.control({ kind: "navigate", url }, "app").catch(ignoreError);

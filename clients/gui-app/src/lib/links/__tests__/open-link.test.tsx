@@ -657,6 +657,44 @@ describe("useOpenLink", () => {
     expect(harness.navigated).toEqual([]);
   });
 
+  it.each(["tile", "pip"])(
+    "navigates one pending %s tab to the last clicked section",
+    async (placement) => {
+      if (placement === "pip") {
+        useSettingsStore.setState({
+          tilePlacement: {
+            ...DEFAULT_TILE_PLACEMENT_SETTINGS,
+            default: "per-category",
+            browser: "pip",
+          },
+        });
+      }
+      const pending = Promise.withResolvers<BrowserOpenedTab>();
+      openTab.mockReturnValueOnce(pending.promise);
+      const { current: openLink } = renderOpenLink();
+      for (const hash of ["#a", "#b", "#c", "#c"]) {
+        void openLink(DOCS_URL + hash, "markdown", null);
+      }
+      expect(openTab).toHaveBeenCalledTimes(1);
+      harness.boundTabIds = ["tab-joined"];
+      pending.resolve({
+        sessionId: "session-1",
+        tabId: "tab-joined",
+        handoffToken: null,
+      });
+      await waitFor(() => expect(harness.navigated).toEqual([DOCS_URL + "#c"]));
+      if (placement === "tile") {
+        expect(browserTilesInTab(VIEW_TAB_ID)).toMatchObject([
+          { tabId: "tab-joined" },
+        ]);
+      } else {
+        expect(harness.intents.at(-1)?.node).toMatchObject({
+          tabId: "tab-joined",
+        });
+      }
+    },
+  );
+
   it("joins an openTab already in flight for the same page", async () => {
     const pending: {
       settle: (tab: BrowserOpenedTab) => void;

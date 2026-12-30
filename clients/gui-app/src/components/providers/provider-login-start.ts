@@ -261,6 +261,8 @@ export async function startProviderLoginUntilSettled(
 ): Promise<ProviderStartLoginAnswer> {
   if (input.retryPackFirst) {
     await input.ensurePack().catch(() => undefined);
+    if (input.shouldStop())
+      throw new DOMException("Sign-in cancelled", "AbortError");
   }
   let stillStarting = 0;
   for (;;) {
