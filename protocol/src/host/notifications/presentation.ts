@@ -1,5 +1,5 @@
 import {
-  type HostNotificationCloudEntryV216,
+  type HostNotificationCloudEntryV217,
   type HostNotificationOutcome,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
@@ -47,7 +47,7 @@ export interface HostNotificationPresentation {
  * generic copy instead of throwing or exposing untrusted raw error text.
  */
 export function formatHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV216,
+  entry: HostNotificationCloudEntryV217,
 ): HostNotificationPresentation {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -69,7 +69,7 @@ export function formatHostNotificationPresentation(
  * kind. Use the same result for display and navigation, including null for
  * unknown or malformed payloads. */
 export function formatKnownHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV216,
+  entry: HostNotificationCloudEntryV217,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -384,6 +384,16 @@ export function formatKnownHostNotificationPresentation(
       return known?.kind === "connector_request_ended"
         ? connectorRequestEndedPresentation(known)
         : { title: "Connectors", body: "Settings" };
+    case "team.computer.claimed":
+      return known?.kind === "team_computer_claimed"
+        ? {
+            title: `${known.claimantName} claimed ${known.computerName ?? "a computer"}`,
+            body: `It no longer belongs to ${known.teamName}.`,
+          }
+        : {
+            title: "A computer was claimed",
+            body: "It no longer belongs to the team.",
+          };
   }
 }
 
@@ -668,7 +678,7 @@ function sandboxNoticePresentation(
 
 /**
  * The environments rows. The server no longer writes these kinds and readers
- * drop them, except `team.role.changed` — the center's one named exception,
+ * drop them, except `team.role.changed` — a named exception of the center's,
  * which is written and shown, so the copy composed for it below is read.
  */
 function environmentNotificationPresentation(
@@ -1073,6 +1083,7 @@ export function hostOperationKnownCopy(
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
     // The host no longer writes the worktree operations; readers drop them.
     case "worktree_deletion": {
@@ -1280,6 +1291,7 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1337,6 +1349,7 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1394,6 +1407,7 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1456,6 +1470,7 @@ function knownStoppedReason(
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1517,6 +1532,7 @@ function knownProviderId(
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return null;
   }
 }
@@ -1597,6 +1613,7 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return false;
   }
 }
@@ -1660,6 +1677,7 @@ function knownAgentStoppedPending(
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "team_computer_claimed":
       return "none";
   }
 }
