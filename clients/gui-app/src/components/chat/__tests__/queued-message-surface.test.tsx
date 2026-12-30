@@ -6,6 +6,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -45,6 +46,8 @@ import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
+import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   chatProjection,
   coolAllEpics,
@@ -2888,5 +2891,72 @@ describe("<QueuedMessagePanel /> received-from badge marks", () => {
     expect(badge.querySelector('[data-testid^="bot-mascot-"]')).toBeNull();
     expect(badge.querySelector('[data-testid="thread-mark"]')).toBeNull();
     expect(badge.querySelector('[data-testid="worker-mark"]')).toBeNull();
+  });
+});
+
+describe("<QueuedMessagePanel /> in a chat several people write in", () => {
+  afterEach(() => {
+    cleanup();
+    useAuthStore.setState(useAuthStore.getInitialState(), true);
+  });
+
+  it("names who wrote someone else's message and offers no Edit on it", () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: {
+        userId: "owner-1",
+        userName: "Vera Viewer",
+        email: "viewer@example.com",
+      },
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PersonMembersContext
+          value={(userId) =>
+            userId === "member-2"
+              ? { displayName: "Sam Rivera", avatarUrl: null }
+              : null
+          }
+        >
+          <TooltipProvider delayDuration={0}>
+            <StatefulQueuePanel
+              input={{
+                queue: runningQueueState([
+                  queuedItem("queue-own", "Mine", "pending"),
+                  {
+                    ...queuedItem("queue-other", "Theirs", "pending"),
+                    sender: { type: "user", userId: "member-2" },
+                  },
+                ]),
+                readOnly: false,
+                canAct: true,
+                onReorder: null,
+              }}
+            />
+          </TooltipProvider>
+        </PersonMembersContext>
+      </QueryClientProvider>,
+    );
+
+    const [own, other] = screen.getAllByTestId("queued-message-row");
+    const actions = (row: HTMLElement) =>
+      within(row)
+        .getAllByRole("button")
+        .map((button) => button.getAttribute("aria-label"));
+    expect(actions(own)).toEqual([
+      "Edit queued message",
+      "Delete queued message",
+      "Steer queued message now",
+    ]);
+    expect(within(own).queryByTestId("queued-message-writer-badge")).toBeNull();
+    expect(actions(other)).toEqual([
+      "Delete queued message",
+      "Steer queued message now",
+    ]);
+    expect(
+      within(
+        within(other).getByTestId("queued-message-writer-badge"),
+      ).getByText("Sam Rivera"),
+    ).not.toBeNull();
   });
 });

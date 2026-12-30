@@ -285,7 +285,8 @@ export const SAMPLE_QUEUE: OpenChatQueueState = {
         },
         browserAnnotations: [],
       },
-      sender: { type: "user", userId: "sample-user" },
+      // Names no one, so the row reads as the viewer's own.
+      sender: { type: "user", userId: "" },
       sentFromHostId: null,
       settings: {
         ultracode: false,

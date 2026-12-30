@@ -65,8 +65,13 @@ import { NotificationDigestCard } from "@/components/chat/notification-digest-ca
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import {
   isReceivedAgentResponse,
+  otherWriterOfWaitingSend,
   queuePausedAfterError,
 } from "@/components/chat/chat-queue-utils";
+import { courierPersonName } from "@/components/courier/courier-reply-quote";
+import { PersonAvatar } from "@/components/identity/person-avatar";
+import { usePersonIdentity } from "@/hooks/identity/use-person-identity";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   QUEUE_PAUSED_AFTER_ERROR_TOOLTIP,
   QUEUE_PAUSED_BY_ROUTING_TOOLTIP,
@@ -649,7 +654,9 @@ const QueuedMessageRow = memo(function QueuedMessageRow(props: {
   const handleToggleExpanded = useCallback(() => {
     onToggleExpanded(item.queueItemId);
   }, [onToggleExpanded, item.queueItemId]);
-  const editActionCopy = queuedMessageEditActionCopy(item);
+  const viewer = useAuthStore((state) => state.profile);
+  const otherWriterId = otherWriterOfWaitingSend(item, viewer);
+  const editActionCopy = queuedMessageEditActionCopy(item, otherWriterId);
   const statusLabel = queuedMessageStatusLabel(item);
   const localMark = queuedMessageLocalMark(item, {
     inFlight,
@@ -722,6 +729,7 @@ const QueuedMessageRow = memo(function QueuedMessageRow(props: {
       />
       <QueuedMessageRowContent
         item={item}
+        otherWriterId={otherWriterId}
         statusLabel={statusLabel}
         statusTooltip={statusTooltip}
         localMark={localMark}
@@ -752,6 +760,8 @@ const QueuedMessageRow = memo(function QueuedMessageRow(props: {
 
 function QueuedMessageRowContent(props: {
   readonly item: OpenChatQueuedItem;
+  /** The person who wrote it, where that is not the viewer. */
+  readonly otherWriterId: string | null;
   readonly statusLabel: QueuedMessageStatusLabel;
   /** Why the status is what it is, where the label alone does not say. */
   readonly statusTooltip: string | null;
@@ -804,7 +814,10 @@ function QueuedMessageRowContent(props: {
         data-native-scrollbar="true"
         data-compact={String(compact)}
       >
-        <QueuedMessageProvenanceChip item={item} />
+        <QueuedMessageProvenanceChip
+          item={item}
+          otherWriterId={props.otherWriterId}
+        />
         <QueuedMessageFloatingChrome framed={framed}>
           <QueuedMessageStatusBadge
             label={props.statusLabel}
@@ -1103,7 +1116,12 @@ function QueuedMessageFallbackReason(props: {
  */
 
 /** The one badge a queued row's provenance calls for, or `null` for none. */
-function queuedMessageProvenanceBadge(item: OpenChatQueuedItem): ReactNode {
+function queuedMessageProvenanceBadge(
+  item: OpenChatQueuedItem,
+  otherWriterId: string | null,
+): ReactNode {
+  if (otherWriterId !== null)
+    return <OtherWriterBadge userId={otherWriterId} />;
   if (isReceivedAgentResponse(item))
     return <ReceivedAgentBadge sender={item.sender} />;
   if (item.kind === "managed-command")
@@ -1124,8 +1142,9 @@ function queuedMessageProvenanceBadge(item: OpenChatQueuedItem): ReactNode {
 
 function QueuedMessageProvenanceChip(props: {
   readonly item: OpenChatQueuedItem;
+  readonly otherWriterId: string | null;
 }): ReactNode {
-  const badge = queuedMessageProvenanceBadge(props.item);
+  const badge = queuedMessageProvenanceBadge(props.item, props.otherWriterId);
   if (badge === null) return null;
   return (
     <span
@@ -1791,13 +1810,43 @@ function ReceivedAgentBadge(props: {
   );
 }
 
+/** Who wrote a waiting message that is another person's. */
+function OtherWriterBadge(props: { readonly userId: string }) {
+  const { userId } = props;
+  const person = usePersonIdentity(userId);
+  const name = courierPersonName(person?.displayName ?? null, userId);
+  return (
+    <TooltipWrapper
+      label={`Written by ${name}`}
+      side="top"
+      sideOffset={undefined}
+      align={undefined}
+    >
+      <span
+        className="inline-flex min-w-0 items-center gap-1 rounded-sm border border-border/60 bg-background/70 px-1.5 py-0.5 text-ui-xs font-medium text-muted-foreground"
+        data-testid="queued-message-writer-badge"
+      >
+        <PersonAvatar
+          userId={userId}
+          name={name}
+          avatarUrl={person?.avatarUrl ?? null}
+          size="xs"
+        />
+        <span className="min-w-0 max-w-[8rem] truncate">{name}</span>
+      </span>
+    </TooltipWrapper>
+  );
+}
+
 /**
  * `null` when the host refuses to edit the row: a message from an external
- * conversation (`QUEUE_ITEM_EXTERNAL_OWNED`). Moving a same-turn row to the
- * composer is a cancel, not an edit, and stays.
+ * conversation (`QUEUE_ITEM_EXTERNAL_OWNED`) or one another person wrote
+ * (`OTHER_PERSON_IN_CUT`). Moving a same-turn row to the composer is a
+ * cancel, not an edit, and stays.
  */
 function queuedMessageEditActionCopy(
   item: OpenChatQueuedItem,
+  otherWriterId: string | null,
 ): QueuedMessageEditActionCopy | null {
   if (item.kind === "prompt" && item.delivery === "same_turn") {
     return {
@@ -1807,6 +1856,7 @@ function queuedMessageEditActionCopy(
     };
   }
   if (item.kind === "prompt" && item.message.kind === "external") return null;
+  if (otherWriterId !== null) return null;
   return {
     label: "Edit queued message",
     title: "Edit queued message",

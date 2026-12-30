@@ -6,6 +6,8 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
+import { otherPersonSenderId } from "@/lib/chat/sender-display";
+import type { AuthProfile } from "@/stores/auth/auth-store";
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 
@@ -56,6 +58,20 @@ export function isWaitingPersonSend(
     item.sender.type === "user" &&
     item.message.kind === "user"
   );
+}
+
+/**
+ * The other person who typed this waiting message, or `null` for the viewer's
+ * own, one that names no one, and one no person typed here. Nobody is
+ * "other" while the viewer is not known.
+ */
+export function otherWriterOfWaitingSend(
+  item: OpenChatQueuedItem,
+  viewer: AuthProfile | null,
+): string | null {
+  if (viewer === null || !isWaitingPersonSend(item)) return null;
+  const writerId = otherPersonSenderId(item.sender, viewer);
+  return writerId === "" ? null : writerId;
 }
 
 /** A service delivery with a place belongs to its activity line. Notices,

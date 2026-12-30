@@ -6,7 +6,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // G1-G2). While it holds anything it sits attached directly above the
 // composer - its rows, their actions and Pause - with no click, in every
 // preset; and when it empties it leaves no gap behind. Every one-line queue
-// row, a badged agent reply included, is held to the dock's one row metric
+// row, a badged one included, is held to the dock's one row metric
 // (L-171, L-172).
 //
 // Staging round 4 adds the pill row: it starts at the composer's left edge and
@@ -196,7 +196,7 @@ async function queueMessage(
 
 for (const preset of PRESETS) {
   test.describe(`${preset} preset`, () => {
-    test(`every one-line queue row measures the dock's row metric, a badged agent reply included`, async ({
+    test(`every one-line queue row measures the dock's row metric, a badged one included`, async ({
       page,
     }) => {
       await openDock(page, preset);
@@ -222,20 +222,26 @@ for (const preset of PRESETS) {
         }
       }
 
-      // An agent's reply carries the provenance badge (L-172): the row that is
-      // most likely to wrap, and it has to measure the same.
-      await page.evaluate("window.__probeQueueClear()");
-      await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
-      await page.evaluate(`window.__probeQueueAgentReply("ok")`);
-      await expect(page.getByTestId("queued-message-row")).toHaveCount(1);
-      const reply = await settledReading(page);
-      const step = `${preset} with an agent's reply queued`;
-      expect(reply.provenanceBadges, `${step}: no provenance badge`).toBe(1);
-      expect(reply.rowHeights, `${step}: rows drawn`).toHaveLength(1);
-      expect(
-        Math.abs((reply.rowHeights[0] ?? Number.NaN) - metric),
-        `${step}: the badged row measures ${String(reply.rowHeights[0])}px, not the ${String(metric)}px row metric`,
-      ).toBeLessThanOrEqual(ROW_EPSILON);
+      // An agent's reply and another person's message each carry a provenance
+      // badge (L-172): the rows most likely to wrap, and they have to measure
+      // the same.
+      for (const [from, probe] of [
+        ["an agent's reply", "__probeQueueAgentReply"],
+        ["another person's message", "__probeQueueFromPerson"],
+      ] as const) {
+        await page.evaluate("window.__probeQueueClear()");
+        await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
+        await page.evaluate(`window.${probe}("ok")`);
+        await expect(page.getByTestId("queued-message-row")).toHaveCount(1);
+        const badged = await settledReading(page);
+        const step = `${preset} with ${from} queued`;
+        expect(badged.provenanceBadges, `${step}: no provenance badge`).toBe(1);
+        expect(badged.rowHeights, `${step}: rows drawn`).toHaveLength(1);
+        expect(
+          Math.abs((badged.rowHeights[0] ?? Number.NaN) - metric),
+          `${step}: the badged row measures ${String(badged.rowHeights[0])}px, not the ${String(metric)}px row metric`,
+        ).toBeLessThanOrEqual(ROW_EPSILON);
+      }
     });
 
     test(`twenty long agent replies are twenty one-line rows inside the list's cap, and a click unfolds one`, async ({

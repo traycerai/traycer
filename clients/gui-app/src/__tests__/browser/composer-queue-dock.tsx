@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { LazyMotion, domAnimation } from "motion/react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -37,8 +38,10 @@ import { lowerSurfaceFrame } from "@/lib/chat/chat-lower-scroll-budget";
 import type { LayoutPresetId } from "@/lib/layout/layout-presets";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { createPageQueryClient } from "./page-query-client";
 import "@/lib/theme-applier";
 import "@/index.css";
 
@@ -94,6 +97,8 @@ interface ProbeWindow extends Window {
   __probeQueueAgentReply?: (text: string) => void;
   /** The same reply under a given sender name: a chat title can be long. */
   __probeQueueAgentReplyFrom?: (text: string, displayName: string) => void;
+  /** A message another person queued, which carries their name. */
+  __probeQueueFromPerson?: (text: string) => void;
   /** Empties the queue, agent replies included: those have no Delete. */
   __probeQueueClear?: () => void;
   /** The row recipe every dock panel's one-line row is held to (L-171). */
@@ -193,6 +198,18 @@ export function ComposerQueueDockFixture(): ReactElement {
               reply: { expectsReply: false },
               inReplyTo: null,
             },
+          },
+        ],
+      }));
+    };
+    probeWindow.__probeQueueFromPerson = (text) => {
+      setQueue((current) => ({
+        ...current,
+        items: [
+          ...current.items,
+          {
+            ...queuedPrompt(current.items.length + 100, text),
+            sender: { type: "user", userId: "probe-teammate" },
           },
         ],
       }));
@@ -324,12 +341,22 @@ export function ComposerQueueDockFixture(): ReactElement {
   );
 }
 
+useAuthStore.setState({
+  profile: {
+    userId: "probe-viewer",
+    userName: "Probe Viewer",
+    email: "viewer@example.com",
+  },
+});
+
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 createRoot(container).render(
   <LazyMotion features={domAnimation}>
-    <TooltipProvider>
-      <ComposerQueueDockFixture />
-    </TooltipProvider>
+    <QueryClientProvider client={createPageQueryClient()}>
+      <TooltipProvider>
+        <ComposerQueueDockFixture />
+      </TooltipProvider>
+    </QueryClientProvider>
   </LazyMotion>,
 );
