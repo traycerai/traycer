@@ -626,6 +626,9 @@ interface UseProviderProfileLoginFlowInput {
   readonly existingProfileId: string | null;
   readonly listedEnvironmentId?: string | null;
   readonly retainAwaitOnUnmount?: boolean;
+  /** The caller mounts this before the computer has answered what it supports
+   *  and holds the press until then, so only the press judges the target. */
+  readonly computerUnanswered?: boolean;
   readonly onAmbientAuthenticated?: () => void;
   /** Source of the `codePaste` capability gate - see
    *  `ProviderProfileLoginFlowCodePaste.enabled`. */
@@ -766,7 +769,9 @@ export function useProviderDestinationLoginFlow(
     onFailed,
   } = input;
   const [state, setState] = useState<ProviderProfileLoginFlowState>(() =>
-    target !== null && !providerLoginDestinationSupported(targetClient)
+    target !== null &&
+    input.computerUnanswered !== true &&
+    !providerLoginDestinationSupported(targetClient)
       ? { kind: "target-refused", targetRefusal: "unsupported-computer" }
       : { kind: "start" },
   );

@@ -1021,7 +1021,9 @@ an offline computer has no account row or signed-out verdict.
 name, color, the agents switch, **Open from terminal** and **Switch account**.
 **Sign in again** opens the same form, held, titled **Sign in to <profile>**,
 with the sign-in running inside it; it has no X and cannot be dismissed until
-the sign-in settles. **Switch account** closes the dialog and opens **Add a
+the sign-in settles. On a team, both that dialog and **Add a profile** show
+their form at once and hold the sign-in until the team's list has been read
+again; the same dialog then stays open through the sign-in and its result. **Switch account** closes the dialog and opens **Add a
 profile**: another account is another profile, never a rebind of this one.
 **Open from terminal** names a directory on one computer, so its host picker
 changes only which computer's command shows. It starts on this computer, or on

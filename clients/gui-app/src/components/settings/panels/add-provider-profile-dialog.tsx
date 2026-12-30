@@ -25,6 +25,7 @@ import {
   PROVIDER_DISPLAY_NAMES,
   type AntigravityLoginMethod,
   type ProviderCliState,
+  type ProviderId,
   type ProviderLoginRefusal,
   type ProviderLoginTarget,
   type ProviderProfile,
@@ -177,11 +178,17 @@ export interface ProviderTargetLoginControls {
 
 /** Whether "Sign in" is held off: any one reason is enough. */
 function linkHeldOff(reasons: {
+  readonly checking: boolean;
   readonly labelEmpty: boolean;
   readonly busy: boolean;
   readonly macosBlocked: boolean;
 }): boolean {
-  return reasons.labelEmpty || reasons.busy || reasons.macosBlocked;
+  return (
+    reasons.checking ||
+    reasons.labelEmpty ||
+    reasons.busy ||
+    reasons.macosBlocked
+  );
 }
 
 interface AddProviderProfileDialogProps {
@@ -218,6 +225,31 @@ export function AddProviderProfileDialog(
   props: AddProviderProfileDialogProps,
 ): ReactNode {
   return (
+    <ProviderProfileSignInDialog
+      {...props}
+      providerId={props.state.providerId}
+      profiles={props.state.profiles}
+      blocked={null}
+      switchSourceProfileId={null}
+    />
+  );
+}
+
+/**
+ * Add a profile, opened before it is known whether the sign-in can start. The
+ * one dialog stays open throughout: the form shows at once, and Sign in waits
+ * while `state` is null.
+ */
+export function PendingAddProviderProfileDialog(
+  props: Omit<AddProviderProfileDialogProps, "state"> & {
+    readonly providerId: ProviderId;
+    readonly profiles: readonly ProviderProfile[];
+    readonly state: ProviderCliState | null;
+    /** Why this sign-in cannot go on, shown in place of Sign in. */
+    readonly blocked: ReactNode | null;
+  },
+): ReactNode {
+  return (
     <ProviderProfileSignInDialog {...props} switchSourceProfileId={null} />
   );
 }
@@ -227,14 +259,24 @@ export function SwitchAccountSignInDialog(
     readonly switchSourceProfileId: string;
   },
 ): ReactNode {
-  return <ProviderProfileSignInDialog {...props} />;
+  return (
+    <ProviderProfileSignInDialog
+      {...props}
+      providerId={props.state.providerId}
+      profiles={props.state.profiles}
+      blocked={null}
+    />
+  );
 }
 
 function ProviderProfileSignInDialog({
   admitDispatch,
   namedHostId,
   validatedOutcomes,
+  providerId,
+  profiles,
   state,
+  blocked,
   client,
   isLocalHost,
   open,
@@ -244,7 +286,11 @@ function ProviderProfileSignInDialog({
   target,
   targetResult,
   switchSourceProfileId,
-}: AddProviderProfileDialogProps & {
+}: Omit<AddProviderProfileDialogProps, "state"> & {
+  readonly providerId: ProviderId;
+  readonly profiles: readonly ProviderProfile[];
+  readonly state: ProviderCliState | null;
+  readonly blocked: ReactNode | null;
   readonly switchSourceProfileId: string | null;
 }): ReactNode {
   const openLink = useOpenLink();
@@ -255,11 +301,13 @@ function ProviderProfileSignInDialog({
     if (signInHostId !== null) redialHostForRetry(signInHostId);
   };
   const supportsShareSkillsAndPlugins =
-    PROVIDER_SHARES_SKILLS_AND_PLUGINS[state.providerId];
+    PROVIDER_SHARES_SKILLS_AND_PLUGINS[providerId];
   const [shareSkillsAndPlugins, setShareSkillsAndPlugins] = useState(
     supportsShareSkillsAndPlugins,
   );
   const [label, setLabel] = useState("New profile");
+  const { checking, loginCapability, antigravityCli, hostBlock } =
+    signInComputer(state);
   const [antigravityMethod, setAntigravityMethod] =
     useState<AntigravityLoginMethod>("oauth-personal");
   const loginVersion = readHostMethodSchemaVersion(
@@ -267,30 +315,30 @@ function ProviderProfileSignInDialog({
     "providers.startLogin",
   );
   const antigravityChooserSupported = supportsAntigravitySignInMethodChooser({
-    providerId: state.providerId,
-    antigravityCli: state.antigravityCli,
+    providerId,
+    antigravityCli,
     loginVersion,
     isManagedProfile: true,
     loginTarget: target,
   });
   const { offersSignIns, profileOutcomes } = useAddProfileOutcomes({
     client,
-    providerId: state.providerId,
+    providerId,
     target,
     open,
     validatedOutcomes,
   });
-  // The row this sign-in creates joins `state.profiles` with the dialog's own
+  // The row this sign-in creates joins `profiles` with the dialog's own
   // colour, so only what was here at open is beside it.
   const [profileIdsAtOpen] = useState(
     () =>
       new Set(
-        profilesBesideNewOne(state.profiles, offersSignIns).map(
+        profilesBesideNewOne(profiles, offersSignIns).map(
           (profile) => profile.profileId,
         ),
       ),
   );
-  const otherProfiles = state.profiles.filter((profile) =>
+  const otherProfiles = profiles.filter((profile) =>
     profileIdsAtOpen.has(profile.profileId),
   );
   const [freeColor] = useState(() =>
@@ -332,7 +380,6 @@ function ProviderProfileSignInDialog({
   const touchLogin = useProvidersTouchLoginForClient(client, admitDispatch);
   const ensurePack = useProvidersEnsurePackForClient(client, admitDispatch);
   const supportsLoginOwnership = useProvidersLoginOwnershipForClient(client);
-  const hostBlock = providerHostBlock(state, "sign-in-and-enable");
   const macosBlock = hostBlock?.kind === "macos" ? hostBlock : null;
   const flow = useProviderDestinationLoginFlow(
     {
@@ -340,9 +387,10 @@ function ProviderProfileSignInDialog({
       supportsLoginOwnership,
       startLoginHostId: signInHostId,
       mode: "create",
-      providerId: state.providerId,
+      providerId,
       existingProfileId: null,
-      loginCapability: state.loginCapability,
+      loginCapability,
+      computerUnanswered: checking,
       startLogin,
       awaitLogin,
       cancelLogin,
@@ -357,7 +405,7 @@ function ProviderProfileSignInDialog({
       },
       onFailed: (message, hostSentence) =>
         onFailedAttempt({
-          providerId: state.providerId,
+          providerId,
           message,
           hostSentence,
         }),
@@ -367,13 +415,9 @@ function ProviderProfileSignInDialog({
     client,
   );
   const { mutation: renameProfile, recordFailure: namingRecordFailure } =
-    useAddProfileRename(client, state.providerId, flow.state, offersSignIns);
-  const recolorProfile = useAddProfileRecolor(
-    client,
-    state.providerId,
-    flow.state,
-  );
-  const targetTerminal = destinationResult(flow.state);
+    useAddProfileRename(client, providerId, flow.state, offersSignIns);
+  const recolorProfile = useAddProfileRecolor(client, providerId, flow.state);
+  const targetTerminal = destinationResult(flow.state, blocked);
   const trimmedLabel = label.trim();
   const linking = flow.state.kind !== "start";
   const { finalizing, dismissalLocked } = resolveDialogLockState({
@@ -413,7 +457,7 @@ function ProviderProfileSignInDialog({
     }
     recolorProfile.mutate(
       {
-        providerId: state.providerId,
+        providerId,
         profileId: profile.profileId,
         accentColor: color,
         enabled: profile.enabled,
@@ -437,7 +481,7 @@ function ProviderProfileSignInDialog({
     }
     renameProfile.mutate(
       {
-        providerId: state.providerId,
+        providerId,
         profileId: profile.profileId,
         label: trimmedLabel,
         enabled: profile.enabled,
@@ -537,7 +581,7 @@ function ProviderProfileSignInDialog({
       <DialogContent
         layout="banded"
         className="flex max-h-[min(85dvh,42rem,calc(var(--spacing-safe-dvh)-var(--spacing-safe-bottom)))] w-[min(92vw,30rem)] flex-col overflow-hidden sm:max-w-none"
-        showCloseButton={dialogShowsCloseButton(flow.state)}
+        showCloseButton={dialogShowsCloseButton(flow.state, blocked)}
         onEscapeKeyDown={(event) => {
           if (dismissalLocked) event.preventDefault();
         }}
@@ -548,10 +592,10 @@ function ProviderProfileSignInDialog({
       >
         <AddProfileDialogHeader
           offersSignIns={offersSignIns}
-          providerId={state.providerId}
+          providerId={providerId}
         />
 
-        {targetTerminal === null ? (
+        {showsSetupForm(target, targetTerminal) ? (
           <div className="flex min-h-0 flex-col gap-5 overflow-y-auto p-5">
             <AddProfileSetupFields
               target={target}
@@ -561,6 +605,7 @@ function ProviderProfileSignInDialog({
               accentColor={accentColor}
               onAccentColorChange={setPickedColor}
               linking={linking}
+              blocked={blocked !== null}
               naming={naming !== null}
               finalizing={finalizing}
               supportsShareSkillsAndPlugins={supportsShareSkillsAndPlugins}
@@ -570,7 +615,7 @@ function ProviderProfileSignInDialog({
 
             <ProfileMacosNotice
               block={macosBlock}
-              providerId={state.providerId}
+              providerId={providerId}
               visible={flow.state.kind === "start"}
             />
             <AntigravitySignInMethodStepSection
@@ -580,63 +625,64 @@ function ProviderProfileSignInDialog({
               disabled={flow.busy}
               onChange={setAntigravityMethod}
             />
-            <AddProfileAccountSection
-              providerId={state.providerId}
-              flowState={flow.state}
-              loginCapability={state.loginCapability}
-              isLocalHost={isLocalHost}
-              offersSignIns={offersSignIns}
-              startPending={flow.startPending}
-              startingCopy={flow.startingCopy}
-              cancelPending={flow.cancelPending}
-              cancelDisabled={flow.commitPending}
-              codePaste={flow.codePaste}
-              finalizing={finalizing}
-              finalizeError={recolorProfile.error}
-              duplicateProfile={duplicateProfile}
-              naming={naming}
-              namingError={reportedSaveFailure(
-                renameProfile.error,
-                "Couldn't rename profile.",
-              )}
-              namingRecordFailure={namingRecordFailure}
-              emailRevealed={emailRevealed}
-              setEmailRevealed={setEmailRevealed}
-              linkDisabled={linkHeldOff({
-                labelEmpty: trimmedLabel.length === 0,
-                busy: flow.busy,
-                macosBlocked: macosBlock !== null,
-              })}
-              onLink={linkAccount}
-              onOpenExternalLink={(url) => {
-                void openLink(url, "auth", null);
-              }}
-              onCancel={() => close(false)}
-              onRetryLogin={() => {
-                redialSignInHost();
-                linkAccount();
-              }}
-              onRetryFinalize={retryFinalize}
-            />
-          </div>
-        ) : (
-          targetResult?.(targetTerminal, {
-            onSignInWithAnother: linkAccount,
-            pickedColor,
-          })
-        )}
-        {flow.state.kind === "start" ? (
-          <DialogFooter>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => close(false)}
+            <AddProfileSignInSlot
+              blocked={blocked}
+              settled={targetTerminal !== null}
             >
-              Cancel
-            </Button>
-          </DialogFooter>
+              <AddProfileAccountSection
+                providerId={providerId}
+                flowState={flow.state}
+                loginCapability={loginCapability}
+                isLocalHost={isLocalHost}
+                offersSignIns={offersSignIns}
+                startPending={flow.startPending}
+                startingCopy={flow.startingCopy}
+                cancelPending={flow.cancelPending}
+                cancelDisabled={flow.commitPending}
+                codePaste={flow.codePaste}
+                finalizing={finalizing}
+                finalizeError={recolorProfile.error}
+                duplicateProfile={duplicateProfile}
+                naming={naming}
+                namingError={reportedSaveFailure(
+                  renameProfile.error,
+                  "Couldn't rename profile.",
+                )}
+                namingRecordFailure={namingRecordFailure}
+                emailRevealed={emailRevealed}
+                setEmailRevealed={setEmailRevealed}
+                checking={checking}
+                linkDisabled={linkHeldOff({
+                  checking,
+                  labelEmpty: trimmedLabel.length === 0,
+                  busy: flow.busy,
+                  macosBlocked: macosBlock !== null,
+                })}
+                onLink={linkAccount}
+                onOpenExternalLink={(url) => {
+                  void openLink(url, "auth", null);
+                }}
+                onCancel={() => close(false)}
+                onRetryLogin={() => {
+                  redialSignInHost();
+                  linkAccount();
+                }}
+                onRetryFinalize={retryFinalize}
+              />
+            </AddProfileSignInSlot>
+          </div>
         ) : null}
+        {targetTerminal === null
+          ? null
+          : targetResult?.(targetTerminal, {
+              onSignInWithAnother: linkAccount,
+              pickedColor,
+            })}
+        <AddProfileUnstartedFooter
+          blocked={blocked !== null}
+          flowState={flow.state}
+          onClose={() => close(false)}
+        />
         {naming !== null ? (
           <DialogFooter>
             <Button
@@ -773,8 +819,10 @@ function AddProfileDialogHeader({
  */
 function dialogShowsCloseButton(
   flowState: ProviderProfileLoginFlowState,
+  blocked: ReactNode | null,
 ): boolean {
   return (
+    blocked !== null ||
     flowState.kind === "start" ||
     flowState.kind === "already-signed-in" ||
     flowState.kind === "list-unread" ||
@@ -819,6 +867,7 @@ function AddProfileAccountSection({
   namingRecordFailure,
   emailRevealed,
   setEmailRevealed,
+  checking,
   linkDisabled,
   onLink,
   onOpenExternalLink,
@@ -844,6 +893,7 @@ function AddProfileAccountSection({
   readonly namingRecordFailure: Error | null;
   readonly emailRevealed: boolean;
   readonly setEmailRevealed: (value: boolean) => void;
+  readonly checking: boolean;
   readonly linkDisabled: boolean;
   readonly onLink: () => void;
   readonly onOpenExternalLink: (url: string) => void;
@@ -865,7 +915,13 @@ function AddProfileAccountSection({
   if (signInBody !== null) return signInBody;
 
   if (flowState.kind === "start") {
-    return <SignInCard disabled={linkDisabled} onSignIn={onLink} />;
+    return (
+      <SignInCard
+        disabled={linkDisabled}
+        checking={checking}
+        onSignIn={onLink}
+      />
+    );
   }
 
   if (flowState.kind === "starting" || flowState.kind === "waiting") {
@@ -984,9 +1040,12 @@ function signInAccountBody({
 
 export function SignInCard({
   disabled,
+  checking,
   onSignIn,
 }: {
   readonly disabled: boolean;
+  /** Held while it is still being found out whether this sign-in can start. */
+  readonly checking: boolean;
   readonly onSignIn: () => void;
 }): ReactNode {
   return (
@@ -1008,7 +1067,11 @@ export function SignInCard({
           Sign in to the account this profile should use.
         </span>
       </span>
-      <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+      {checking ? (
+        <MutedAgentSpinner />
+      ) : (
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
+      )}
     </button>
   );
 }
@@ -1697,9 +1760,71 @@ function resolveNamingStep(
     : { profile: flowState.profile, collisionProfile };
 }
 
+/** What the computer said of this provider; `checking` until it has answered. */
+function signInComputer(state: ProviderCliState | null): {
+  readonly checking: boolean;
+  readonly loginCapability: ProviderCliState["loginCapability"] | null;
+  readonly antigravityCli: ProviderCliState["antigravityCli"];
+  readonly hostBlock: ProviderHostBlock | null;
+} {
+  if (state === null)
+    return {
+      checking: true,
+      loginCapability: null,
+      antigravityCli: undefined,
+      hostBlock: null,
+    };
+  return {
+    checking: false,
+    loginCapability: state.loginCapability,
+    antigravityCli: state.antigravityCli,
+    hostBlock: providerHostBlock(state, "sign-in-and-enable"),
+  };
+}
+
+/** A person leaving an environment has no form, so only the result shows. */
+function showsSetupForm(
+  target: ProviderLoginTarget | null,
+  result: ProviderTargetLoginResult | null,
+): boolean {
+  return result === null || target?.kind === "environment";
+}
+
+/** The sign-in's place in the form, empty once its result is in the footer. */
+function AddProfileSignInSlot(props: {
+  readonly blocked: ReactNode | null;
+  readonly settled: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (props.blocked !== null) return props.blocked;
+  return props.settled ? null : props.children;
+}
+
+function AddProfileUnstartedFooter(props: {
+  readonly blocked: boolean;
+  readonly flowState: ProviderProfileLoginFlowState;
+  readonly onClose: () => void;
+}): ReactNode {
+  if (!props.blocked && props.flowState.kind !== "start") return null;
+  return (
+    <DialogFooter>
+      <Button
+        type="button"
+        size="sm"
+        variant={props.blocked ? "default" : "ghost"}
+        onClick={props.onClose}
+      >
+        {props.blocked ? "Done" : "Cancel"}
+      </Button>
+    </DialogFooter>
+  );
+}
+
 function destinationResult(
   state: ProviderProfileLoginFlowState,
+  blocked: ReactNode | null,
 ): ProviderTargetLoginResult | null {
+  if (blocked !== null) return null;
   return state.kind === "target-refused" || state.kind === "target-outcome"
     ? state
     : null;
@@ -1713,6 +1838,7 @@ function AddProfileSetupFields(props: {
   readonly accentColor: ProviderProfileAccentColor;
   readonly onAccentColorChange: (color: ProviderProfileAccentColor) => void;
   readonly linking: boolean;
+  readonly blocked: boolean;
   readonly naming: boolean;
   readonly finalizing: boolean;
   readonly supportsShareSkillsAndPlugins: boolean;
@@ -1729,12 +1855,14 @@ function AddProfileSetupFields(props: {
         onLabelChange={props.onLabelChange}
         selectedColor={props.accentColor}
         onSelectColor={props.onAccentColorChange}
-        disabled={(props.linking && !props.naming) || props.finalizing}
+        disabled={
+          (props.linking && !props.naming) || props.finalizing || props.blocked
+        }
       />
       {props.supportsShareSkillsAndPlugins ? (
         <ShareSkillsAndPluginsField
           checked={props.shareSkillsAndPlugins}
-          disabled={props.linking || props.finalizing}
+          disabled={props.linking || props.finalizing || props.blocked}
           onCheckedChange={props.onShareSkillsAndPluginsChange}
         />
       ) : null}

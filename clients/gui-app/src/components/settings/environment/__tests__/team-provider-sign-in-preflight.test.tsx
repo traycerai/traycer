@@ -81,15 +81,19 @@ describe("Team Providers sign-in preflight", () => {
       expect(harness.paramsOf("providers.startLogin")).toEqual([]);
       if (flow === "add")
         expect(
-          within(dialog).queryByRole("button", { name: "Sign in" }),
-        ).toBeNull();
+          within(dialog).getByRole("button", { name: "Sign in" }),
+        ).toHaveProperty("disabled", true);
 
       held.resolve({
         status: 200,
         body: teamProfileRecordsBody(records),
       });
       if (flow === "add") {
-        await screen.findByRole("button", { name: "Sign in" });
+        await waitFor(() =>
+          expect(
+            within(dialog).getByRole("button", { name: "Sign in" }),
+          ).toHaveProperty("disabled", false),
+        );
         await userEvent.keyboard("{Escape}");
         await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
@@ -103,23 +107,76 @@ describe("Team Providers sign-in preflight", () => {
           expect(teamProfileRecordReadCount()).toBe(beforeOpen + 2),
         );
         expect(
-          within(reopened).queryByRole("button", { name: "Sign in" }),
-        ).toBeNull();
+          within(reopened).getByRole("button", { name: "Sign in" }),
+        ).toHaveProperty("disabled", true);
         reopenedRead.resolve({
           status: 200,
           body: teamProfileRecordsBody(records),
         });
-        await userEvent.click(
-          await screen.findByRole("button", { name: "Sign in" }),
-        );
+        const signIn = within(reopened).getByRole("button", {
+          name: "Sign in",
+        });
+        await waitFor(() => expect(signIn).toHaveProperty("disabled", false));
+        await userEvent.click(signIn);
       }
       await waitFor(() => {
         expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
       });
       expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1);
       expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
+      if (flow === "reauth")
+        expect(screen.getByRole("dialog", { name: /^Sign in to / })).toBe(
+          dialog,
+        );
     },
   );
+
+  it("cancels nothing when Sign in again is closed before the pre-start read answers", async () => {
+    teamProfileRecordHttpBoundary.list = {
+      status: 200,
+      body: teamProfileRecordsBody([
+        teamProfileRecord({
+          profileId: "team-login-profile",
+          harnessId: "claude",
+          name: "Team login profile",
+          readerLabel: "live",
+          kind: "oauth_code",
+        }),
+      ]),
+    };
+    const harness = mountTeamPageThroughBoundary(
+      "admin",
+      {
+        ...handlers(() => []),
+        "environment.host.list": () => ({ hosts: [reachableHost] }),
+        "providers.list": () => ({
+          providers: [claudeLoginProviderRow()],
+          native: null,
+          offersSignIns: true,
+        }),
+        "providers.startLogin": () => teamLoginStartedAnswer(),
+      },
+      "providers",
+    );
+    negotiateMethods({
+      "providers.startLogin": { major: 1, minor: 5 },
+      "providers.awaitLogin": { major: 2, minor: 5 },
+    });
+    await renderAdmittedTeamPage(harness);
+
+    const entry = await screen.findByRole("button", { name: "Sign in again" });
+    teamProfileRecordHttpBoundary.nextListAnswer =
+      deferTeamProfileRecordAnswer();
+    await userEvent.click(entry);
+    const dialog = await screen.findByRole("dialog", { name: /^Sign in to / });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Cancel sign-in" }),
+    );
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(harness.paramsOf("providers.startLogin")).toEqual([]);
+    expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
+  });
 
   it("uses the latest team role after the held pre-start read and refuses without starting", async () => {
     teamProfileRecordHttpBoundary.list = {

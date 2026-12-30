@@ -326,7 +326,15 @@ function TeamNamedLoginResult(props: {
     autoCommitted.current = true;
     void saveColor();
   });
-  if (target === null && !answered.failed) return <MutedAgentSpinner />;
+  if (target === null && !answered.failed)
+    return (
+      <DialogFooter>
+        <p role="status" className="text-ui-sm">
+          Finishing profile setup
+        </p>
+        <MutedAgentSpinner />
+      </DialogFooter>
+    );
   if (target?.kind === "removed")
     return (
       <ResultFooter
@@ -437,7 +445,9 @@ function TeamNamedSuccessFooter(props: {
   if (props.already && props.legacy)
     return (
       <>
-        <DuplicateAccountNotice profile={props.profile} />
+        <div className="px-5 pb-5">
+          <DuplicateAccountNotice profile={props.profile} />
+        </div>
         <ResultFooter
           message={null}
           onDone={props.onDone}
