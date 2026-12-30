@@ -102,9 +102,11 @@ export function ConnectorHostsMenu(props: {
   readonly name: string;
 }): ReactNode {
   const scopeKey = useHostSelectionKey();
-  const differing = [...props.targets.keys()].flatMap((id) => {
+  const differing = [...props.targets].flatMap(([id, target]) => {
     const host = props.hosts.get(id);
-    return host === undefined ? [] : [{ host, value: "" }];
+    return host === undefined || target.providerId === null
+      ? []
+      : [{ host, value: "" }];
   });
   return (
     <HostsDifferMenu

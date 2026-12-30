@@ -1327,14 +1327,24 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       ]),
     });
     const plan = parsePlan(computeMovePlan(snapshot, null, context));
-    expect(plan.rows.map(({ id, label, after }) => [id, label, after])).toEqual(
+    expect(
+      plan.rows.map(({ id, label, before, after }) => [
+        id,
+        label,
+        before,
+        after,
+      ]),
+    ).toEqual([
+      ["depart:xconn:codex::deleted-import", "deleted-import", "On", null],
+      ["keep:xconn:codex::edited-native", "edited-native · Off", "On", "Off"],
+      ["keep:xconn:codex::native-on", "native-on", "On", "On"],
       [
-        ["depart:xconn:codex::deleted-import", "deleted-import", null],
-        ["keep:xconn:codex::edited-native", "edited-native · Off", "Off"],
-        ["keep:xconn:codex::native-on", "native-on", "On"],
-        ["keep:xconn:codex::shared-imported", "shared-imported · Off", "Off"],
+        "keep:xconn:codex::shared-imported",
+        "shared-imported · Off",
+        "On",
+        "Off",
       ],
-    );
+    ]);
     const empty = computeMovePlan(
       {
         ...snapshot,
@@ -1372,6 +1382,53 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
         }),
       ]);
     }
+  });
+
+  it("removes a shared connector only where Personal leaves no native copy", () => {
+    const snapshot = makeHostSnapshot(
+      {
+        providerEnabled: { claude: true, codex: true },
+        mcpServers: ["docs", "both"].map((name) => ({
+          scope: "environment" as const,
+          name,
+          transport: "stdio" as const,
+          command: name,
+          enabledByHarness: { claude: true, codex: true },
+        })),
+      },
+      {
+        nativeMcpServers: {
+          claude: { docs: true, both: true },
+          codex: { both: true },
+        },
+      },
+      {
+        hostId: "host-1",
+        hostOs: "linux",
+        bindingKind: "personal",
+        environmentId: "env-personal",
+        teamId: null,
+        sharingGeneration: 1,
+      },
+    );
+    const plan = parsePlan(
+      computeMovePlan(
+        snapshot,
+        null,
+        makeContext({
+          direction: "personal_to_local",
+          sourceEnvironmentId: "env-personal",
+        }),
+      ),
+    );
+    expect(
+      plan.rows.map(({ id, before, after }) => [id, before, after]),
+    ).toEqual([
+      ["depart:conn:docs", "On", null],
+      ["keep:xconn:claude::both", "On", "On"],
+      ["keep:xconn:claude::docs", "On", "On"],
+      ["keep:xconn:codex::both", "On", "On"],
+    ]);
   });
 
   it("uses active native names to suppress shared connectors and never keeps connectors on Team departure", () => {
