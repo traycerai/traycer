@@ -327,3 +327,14 @@ paths = [
   '''^clients/gui-app/src/components/settings/panels/__tests__/providers-settings-panel\.test\.tsx$''',
 ]
 regexes = ['''^sk-9fA3kLm2Qx7ZpR4tVb8NcW1yHd6Je5Gs$''']
+
+[[rules.allowlists]]
+description = "Made-up GitHub connection keys in the computer move suites: `gh_0123456789ab` and `gh_fedcba987654` have the shape of the name an environment gives a GitHub connection, and only count up or down. They name a connection in the test and open nothing; the generic-api-key rule fires on the word `key` before them. Scoped to the exact values and the three suites so anything else there still trips the scanner."
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^clients/gui-app/src/components/settings/move/__tests__/stop-cleanup\.test\.ts$''',
+  '''^clients/gui-app/src/components/settings/move/__tests__/stop-sharing-sheet\.test\.tsx$''',
+  '''^clients/gui-app/src/components/settings/move/one-plan/__tests__/one-plan-move-dialog-routes\.test\.tsx$''',
+]
+regexes = ['''^gh_(?:0123456789ab|fedcba987654)$''']
