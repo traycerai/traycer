@@ -288,15 +288,15 @@ When a sandbox can't start or resume yet, it shows **Waiting for room** and Tray
 | `--harness <id>` | Required. The coding agent. `traycer agent list-harnesses` lists the IDs. |
 | `--model <id>` | The model. The default is the computer's default for that coding agent. |
 | `--reasoning-effort <effort>` | Reasoning effort, for models that support it. |
-| `--profile <profile>` | `ambient` (the default) or an ID from `traycer profile list`. |
+| `--profile <profile>` | `ambient` or an ID from `traycer profile list`. The default is `ambient`, or a signed-in profile if the local sign-in is signed out. |
 | `--permission-mode <mode>` | `auto` or `full_access` (the default). With `auto`, the agent can stop to wait for your approval. |
 | `--title <title>` | The Task's title. The default is a generated one. |
-| `--workspace <path>` | A folder on the computer that runs the Task. Repeatable. Without it, the agent has no folder. |
+| `--workspace <path>` | The full path of a folder on the computer that runs the Task. Repeatable. Without it, the agent has no folder. |
 | `--repo <owner/repo>` | A repository the Task is about. Repeatable. |
-| `--host <name-or-id>` | Run on another computer or sandbox. |
-| `--sandbox` | Create a sandbox and run there. The command prints its size and hourly price first. |
+| `--host <name-or-id>` | Run on another computer or sandbox. Can't be used with `--sandbox`. |
+| `--sandbox` | Create a sandbox and run there. The command prints its size and hourly price, then creates it without asking. |
 | `--team <slug>` | With `--sandbox`: create it for a team, which pays for it. |
-| `--idempotency-key <key>` | Start at most one Task for this key in 24 hours. Repeating the command prints the first Task's IDs. |
+| `--idempotency-key <key>` | Start at most one Task for this key in 24 hours, from this computer. Repeating the same command prints the first Task's IDs. |
 
 On a team computer or sandbox, the Task belongs to the team.
 
@@ -468,7 +468,7 @@ traycer agent create --harness codex --model <model-id> \
 
 ### Start a Task every night
 
-Add this as one line in your crontab. It starts one Task a day, even if the job runs twice.
+Add this as one line in your crontab. It starts one Task a day, even if the job runs twice. If cron can't find `traycer`, use its full path, such as `~/.traycer/cli/bin/traycer`.
 
 ```bash
 0 6 * * * traycer host ensure && traycer task create --title "Nightly triage" --workspace /srv/app --harness codex --message "Triage last night's failed CI runs and list the causes." --idempotency-key "nightly-$(date +\%F)"
