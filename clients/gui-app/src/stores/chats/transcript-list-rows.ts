@@ -1868,22 +1868,10 @@ function foldedTurnKey(
   return turn;
 }
 
-// A published row still awaiting its new ordinal is already on screen.
-// Draw holes in the verified prefix and leave the suffix in published order.
-function placeholderLimit(
-  window: TranscriptWindow,
-  seats: NonNullable<TranscriptWindow["turnLayout"]>["rows"],
-) {
-  if (window.skeletonComplete) return window.rowCount;
-  return seats.some((row) => row.ordinal === null)
-    ? window.skeletonStreamCoveredThrough
-    : window.rowCount;
-}
-
-// Keep each tile's last list separate. An opening gap is scrollable history.
-// A new row next to a drawn one must not move it by an estimated height
-// while the index is ahead of the bodies. Remember that decision across
-// further index deliveries, including a new placement of the same row.
+// A tile remembers only the IDs which already take space: its opening
+// history, published rows (even if evicted later), and explicit denials.
+// A replacement index borrows the old positions until its prefix reaches
+// them. Completing it drops obsolete IDs. A new view starts from scratch.
 export interface PublishedGaps {
   readonly rowCount: number;
   readonly scope: object | undefined;
@@ -1893,21 +1881,8 @@ export interface PublishedGaps {
   readonly unavailableRowIds: TranscriptWindow["unavailableRowIds"];
   readonly before: ReadonlyMap<string | null, readonly Placeholder[]>;
   readonly waiting: ReadonlySet<number>;
-  readonly status: ReadonlyMap<string, "waiting" | "history">;
-}
-
-function shouldWaitForBody(
-  gap: Placeholder,
-  previous: PublishedGaps | null,
-  touches: boolean,
-): boolean {
-  if (gap.unavailable) return false;
-  if (!previous) return touches;
-  const prior =
-    previous.status.get(gap.key) ??
-    previous.status.get(unplacedRowKey(gap.ordinal));
-  if (prior) return prior === "waiting";
-  return touches && !publishedRowOwners(previous.seats).has(gap.key);
+  readonly history: ReadonlyMap<string, number>;
+  readonly openingCount: number;
 }
 
 // On a body-only change the published seats are shared. Reuse all gaps
@@ -1919,6 +1894,26 @@ function sameGapInputs(last: PublishedGaps, window: TranscriptWindow): boolean {
     last.unavailableRowOrdinals === window.unavailableRowOrdinals &&
     last.unavailableRowIds === window.unavailableRowIds
   );
+}
+
+// A new publication can retire an old slice before the replacement
+// index reaches it. Only eviction restores its placeholder.
+function indexHistory(
+  window: TranscriptWindow,
+  previous: PublishedGaps | null,
+  owners: ReadonlyMap<string, string>,
+) {
+  const history = new Map<string, number>(
+    window.skeletonComplete ? undefined : previous?.history,
+  );
+  const retired = new Set<string>();
+  for (const { rowId, turnId } of previous?.seats ?? []) {
+    if (!owners.has(rowId) && window.turns?.published.has(turnId)) {
+      retired.add(rowId);
+      history.delete(rowId);
+    }
+  }
+  return { history, retired };
 }
 
 export function publishedRowGaps(
@@ -1933,55 +1928,49 @@ export function publishedRowGaps(
     unavailableRowOrdinals,
     unavailableRowIds,
   } = window;
-  const previous = last && last.scope !== scope ? null : last;
+  const previous = last?.scope === scope ? last : null;
   if (previous && sameGapInputs(previous, window)) return previous;
 
   const owners = publishedRowOwners(seats);
-  const old = previous ? publishedRowOwners(previous.seats) : null;
   const placeholderAt = placeholderRowsFor(window, (id) => owners.has(id));
   const greetingEnd = courierGreetingEndRowId(window);
-  const limit = placeholderLimit(window, seats);
   const before = new Map<string | null, Placeholder[]>();
-  // A partial replacement can temporarily stop short of a known gap.
-  const status = new Map<string, "waiting" | "history">(
-    previous && !window.skeletonComplete ? previous.status : undefined,
-  );
+  const openingCount = previous?.openingCount ?? window.rowCount;
+  const { history, retired } = indexHistory(window, previous, owners);
   const waiting = new Set<number>();
-  let adjacent = false;
   let next = 0;
-  const fill = (id: string | null, end: number | null, touches: boolean) => {
-    if (end === null) {
-      adjacent ||= touches;
-      return;
-    }
+  const fill = (id: string | null, end: number) => {
     const run: Placeholder[] = [];
-    for (let ordinal = next; ordinal < end && ordinal < limit; ordinal++) {
-      const indexed = skeleton[ordinal]?.rowId;
-      if (indexed !== undefined && owners.has(indexed)) continue;
-      if (omitsReactionPlaceholder(window, ordinal, greetingEnd)) continue;
-      const gap = placeholderAt(ordinal);
-      if (shouldWaitForBody(gap, previous, adjacent || touches)) {
-        waiting.add(ordinal);
-        status.set(gap.key, "waiting");
-      } else {
-        status.set(gap.key, "history");
-        run.push(gap);
+    for (; next < end && next < window.rowCount; next++) {
+      const indexed = skeleton[next] ?? window.carriedSkeleton[next];
+      if (indexed && owners.has(indexed.rowId)) continue;
+      if (omitsReactionPlaceholder(window, next, greetingEnd)) continue;
+      const gap = placeholderAt(next);
+      if (retired.has(gap.key)) continue;
+      if (
+        next >= openingCount &&
+        !previous?.history.has(gap.key) &&
+        !gap.unavailable
+      ) {
+        waiting.add(next);
+        continue;
       }
+      history.set(gap.key, next);
+      run.push(gap);
     }
     if (run.length) before.set(id, run);
-    next = end + 1;
-    adjacent = touches;
   };
-  const frozen = window.turns?.frozen;
-  for (const row of seats) {
-    if (!window.skeletonComplete) status.delete(row.rowId);
-    fill(
-      row.rowId,
-      row.ordinal,
-      frozen?.has(row.turnId) === true || old?.has(row.rowId) === true,
-    );
+  for (const { rowId, ordinal } of seats) {
+    // Unconfirmed rows preserve history in front of them without
+    // consuming an ordinal of the new index.
+    const position = ordinal ?? previous?.history.get(rowId);
+    if (position !== undefined) {
+      fill(rowId, position);
+      history.set(rowId, position);
+    }
+    if (ordinal !== null) next = Math.max(next, ordinal + 1);
   }
-  fill(null, window.rowCount, false);
+  fill(null, window.rowCount);
   return {
     scope,
     rowCount: window.rowCount,
@@ -1991,7 +1980,8 @@ export function publishedRowGaps(
     unavailableRowIds,
     before,
     waiting,
-    status,
+    history,
+    openingCount: window.skeletonComplete ? 0 : openingCount,
   };
 }
 
