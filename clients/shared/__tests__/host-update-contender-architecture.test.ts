@@ -4094,13 +4094,28 @@ function reachesNamedExport(
   fromFileAbsPath: string,
   target: NamedExportTarget,
 ): boolean {
-  const file = ts.createSourceFile(
+  return reachesNamedExportInFile(
+    parseExportSource(sourceText, fromFileAbsPath),
+    fromFileAbsPath,
+    target,
+  );
+}
+
+function parseExportSource(source: string, path: string): ts.SourceFile {
+  return ts.createSourceFile(
     "scan.ts",
-    sourceText,
+    source,
     ts.ScriptTarget.Latest,
     true,
-    scriptKindFor(fromFileAbsPath),
+    scriptKindFor(path),
   );
+}
+
+function reachesNamedExportInFile(
+  file: ts.SourceFile,
+  fromFileAbsPath: string,
+  target: NamedExportTarget,
+): boolean {
   const boundLocalNames = new Set<string>();
   const namespaceBindings = new Set<string>();
   // A namespace import or a dynamic `import()` of the target module hands
@@ -4214,7 +4229,7 @@ function reachesNamedExport(
   // input, not relied on to be reached in practice.
   let learnedSoFar = -1;
   let fixedPointIterations = 0;
-  const fixedPointBound = sourceText.length + 16;
+  const fixedPointBound = file.text.length + 16;
   while (
     boundLocalNames.size + namespaceBindings.size !== learnedSoFar &&
     fixedPointIterations < fixedPointBound
@@ -4273,47 +4288,73 @@ function reachesNamedExport(
 async function namedExportProvenanceUsers(
   root: string,
   packageName: string,
-  target: NamedExportTarget,
-): Promise<string[]> {
+  ...targets: NamedExportTarget[]
+): Promise<string[][]> {
   const files = await moduleScanSourceFiles(root);
-  const users: string[] = [];
-  // A SOUND, AST-unaware prefilter (Ticket 03 third revalidation, P1): a
-  // static import/export declaration's module specifier is grammatically
-  // required to be one literal string token (TypeScript rejects a
-  // concatenated or computed specifier there), so the target's basename or
-  // exported name always appears as one contiguous substring for that
-  // route, and a `moduleHint|exportName` text match stays exact. A dynamic
-  // `import()` call, by contrast, accepts an ARBITRARY expression as its
-  // specifier - `import("../host/update-" + "contender")` never contains
-  // "update-contender" as contiguous text - so the old prefilter silently
-  // `continue`d past exactly the files this scanner exists to catch. Rather
-  // than drop the prefilter (parsing every file times out a gui-app-sized
-  // scan), this variant ALSO matches any file containing a dynamic import
-  // call at all, regardless of what its specifier looks like: the
-  // AST-level fold (`reachesNamedExport`'s `collapsedStringLiteral`) is
-  // only ever needed for that one syntactic form.
-  const moduleHint = target.moduleAbsPath
-    .slice(target.moduleAbsPath.lastIndexOf(sep) + 1)
-    .replace(/\.ts$/, "");
-  const prefilter = new RegExp(`${moduleHint}|${target.exportName}`, "i");
+  const scans = targets.map((target) => {
+    const moduleHint = target.moduleAbsPath
+      .slice(target.moduleAbsPath.lastIndexOf(sep) + 1)
+      .replace(/\.ts$/, "");
+    const prefilter = new RegExp(`${moduleHint}|${target.exportName}`, "i");
+    const users: string[] = [];
+    return { target, prefilter, users };
+  });
   for (const path of files) {
     const relativePath = relative(root, path).split(sep).join("/");
     if (relativePath.split("/").includes("__tests__")) continue;
     if (relativePath.split("/").includes("__fixtures__")) continue;
     if (relativePath.split("/").includes("fixtures")) continue;
-    if (path === target.moduleAbsPath) {
-      // The definer trivially has access to its own export - it never
-      // "imports" itself, so `reachesNamedExport` alone would never flag it.
-      users.push(`${packageName}/${relativePath}`);
-      continue;
-    }
+    const user = `${packageName}/${relativePath}`;
     const source = await readFile(path, "utf8");
-    if (!prefilter.test(source) && !mayContainDynamicImport(source)) continue;
-    if (reachesNamedExport(source, path, target)) {
-      users.push(`${packageName}/${relativePath}`);
+    const dynamic = mayContainDynamicImport(source);
+    let file: ts.SourceFile | undefined;
+    for (const { target, prefilter, users } of scans) {
+      if (path === target.moduleAbsPath) {
+        users.push(user);
+        continue;
+      }
+      // Dynamic imports may split the specifier across several literals.
+      // Always let the AST fold them, even without a module or symbol hint.
+      if (!dynamic && !prefilter.test(source)) continue;
+      // "store" also matches thousands of unrelated stores. Outside the
+      // host-update directory, a static path into it must name the directory
+      // or contain an escape. Keep both relative and bare specifiers.
+      if (
+        !dynamic &&
+        target.moduleAbsPath === STORE_MODULE_ABS_PATH &&
+        !path.startsWith(dirname(STORE_MODULE_ABS_PATH) + sep) &&
+        !source.includes("host-update") &&
+        !source.includes("\\")
+      )
+        continue;
+      file ??= parseExportSource(source, path);
+      if (reachesNamedExportInFile(file, path, target)) users.push(user);
     }
   }
-  return users.sort();
+  return scans.map(({ users }) => users.sort());
+}
+
+// Share the walk and parse, but give every export its own binding analysis
+// and exact set of users. No syntax trees survive the scan of their file.
+async function productionExportUsers(
+  targets: readonly NamedExportTarget[],
+  packages: readonly string[],
+): Promise<Map<string, Set<string>>> {
+  const groups = await Promise.all(
+    packages.map((name) =>
+      namedExportProvenanceUsers(
+        join(SHARED_ROOT, "..", name),
+        name,
+        ...targets,
+      ),
+    ),
+  );
+  return new Map(
+    targets.map(({ exportName }, i) => [
+      exportName,
+      new Set(groups.flatMap((group) => group[i])),
+    ]),
+  );
 }
 
 // `withCliAttemptExecutorCompletion` is the same kind of single-owner
@@ -4785,33 +4826,16 @@ describe("module-private executor authorities are not reachable outside update-e
   }));
 
   it("none is reachable outside update-executor.ts across cli/desktop/gui-app/scripts", async () => {
-    for (const target of targets) {
-      const [cliUsers, desktopUsers, guiUsers, scriptsUsers] =
-        await Promise.all([
-          namedExportProvenanceUsers(
-            join(SHARED_ROOT, "..", "traycer-cli"),
-            "traycer-cli",
-            target,
-          ),
-          namedExportProvenanceUsers(
-            join(SHARED_ROOT, "..", "desktop"),
-            "desktop",
-            target,
-          ),
-          namedExportProvenanceUsers(
-            join(SHARED_ROOT, "..", "gui-app"),
-            "gui-app",
-            target,
-          ),
-          namedExportProvenanceUsers(
-            join(SHARED_ROOT, "..", "scripts"),
-            "scripts",
-            target,
-          ),
-        ]);
-      expect(
-        new Set([...cliUsers, ...desktopUsers, ...guiUsers, ...scriptsUsers]),
-      ).toEqual(ALLOWED_CLI_EXECUTOR_MUTATION_FACADE_SITES);
+    const users = await productionExportUsers(targets, [
+      "traycer-cli",
+      "desktop",
+      "gui-app",
+      "scripts",
+    ]);
+    for (const { exportName } of targets) {
+      expect(users.get(exportName)).toEqual(
+        ALLOWED_CLI_EXECUTOR_MUTATION_FACADE_SITES,
+      );
     }
   });
 
@@ -4919,7 +4943,7 @@ describe("module-private executor authorities are not reachable outside update-e
       },
       async (root) => {
         for (const exportName of CLI_LOCAL_CANONICAL_AUTHORITIES) {
-          const users = await namedExportProvenanceUsers(root, "tmp", {
+          const [users] = await namedExportProvenanceUsers(root, "tmp", {
             moduleAbsPath: join(root, "host", "update-executor.ts"),
             bareSpecifier: null,
             exportName,
@@ -4955,49 +4979,25 @@ const ALLOWED_STORE_RECOVERY_CHANNEL_SITES = new Set([
 ]);
 
 describe("commitExecutorOnlyAttemptMutation - direct store recovery-channel import ownership must be exact", () => {
-  it.each([
+  const exportNames = [
     "commitExecutorOnlyAttemptMutation",
     "discardCorruptAttemptRecord",
-  ] as const)(
+  ] as const;
+  let users: Promise<Map<string, Set<string>>> | undefined;
+
+  it.each(exportNames)(
     "%s has no importer besides contender.ts (and its own definition in store.ts), by module-specifier/local-binding provenance, across shared/cli/desktop/gui-app/scripts",
     async (exportName) => {
-      const target: NamedExportTarget = {
-        ...STORE_RECOVERY_CHANNEL_TARGET,
-        exportName,
-      };
-      const [sharedUsers, cliUsers, desktopUsers, guiUsers, scriptsUsers] =
-        await Promise.all([
-          namedExportProvenanceUsers(SHARED_ROOT, "shared", target),
-          namedExportProvenanceUsers(
-            join(SHARED_ROOT, "..", "traycer-cli"),
-            "traycer-cli",
-            target,
-          ),
-          namedExportProvenanceUsers(
-            join(SHARED_ROOT, "..", "desktop"),
-            "desktop",
-            target,
-          ),
-          namedExportProvenanceUsers(
-            join(SHARED_ROOT, "..", "gui-app"),
-            "gui-app",
-            target,
-          ),
-          namedExportProvenanceUsers(
-            join(SHARED_ROOT, "..", "scripts"),
-            "scripts",
-            target,
-          ),
-        ]);
-      expect(
-        new Set([
-          ...sharedUsers,
-          ...cliUsers,
-          ...desktopUsers,
-          ...guiUsers,
-          ...scriptsUsers,
-        ]),
-      ).toEqual(ALLOWED_STORE_RECOVERY_CHANNEL_SITES);
+      users ??= productionExportUsers(
+        exportNames.map((name) => ({
+          ...STORE_RECOVERY_CHANNEL_TARGET,
+          exportName: name,
+        })),
+        ["shared", "traycer-cli", "desktop", "gui-app", "scripts"],
+      );
+      expect((await users).get(exportName)).toEqual(
+        ALLOWED_STORE_RECOVERY_CHANNEL_SITES,
+      );
     },
   );
 
@@ -5114,7 +5114,7 @@ describe("commitExecutorOnlyAttemptMutation - direct store recovery-channel impo
         "host-update/store.ts": `export async function commitExecutorOnlyAttemptMutation() {}\n`,
       },
       async (root) => {
-        const users = await namedExportProvenanceUsers(root, "tmp", {
+        const [users] = await namedExportProvenanceUsers(root, "tmp", {
           moduleAbsPath: join(root, "host-update", "store.ts"),
           bareSpecifier: null,
           exportName: "commitExecutorOnlyAttemptMutation",
@@ -5153,7 +5153,7 @@ describe("commitExecutorOnlyAttemptMutation - direct store recovery-channel impo
             "export async function commitExecutorOnlyAttemptMutation() {}\n",
         },
         async (root) => {
-          const users = await namedExportProvenanceUsers(root, "tmp", {
+          const [users] = await namedExportProvenanceUsers(root, "tmp", {
             moduleAbsPath: join(root, "host-update", "store.ts"),
             bareSpecifier: null,
             exportName: "commitExecutorOnlyAttemptMutation",
