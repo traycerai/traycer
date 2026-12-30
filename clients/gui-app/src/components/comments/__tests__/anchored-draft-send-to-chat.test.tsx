@@ -543,7 +543,7 @@ describe("the comment draft box's Send to", () => {
     rejectUnknown();
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      "The authoritative write did not start.",
+      "The comment could not be saved. Try again.",
     );
     expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toMatchObject({
       submitting: false,
@@ -601,7 +601,7 @@ describe("the comment draft box's Send to", () => {
     });
 
     expect((await screen.findByRole("alert")).textContent).toBe(
-      preparationError.message,
+      "The comment could not be saved. Try again.",
     );
     await waitFor(() => {
       expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toMatchObject({

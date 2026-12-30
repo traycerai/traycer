@@ -1443,6 +1443,26 @@ function CanvasEditorSurface({
       return next;
     });
   }, [playingBoard]);
+  /** Turns the canvas to a page, at the view the person left there. */
+  const turnToPage = useCallback(
+    (id: string): void => {
+      setChosenPage(id);
+      if (id === page) return;
+      // Ends a running gesture first, so the page left keeps the view on screen.
+      cancelWheelSettlement();
+      const shown = pageViews.switchTo(
+        id,
+        canvasPageItems(snapshot, id, boardFiles).boards,
+        viewportRef.current,
+      );
+      // A copy, as this can be an object React Flow was given or has reported
+      // before. It takes no move from the first, and can take the second for an
+      // old report of its own.
+      setViewport({ ...shown });
+      setSettledViewport(shown);
+    },
+    [snapshot, boardFiles, page, pageViews, cancelWheelSettlement, setViewport],
+  );
   const revealCanvasPin = useCallback(
     (pageId: string, pin: StackedPin, board: string | null): boolean => {
       // A vanished page keeps the sidebar thread where it is: no silent
@@ -1540,15 +1560,17 @@ function CanvasEditorSurface({
       if (flow === null || !Object.hasOwn(snapshot.boards, path)) return false;
       const board = snapshot.boards[path];
       rememberBoard(path);
+      const boardPage = canvasItemPage(snapshot.pages, board);
+      // A page switch stops play, here as everywhere.
+      if (boardPage !== page) stopPlay();
       if (activeFullscreen !== null) {
+        // For when full view closes: the board is on the canvas then too.
+        turnToPage(boardPage);
         setFullscreen(path);
         return true;
       }
-      const boardPage = canvasItemPage(snapshot.pages, board);
       cancelWheelSettlement();
       pageViews.moveTo(boardPage, viewportRef.current);
-      // A page switch stops play, here as everywhere.
-      if (boardPage !== page) stopPlay();
       setChosenPage(boardPage);
       // Where it is now, someone else's drag included.
       const frame =
@@ -1570,6 +1592,7 @@ function CanvasEditorSurface({
       placedOn,
       flow,
       rememberBoard,
+      turnToPage,
       activeFullscreen,
       setFullscreen,
     ],
@@ -2043,21 +2066,8 @@ function CanvasEditorSurface({
     pointer.clear();
     endLiveDrag();
     stopPlay();
-    setChosenPage(id);
     setInteractions({});
-    if (id === page) return;
-    // Ends a running gesture first, so the page left keeps the view on screen.
-    cancelWheelSettlement();
-    const shown = pageViews.switchTo(
-      id,
-      canvasPageItems(snapshot, id, boardFiles).boards,
-      viewportRef.current,
-    );
-    // A copy, as this can be an object React Flow was given or has reported
-    // before. It takes no move from the first, and can take the second for an
-    // old report of its own.
-    setViewport({ ...shown });
-    setSettledViewport(shown);
+    turnToPage(id);
   };
   // Arming a tool never stops play; only the stop icon, Escape with nothing
   // more local to do, a play elsewhere, a link hop or a page switch does.

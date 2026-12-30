@@ -1,6 +1,8 @@
-import type {
-  PendingCommentFailure,
-  PendingCommentStatus,
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  PENDING_COMMENT_REFUSALS,
+  type PendingCommentFailure,
+  type PendingCommentStatus,
 } from "@/stores/comments/pending-comment-store";
 
 export const SAVE_COMMENT_FAILED = "The comment could not be saved. Try again.";
@@ -34,6 +36,18 @@ function failureText(reason: PendingCommentFailure): string {
     case "E_COMMENT_THREAD_ID_TAKEN":
       return SAVE_COMMENT_FAILED;
   }
+}
+
+/**
+ * What a comment's box says of an error its save ended with. An error's own
+ * message can be the transport's, which tells a reader nothing.
+ */
+export function saveErrorText(error: unknown): string {
+  const refusal =
+    error instanceof HostRpcError
+      ? PENDING_COMMENT_REFUSALS.find((code) => code === error.code)
+      : undefined;
+  return refusal === undefined ? SAVE_COMMENT_FAILED : failureText(refusal);
 }
 
 /** What a comment says about its save, or `null` when it is saved. */

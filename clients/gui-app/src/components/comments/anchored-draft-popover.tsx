@@ -10,6 +10,7 @@ import {
 } from "@/lib/comments/comment-write-origin";
 import {
   SAVE_COMMENT_FAILED,
+  saveErrorText,
   GO_BACK_TO_ELEMENT,
   SELECT_AGAIN,
 } from "@/lib/comments/pending-comment-text";
@@ -18,12 +19,7 @@ import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { PENDING_COMMENT_REFUSALS } from "@/stores/comments/pending-comment-store";
 import { readNegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import { allowsHostUpdateGuidance } from "@/lib/host/version-skew-copy";
-import {
-  HostMethodVersionUnsatisfiedError,
-  HostRequestAbortedError,
-  HostRpcError,
-} from "@traycer-clients/shared/host-transport/host-messenger";
-import { hostOfFailedCall } from "@traycer-clients/shared/host-transport/host-failure-peer";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   holdTranscriptRow,
   transcriptRowKeyOf,
@@ -703,19 +699,7 @@ export function AnchoredDraftPopover(
       })
       .catch((error: unknown) => {
         if (outcomeUnknown) return;
-        const wasWithdrawn = error instanceof HostRequestAbortedError;
-        const poolCapabilityRefusal =
-          error instanceof HostRpcError &&
-          (error.code === "E_HOST_UNSUPPORTED" ||
-            error instanceof HostMethodVersionUnsatisfiedError) &&
-          !allowsHostUpdateGuidance(hostOfFailedCall(error));
-        setFailure({
-          draftId: draft.draftId,
-          text:
-            error instanceof Error && !poolCapabilityRefusal && !wasWithdrawn
-              ? error.message
-              : SAVE_COMMENT_FAILED,
-        });
+        setFailure({ draftId: draft.draftId, text: saveErrorText(error) });
       })
       .finally(() => {
         useAnchoredDraftStore
