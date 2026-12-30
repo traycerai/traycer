@@ -62,16 +62,13 @@ async function checkNames(
   const names = await labels.evaluateAll((rows) =>
     rows.map((row) => {
       const parts = [...row.querySelectorAll("[data-truncate-container]")];
-      const path = row.closest("button")?.dataset.itemPath;
-      if (
-        !path ||
-        !row.textContent ||
-        !parts.some((part) => part.clientWidth > 0)
-      ) {
+      const { x, y, width, height } = row.getBoundingClientRect();
+      if (!row.textContent || !parts.some((part) => part.clientWidth > 0)) {
         throw new Error("Missing Pierre name");
       }
       return {
-        path: CSS.escape(path),
+        box: { x, y, width, height },
+        text: row.textContent,
         overflowing: parts.some(
           (part) => part.clientWidth > 0 && part.scrollWidth > part.clientWidth,
         ),
@@ -81,36 +78,49 @@ async function checkNames(
   expect(names).toHaveLength(name === "roomy" ? 5 : 1);
   expect(names.some((item) => item.overflowing)).toBe(name === "overflow");
 
-  // Page zoom changes the mapping from a locator's CSS box to screenshot
-  // pixels. Keep the full frame and change only the tree under test.
-  const scope = `:host-context([data-tree-case="${name}"])`;
-  const painted = await app.page.screenshot();
-  for (const item of names) {
-    const hidden = await app.page.screenshot({
-      style: `${scope} button[data-item-path="${item.path}"] [data-truncate-container] { -webkit-text-fill-color: transparent !important; }`,
+  // CDP screenshots can stall on a still, zoomed page. Electron captures one
+  // frame per state and crops all names from it so other rows cannot interfere.
+  const boxes = names.map((item) => item.box);
+  const painted = await app.captureRegions(boxes);
+  const style = await tree
+    .locator("file-tree-container")
+    .evaluateHandle((host) => {
+      if (!host.shadowRoot) throw new Error("Missing file tree shadow root");
+      const sheet = document.createElement("style");
+      host.shadowRoot.append(sheet);
+      return sheet;
     });
-    expect(
-      painted.equals(hidden),
-      `Hiding ${item.path} at ${String(zoom)}x should change the frame`,
-    ).toBe(false);
+  const repaint = async (css: string) => {
+    await style.evaluate((sheet, rules) => {
+      sheet.textContent = rules;
+    }, css);
+    return app.captureRegions(boxes);
+  };
+  try {
+    const hidden = await repaint(
+      "[data-truncate-container] { -webkit-text-fill-color: transparent !important; }",
+    );
+    for (const [index, item] of names.entries()) {
+      expect(hidden[index], `Hiding ${item.text} at ${String(zoom)}x`).not.toBe(
+        painted[index],
+      );
+    }
+    // A generated marker would survive text-overflow: clip.
+    const withoutMarkers = await repaint(
+      "*::before, *::after { visibility: hidden !important; }",
+    );
+    expect(withoutMarkers, "Unexpected generated marker").toEqual(painted);
+    const clipped = await repaint(
+      "[data-truncate-container] { text-overflow: clip !important; }",
+    );
+    if (name === "roomy") expect(clipped).toEqual(painted);
+    else expect(clipped).not.toEqual(painted);
+  } finally {
+    await style.evaluate((sheet) => sheet.remove());
   }
-
-  // A generated marker would survive text-overflow: clip.
-  const withoutMarkers = await app.page.screenshot({
-    style: `${scope} *::before, ${scope} *::after { visibility: hidden !important; }`,
-  });
-  expect(painted.equals(withoutMarkers), "Unexpected generated marker").toBe(
-    true,
+  expect(await app.captureRegions(boxes), "The baseline frame changed").toEqual(
+    painted,
   );
-  const clipped = await app.page.screenshot({
-    style: `${scope} [data-truncate-container] { text-overflow: clip !important; }`,
-  });
-  const restored = await app.page.screenshot();
-  expect(painted.equals(restored), "The baseline frame changed").toBe(true);
-  expect(
-    painted.equals(clipped),
-    `Replacing ellipses with clips in the ${name} tree at ${String(zoom)}x`,
-  ).toBe(name === "roomy");
 }
 
 for (const zoom of ZOOM_LEVELS) {
