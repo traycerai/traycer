@@ -1,6 +1,6 @@
 // The element of an attached comment in the real board frame, selection
 // provider and comment box, with only the board's page and the computer faked.
-import { act, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
 import type { CanvasElementCapture } from "@traycer/protocol/persistence/epic/messages";
@@ -29,6 +29,7 @@ import {
   type AttachedCommentPlace,
 } from "@/lib/comments/comment-editor-registry";
 import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
+import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
@@ -48,6 +49,10 @@ vi.mock("@/components/comments/anchored-draft-send-to-chat", () => ({
   AnchoredDraftSendToChatSlot: () => null,
 }));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => vi.fn() }));
+// The action bar's Send to needs that runtime too; its Comment is the real one.
+vi.mock("../canvas-annotation-action", () => ({
+  CanvasSelectionAction: () => null,
+}));
 vi.mock("@/lib/sandbox/artifact-serving", async (importOriginal) => {
   const { spiedArtifactServing } =
     await import("@/components/sandbox/__tests__/served-page-test-support");
@@ -573,6 +578,31 @@ describe("after the element of an attached comment was shown", () => {
 
     expect(reloaded.scrolls()).toEqual([{ marker: OFFSET }]);
     expect(selection()?.element.marker).toBe(OFFSET);
+  });
+
+  // A press on the chip lets go of the selection before it selects, so what the
+  // action bar remembered of the last time goes, though the same is selected.
+  it("starts a new action bar when pressed again, with nothing said of the last Comment", async () => {
+    const { boards, page } = await openBoard([paragraph({})]);
+    // In the select tool, whose selection has its action bar.
+    boards.setCommenting(false);
+    press(attachedParagraph({}), REVISION);
+    await pass(page, 100);
+    vi.spyOn(
+      SandboxBridgeHost.prototype,
+      "describeElement",
+    ).mockRejectedValueOnce(new Error("the page is gone"));
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await pass(page, 100);
+    const message = (): HTMLElement | null =>
+      screen.queryByText("The page changed. Select the element again.");
+    expect(message()).not.toBeNull();
+
+    press(attachedParagraph({}), REVISION);
+    await pass(page, 100);
+
+    expect(screen.getByRole("button", { name: "Comment" })).toBeDefined();
+    expect(message()).toBeNull();
   });
 
   it("is let go, found by its place alone, once another revision is shown", async () => {

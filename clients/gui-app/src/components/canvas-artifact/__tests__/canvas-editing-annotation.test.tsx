@@ -7,6 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { use } from "react";
 import {
   afterEach,
   beforeEach,
@@ -34,6 +35,9 @@ import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { CanvasEditingOverlay } from "../canvas-editing-overlay";
+import type { CanvasFrameEvents } from "../canvas-frame";
+import { CanvasSelectionProvider } from "../canvas-selection-provider";
+import { CanvasFrameEventsContext } from "../canvas-surface-context";
 import { CanvasFrameRegistry } from "../canvas-frame-registry";
 import { CanvasSelectionOverlay } from "../canvas-selection-overlay";
 import { LiveBoardRevisions } from "../live-board-revisions";
@@ -295,8 +299,40 @@ afterEach(() => {
   useCanvasSelectionStore.getState().clear();
 });
 
+/**
+ * The same canvas in another pane, whose board becomes ready: its provider
+ * describes the selected element again and selects it once more.
+ */
+async function boardGetsReadyInAnotherView(): Promise<void> {
+  const view: { events: CanvasFrameEvents | null } = { events: null };
+  function Stage(): null {
+    view.events = use(CanvasFrameEventsContext);
+    return null;
+  }
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <CanvasSelectionProvider {...SCOPE} draftOwner="canvas-tile-2">
+        <Stage />
+      </CanvasSelectionProvider>
+    </QueryClientProvider>,
+  );
+  const bridge = realBridge();
+  vi.spyOn(bridge, "setTextSelectionTarget").mockResolvedValue(true);
+  vi.spyOn(bridge, "describeElement").mockResolvedValue(WHOLE_ELEMENT.element);
+  // The page's description of the element comes a turn after it is asked.
+  await act(() => {
+    view.events?.onBridge(BOARD_PATH, bridge);
+    view.events?.onServedSource?.(BOARD_PATH, SHA);
+    view.events?.onStatus(BOARD_PATH, "ready");
+    return Promise.resolve();
+  });
+}
+
 /** What can happen to the action bar while its element stays selected. */
-const MEANWHILE = [
+const MEANWHILE: ReadonlyArray<{
+  readonly meanwhile: string;
+  readonly happens: () => void | Promise<void>;
+}> = [
   {
     meanwhile: "the board goes off show and comes back",
     happens: () => {
@@ -310,6 +346,10 @@ const MEANWHILE = [
       fireEvent.pointerDown(document.body);
       fireEvent.pointerUp(document.body);
     },
+  },
+  {
+    meanwhile: "another view's board gets ready and selects the element again",
+    happens: boardGetsReadyInAnotherView,
   },
 ];
 
@@ -355,6 +395,8 @@ const LITERAL = quotedSelection("Hello big world", 6, 9, {
   tagName: "p",
   marker: 0,
 });
+/** That element with no words of it selected, as a view selects it again. */
+const WHOLE_ELEMENT: CanvasSelection = { ...LITERAL, textRange: null };
 const GENERATED = quotedSelection("Hello big world", 6, 9, {
   generated: true,
   marker: null,
@@ -470,7 +512,7 @@ describe("what the action bar says became of Comment", () => {
     vi.spyOn(bridge, "describeElement").mockRejectedValueOnce(
       new Error("the page is gone"),
     );
-    select(LITERAL);
+    select(WHOLE_ELEMENT);
     await userEvent.click(await screen.findByRole("button", comment));
     await waitFor(() => {
       expect(message()).not.toBeNull();
@@ -487,11 +529,11 @@ describe("what the action bar says became of Comment", () => {
       }),
     },
     // What the message asks for.
-    { picked: "the same element again", next: LITERAL },
+    { picked: "the same element again", next: WHOLE_ELEMENT },
   ])("says it no longer once $picked is picked", async ({ next }) => {
     await failToComment();
 
-    select(next);
+    act(() => useCanvasSelectionStore.getState().pick(next));
 
     expect(screen.getByRole("button", comment)).toBeDefined();
     expect(message()).toBeNull();
@@ -502,7 +544,7 @@ describe("what the action bar says became of Comment", () => {
     async ({ happens }) => {
       await failToComment();
 
-      happens();
+      await happens();
 
       expect(message()).not.toBeNull();
     },
@@ -720,13 +762,13 @@ describe("attaching a selected range to a chat", () => {
         useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))]
           ?.browserAnnotations ?? [];
       mountOverlayOver([CHAT_ONE, CHAT_TWO]);
-      select(LITERAL);
+      select(WHOLE_ELEMENT);
       await screen.findByRole("button", CHOOSE_WHO);
       await addToChat();
 
       // No other press may come between the two sends: each is its own reason
       // for the bar to have forgotten the first.
-      happens();
+      await happens();
 
       await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
       await userEvent.click(screen.getByRole("menuitem", { name: "Chat two" }));
