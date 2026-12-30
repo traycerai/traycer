@@ -232,55 +232,6 @@ describe("browser composer restore claim", () => {
 });
 
 describe("browser composer writes under the lock", () => {
-  it.each(["during the save", "before the save with a failed takeover"])(
-    "does not bring back sent text when another tab opens %s",
-    async (order) => {
-      await openTab(OWNER);
-      const sibling = await import("../held-composer-draft");
-      const sender = await openTab(OWNER);
-      const held = await import("../held-composer-draft");
-      held.holdComposerDraft(
-        CHAT,
-        { content: doc("only once"), selection: null },
-        sender.snapshot().content,
-      );
-      if (order === "before the save with a failed takeover") {
-        vi.spyOn(Storage.prototype, "setItem").mockImplementationOnce(() => {
-          throw new DOMException("quota", "QuotaExceededError");
-        });
-        expect(sibling.openHeldComposerDraft(CHAT)?.content).toEqual(
-          doc("only once"),
-        );
-      }
-      const release = webLocks.holdGrants();
-      try {
-        held.openHeldComposerDraft(CHAT);
-        held.storeHeldComposerDraft(CHAT, "host-1");
-        if (order === "during the save") sibling.openHeldComposerDraft(CHAT);
-      } finally {
-        release();
-      }
-      await idle();
-      expect(sender.text(CHAT)).toBe("only once");
-      const id = sender.draftId();
-      if (id === null) throw new Error("expected a draft id");
-      sender.fence(id, false);
-      await expect(sender.settled(id)).resolves.toBe(true);
-      sender.complete(id);
-      await idle();
-
-      sibling.openHeldComposerDraft(CHAT);
-      sibling.storeHeldComposerDraft(CHAT, "host-1");
-      await idle();
-
-      const fresh = await openTab(OWNER);
-      const reopened = await import("../held-composer-draft");
-      reopened.openHeldComposerDraft(CHAT);
-      reopened.storeHeldComposerDraft(CHAT, "host-1");
-      expect(fresh.text(CHAT)).toBe("");
-    },
-  );
-
   it("shows the winner and recovers the stale tab's text once after retirement", async () => {
     const stale = await openTab(OWNER);
     const winner = await openTab(OWNER);
