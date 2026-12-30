@@ -2152,7 +2152,6 @@ function asAutolink(node: JsonContent): JsonContent {
   };
 }
 
-// Like code, image alt text keeps every backslash left after the table strips one.
 function serializeImage(node: JsonContent, ctx: SerializerContext): string {
   const src = readStringAttr(node.attrs, "src");
   const alt = readStringAttr(node.attrs, "alt");
@@ -2162,7 +2161,11 @@ function serializeImage(node: JsonContent, ctx: SerializerContext): string {
     if (src.length === 0) return "";
     if (ctx.escapeText) {
       const image = artifactImageMarkdown(alt, src);
-      return ctx.inTableCell ? escapeTableCellCode(image) : image;
+      if (!ctx.inTableCell) return image;
+      const destination = markdownDestination(src);
+      const prefix = image.slice(0, -destination.length - 1);
+      // The table scans the whole row for code spans, so keep the label's backtick escapes.
+      return `${escapeTableCellText(prefix)}${escapeTableCellCode(destination)})`;
     }
     const destination = /[\s()<>]/.test(src)
       ? `<${src.replace(/[<>\\]/g, "\\$&")}>`
@@ -2184,6 +2187,7 @@ function serializeImage(node: JsonContent, ctx: SerializerContext): string {
     const outer = markdownDestination(href).replace(/[\[\]]/g, "\\$&");
     image = `[${image}](${withTitle(outer, node.attrs?.linkTitle, false)})`;
   }
+  // Like code, image alt text keeps every backslash left after the table strips one.
   return ctx.inTableCell ? escapeTableCellCode(image) : image;
 }
 

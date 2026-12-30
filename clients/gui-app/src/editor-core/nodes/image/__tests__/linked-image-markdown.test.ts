@@ -82,6 +82,7 @@ it.each([false, true])(
     for (const [label, source, address, alt] of cases) {
       const raw = wrap("[![" + label + "](" + source + ")](" + address + ")");
       const first = read(raw, cell);
+      expect(first.attrs.href, raw).toBeDefined();
       expect(first.attrs.alt).toBe(alt);
       for (const write of [
         jsonContentToArtifactMarkdown,
@@ -157,7 +158,7 @@ it.each([
     expectedAlt: "a\\\\|b",
   },
   { attrs: { alt: "a", src: "p\\|q r.png", title: null }, expectedAlt: "a" },
-  // The table strips one backslash and image text keeps the rest, so odd alt runs round up.
+  // The table strips one backslash and image text keeps the rest. Odd runs get longer, never shorter, then stay stable.
   ...[
     [0, 0],
     [1, 2],
@@ -188,4 +189,22 @@ it.each([
   const last = next.document.content?.[0].content?.[1].content?.[1];
   expect(last?.content?.[0].content).toEqual([{ type: "text", text: "LAST" }]);
   expect(jsonContentToArtifactMarkdown(next.document, output)).toBe(saved);
+});
+
+it("keeps inline code in the next cell after a plain picture with backticks", () => {
+  const { document, picture } = read(
+    "| h | h |\n| --- | --- |\n| ![x](s) | `LAST` |",
+    true,
+  );
+  picture.attrs = { src: "x", alt: "\\`|a`b``" };
+  // This plain label already grows on every write, so check the neighboring cell on both reads.
+  let current = document;
+  for (let pass = 0; pass < 2; pass++) {
+    const saved = jsonContentToArtifactMarkdown(current, output);
+    current = reader.parse(saved);
+    const last = current.content?.[0].content?.[1].content?.[1];
+    expect(last?.content?.[0].content, saved).toEqual([
+      { type: "text", text: "LAST", marks: [{ type: "code" }] },
+    ]);
+  }
 });
