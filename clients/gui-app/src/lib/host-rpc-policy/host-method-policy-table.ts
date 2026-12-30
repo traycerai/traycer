@@ -1116,7 +1116,9 @@ export const HOST_METHOD_POLL_TABLE = {
   // is never coalesced into another chat's.
   "chat.continueHere": {
     mode: "fifo",
-    joinResponseTimeoutMs: null,
+    // The receiving host creates worktrees before handover. Allow five
+    // sequential two-minute checkouts plus the usual response time.
+    joinResponseTimeoutMs: 5 * 2 * MINUTE_MS + 30 * SECOND_MS,
     poll: null,
   },
   "chat.give": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },

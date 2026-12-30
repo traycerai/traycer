@@ -42,10 +42,7 @@ export interface Conversation {
   readonly parts: OutsidePart[];
   at: number;
   count: number;
-  answered: number;
   resolved: number;
-  unanswered: number;
-  firstUnansweredIndex?: number;
   held?: number;
   active: number;
   failed: number;
@@ -58,14 +55,12 @@ export interface ActivityLine {
   readonly name: string;
   readonly counts: readonly string[];
   readonly conversations: readonly Conversation[];
-  readonly answered: number;
-  readonly unanswered: number;
   readonly count: number;
   readonly held?: number;
   readonly active: number;
   readonly failed: number;
   readonly complete: boolean;
-  readonly replySearchAfter: number | null;
+  readonly checkPostsAfter: number | null;
 }
 
 export interface Delivery {
@@ -73,7 +68,8 @@ export interface Delivery {
   readonly posted: Set<string>;
   readonly stampedAnswers: Set<string>;
   readonly checking: Set<string>;
-  readonly failed: Set<string>;
+  /** Stops background reads without supplying a post to place. */
+  readonly confirmedInGaps: Set<string>;
 }
 
 export function deliveries(): Delivery {
@@ -82,7 +78,7 @@ export function deliveries(): Delivery {
     posted: new Set(),
     stampedAnswers: new Set(),
     checking: new Set(),
-    failed: new Set(),
+    confirmedInGaps: new Set(),
   };
 }
 
@@ -95,14 +91,6 @@ export function hasReplyFor(
     ids.has(arrival.messageId) ||
     (arrival.deliveryId !== undefined && ids.has(arrival.deliveryId))
   );
-}
-
-export function recordDelivery(
-  index: Delivery,
-  post: Pick<OutsidePost, "answers" | "status">,
-): void {
-  if (post.answers !== undefined && post.status !== "dismissed")
-    index[post.status].add(post.answers);
 }
 
 function placeNoun(provider: string): string {
@@ -316,9 +304,7 @@ function conversationFor(
     parts: [],
     at: part.at,
     count: 0,
-    answered: 0,
     resolved: 0,
-    unanswered: 0,
     active: 0,
     failed: 0,
   };
@@ -332,42 +318,29 @@ function priority(group: Conversation): number {
 }
 
 // A channel post can answer a message even when direct replies are unavailable.
-export function canHaveActivityReply(arrival: OutsideArrival): boolean {
+export function canHaveCheckingPost(arrival: OutsideArrival): boolean {
   return arrival.replyable || arrival.category === "message";
 }
 
-function countMessage(
+function countActiveMessages(
   group: Conversation,
   arrival: OutsideArrival,
   index: Delivery,
 ): void {
-  const { activity, replyable, count } = arrival;
-  const answered =
-    arrival.workerAnswer !== undefined || hasReplyFor(index.posted, arrival);
+  const { activity, count } = arrival;
   // Older indexes marked every trigger delivery active, even after its turn.
   const active =
     (activity === "active" &&
       (arrival.category === "message" || arrival.category === "comment")) ||
     hasReplyFor(index.checking, arrival);
   if (active) group.active += count;
-  if (answered) group.answered += count;
-  else if (
-    count > 0 &&
-    replyable &&
-    !active &&
-    activity === "ended" &&
-    !hasReplyFor(index.failed, arrival)
-  ) {
-    group.firstUnansweredIndex ??= group.parts.length - 1;
-    group.unanswered += count;
-  }
 }
 
 interface Interval {
   id: string;
   day: number;
   parts: readonly OutsidePart[];
-  replySearchAfter: number | null;
+  checkPostsAfter: number | null;
   complete: boolean;
 }
 
@@ -463,7 +436,7 @@ function collect(parts: readonly OutsidePart[], index: Delivery) {
     } else if (arrival.category === "incident") {
       if (index.checking.has(arrival.messageId)) group.active++;
       if (!countIncidents(group, arrival, incidents)) knownResolution = false;
-    } else countMessage(group, arrival, index);
+    } else countActiveMessages(group, arrival, index);
   }
   countIncidentStates(incidents.values(), knownResolution);
   return { groups, places, kinds, posted, postsOnly };
@@ -474,19 +447,10 @@ function activityCounts(
   kinds: ReadonlySet<CountKind>,
   complete: boolean,
 ) {
-  const sum = (
-    field:
-      | "resolved"
-      | "answered"
-      | "unanswered"
-      | "count"
-      | "active"
-      | "failed",
-  ) => conversations.reduce((n, group) => n + group[field], 0);
+  const sum = (field: "resolved" | "count" | "active" | "failed") =>
+    conversations.reduce((n, group) => n + group[field], 0);
   const count = sum("count"),
     resolved = sum("resolved"),
-    answered = sum("answered"),
-    unanswered = sum("unanswered"),
     active = sum("active"),
     failed = sum("failed");
 
@@ -494,7 +458,6 @@ function activityCounts(
   const counts: string[] = [];
   if (complete) {
     if (count) counts.push(noun(kinds, count));
-    if (answered) counts.push(`${formatCount(answered)} answered`);
     if (resolved) counts.push(`${formatCount(resolved)} resolved`);
     if (held) counts.push(`${formatCount(held)} held`);
     if (active) counts.push(`${formatCount(active)} in progress`);
@@ -503,8 +466,6 @@ function activityCounts(
   return {
     counts,
     count,
-    answered,
-    unanswered,
     active,
     failed,
     ...(held ? { held } : {}),
@@ -512,7 +473,7 @@ function activityCounts(
 }
 
 export function activityLine(
-  { id, day, parts, complete, replySearchAfter }: Interval,
+  { id, day, parts, complete, checkPostsAfter }: Interval,
   index: Delivery,
 ): ActivityLine {
   const { groups, places, kinds, posted, postsOnly } = collect(parts, index);
@@ -533,8 +494,17 @@ export function activityLine(
     providers,
     name: lineName(places, providers, postsOnly ? posted : 0, complete),
     ...totals,
-    replySearchAfter:
-      totals.answered === totals.count ? null : replySearchAfter,
+    checkPostsAfter:
+      checkPostsAfter !== null &&
+      parts.some(
+        ({ arrival }) =>
+          arrival &&
+          arrival.count > 0 &&
+          !hasReplyFor(index.posted, arrival) &&
+          !hasReplyFor(index.confirmedInGaps, arrival),
+      )
+        ? checkPostsAfter
+        : null,
     conversations,
     complete,
   };

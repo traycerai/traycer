@@ -1,5 +1,5 @@
 import { carryFocusedReplies, type FocusedTurn } from "./focused-replies";
-import type { ActivityReply } from "./activity-reply-reads";
+import type { CheckingPosts } from "./checking-post-reads";
 import { displayedIds } from "./drawn-screen";
 import {
   imageResolutionEntriesEqual,
@@ -317,9 +317,9 @@ export interface TranscriptWindow {
    * index of every row, which is also what a host without one serves.
    */
   readonly focused: FocusedIndexIdentity | null;
-  /** Background delivery evidence is valid only for the matching row and digest. */
-  readonly activityReplies?:
-    | Pick<ReadonlyMap<string, ActivityReply>, "get">
+  /** Background post status is valid only for the matching row and digest. */
+  readonly checkingPosts?:
+    | Pick<ReadonlyMap<string, CheckingPosts>, "get">
     | undefined;
   /** Which view opens folded activity from an index that describes it. */
   readonly outsideView?: "worker" | "focused" | undefined;
@@ -5668,7 +5668,7 @@ function scopeForRows(window: TranscriptWindow, rowCount: number) {
   return rowCount
     ? {
         screenScope: window.screenScope,
-        activityReplies: window.activityReplies,
+        checkingPosts: window.checkingPosts,
       }
     : { screenScope: {} };
 }

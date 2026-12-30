@@ -29,7 +29,7 @@ import {
 
 const ROW_COUNT = 20_000;
 const EVENT_COUNT = 300;
-const ANSWERED_COUNT = 100;
+const POST_COUNT = 100;
 const FIRST_EVENT_ORDINAL = 100;
 const EVENT_STRIDE = 50;
 const DAY_START = Date.UTC(2026, 5, 1);
@@ -114,7 +114,7 @@ function makeIndex(): {
     };
     rowKinds.set(ordinal, "arrival");
 
-    if (event < ANSWERED_COUNT) {
+    if (event < POST_COUNT) {
       const postOrdinal = ordinal + 1;
       const post: NonNullable<RowSkeletonEntry["outside"]> = {
         kind: "work",
@@ -126,7 +126,7 @@ function makeIndex(): {
             name: `${provider} place ${String(event)}`,
             conversation: `conversation-${String(event)}`,
             blockId: `post-${String(event)}`,
-            status: event === ANSWERED_COUNT - 1 ? "checking" : "posted",
+            status: event === POST_COUNT - 1 ? "checking" : "posted",
             answers: messageId,
             at: DAY_START + postOrdinal,
           },
@@ -137,7 +137,7 @@ function makeIndex(): {
         outside: post,
       };
       rowKinds.set(postOrdinal, "post");
-      if (event === ANSWERED_COUNT - 1) {
+      if (event === POST_COUNT - 1) {
         latePost = post;
         latePostOrdinal = postOrdinal;
       }
@@ -218,7 +218,7 @@ function activityDemands(rows: readonly TranscriptListRow[]): number[] {
 }
 
 describe("outside activity in a long indexed transcript", () => {
-  it("keeps exact counts across scrolls, mixed rows, and a late answer while closed lines demand no bodies", () => {
+  it("keeps exact counts across scrolls, mixed rows, and a late post while closed lines demand no bodies", () => {
     const { rows, skeleton, latePostOrdinal, latePost } = makeIndex();
     const closed = foldOutsideActivity({
       rows,
@@ -232,12 +232,7 @@ describe("outside activity in a long indexed transcript", () => {
     expect(lines.reduce((count, line) => count + line.count, 0)).toBe(
       EVENT_COUNT,
     );
-    expect(lines.reduce((count, line) => count + line.answered, 0)).toBe(
-      ANSWERED_COUNT - 1,
-    );
-    expect(lines.reduce((count, line) => count + line.unanswered, 0)).toBe(
-      EVENT_COUNT - ANSWERED_COUNT,
-    );
+    expect(lines.reduce((n, line) => n + line.active, 0)).toBe(1);
     expect(new Set(lines.flatMap((line) => line.providers))).toEqual(
       new Set(["slack", "github", "sentry"]),
     );
@@ -283,7 +278,7 @@ describe("outside activity in a long indexed transcript", () => {
         })),
       },
     };
-    const answered = foldOutsideActivity({
+    const confirmed = foldOutsideActivity({
       rows: rows.map((row) =>
         row.kind === "placeholder" && row.ordinal === latePostOrdinal
           ? { ...row, entry: skeleton[latePostOrdinal] }
@@ -294,11 +289,11 @@ describe("outside activity in a long indexed transcript", () => {
       skeleton,
     });
     expect(
-      [...answered.lines.values()].reduce(
-        (count, line) => count + line.answered,
+      [...confirmed.lines.values()].reduce(
+        (count, line) => count + line.active,
         0,
       ),
-    ).toBe(ANSWERED_COUNT);
+    ).toBe(0);
   });
 
   it("hydrates only the previews shown by opened lines", () => {
@@ -334,7 +329,7 @@ describe("outside activity in a long indexed transcript", () => {
     expect(cards.length).toBeLessThan(EVENT_COUNT);
     expect(new Set(demands)).toEqual(new Set(expected));
     expect(demands).toHaveLength(expected.length);
-    expect(demands.length).toBeLessThan(EVENT_COUNT + ANSWERED_COUNT);
+    expect(demands.length).toBeLessThan(EVENT_COUNT + POST_COUNT);
   });
 
   it("imports every opened conversation index without widening hydration across hidden rows", () => {

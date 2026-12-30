@@ -497,7 +497,7 @@ function RestoredActivity({
     view: outsideActivityView(worker, projectBotRows),
     rows,
     turnEvents: outsideEvents,
-    activityReplies: window?.activityReplies,
+    checkingPosts: window?.checkingPosts,
     skeleton,
     carried: window?.carriedSkeleton,
     awaitingIndex:
