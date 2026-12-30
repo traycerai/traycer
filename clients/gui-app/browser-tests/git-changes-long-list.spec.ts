@@ -38,7 +38,7 @@ interface View {
   readonly blank: ReadonlyArray<number>;
 }
 
-async function open(page: Page, query: string): Promise<void> {
+async function mountPanel(page: Page, query: string): Promise<void> {
   // Room beside the panel, so a row's tooltip never covers the rows.
   await page.setViewportSize({ width: 1000, height: 800 });
   await page.goto(`${fixture("git-changes-long-list")}${query}`);
@@ -46,6 +46,10 @@ async function open(page: Page, query: string): Promise<void> {
   await page.evaluate(() => {
     window.__git?.mount();
   });
+}
+
+async function open(page: Page, query: string): Promise<void> {
+  await mountPanel(page, query);
   await expect(page.getByTestId("git-flat-file-list").first()).toBeVisible();
   await nextFrames(page, 3);
 }
@@ -228,6 +232,42 @@ function focusedRow(page: Page): Promise<string | null> {
 function sourcePath(index: number): string {
   return `src/module-${String(index).padStart(5, "0")}.ts`;
 }
+
+test("the Git tree distinguishes folders from files and leaves room for names", async ({
+  page,
+}) => {
+  await mountPanel(page, "?layout=tree&files=50");
+  const tree = page.getByTestId("git-pierre-file-tree");
+  const folder = tree.locator('button[data-item-path="src/"]:visible').first();
+  const file = tree.locator(`button[data-item-path="${sourcePath(0)}"]`);
+  const label = '[data-item-section="content"]';
+  const fontSize = (node: HTMLElement | SVGElement) =>
+    Number.parseFloat(getComputedStyle(node).fontSize);
+  await expect(folder).toBeVisible();
+  expect
+    .soft(await folder.locator(label).evaluate(fontSize))
+    .toBeLessThan(await file.locator(label).evaluate(fontSize));
+  await expect
+    .soft(folder.locator('[data-item-section="icon"]'))
+    .toHaveCSS("opacity", "0.55");
+
+  // Chromium can paint a native gutter even when the pseudo-element
+  // reports 2px. Check the space it actually takes away from file names.
+  const scroller = tree.locator("[data-file-tree-virtualized-scroll]");
+  const metrics = await scroller.evaluate((element) => {
+    if (!(element instanceof HTMLElement))
+      throw new Error("Missing tree scroller");
+    return {
+      gutter: element.offsetWidth - element.clientWidth,
+      width: getComputedStyle(element, "::-webkit-scrollbar").width,
+      border: getComputedStyle(element, "::-webkit-scrollbar-thumb")
+        .borderLeftWidth,
+    };
+  });
+  expect(metrics.gutter).toBeLessThanOrEqual(2);
+  expect(metrics.width).toBe("2px");
+  expect(metrics.border).toBe("0px");
+});
 
 test("a 500-file list draws only the rows near the screen, the right ones wherever it is scrolled", async ({
   page,

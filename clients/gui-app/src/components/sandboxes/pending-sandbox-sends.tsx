@@ -3,6 +3,7 @@ import {
   useSendInterest,
   useWaitingRowDoorbell,
 } from "@/hooks/host/use-send-interest";
+import { withListTrigger } from "@/lib/list-reads";
 import { useSignInLifetimeWhile } from "@/hooks/auth/use-verified-session";
 import { signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
@@ -6536,6 +6537,7 @@ function PendingStagedSendItem(props: {
   const activeVerbs = useIsMutatingOf({
     mutationKey: sandboxMutationKeys.verb(sandboxId),
   });
+  const queryClient = useQueryClient();
   const sandboxList = useSandboxList();
   const { openTileReportingPlacement } = useEpicTileNavigation();
   const epicId = send.epicId;
@@ -6636,7 +6638,10 @@ function PendingStagedSendItem(props: {
         stopAttention.set(send.id, attention.current);
         noteOpeningPressed(send, props.tabId, null);
       },
-      () => sandboxList.refetch({ cancelRefetch: false }),
+      () =>
+        withListTrigger(queryClient, "sandbox-query:mutation", () =>
+          sandboxList.refetch({ cancelRefetch: false }),
+        ),
     );
   };
   const name =

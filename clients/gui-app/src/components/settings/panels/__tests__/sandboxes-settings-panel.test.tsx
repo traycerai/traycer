@@ -3816,6 +3816,7 @@ describe("<SandboxesSettingsPanel />", () => {
     await waitFor(() =>
       expect(page.queryClient.getQueryState(queryKey)?.status).toBe("error"),
     );
+    expect(reads.mock.calls[1]).toEqual(["sandbox-query:reconcile"]);
     const held = lines();
     expect(held[0]).toBe("Awake");
     expect(await menuOfRow(cachedAwake.id)).toEqual(HEALTHY_AWAKE_MENU);

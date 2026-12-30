@@ -1075,7 +1075,7 @@ function Standing(
       ) : null}
       {slack.leftBehind.length === 0 ? null : (
         <ConnectorLine tone="plain">
-          {`Still in Slack: ${slack.leftBehind.join(", ")}. Remove them in Slack.`}
+          {`Still in Slack: ${slack.leftBehind.join(", ")}. Remove ${slack.leftBehind.length === 1 ? "it" : "them"} in Slack.`}
         </ConnectorLine>
       )}
     </>

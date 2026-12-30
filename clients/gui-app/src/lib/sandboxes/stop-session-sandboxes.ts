@@ -107,7 +107,7 @@ export async function stopSandboxOfHost(
 ): Promise<void> {
   await stopListedSandbox(
     auth,
-    await auth.listSandboxes(),
+    await auth.listSandboxes("stop-session:mutation"),
     hostId,
     SIGN_OUT_ONE,
   );
@@ -124,7 +124,7 @@ export async function stopSignedInSandboxes(
 ): Promise<readonly string[] | null> {
   // Before the sessions, so one that finishes waking in between has a session.
   const listed = await auth
-    .listSandboxes()
+    .listSandboxes("stop-session:mutation")
     .catch((): SandboxListFetchResult => ({
       kind: "network-error",
       detail: "The sandboxes could not be listed.",
