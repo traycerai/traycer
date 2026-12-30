@@ -1364,7 +1364,13 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     const token = "legacy-owner";
     await writer.signIn({ token, refreshToken: "fixture-refresh" }, IDENTITY);
     await waitForCredentialReserve(credentialsPath());
-    const observer = makeStore();
+    let notifyObserver: () => void = () => {
+      throw new Error("observer watcher was not installed");
+    };
+    const observer = trackStore((directory, listener) => {
+      notifyObserver = () => listener("rename", basename(credentialsPath()));
+      return watch(directory, () => undefined);
+    });
     expect((await observer.get())?.token).toBe(token);
     const fixture = await registerAccountRetirement(observer, token, {
       seedPicks: false,
@@ -1405,6 +1411,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       const removed = Promise.withResolvers<RemovedAccountCredentials>();
       const stopRemoved = observer.onCredentialRemoved(removed.resolve);
       await writer.delete(undefined);
+      notifyObserver();
       expect((await removed.promise).accountId).toBe(IDENTITY.id);
       stopRemoved();
       await writer.signIn(
@@ -2225,15 +2232,16 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         IDENTITY,
       );
       await waitForCredentialReserve(credentialsPath());
-      const deliver = Promise.withResolvers<void>();
-      if (delivery === "before") deliver.resolve();
+      let notifyWatcher: () => void = () => {
+        throw new Error("watcher was not installed");
+      };
       const watcher = createFileTokenStore({
         environment: ENVIRONMENT,
         authnBaseUrl: AUTHN_BASE_URL,
-        watchImpl: (directory, listener) =>
-          watch(directory, (event, filename) => {
-            void deliver.promise.then(() => listener(event, filename));
-          }),
+        watchImpl: (directory, listener) => {
+          notifyWatcher = () => listener("rename", basename(credentialsPath()));
+          return watch(directory, () => undefined);
+        },
       });
       stores.push(watcher);
       expect((await watcher.get())?.token).toBe("undo-token");
@@ -2258,16 +2266,17 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       try {
         await applied.promise;
         expect(existsSync(credentialsPath())).toBe(false);
-        if (delivery === "after") {
+        if (delivery === "before") {
+          notifyWatcher();
+        } else {
           finalize.resolve();
           await expect(undo).resolves.toBe("deleted");
-          deliver.resolve();
+          notifyWatcher();
         }
         await expect(absent.promise).resolves.toMatchObject({ present: false });
         expect(removed).toEqual([]);
       } finally {
         finalize.resolve();
-        deliver.resolve();
         await undo;
         stopWatch();
         stopRemoval();
@@ -2293,18 +2302,16 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         IDENTITY,
       );
       await waitForCredentialReserve(credentialsPath());
-      const startObservation = Promise.withResolvers<void>();
-      let allowEvent = true;
+      let notifyWatcher: () => void = () => {
+        throw new Error("watcher was not installed");
+      };
       const watcher = createFileTokenStore({
         environment: ENVIRONMENT,
         authnBaseUrl: AUTHN_BASE_URL,
-        watchImpl: (directory, listener) =>
-          watch(directory, (event, filename) => {
-            if (allowEvent)
-              void startObservation.promise.then(() =>
-                listener(event, filename),
-              );
-          }),
+        watchImpl: (directory, listener) => {
+          notifyWatcher = () => listener("rename", basename(credentialsPath()));
+          return watch(directory, () => undefined);
+        },
       });
       stores.push(watcher);
       expect((await watcher.get())?.token).toBe("undo-a");
@@ -2320,11 +2327,10 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
           if (file !== credentialsPath()) return;
           expect(error).toMatchObject({ code: "ENOENT" });
           diskWriteFault.afterReadError = null;
-          allowEvent = false;
           missingRead.resolve();
           await continueRead.promise;
         };
-        startObservation.resolve();
+        notifyWatcher();
         await missingRead.promise;
         await expect(
           writer.signIn(
@@ -2342,7 +2348,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         expect((await watcher.get())?.token).toBe(token);
       } finally {
         diskWriteFault.afterReadError = null;
-        startObservation.resolve();
         continueRead.resolve();
         stopWatch();
         await fixture.dispose();
@@ -3061,19 +3066,15 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         writeFileSync(retirementPath, retirementContents, { mode: 0o600 });
         writeFileSync(stagePath, stageContents, { mode: 0o600 });
 
-        const notice = Promise.withResolvers<() => void>();
-        let captured = false;
+        let deliver: () => void = () => {
+          throw new Error("watcher was not installed");
+        };
         const store = createFileTokenStore({
           environment: ENVIRONMENT,
           authnBaseUrl: AUTHN_BASE_URL,
           watchImpl: (directory, listener) => {
-            return watch(directory, (event, filename) => {
-              const otherFile =
-                filename !== null && String(filename) !== basename(path);
-              if (captured || otherFile || existsSync(path)) return;
-              captured = true;
-              notice.resolve(() => listener(event, filename));
-            });
+            deliver = () => listener("rename", basename(path));
+            return watch(directory, () => undefined);
           },
         });
         stores.push(store);
@@ -3116,7 +3117,6 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
               "deleted",
             );
             expect(existsSync(path)).toBe(false);
-            const deliver = await notice.promise;
             vi.useFakeTimers({
               toFake: ["Date", "setTimeout", "clearTimeout"],
             });
@@ -3242,5 +3242,171 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       },
       WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
     );
+
+    it("publishes removal and present:false on the slow re-read when the watcher misses an outside sign-out", async () => {
+      const writer = makeStoreWithoutWatchDelivery();
+      const token = "missed-signout-token";
+      await writer.signIn(
+        { token, refreshToken: "missed-signout-refresh" },
+        IDENTITY,
+      );
+      const path = credentialsPath();
+      await waitForCredentialReserve(path);
+
+      vi.useFakeTimers({
+        toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+      });
+      const store = makeStoreWithoutWatchDelivery();
+      const changes: TokenStoreChange[] = [];
+      const removals: RemovedAccountCredentials[] = [];
+      const stopChange = store.subscribe((change) => {
+        changes.push(change);
+      });
+      const stopRemoval = store.onCredentialRemoved((removed) => {
+        removals.push(removed);
+      });
+      const { createCredentialsMutationStore } =
+        await import("@traycer/protocol/config/credentials-mutation");
+      const cli = createCredentialsMutationStore({
+        paths: {
+          credentialsPath: path,
+          metaPath: `${path}.meta.json`,
+          lockPath: `${path}.lock`,
+        },
+        refresh: () => Promise.reject(new Error("sign-out does not refresh")),
+        onDiskPressure: null,
+        lockWaitMs: 1_000,
+        lockPollIntervalMs: 10,
+        continuationRetryMs: 1_000,
+      });
+      try {
+        expect((await store.get())?.token).toBe(token);
+        expect((await cli.signOut(null, undefined)).outcome).toBe("deleted");
+
+        await vi.advanceTimersByTimeAsync(14_900);
+        expect(await store.getSettledSignIn()).toBeNull();
+        expect(changes).toEqual([]);
+        expect(removals).toEqual([]);
+
+        await vi.advanceTimersByTimeAsync(200);
+        expect(await store.getSettledSignIn()).toBeNull();
+        expect(changes).toEqual([
+          {
+            present: false,
+            userId: null,
+            revision: 1,
+          },
+        ]);
+        expect(removals).toEqual([
+          {
+            accountId: IDENTITY.id,
+            token,
+            legacyEmail: IDENTITY.email,
+          },
+        ]);
+      } finally {
+        stopChange();
+        stopRemoval();
+        cli.dispose();
+        store.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("notifies nobody on the slow re-read when credentials on disk have not changed", async () => {
+      const writer = makeStoreWithoutWatchDelivery();
+      const token = "steady-token";
+      await writer.signIn({ token, refreshToken: "steady-refresh" }, IDENTITY);
+      await waitForCredentialReserve(credentialsPath());
+
+      vi.useFakeTimers({
+        toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+      });
+      const store = makeStoreWithoutWatchDelivery();
+      const changes: TokenStoreChange[] = [];
+      const removals: RemovedAccountCredentials[] = [];
+      const stopChange = store.subscribe((change) => {
+        changes.push(change);
+      });
+      const stopRemoval = store.onCredentialRemoved((removed) => {
+        removals.push(removed);
+      });
+      try {
+        expect((await store.get())?.token).toBe(token);
+
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect((await store.getSettledSignIn())?.token).toBe(token);
+        expect(changes).toEqual([]);
+        expect(removals).toEqual([]);
+      } finally {
+        stopChange();
+        stopRemoval();
+        store.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("announces an outside token rotation on the slow re-read when the watcher misses the write", async () => {
+      const writer = makeStoreWithoutWatchDelivery();
+      await writer.signIn(
+        { token: "before-rotate", refreshToken: "before-refresh" },
+        IDENTITY,
+      );
+      const path = credentialsPath();
+      await waitForCredentialReserve(path);
+
+      vi.useFakeTimers({
+        toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+      });
+      const store = makeStoreWithoutWatchDelivery();
+      const changes: TokenStoreChange[] = [];
+      const removals: RemovedAccountCredentials[] = [];
+      const stopChange = store.subscribe((change) => {
+        changes.push(change);
+      });
+      const stopRemoval = store.onCredentialRemoved((removed) => {
+        removals.push(removed);
+      });
+      try {
+        expect((await store.get())?.token).toBe("before-rotate");
+        await writeCredentialsFile(
+          path,
+          { ...EXTERNAL, token: "after-rotate" },
+          0,
+        );
+
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect((await store.getSettledSignIn())?.token).toBe("after-rotate");
+        expect(changes).toEqual([
+          {
+            present: true,
+            userId: IDENTITY.id,
+            revision: 1,
+          },
+        ]);
+        expect(removals).toEqual([]);
+
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect((await store.getSettledSignIn())?.token).toBe("after-rotate");
+        expect(changes).toHaveLength(1);
+
+        await writeCredentialsFile(
+          path,
+          { ...EXTERNAL, token: "second-rotate" },
+          0,
+        );
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect((await store.getSettledSignIn())?.token).toBe("second-rotate");
+        expect(changes).toEqual([
+          { present: true, userId: IDENTITY.id, revision: 1 },
+          { present: true, userId: IDENTITY.id, revision: 2 },
+        ]);
+      } finally {
+        stopChange();
+        stopRemoval();
+        store.dispose();
+        vi.useRealTimers();
+      }
+    });
   });
 });

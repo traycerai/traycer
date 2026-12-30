@@ -55,8 +55,9 @@ import { describeLogError, log } from "../app/logger";
  * from every other slot instead of chasing the writer's (possibly dead) port.
  *
  * §4 owns the file watcher: directory watch + basename filter, debounced
- * revisioned `TokenStoreChange` fan-out (external writes AND self-writes).
- * Self-write echoes re-read the same session without spending credentials.
+ * revisioned `TokenStoreChange` fan-out (external writes AND self-writes),
+ * backed by a slow re-read when the OS drops a watch event. Self-write echoes
+ * re-read the same session without spending credentials.
  */
 /**
  * The directory-watch factory `installWatcher` uses. Injected because the
@@ -97,9 +98,8 @@ const INIT_GATE_WAIT_MS = 2_000;
 // Collapse FS event bursts (rename + rename of .tmp, multi-process writers) to
 // one revisioned emit.
 const WATCHER_DEBOUNCE_MS = 50;
-// Reinstall backoff after a watcher error or a failed install. A dead watcher
-// leaves this slot permanently blind to sibling rotations (no reconcile, no
-// adoption), so it is retried forever rather than given up on.
+// Reinstall backoff after a watcher error or a failed install. Keep retrying
+// so prompt watch delivery recovers without waiting on the slow re-read.
 const WATCHER_REINSTALL_INITIAL_MS = 1_000;
 const WATCHER_REINSTALL_MAX_MS = 30_000;
 // A watcher that survived this long was healthy: its NEXT failure starts a
@@ -108,10 +108,13 @@ const WATCHER_REINSTALL_MAX_MS = 30_000;
 // install-ok/error-later FSEvents loop at the initial delay forever.)
 const WATCHER_STABILITY_MS = 30_000;
 
-// A watch event can be the last notice of a logout. Retry an unresolved
+// A watch event can be the only prompt notice of a logout. Retry an unresolved
 // read on backoff, including the catch-up after a watcher reinstall.
 const WATCH_READ_RETRY_INITIAL_MS = 1_000;
 const WATCH_READ_RETRY_MAX_MS = 30_000;
+// macOS FSEvents loses events at stream startup, during sibling-watcher stream
+// rebuilds, and under fseventsd load (see host-lifecycle.ts).
+const WATCH_RECONCILE_INTERVAL_MS = 15_000;
 // §6 migration: overall abort deadline threaded through the probes, lock waits,
 // and the in-lock refresh. Set above one healthy probe + one refresh timeout
 // (~10s each is the inner bound) so a slow-but-alive rotate finishes on its own
@@ -165,6 +168,7 @@ export class FileTokenStore {
   private watchReadFailures = 0;
   private watchReadRetryTimer: NodeJS.Timeout | null = null;
   private watchReadRetryDelayMs: number = WATCH_READ_RETRY_INITIAL_MS;
+  private watchReconcileTimer: NodeJS.Timeout | null = null;
   // §6 single-flight: every window reads the same shared localStorage pair, so
   // the first migration call drives it and all concurrent/later calls adopt the
   // same result (retained for the process lifetime; a `retryable` outcome
@@ -205,6 +209,10 @@ export class FileTokenStore {
     // Watcher is independent of the recovery gate: watching the dir tolerates a
     // missing file, and must never block startup.
     this.installWatcher();
+    this.watchReconcileTimer = setInterval(() => {
+      this.reconcileFromDisk();
+    }, WATCH_RECONCILE_INTERVAL_MS);
+    this.watchReconcileTimer.unref?.();
   }
 
   private async runRecoveryGate(paths: {
@@ -263,9 +271,9 @@ export class FileTokenStore {
    * drops when the file is deleted and recreated.
    *
    * Self-healing: an FSEvents stream error (or a failed install) schedules a
-   * backoff reinstall instead of leaving the store blind for the rest of the
-   * process lifetime, and a successful REinstall emits a catch-up change so
-   * anything written while the watch was down is reconciled immediately.
+   * backoff reinstall so prompt watch delivery recovers instead of relying on
+   * the slow re-read alone, and a successful REinstall emits a catch-up change
+   * so anything written while the watch was down is reconciled immediately.
    */
   private installWatcher(): void {
     if (this.disposed || this.watcher !== null) {
@@ -304,8 +312,9 @@ export class FileTokenStore {
       );
       watcher.on("error", (err) => {
         // Close + null the reference and schedule the reinstall. Without
-        // this, an FSEvents stream-reset leaves the store blind for the rest
-        // of the process lifetime (host-lifecycle pattern, now with recovery).
+        // this, an FSEvents stream-reset would leave the store on the slow
+        // re-read for the rest of the process lifetime (host-lifecycle
+        // pattern, now with recovery).
         if (this.watcher === watcher) {
           this.cancelWatcherStability();
           try {
@@ -463,6 +472,51 @@ export class FileTokenStore {
       this.scheduleWatchReadRetry();
       return;
     }
+    this.applyObservedCredentials(observation, revision);
+  }
+
+  private reconcileFromDisk(): void {
+    if (
+      this.disposed ||
+      this.watchReadPending ||
+      this.watchReadRetryTimer !== null
+    )
+      return;
+    void this.enqueue(async () => {
+      if (
+        this.disposed ||
+        this.watchReadPending ||
+        this.watchReadRetryTimer !== null
+      )
+        return;
+      const revision = ++this.nextObservation;
+      let observation: CredentialsStoreObservation;
+      try {
+        observation = await this.store.observe(
+          this.fileIdentity?.token ?? null,
+        );
+      } catch {
+        return;
+      }
+      if (this.disposed || observation.kind === "unavailable") return;
+      if (observation.kind === "unresolved-absence") {
+        this.scheduleWatchReadRetry();
+        return;
+      }
+      if (
+        observation.file?.token === this.fileIdentity?.token &&
+        observation.file?.user.id === this.fileIdentity?.accountId
+      ) {
+        return;
+      }
+      this.applyObservedCredentials(observation, revision);
+    });
+  }
+
+  private applyObservedCredentials(
+    observation: CredentialsStoreObservation,
+    revision: number,
+  ): void {
     if (this.watchReadFailures > 0) {
       this.watchReadFailures = 0;
       log.info("[file-token-store] credentials readable after watch event");
@@ -887,9 +941,10 @@ export class FileTokenStore {
   }
 
   /**
-   * Change subscription. The owned watcher (§4) fires revisioned
-   * `TokenStoreChange` events for external and self-writes; consumers re-read
-   * the store (disk is the truth). Reconcile never writes/spends.
+   * Change subscription. The owned watcher (§4) and slow re-read fire
+   * revisioned `TokenStoreChange` events for external and self-writes;
+   * consumers re-read the store (disk is the truth). Reconcile never
+   * writes/spends.
    */
   subscribe(listener: ChangeListener): () => void {
     this.listeners.add(listener);
@@ -969,6 +1024,10 @@ export class FileTokenStore {
     if (this.watchReadRetryTimer !== null) {
       clearTimeout(this.watchReadRetryTimer);
       this.watchReadRetryTimer = null;
+    }
+    if (this.watchReconcileTimer !== null) {
+      clearInterval(this.watchReconcileTimer);
+      this.watchReconcileTimer = null;
     }
     if (this.watcher !== null) {
       this.watcher.close();
