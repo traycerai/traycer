@@ -202,7 +202,10 @@ function HostProvenanceFacts(props: {
   return (
     <>
       <span aria-hidden>·</span>
-      <span className="min-w-0 md:truncate">{parts.join(" · ")}</span>
+      <TruncatedTextWithTooltip
+        text={parts.join(" · ")}
+        className="min-w-0 md:truncate"
+      />
     </>
   );
 }
