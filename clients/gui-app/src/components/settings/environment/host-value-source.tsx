@@ -1,6 +1,9 @@
 import { useState, type ReactNode } from "react";
 import { Layers, RotateCcw, SlidersHorizontal } from "lucide-react";
-import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
+import {
+  OverflowButtonTooltip,
+  TruncatedTextWithTooltip,
+} from "@/components/settings/truncated-text-with-tooltip";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -96,20 +99,24 @@ export function UseDefaultButton(props: {
   // A WebKit click does not focus the button, so the dialog is told where to
   // return focus.
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
+  const label = `Use ${props.environmentName}’s`;
   return (
     <>
-      <Button
-        ref={setTrigger}
-        type="button"
-        size="sm"
-        variant="ghost"
-        disabled={props.disabled}
-        data-testid="use-default-button"
-        onClick={() => setOpen(true)}
-      >
-        <RotateCcw className="size-3.5" aria-hidden />
-        {`Use ${props.environmentName}’s`}
-      </Button>
+      <OverflowButtonTooltip label={label}>
+        <Button
+          ref={setTrigger}
+          type="button"
+          size="sm"
+          variant="ghost"
+          className="max-w-full"
+          disabled={props.disabled}
+          data-testid="use-default-button"
+          onClick={() => setOpen(true)}
+        >
+          <RotateCcw className="size-3.5" aria-hidden />
+          <span className="truncate">{label}</span>
+        </Button>
+      </OverflowButtonTooltip>
       <UseDefaultDialog
         open={open}
         returnFocusTo={trigger}

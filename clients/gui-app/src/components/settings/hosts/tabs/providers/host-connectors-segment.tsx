@@ -771,7 +771,7 @@ function ConnectorToggleSource(props: {
       <HostValueSource
         kind={overrideRevision === null ? "inherited" : "overridden"}
         environmentName={props.environmentName}
-        className={undefined}
+        className={overrideRevision === null ? undefined : "shrink-0"}
       />
       {overrideRevision !== null && props.canReset ? (
         <UseDefaultButton
