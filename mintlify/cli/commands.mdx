@@ -82,15 +82,17 @@ The host runs agents and terminals on a computer. Traycer Desktop manages it for
 | `traycer host capabilities` | List what this CLI supports. `--has <capability>` exits 0 if it is supported. |
 | `traycer host pin` | Print the host version this CLI is pinned to, as JSON. |
 
-`restart` and `stop` take `--force` to go ahead even when the host is busy. That ends terminal sessions and interrupts agents.
+`restart` and `stop` take `--force` to go ahead even when the host is busy. That ends terminal sessions and interrupts agents. On macOS and Linux, run `restart --force` and `update --force` from a terminal outside Traycer.
+
+To stop a host you started with `host start`, press Ctrl-C in its terminal or use `host stop --force`.
 
 ### Install, update, and remove
 
 | Command | Purpose |
 | --- | --- |
-| `traycer host ensure` | Install, register and start the host if needed. Safe to run repeatedly. |
+| `traycer host ensure` | Install, register and start the host if needed, and update one that's too old for this CLI. Safe to run repeatedly. |
 | `traycer host install` | Install the latest host, register its service and start it. Offers sign-in if you're signed out. |
-| `traycer host update` | Update to the latest compatible host. Fails if the updated host doesn't answer. |
+| `traycer host update` | Update to the latest host. Fails if the updated host doesn't answer, or if this CLI is too old for it. |
 | `traycer host download [version]` | Download a version without touching the running host. |
 | `traycer host apply` | Install the downloaded version. It doesn't check that the host came back. |
 | `traycer host available` | List versions you can install. `--include-pre-releases` and `--no-include-pre-releases` control prereleases. |
@@ -100,12 +102,12 @@ The host runs agents and terminals on a computer. Traycer Desktop manages it for
 | --- | --- | --- |
 | `--release <version>` | `install`, `ensure`, `update` | Use this version. |
 | `--from <path>` | `install`, `ensure` | Install from a local archive. |
-| `--bundled <path>` | `install` | Install from a bundled host archive. |
+| `--bundled <path>` | `install`, `ensure` | Install from a bundled host archive. |
 | `--team <slug>` | `install`, `ensure` | [Add this computer to a team](#add-a-team-computer). |
 | `--allow-downgrade` | `update` | Let `--release` replace a newer host. |
 | `--force` | `install`, `ensure`, `update`, `apply`, `uninstall` | Go ahead even when the host is busy or not responding. Ends terminal sessions and agent work. |
 | `--keep-installed` | `ensure` | Keep the installed version, whatever it is. |
-| `--no-service-register` | `install`, `ensure` | Install the files without registering the service. On Windows, `install` needs no host to be installed yet. |
+| `--no-service-register` | `install`, `ensure` | Install the files without registering the service. On Windows, only `install` takes it, and only when no host is installed yet. |
 | `--no-linger` | `install`, `ensure`, `service install` | Linux: skip `loginctl enable-linger`. |
 | `--accept-store-format-loss` | `install`, `ensure`, `update`, `apply` | Install a host that can't read data saved by a newer one. Those agents, and all local tasks, are unavailable while it is installed. |
 
@@ -143,7 +145,7 @@ Use the team's slug from its dashboard address, and sign in as an admin or edito
 | `traycer host ensure --team <slug>` | Install or start it if needed, for a team. |
 | `traycer host use <slug>` | Give a computer that already has a host to a team. |
 | `traycer host claim` | Make the computer your own. The team loses access and running agents stop. `--yes` skips the questions. |
-| `traycer host remove-previous` | Remove the settings and sign-ins a previous account left on this computer. |
+| `traycer host remove-previous` | Remove the settings and sign-ins a previous account left on this computer. It asks first, so it needs a terminal. |
 
 The team can run agents on the computer, read or change its files, and use the accounts signed in on it. Any admin or editor of the team can claim it.
 
