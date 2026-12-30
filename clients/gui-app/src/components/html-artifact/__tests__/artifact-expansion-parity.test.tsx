@@ -104,6 +104,7 @@ import { HtmlArtifactCommentSurface } from "../html-artifact-comment-surface";
 import { HtmlArtifactFrame } from "../html-artifact-frame";
 import { HtmlArtifactVersionPicker } from "../html-artifact-version-picker";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
+import { SAVE_COMMENT_FAILED } from "@/lib/comments/pending-comment-text";
 import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 const route = vi.hoisted(() => vi.fn());
@@ -1095,7 +1096,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
       await Promise.resolve();
     });
 
-    expect(screen.getByRole("alert").textContent).toBe("host unreachable");
+    expect(screen.getByRole("alert").textContent).toBe(SAVE_COMMENT_FAILED);
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId).toBe(
       "draft-1",
     );
@@ -1426,8 +1427,9 @@ describe("a card whose draft a blocker has parked", () => {
       expect(openDraftId()).toBe("draft-x");
     });
 
-    it("still asks about a press on the frame when only the guest's own document carries the mark", () => {
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    // A page cannot mark itself as an opener, which would keep a draft open at
+    // every press inside it.
+    it("closes an empty draft at a press on the frame when only the guest's own document carries the mark", () => {
       render(pane(null));
       fireEvent.click(screen.getByRole("button", { name: "Expand" }));
       const frame = frameElement();
@@ -1447,11 +1449,11 @@ describe("a card whose draft a blocker has parked", () => {
           retargeted: false,
         }),
       );
-      typeIntoEditor(composerEditorAt(0), "unsent words");
+      expect(openDraftId()).toBe("draft-x");
 
       pressInFrame();
 
-      expect(confirm).toHaveBeenCalledExactlyOnceWith(DISCARD_QUESTION);
+      expect(openDraftId()).toBeUndefined();
     });
   });
 

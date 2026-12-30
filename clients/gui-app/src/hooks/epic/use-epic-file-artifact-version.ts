@@ -53,7 +53,10 @@ export function useEpicFileArtifactVersion(props: {
     artifactId: props.node.id,
     limit: 20,
   };
-  const cacheKeyIdentity = [live?.sha256 ?? null];
+  // A file is on show here before the server has accepted it, and until then
+  // the list still names the version before it as the current one. The status
+  // changes on acceptance, so the list is asked again.
+  const cacheKeyIdentity = [live?.sha256 ?? null, live?.status ?? null];
   const firstPageHash = useHostQueryEntryHash({
     client,
     method: "epic.listFileArtifactVersions",

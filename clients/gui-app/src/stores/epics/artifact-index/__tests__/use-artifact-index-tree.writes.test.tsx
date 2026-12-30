@@ -72,6 +72,7 @@ function openTask(): {
       const view = readArtifactPin(session, "m1", "row");
       if (view.state !== "live") throw new Error("m1 has no live pin");
       return {
+        ...NO_INDEX_WRITES,
         overlay: new Map([
           [
             "move-m1",
@@ -95,8 +96,6 @@ function openTask(): {
           ],
         ]),
         pinnedRows: new Map([["m1", view.row]]),
-        confirmed: new Map(),
-        childDeltas: new Map(),
       };
     },
   };

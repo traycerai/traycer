@@ -167,8 +167,9 @@ interface MigrationProps {
 }
 
 /**
- * The small wait. Its lifecycle is driven by `epic.subscribe@1.0` migration
- * frames:
+ * The small window, for a migration that is not allowed, and for any other only
+ * while the first-launch window is open. Its lifecycle is driven by
+ * `epic.subscribe@1.0` migration frames:
  *
  *   - `migration.status === "running"`   → step indicator + determinate bar on
  *     the active Upload step.
@@ -199,7 +200,7 @@ function SmallMigration(props: MigrationProps): ReactNode {
   );
 }
 
-/** The wait that becomes the lesson, or its failure where `wait` is `null`. */
+/** The wait, or its failure where `wait` is `null`. */
 function BigMigration(
   props: MigrationProps & {
     readonly shown: ShownSide;

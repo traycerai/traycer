@@ -219,6 +219,7 @@ function LandingPlaceholderTab(props: {
           data-testid={`landing-terminal-tab-${instanceId}`}
           onClick={() => onActivate(instanceId)}
           onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return;
             if (event.key !== "Enter" && event.key !== " ") return;
             event.preventDefault();
             onActivate(instanceId);
@@ -376,6 +377,7 @@ function LandingPanelTab(props: {
   const rename = useInlineRename({
     value: displayName,
     canEdit: props.canRename,
+    isBlocked: () => !props.canRename,
     onCommit: commitRename,
   });
   const { isEditing } = rename;
@@ -406,6 +408,7 @@ function LandingPanelTab(props: {
           onClick={activate}
           onKeyDown={(event) => {
             if (isEditing) return;
+            if (event.target !== event.currentTarget) return;
             if (event.key !== "Enter" && event.key !== " ") return;
             event.preventDefault();
             activate();

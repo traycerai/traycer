@@ -9,11 +9,19 @@ export type {
   WorktreeBranchPickerRow,
 } from "@/components/home/worktree/worktree-branch-picker-model";
 
-export function WorktreeBranchPicker(props: WorktreeBranchPickerProps) {
+export function WorktreeBranchPicker(
+  props: WorktreeBranchPickerProps & { readonly onDismiss?: () => void },
+) {
   const { trigger } = props;
   const controller = useWorktreeBranchPickerController(props);
   return (
-    <Popover open={controller.open} onOpenChange={controller.handleOpenChange}>
+    <Popover
+      open={controller.open}
+      onOpenChange={(open) => {
+        controller.handleOpenChange(open);
+        if (!open) props.onDismiss?.();
+      }}
+    >
       <PopoverTrigger asChild>{trigger}</PopoverTrigger>
       <WorktreeBranchPickerContent {...controller.contentProps} />
     </Popover>

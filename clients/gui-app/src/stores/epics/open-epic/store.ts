@@ -1,3 +1,7 @@
+import {
+  artifactDestinationLags,
+  oldestArtifactCopy,
+} from "@/stores/epics/artifact-index/artifact-page-cache";
 import { taskArtifactModeUsesIndex } from "@/stores/epics/open-epic/artifact-record";
 import type {
   EpicIndexReadRequest,
@@ -305,6 +309,7 @@ import {
 } from "./artifact-record";
 import {
   createLaneWriteOverlay,
+  type ArtifactWriteReceiptIntent,
   type LaneWriteOverlay,
   type LaneWriteStart,
 } from "./lane-write-overlay";
@@ -1060,6 +1065,13 @@ export interface OpenEpicState {
     commandId: string,
     attempt: number,
   ) => LaneReplySighting | null;
+  /** Admits a durable artifact write receipt into the matching cloud page scope. */
+  noteArtifactWriteReceipt: (
+    commandId: string,
+    intent: ArtifactWriteReceiptIntent,
+    authorityEpoch: string | null,
+    committedSeq: number | undefined,
+  ) => void;
   writeCommandSend: (commandId: string) => Promise<WriteCommandOutcome> | null;
   waitForWriteCommand: (
     commandId: string,
@@ -2514,6 +2526,7 @@ export function createOpenEpicStore(
   let disposed = false;
   let unsubscribeAuthUserId: (() => void) | null = null;
   let unsubscribeArtifactRecords: (() => void) | null = null;
+  let unsubscribeArtifactPages: (() => void) | undefined;
   /** This handle's lane writes, on its record port; `null` without one. */
   let laneWrites: LaneWriteOverlay | null = null;
   let unsubscribeInstalledArm: (() => void) | null = null;
@@ -2608,7 +2621,7 @@ export function createOpenEpicStore(
   function endSession(reason: string): void {
     if (sessionEndedReason !== null) return;
     sessionEndedReason = reason;
-    closeArtifactPages();
+    releasePagedWrites();
     chatsAhead.close();
     heldBodyCarryAttempts.clear();
     writeReservations.clear();
@@ -3194,6 +3207,15 @@ export function createOpenEpicStore(
     return true;
   }
 
+  function releasePagedWrites(): void {
+    laneWrites?.usePagedAuthority(null);
+    closeArtifactPages();
+  }
+
+  function adoptPagedWriteAuthority(authorityEpoch: string): void {
+    if (hostId === POOL_HOST_ID) laneWrites?.usePagedAuthority(authorityEpoch);
+  }
+
   function followArtifactPages(
     state: OpenEpicState,
     notice: EpicRuntimeProjection["artifactIndexNotice"],
@@ -3206,16 +3228,17 @@ export function createOpenEpicStore(
       return;
     const mode = state.artifactRecordMode;
     if (state.accessLost || state.epicDeleted !== null) {
-      closeArtifactPages();
+      releasePagedWrites();
       return;
     }
     if (mode?.pair !== "state2Read1") {
       if (mode !== null || !holdDisplayedArtifactPages(state))
-        closeArtifactPages();
+        releasePagedWrites();
       return;
     }
     if (pageAttachment?.mode !== mode || pageAttachment.held) {
       closeArtifactPages();
+      adoptPagedWriteAuthority(mode.authorityEpoch);
       const current = () => {
         const standing = storeApi?.getState();
         return (
@@ -3230,6 +3253,7 @@ export function createOpenEpicStore(
         mode,
         held: false,
         handle: artifactPages.attach({
+          hostId,
           authorityEpoch: mode.authorityEpoch,
           current,
           read: (request, signal) => readArtifactPage(request, signal, current),
@@ -8270,6 +8294,27 @@ export function createOpenEpicStore(
           },
           laneWriteApplied: (commandId, attempt) =>
             laneWrites?.applied(commandId, attempt) ?? null,
+          noteArtifactWriteReceipt: (
+            commandId,
+            intent,
+            authorityEpoch,
+            committedSeq,
+          ) => {
+            const mode = get().artifactRecordDisplayMode;
+            if (
+              hostId === POOL_HOST_ID &&
+              mode?.pair === "state2Read1" &&
+              mode.authorityEpoch === authorityEpoch &&
+              committedSeq !== undefined &&
+              sessionEndedReason === null
+            )
+              laneWrites?.noteCommitted(
+                commandId,
+                intent,
+                mode.authorityEpoch,
+                committedSeq,
+              );
+          },
           writeCommandSend: (commandId) =>
             commandWaiters.get(commandId)?.send ?? null,
           followReplacementWrites: (settlements) => {
@@ -8710,6 +8755,7 @@ export function createOpenEpicStore(
             unsubscribeAuthUserId = null;
             unsubscribeArtifactRecords?.();
             unsubscribeArtifactRecords = null;
+            unsubscribeArtifactPages?.();
             laneWrites?.dispose();
             laneWrites = null;
             unsubscribeInstalledArm?.();
@@ -9002,6 +9048,24 @@ export function createOpenEpicStore(
       ? null
       : createLaneWriteOverlay({
           records: options.artifactRecords,
+          oldestCopy: (artifactId) => {
+            const pages = artifactPages?.store.getState();
+            return pages === undefined
+              ? null
+              : oldestArtifactCopy(pages.cache, artifactId);
+          },
+          destinationLags: (parentId, committedSeq, folderPath) => {
+            const pages = artifactPages?.store.getState();
+            return (
+              pages !== undefined &&
+              artifactDestinationLags(
+                pages.cache,
+                parentId,
+                committedSeq,
+                folderPath,
+              )
+            );
+          },
           scheduler: bodyScheduler,
           scope: () => {
             const mode = store.getState().artifactRecordMode;
@@ -9016,6 +9080,21 @@ export function createOpenEpicStore(
             runtime.command({ kind: "observe-lane-pins", payload: evidence });
           },
         });
+  if (hostId === POOL_HOST_ID) {
+    unsubscribeArtifactPages = artifactPages?.store.subscribe(
+      ({ scope, cache }, previous) => {
+        if (
+          scope !== null &&
+          cache.revision !== null &&
+          cache !== previous.cache
+        )
+          laneWrites?.notePublication(
+            scope.authorityEpoch,
+            cache.revision.published,
+          );
+      },
+    );
+  }
   // What draws them has left them already: it asks the same state.
   const unsubscribeChatsAhead = store.subscribe((state) => {
     if (state.accessLost || state.epicDeleted !== null) {
@@ -9358,7 +9437,7 @@ export function createOpenEpicStore(
         bodyProgressDestinations.get(docKey)?.onPlacedRefused(docGuid);
       },
       onWorkerLost: () => {
-        closeArtifactPages();
+        releasePagedWrites();
         bodyWorkerLost = true;
         for (const drain of bodyWriterDrains) drain();
         if (namedBodies.workerLost()) workerReplicaIsDirty = true;

@@ -9,11 +9,20 @@ import {
   type RenderResult,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostCommunicationGraphCloudFeedEvent } from "@traycer/protocol/host/epic/communication-graph";
+import type {
+  HostCommunicationGraphCloudFeedEvent,
+  HostCommunicationGraphPairPageResponseV21,
+} from "@traycer/protocol/host/epic/communication-graph";
 import { __setCommGraphCloudSubscriptionOpenerForTests } from "@/lib/comm-graph/comm-graph-opener-override";
 import type { CommGraphCloudSubscriptionRequest } from "@/lib/comm-graph/comm-graph-cloud-subscription";
+import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { pairCursor, pairEvent } from "./pair-read-fixtures";
+import {
+  pairCursor,
+  pairEvent,
+  pairPosition,
+  type PairPosition,
+} from "./pair-read-fixtures";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -56,6 +65,9 @@ const graph = vi.hoisted(() => ({
   onAsked: (): void => undefined,
   /** Whether the fallback page was requested. */
   fed: false,
+  window: null as HostCommunicationGraphPairPageResponseV21 | null,
+  reads: [] as Array<"newest" | "around">,
+  newestBefore: null as PairPosition | null,
 }));
 
 vi.mock("@/components/epic-canvas/comm-graph/use-comm-graph-agents", () => ({
@@ -72,6 +84,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => {
               readonly a: ReadonlyArray<string>;
               readonly b: ReadonlyArray<string>;
             };
+            readonly around?: object;
           }
         | { readonly eventIds: ReadonlyArray<string> },
     ) => {
@@ -129,6 +142,11 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => {
       graph.onAsked();
       if (!("sides" in params)) throw new Error("expected a pair page");
       if (graph.pending) return new Promise<never>(() => undefined);
+      if (params.around !== undefined && graph.window !== null) {
+        graph.reads.push("around");
+        return Promise.resolve(graph.window);
+      }
+      graph.reads.push("newest");
       const { a, b } = params.sides;
       const between = (from: string | null, to: string | null): boolean =>
         from !== null && to !== null && a.includes(from) && b.includes(to);
@@ -139,7 +157,7 @@ vi.mock("@/hooks/host/use-host-client-for-host-id", () => {
             between(row.senderAgentId, row.receiverAgentId) ||
             between(row.receiverAgentId, row.senderAgentId),
         ),
-        next: null,
+        next: graph.newestBefore,
         resumeCursor: null,
       });
     },
@@ -389,7 +407,55 @@ afterEach(() => {
   graph.instanceIds = [];
   graph.visible = [];
   graph.closeCalls = [];
+  if (graph.window !== null) publishEnvironmentArmScope(null, "ready", true);
+  graph.window = null;
+  graph.reads = [];
+  graph.newestBefore = null;
   useAgentConversationFocus.setState({ targets: {} });
+});
+
+it("keeps the ordinary tail while a link shows a stretch of older rows", async () => {
+  graph.read = "pair";
+  publishEnvironmentArmScope(null, "ready", false);
+  graph.events = [conversationEvent(100, "launch", "changelog")];
+  graph.newestBefore = pairPosition(90);
+  const target = {
+    kind: "receipt" as const,
+    senderAgentId: "launch",
+    receiverAgentId: "changelog",
+    messageId: "receipt-32",
+    requestId: 700,
+  };
+  useAgentConversationFocus.setState({ targets: { [TILE.id]: target } });
+  graph.window = {
+    result: "page",
+    events: [
+      pairEvent({
+        id: 32,
+        from: "launch",
+        to: "changelog",
+        messageText: "The linked row",
+        originRefId: target.messageId,
+      }),
+    ],
+    next: pairPosition(20),
+    newer: pairPosition(50),
+    anchor: pairPosition(32),
+    resumeCursor: pairCursor(100),
+  };
+  mount(baseOptions(TILE));
+  await askedPage();
+  expect(graph.reads.toSorted()).toEqual(["around", "newest"]);
+  expect(graph.scrollRequests.at(-1)).toMatchObject({
+    kind: "message",
+    requestId: target.requestId,
+  });
+  expect(graph.messages.at(-1)).toHaveLength(1);
+  expect(graph.feeds).toHaveLength(1);
+
+  arrive(conversationEvent(45, "launch", "changelog"));
+  expect(graph.messages.at(-1)).toHaveLength(2);
+  expect(graph.feeds).toHaveLength(1);
 });
 
 describe.each(["pair", "feed"] as const)(

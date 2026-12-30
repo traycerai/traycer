@@ -308,9 +308,10 @@ function showsDraftBox(commentCardId: string | undefined): () => void {
   return registerCommentEditor({
     epicId: EPIC_ID,
     artifactId: "doc",
-    tileId: commentCardId ?? "tile-1",
+    tileInstanceId: "tile-1",
     draftOwner: { tileId: "tile-1", commentCardId },
     isActive: true,
+    isOnScreen: true,
     reveal: () => true,
   });
 }

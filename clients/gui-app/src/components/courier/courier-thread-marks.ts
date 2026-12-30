@@ -1,3 +1,4 @@
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import {
   isReplyBubble,
   isUnreadReply,
@@ -69,6 +70,11 @@ export interface CourierThreadMarks {
    * conversation between two chats, does a run show who wrote it.
    */
   readonly group: boolean;
+  /**
+   * Whether the bot's runs show its face: in a group chat, except a person's
+   * own one, where only a connected service brought another person's message.
+   */
+  readonly botFace: boolean;
   /** List key of the item each run of the bot or of another person opens on. */
   readonly authorStart: ReadonlySet<string>;
   /**
@@ -117,6 +123,7 @@ const MARK_UNCHANGED: {
     sameBubbleTimes(a.personBubbleTime, b.personBubbleTime),
   afterRunEnd: (a, b) => shallow(a.afterRunEnd, b.afterRunEnd),
   group: (a, b) => a.group === b.group,
+  botFace: (a, b) => a.botFace === b.botFace,
   authorStart: (a, b) => shallow(a.authorStart, b.authorStart),
   otherPersonRows: (a, b) => shallow(a.otherPersonRows, b.otherPersonRows),
   cardRunTime: (a, b) => sameBubbleTimes(a.cardRunTime, b.cardRunTime),
@@ -157,15 +164,11 @@ export interface CourierMarksContext {
   /** When the greeting drawn above the first message was sent; `null` for none. */
   readonly greetedAt: number | null;
   /**
-   * Whether a team environment owns the chat. A personal fork keeps the
+   * Whether a team environment owns the chat, which any member can write in:
+   * it is a group chat whoever wrote so far. A personal fork keeps the
    * members' messages it copied, without showing them as a group.
    */
   readonly teamChat: boolean;
-  /**
-   * Whether this chat already showed another person's message, which may no
-   * longer be among the rows the list holds.
-   */
-  readonly group: boolean;
   /** The signed-in person, whose messages from Slack are their own. */
   readonly viewerUserId: string | null;
   /** Who owns the chat, which tells whose answer a request's settlement is. */
@@ -223,6 +226,7 @@ interface MutableMarks {
   readonly runEnd: Set<string>;
   readonly cardRunTime: Map<string, CourierBubbleTime>;
   readonly group: boolean;
+  readonly botFace: boolean;
   readonly authorStart: Set<string>;
   readonly otherPersonRows: Map<string, string | null>;
   unreadFrom: string | null;
@@ -264,7 +268,9 @@ function isRequestItem(segment: MessageSegment): boolean {
  * its error's card says, whichever of the two the host wrote last.
  */
 function endsNoRun(segment: MessageSegment, row: ChatMessage): boolean {
-  return isCourierLine(segment) || segment.id === row.routingSettledNoticeId;
+  return (
+    isCourierLine(segment) || segmentKey(segment) === row.routingSettledNoticeId
+  );
 }
 
 /** Whether the row is a post's line alone, with no bubble to hold a time. */
@@ -466,14 +472,13 @@ function rowSettlements(
 const activityWriters = new WeakMap<object, boolean>();
 
 /**
- * Whether a row the list holds is another person's message, or the divider of
- * a fold that holds one. A line saying what happened in a place outside is
- * nobody's.
+ * Whether a row the list holds is another person's message from a connected
+ * service, or the divider of a fold that holds one. A line saying what happened
+ * in a place outside is nobody's.
  */
-function holdsOtherPersonMessage(
+function holdsOutsideMessage(
   row: TranscriptListRow,
   authorship: Authorship,
-  teamChat: boolean,
 ): boolean {
   if (row.kind !== "hydrated") return false;
   if (row.activity?.content.kind === "head") {
@@ -490,12 +495,11 @@ function holdsOtherPersonMessage(
     return written;
   }
   if (row.model.role !== "user") return false;
-  // A fork can carry its source's members. A message from a connected service
-  // still has an outside author, even on a personal computer.
-  if (!teamChat && row.model.externalMessage === undefined) return false;
+  // A fork can carry its source's members, who make no group of it.
+  if (row.model.externalMessage === undefined) return false;
   return (
     !isExternalNoteLine(row.model) &&
-    row.model.externalMessage?.webhook === undefined &&
+    row.model.externalMessage.webhook === undefined &&
     personSide(row.model, authorship) !== "you"
   );
 }
@@ -536,7 +540,7 @@ function walkTurn(
   ) {
     closeRun(walk.run, marks, walk.now);
     walk.run = openRun(side, rowKey, floor, message.id);
-    if (marks.group) marks.authorStart.add(rowKey);
+    if (marks.botFace) marks.authorStart.add(rowKey);
   }
   const run = walk.run;
   for (const segment of message.segments) {
@@ -620,8 +624,8 @@ function walkPersonRow(
 
 /**
  * Whether the rows are drawn as a group chat: a conversation between two
- * chats, or a team environment's chat with another person's message, here or
- * shown before.
+ * chats, a team environment's chat, or a personal one with a message from a
+ * connected service.
  */
 function isGroupChat(
   rows: ReadonlyArray<TranscriptListRow>,
@@ -630,10 +634,8 @@ function isGroupChat(
 ): boolean {
   return (
     context.authors !== null ||
-    (context.teamChat && context.group) ||
-    rows.some((row) =>
-      holdsOtherPersonMessage(row, authorship, context.teamChat),
-    )
+    context.teamChat ||
+    rows.some((row) => holdsOutsideMessage(row, authorship))
   );
 }
 
@@ -766,13 +768,15 @@ export function courierThreadMarks(
     ownerUserId: context.ownerUserId,
     settlements: rowSettlements(rows),
   };
+  const group = isGroupChat(rows, context, authorship);
   const marks: MutableMarks = {
     dayBefore: new Map(),
     botBubbleTime: new Map(),
     personBubbleTime: new Map(),
     runEnd: new Set(),
     cardRunTime: new Map(),
-    group: isGroupChat(rows, context, authorship),
+    group,
+    botFace: context.authors !== null || context.teamChat,
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,
@@ -835,6 +839,7 @@ export function courierThreadMarks(
     personBubbleTime: marks.personBubbleTime,
     afterRunEnd: rowsAfter(rows, marks.runEnd),
     group: marks.group,
+    botFace: marks.botFace,
     authorStart: marks.authorStart,
     otherPersonRows: marks.otherPersonRows,
     cardRunTime: marks.cardRunTime,

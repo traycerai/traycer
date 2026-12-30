@@ -1,8 +1,17 @@
-import { act, render, screen, type RenderResult } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  type RenderResult,
+} from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import {
   PROFILE,
   AUTH_CONTEXT,
+  CHAT_A,
+  CHAT_B,
+  chatMessagesFixture,
   feedConfiguration,
   openerCalls,
   type PairReadPageFixture,
@@ -23,13 +32,37 @@ import {
   rowTop,
   readUpFrom,
   expectUnavailable,
+  NODE,
 } from "./agent-conversation-tab-test-support";
+import { useAgentConversationFocus } from "../agent-conversation-focus";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import { deferred, pairCursor } from "./pair-read-fixtures";
 
 describe("a conversation with nobody to ask", () => {
+  it("lets End retire a waiting link while the shared rows are drawn", async () => {
+    await holdInSharedFeed([sent(50, "Shared row")]);
+    configureFeed([], [], "host-a", false);
+    act(() =>
+      useAgentConversationFocus.getState().focus(NODE.id, {
+        kind: "receipt",
+        messageId: "receipt-32",
+        senderAgentId: CHAT_A,
+        receiverAgentId: CHAT_B,
+      }),
+    );
+    setup(true, true);
+    await settleLegendList();
+    expect(useAgentConversationFocus.getState().targets[NODE.id]).toBeDefined();
+    expect(chatMessagesFixture.viewport?.requestNewest).toBeTypeOf("function");
+    fireEvent.keyDown(screen.getByText("Shared row"), { key: "End" });
+    expect(
+      useAgentConversationFocus.getState().targets[NODE.id],
+    ).toBeUndefined();
+    expect(pairReadFixture.requests).toHaveLength(0);
+  });
+
   describe.each([
     {
       loss: "the session loses its verdict",

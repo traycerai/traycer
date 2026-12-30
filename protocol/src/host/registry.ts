@@ -25,6 +25,8 @@ import {
   CHAT_SUBSCRIBE_HELD_TURN_MINOR,
   CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
   CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
+  CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR,
+  CHAT_SUBSCRIBE_RECORDS_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -103,6 +105,8 @@ import {
   chatSubscribeV179,
   chatSubscribeV180,
   chatSubscribeV181,
+  chatSubscribeV182,
+  chatSubscribeV183,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -850,7 +854,9 @@ import {
   a2aReviewScreeningStatusV10,
 } from "@traycer/protocol/host/a2a-review/contracts";
 import {
+  chatContinueHereUpgradeV12ToV13,
   chatContinueHereV12,
+  chatContinueHereV13,
   chatGiveV10,
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
@@ -903,10 +909,12 @@ import {
 } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
 import {
   hostSandboxResourcesV10,
-  hostSandboxUsageSummaryDowngradeV20ToV10,
+  hostSandboxUsageSummaryDowngradeV21ToV10,
   hostSandboxUsageSummaryUpgradeV10ToV20,
+  hostSandboxUsageSummaryUpgradeV20ToV21,
   hostSandboxUsageSummaryV10,
   hostSandboxUsageSummaryV20,
+  hostSandboxUsageSummaryV21,
   hostUsageSummaryDowngradeV20ToV10,
   hostUsageSummaryDowngradeV30ToV10,
   hostUsageSummaryDowngradeV30ToV20,
@@ -1012,7 +1020,11 @@ import {
   providersRefreshProfileStatusDowngradeV20ToV10,
 } from "@traycer/protocol/host/rate-limit/contracts";
 import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
-import { epicListHtmlArtifactVersionsV10 } from "@traycer/protocol/host/epic/html-artifact-versions";
+import {
+  epicListHtmlArtifactVersionsUpgradeV10ToV11,
+  epicListHtmlArtifactVersionsV10,
+  epicListHtmlArtifactVersionsV11,
+} from "@traycer/protocol/host/epic/html-artifact-versions";
 import { epicListFileArtifactVersionsV10 } from "@traycer/protocol/host/epic/file-artifact-versions";
 import { epicReadArtifactObjectV10 } from "@traycer/protocol/host/epic/artifact-objects";
 import { epicReadDeletedChatsV10 } from "@traycer/protocol/host/epic/deleted-chats";
@@ -1051,6 +1063,8 @@ import {
   epicBatchUpdateRolesUpgradeV10ToV11,
   epicCreateArtifactV10,
   epicCreateArtifactV11,
+  epicCreateArtifactV12,
+  epicCreateArtifactUpgradeV11ToV12,
   epicCreateArtifactUpgradeV10ToV11,
   epicCreateChatUpgradeV10ToV11,
   epicCreateChatUpgradeV11ToV12,
@@ -1081,6 +1095,8 @@ import {
   epicCreateUpgradeV11ToV12,
   epicCreateUpgradeV12ToV13,
   epicDeleteArtifactV10,
+  epicDeleteArtifactV11,
+  epicDeleteArtifactUpgradeV10ToV11,
   epicDeleteChatGroupV10,
   epicDeleteChatV10,
   epicDeleteChatV11,
@@ -1202,9 +1218,13 @@ import {
   epicRemoveRepoV10,
   epicRecordViewedV10,
   epicRenameArtifactV10,
+  epicRenameArtifactV11,
+  epicRenameArtifactUpgradeV10ToV11,
   epicRenameChatV10,
   epicUpdateChatProfileV10,
   epicReparentArtifactV10,
+  epicReparentArtifactV11,
+  epicReparentArtifactUpgradeV10ToV11,
   epicReparentChatV10,
   epicReparentChatV11,
   epicReparentChatUpgradeV10ToV11,
@@ -1253,6 +1273,8 @@ import {
   epicSubscribeV16,
   epicUpdateArtifactShareV10,
   epicUpdateArtifactStatusV10,
+  epicUpdateArtifactStatusV11,
+  epicUpdateArtifactStatusUpgradeV10ToV11,
   epicUpdateTitleV10,
   epicArtifactVersionsListV10,
   epicArtifactVersionsGetBlobV10,
@@ -9435,9 +9457,13 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.continueHere": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         2: { contract: chatContinueHereV12, upgradeFromPreviousVersion: null },
+        3: {
+          contract: chatContinueHereV13,
+          upgradeFromPreviousVersion: chatContinueHereUpgradeV12ToV13,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -10490,7 +10516,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.createArtifact": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: epicCreateArtifactV10,
@@ -10501,6 +10527,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
           contract: epicCreateArtifactV11,
           upgradeFromPreviousVersion: epicCreateArtifactUpgradeV10ToV11,
         },
+        2: {
+          contract: epicCreateArtifactV12,
+          upgradeFromPreviousVersion: epicCreateArtifactUpgradeV11ToV12,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -10508,11 +10538,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.deleteArtifact": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicDeleteArtifactV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicDeleteArtifactV11,
+          upgradeFromPreviousVersion: epicDeleteArtifactUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -10521,11 +10555,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.updateArtifactStatus": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicUpdateArtifactStatusV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicUpdateArtifactStatusV11,
+          upgradeFromPreviousVersion: epicUpdateArtifactStatusUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -10534,11 +10572,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.renameArtifact": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicRenameArtifactV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicRenameArtifactV11,
+          upgradeFromPreviousVersion: epicRenameArtifactUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -10547,11 +10589,15 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.reparentArtifact": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicReparentArtifactV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicReparentArtifactV11,
+          upgradeFromPreviousVersion: epicReparentArtifactUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -12428,11 +12474,16 @@ const HOST_RPC_REGISTRY_BASE_TAIL_DEFINITION = {
   },
   "epic.listHtmlArtifactVersions": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: epicListHtmlArtifactVersionsV10,
           upgradeFromPreviousVersion: null,
+        },
+        1: {
+          contract: epicListHtmlArtifactVersionsV11,
+          upgradeFromPreviousVersion:
+            epicListHtmlArtifactVersionsUpgradeV10ToV11,
         },
       },
       downgradePathsFromLatest: {},
@@ -16986,15 +17037,19 @@ const HOST_RPC_DASHBOARD_CHANGES_REGISTRY_DEFINITION = {
     },
     // A MAJOR: the request is `.strict()`. The downgrade refuses a page by time awake.
     2: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: {
           contract: hostSandboxUsageSummaryV20,
           upgradeFromPreviousVersion: hostSandboxUsageSummaryUpgradeV10ToV20,
         },
+        1: {
+          contract: hostSandboxUsageSummaryV21,
+          upgradeFromPreviousVersion: hostSandboxUsageSummaryUpgradeV20ToV21,
+        },
       },
       downgradePathsFromLatest: {
-        1: hostSandboxUsageSummaryDowngradeV20ToV10,
+        1: hostSandboxUsageSummaryDowngradeV21ToV10,
       },
     },
   },
@@ -19115,7 +19170,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_RECORDS_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -19452,6 +19507,10 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_HELD_TURN_MINOR]: { contract: chatSubscribeV179 },
         [CHAT_SUBSCRIBE_SEND_CHECK_MINOR]: { contract: chatSubscribeV180 },
         [CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR]: { contract: chatSubscribeV181 },
+        [CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR]: {
+          contract: chatSubscribeV182,
+        },
+        [CHAT_SUBSCRIBE_RECORDS_MINOR]: { contract: chatSubscribeV183 },
       },
     },
   },

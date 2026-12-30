@@ -315,6 +315,7 @@ describe("<SwitcherSimulatorsList />", () => {
     renderList();
 
     const row = await screen.findByTestId("switcher-simulator-row-udid-1");
+    expect(row.matches(":disabled")).toBe(true);
     fireEvent.click(row);
 
     expect(host_.opens).toHaveLength(0);
@@ -373,6 +374,7 @@ describe("<SwitcherSimulatorsList />", () => {
     const row = await screen.findByTestId(
       "switcher-simulator-ended-session-ended",
     );
+    expect(row.matches(":disabled")).toBe(true);
     expect(row.textContent).toContain("Ended when its agent was archived");
     expect(
       screen.getByTestId("switcher-simulator-dismiss-session-ended"),
@@ -469,6 +471,7 @@ describe("<SwitcherSimulatorsList />", () => {
     const pending = await screen.findByTestId(
       `switcher-simulator-pending-${requestId}`,
     );
+    expect(pending.matches(":disabled")).toBe(true);
     expect(pending.textContent).toContain("Booting");
 
     fireEvent.click(pending);

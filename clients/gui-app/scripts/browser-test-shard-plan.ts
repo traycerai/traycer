@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 const GUI_APP_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const SPEC_ROOT = "browser-tests";
 export const TIMINGS_PATH = join(GUI_APP_ROOT, SPEC_ROOT, "test-timings.json");
+export const VITEST_TIMINGS_PATH = join(GUI_APP_ROOT, "test-timings.json");
 
 /** Seconds by spec file, as `test-timings.json` stores them. */
 export type FileTimings = Readonly<Record<string, number>>;

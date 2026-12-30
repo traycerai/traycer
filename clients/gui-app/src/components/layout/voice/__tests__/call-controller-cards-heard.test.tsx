@@ -524,9 +524,9 @@ describe("the hold line while the route thinks", () => {
 
     expect(appendedTexts()).not.toContain(CALL_HOLD_LINE);
     await dialLive(CALL);
-    await hear();
+    await quiet();
 
-    expectSpoken([questionReading("r1")]);
+    expectSpoken([]);
   });
 
   it("is not said of a chat gone for good, and the words stay as Not sent", async () => {

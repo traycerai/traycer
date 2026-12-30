@@ -1691,6 +1691,23 @@ describe("picture titles", () => {
     expect(prompt(linked)).toBe(artifact(linked));
   });
 
+  it.each([{ title: 't\\|"x"' }, { href: "https://e.test/a|b" }])(
+    "keeps a picture with %j in one table cell",
+    (extra) => {
+      const picture = {
+        type: "image",
+        attrs: { alt: "a\\|b", src: "x.png", ...extra },
+      };
+      for (const write of [artifact, prompt]) {
+        const row = write(tableDoc([picture])).split("\n")[2];
+        const separators = [...row.matchAll(/(\\*)\|/g)].filter(
+          (match) => match[1].length % 2 === 0,
+        );
+        expect(separators, row).toHaveLength(2);
+      }
+    },
+  );
+
   it("escapes a plain picture title once in a table", () => {
     const picture = {
       type: "image",

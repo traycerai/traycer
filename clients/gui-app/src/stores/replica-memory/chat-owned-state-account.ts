@@ -144,6 +144,11 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   unplacedSendIds: true,
   sendHostFrameRevision: "scalar included in the fixed store charge",
   lastSendSnapshotRevision: "scalar included in the fixed store charge",
+  queueBaselineEpoch: "scalar included in the fixed store charge",
+  cancelledQueueItemIds: true,
+  setupFacts: true,
+  approvalTimes: true,
+  resolvedApprovalIds: true,
   turnObservedAt: "timestamp included in the fixed store charge",
   queueTurnContinuity: "boolean included in the fixed store charge",
   messageDelivery: true,
@@ -227,6 +232,7 @@ export const CHAT_STATE_FIELD_ACCOUNTING = {
   acceptedActions: true,
   lastAcceptedStopId: "short key included in the fixed store charge",
   pendingUserMessages: true,
+  drainingUserMessages: true,
   errorNotices: true,
   evictedSendRefusal: true,
   deliveredNoticeActionIds: true,
@@ -269,6 +275,8 @@ export interface ChatOwnedStateAccount {
   ): boolean;
   /** Window-owned image witness tables can outlive the transcript rows they saw. */
   updateImageWitnessSize(size: RetainedValueSize): boolean;
+  /** Transport assembly and decode peak, released before window ownership. */
+  updateTurnTransferSize(size: RetainedValueSize): boolean;
   /** Range records kept for later asks that the window does not hold. */
   updateRangeRecordCacheSize(size: RetainedValueSize): boolean;
   /** Unconfirmed cold-write repair maps kept until settlement, pruning or cap exhaustion. */
@@ -302,6 +310,10 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
     estimatedHeapBytes: 0,
   };
   let imageWitnessSize: RetainedValueSize = {
+    rawBytes: 0,
+    estimatedHeapBytes: 0,
+  };
+  let turnTransferSize: RetainedValueSize = {
     rawBytes: 0,
     estimatedHeapBytes: 0,
   };
@@ -416,6 +428,15 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
         return false;
       }
       imageWitnessSize = size;
+      return true;
+    },
+    updateTurnTransferSize(size): boolean {
+      if (
+        turnTransferSize.rawBytes === size.rawBytes &&
+        turnTransferSize.estimatedHeapBytes === size.estimatedHeapBytes
+      )
+        return false;
+      turnTransferSize = size;
       return true;
     },
     updateRangeRecordCacheSize(size): boolean {
@@ -535,6 +556,7 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
         summaryAssemblySize.rawBytes +
         privateSetRawBytes +
         imageWitnessSize.rawBytes +
+        turnTransferSize.rawBytes +
         rangeRecordCacheSize.rawBytes +
         unconfirmedColdWriteSize.rawBytes,
       estimatedHeapBytes:
@@ -542,6 +564,7 @@ export function createChatOwnedStateAccount(): ChatOwnedStateAccount {
         summaryAssemblySize.estimatedHeapBytes +
         privateSetEstimatedHeapBytes +
         imageWitnessSize.estimatedHeapBytes +
+        turnTransferSize.estimatedHeapBytes +
         rangeRecordCacheSize.estimatedHeapBytes +
         unconfirmedColdWriteSize.estimatedHeapBytes,
     }),

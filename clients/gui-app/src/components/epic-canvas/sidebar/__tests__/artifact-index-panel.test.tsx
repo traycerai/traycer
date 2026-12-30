@@ -1,3 +1,4 @@
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   act,
@@ -440,6 +441,7 @@ describe("the lane-backed artifact panel", () => {
       act(() => {
         handle.store.setState({
           indexWrites: {
+            ...NO_INDEX_WRITES,
             overlay: new Map([
               [
                 "move-mover",
@@ -460,8 +462,6 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
-            confirmed: new Map(),
-            childDeltas: new Map(),
           },
         });
       });
@@ -546,6 +546,7 @@ describe("the lane-backed artifact panel", () => {
       act(() => {
         handle.store.setState({
           indexWrites: {
+            ...NO_INDEX_WRITES,
             overlay: new Map([
               [
                 "move-mover",
@@ -566,8 +567,6 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
-            confirmed: new Map(),
-            childDeltas: new Map(),
           },
         });
         lane.upsert([entryOf("another", {})]);
@@ -651,6 +650,7 @@ describe("the lane-backed artifact panel", () => {
       act(() => {
         handle.store.setState({
           indexWrites: {
+            ...NO_INDEX_WRITES,
             overlay: new Map([
               [
                 "move-mover",
@@ -671,8 +671,6 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
-            confirmed: new Map(),
-            childDeltas: new Map(),
           },
         });
         lane.upsert([entryOf("another", {})]);
@@ -766,6 +764,7 @@ describe("the lane-backed artifact panel", () => {
       act(() => {
         handle.store.setState({
           indexWrites: {
+            ...NO_INDEX_WRITES,
             overlay: new Map([
               [
                 "move-mover",
@@ -786,8 +785,6 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
-            confirmed: new Map(),
-            childDeltas: new Map(),
           },
         });
       });
@@ -888,6 +885,7 @@ describe("the lane-backed artifact panel", () => {
       act(() => {
         handle.store.setState({
           indexWrites: {
+            ...NO_INDEX_WRITES,
             overlay: new Map([
               [
                 "move-mover",
@@ -908,8 +906,6 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
-            confirmed: new Map(),
-            childDeltas: new Map(),
           },
         });
       });

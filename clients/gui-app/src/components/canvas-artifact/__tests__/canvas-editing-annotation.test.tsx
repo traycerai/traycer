@@ -13,6 +13,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -37,6 +38,7 @@ import { CanvasFrameRegistry } from "../canvas-frame-registry";
 import { CanvasSelectionOverlay } from "../canvas-selection-overlay";
 import { LiveBoardRevisions } from "../live-board-revisions";
 import {
+  subscribeToCanvasPicks,
   useCanvasSelectionStore,
   type CanvasSelection,
 } from "../canvas-selection-store";
@@ -434,14 +436,16 @@ describe("a change that only the registry tells", () => {
           playedBoard: null,
           commenting,
           setCommenting: () => undefined,
+          outlinesSelection: true,
           order: [BOARD_PATH],
           drawn: { pages: [""], boards: [] },
           sourceForBoard: () => null,
           revealBoard: () => true,
           notePages: new Map(),
           placedBoards: new Map(),
-          placedNotesOn: () => new Map(),
+          placedOn: () => ({ notes: new Map(), boards: new Map() }),
           revealCanvasPin: () => true,
+          page: null,
           clearNodeSelection: () => undefined,
         }),
       );
@@ -841,13 +845,15 @@ describe("the selection bar and its keyboard", () => {
     ).toBeNull();
   });
 
-  it("selects the literal ancestor on Shift+Enter and ignores a plain Enter", async () => {
+  it("selects the literal ancestor on Shift+Enter, as a person's pick, and ignores a plain Enter", async () => {
     const bridge = mountOverlay();
     const literalAncestor = vi
       .spyOn(bridge, "literalAncestor")
       .mockResolvedValue(SECTION);
     select(LITERAL);
     await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    const picked = vi.fn();
+    onTestFinished(subscribeToCanvasPicks(picked));
 
     fireEvent.keyDown(shield(), { key: "Enter" });
     expect(literalAncestor).not.toHaveBeenCalled();
@@ -859,6 +865,7 @@ describe("the selection bar and its keyboard", () => {
       );
     });
     expect(literalAncestor).toHaveBeenCalledOnce();
+    expect(picked).toHaveBeenCalledOnce();
     expect(useCanvasSelectionStore.getState().selection?.textRange).toBeNull();
   });
 

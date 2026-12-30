@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import {
   queryOptions,
   useQuery,
@@ -34,6 +34,7 @@ import { resolveHostName } from "@/components/settings/host-scope/host-scope-mod
 import type { HostScopeStatus } from "@/components/settings/host-scope/host-scope-status";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
+import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
 import { hostEnvironmentBindingQueryKey } from "@/hooks/environment/use-host-environment-bindings-query";
 import {
@@ -107,7 +108,7 @@ export function useMoveHost(hostId: string): {
 
 /**
  * How the dialog reviews a move:
- * - `live`: the host answers `host.effectiveSettings.read@1.0` and runs
+ * - `live`: the host answers `host.effectiveSettings.read` and runs
  *   `environment.move.execute@1.0`; authn plans from its snapshot.
  * - `stored`: a team computer that cannot answer leaves its team from authn
  *   alone, planned from the team's stored settings.
@@ -268,13 +269,29 @@ export function useOnePlanMovePlanQuery(args: {
   );
 }
 
+function refreshMoveOverrides(
+  queries: QueryClient,
+  sourceEnvironmentId: string | null,
+  targetEnvironmentId: string | null,
+): void {
+  for (const id of [sourceEnvironmentId, targetEnvironmentId]) {
+    if (id === null) continue;
+    const queryKey = hostOverrideQueryKeys.environment(id);
+    // Invalidation alone can join a first read started before the commit.
+    void queries
+      .cancelQueries({ queryKey })
+      .then(() => queries.invalidateQueries({ queryKey }));
+  }
+}
+
 /**
  * A fresh closed verdict can retire a move on its own. Following a commit
  * also needs settled placement.
  */
 export function useMoveVerdict(move: OnePlanMoveIntent, userId: string) {
   const cloud = useEnvironmentCloud();
-  return useQuery(
+  const queries = useQueryClient();
+  const receipt = useQuery(
     // The key names the actor, computer and immutable acceptance.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<OnePlanMoveVerdict>({
@@ -293,12 +310,24 @@ export function useMoveVerdict(move: OnePlanMoveIntent, userId: string) {
           : false,
     }),
   );
+  const committed =
+    receipt.isFetchedAfterMount && receipt.data?.kind === "committed";
+  useEffect(() => {
+    if (committed)
+      refreshMoveOverrides(
+        queries,
+        move.sourceEnvironmentId,
+        move.targetEnvironmentId,
+      );
+  }, [committed, queries, move.sourceEnvironmentId, move.targetEnvironmentId]);
+  return receipt;
 }
 
 export interface OnePlanMoveConfirm {
   readonly isCurrent: () => boolean;
   readonly onDispatch: (acceptanceId: string) => boolean;
   readonly reading: OnePlanMoveReading;
+  readonly keptRowIds: readonly string[];
   readonly sourceEnvironmentId: string | null;
   readonly profileMode: EnvironmentMoveExecuteProfileMode | null;
   readonly profileSignIns: readonly EnvironmentMoveProfileSignInChoice[];
@@ -421,6 +450,7 @@ export function useOnePlanMoveConfirmMutation(args: {
             {
               target,
               plan,
+              keptRowIds: confirm.keptRowIds,
               attemptId: pressed.attemptId,
               hostVersion,
               profileMode: confirm.profileMode,
@@ -454,7 +484,16 @@ export function useOnePlanMoveConfirmMutation(args: {
           return { kind: "stale" };
         return executeOnHost(client, confirm, acceptanceId);
       },
-      onSettled: (data) => {
+      onSettled: (data, _error, confirm) => {
+        if (
+          data?.kind === "completed" ||
+          (data?.kind === "lost" && data.commitKnown)
+        )
+          refreshMoveOverrides(
+            queryClient,
+            confirm.sourceEnvironmentId,
+            confirm.reading.plan.targetEnvironmentId,
+          );
         if (data?.kind === "completed" || data?.kind === "lost")
           refresh(hostId);
       },

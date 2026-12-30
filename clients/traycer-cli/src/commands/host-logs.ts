@@ -93,7 +93,7 @@ async function readTail(path: string, lines: number): Promise<string> {
     return "";
   }
   const all = raw.split(/\r?\n/);
-  const slice = all.slice(-lines);
+  const slice = all.slice(raw.endsWith("\n") ? -lines - 1 : -lines);
   return slice.join("\n");
 }
 

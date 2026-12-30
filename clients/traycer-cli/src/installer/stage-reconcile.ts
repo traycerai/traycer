@@ -2,7 +2,11 @@ import { access, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { compareHostVersions } from "@traycer-clients/shared/host-version/compare-host-versions";
 import { encodeStageFingerprint } from "@traycer-clients/shared/host-version/stage-fingerprint";
-import type { HostInstallRecord } from "@traycer/protocol/config/installation";
+import {
+  isMissingInstallationPath,
+  type HostInstallRecord,
+} from "@traycer/protocol/config/installation";
+import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 import type { Environment } from "../runner/environment";
 import { createCliLogger, type ILogger } from "../logger";
 import { readHostInstallRecord } from "../manifest/host-install";
@@ -68,6 +72,7 @@ export type StageDeletionReason =
 export type StagedAsideOutcome = "deleted" | "restored" | "none";
 
 export interface StageReconcileResult {
+  readonly stageChecked: boolean;
   readonly targetMissingRecovered: boolean;
   readonly installTrashSwept: boolean;
   readonly stageDeletedReason: StageDeletionReason | null;
@@ -75,12 +80,13 @@ export interface StageReconcileResult {
   readonly tempsSwept: readonly string[];
 }
 
-async function pathExists(path: string): Promise<boolean> {
+export async function installPathExists(path: string): Promise<boolean> {
   try {
     await access(path);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (isMissingInstallationPath(error)) return false;
+    throw error;
   }
 }
 
@@ -98,8 +104,9 @@ async function stagedExecutableIsFile(
   try {
     const st = await stat(join(stagedDirLikePath, executablePath));
     return st.isFile();
-  } catch {
-    return false;
+  } catch (error) {
+    if (isMissingInstallationPath(error)) return false;
+    throw error;
   }
 }
 
@@ -149,7 +156,7 @@ async function sweepInstallTrashIfTargetExists(
   verifyMutationCapability: () => Promise<void>,
 ): Promise<boolean> {
   const installDir = hostInstallDir(environment);
-  if (!(await pathExists(installDir))) return false;
+  if (!(await installPathExists(installDir))) return false;
   await sweepOldTrash(
     installDir,
     "install.json",
@@ -167,7 +174,7 @@ async function evaluateStageForDeletion(
   installRecord: HostInstallRecord | null,
 ): Promise<StageDeletionReason | null> {
   const stagedDir = hostStagedDir(environment);
-  if (!(await pathExists(stagedDir))) return null;
+  if (!(await installPathExists(stagedDir))) return null;
   const record = await readHostStagedRecordAt(stagedDir);
   if (record === null) return "invalid-sidecar";
   if (
@@ -219,7 +226,7 @@ async function reconcileStagedAside(
   const stagedDir = hostStagedDir(environment);
   const candidates = await listOldAsideDirsNewestFirst(stagedDir);
   if (candidates.length === 0) return "none";
-  const stagedExists = await pathExists(stagedDir);
+  const stagedExists = await installPathExists(stagedDir);
   if (!stagedExists) {
     // Without a baked key this is the old scan: the newest aside that passes
     // the checks below. A build that requires the ML-DSA countersignature
@@ -375,6 +382,18 @@ async function reconcileHostStageWithVerifier(
       verifyMutationCapability,
     ));
   const installRecord = await readHostInstallRecord(environment);
+  // A fresh install can repair the target without using the stage. Leave
+  // both trees and their backups in place until the install is known.
+  if (installRestore.kind === "unread") {
+    return {
+      stageChecked: false,
+      targetMissingRecovered,
+      installTrashSwept,
+      stageDeletedReason: null,
+      stagedAsideOutcome: "none",
+      tempsSwept: [],
+    };
+  }
   let stageDeletedReason = await evaluateStageForDeletion(
     environment,
     installRecord,
@@ -441,12 +460,35 @@ async function reconcileHostStageWithVerifier(
     tempsSweptCount: tempsSwept.length,
   });
   return {
+    stageChecked: true,
     targetMissingRecovered,
     installTrashSwept,
     stageDeletedReason,
     stagedAsideOutcome,
     tempsSwept,
   };
+}
+
+// Only a caller about to consume or replace staged bytes needs a completed
+// check. An empty slot has nothing to protect, including after a failed swap.
+export async function requireSafeStageMutation(
+  environment: Environment,
+  reconciliation: StageReconcileResult,
+): Promise<void> {
+  if (reconciliation.stageChecked) return;
+  const dir = hostStagedDir(environment);
+  if (
+    !(await installPathExists(dir)) &&
+    (await listOldAsideDirsNewestFirst(dir)).length === 0
+  )
+    return;
+  throw cliError({
+    code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+    message:
+      "Could not read the previous host installation. Restore read access and try again.",
+    details: { environment },
+    exitCode: 1,
+  });
 }
 
 // Legacy maintenance callers retain their established no-capability behavior.

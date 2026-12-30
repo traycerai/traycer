@@ -1,4 +1,4 @@
-import { useActivityReplies } from "./use-activity-replies";
+import { useCheckingPosts } from "./use-checking-posts";
 import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 import { useCourierChatScope } from "./courier-chat-scope";
 import type { ChatMessage } from "@/stores/composer/chat-store";
@@ -10,6 +10,7 @@ import {
   ConnectorPostMark,
   FailedPostActions,
 } from "@/components/chat/segments/connector-post-mark";
+import { postPreview } from "@/components/chat/segments/connector-post-words";
 import {
   externalSenderName,
   externalSenderOwnName,
@@ -52,14 +53,13 @@ function phoneCountOrder(count: string): string {
   if (isFailure(count)) return "@max-md/activity:order-first";
   if (count.endsWith("in progress") || count.endsWith(" held"))
     return "@max-md/activity:order-1";
-  if (count.endsWith("answered") || count.endsWith("resolved"))
-    return "@max-md/activity:order-2";
+  if (count.endsWith("resolved")) return "@max-md/activity:order-2";
   return "@max-md/activity:order-3";
 }
 
 function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
   const { open, line } = item;
-  useActivityReplies(line);
+  useCheckingPosts(line);
   const setOpen = useSetActivityGroupOpen();
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
@@ -114,15 +114,6 @@ function ActivityHeader({ item }: { readonly item: ActivityItem }): ReactNode {
                 </span>
               );
             })}
-            {line.complete &&
-            line.replySearchAfter !== null &&
-            !line.answered ? (
-              <span
-                aria-hidden
-                data-answer={`${formatCount(line.count)} answered`}
-                className="invisible hidden whitespace-nowrap before:content-[attr(data-answer)] @min-[42rem]/activity:inline-flex"
-              />
-            ) : null}
           </span>
         </span>
         <Chevron className="size-3 shrink-0" aria-hidden />
@@ -173,6 +164,7 @@ function avatarColor(writer: string): string {
   return colors[hash];
 }
 
+// People outside write plain text, so their words stay as written.
 function previewText(
   part: OutsidePart,
   model: ChatMessage | null,
@@ -181,7 +173,7 @@ function previewText(
   if (incoming?.webhook) return webhookRequestParts(incoming.webhook).title;
   if (incoming?.event) return incoming.event.title;
   const post = postOf(part);
-  if (post) return post.text || post.files.join(", ");
+  if (post) return postPreview(post);
   return model?.content;
 }
 
@@ -197,7 +189,7 @@ function preview(group: Conversation) {
   return {
     writer: writerOf(model, group.name),
     text: previewText(first, model),
-    answer: answer?.text ?? answer?.files.join(", "),
+    answer: answer ? postPreview(answer) : undefined,
     url: partUrl(first),
     first,
   };
@@ -516,7 +508,7 @@ function ConversationCardRow({
         ) : (
           <>
             <CardMessage part={latest} single />
-            {group.held || group.active || group.answered ? (
+            {group.held || group.active ? (
               <span
                 className={cn(
                   "shrink-0 text-ui-xs @max-sm:sr-only",
@@ -525,7 +517,7 @@ function ConversationCardRow({
                     : "text-muted-foreground",
                 )}
               >
-                {conversationStatus(group, "Answered")}
+                {conversationStatus(group, undefined)}
               </span>
             ) : null}
             <ActivityClock

@@ -92,6 +92,8 @@ export function FolderLocationControl(props: {
   /** Collision boundary for the menu (in-epic rows live in a popover). */
   readonly boundaryEl: HTMLElement | null;
   readonly readOnly: boolean;
+  /** Let a follow-up picker take focus when the location menu closes. */
+  readonly onCloseAutoFocus?: (event: Event) => void;
 }) {
   const { item } = props;
   const value = folderLocationValue(item);
@@ -185,6 +187,7 @@ export function FolderLocationControl(props: {
       importRows={importRows}
       uncommittedByPath={props.uncommittedByPath}
       boundaryEl={props.boundaryEl}
+      onCloseAutoFocus={props.onCloseAutoFocus}
     />
   );
 }
@@ -196,6 +199,7 @@ function FolderLocationMenu(props: {
   readonly importRows: ReadonlyArray<UnifiedPickerWorktreeRow>;
   readonly uncommittedByPath: ReadonlyMap<string, number>;
   readonly boundaryEl: HTMLElement | null;
+  readonly onCloseAutoFocus: ((event: Event) => void) | undefined;
 }) {
   const { item, value, importRows } = props;
   return (
@@ -207,6 +211,7 @@ function FolderLocationMenu(props: {
       <DropdownMenuContent
         align="start"
         data-testid="folder-location-menu"
+        onCloseAutoFocus={props.onCloseAutoFocus}
         container={props.boundaryEl ?? undefined}
         className="w-[min(80vw,15rem)]"
       >

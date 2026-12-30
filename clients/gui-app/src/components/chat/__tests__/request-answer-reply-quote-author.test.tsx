@@ -54,6 +54,7 @@ function threadMarks(answerLoaded: boolean): CourierThreadMarks {
       : new Map(),
     afterRunEnd: new Set(),
     group: true,
+    botFace: true,
     authorStart: new Set(),
     otherPersonRows: new Map([[ANSWER_ID, OWNER_ID]]),
     cardRunTime: new Map(),

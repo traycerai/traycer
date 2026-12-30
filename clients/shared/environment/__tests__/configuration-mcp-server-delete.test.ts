@@ -290,7 +290,7 @@ describe("a write without a rendered snapshot", () => {
     await putConfigurationMcpServer(
       createEnvironmentCloud("bearer"),
       putRequest(MCP_SERVER_BODY.server.id, { kind: "unchanged" }),
-      HELD_ITEM.revision,
+      HELD_ITEM,
       null,
     );
 

@@ -38,8 +38,8 @@ export interface FoundPassage<Piece> {
 /**
  * Where the words beside a quote are from. They are `told` by a browser, which
  * has no space where only a line ends. Or they were kept as they were found, and
- * the page may have been `edited` since: then a quote is found that is there
- * once, if it is long or if the words on one side still stand.
+ * the page may have been `edited` since. If the words beside the quote change,
+ * the quote must be unique on both the original and the edited page.
  */
 export type PassageWords = "told" | "edited";
 
@@ -229,7 +229,7 @@ export function passageFinder<Piece extends TextPiece>(
   const SIDE_CHARS = 64;
   /** Fewer can stand beside another quote by chance: "one" ends "gone". */
   const SIDE_MIN_CHARS = 16;
-  /** A quote of about six words tells its place without the words around it. */
+  /** A unique quote this long can survive edits on both sides. */
   const QUOTE_MIN_CHARS = 32;
   /** What is searched for of a passage, and in how many places it is compared,
    * so a page made for it can't make one search long. */
@@ -339,14 +339,19 @@ export function passageFinder<Piece extends TextPiece>(
 
   const page = readPage();
   if (page === null) return () => null;
-  const { letters, gaps, words } = page;
+  const { words } = page;
 
-  const standsAt = (sought: Letters, place: number): boolean =>
+  const standsAt = (
+    { letters, gaps }: Letters,
+    sought: Letters,
+    place: number,
+  ): boolean =>
     place >= 0 &&
     letters.startsWith(sought.letters, place) &&
     sought.gaps.every((gap, index) => (gap & gaps[place + index]) !== 0);
   /** Null for nowhere, for more than one place and for too many to tell. */
-  const onlyPlaceOf = (sought: Letters): number | null => {
+  const onlyPlaceOf = (text: Letters, sought: Letters): number | null => {
+    const { letters } = text;
     const probe = sought.letters.slice(0, PROBE_CHARS);
     let only: number | null = null;
     let probes = 0;
@@ -357,7 +362,7 @@ export function passageFinder<Piece extends TextPiece>(
     ) {
       probes += 1;
       if (probes > PROBES_MAX) return null;
-      if (!standsAt(sought, place)) continue;
+      if (!standsAt(text, sought, place)) continue;
       if (only !== null) return null;
       only = place;
     }
@@ -372,26 +377,35 @@ export function passageFinder<Piece extends TextPiece>(
   ): number | null => {
     const before = soughtOf(passage.before, joined);
     const after = soughtOf(passage.after, joined);
-    const whole = onlyPlaceOf(joinedUp([before, quote, after]));
+    const saved = joinedUp([before, quote, after]);
+    const whole = onlyPlaceOf(page, saved);
     if (whole !== null) {
       const place = whole + before.letters.length;
       const end = place + quote.letters.length + after.letters.length;
       if (
         (before.letters !== "" || place === 0) &&
-        (after.letters !== "" || end === letters.length)
+        (after.letters !== "" || end === page.letters.length)
       )
         return place;
     }
     if (wordsAre !== "edited") return null;
-    // The words around it were edited, so the page's only such quote could be
-    // another one, unless it is long or the words on one side still stand.
-    const place = onlyPlaceOf(quote);
+    // Deleting one copy can leave another unique, even with a matching side.
+    // A side at the limit may have cut off another copy on the original page.
+    const beforeSize = sizeOf(passage.before);
+    const afterSize = sizeOf(passage.after);
+    if (
+      beforeSize >= SIDE_CHARS ||
+      afterSize >= SIDE_CHARS ||
+      onlyPlaceOf(saved, quote) === null
+    )
+      return null;
+    const place = onlyPlaceOf(page, quote);
     return place !== null &&
       (sizeOf(passage.quote) >= QUOTE_MIN_CHARS ||
-        (sizeOf(passage.before) >= SIDE_MIN_CHARS &&
-          standsAt(before, place - before.letters.length)) ||
-        (sizeOf(passage.after) >= SIDE_MIN_CHARS &&
-          standsAt(after, place + quote.letters.length)))
+        (beforeSize >= SIDE_MIN_CHARS &&
+          standsAt(page, before, place - before.letters.length)) ||
+        (afterSize >= SIDE_MIN_CHARS &&
+          standsAt(page, after, place + quote.letters.length)))
       ? place
       : null;
   };

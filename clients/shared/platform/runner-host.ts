@@ -955,6 +955,21 @@ export interface IRunnerHost extends SandboxSetupBuildCalls {
   readonly canCopyImages: boolean;
 
   /**
+   * Whether this shell lets the page read the system clipboard's text without
+   * asking the person.
+   *
+   * `true` on desktop, whose main process grants the read. `false` in a
+   * browser tab, which answers the first read with a permission prompt, and in
+   * the phone shells: iOS shows its Paste bubble on every read, and Android's
+   * WebView refuses a page read outright.
+   *
+   * A capability rather than a platform identity: a surface that wants to see
+   * what is on the clipboard before it writes there again asks this, and does
+   * without the look where the answer is `false`.
+   */
+  readonly readsClipboardQuietly: boolean;
+
+  /**
    * Subscribes to local-host snapshot changes. The handler fires
    * synchronously on subscribe with the current snapshot (or `null`), then
    * again whenever the snapshot transitions. Mobile shells emit a single
@@ -2218,7 +2233,7 @@ export interface IDeviceFlowHost {
  * statement about tokens, so it holds exactly like an expiry. It exists so the
  * copy can say the true thing, and so an operator reading a log can tell a
  * routine global sign-out from a fork-suspicious reject. `null` covers absent,
- * malformed AND unrecognised scopes — see {@link readRefreshRejectionScope} for
+ * malformed AND unrecognised scopes — see {@link readRefreshRejection} for
  * why that direction is not a default but a decision.
  */
 export type AuthRefreshRejection =
@@ -2243,7 +2258,12 @@ export type AuthTokenRefreshResult =
       readonly token: string;
       readonly refreshToken: string;
     }
-  | { readonly kind: "rejected"; readonly rejection: AuthRefreshRejection }
+  | {
+      readonly kind: "rejected";
+      readonly rejection: AuthRefreshRejection;
+      /** Only an explicit Sign-in verdict can suppress retries across restarts. */
+      readonly needsReauth?: true;
+    }
   | { readonly kind: "network-error" };
 
 /**

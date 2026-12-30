@@ -131,15 +131,17 @@ function readShardValue(args: string[]): string | undefined {
 }
 
 const shard = readShardValue(testArgs);
-const runsFirstShard = shard === undefined || shard.split("/", 1)[0] === "1";
+const compilerOnly = testArgs.includes("--react-compiler");
 
 function firstFailure(current: number, next: number): number {
   return current !== 0 ? current : next;
 }
 
 let exitCode = 0;
-exitCode = firstFailure(exitCode, runVitest("vitest.config.ts", undefined));
-if (runsFirstShard) {
+if (!compilerOnly) {
+  exitCode = firstFailure(exitCode, runVitest("vitest.config.ts", undefined));
+}
+if (compilerOnly || shard === undefined) {
   exitCode = firstFailure(
     exitCode,
     runVitest(

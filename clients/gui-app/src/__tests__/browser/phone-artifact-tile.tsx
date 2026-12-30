@@ -8,24 +8,12 @@ import {
 } from "@tanstack/react-router";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
-  EpicReadArtifactObjectRequest,
-  EpicReadArtifactObjectResponse,
-} from "@traycer/protocol/host/epic/artifact-objects";
-import type {
   CommentThreadWire,
   CreateCommentThreadRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { EpicListHtmlArtifactVersionsResponse } from "@traycer/protocol/host/epic/html-artifact-versions";
-import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type {
-  SandboxArtifactBridge,
-  SandboxArtifactOriginParts,
-  SandboxArtifactReply,
-  SandboxArtifactRequest,
-} from "@traycer-clients/shared/platform/sandbox-artifacts";
-import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { openProofCanvas } from "@/components/canvas-artifact/canvas-proof-fixture";
 import { CanvasArtifactFixtureProvider } from "@/components/canvas-artifact/canvas-surface-context";
@@ -50,7 +38,6 @@ import {
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { NO_OUTSIDE_REFERENCE } from "@/lib/sandbox/artifact-serving";
-import { parseArtifactAddress } from "@/lib/sandbox/artifact-serving/artifact-address";
 import { answerClaimedSystemBack } from "@/lib/system-back-claims";
 import { ThemeProvider } from "@/providers/theme-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -62,6 +49,14 @@ import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-lis
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
+import {
+  artifactOf,
+  FixtureArtifactBridge,
+  readStoredObject,
+  readStoredSpan,
+  storeFiles,
+  type ServedFile,
+} from "./artifact-files-fixture";
 import { FixtureProviders } from "./chat-tree-fixture-providers";
 import { createFixtureMessengerFactory } from "./chat-tree-fixture-session";
 import { createPageQueryClient } from "./page-query-client";
@@ -136,53 +131,6 @@ const BOARDS: Record<string, string> = {
   "boards/empty.html": board("Nothing new", true),
 };
 
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
-  return Array.from(new Uint8Array(digest), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
-
-const bytesBySha = new Map<string, Uint8Array>();
-async function storeFiles(
-  files: Readonly<Record<string, string>>,
-): Promise<Record<string, ArtifactObjectRef>> {
-  const stored: Record<string, ArtifactObjectRef> = {};
-  for (const [path, text] of Object.entries(files)) {
-    const bytes = new TextEncoder().encode(text);
-    const sha256 = await sha256Hex(bytes);
-    bytesBySha.set(sha256, bytes);
-    stored[path] = {
-      sha256,
-      byteLength: bytes.length,
-      mediaType: "text/html",
-      status: "local-only",
-    };
-  }
-  return stored;
-}
-
-function artifactOf(
-  id: string,
-  kind: "html" | "canvas",
-  title: string,
-  files: Record<string, ArtifactObjectRef>,
-): ArtifactProjection {
-  return {
-    id,
-    kind,
-    title,
-    layout: "folder",
-    folderName: id,
-    parentId: null,
-    artifactRoomId: null,
-    createdAt: 0,
-    updatedAt: 0,
-    status: null,
-    createdManually: false,
-    head: { files, capturedAt: 0 },
-  };
-}
 const ARTIFACTS: readonly ArtifactProjection[] = [
   artifactOf("pages", "html", "voice-plan", await storeFiles(PAGES)),
   artifactOf(
@@ -381,77 +329,6 @@ setMobileApp(true);
 setMobileAppPlatform("ios");
 setPhoneLayoutOnly(true);
 
-function base64Of(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
-
-interface ServedFile {
-  readonly status: number;
-  readonly mediaType: string;
-  readonly base64: string;
-}
-
-/** Native handlers reach the page through requests; a spec reaches this by `serve`. */
-class FixtureArtifactBridge implements SandboxArtifactBridge {
-  readonly policySource = null;
-  private readonly handlers = new Set<
-    (request: SandboxArtifactRequest) => void
-  >();
-  private readonly replies = new Map<
-    string,
-    (reply: SandboxArtifactReply) => void
-  >();
-  private requestCounter = 0;
-
-  artifactOrigin({ artifactId, mountId }: SandboxArtifactOriginParts): string {
-    return `https://artifact-${artifactId}--${mountId}.traycer-artifact.invalid`;
-  }
-  register(): Promise<void> {
-    return Promise.resolve();
-  }
-  unregister(): Promise<void> {
-    return Promise.resolve();
-  }
-  onRequest(handler: (request: SandboxArtifactRequest) => void): Disposable {
-    this.handlers.add(handler);
-    return { dispose: () => this.handlers.delete(handler) };
-  }
-  onCancel(): Disposable {
-    return { dispose: () => undefined };
-  }
-  respond(reply: SandboxArtifactReply): Promise<void> {
-    this.replies.get(reply.requestId)?.(reply);
-    this.replies.delete(reply.requestId);
-    return Promise.resolve();
-  }
-  /** Every file here is small enough for one span. */
-  async serve(url: string): Promise<ServedFile> {
-    const address = parseArtifactAddress(url);
-    if (address === null)
-      return { status: 404, mediaType: "text/plain", base64: "" };
-    const requestId = `phone-artifact-${String((this.requestCounter += 1))}`;
-    const reply = await new Promise<SandboxArtifactReply>((resolve) => {
-      this.replies.set(requestId, resolve);
-      for (const handler of this.handlers)
-        handler({
-          requestId,
-          mountId: address.mountId,
-          path: address.path,
-          offset: 0,
-          length: 4 * 1024 * 1024,
-        });
-    });
-    return reply.kind === "unavailable"
-      ? { status: reply.status, mediaType: "text/plain", base64: "" }
-      : {
-          status: 200,
-          mediaType: reply.mediaType,
-          base64: base64Of(reply.bytes),
-        };
-  }
-}
 const artifactBridge = new FixtureArtifactBridge();
 
 declare global {
@@ -508,28 +385,6 @@ window.__phoneArtifactProbe = {
   },
 };
 
-function readObject(
-  request: EpicReadArtifactObjectRequest,
-): EpicReadArtifactObjectResponse {
-  const bytes = bytesBySha.get(request.sha256);
-  if (bytes === undefined) return { kind: "unavailable", reason: "missing" };
-  if (request.want.kind !== "range")
-    return {
-      kind: "text",
-      text: new TextDecoder().decode(bytes),
-      mediaType: "text/html",
-      networkPolicy: "https-only",
-    };
-  const { offset, length } = request.want;
-  return {
-    kind: "bytes",
-    offset,
-    bytesBase64: base64Of(bytes.slice(offset, offset + length)),
-    totalBytes: bytes.length,
-    mediaType: "text/html",
-  };
-}
-
 const VERSION_DAY_MS = 24 * 60 * 60 * 1000;
 const FIRST_VERSION_AT = Date.parse("2026-12-20T12:30:00Z");
 /** Three captures of the page, the newest being what the artifact serves now. */
@@ -561,7 +416,7 @@ let createdThreads = 0;
 const messengerFactory = createFixtureMessengerFactory({
   requestIdPrefix: "phone-artifact",
   extra: {
-    "epic.readArtifactObject": readObject,
+    "epic.readArtifactObject": readStoredObject,
     "epic.listCommentThreads": () => ({ threads: [] }),
     "epic.listHtmlArtifactVersions": listVersions,
     "epic.createCommentThread": (request: CreateCommentThreadRequest) => {
@@ -663,18 +518,7 @@ export function PhoneArtifactTileFixture(): ReactNode {
                   store: canvasStore,
                   treePath: "canvas",
                   user: { name: "You", color: "#4488cc" },
-                  readSpan: (sha256, offset, length) => {
-                    const bytes = bytesBySha.get(sha256);
-                    return Promise.resolve(
-                      bytes === undefined
-                        ? { unavailable: "missing" }
-                        : {
-                            bytes: bytes.slice(offset, offset + length),
-                            totalBytes: bytes.length,
-                            mediaType: "text/html",
-                          },
-                    );
-                  },
+                  readSpan: readStoredSpan,
                   resolveOutsideReference: NO_OUTSIDE_REFERENCE,
                 }}
               >

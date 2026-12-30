@@ -156,6 +156,9 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   // the layout so the guard agrees with cmdk and the pane opener.
   "gui-app/src/components/command-palette/use-browser-host-command-guard.ts": 4,
   "gui-app/src/components/composer/drafts/composer-drafts-control.tsx": 5,
+  // Enter held on a draft's delete button deletes one draft, not one per
+  // repeat. A named key, not a registered chord.
+  "gui-app/src/components/composer/drafts/draft-row.tsx": 1,
   "gui-app/src/components/comments/comment-composer.tsx": 2,
   // A tapped message's overlay on a touch screen: Escape closes it, a held
   // Enter or Space acts once, and inside it the arrows, Home and End move
@@ -269,9 +272,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 9,
   // Escape dismisses the sandbox card after any open select gets first use.
   "gui-app/src/components/settings/host-scope/host-switcher-new-sandbox.tsx": 1,
-  // Save and next on the Hosts page is Alt+ArrowDown: a named non-printable
-  // key, not registered shortcut identity.
-  "gui-app/src/components/settings/hosts/save-and-next.tsx": 1,
   // Alt with an arrow moves a tier or model in its list, and Enter saves a
   // tier's name: named non-printable keys, not registered shortcut identity.
   "gui-app/src/components/settings/model-routing/routing-sort-row.ts": 3,

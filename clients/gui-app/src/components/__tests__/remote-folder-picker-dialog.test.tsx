@@ -5,6 +5,7 @@ import {
   screen,
   fireEvent,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -1203,6 +1204,28 @@ describe("<RemoteFolderPickerDialog />", () => {
     expect(
       screen.getByTestId("remote-folder-picker-group-header").textContent,
     ).toContain("/srv");
+  });
+
+  it("reaches a recent workspace by Tab from the folder field", async () => {
+    recentEntries = [
+      { path: "/srv/app", lastOpenedAt: "2026-08-01T00:00:00.000Z" },
+    ];
+    const user = userEvent.setup();
+    render(<RemoteFolderPickerDialog />);
+    void useRemoteFolderPickerStore.getState().requestPick(makeClient());
+    const recent = (
+      await screen.findAllByTestId("remote-folder-picker-recent")
+    )[0];
+    pathInput().focus();
+
+    await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByTestId("remote-folder-picker-add"),
+    );
+    await user.tab();
+    expect(document.activeElement).toBe(recent);
+    await user.keyboard("{Enter}");
+    expect(pathInput().value).toBe("/srv/app");
   });
 
   it("picking a recent fills the field and arms Add with exactly it", async () => {

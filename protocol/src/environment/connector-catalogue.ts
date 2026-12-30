@@ -368,7 +368,6 @@ const SERVICE_ONLY_PLACES = {
  * PagerDuty's app for Traycer isn't open to other accounts yet.
  */
 const CLOSED_TO_TRAYCER: ReadonlySet<string> = new Set([
-  "vercel",
   "figma",
   "intercom",
   "circleci",

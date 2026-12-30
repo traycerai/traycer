@@ -5,6 +5,7 @@
  */
 import { HostRequestAbortedError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useState, type ReactNode } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -28,12 +29,20 @@ import {
   disposeIndexLaneRig,
   type IndexLaneRig,
 } from "@/lib/host/test-support/index-lane-session-rig";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+} from "@/lib/registries/epic-session-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
+  ArtifactIndexSessionContext,
   useArtifactIndexDisplaySession,
   useArtifactIndexSession,
 } from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { createArtifactPageReaders } from "@/stores/epics/artifact-index/artifact-page-readers";
+import { createArtifactPageSession } from "@/stores/epics/artifact-index/artifact-page-session";
+import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { makeDeletedArtifactsTileRef } from "@/stores/epics/canvas/tile-schema/deleted-artifacts-tile";
 
 const EPIC_ID = "epic-deleted-hold";
@@ -215,7 +224,7 @@ let rig: IndexLaneRig;
  * Mounts the tile only once the index session is published, so no read is
  * made off the lane before the case starts.
  */
-function Tile(): ReactNode {
+function Tile({ visible }: { readonly visible: boolean }): ReactNode {
   const task = useMaybeOpenEpicHandle();
   const active = useArtifactIndexSession();
   const displayed = useArtifactIndexDisplaySession();
@@ -229,7 +238,7 @@ function Tile(): ReactNode {
       <output data-testid="index-state">{index}</output>
       {mounted || (host.mountOnOpen && task !== null) ? (
         <PaneVisibilityContext value>
-          <TabBodySelectedContext value>
+          <TabBodySelectedContext value={visible}>
             <DeletedArtifactsTile
               node={makeDeletedArtifactsTileRef(EPIC_ID, HOST_ID)}
             />
@@ -301,6 +310,18 @@ const restoreButtons = (): HTMLButtonElement[] =>
     name: /Restore artifact/,
   });
 
+async function runPastListRetry(trigger: () => void): Promise<void> {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  try {
+    trigger();
+    // The app query client allows one retry. TanStack's first retry delay
+    // is 1,000 ms, so advance beyond it while the cached list is still fresh.
+    await act(() => vi.advanceTimersByTimeAsync(1_001));
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 /** Lets whatever the last step queued run. */
 async function settle(): Promise<void> {
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
@@ -326,7 +347,7 @@ async function openOnePage(): Promise<void> {
   host.pages.set(null, { entries: [NEWEST], nextCursor: null });
   render(
     <rig.Wrapper>
-      <Tile />
+      <Tile visible />
     </rig.Wrapper>,
   );
   await findPreview("Newest");
@@ -351,7 +372,7 @@ async function openTwoPages(): Promise<void> {
   });
   render(
     <rig.Wrapper>
-      <Tile />
+      <Tile visible />
     </rig.Wrapper>,
   );
   await findPreview("Newest");
@@ -400,6 +421,133 @@ afterEach(() => {
   disposeIndexLaneRig();
   rig.queryClient.clear();
   resetNegotiatedManifests();
+});
+
+function openPagedDeletedTile() {
+  const authorityEpoch = "read-epoch";
+  const handle = openStoreForTest({
+    epicId: EPIC_ID,
+    userId: "user-a",
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  });
+  const mode = {
+    pair: "state2Read1" as const,
+    authorityEpoch,
+    replicaGeneration: 1,
+    cycle: 1,
+  };
+  handle.store.setState({
+    snapshotLoaded: true,
+    permissionRole: "editor",
+    artifactRecordMode: mode,
+    artifactRecordDisplayMode: mode,
+  });
+  const pages = createArtifactPageSession(EPIC_ID, undefined);
+  const readers = createArtifactPageReaders(EPIC_ID, pages);
+  const attachment = pages.attach({
+    authorityEpoch,
+    current: () => true,
+    read: () =>
+      Promise.reject(new Error("The Deleted tab reads no index rows")),
+  });
+  const draw = (visible: boolean) => (
+    <QueryClientProvider client={rig.queryClient}>
+      <EpicSessionContext.Provider value={handle}>
+        <ArtifactIndexSessionContext.Provider value={readers}>
+          <Tile visible={visible} />
+        </ArtifactIndexSessionContext.Provider>
+      </EpicSessionContext.Provider>
+    </QueryClientProvider>
+  );
+  const view = render(draw(true));
+  return {
+    show: (visible: boolean) => view.rerender(draw(visible)),
+    noticeRestore: () =>
+      attachment.notice({
+        authorityEpoch,
+        kind: "artifactsChanged",
+        hasBinaryPayload: false,
+        revision: { published: 2, edits: 0 },
+        deletedIds: [],
+        deletionsOverflowed: false,
+      }),
+    dispose() {
+      view.unmount();
+      readers.dispose();
+      attachment.close();
+      handle.dispose();
+    },
+  };
+}
+
+describe("showing the Deleted tab on a paged task", () => {
+  it("refreshes each loaded page once when shown again within the freshness window", async () => {
+    host.pages.set(null, { entries: [NEWEST, FRESH], nextCursor: "next" });
+    host.pages.set("next", { entries: [OLDER], nextCursor: null });
+    const tile = openPagedDeletedTile();
+    try {
+      await findPreview("Newest");
+      fireEvent.click(loadMoreButton());
+      await findPreview("Older");
+      expect(host.listCursors).toEqual([null, "next"]);
+
+      host.pages.set(null, { entries: [FRESH], nextCursor: "next" });
+      await runPastListRetry(() => act(() => tile.noticeRestore()));
+      expect(listedTitles()).toEqual(["Newest", "Fresh", "Older"]);
+      expect(restoreButton("Newest").disabled).toBe(false);
+      expect(host.listCursors).toEqual([null, "next"]);
+
+      tile.show(false);
+      tile.show(true);
+      await waitFor(() => expect(listedTitles()).toEqual(["Fresh", "Older"]));
+      expect(host.listCursors).toEqual([null, "next", null, "next"]);
+    } finally {
+      tile.dispose();
+    }
+  });
+
+  it("refreshes when shown again after being hidden during a read", async () => {
+    host.pages.set(null, { entries: [NEWEST], nextCursor: null });
+    const tile = openPagedDeletedTile();
+    const pending = Promise.withResolvers<void>();
+    try {
+      await findPreview("Newest");
+      tile.show(false);
+
+      host.holdFirstPage = pending.promise;
+      tile.show(true);
+      await waitFor(() => expect(host.listCursors).toEqual([null, null]));
+      tile.show(false);
+
+      host.holdFirstPage = null;
+      host.pages.set(null, { entries: [FRESH], nextCursor: null });
+      tile.show(true);
+      await findPreview("Fresh");
+      expect(host.listCursors).toEqual([null, null, null]);
+    } finally {
+      pending.resolve();
+      tile.dispose();
+    }
+  });
+});
+
+it("keeps the older index lane's fresh list when shown again", async () => {
+  host.pages.set(null, { entries: [NEWEST], nextCursor: null });
+  const draw = (visible: boolean) => (
+    <rig.Wrapper>
+      <Tile visible={visible} />
+    </rig.Wrapper>
+  );
+  const view = render(draw(true));
+  await findPreview("Newest");
+
+  await runPastListRetry(() => {
+    view.rerender(draw(false));
+    view.rerender(draw(true));
+  });
+  expect(listedTitles()).toEqual(["Newest"]);
+  expect(host.listCursors).toEqual([null]);
 });
 
 describe("the Deleted tile while a paged task's index is held", () => {
@@ -535,7 +683,7 @@ describe("the Deleted tile while a paged task's index is held", () => {
     rig.lane.setIndexConfirmed(false);
     render(
       <rig.Wrapper>
-        <Tile />
+        <Tile visible />
       </rig.Wrapper>,
     );
     await screen.findByTestId("deleted-artifacts-tile");
@@ -625,7 +773,7 @@ describe("the Deleted tile while a paged task's index is held", () => {
       const read = queueRead("epic.deletedArtifacts.list");
       render(
         <rig.Wrapper>
-          <Tile />
+          <Tile visible />
         </rig.Wrapper>,
       );
       await act(() => read.queued);
@@ -660,7 +808,7 @@ describe("the Deleted tile while a paged task's index is held", () => {
     host.pages.set("after-newest", { entries: [OLDER], nextCursor: null });
     render(
       <rig.Wrapper>
-        <Tile />
+        <Tile visible />
       </rig.Wrapper>,
     );
     await findPreview("Newest");

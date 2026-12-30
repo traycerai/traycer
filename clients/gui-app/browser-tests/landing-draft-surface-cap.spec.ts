@@ -307,11 +307,12 @@ test.describe("a new task at a normal desktop height", () => {
 });
 
 // A new task's "Start a factory" idea sits between the hero and the box, and
-// a press fills the empty box with the set-up words and leaves the caret
-// after them, so the next typed word finishes the sentence.
+// a press fills the empty box with a whole request and leaves the caret
+// after it, so it can be sent as it is or added to.
 const IDEAS = `${VISIBLE} [data-testid="new-task-ideas"]`;
 const SHELL = `${VISIBLE} [data-composer-shell]`;
-const FACTORY_IDEA_TEXT = "/factory-onboarding lets build a factory for ";
+const FACTORY_IDEA_TEXT =
+  "/traycer-factory-setup Look at my work and tell me what you could take over. ";
 
 for (const [label, size, mobile] of [
   ["desktop", DESKTOP, false],

@@ -5,6 +5,20 @@ description: "Track the latest updates and improvements to the Traycer Host."
 rss: true
 ---
 
+<Update label="v2.0.0">
+Runs bots, connectors and sandboxes, and shares settings between computers. Update every computer you use. See [Updating from 1.x](/sandboxes-and-cloud/updating-from-1-x).
+
+* **Chats** - terminal agents become chats with their history. A chat written by 2.0 can't be opened by an older Host.
+* **Environments** - a computer can run Personal or a team's settings, so accounts, connectors, skills and variables follow you. See [Environments](/sandboxes-and-cloud/environments).
+* **Bots on other computers** - a bot can start a worker on another computer, or move there itself. See [Agent-to-Agent](/concepts/agent-to-agent).
+* **Kiro** - use separate Kiro accounts on one computer and choose one per chat. Kiro also shows effort and usage.
+* **Antigravity** - import earlier sessions, and send images and selected skills into a running turn.
+* **Auto mode** - Auto now also works in folders that aren't git repositories.
+* **Removed** - the setting that archived idle agents.
+
+See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/host-v2.0.0).
+</Update>
+
 <Update label="v1.5.4">
 Steadier Codex turns, more reliable file and artifact sync, lower resource use, and tighter privacy in logs.
 
@@ -24,7 +38,7 @@ See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/host-
 <Update label="v1.5.3">
 More control over Devin, a notice after out-of-memory restarts, and lower Host CPU use.
 
-* **Devin** - choose a thinking effort and Fast mode on Devin models that offer them, and [steer](/panels/agents/message-queue#steering-devin) a message into a running Devin turn on versions that support it. An outdated Devin model name falls back to the session's default instead of ending the turn.
+* **Devin** - choose a thinking effort and Fast mode on Devin models that offer them, and [steer](/bots/message-queue#steering-devin) a message into a running Devin turn on versions that support it. An outdated Devin model name falls back to the session's default instead of ending the turn.
 * **Switching folders** - a message that moves a chat to another folder during a running turn restarts the turn in the new folder instead of waiting behind it.
 * **Out-of-memory restarts** - if the Host restarted after running out of memory, Traycer says so once. This uses the exit record written by [CLI 1.5.3](/cli/changelog).
 * **Ultracode** - no false "request not sent" notice when Claude Code starts slowly or is an older 2.1.x version.
