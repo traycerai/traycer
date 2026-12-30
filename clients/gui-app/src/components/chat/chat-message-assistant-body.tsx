@@ -2359,7 +2359,7 @@ export function AssistantSegment({
       if (past?.kind === "waited")
         return (
           <WaitedEventsCard
-            blockId={sourceId(segment)}
+            blockId={segmentKey(segment)}
             waited={past}
             readAt={segment.startedAt}
           />

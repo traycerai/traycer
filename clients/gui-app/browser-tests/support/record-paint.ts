@@ -38,7 +38,7 @@ export async function open(
 ) {
   await page.goto(
     fixture("chat-scroll-model") +
-      "?line=windowed&turns=1&noDock=1&paint&view=" +
+      "?line=windowed&turns=1&dock=none&paint&view=" +
       (view === "focused" ? "bots" : view) +
       (legacy ? "&legacy" : "") +
       (options.paired ? "&paired" : "") +

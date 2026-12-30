@@ -168,7 +168,9 @@ function needsBlockOwner(
     if (parent.kind === "subagent") return false;
     id = parent.parentTaskId;
   }
-  return false;
+  // A chain of commands can reach a root without naming a worker.
+  // A non-null id here means the chain looped instead.
+  return id === null;
 }
 
 /** A listed parent decides ownership. Without one the bare child id
