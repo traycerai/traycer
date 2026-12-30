@@ -11,18 +11,23 @@ export interface SharedCommentComposerDraft {
 }
 
 export interface CommentEditDraft {
-  readonly commentId: string;
   /** `null` until something is typed: the box then shows the comment as it is. */
   readonly typed: WrittenEdit | null;
 }
 
+/**
+ * The open edit boxes, by their comment's id. Each comment has its own: what
+ * was typed for one is not lost to another's, nor to its comment's deletion.
+ */
+type OpenEdits = ReadonlyMap<string, CommentEditDraft>;
+
 interface ThreadDraft {
   readonly reply: JsonContent | null;
-  readonly edit: CommentEditDraft | null;
+  readonly edits: OpenEdits;
 }
 export const EMPTY_THREAD_DRAFT: ThreadDraft = {
   reply: null,
-  edit: null,
+  edits: new Map(),
 };
 export type ThreadDrafts = Readonly<Record<string, ThreadDraft | undefined>>;
 interface ThreadDraftState {
@@ -38,12 +43,16 @@ export function createThreadDraftStore(): ThreadDraftStore {
     update: (threadId, draft) =>
       set((state) => {
         const threads = { ...state.threads };
-        if (draft.reply === null && draft.edit === null)
+        if (draft.reply === null && draft.edits.size === 0)
           delete threads[threadId];
         else threads[threadId] = draft;
         return { threads };
       }),
   }));
+}
+
+export function withoutEdit(edits: OpenEdits, commentId: string): OpenEdits {
+  return new Map([...edits].filter(([id]) => id !== commentId));
 }
 
 /** Whose drafts they are, and which threads they are in. */

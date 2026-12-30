@@ -5,6 +5,7 @@ import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
+import { commentThreadReadPreflight } from "@/hooks/comments/use-epic-comment-threads";
 import {
   COMMENT_EDIT_FAILED,
   invalidateCommentThreads,
@@ -383,6 +384,7 @@ async function keepBackAfterAsking(
   const { epicId, artifactType, artifactId } = variables;
   let comment: ThreadComment | undefined;
   try {
+    commentThreadReadPreflight(epicId, null)();
     const { threads } = await client.request("epic.listCommentThreads", {
       epicId,
       artifactType,

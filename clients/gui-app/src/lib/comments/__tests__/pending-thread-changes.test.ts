@@ -636,6 +636,41 @@ describe("an edit checked against its comment before it is sent", () => {
     );
   });
 
+  it.each([
+    {
+      task: "a cloud task",
+      durabilityStatus: null,
+      outcome: "is not sent, and the computer is not asked",
+      asked: 0,
+      sent: 0,
+      left: { status: "failed", returned: false },
+    },
+    {
+      task: "a local task",
+      durabilityStatus: "local" as const,
+      outcome: "is sent after the computer is asked",
+      asked: 1,
+      sent: 1,
+      left: { status: "saving", returned: false },
+    },
+  ])(
+    "with the account no longer verified, an edit in $task $outcome",
+    async ({ durabilityStatus, asked, sent, left }) => {
+      const list = vi.fn(() => ({ threads: [listed] }));
+      session.list = list;
+      getOpenEpicRegistry()
+        .peek(SESSION_EPIC_ID)
+        ?.store.setState({ durabilityStatus });
+      useAuthStore.setState({ status: "unverified" });
+
+      await pressSave();
+
+      expect(list).toHaveBeenCalledTimes(asked);
+      expect(sends).toHaveLength(sent);
+      expect(outcomes()).toEqual([left]);
+    },
+  );
+
   it("is not sent while the list can't be read, and a Retry that reads it sends it", async () => {
     session.list = () => {
       throw new Error("the list could not be read");

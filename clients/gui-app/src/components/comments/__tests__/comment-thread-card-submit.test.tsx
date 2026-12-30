@@ -804,6 +804,66 @@ describe("<CommentThreadCard /> a comment changed while it is being edited", () 
     expect(edits).toHaveLength(0);
   });
 
+  it("goes on over an edit the list shows saved, until the comment changes again", async () => {
+    hostClient = poolHostClient;
+    unknownMethod = "epic.editComment";
+    const card = await renderCard(thread, false);
+    await saveEdit(" (pool edit)");
+    await waitFor(() => expect(composerEditors()).toHaveLength(2));
+
+    card.setThread(rewritten("original comment (pool edit)"));
+    const editor = composerEditorAt(0);
+    act(() => {
+      editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+      editor.commands.insertContent("!");
+    });
+
+    expect(editor.getText()).toBe("original comment (pool edit)!");
+    expect(changedNotice()).toBeNull();
+
+    card.setThread(rewritten("Use 20 units"));
+
+    expect(editor.getText()).toBe("original comment (pool edit)!");
+    expect(changedNotice()?.textContent).toContain("Use 20 units");
+  });
+
+  it("keeps each comment's typed text in its own box, and saves one without the other", async () => {
+    await renderExpandedCard(
+      {
+        ...thread,
+        comments: [
+          thread.comments[0],
+          { ...thread.comments[0], commentId: "comment-2" },
+        ],
+      },
+      false,
+    );
+    await chooseEdit(0);
+    typeOver(0, "First, edited");
+
+    await chooseEdit(1);
+    typeOver(1, "Second, edited");
+
+    // The two edit boxes, above the reply's.
+    expect(composerEditors().map((editor) => editor.getText())).toEqual([
+      "First, edited",
+      "Second, edited",
+      "",
+    ]);
+
+    fireEvent.click(screen.getAllByRole("button", { name: /^Save/ })[1]);
+
+    await waitFor(() => expect(edits).toHaveLength(1));
+    expect(editAt(0).request.commentId).toBe("comment-2");
+    expect(JSON.stringify(editAt(0).request.content)).toContain(
+      "Second, edited",
+    );
+    expect(composerEditors().map((editor) => editor.getText())).toEqual([
+      "First, edited",
+      "",
+    ]);
+  });
+
   it("shows no notice when the comment gets exactly the typed text", async () => {
     const card = await renderCard(thread, false);
     await chooseEdit(0);

@@ -9,7 +9,11 @@ import { discardPendingThreadChange } from "@/lib/comments/pending-thread-change
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { usePendingThreadChanges } from "@/stores/comments/pending-thread-change-store";
 import { ChangedCommentNotice } from "./changed-comment-notice";
-import { createThreadDraftStore, ThreadDraftContext } from "./thread-drafts";
+import {
+  createThreadDraftStore,
+  ThreadDraftContext,
+  withoutEdit,
+} from "./thread-drafts";
 
 /**
  * What was typed in the edit box of a comment that is not there any more, or
@@ -35,16 +39,19 @@ export function DeletedCommentEdits(props: {
     if (change.kind === "edit" && change.status === "failed")
       texts.set(change.variables.commentId, change.variables.content);
   for (const draft of Object.values(drafts))
-    if (draft?.edit?.typed)
-      texts.set(draft.edit.commentId, draft.edit.typed.content);
+    for (const [commentId, { typed }] of draft?.edits ?? [])
+      if (typed !== null) texts.set(commentId, typed.content);
 
   const discard = (commentId: string): void => {
     for (const change of changes)
       if (change.kind === "edit" && change.variables.commentId === commentId)
         discardPendingThreadChange(change);
     for (const [threadId, draft] of Object.entries(drafts))
-      if (draft?.edit?.commentId === commentId)
-        store.getState().update(threadId, { ...draft, edit: null });
+      if (draft?.edits.has(commentId))
+        store.getState().update(threadId, {
+          ...draft,
+          edits: withoutEdit(draft.edits, commentId),
+        });
   };
 
   return [...texts].map(([commentId, content]) => {

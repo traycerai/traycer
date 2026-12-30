@@ -468,40 +468,68 @@ describe("what is being typed, under a change around the panel", () => {
     await waitFor(() => expect(typed()).toEqual([""]));
   });
 
-  it.each([
-    { from: "with its whole thread", left: [] },
-    {
-      from: "from a thread that keeps another comment",
-      left: [threadOf([comment("comment-2", "Another one")])],
-    },
-  ])(
-    "shows the typed edit of a comment deleted $from, until Discard",
-    async ({ left }) => {
-      lane.threads = [
-        threadOf([
-          comment("comment-1", "Use 10 units"),
-          comment("comment-2", "Another one"),
-        ]),
-      ];
-      const view = await openThread("commented", "spec");
-      await chooseEdit();
-      typeOver(0, "Use 30 units");
-      expect(notice()).toBeNull();
+  /** Types an edit of the thread's first comment, of the two it has. */
+  async function editFirstOfTwo(): Promise<RenderResult> {
+    lane.threads = [
+      threadOf([
+        comment("comment-1", "Use 10 units"),
+        comment("comment-2", "Another one"),
+      ]),
+    ];
+    const view = await openThread("commented", "spec");
+    await chooseEdit();
+    typeOver(0, "Use 30 units");
+    expect(notice()).toBeNull();
+    return view;
+  }
 
-      listThreads(view, left, "spec");
+  async function discardDeletedEdit(): Promise<void> {
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Discard" }));
 
-      expect(notice()?.textContent).toContain(
-        "This comment was deleted while you were editing",
-      );
-      expect(notice()?.textContent).toContain("Use 30 units");
-      expect(screen.getByRole("button", { name: "Copy text" })).toBeTruthy();
+    expect(notice()).toBeNull();
+    expect(screen.queryByText("Use 30 units")).toBeNull();
+  }
 
-      await userEvent
-        .setup()
-        .click(screen.getByRole("button", { name: "Discard" }));
+  it("shows the typed edit of a comment deleted with its whole thread, until Discard", async () => {
+    const view = await editFirstOfTwo();
 
-      expect(notice()).toBeNull();
-      expect(screen.queryByText("Use 30 units")).toBeNull();
-    },
-  );
+    listThreads(view, [], "spec");
+
+    expect(notice()?.textContent).toContain(
+      "This comment was deleted while you were editing",
+    );
+    expect(notice()?.textContent).toContain("Use 30 units");
+    expect(screen.getByRole("button", { name: "Copy text" })).toBeTruthy();
+
+    await discardDeletedEdit();
+  });
+
+  it("keeps a deleted comment's typed edit while the thread's other comment is edited", async () => {
+    const view = await editFirstOfTwo();
+    listThreads(
+      view,
+      [threadOf([comment("comment-2", "Another one")])],
+      "spec",
+    );
+    expect(notice()?.textContent).toContain("Use 30 units");
+
+    await chooseEdit();
+    typeOver(0, "Another one, edited");
+    expect(notice()?.textContent).toContain("Use 30 units");
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Cancel" }));
+    expect(composerEditors()).toHaveLength(1);
+    expect(notice()?.textContent).toContain("Use 30 units");
+
+    pressChip("commented", "index.md");
+    expect(composerEditors()).toHaveLength(0);
+    await pressThread();
+    expect(notice()?.textContent).toContain("Use 30 units");
+
+    await discardDeletedEdit();
+  });
 });

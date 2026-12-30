@@ -14,6 +14,7 @@ import {
   createThreadDraftStore,
   ThreadDraftContext,
   EMPTY_THREAD_DRAFT,
+  withoutEdit,
   type CommentEditDraft,
 } from "./thread-drafts";
 import { MoreHorizontal, CheckCircle2, RotateCcw, Trash2 } from "lucide-react";
@@ -82,7 +83,7 @@ import "@/lib/composer/tiptap-json-content";
 
 function useThreadDraft(
   threadId: string,
-  returnedEdit: PendingThreadChange | undefined,
+  changes: readonly PendingThreadChange[],
 ) {
   const [own] = useState(createThreadDraftStore);
   const store = useContext(ThreadDraftContext) ?? own;
@@ -90,22 +91,22 @@ function useThreadDraft(
     store,
     ({ threads }) => threads[threadId] ?? EMPTY_THREAD_DRAFT,
   );
-  const isEditOpen = draft.edit !== null;
   useEffect(() => {
-    if (isEditOpen || returnedEdit?.kind !== "edit") return;
     const { threads, update } = store.getState();
     const current = threads[threadId] ?? EMPTY_THREAD_DRAFT;
-    // The other card may have taken the draft before this effect runs.
-    if (current.edit !== null) return;
-    const { variables, listed } = returnedEdit;
-    update(threadId, {
-      ...current,
-      edit: {
-        commentId: variables.commentId,
-        typed: { content: variables.content, over: listed.content },
-      },
-    });
-  }, [returnedEdit, isEditOpen, store, threadId]);
+    const edits = new Map(current.edits);
+    for (const change of changes) {
+      if (change.kind !== "edit" || !change.returned) continue;
+      const { variables, listed } = change;
+      // The other card may have taken it, and typed on, before this runs.
+      if (!edits.has(variables.commentId))
+        edits.set(variables.commentId, {
+          typed: { content: variables.content, over: listed.content },
+        });
+    }
+    if (edits.size > current.edits.size)
+      update(threadId, { ...current, edits });
+  }, [changes, store, threadId]);
   return { store, draft };
 }
 
@@ -186,13 +187,7 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
   const changes = usePendingThreadChanges(epicId, artifactId).filter(
     ({ variables }) => variables.threadId === thread.threadId,
   );
-  const returnedEdit = changes.find(
-    (change) => change.kind === "edit" && change.returned,
-  );
-  const { store: draftStore, draft } = useThreadDraft(
-    thread.threadId,
-    returnedEdit,
-  );
+  const { store: draftStore, draft } = useThreadDraft(thread.threadId, changes);
   // Read as it is used: what was typed since the last render is in it too.
   const draftNow = () =>
     draftStore.getState().threads[thread.threadId] ?? EMPTY_THREAD_DRAFT;
@@ -200,6 +195,12 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
     draftStore
       .getState()
       .update(thread.threadId, { ...draftNow(), ...changed });
+  const openEdit = (commentId: string, typed: WrittenEdit | null): void =>
+    updateDraft({
+      edits: new Map(draftNow().edits).set(commentId, { typed }),
+    });
+  const closeEdit = (commentId: string): void =>
+    updateDraft({ edits: withoutEdit(draftNow().edits, commentId) });
   const saveChange: SaveThreadChange = (change) => {
     switch (change.kind) {
       case "reply":
@@ -359,10 +360,11 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
         >
           <ul className="flex flex-col gap-3">
             {thread.comments.map((comment) => {
-              const change = pendingChangeOfComment(changes, comment.commentId);
+              const { commentId } = comment;
+              const change = pendingChangeOfComment(changes, commentId);
               return (
                 <CommentEntry
-                  key={comment.commentId}
+                  key={commentId}
                   comment={comment}
                   epicId={epicId}
                   hostClient={hostClient}
@@ -372,27 +374,19 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
                   }
                   writesBlocked={writesBlocked}
                   change={change}
-                  edit={
-                    draft.edit?.commentId === comment.commentId
-                      ? draft.edit
-                      : null
-                  }
-                  onStartEdit={() =>
-                    updateDraft({
-                      edit: { commentId: comment.commentId, typed: null },
-                    })
-                  }
+                  edit={draft.edits.get(commentId) ?? null}
+                  onStartEdit={() => openEdit(commentId, null)}
                   onTypeEdit={(typed) => {
-                    const { commentId } = comment;
-                    if (draftNow().edit?.commentId === commentId)
-                      updateDraft({ edit: { commentId, typed } });
+                    if (draftNow().edits.has(commentId))
+                      openEdit(commentId, typed);
                   }}
                   onCancelEdit={() => {
                     discardReturnedEdit(change);
-                    updateDraft({ edit: null });
+                    closeEdit(commentId);
                   }}
                   onSubmitEdit={(content) => {
-                    const typed = draftNow().edit?.typed ?? null;
+                    const typed =
+                      draftNow().edits.get(commentId)?.typed ?? null;
                     discardReturnedEdit(change);
                     // An untouched box has nothing to save.
                     if (typed !== null)
@@ -402,13 +396,13 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
                           artifactType,
                           artifactId,
                           threadId: thread.threadId,
-                          commentId: comment.commentId,
+                          commentId,
                           content,
                         },
                         comment,
                         saveChange,
                       );
-                    updateDraft({ edit: null });
+                    closeEdit(commentId);
                   }}
                   onDelete={() => {
                     deleteCommentMutation.mutate({
@@ -416,7 +410,7 @@ export function CommentThreadCard(props: CommentThreadCardProps) {
                       artifactType,
                       artifactId,
                       threadId: thread.threadId,
-                      commentId: comment.commentId,
+                      commentId,
                     });
                   }}
                   onRetryChange={(failed) =>
@@ -701,8 +695,13 @@ function CommentEditBox({
           content: typed?.content ?? content,
           dirty: typed !== null,
           pending: false,
+          // Where the comment has what was typed so far, as after a save whose
+          // answer was lost, typing goes on over the comment as it is.
           onChange: (next) =>
-            onTypeEdit({ content: next, over: typed?.over ?? content }),
+            onTypeEdit({
+              content: next,
+              over: typed === null || newer === null ? content : typed.over,
+            }),
         }}
         placeholder="Edit comment…"
         focusOnMount={false}
