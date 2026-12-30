@@ -5,7 +5,7 @@ import {
   CourierButtonsFitContext,
 } from "@/components/courier/use-courier-action-room";
 import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
-import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { useReadingWidthStyle, useRegionValues } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 
 /** How much further in the person's messages end (`COURIER_DOTS_INSET`). */
@@ -27,7 +27,8 @@ export function CourierActionRoom(props: {
 }): ReactNode {
   const { marksAtRight } = props;
   const touch = useCourierTouchLine();
-  const measured = props.enabled && !touch;
+  const { position } = useRegionValues("messageButtons");
+  const measured = props.enabled && !touch && position === "beside";
   const readingWidth = useReadingWidthStyle();
   const listRef = useRef<HTMLDivElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
@@ -37,6 +38,7 @@ export function CourierActionRoom(props: {
     const column = columnRef.current;
     if (list === null || column === null) return;
     const transcript = list.closest<HTMLElement>("[data-chat-transcript]");
+    transcript?.style.setProperty("--courier-action-clip", "9rem");
     const measure = (): void => {
       // A conversation that is not laid out keeps its last answer.
       if (list.clientWidth === 0) return;
@@ -57,6 +59,7 @@ export function CourierActionRoom(props: {
     return () => {
       observer.disconnect();
       transcript?.style.removeProperty(DOTS_INSET);
+      transcript?.style.removeProperty("--courier-action-clip");
     };
   }, [marksAtRight, measured]);
   return (

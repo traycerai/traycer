@@ -6,6 +6,7 @@ import { ChatMessage } from "@/components/chat/chat-message";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { formatCount } from "@/lib/format-count";
+import { useRegionValues } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import { A2AOpenStoreProvider } from "@/stores/chats/a2a-open-store";
 import { useActivityGroupStoreFromContext } from "@/stores/chats/activity-group-open-store-context";
@@ -163,6 +164,7 @@ export function OutsideActivityView(props: {
   readonly onDemand: HoldRows;
 }): ReactNode {
   const { node, onFilter, onDemand } = props;
+  const beside = useRegionValues("messageButtons").position === "beside";
   const hold = useMemo(() => activityTabDemand(onDemand), [onDemand]);
   const line = useMemo(
     () => atPlace(props.line, node.place),
@@ -233,13 +235,12 @@ export function OutsideActivityView(props: {
         <ChatOpenStoreScopeProvider value={instanceId}>
           <ChatFindForceStoreProvider tileInstanceId={instanceId}>
             <A2AOpenStoreProvider store={null}>
-              {/* A message can be as wide as the list, with no free room at its
-                  right, so its actions are behind the three dots, and what
-                  reaches the list's edge makes the room they take. */}
-              <CourierButtonsFitContext value={false}>
+              {/* Only Beside needs room for three dots at the list’s edge. */}
+              <CourierButtonsFitContext value={!beside}>
                 <div
                   className={cn(
-                    "mx-4 mb-4 @3xl:mx-10 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-foreground/3 p-2 md:pointer-fine:[--courier-dots-inset:2.375rem]",
+                    "mx-4 mb-4 @3xl:mx-10 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-foreground/3 p-2",
+                    beside && "md:pointer-fine:[--courier-dots-inset:2.375rem]",
                     !showFilters && "mt-3",
                   )}
                 >
