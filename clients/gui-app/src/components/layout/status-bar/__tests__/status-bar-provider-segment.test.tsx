@@ -791,9 +791,10 @@ describe("<StatusBarProviderSegment /> states", () => {
       </TooltipProvider>,
     );
     expect(screen.queryByTestId("status-bar-provider-cold-track")).toBeNull();
+    // Motion starts a fade at 0.001, so that Chrome paints before it animates.
     expect(
       screen.getByTestId("status-bar-provider-reading").style.opacity,
-    ).toBe("0");
+    ).toBe("0.001");
   });
 });
 
