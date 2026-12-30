@@ -226,7 +226,7 @@ function teamRow(environmentId: string, label: string) {
 }
 
 /** The Mac's `environment.status`: its own settings when Local. */
-function macStatus(sharingGeneration: number | null) {
+export function macStatus(sharingGeneration: number | null) {
   const planes = machine.place.kind === "local" ? "local" : "moved";
   return environmentStatusFixture({
     principal:

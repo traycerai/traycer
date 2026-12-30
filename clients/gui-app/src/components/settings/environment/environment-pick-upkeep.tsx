@@ -1,5 +1,6 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import type { EnvironmentStatusResponseV11 } from "@traycer/protocol/host/environment-schemas";
 import type { EnvironmentHostSummaries } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   useEnvironmentPickerModel,
@@ -25,7 +26,7 @@ import {
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import type { HostRpcRegistry } from "@/lib/host";
-import { queryKeys } from "@/lib/query-keys";
+import { hostQueryKeys, queryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   currentConfirmedMove,
@@ -125,28 +126,14 @@ export function MovedPickCarry(props: {
   return null;
 }
 
-/** A cached row can outlive a failed read or invalidation during a move. */
 function settledPlacement(
   hostId: string,
   model: Pick<EnvironmentPickerStatusModel, "picker" | "statuses">,
-  client: QueryClient,
 ): "personal" | "local" | "team" | null {
   const status = model.statuses.get(hostId);
   if (
     !status ||
     ("moveDestination" in status && status.moveDestination !== null)
-  )
-    return null;
-  const read = client.getQueryState(
-    queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
-      hostId,
-      "environment.status",
-      {},
-    ),
-  );
-  if (
-    read &&
-    (read.status !== "success" || read.isInvalidated || read.data !== status)
   )
     return null;
   if (status.principal?.kind === "team") return "team";
@@ -163,7 +150,23 @@ function settledPlacement(
  * replaces the rail list.
  */
 export function EnvironmentPickUpkeep(): ReactNode {
-  const queryClient = useQueryClient();
+  const client = useQueryClient();
+  // The picker can start a read before the persistence bridge restores the
+  // choice. Join that read, but never accept one that predates this page.
+  const [priorReads] = useState(() => {
+    const pending = new WeakSet<Promise<unknown>>();
+    for (const query of client.getQueryCache().findAll({
+      predicate: (query) =>
+        query.state.fetchStatus !== "idle" &&
+        hostQueryKeys.matchesMethodOnAnyHost(
+          query.queryKey,
+          "environment.status",
+        ),
+    })) {
+      if (query.promise) pending.add(query.promise);
+    }
+    return pending;
+  });
   const { moved, picker, statuses, personalReady } = useEnvironmentPickerModel(
     useHostScopeFor(WINDOW_HOST_SELECTION),
   );
@@ -190,27 +193,13 @@ export function EnvironmentPickUpkeep(): ReactNode {
   useEffect(() => {
     if (!listsResolved || listsFailed) return;
     const listed = new Set(hosts.map((host) => host.hostId));
-    const removed = Object.entries(chosen).filter(([key, host]) => {
-      if (
-        host === undefined ||
-        key === editing ||
-        (key === pickEnvironment && host.hostId === confirmed?.hostId)
-      )
-        return false;
-      const { hostId } = host;
-      if (!listed.has(hostId)) return true;
-      const personal = key === environmentPickValue(PERSONAL_PICK);
-      if (!personalReady || (!personal && key !== `local:${hostId}`))
-        return false;
-      const placement = settledPlacement(
-        hostId,
-        { picker, statuses },
-        queryClient,
-      );
-      return (
-        placement !== null && placement !== (personal ? "personal" : "local")
-      );
-    });
+    const removed = Object.entries(chosen).filter(
+      ([key, host]) =>
+        key !== editing &&
+        host !== undefined &&
+        !listed.has(host.hostId) &&
+        !(key === pickEnvironment && host.hostId === confirmed?.hostId),
+    );
     if (removed.length === 0) return;
     // These lists judge this account's choices, as they stood when rendered:
     // a choice made since, or another account's, is not theirs to drop.
@@ -233,10 +222,6 @@ export function EnvironmentPickUpkeep(): ReactNode {
     hosts,
     listsResolved,
     listsFailed,
-    personalReady,
-    picker,
-    statuses,
-    queryClient,
     chosen,
     userId,
     editing,
@@ -246,6 +231,35 @@ export function EnvironmentPickUpkeep(): ReactNode {
   const configuration = configurationOf(pick);
   return (
     <>
+      {Object.entries(chosen).map(([environment, host]) => {
+        if (
+          host === undefined ||
+          environment === editing ||
+          (environment === pickEnvironment && host.hostId === confirmed?.hostId)
+        )
+          return null;
+        const { hostId } = host;
+        const personal = environment === environmentPickValue(PERSONAL_PICK);
+        if (!personal && environment !== `local:${hostId}`) return null;
+        const placement = settledPlacement(hostId, { picker, statuses });
+        const conflict =
+          placement !== null &&
+          placement !== (personal ? "personal" : "local") &&
+          personalReady &&
+          listsResolved &&
+          !listsFailed &&
+          hosts.some((host) => host.hostId === hostId);
+        return (
+          <PlacementUpkeep
+            key={JSON.stringify([userId, environment, hostId])}
+            environment={environment}
+            hostId={hostId}
+            conflict={conflict}
+            priorReads={priorReads}
+            status={statuses.get(hostId)}
+          />
+        );
+      })}
       {pick.kind === "personal" && local !== undefined ? (
         <FollowLocalEditor host={local} />
       ) : null}
@@ -266,6 +280,102 @@ export function EnvironmentPickUpkeep(): ReactNode {
       ) : null}
     </>
   );
+}
+
+/** Only an actual read can confirm a departure, even if it returns identical data. */
+function watchAnswers<T>(
+  client: QueryClient,
+  entryHash: string,
+  accept: (answer: T) => void,
+): () => void {
+  const cache = client.getQueryCache();
+  const asked = cache.get(entryHash)?.state.dataUpdateCount ?? 0;
+  return cache.subscribe((event) => {
+    if (
+      event.query.queryHash !== entryHash ||
+      event.type !== "updated" ||
+      event.action.type !== "success" ||
+      event.action.manual === true ||
+      event.query.state.dataUpdateCount <= asked
+    )
+      return;
+    const answer = cache.get<T>(entryHash)?.state.data;
+    if (answer !== undefined) accept(answer);
+  });
+}
+
+function dropChoice(
+  userId: string | null,
+  environment: string,
+  hostId: string,
+): void {
+  if ((useAuthStore.getState().contextMetadata?.userId ?? null) !== userId)
+    return;
+  useSettingsHostScopeStore.setState((state) => {
+    if (
+      state.editing === environment ||
+      state.hostByEnvironment[environment]?.hostId !== hostId
+    )
+      return state;
+    const hostByEnvironment = { ...state.hostByEnvironment };
+    delete hostByEnvironment[environment];
+    return { hostByEnvironment };
+  });
+}
+
+/** A cached contradiction asks for confirmation. Only the answer the picker
+ * is showing can release this account's choice. */
+function PlacementUpkeep({
+  hostId,
+  environment,
+  conflict,
+  priorReads,
+  status,
+}: {
+  readonly hostId: string;
+  readonly environment: string;
+  readonly conflict: boolean;
+  readonly priorReads: WeakSet<Promise<unknown>>;
+  readonly status: EnvironmentStatusResponseV11 | null | undefined;
+}): ReactNode {
+  const client = useQueryClient();
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const [entry] = useState(() => {
+    const queryKey = queryKeys.hostMethod<
+      HostRpcRegistry,
+      "environment.status"
+    >(hostId, "environment.status", {});
+    const { queryHash } = client.defaultQueryOptions({ queryKey });
+    const predatesPage = () => {
+      const request = client.getQueryCache().get(queryHash)?.promise;
+      return request !== undefined && priorReads.has(request);
+    };
+    return { queryKey, queryHash, predatesPage };
+  });
+  const [answer, setAnswer] = useState<EnvironmentStatusResponseV11>();
+  useEffect(
+    () =>
+      watchAnswers<EnvironmentStatusResponseV11>(
+        client,
+        entry.queryHash,
+        (next) => {
+          if (!entry.predatesPage()) setAnswer(next);
+        },
+      ),
+    [client, entry],
+  );
+  useEffect(() => {
+    if (!conflict || answer !== undefined) return;
+    void client.refetchQueries(
+      { queryKey: entry.queryKey, exact: true },
+      { cancelRefetch: entry.predatesPage() },
+    );
+  }, [client, conflict, answer, entry]);
+  useEffect(() => {
+    if (conflict && answer !== undefined && answer === status)
+      dropChoice(userId, environment, hostId);
+  }, [answer, status, conflict, userId, environment, hostId]);
+  return null;
 }
 
 /**
@@ -291,36 +401,14 @@ function LeftConfigurationUpkeep(props: {
     // Cancelled and sampled in one step: nothing is in flight at the sample,
     // so a later success can only come from the read asked below.
     void cache.get(entryHash)?.cancel({ revert: true });
-    const asked = cache.get(entryHash)?.state.dataUpdateCount ?? 0;
-    const watching = cache.subscribe((event) => {
-      if (
-        event.query.queryHash !== entryHash ||
-        event.type !== "updated" ||
-        event.action.type !== "success" ||
-        event.action.manual === true ||
-        event.query.state.dataUpdateCount <= asked
-      )
-        return;
-      const answer = cache.get<EnvironmentHostSummaries>(entryHash)?.state.data;
-      if (
-        answer === undefined ||
-        answer.hosts.some((row) => row.hostId === hostId)
-      )
-        return;
-      // This answer judges this account's choice as it stands now.
-      if ((useAuthStore.getState().contextMetadata?.userId ?? null) !== userId)
-        return;
-      useSettingsHostScopeStore.setState((state) => {
-        if (
-          state.editing === environment ||
-          state.hostByEnvironment[environment]?.hostId !== hostId
-        )
-          return state;
-        const hostByEnvironment = { ...state.hostByEnvironment };
-        delete hostByEnvironment[environment];
-        return { hostByEnvironment };
-      });
-    });
+    const watching = watchAnswers<EnvironmentHostSummaries>(
+      queryClient,
+      entryHash,
+      (answer) => {
+        if (!answer.hosts.some((row) => row.hostId === hostId))
+          dropChoice(userId, environment, hostId);
+      },
+    );
     retry();
     return watching;
   }, [entryHash, queryClient, retry, userId, environment, hostId]);

@@ -768,6 +768,19 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
   });
 });
 
+function readStatus(client: QueryClient, hostId: string): Promise<void> {
+  return act(async () => {
+    await client.fetchQuery({
+      queryKey: queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
+        hostId,
+        "environment.status",
+        {},
+      ),
+      queryFn: () => reads.statuses.get(hostId) ?? null,
+    });
+  });
+}
+
 const macShown = { hostId: "mac", name: "MacBook Pro" } as const;
 const shownUnderPersonal = () =>
   useSettingsHostScopeStore.getState().hostByEnvironment["personal"];
@@ -795,9 +808,11 @@ describe("the saved Personal computer", () => {
     ],
   ] as const)(
     "drops its choice when another window moves it to %s",
-    (_, status) => {
+    async (_, status) => {
       answer("mac", status, V11);
-      renderPicker("mac");
+      const { client } = renderPicker("mac");
+      expect(shownUnderPersonal()).toEqual(macShown);
+      await readStatus(client, "mac");
       expect(shownUnderPersonal()).toBeUndefined();
       expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
         PERSONAL_PICK,
@@ -836,10 +851,11 @@ describe("the saved Personal computer", () => {
     expect(shownUnderPersonal()).toEqual(macShown);
   });
 
-  it("holds the choice through a failed Personal list read until it recovers", () => {
+  it("holds the choice through a failed Personal list read until it recovers", async () => {
     answer("mac", local, V11);
     runningOn([], { readFailed: true });
     const view = renderPicker("mac");
+    await readStatus(view.client, "mac");
     expect(shownUnderPersonal()).toEqual(macShown);
     runningOn([], {});
     view.rerender(pickerElement("mac"));
@@ -866,7 +882,7 @@ describe("a Local pick whose computer moved to Personal", () => {
     view.rerender(pickerElement(windowHostId));
   }
 
-  it("turns the pick into Personal and shows the computer there, replacing an earlier choice", () => {
+  it("turns the pick into Personal and shows the computer there, replacing an earlier choice", async () => {
     answer("old", awaiting, V11);
     useSettingsEnvironmentPickStore.setState({ pick: oldLocal });
     useSettingsHostScopeStore.setState({
@@ -877,6 +893,7 @@ describe("a Local pick whose computer moved to Personal", () => {
     expect(shownUnderPersonal()).toEqual(macShown);
 
     movesOldToPersonal(view, "mac");
+    await readStatus(view.client, "old");
 
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
       PERSONAL_PICK,

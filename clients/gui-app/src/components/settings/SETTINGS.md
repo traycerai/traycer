@@ -2079,8 +2079,11 @@ again; a pending entry's request is never displaced by that choice.
 When a computer leaves Personal but the account still lists it, Personal
 keeps its name and Forget control until its status confirms a move elsewhere.
 When the lists and status confirm a move, Settings drops the old Personal
-or Local choice across pages. A missing or failed status alone cannot
-establish a move. Loading or failed membership selects nothing. On a team
+or Local choice across pages. A conflicting cached status prompts one
+read, joining a request the page already started. Only a successful answer
+can confirm the move, even when it repeats the cached status. A failed or
+unanswered read leaves the choice in place.
+Loading or failed membership selects nothing. On a team
 the selection is never vanished and never replaced by another member while
 unconfirmed: the page holds ("connecting", or the lists-failed notice with
 Retry when the team's list cannot be read) until the team's list, asked again,
