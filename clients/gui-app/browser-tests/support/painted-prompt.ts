@@ -9,6 +9,29 @@ declare global {
 /** Read the prompt alone, without the sender, timestamp or queue controls. */
 export async function installPromptReader(page: Page): Promise<void> {
   await page.evaluate(() => {
+    function isClipped(parent: Element, box: DOMRect): boolean {
+      // Both the preview scroller and the queue can clip text inside the viewport.
+      for (
+        let ancestor: Element | null = parent;
+        ancestor;
+        ancestor = ancestor.parentElement
+      ) {
+        const { overflowX, overflowY } = getComputedStyle(ancestor);
+        if (overflowX === "visible" && overflowY === "visible") continue;
+        const bounds = ancestor.getBoundingClientRect();
+        const left = bounds.left + ancestor.clientLeft;
+        const top = bounds.top + ancestor.clientTop;
+        if (
+          (overflowX !== "visible" &&
+            (box.left < left || box.right > left + ancestor.clientWidth)) ||
+          (overflowY !== "visible" &&
+            (box.top < top || box.bottom > top + ancestor.clientHeight))
+        )
+          return true;
+      }
+      return false;
+    }
+
     window.__paintedPrompt = (row) => {
       const contents = row.querySelectorAll(
         '[data-chat-find-unit$=":content"], [data-testid="queued-message-content-preview"]',
@@ -45,6 +68,7 @@ export async function installPromptReader(page: Page): Promise<void> {
           box.right > innerWidth
         )
           return null;
+        if (isClipped(parent, box)) return null;
       }
       return text.replace(/\s+/g, " ").trim();
     };
