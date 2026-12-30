@@ -1,3 +1,6 @@
+import { CHAT_SUBSCRIBE_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import type { RecordKey } from "@traycer/protocol/host/agent/gui/subscribe-records";
+import type { TaggedLedgerEntry, TurnReduction } from "./turn-records";
 import {
   TRANSCRIPT_RANGE_HELD_RECORDS_MAX,
   TRANSCRIPT_HELD_RECORD_ID_MAX_CHARS,
@@ -66,11 +69,59 @@ export interface PinnedRecords {
  */
 export interface RangeDeclaration extends PinnedRecords {
   readonly line: number;
-  readonly copies: ReadonlyMap<string, HeldCopy>;
+  readonly copies: ReadonlyMap<
+    string,
+    HeldCopy & { readonly entry?: TaggedLedgerEntry }
+  >;
 }
 
 export function heldRecordKey(kind: RecordKind, id: string): string {
   return `${kind}:${id}`;
+}
+
+export function recordKey({ kind, id }: RecordKey): string {
+  return heldRecordKey(kind, id);
+}
+
+/** Pin immutable selections at send time. A staged replacement wins over
+ * the old picture. Reconnect may have only the latter until the first check. */
+export function declareTurnRecords(
+  state: TurnReduction,
+  turnIds: ReadonlySet<string>,
+): RangeDeclaration | null {
+  const copies = new Map<
+    string,
+    HeldCopy & { readonly entry: TaggedLedgerEntry }
+  >();
+  const { published } = state.publication;
+  for (const turn of turnIds) {
+    const target = state.targets.get(turn);
+    const drawn = published.get(turn);
+    for (const selection of [target, drawn]) {
+      if (!selection) continue;
+      for (const entry of selection.entries()) {
+        const { record, bytes, tag } = entry;
+        // The opening can be drawn before any tag has been proved.
+        if (!tag) continue;
+        const body =
+          "role" in record
+            ? { kind: "message" as const, id: record.messageId, record }
+            : { kind: "event" as const, id: record.eventId, record };
+        const key = heldRecordKey(body.kind, body.id);
+        if (
+          !body.id.length ||
+          body.id.length > TRANSCRIPT_HELD_RECORD_ID_MAX_CHARS ||
+          copies.has(key)
+        )
+          continue;
+        copies.set(key, { ...body, entry, bytes, tag, turn });
+        if (copies.size === TRANSCRIPT_RANGE_HELD_RECORDS_MAX)
+          return { line: CHAT_SUBSCRIBE_RECORDS_MINOR, copies };
+      }
+      if (target === drawn) break;
+    }
+  }
+  return copies.size ? { line: CHAT_SUBSCRIBE_RECORDS_MINOR, copies } : null;
 }
 
 /** Every record a complete answer carries, tagged or not. */

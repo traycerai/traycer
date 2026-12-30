@@ -1,15 +1,26 @@
+import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { toast } from "sonner";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { subscribeToRegisteredEpics } from "@/lib/registries/subscribe-to-registered-epics";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
-import type {
-  EditCommentVariables,
-  ReplyCommentVariables,
-  ResolveCommentThreadVariables,
+import { commentThreadReadPreflight } from "@/hooks/comments/use-epic-comment-threads";
+import {
+  COMMENT_EDIT_FAILED,
+  invalidateCommentThreads,
+  type EditCommentVariables,
+  type ReplyCommentVariables,
+  type ResolveCommentThreadVariables,
 } from "@/hooks/comments/use-comment-thread-mutations";
+import type { HostRpcRegistry } from "@/lib/host";
+import { queryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import {
+  getEpicSessionHandleHostClient,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import {
   bindCommentOrigin,
   captureCommentOrigin,
@@ -28,10 +39,15 @@ import {
   type PendingThreadChange,
   type PendingThreadChangeStatus,
 } from "@/stores/comments/pending-thread-change-store";
-import { LAST_LIST_REFRESH_AT_MS } from "./pending-comment-sender";
+import { newerCommentText } from "./newer-comment-text";
+import {
+  LAST_LIST_REFRESH_AT_MS,
+  livePushedThreads,
+} from "./pending-comment-sender";
 
 type ThreadComment = CommentThreadWire["comments"][number];
 type PendingReply = Extract<PendingThreadChange, { kind: "reply" }>;
+type PendingEdit = Extract<PendingThreadChange, { kind: "edit" }>;
 
 /** The session `variables` was pressed in; bound at the first call. */
 const pressedIn = (variables: PendingThreadChange["variables"]) =>
@@ -73,10 +89,7 @@ function withChanges(
   changes: readonly PendingThreadChange[],
 ): CommentThreadWire {
   let { resolved } = thread;
-  const edits = new Map<
-    string,
-    Extract<PendingThreadChange, { kind: "edit" }>
-  >();
+  const edits = new Map<string, PendingEdit>();
   const replies: ThreadComment[] = [];
   for (const change of changes) {
     if (change.kind === "resolve") resolved = change.variables.resolved;
@@ -88,9 +101,11 @@ function withChanges(
   const comments = thread.comments.map((comment) => {
     const edit = edits.get(comment.commentId);
     // A comment the list changed since is the list's: it has the edit, or a
-    // later one. A failed edit is nowhere else, so it stays.
+    // later one. A failed edit is nowhere else, so it stays, unless it is back
+    // in its edit box.
     return edit === undefined ||
-      (edit.status !== "failed" && comment.updatedAt !== edit.listedUpdatedAt)
+      edit.returned ||
+      (edit.status !== "failed" && comment.updatedAt !== edit.listed.updatedAt)
       ? comment
       : {
           ...comment,
@@ -138,7 +153,7 @@ function isListed(
   const comment = thread.comments.find(
     ({ commentId }) => commentId === change.variables.commentId,
   );
-  return comment?.updatedAt !== change.listedUpdatedAt;
+  return comment?.updatedAt !== change.listed.updatedAt;
 }
 
 /**
@@ -302,6 +317,118 @@ function handleThreadWriteFailure(
   return false;
 }
 
+function failEdit(change: PendingEdit, returned: boolean): void {
+  if (!isPending(change)) return;
+  setStatus(change, "failed", returned);
+  toast.error(COMMENT_EDIT_FAILED);
+}
+
+/** Whether the edit would replace anything but the text the person saw. */
+function isOvertaken(
+  { variables, listed }: PendingEdit,
+  comment: ThreadComment | undefined,
+): boolean {
+  const edit = { content: variables.content, over: listed.content };
+  return (
+    comment === undefined || newerCommentText(edit, comment.content) !== null
+  );
+}
+
+function commentIn(
+  threads: readonly CommentThreadWire[],
+  { threadId, commentId }: EditCommentVariables,
+): ThreadComment | undefined {
+  return threads
+    .find((thread) => thread.threadId === threadId)
+    ?.comments.find((comment) => comment.commentId === commentId);
+}
+
+/**
+ * Keeps back an edit whose comment was changed or deleted since the person saw
+ * it, as the server takes any. A changed one puts the edit back in its box,
+ * which shows the newer text. Of a deleted one, the comments panel has the text.
+ */
+function keepBackOvertakenEdit(change: PendingEdit): boolean {
+  const { epicId, artifactId } = change.variables;
+  const pushed = livePushedThreads(epicId, artifactId);
+  if (pushed === null) return false;
+  const comment = commentIn(pushed, change.variables);
+  if (!isOvertaken(change, comment)) return false;
+  failEdit(change, comment !== undefined);
+  return true;
+}
+
+interface AskedEdit {
+  readonly change: PendingEdit;
+  readonly client: HostClient<HostRpcRegistry>;
+}
+
+/** The edit with the computer to ask for the list, where none is pushed. */
+function clientToAsk(change: PendingEdit): AskedEdit | null {
+  const { epicId, artifactId } = change.variables;
+  const handle = getOpenEpicRegistry().peek(epicId);
+  if (handle === null || livePushedThreads(epicId, artifactId) !== null)
+    return null;
+  const client = getEpicSessionHandleHostClient(handle);
+  return client === null ? null : { change, client };
+}
+
+/**
+ * {@link keepBackOvertakenEdit} by the list as that computer has it now. Also
+ * `true` for an edit that was dropped while it answered.
+ */
+async function keepBackAfterAsking(
+  { change, client }: AskedEdit,
+  origin: CommentWriteOrigin,
+): Promise<boolean> {
+  const { variables } = change;
+  const { epicId, artifactType, artifactId } = variables;
+  const request = () => {
+    commentThreadReadPreflight(epicId, null)();
+    return client.request("epic.listCommentThreads", {
+      epicId,
+      artifactType,
+      artifactId,
+    });
+  };
+  let comment: ThreadComment | undefined;
+  try {
+    const { threads } = await queryClient.fetchQuery({
+      // A key of its own: the read of the list on screen can have begun before
+      // the press, and other writes cancel it.
+      queryKey: [
+        ...hostQueryKeys.methodScope(
+          client.getActiveHostId(),
+          "epic.listCommentThreads",
+        ),
+        "before-edit",
+        change.id,
+      ],
+      queryFn: request,
+      staleTime: 0,
+      gcTime: 0,
+      retry: false,
+    });
+    comment = commentIn(threads, variables);
+  } catch {
+    failEdit(change, !commentOriginStands(origin));
+    return true;
+  }
+  if (!isOvertaken(change, comment)) return !isPending(change);
+  // The list on screen is older than this one.
+  await invalidateCommentThreads(
+    queryClient,
+    {
+      hostId: client.getActiveHostId(),
+      viewerUserId: useAuthStore.getState().contextMetadata?.userId ?? "",
+    },
+    variables,
+    false,
+  );
+  failEdit(change, comment !== undefined);
+  return true;
+}
+
 function send(change: PendingThreadChange, save: SaveThreadChange): void {
   const { variables } = change;
   const origin = pressedIn(variables);
@@ -323,6 +450,10 @@ function send(change: PendingThreadChange, save: SaveThreadChange): void {
           await waitForThreadStanding(change);
           if (!isPending(change)) return;
         }
+        if (change.kind === "edit" && keepBackOvertakenEdit(change)) return;
+        const asked = change.kind === "edit" ? clientToAsk(change) : null;
+        if (asked !== null && (await keepBackAfterAsking(asked, origin)))
+          return;
         try {
           await save(change);
         } catch (error) {
@@ -433,10 +564,10 @@ export function sendPendingReply(
   );
 }
 
-/** `listedUpdatedAt` is the comment's `updatedAt` as its list has it now. */
+/** `listed` is the comment as its list has it now, and as the person saw it. */
 export function sendPendingEdit(
   variables: EditCommentVariables,
-  listedUpdatedAt: number | null,
+  listed: Pick<ThreadComment, "content" | "updatedAt">,
   save: SaveThreadChange,
 ): void {
   savePendingThreadChange(
@@ -445,7 +576,7 @@ export function sendPendingEdit(
       kind: "edit",
       variables,
       editedAt: Date.now(),
-      listedUpdatedAt,
+      listed,
       returned: false,
     },
     save,

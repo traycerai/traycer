@@ -51,6 +51,10 @@ const harness = vi.hoisted(() => ({
   clients: new Map<string, HostClient<HostRpcRegistry>>(),
   failTargetBinding: false,
   sourceBindingReads: 0,
+  sourceReadGate: null as {
+    started: () => void;
+    release: Promise<void>;
+  } | null,
   failBranches: false,
   absentPaths: new Set<string>(),
   repoByPath: new Map<string, typeof REPO>(),
@@ -161,6 +165,10 @@ function makeClient(
           throw new Error("binding read failed");
         if (target) return harness.readTarget();
         harness.sourceBindingReads += 1;
+        if (harness.sourceReadGate !== null) {
+          harness.sourceReadGate.started();
+          await harness.sourceReadGate.release;
+        }
         return {
           binding: { entries: harness.sourceEntries },
           missingWorktreePaths: [],
@@ -218,6 +226,7 @@ function setup(): {
   harness.branch = "feature";
   harness.git = true;
   harness.sourceBindingReads = 0;
+  harness.sourceReadGate = null;
   harness.prepareGate = null;
   harness.checkedOut = null;
   harness.absentPaths.clear();
@@ -308,10 +317,12 @@ const movePressed = vi.fn<(intent: unknown) => void>();
 function MoveSurface(props: {
   readonly target?: HostScopeOption;
   readonly unavailable?: boolean;
+  readonly online?: boolean;
 }) {
   const target = props.target ?? targetOption;
   const workspace = useMoveWorkspace({
     ...params,
+    online: props.online ?? true,
     targetHostId: target.hostId,
     unavailable: props.unavailable ?? false,
   });
@@ -837,18 +848,54 @@ describe("move worktree pairing", () => {
     expect(result.current.pairs).toEqual([]);
   });
 
-  it("uses last live folders offline and omits the intent if they were never known", async () => {
-    const fixture = setup();
-    const unknown = mount(fixture, false);
-    await waitFor(() => expect(harness.readTarget).toHaveBeenCalledTimes(1));
-    expect(unknown.result.current.intent).toBeUndefined();
-    unknown.unmount();
+  function cacheSourceFolder() {
     vi.mocked(readLastLiveChat).mockReturnValue({
       folders: [
         { entry: sourceEntry, summary: summary(SOURCE_PATH), missing: false },
       ],
       usage: null,
     });
+  }
+
+  it("keeps an edit made offline while the source reconnects", async () => {
+    const fixture = setup();
+    cacheSourceFolder();
+    const view = render(<MoveSurface online={false} />, {
+      wrapper: fixture.Wrapper,
+    });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Move without app" }),
+    );
+    await screen.findByText("Move without this folder");
+
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    harness.sourceReadGate = {
+      started: started.resolve,
+      release: release.promise,
+    };
+    view.rerender(<MoveSurface online />);
+    await started.promise;
+    const move = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Move",
+    });
+    expect(move.disabled).toBe(true);
+    fireEvent.click(move);
+    expect(movePressed).not.toHaveBeenCalled();
+
+    release.resolve();
+    await screen.findByText("Move without this folder");
+    fireEvent.click(screen.getByRole("button", { name: "Move" }));
+    expect(movePressed).toHaveBeenCalledWith({ entries: [] });
+  });
+
+  it("uses last live folders offline and omits the intent if they were never known", async () => {
+    const fixture = setup();
+    const unknown = mount(fixture, false);
+    await waitFor(() => expect(harness.readTarget).toHaveBeenCalledTimes(1));
+    expect(unknown.result.current.intent).toBeUndefined();
+    unknown.unmount();
+    cacheSourceFolder();
     const known = mount(fixture, false);
     await waitFor(() =>
       expect(known.result.current.intent?.entries[0]).toMatchObject({
