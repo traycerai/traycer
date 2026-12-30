@@ -191,6 +191,26 @@ describe("adversarial: Add-a-shell race conditions", () => {
     );
   });
 
+  it("re-probes a path that became executable after its first Browse", async () => {
+    const onAdd = vi.fn();
+    const files = new Map<string, boolean>();
+    renderCombobox({
+      onAdd,
+      configure: (instance) => {
+        instance.pickedProgramFile = "/opt/new-shell";
+        instance.probeFs = files;
+      },
+    });
+    openPopover();
+    fireEvent.click(await screen.findByText("Browse…"));
+    await screen.findByText("not found on this computer");
+
+    files.set("/opt/new-shell", true);
+    fireEvent.click(screen.getByText("Browse…"));
+
+    await waitFor(() => expect(onAdd).toHaveBeenCalledWith("/opt/new-shell"));
+  });
+
   it("does not add when the probe reports the path is missing entirely", async () => {
     const onAdd = vi.fn();
     renderCombobox({

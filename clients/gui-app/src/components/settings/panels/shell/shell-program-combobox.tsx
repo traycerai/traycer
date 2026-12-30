@@ -53,9 +53,8 @@ function shellProbeQueryOptions(
     queryKey: source.queryKeyFor(path),
     queryFn: ({ signal }) => source.probe(path, signal),
     enabled,
-    // A given path's existence/executability doesn't change under the user's
-    // feet mid-session, so cache the answer and never refetch on focus.
-    staleTime: Number.POSITIVE_INFINITY,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
   });
 }
 
@@ -170,7 +169,12 @@ export function ShellProgramCombobox(props: {
   // Only trust the probe result when it describes the value currently typed,
   // so a stale (pre-debounce) result never colours the status line.
   const probe =
-    debounced === trimmedInput && inputIsAbsolute ? probeQuery.data : undefined;
+    debounced === trimmedInput &&
+    inputIsAbsolute &&
+    !probeQuery.isFetching &&
+    !probeQuery.isError
+      ? probeQuery.data
+      : undefined;
   const canAdd = probe !== undefined && probe.exists && probe.executable;
 
   // The OS default powers the dedicated "System default" row; it still appears

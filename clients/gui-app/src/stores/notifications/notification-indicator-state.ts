@@ -510,13 +510,19 @@ interface CloudIndicatorAccumulator {
   readonly chatTerminalWinners: CloudTerminalWinners;
 }
 
-/** Exact entity -> origin host -> latest terminal entry in causal write order. */
 type CloudTerminalCandidate = {
   readonly entryId: string;
   readonly entry: HostNotificationCloudEntryV216;
 };
 
-type CloudTerminalWinners = Map<string, Map<string, CloudTerminalCandidate>>;
+// A recovery only clears a failure. Keep it separate so feed order cannot
+// bring back a Done that the failure already superseded.
+interface TerminalPair {
+  ordinary?: CloudTerminalCandidate;
+  recovery?: CloudTerminalCandidate;
+}
+
+type CloudTerminalWinners = Map<string, Map<string, TerminalPair>>;
 
 function collectCloudIndicatorEntry(
   accumulator: CloudIndicatorAccumulator,
@@ -651,35 +657,16 @@ function retainLatestTerminal(input: {
 }): void {
   if (!isTerminalEntry(input.candidate)) return;
   const originWinners = terminalWinnersForEntity(input.winners, input.entityId);
-  const current = originWinners.get(input.originHostId);
+  const pair = originWinners.get(input.originHostId) ?? {};
+  const kind = isAutomaticRecoveryEntry(input.candidate)
+    ? "recovery"
+    : "ordinary";
   const candidate = { entryId: input.entryId, entry: input.candidate };
-  if (
-    current === undefined ||
-    terminalCandidateSupersedes(candidate, current)
-  ) {
-    originWinners.set(input.originHostId, candidate);
+  const current = pair[kind];
+  if (current === undefined || terminalEntryIsNewer(candidate, current)) {
+    pair[kind] = candidate;
+    originWinners.set(input.originHostId, pair);
   }
-}
-
-function terminalCandidateSupersedes(
-  candidate: CloudTerminalCandidate,
-  current: CloudTerminalCandidate,
-): boolean {
-  const candidateIsRecovery = isAutomaticRecoveryEntry(candidate.entry);
-  const currentIsRecovery = isAutomaticRecoveryEntry(current.entry);
-  if (candidateIsRecovery && !currentIsRecovery) {
-    return (
-      current.entry.severity === "failure" &&
-      terminalEntryIsNewer(candidate, current)
-    );
-  }
-  if (!candidateIsRecovery && currentIsRecovery) {
-    return (
-      candidate.entry.severity === "done" ||
-      terminalEntryIsNewer(candidate, current)
-    );
-  }
-  return terminalEntryIsNewer(candidate, current);
 }
 
 function isAutomaticRecoveryEntry(
@@ -699,9 +686,18 @@ function terminalEntriesForEpic(
 }
 
 function terminalEntriesForOrigins(
-  winners: Map<string, CloudTerminalCandidate>,
+  winners: Map<string, TerminalPair>,
 ): ReadonlyArray<HostNotificationCloudEntryV216> {
-  return [...winners.values()].map((candidate) => candidate.entry);
+  return [...winners.values()].flatMap(({ ordinary, recovery }) => {
+    if (ordinary === undefined) return [];
+    if (
+      ordinary.entry.severity === "failure" &&
+      recovery !== undefined &&
+      terminalEntryIsNewer(recovery, ordinary)
+    )
+      return [];
+    return [ordinary.entry];
+  });
 }
 
 function mergeTerminalContributions(
@@ -722,10 +718,10 @@ function mergeTerminalContributions(
 function terminalWinnersForEntity(
   winners: CloudTerminalWinners,
   entityId: string,
-): Map<string, CloudTerminalCandidate> {
+): Map<string, TerminalPair> {
   const existing = winners.get(entityId);
   if (existing !== undefined) return existing;
-  const created = new Map<string, CloudTerminalCandidate>();
+  const created = new Map<string, TerminalPair>();
   winners.set(entityId, created);
   return created;
 }

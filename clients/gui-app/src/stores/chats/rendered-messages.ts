@@ -5066,12 +5066,17 @@ function assistantTurnSegments(
  * only takes effect here behind the same `turnComplete` gate as `completedAt`.
  */
 function withTurnCompletion(
-  rows: ReadonlyArray<ChatMessageModel>,
+  visibleRows: ReadonlyArray<ChatMessageModel>,
   input: AssistantTurnRenderInput,
 ): ReadonlyArray<ChatMessageModel> {
-  if (!input.turnComplete) return rows;
-  const lastAssistantIndex = lastAssistantRowIndex(rows);
-  if (lastAssistantIndex === -1) return rows;
+  if (!input.turnComplete) return visibleRows;
+  const lastAssistantIndex = lastAssistantRowIndex(visibleRows);
+  if (lastAssistantIndex === -1) return visibleRows;
+  const rows = withTurnArtifacts(
+    visibleRows,
+    lastAssistantIndex,
+    input.checkpointView,
+  );
   // The stamped row is sometimes a content-less boundary marker (synthesized
   // after a trailing steer bubble by `attachRunStateToTrailingAssistantSlice`),
   // so both "did the turn produce response output", "is this a silent
@@ -6662,9 +6667,8 @@ function buildAssistantSegments(
 // canvas artifact holding each of its changed files with its merged
 // before/after hashes for a click → diff.
 function artifactChangeEntriesFromManifest(
-  manifest: TurnCheckpointManifest | null,
+  manifest: TurnCheckpointManifest,
 ): ReadonlyArray<ArtifactChangeEntry> {
-  if (manifest === null) return [];
   const rows = manifest.entries.flatMap((entry): ArtifactChangeRow[] => {
     if (!entry.artifact) return [];
     // A net-zero artifact (touched but left byte-identical this turn) is not a
@@ -7193,21 +7197,7 @@ function groupFileChangeRuns(
   const files = flat
     .flatMap(fileChangesFromSegment)
     .flatMap((file) => [file, ...(folded.get(segmentBlockKey(file)) ?? [])]);
-  // Artifact rows come from the manifest's tagged entries (no inline
-  // file_change segments exist for artifacts), so a turn that only touched
-  // artifacts still gets a "Changes" group.
-  const artifactEntries = artifactChangeEntriesFromManifest(
-    checkpointView?.manifest ?? null,
-  );
-  if (files.length === 0 && artifactEntries.length === 0) {
-    return flat;
-  }
-  // The aggregated "Changes" block only appears once the turn completes; while
-  // streaming the inline file_change rows / artifact cards show the in-progress
-  // edits.
-  if (!turnComplete) {
-    return flat;
-  }
+  if (!turnComplete || files.length === 0) return flat;
   // The file_change rows stay inline (as the per-edit activity); the aggregated
   // "Changes" block is appended in addition. Only *actual* changes are grouped
   // - denied/failed edits never changed the file, so they're not counted as
@@ -7215,21 +7205,14 @@ function groupFileChangeRuns(
   // same file are merged into a single row whose diff spans the first edit's
   // pre-state to the last edit's post-state.
   const realChanges = mergeFileChangesByPath(files.filter(isRealFileChange));
-  if (realChanges.length === 0 && artifactEntries.length === 0) {
-    return flat;
-  }
-  const groupId =
-    realChanges.length > 0
-      ? realChanges[0].id
-      : (checkpointView?.manifest.checkpointId ??
-        artifactEntryFilePath(artifactEntries[0]));
+  if (realChanges.length === 0) return flat;
   return [
     ...flat,
     {
-      id: `${groupId}:group`,
+      id: `${realChanges[0].id}:group`,
       kind: "file_change_group",
       files: realChanges,
-      artifacts: artifactEntries,
+      artifacts: [],
       checkpointManifest: checkpointView?.manifest ?? null,
       hasLaterOverlappingChanges:
         checkpointView?.hasLaterOverlappingChanges ?? false,
@@ -7237,18 +7220,42 @@ function groupFileChangeRuns(
   ];
 }
 
-function artifactEntryFilePath(entry: ArtifactChangeEntry): string {
-  return entry.kind === "single"
-    ? entry.item.filePath
-    : entry.members[0].item.filePath;
+// A steer splits inline edits across rows, but the checkpoint describes the
+// entire turn. Attach its artifacts once, before any empty trailing boundary.
+function withTurnArtifacts(
+  rows: ReadonlyArray<ChatMessageModel>,
+  lastAssistantIndex: number,
+  checkpoint: CheckpointManifestView | null,
+): ReadonlyArray<ChatMessageModel> {
+  if (checkpoint === null) return rows;
+  const artifacts = artifactChangeEntriesFromManifest(checkpoint.manifest);
+  if (artifacts.length === 0) return rows;
+  const lastContent = rows.findLastIndex(
+    (row) => row.role === "assistant" && row.segments.length > 0,
+  );
+  const index = lastContent < 0 ? lastAssistantIndex : lastContent;
+  const row = rows[index];
+  const segments = [...row.segments];
+  const group = segments.at(-1);
+  if (group?.kind === "file_change_group") {
+    segments[segments.length - 1] = { ...group, artifacts };
+  } else {
+    segments.push({
+      id: `${checkpoint.manifest.checkpointId}:group`,
+      kind: "file_change_group",
+      files: [],
+      artifacts,
+      checkpointManifest: checkpoint.manifest,
+      hasLaterOverlappingChanges: checkpoint.hasLaterOverlappingChanges,
+    });
+  }
+  return rows.map((item, i) => (i === index ? { ...item, segments } : item));
 }
 
 function fileChangesFromSegment(segment: MessageSegment): FileChangeSegment[] {
   if (segment.kind === "file_change") return [segment];
   if (segment.kind === "subagent") {
-    return segment.children.filter(
-      (child): child is FileChangeSegment => child.kind === "file_change",
-    );
+    return segment.children.flatMap(fileChangesFromSegment);
   }
   return [];
 }

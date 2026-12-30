@@ -1740,6 +1740,7 @@ function suggestionEntry(entry: MentionSuggestionEntry): MentionMenuEntry[] {
   // have a comparable clock: archiving bumps the timestamp, and a terminal's
   // timestamp is its start time.
   const isAgent = entry.kind === "epic-chat";
+  const terminalId = entry.kind === "epic-terminal" ? entry.terminalId : null;
   return [
     {
       id: entry.id,
@@ -1747,7 +1748,7 @@ function suggestionEntry(entry: MentionSuggestionEntry): MentionMenuEntry[] {
       label: entry.label,
       detail: detailForSuggestion(entry),
       description: descriptionForSuggestion(entry),
-      searchText: null,
+      searchText: isAgent ? entry.chatId : terminalId,
       disabledReason: null,
       icon: iconForSuggestion(entry),
       action,

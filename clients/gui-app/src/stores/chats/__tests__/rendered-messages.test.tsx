@@ -8727,21 +8727,30 @@ describe("useRenderedMessages: a subagent's own conversation nests under its car
     expect(onlyCard(segments).children.map((c) => c.id)).toEqual(["t1"]);
   });
 
-  it("still includes a subagent child's file change in the completed turn's Changes group", () => {
-    const rows = segmentsFor([
-      subagentBlock("agent-1", null),
-      edit("fc-1", "agent-1", "a", "b"),
-    ]);
-    const group = (rows[0]?.segments ?? []).find(
-      (segment) => segment.kind === "file_change_group",
-    );
-    if (group === undefined) {
-      throw new Error("expected a file change group");
-    }
-    expect(group.files.map((file) => file.filePath)).toEqual([
-      "/repo/src/a.ts",
-    ]);
-  });
+  it.each(["direct", "nested"])(
+    "includes a %s subagent edit in Changes and keeps its inline card",
+    (depth) => {
+      const rows = segmentsFor([
+        subagentBlock("agent-1", null),
+        ...(depth === "nested" ? [childSubagent("child", "agent-1")] : []),
+        edit("fc-1", depth === "nested" ? "child" : "agent-1", "a", "b"),
+      ]);
+      const root = onlyCard(rows[0].segments);
+      const author = depth === "nested" ? onlyCard(root.children) : root;
+      expect(author.children.map((child) => child.kind)).toEqual([
+        "file_change",
+      ]);
+      const group = (rows[0]?.segments ?? []).find(
+        (segment) => segment.kind === "file_change_group",
+      );
+      if (group === undefined) {
+        throw new Error("expected a file change group");
+      }
+      expect(group.files.map((file) => file.filePath)).toEqual([
+        "/repo/src/a.ts",
+      ]);
+    },
+  );
 
   it("still merges two same-path file changes inside a card into one row", () => {
     const rows = segmentsFor([
@@ -8887,6 +8896,41 @@ describe("useRenderedMessages: a subagent's own conversation nests under its car
       sender: null,
     };
   }
+
+  it("shows a turn's artifact checkpoint once after a steer", () => {
+    const checkpoint = checkpointManifest("turn-1", "/repo/guide.md");
+    const manifest: TurnCheckpointManifest = {
+      ...checkpoint,
+      entries: [
+        {
+          ...checkpoint.entries[0],
+          artifact: { artifactId: "guide", kind: "spec", title: "Guide" },
+        },
+      ],
+    };
+    const { result } = renderRenderedMessages({
+      messages: [
+        {
+          ...assistantMessage("turn-1", 2000),
+          blocks: [
+            plainTextBlock("first", 2001, "Before"),
+            steerBlock("steer", 2002),
+            plainTextBlock("final", 2003, "After"),
+          ],
+        },
+      ],
+      events: [checkpointEvent(manifest)],
+    });
+    const groups = result.current.flatMap((row) =>
+      row.segments.filter((segment) => segment.kind === "file_change_group"),
+    );
+    expect(groups).toMatchObject([
+      {
+        artifacts: [{ kind: "single", item: { artifactId: "guide" } }],
+        checkpointManifest: { checkpointId: "turn-1" },
+      },
+    ]);
+  });
 
   it("homes a parented child into the first slice's card and hides the slice it emptied, renumbering nothing", () => {
     const build = (childParent: string | null): Message => ({
