@@ -122,11 +122,12 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
   );
   const teamName = usePickedTeamLabel(props.environmentId);
   if (teamName === null) return null;
+  const checking =
+    readingRecords ||
+    (refusalReason === null && client !== null && catalog.isPending);
   const { blocked, readyState } = teamSignInReadiness({
     computerNeeded,
-    checking:
-      readingRecords ||
-      (refusalReason === null && client !== null && catalog.isPending),
+    checking,
     refusalReason,
     state,
     teamName,
@@ -148,7 +149,8 @@ export function TeamProfileLoginDialog(props: TeamLoginProps): ReactNode {
       <PendingAddProviderProfileDialog
         providerId={props.providerId}
         profiles={teamProfilesOf(shownRecords, props.providerId)}
-        state={readyState}
+        state={state ?? null}
+        checking={blocked === null && readyState === null}
         blocked={blocked}
         client={client}
         isLocalHost={isLocalHost}

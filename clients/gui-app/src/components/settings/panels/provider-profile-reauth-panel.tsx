@@ -694,11 +694,7 @@ function AntigravityReauthStartActions(props: {
   if (!props.visible) return null;
   return (
     <div className="flex flex-col gap-3">
-      <SignInCard
-        disabled={props.disabled}
-        checking={false}
-        onSignIn={props.onSignIn}
-      />
+      <SignInCard disabled={props.disabled} onSignIn={props.onSignIn} />
       <div className="flex justify-end">
         <Button
           type="button"

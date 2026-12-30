@@ -19,17 +19,17 @@ import {
 import { providerLoginRetryLabel } from "@/lib/providers/provider-login-retry-label";
 import { teamSignInRefusalText } from "./team-profile-login-copy";
 import { Button } from "@/components/ui/button";
-import {
-  AgentSpinningDots,
-  MutedAgentSpinner,
-} from "@/components/ui/agent-spinning-dots";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { DialogFooter } from "@/components/ui/dialog";
 import { useTeamProfileColor } from "@/hooks/environment/team/use-team-profile-color";
 import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-settings-unreadable-error";
 import type { SignInRecordingEnd } from "@/hooks/providers/use-providers-await-login-mutation";
 import type { QueryAnswers } from "@/hooks/use-query-answers";
 import type { ProviderTargetLoginControls } from "@/components/settings/panels/add-provider-profile-dialog";
-import { DuplicateAccountNotice } from "@/components/settings/panels/add-provider-profile-dialog";
+import {
+  DuplicateAccountNotice,
+  SettlingFooter,
+} from "@/components/settings/panels/add-provider-profile-dialog";
 import {
   classifyProfileAwaitResult,
   type ProviderTargetLoginResult,
@@ -327,14 +327,7 @@ function TeamNamedLoginResult(props: {
     void saveColor();
   });
   if (target === null && !answered.failed)
-    return (
-      <DialogFooter>
-        <p role="status" className="text-ui-sm">
-          Finishing profile setup
-        </p>
-        <MutedAgentSpinner />
-      </DialogFooter>
-    );
+    return <SettlingFooter text="Finishing profile setup" pending />;
   if (target?.kind === "removed")
     return (
       <ResultFooter
@@ -489,12 +482,10 @@ function TeamNamedSuccessFooter(props: {
       </DialogFooter>
     );
   return (
-    <DialogFooter>
-      <p role="status" className="text-ui-sm">
-        {signedInAsText(props.profile.label)}
-      </p>
-      {props.saving ? <MutedAgentSpinner /> : null}
-    </DialogFooter>
+    <SettlingFooter
+      text={signedInAsText(props.profile.label)}
+      pending={props.saving}
+    />
   );
 }
 

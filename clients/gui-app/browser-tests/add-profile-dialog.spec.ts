@@ -1,0 +1,79 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+import {
+  boxOf,
+  fixture,
+  waitForFiniteAnimations,
+  type Box,
+} from "./support/fixtures.ts";
+
+// The dialog is centred, so any change of height moves its top edge as well.
+// It holds one box from the form to the signed-in account, on every width.
+
+const VIEWPORTS = [
+  { name: "a desktop", width: 1100, height: 760 },
+  { name: "a phone", width: 375, height: 667 },
+] as const;
+const PROVIDERS = ["claude-code", "codex"] as const;
+
+async function openDialog(page: Page, provider: string): Promise<Locator> {
+  await page.goto(`${fixture("add-profile-dialog")}?provider=${provider}`);
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("button", { name: "Sign in" })).toBeEnabled();
+  await waitForFiniteAnimations(page);
+  return dialog;
+}
+
+async function untilWaiting(page: Page, dialog: Locator): Promise<Box[]> {
+  const boxes = [await boxOf(dialog)];
+  await dialog.getByRole("button", { name: "Sign in" }).click();
+  await expect(dialog.getByText("Opening the sign-in page…")).toBeVisible();
+  boxes.push(await boxOf(dialog));
+  await page.evaluate(() => window.dispatchEvent(new Event("start-sign-in")));
+  await expect(
+    dialog.getByRole("button", { name: "Copy sign-in link" }),
+  ).toBeVisible();
+  boxes.push(await boxOf(dialog));
+  return boxes;
+}
+
+async function endSignIn(page: Page, works: boolean): Promise<void> {
+  await page.evaluate(
+    (detail) =>
+      window.dispatchEvent(new CustomEvent("end-sign-in", { detail })),
+    works,
+  );
+}
+
+for (const { name, width, height } of VIEWPORTS) {
+  test.describe(`on ${name}`, () => {
+    test.use({ viewport: { width, height } });
+
+    for (const provider of PROVIDERS) {
+      test(`${provider} keeps one box from the form to the signed-in account`, async ({
+        page,
+      }) => {
+        const dialog = await openDialog(page, provider);
+        const boxes = await untilWaiting(page, dialog);
+        await endSignIn(page, true);
+        await expect(dialog.getByText("Finishing profile setup")).toBeVisible();
+        boxes.push(await boxOf(dialog));
+
+        expect(boxes).toEqual(boxes.map(() => boxes[0]));
+        expect(boxes[0].y).toBeGreaterThanOrEqual(0);
+        expect(boxes[0].y + boxes[0].height).toBeLessThanOrEqual(height);
+      });
+    }
+
+    test("a sign-in that did not finish keeps the box too", async ({
+      page,
+    }) => {
+      const dialog = await openDialog(page, "claude-code");
+      const [box] = await untilWaiting(page, dialog);
+      await endSignIn(page, false);
+      await expect(dialog.getByRole("button", { name: "Retry" })).toBeVisible();
+
+      expect(await boxOf(dialog)).toEqual(box);
+    });
+  });
+}

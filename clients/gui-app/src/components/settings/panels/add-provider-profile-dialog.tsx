@@ -5,6 +5,7 @@ import { useProvidersLoginOwnershipForClient } from "@/hooks/providers/use-provi
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -79,6 +80,7 @@ import { useAccountProfileRecolorForClient } from "@/hooks/providers/use-account
 import { useNameProfileRecordForClient } from "@/hooks/providers/use-name-profile-record-mutation";
 import { useRenameProviderProfileForClient } from "@/hooks/providers/use-rename-provider-profile-mutation";
 import { useOpenLink } from "@/lib/links/open-link";
+import { cn } from "@/lib/utils";
 import { redactEmail } from "@traycer/protocol/utils/text/redact-email";
 import type { ProviderLoginStartCopy } from "@/components/providers/provider-login-start";
 import {
@@ -100,8 +102,16 @@ import {
 } from "./use-auto-open-login-url";
 import { waitingStepCopy } from "./waiting-step-copy";
 import {
+  PASTE_FALLBACK_GUIDANCE,
+  PASTE_FALLBACK_TITLE,
+  WaitingStepPasteRows,
+  WaitingStepRoom,
+  WaitingStepRows,
+} from "./waiting-step-room";
+import {
   useProviderDestinationLoginFlow,
   providerProfileLoginProgress,
+  classifyProfileAwaitResult,
   resultWithoutRow,
   type ProviderProfileLoginFlowCodePaste,
   type ProviderProfileLoginFlowState,
@@ -229,6 +239,7 @@ export function AddProviderProfileDialog(
       {...props}
       providerId={props.state.providerId}
       profiles={props.state.profiles}
+      checking={false}
       blocked={null}
       switchSourceProfileId={null}
     />
@@ -238,13 +249,15 @@ export function AddProviderProfileDialog(
 /**
  * Add a profile, opened before it is known whether the sign-in can start. The
  * one dialog stays open throughout: the form shows at once, and Sign in waits
- * while `state` is null.
+ * while `checking`.
  */
 export function PendingAddProviderProfileDialog(
   props: Omit<AddProviderProfileDialogProps, "state"> & {
     readonly providerId: ProviderId;
     readonly profiles: readonly ProviderProfile[];
+    /** The provider on the computer it signs in on; null until that answers. */
     readonly state: ProviderCliState | null;
+    readonly checking: boolean;
     /** Why this sign-in cannot go on, shown in place of Sign in. */
     readonly blocked: ReactNode | null;
   },
@@ -264,6 +277,7 @@ export function SwitchAccountSignInDialog(
       {...props}
       providerId={props.state.providerId}
       profiles={props.state.profiles}
+      checking={false}
       blocked={null}
     />
   );
@@ -276,6 +290,7 @@ function ProviderProfileSignInDialog({
   providerId,
   profiles,
   state,
+  checking,
   blocked,
   client,
   isLocalHost,
@@ -290,6 +305,7 @@ function ProviderProfileSignInDialog({
   readonly providerId: ProviderId;
   readonly profiles: readonly ProviderProfile[];
   readonly state: ProviderCliState | null;
+  readonly checking: boolean;
   readonly blocked: ReactNode | null;
   readonly switchSourceProfileId: string | null;
 }): ReactNode {
@@ -306,8 +322,7 @@ function ProviderProfileSignInDialog({
     supportsShareSkillsAndPlugins,
   );
   const [label, setLabel] = useState("New profile");
-  const { checking, loginCapability, antigravityCli, hostBlock } =
-    signInComputer(state);
+  const { loginCapability, antigravityCli, hostBlock } = signInComputer(state);
   const [antigravityMethod, setAntigravityMethod] =
     useState<AntigravityLoginMethod>("oauth-personal");
   const loginVersion = readHostMethodSchemaVersion(
@@ -576,6 +591,52 @@ function ProviderProfileSignInDialog({
       ? flow.state.profile
       : null;
 
+  const signInStep = currentSignInStep({
+    blocked,
+    result: targetTerminal,
+    started: linking,
+    account: (
+      <div className="grid min-w-0 grid-cols-1 gap-5">
+        <AntigravitySignInMethodStepSection
+          supported={antigravityChooserSupported}
+          flowKind={flow.state.kind}
+          value={antigravityMethod}
+          disabled={flow.busy}
+          onChange={setAntigravityMethod}
+        />
+        <AddProfileAccountSection
+          providerId={providerId}
+          flowState={flow.state}
+          loginCapability={loginCapability}
+          isLocalHost={isLocalHost}
+          offersSignIns={offersSignIns}
+          startPending={flow.startPending}
+          startingCopy={flow.startingCopy}
+          codePaste={flow.codePaste}
+          finalizing={finalizing}
+          finalizeError={recolorProfile.error}
+          duplicateProfile={duplicateProfile}
+          naming={naming}
+          namingError={reportedSaveFailure(
+            renameProfile.error,
+            "Couldn't rename profile.",
+          )}
+          namingRecordFailure={namingRecordFailure}
+          emailRevealed={emailRevealed}
+          setEmailRevealed={setEmailRevealed}
+          onOpenExternalLink={(url) => {
+            void openLink(url, "auth", null);
+          }}
+          onRetryLogin={() => {
+            redialSignInHost();
+            linkAccount();
+          }}
+          onRetryFinalize={retryFinalize}
+        />
+      </div>
+    ),
+  });
+
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogContent
@@ -608,68 +669,30 @@ function ProviderProfileSignInDialog({
               blocked={blocked !== null}
               naming={naming !== null}
               finalizing={finalizing}
-              supportsShareSkillsAndPlugins={supportsShareSkillsAndPlugins}
-              shareSkillsAndPlugins={shareSkillsAndPlugins}
-              onShareSkillsAndPluginsChange={setShareSkillsAndPlugins}
             />
 
-            <ProfileMacosNotice
-              block={macosBlock}
+            <SignInStage
               providerId={providerId}
-              visible={flow.state.kind === "start"}
+              loginCapability={loginCapability}
+              start={
+                <AddProfileStart
+                  target={target}
+                  providerId={providerId}
+                  shareSkillsAndPlugins={shareSkillsAndPlugins}
+                  onShareSkillsAndPluginsChange={setShareSkillsAndPlugins}
+                  macosBlock={macosBlock}
+                  antigravityChooserSupported={antigravityChooserSupported}
+                  antigravityMethod={antigravityMethod}
+                  onAntigravityMethodChange={setAntigravityMethod}
+                  linking={linking}
+                  checking={checking}
+                  labelEmpty={trimmedLabel.length === 0}
+                  busy={flow.busy}
+                  onSignIn={linkAccount}
+                />
+              }
+              step={signInStep}
             />
-            <AntigravitySignInMethodStepSection
-              supported={antigravityChooserSupported}
-              flowKind={flow.state.kind}
-              value={antigravityMethod}
-              disabled={flow.busy}
-              onChange={setAntigravityMethod}
-            />
-            <AddProfileSignInSlot
-              blocked={blocked}
-              settled={targetTerminal !== null}
-            >
-              <AddProfileAccountSection
-                providerId={providerId}
-                flowState={flow.state}
-                loginCapability={loginCapability}
-                isLocalHost={isLocalHost}
-                offersSignIns={offersSignIns}
-                startPending={flow.startPending}
-                startingCopy={flow.startingCopy}
-                cancelPending={flow.cancelPending}
-                cancelDisabled={flow.commitPending}
-                codePaste={flow.codePaste}
-                finalizing={finalizing}
-                finalizeError={recolorProfile.error}
-                duplicateProfile={duplicateProfile}
-                naming={naming}
-                namingError={reportedSaveFailure(
-                  renameProfile.error,
-                  "Couldn't rename profile.",
-                )}
-                namingRecordFailure={namingRecordFailure}
-                emailRevealed={emailRevealed}
-                setEmailRevealed={setEmailRevealed}
-                checking={checking}
-                linkDisabled={linkHeldOff({
-                  checking,
-                  labelEmpty: trimmedLabel.length === 0,
-                  busy: flow.busy,
-                  macosBlocked: macosBlock !== null,
-                })}
-                onLink={linkAccount}
-                onOpenExternalLink={(url) => {
-                  void openLink(url, "auth", null);
-                }}
-                onCancel={() => close(false)}
-                onRetryLogin={() => {
-                  redialSignInHost();
-                  linkAccount();
-                }}
-                onRetryFinalize={retryFinalize}
-              />
-            </AddProfileSignInSlot>
           </div>
         ) : null}
         {targetTerminal === null
@@ -678,9 +701,17 @@ function ProviderProfileSignInDialog({
               onSignInWithAnother: linkAccount,
               pickedColor,
             })}
-        <AddProfileUnstartedFooter
+        <AddProfileCancelFooter
           blocked={blocked !== null}
           flowState={flow.state}
+          finishing={finishesWithoutSentence({
+            flowState: flow.state,
+            offersSignIns,
+            naming: naming !== null,
+            finalizeFailed: recolorProfile.error !== null,
+          })}
+          cancelPending={flow.cancelPending}
+          locked={dismissalLocked}
           onClose={() => close(false)}
         />
         {naming !== null ? (
@@ -834,13 +865,11 @@ function dialogShowsCloseButton(
 function ProfileMacosNotice({
   block,
   providerId,
-  visible,
 }: {
   readonly block: Extract<ProviderHostBlock, { kind: "macos" }> | null;
   readonly providerId: ProviderCliState["providerId"];
-  readonly visible: boolean;
 }): ReactNode {
-  if (block === null || !visible) return null;
+  if (block === null) return null;
   return (
     <p role="status" className="text-ui-sm text-muted-foreground">
       {providerHostBlockLabel(block, PROVIDER_DISPLAY_NAMES[providerId])}
@@ -856,8 +885,6 @@ function AddProfileAccountSection({
   offersSignIns,
   startPending,
   startingCopy,
-  cancelPending,
-  cancelDisabled,
   codePaste,
   finalizing,
   finalizeError,
@@ -867,11 +894,7 @@ function AddProfileAccountSection({
   namingRecordFailure,
   emailRevealed,
   setEmailRevealed,
-  checking,
-  linkDisabled,
-  onLink,
   onOpenExternalLink,
-  onCancel,
   onRetryLogin,
   onRetryFinalize,
 }: {
@@ -882,8 +905,6 @@ function AddProfileAccountSection({
   readonly offersSignIns: boolean;
   readonly startPending: boolean;
   readonly startingCopy: ProviderLoginStartCopy | null;
-  readonly cancelPending: boolean;
-  readonly cancelDisabled: boolean;
   readonly codePaste: ProviderProfileLoginFlowCodePaste;
   readonly finalizing: boolean;
   readonly finalizeError: Error | null;
@@ -893,11 +914,7 @@ function AddProfileAccountSection({
   readonly namingRecordFailure: Error | null;
   readonly emailRevealed: boolean;
   readonly setEmailRevealed: (value: boolean) => void;
-  readonly checking: boolean;
-  readonly linkDisabled: boolean;
-  readonly onLink: () => void;
   readonly onOpenExternalLink: (url: string) => void;
-  readonly onCancel: () => void;
   readonly onRetryLogin: () => void;
   readonly onRetryFinalize: () => void;
 }): ReactNode {
@@ -912,34 +929,21 @@ function AddProfileAccountSection({
             finalizeError === null,
         })
       : null;
-  if (signInBody !== null) return signInBody;
-
-  if (flowState.kind === "start") {
-    return (
-      <SignInCard
-        disabled={linkDisabled}
-        checking={checking}
-        onSignIn={onLink}
-      />
-    );
-  }
+  if (signInBody !== null) return <SignInStepCard>{signInBody}</SignInStepCard>;
 
   if (flowState.kind === "starting" || flowState.kind === "waiting") {
     return (
-      <div className="border-t border-border/60 pt-4">
-        <AddProfileWaitingStep
+      <SignInStepCard>
+        <WaitingStep
           {...providerProfileLoginProgress(flowState)}
           loginCapability={loginCapability}
           isLocalHost={isLocalHost}
           queuePending={startPending}
           startingCopy={startingCopy}
-          cancelPending={cancelPending}
-          cancelDisabled={cancelDisabled}
           codePaste={codePaste}
           onOpenExternalLink={onOpenExternalLink}
-          onCancel={onCancel}
         />
-      </div>
+      </SignInStepCard>
     );
   }
 
@@ -949,7 +953,7 @@ function AddProfileAccountSection({
         providerId={providerId}
         message={flowState.message}
         refusal={flowState.refusal}
-        onCancel={onCancel}
+        onCancel={null}
         onRetry={onRetryLogin}
       />
     );
@@ -957,10 +961,10 @@ function AddProfileAccountSection({
 
   if (flowState.kind === "cancelled") {
     return (
-      <div className="flex items-start gap-2 rounded-lg border border-border/60 bg-foreground/3 p-3 text-ui-sm text-muted-foreground">
-        <MutedAgentSpinner />
-        <span>Cancelling sign-in</span>
-      </div>
+      <SignInStatusCard
+        icon={<MutedAgentSpinner />}
+        text="Cancelling sign-in"
+      />
     );
   }
 
@@ -987,17 +991,17 @@ function AddProfileAccountSection({
         providerId={providerId}
         message="The account was signed in, but the profile color could not be saved."
         refusal={null}
-        onCancel={onCancel}
+        onCancel={null}
         onRetry={onRetryFinalize}
       />
     );
   }
 
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-border/60 bg-foreground/3 p-3 text-ui-sm text-muted-foreground">
-      <MutedAgentSpinner />
-      <span>{finalizing ? "Finishing profile setup" : "Signed in"}</span>
-    </div>
+    <SignInStatusCard
+      icon={<MutedAgentSpinner />}
+      text={finalizing ? "Finishing profile setup" : "Signed in"}
+    />
   );
 }
 
@@ -1038,14 +1042,13 @@ function signInAccountBody({
   }
 }
 
+const SIGN_IN_CARD_GUIDANCE = "Sign in to the account this profile should use.";
+
 export function SignInCard({
   disabled,
-  checking,
   onSignIn,
 }: {
   readonly disabled: boolean;
-  /** Held while it is still being found out whether this sign-in can start. */
-  readonly checking: boolean;
   readonly onSignIn: () => void;
 }): ReactNode {
   return (
@@ -1064,14 +1067,10 @@ export function SignInCard({
           {SIGN_IN_TEXT}
         </span>
         <span className="block text-ui-xs text-muted-foreground">
-          Sign in to the account this profile should use.
+          {SIGN_IN_CARD_GUIDANCE}
         </span>
       </span>
-      {checking ? (
-        <MutedAgentSpinner />
-      ) : (
-        <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
-      )}
+      <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" />
     </button>
   );
 }
@@ -1188,12 +1187,10 @@ function AddProfileOutcomeFooter({
     showsSignedIn
   ) {
     return (
-      <DialogFooter>
-        {finalizing ? <MutedAgentSpinner /> : null}
-        <FooterSentence>
-          {signedInAsText(flowState.profile.label)}
-        </FooterSentence>
-      </DialogFooter>
+      <SettlingFooter
+        text={signedInAsText(flowState.profile.label)}
+        pending={finalizing}
+      />
     );
   }
   if (flowState.kind === "already-signed-in") {
@@ -1325,32 +1322,31 @@ function ShareSkillsAndPluginsField({
   );
 }
 
-export function WaitingStepDeviceCode(props: {
-  readonly processingCode: boolean;
-  readonly userCode: string | null;
+function WaitingStepDeviceCode(props: {
+  readonly userCode: string;
 }): ReactNode {
-  if (props.processingCode || props.userCode === null) return null;
-  const { userCode } = props;
   return (
-    <div className="flex flex-wrap items-center gap-2 pl-6">
+    <>
       <code className="rounded-md border border-border/60 bg-foreground/5 px-2.5 py-1 font-mono text-ui tracking-[0.12em] text-foreground">
-        {userCode}
+        {props.userCode}
       </code>
-      <SignInCopyIconButton value={userCode} kind="code" variant="outline" />
-    </div>
+      <SignInCopyIconButton
+        value={props.userCode}
+        kind="code"
+        variant="outline"
+      />
+    </>
   );
 }
 
-export function WaitingStepUrlActions(props: {
-  readonly processingCode: boolean;
-  readonly loginUrl: string | null;
+function WaitingStepUrlActions(props: {
+  readonly loginUrl: string;
   readonly autoOpen: boolean;
   readonly onOpenExternalLink: (url: string) => void;
 }): ReactNode {
-  if (props.processingCode || props.loginUrl === null) return null;
   const { loginUrl, autoOpen, onOpenExternalLink } = props;
   return (
-    <div className="flex flex-wrap items-center gap-2 pl-6">
+    <>
       <Button
         type="button"
         size="sm"
@@ -1361,7 +1357,31 @@ export function WaitingStepUrlActions(props: {
         {openBrowserLabel(autoOpen)}
       </Button>
       <SignInCopyIconButton value={loginUrl} kind="link" variant="outline" />
-    </div>
+    </>
+  );
+}
+
+/** What there is to press while the browser holds the sign-in, if anything. */
+function waitingStepActions(input: {
+  readonly processingCode: boolean;
+  readonly userCode: string | null;
+  readonly loginUrl: string | null;
+  readonly autoOpen: boolean;
+  readonly onOpenExternalLink: (url: string) => void;
+}): ReactNode | null {
+  const { processingCode, userCode, loginUrl } = input;
+  if (processingCode || (userCode === null && loginUrl === null)) return null;
+  return (
+    <>
+      {userCode === null ? null : <WaitingStepDeviceCode userCode={userCode} />}
+      {loginUrl === null ? null : (
+        <WaitingStepUrlActions
+          loginUrl={loginUrl}
+          autoOpen={input.autoOpen}
+          onOpenExternalLink={input.onOpenExternalLink}
+        />
+      )}
+    </>
   );
 }
 
@@ -1376,44 +1396,31 @@ function WaitingStepPasteFallback(props: {
     return null;
   }
   return (
-    <div className="border-t border-border/50 pt-3">
-      {props.processingCode ||
-      props.codePaste.providerId === "antigravity" ? null : (
-        <div className="mb-2">
-          <p className="text-ui-xs font-medium text-foreground">
-            Didn&apos;t return automatically?
-          </p>
-          <p className="mt-0.5 text-ui-xs text-muted-foreground">
-            If the browser shows a code, paste it here.
-          </p>
-        </div>
-      )}
-      <CodePasteField
-        key={props.codePaste.attemptId}
-        codePaste={props.codePaste}
-        disabled={props.cancelRequested}
-        visibleLabel={false}
-      />
-    </div>
+    <WaitingStepPasteRows
+      intro={
+        props.processingCode ||
+        props.codePaste.providerId === "antigravity" ? null : (
+          <>
+            <span className="font-medium text-foreground">
+              {PASTE_FALLBACK_TITLE}
+            </span>{" "}
+            {PASTE_FALLBACK_GUIDANCE}
+          </>
+        )
+      }
+      field={
+        <CodePasteField
+          key={props.codePaste.attemptId}
+          codePaste={props.codePaste}
+          disabled={props.cancelRequested}
+          visibleLabel={false}
+        />
+      }
+    />
   );
 }
 
-export function AddProfileWaitingStep({
-  loginUrl,
-  userCode,
-  loginCapability,
-  isLocalHost,
-  queuePending,
-  startingCopy,
-  cancelRequested,
-  cancelPending,
-  cancelDisabled,
-  waiting,
-  readerCount,
-  codePaste,
-  onOpenExternalLink,
-  onCancel,
-}: {
+interface WaitingStepProps {
   readonly loginUrl: string | null;
   readonly userCode: string | null;
   /** Read only for `selfOpensBrowser` - whether this provider's own child
@@ -1426,8 +1433,6 @@ export function AddProfileWaitingStep({
    *  the sign-in page…". */
   readonly startingCopy: ProviderLoginStartCopy | null;
   readonly cancelRequested: boolean;
-  readonly cancelPending: boolean;
-  readonly cancelDisabled: boolean;
   /** True only once the flow has reached `waiting` (a live profileId/child
    *  exists). The paste field renders only then - during `starting` there
    *  is nothing yet for a submit to reach, and rendering it anyway would
@@ -1437,8 +1442,60 @@ export function AddProfileWaitingStep({
   readonly readerCount?: number;
   readonly codePaste: ProviderProfileLoginFlowCodePaste;
   readonly onOpenExternalLink: (url: string) => void;
+}
+
+/** The waiting step with its own Cancel, for a surface with no footer. */
+export function AddProfileWaitingStep({
+  cancelPending,
+  cancelDisabled,
+  onCancel,
+  ...step
+}: WaitingStepProps & {
+  readonly cancelPending: boolean;
+  readonly cancelDisabled: boolean;
   readonly onCancel: () => void;
 }): ReactNode {
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="grid grid-cols-1">
+        <WaitingStepRoom
+          providerId={step.codePaste.providerId}
+          loginCapability={step.loginCapability}
+        />
+        <div className="col-start-1 row-start-1 min-w-0">
+          <WaitingStep {...step} />
+        </div>
+      </div>
+      <div className="flex justify-end">
+        <Button
+          type="button"
+          size="sm"
+          variant="destructive"
+          aria-label="Cancel sign-in"
+          disabled={step.cancelRequested || cancelPending || cancelDisabled}
+          onClick={onCancel}
+        >
+          {cancelPending ? <MutedAgentSpinner /> : null}
+          Cancel
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function WaitingStep({
+  loginUrl,
+  userCode,
+  loginCapability,
+  isLocalHost,
+  queuePending,
+  startingCopy,
+  cancelRequested,
+  waiting,
+  readerCount,
+  codePaste,
+  onOpenExternalLink,
+}: WaitingStepProps): ReactNode {
   const { autoOpen, antigravityCode } = useAutoOpenLoginUrl({
     isLocalHost,
     loginCapability,
@@ -1458,57 +1515,37 @@ export function AddProfileWaitingStep({
   });
 
   return (
-    <div className="flex flex-col gap-3" aria-live="polite">
-      {codePaste.restartNotice !== null ? (
-        <CodePasteRestartNotice message={codePaste.restartNotice} />
-      ) : null}
-      <div className="flex items-start gap-2.5">
-        <MutedAgentSpinner />
-        <div className="min-w-0">
-          <div className="text-ui-sm font-medium text-foreground">
-            {readerCount === undefined
-              ? title
-              : `Waiting for ${readerCount} ${readerCount === 1 ? "agent" : "agents"} on this profile`}
-          </div>
-          {readerCount === undefined && guidance !== null ? (
-            <p className="mt-0.5 text-ui-xs leading-relaxed text-muted-foreground">
-              {guidance}
-            </p>
-          ) : null}
-        </div>
-      </div>
-
-      <WaitingStepDeviceCode
-        processingCode={processingCode}
-        userCode={userCode}
+    <div aria-live="polite">
+      <WaitingStepRows
+        notice={
+          codePaste.restartNotice === null ? null : (
+            <CodePasteRestartNotice message={codePaste.restartNotice} />
+          )
+        }
+        marker={<MutedAgentSpinner />}
+        title={
+          readerCount === undefined
+            ? title
+            : `Waiting for ${readerCount} ${readerCount === 1 ? "agent" : "agents"} on this profile`
+        }
+        guidance={readerCount === undefined ? guidance : null}
+        actions={waitingStepActions({
+          processingCode,
+          userCode,
+          loginUrl,
+          autoOpen,
+          onOpenExternalLink,
+        })}
+        paste={
+          <WaitingStepPasteFallback
+            waiting={waiting}
+            processingCode={processingCode}
+            userCode={userCode}
+            cancelRequested={cancelRequested}
+            codePaste={codePaste}
+          />
+        }
       />
-      <WaitingStepUrlActions
-        processingCode={processingCode}
-        loginUrl={loginUrl}
-        autoOpen={autoOpen}
-        onOpenExternalLink={onOpenExternalLink}
-      />
-      <WaitingStepPasteFallback
-        waiting={waiting}
-        processingCode={processingCode}
-        userCode={userCode}
-        cancelRequested={cancelRequested}
-        codePaste={codePaste}
-      />
-
-      <div className="flex justify-end">
-        <Button
-          type="button"
-          size="sm"
-          variant="destructive"
-          aria-label="Cancel sign-in"
-          disabled={cancelRequested || cancelPending || cancelDisabled}
-          onClick={onCancel}
-        >
-          {cancelPending ? <MutedAgentSpinner /> : null}
-          Cancel
-        </Button>
-      </div>
     </div>
   );
 }
@@ -1581,7 +1618,8 @@ export function AddProfileFailureStep({
   readonly providerId: ProviderCliState["providerId"];
   readonly message: string;
   readonly refusal: ProviderLoginRefusal | null;
-  readonly onCancel: () => void;
+  /** Null where the surface around it already offers Cancel. */
+  readonly onCancel: (() => void) | null;
   readonly onRetry: () => void;
 }): ReactNode {
   return (
@@ -1598,9 +1636,11 @@ export function AddProfileFailureStep({
         )}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
-          Cancel
-        </Button>
+        {onCancel === null ? null : (
+          <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
         <ProviderLoginRefusalAction refusal={refusal} />
         <Button type="button" size="sm" variant="secondary" onClick={onRetry}>
           {providerLoginRetryLabel(refusal, "Retry")}
@@ -1760,22 +1800,19 @@ function resolveNamingStep(
     : { profile: flowState.profile, collisionProfile };
 }
 
-/** What the computer said of this provider; `checking` until it has answered. */
+/** What the computer said of this provider, if it has answered. */
 function signInComputer(state: ProviderCliState | null): {
-  readonly checking: boolean;
   readonly loginCapability: ProviderCliState["loginCapability"] | null;
   readonly antigravityCli: ProviderCliState["antigravityCli"];
   readonly hostBlock: ProviderHostBlock | null;
 } {
   if (state === null)
     return {
-      checking: true,
       loginCapability: null,
       antigravityCli: undefined,
       hostBlock: null,
     };
   return {
-    checking: false,
     loginCapability: state.loginCapability,
     antigravityCli: state.antigravityCli,
     hostBlock: providerHostBlock(state, "sign-in-and-enable"),
@@ -1790,34 +1827,285 @@ function showsSetupForm(
   return result === null || target?.kind === "environment";
 }
 
-/** The sign-in's place in the form, empty once its result is in the footer. */
-function AddProfileSignInSlot(props: {
-  readonly blocked: ReactNode | null;
-  readonly settled: boolean;
-  readonly children: ReactNode;
+/** `SignInCard` for the form, where it fills the space kept for the sign-in. */
+function SignInTile(props: {
+  readonly disabled: boolean;
+  /** Held while it is still being found out whether this sign-in can start. */
+  readonly checking: boolean;
+  readonly onSignIn: () => void;
 }): ReactNode {
-  if (props.blocked !== null) return props.blocked;
-  return props.settled ? null : props.children;
+  return (
+    <button
+      type="button"
+      aria-label={SIGN_IN_TEXT}
+      className="group flex w-full flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-border/60 bg-foreground/3 p-3 text-center transition-colors hover:bg-foreground/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 disabled:cursor-not-allowed disabled:opacity-50"
+      disabled={props.disabled}
+      onClick={props.onSignIn}
+    >
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground ring-1 ring-border/60 transition-colors group-hover:text-foreground">
+        {props.checking ? <MutedAgentSpinner /> : <LogIn className="size-4" />}
+      </span>
+      <span className="min-w-0">
+        <span className="block text-ui-sm font-medium text-foreground">
+          {SIGN_IN_TEXT}
+        </span>
+        <span className="block text-ui-xs text-muted-foreground">
+          {SIGN_IN_CARD_GUIDANCE}
+        </span>
+      </span>
+    </button>
+  );
 }
 
-function AddProfileUnstartedFooter(props: {
+/** What is settled before the sign-in starts, and the start itself. */
+function AddProfileStart(props: {
+  readonly target: ProviderLoginTarget | null;
+  readonly providerId: ProviderId;
+  readonly shareSkillsAndPlugins: boolean;
+  readonly onShareSkillsAndPluginsChange: (value: boolean) => void;
+  readonly macosBlock: Extract<ProviderHostBlock, { kind: "macos" }> | null;
+  readonly antigravityChooserSupported: boolean;
+  readonly antigravityMethod: AntigravityLoginMethod;
+  readonly onAntigravityMethodChange: (method: AntigravityLoginMethod) => void;
+  readonly linking: boolean;
+  readonly checking: boolean;
+  readonly labelEmpty: boolean;
+  readonly busy: boolean;
+  readonly onSignIn: () => void;
+}): ReactNode {
+  return (
+    <>
+      {PROVIDER_SHARES_SKILLS_AND_PLUGINS[props.providerId] &&
+      props.target?.kind !== "leave-to-local" ? (
+        <ShareSkillsAndPluginsField
+          checked={props.shareSkillsAndPlugins}
+          disabled={props.linking}
+          onCheckedChange={props.onShareSkillsAndPluginsChange}
+        />
+      ) : null}
+      <ProfileMacosNotice
+        block={props.macosBlock}
+        providerId={props.providerId}
+      />
+      <AntigravitySignInMethodStepSection
+        supported={props.antigravityChooserSupported}
+        flowKind="start"
+        value={props.antigravityMethod}
+        disabled={props.busy}
+        onChange={props.onAntigravityMethodChange}
+      />
+      <SignInTile
+        disabled={linkHeldOff({
+          checking: props.checking,
+          labelEmpty: props.labelEmpty,
+          busy: props.busy,
+          macosBlocked: props.macosBlock !== null,
+        })}
+        checking={props.checking}
+        onSignIn={props.onSignIn}
+      />
+    </>
+  );
+}
+
+/** Where the sign-in stands, in the frame every step of it is drawn in. */
+function SignInStepCard(props: { readonly children: ReactNode }): ReactNode {
+  return (
+    <div className="min-w-0 rounded-lg border border-border/60 bg-foreground/3 p-3">
+      {props.children}
+    </div>
+  );
+}
+
+function SignInStatusCard(props: {
+  readonly icon: ReactNode;
+  readonly text: string;
+}): ReactNode {
+  return (
+    <SignInStepCard>
+      <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-ui-sm font-medium text-foreground">
+        {props.icon}
+        <span>{props.text}</span>
+      </div>
+    </SignInStepCard>
+  );
+}
+
+/** What the sign-in came to; the footer says what that means for the profile. */
+function TargetResultCard(props: {
+  readonly result: ProviderTargetLoginResult;
+}): ReactNode {
+  return targetAccountSignedIn(props.result) ? (
+    <SignInStatusCard
+      icon={<CheckCircle2 className="size-5 shrink-0 text-success" />}
+      text="Signed in"
+    />
+  ) : (
+    <SignInStatusCard
+      icon={<AlertTriangle className="size-5 shrink-0 text-muted-foreground" />}
+      text="Not signed in"
+    />
+  );
+}
+
+function targetAccountSignedIn(result: ProviderTargetLoginResult): boolean {
+  if (result.kind !== "target-outcome" || result.signInRecordingEnded !== null)
+    return false;
+  if (result.profileOutcome !== null)
+    return (
+      result.profileOutcome.kind === "signed-in" ||
+      result.profileOutcome.kind === "already-signed-in"
+    );
+  const answer = classifyProfileAwaitResult(result, result.admissionId);
+  return (
+    answer.kind === "authenticated" &&
+    answer.payload !== null &&
+    !result.codeRejected
+  );
+}
+
+/**
+ * The part of the form that changes as the sign-in goes on. `start`, the room
+ * for the waiting step and the current `step` share one grid cell, so the
+ * dialog keeps its size from step to step. `step` is null before the start.
+ */
+function SignInStage(props: {
+  readonly providerId: ProviderId;
+  readonly loginCapability: ProviderCliState["loginCapability"] | null;
+  readonly start: ReactNode;
+  readonly step: ReactNode | null;
+}): ReactNode {
+  const startRef = useRef<HTMLDivElement>(null);
+  const stepRef = useRef<HTMLDivElement>(null);
+  const started = props.step !== null;
+  // The pressed Sign in goes out of reach with the rest of `start`.
+  useLayoutEffect(() => {
+    if (started && startRef.current?.contains(document.activeElement))
+      stepRef.current?.focus();
+  }, [started]);
+  return (
+    <div className="grid shrink-0 grid-cols-1">
+      <div className="invisible col-start-1 row-start-1 grid grid-cols-1 border border-transparent p-3">
+        <WaitingStepRoom
+          providerId={props.providerId}
+          loginCapability={props.loginCapability}
+        />
+      </div>
+      <div
+        ref={startRef}
+        aria-hidden={started}
+        inert={started}
+        className={cn(
+          "col-start-1 row-start-1 flex min-w-0 flex-col gap-5",
+          started && "invisible",
+        )}
+      >
+        {props.start}
+      </div>
+      {started ? (
+        <div
+          ref={stepRef}
+          tabIndex={-1}
+          className="col-start-1 row-start-1 grid min-w-0 grid-cols-1 outline-none"
+        >
+          {props.step}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** A footer with nothing to press, as tall as one with a button. */
+export function SettlingFooter(props: {
+  readonly text: string;
+  readonly pending: boolean;
+}): ReactNode {
+  return (
+    <DialogFooter>
+      <div className="flex min-h-7 w-full items-center justify-between gap-2">
+        <p role="status" className="min-w-0 text-ui-sm text-foreground">
+          {props.text}
+        </p>
+        {props.pending ? <MutedAgentSpinner /> : null}
+      </div>
+    </DialogFooter>
+  );
+}
+
+/** Whether the account is in and no other footer is showing for it. */
+function finishesWithoutSentence(input: {
+  readonly flowState: ProviderProfileLoginFlowState;
+  readonly offersSignIns: boolean;
+  readonly naming: boolean;
+  readonly finalizeFailed: boolean;
+}): boolean {
+  return (
+    input.flowState.kind === "identity" &&
+    input.flowState.existingProfileId === null &&
+    !input.naming &&
+    (input.finalizeFailed || !input.offersSignIns)
+  );
+}
+
+function AddProfileCancelFooter(props: {
   readonly blocked: boolean;
   readonly flowState: ProviderProfileLoginFlowState;
+  /** The account is in and nothing in the footer speaks for it. */
+  readonly finishing: boolean;
+  readonly cancelPending: boolean;
+  readonly locked: boolean;
   readonly onClose: () => void;
 }): ReactNode {
-  if (!props.blocked && props.flowState.kind !== "start") return null;
+  const { flowState } = props;
+  if (props.blocked)
+    return (
+      <DialogFooter>
+        <Button type="button" size="sm" onClick={props.onClose}>
+          Done
+        </Button>
+      </DialogFooter>
+    );
+  const running =
+    flowState.kind === "starting" ||
+    flowState.kind === "waiting" ||
+    flowState.kind === "cancelled";
+  if (
+    !running &&
+    !props.finishing &&
+    flowState.kind !== "start" &&
+    flowState.kind !== "failed"
+  )
+    return null;
+  const cancelRequested =
+    flowState.kind === "cancelled" ||
+    (running && providerProfileLoginProgress(flowState).cancelRequested);
   return (
     <DialogFooter>
       <Button
         type="button"
         size="sm"
-        variant={props.blocked ? "default" : "ghost"}
+        variant="ghost"
+        aria-label={running ? "Cancel sign-in" : undefined}
+        disabled={cancelRequested || props.cancelPending || props.locked}
         onClick={props.onClose}
       >
-        {props.blocked ? "Done" : "Cancel"}
+        {props.cancelPending ? <MutedAgentSpinner /> : null}
+        Cancel
       </Button>
     </DialogFooter>
   );
+}
+
+/** What stands in for the start of the sign-in; null while that still shows. */
+function currentSignInStep(input: {
+  readonly blocked: ReactNode | null;
+  readonly result: ProviderTargetLoginResult | null;
+  readonly started: boolean;
+  readonly account: ReactNode;
+}): ReactNode | null {
+  if (input.blocked !== null) return input.blocked;
+  if (input.result !== null) return <TargetResultCard result={input.result} />;
+  return input.started ? input.account : null;
 }
 
 function destinationResult(
@@ -1841,31 +2129,19 @@ function AddProfileSetupFields(props: {
   readonly blocked: boolean;
   readonly naming: boolean;
   readonly finalizing: boolean;
-  readonly supportsShareSkillsAndPlugins: boolean;
-  readonly shareSkillsAndPlugins: boolean;
-  readonly onShareSkillsAndPluginsChange: (value: boolean) => void;
 }): ReactNode {
   if (props.target?.kind === "leave-to-local") return null;
   return (
-    <>
-      <ProviderProfileCard
-        profile={null}
-        profiles={props.profiles}
-        label={props.label}
-        onLabelChange={props.onLabelChange}
-        selectedColor={props.accentColor}
-        onSelectColor={props.onAccentColorChange}
-        disabled={
-          (props.linking && !props.naming) || props.finalizing || props.blocked
-        }
-      />
-      {props.supportsShareSkillsAndPlugins ? (
-        <ShareSkillsAndPluginsField
-          checked={props.shareSkillsAndPlugins}
-          disabled={props.linking || props.finalizing || props.blocked}
-          onCheckedChange={props.onShareSkillsAndPluginsChange}
-        />
-      ) : null}
-    </>
+    <ProviderProfileCard
+      profile={null}
+      profiles={props.profiles}
+      label={props.label}
+      onLabelChange={props.onLabelChange}
+      selectedColor={props.accentColor}
+      onSelectColor={props.onAccentColorChange}
+      disabled={
+        (props.linking && !props.naming) || props.finalizing || props.blocked
+      }
+    />
   );
 }
