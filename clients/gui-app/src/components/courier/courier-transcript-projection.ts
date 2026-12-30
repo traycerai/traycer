@@ -1515,9 +1515,11 @@ function lineOnMessage(
   segment: ToolSegment,
   line: DrawnConnectorLine,
 ): ToolSegment {
+  // Only the bubble represents the stored send. Its caption has no block.
+  const { blockAddresses: _addresses, ...caption } = segment;
   const onMessage = connectorLine(
     {
-      ...segment,
+      ...caption,
       id: `${segment.id}:line`,
       agentMessageSend: null,
       externalReply: undefined,

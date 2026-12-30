@@ -844,8 +844,16 @@ describe("ticket 15 dual-key registries (round 3: sweep-simulated promotion)", (
     useSubagentOpenStore
       .getState()
       .setOpen(closed.tileInstanceId, "sub-seg", true);
+    useSubagentOpenStore
+      .getState()
+      .setOpen(
+        closed.tileInstanceId,
+        'promoted:part:["a","subagent","worker"]',
+        true,
+      );
     subagentOpenInitializedScopes.add(closed.tileInstanceId);
     promoteSubagentOpenToDurable(closed);
+    expect(subagentOpenDurableCache.get(closed)).toEqual(new Set(["sub-seg"]));
     useSubagentOpenStore.getState().reset(closed.tileInstanceId);
     subagentOpenInitializedScopes.delete(closed.tileInstanceId);
 

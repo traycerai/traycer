@@ -1173,7 +1173,7 @@ function CourierTextBubble({
     >
       <div className="flex w-full min-w-0 flex-col gap-2">
         <CourierBubbleWithNextSteps
-          blockId={sourceId(segment)}
+          blockId={segmentKey(segment)}
           nextSteps={nextSteps}
           nextStepActions={nextStepActions}
           pointerBubbles={pointerBubbles}
@@ -2225,7 +2225,7 @@ function PromotedSubagentItem(props: {
     <ChatBlockNavigationAnchor blockId={sourceId(segment)} segment={segment}>
       <SubagentSegment
         id={id}
-        cardId={segment.id}
+        cardId={segmentKey(segment)}
         toolImageResults={segment.toolImageResults}
         name={segment.name}
         agentType={segment.agentType}
@@ -2363,7 +2363,7 @@ export function AssistantSegment({
       if (past !== null)
         return (
           <PastEventsCard
-            blockId={sourceId(segment)}
+            blockId={segmentKey(segment)}
             past={past}
             actionHandler={nextStepActions}
           />
@@ -2460,7 +2460,7 @@ export function AssistantSegment({
             personNextSteps={
               segment.nextSteps === undefined ? null : (
                 <ReplyNextSteps
-                  blockId={sourceId(segment)}
+                  blockId={segmentKey(segment)}
                   steps={segment.nextSteps}
                   actionHandler={nextStepActions}
                   // The Detailed view draws the message as plain text, with no
@@ -2535,7 +2535,7 @@ export function AssistantSegment({
       return (
         <SubagentSegment
           id={id}
-          cardId={segment.id}
+          cardId={segmentKey(segment)}
           toolImageResults={segment.toolImageResults}
           name={segment.name}
           agentType={segment.agentType}

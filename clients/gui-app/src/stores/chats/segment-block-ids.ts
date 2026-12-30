@@ -154,8 +154,8 @@ export function segmentBlockChildren(
   return [];
 }
 
-/** See the module doc: the one nesting-aware block-id test. */
-export function segmentContainsBlockId(
+/** A target of this drawing itself. Only child targets require opening the card. */
+export function segmentHasAddress(
   segment: SegmentBlockNode,
   blockId: string,
 ): boolean {
@@ -168,7 +168,15 @@ export function segmentContainsBlockId(
       ))
   )
     return true;
-  if ("imageCardId" in segment && segment.imageCardId === blockId) return true;
+  return "imageCardId" in segment && segment.imageCardId === blockId;
+}
+
+/** See the module doc: the one nesting-aware block-id test. */
+export function segmentContainsBlockId(
+  segment: SegmentBlockNode,
+  blockId: string,
+): boolean {
+  if (segmentHasAddress(segment, blockId)) return true;
   return segmentBlockChildren(segment).some((child) =>
     segmentContainsBlockId(child, blockId),
   );

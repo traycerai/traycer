@@ -53,7 +53,14 @@ export function promoteSubagentOpenToDurable(
   if (!subagentOpenInitializedScopes.has(identity.tileInstanceId)) return;
   const prefix = `${identity.tileInstanceId}\0`;
   const scoped = readScopedIds(useSubagentOpenStore.getState().openIds, prefix);
-  subagentOpenDurableCache.set(identity, scoped);
+  // A local projection address is good only while this chat is open.
+  // A raw id restored into a different projection could expand a sibling.
+  const durable = new Set<string>();
+  for (const id of scoped) {
+    if (!id.startsWith('part:["') && !id.startsWith('promoted:part:["'))
+      durable.add(id);
+  }
+  subagentOpenDurableCache.set(identity, durable);
 }
 
 /** Drops the durable chat-key entry - called when the CHAT itself is

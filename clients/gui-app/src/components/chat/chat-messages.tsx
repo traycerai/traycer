@@ -454,7 +454,8 @@ import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
 import { chatNoun } from "@/lib/display-title";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import {
-  localBlockTarget,
+  segmentHasAddress,
+  segmentKey,
   segmentContainsBlockId,
 } from "@/stores/chats/segment-block-ids";
 import { assistantRowTurnKey } from "@traycer/protocol/persistence/chat-transcript/row-projection";
@@ -2266,13 +2267,12 @@ function containersInTimeline(
     }
     if (item.kind !== "promoted_subagent") continue;
     const { segment } = item;
-    if (segment.id === blockId || localBlockTarget(segment) === blockId)
-      return [];
+    if (segmentHasAddress(segment, blockId)) return [];
     if (!segmentContainsBlockId(segment, blockId)) continue;
     return [
       // A turn draws its subagent under the item's id; a subagent's own
       // conversation draws a nested one under its block id.
-      { kind: "subagent", id: inSubagent ? segment.id : item.id },
+      { kind: "subagent", id: inSubagent ? segmentKey(segment) : item.id },
       ...containersInTimeline(
         buildChatActivityTimeline(segment.children, {
           turnState: segment.isStreaming ? "active" : "complete",

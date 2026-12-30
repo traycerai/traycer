@@ -316,7 +316,7 @@ function buildChatActivityTimelineImpl(
       flushRun();
       out.push({
         kind: "promoted_subagent",
-        id: derivePromotedSubagentRenderId(segment.id),
+        id: derivePromotedSubagentRenderId(segmentKey(segment)),
         segment,
       });
       continue;

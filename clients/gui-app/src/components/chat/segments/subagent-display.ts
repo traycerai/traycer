@@ -1,3 +1,4 @@
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 // Shared subagent display helpers consumed by BOTH the subagent renderer
 // (`subagent-segment.tsx`) and the chat search projection (`chat-find.ts`).
 // Keeping a single source means what the projection indexes can't drift from
@@ -86,7 +87,7 @@ function subagentCardPathIn(
 ): ReadonlyArray<SubagentSegment> | null {
   for (const segment of segments) {
     if (segment.kind !== "subagent") continue;
-    if (segment.id === id) return [segment];
+    if (segmentKey(segment) === id || segment.id === id) return [segment];
     const below = subagentCardPathIn(segment.children, id);
     if (below !== null) return [segment, ...below];
   }
@@ -123,14 +124,19 @@ export function subagentOwnedBackgroundItemCount(
   collectChildBlockIds(card.children, ownedBlockIds);
   const deduped = dedupeByTaskId(items);
   const itemByTaskId = new Map(deduped.map((item) => [item.taskId, item]));
+  // Follow an explicit parent all the way to the owning worker. A bare
+  // child id only decides ownership for jobs without such a parent.
+  const ownedByBlock = (item: BackgroundItem): boolean =>
+    (card.sourceMessageId === undefined || item.parentTaskId === null) &&
+    ownedBlockIds.has(item.blockId);
   const owned = (item: BackgroundItem): boolean => {
-    if (ownedBlockIds.has(item.blockId)) return true;
+    if (ownedByBlock(item)) return true;
     const visited = new Set<string>([item.taskId]);
     let parentTaskId = item.parentTaskId;
     while (parentTaskId !== null && !visited.has(parentTaskId)) {
       const parent = itemByTaskId.get(parentTaskId);
       if (parent === undefined) return false;
-      if (parent.blockId === card.id || ownedBlockIds.has(parent.blockId)) {
+      if (parent.blockId === card.id || ownedByBlock(parent)) {
         return true;
       }
       visited.add(parentTaskId);
@@ -160,6 +166,29 @@ export function subagentOwnedBackgroundItemCount(
     heldManagedCommandIds: [],
     portForwardCount: 0,
   }).runningCount;
+}
+
+/** Only parentless jobs need a block-id lookup. Do not attribute one to
+ * either worker when two conversations contain that bare address. */
+export function unambiguousBackgroundItems(
+  messages: readonly ChatMessageModel[],
+  items: readonly BackgroundItem[],
+): readonly BackgroundItem[] {
+  if (!items.some((item) => item.parentTaskId === null)) return items;
+  const owners = new Map<string, SubagentSegment | null>();
+  function visit(card: SubagentSegment): void {
+    for (const child of card.children) {
+      const owner = owners.get(child.id);
+      owners.set(child.id, owner === undefined || owner === card ? card : null);
+      if (child.kind === "subagent") visit(child);
+    }
+  }
+  for (const row of messages)
+    for (const segment of row.segments)
+      if (segment.kind === "subagent") visit(segment);
+  return items.filter(
+    (item) => item.parentTaskId !== null || owners.get(item.blockId) !== null,
+  );
 }
 
 function collectChildBlockIds(

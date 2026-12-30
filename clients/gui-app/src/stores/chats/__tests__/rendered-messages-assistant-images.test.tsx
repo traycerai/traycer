@@ -571,6 +571,58 @@ describe("useRenderedMessages assistant image echo dedup", () => {
           cleanUpOldHistoryEnvironment();
           vi.restoreAllMocks();
         });
+        it("highlights the reply alone when it also draws a connector caption", async () => {
+          const id = "traycer_reply:00000000-0000-4000-8000-000000000002";
+          const source = record("b", [
+            {
+              ...call(id, "traycer_reply"),
+              agentMessageSend: {
+                receiverAgentId: COURIER_PERSON_RECIPIENT,
+                message: "Sentry triage was deleted.",
+                responseId: null,
+                expectReply: false,
+              },
+              connectorLine: {
+                kind: "receiver",
+                provider: "sentry",
+                receiver: null,
+              },
+            },
+          ]);
+          const { result } = renderRenderedMessages({
+            recordView,
+            messages: [source],
+          });
+          const chat = mountChat(
+            {
+              ...scene(null, result.current),
+              courierSkin: recordView === "focused",
+            },
+            "agent",
+          );
+          await settle();
+          const { landing } = link(result.current, id);
+          if (!landing?.blockId) throw new Error("missing reply");
+          chat.update({
+            scrollRequest: {
+              kind: "message",
+              messageId: landing.rowId,
+              blockId: landing.blockId,
+              requestId: 7,
+            },
+          });
+          await settle();
+          await act(async () => advanceLegendListTime(300));
+          await settle();
+          expect(document.body.textContent).toContain("Old bot");
+          const highlighted = document.querySelectorAll(
+            "[data-navigation-highlighted=true]",
+          );
+          expect(highlighted).toHaveLength(1);
+          expect(highlighted[0].textContent).toContain(
+            "Sentry triage was deleted.",
+          );
+        });
         it("finds the send by its stored tool address even as a text bubble", async () => {
           const messages = ["a", "b"].map((id) =>
             record(id, [

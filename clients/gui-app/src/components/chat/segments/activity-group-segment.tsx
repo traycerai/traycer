@@ -530,8 +530,8 @@ function ActivityChildRow(props: ActivityChildRowProps) {
     case "subagent":
       return (
         <SubagentSegment
-          id={segment.id}
-          cardId={segment.id}
+          id={segmentKey(segment)}
+          cardId={segmentKey(segment)}
           toolImageResults={segment.toolImageResults}
           name={segment.name}
           agentType={segment.agentType}
