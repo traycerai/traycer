@@ -1262,10 +1262,12 @@ function registerResumedOpenings(
                 },
               }),
             );
+            const storeId = next.checkedLandingHost(target.hostId);
             messenger.setHandlerAtVersion(
               "drafts.list",
               DRAFT_LIST_OPTIONS.callerVersion,
               () => ({
+                storeId,
                 drafts: [],
                 tombstones: [],
                 snapshotSeq: 0,
@@ -1274,6 +1276,11 @@ function registerResumedOpenings(
             messenger.setHandlerAtVersion(
               "drafts.upsert",
               RELEASED_DRAFT_UPSERT_OPTIONS.callerVersion,
+              upsert,
+            );
+            messenger.setHandlerAtVersion(
+              "drafts.upsert",
+              { major: 2, minor: 1 },
               upsert,
             );
             next.mirror.bindLandingAdoptionHost(target.hostId);

@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import {
   useLayoutEffect,
   useRef,
@@ -101,7 +102,11 @@ async function load(
     const stale = entries.filter(needsRefresh);
     if (stale.length > 0) {
       const answers = await Promise.all(
-        stale.map(({ query }) => query.refetch({ cancelRefetch: false })),
+        stale.map(({ query }) =>
+          withListTrigger(client, "sandbox-query:user-action", () =>
+            query.refetch({ cancelRefetch: false }),
+          ),
+        ),
       );
       if (answers.some((answer) => !answer.isSuccess)) return null;
     }

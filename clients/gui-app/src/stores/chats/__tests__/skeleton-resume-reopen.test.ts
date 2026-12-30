@@ -1,3 +1,4 @@
+import { selectProviderUsage } from "@/components/epic-canvas/renderers/chat-tile-session-state";
 import { emitOpeningState, emitOpeningText } from "./opening-text-frames";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
@@ -528,6 +529,47 @@ describe("skeleton resume: re-opening a chat whose session was closed", () => {
     expect(reopened.callbacks().readSkeletonResume()).toBe(null);
     reopened.handle.dispose();
   });
+});
+
+it("reopens Focused without loading the metered turn and clears credits after a provider switch", () => {
+  const h = createHarness();
+  try {
+    const frame = bootstrapSnapshot(1, 0);
+    const current = { contextUsedPercent: 11.2, sessionCredits: 0.75 };
+    const prior = { inputTokens: 7, outputTokens: 2, totalTokens: 9 };
+    const reopened = {
+      ...frame,
+      snapshot: {
+        ...frame.snapshot,
+        focusedIndex: { ruleVersion: 12 },
+        derived: {
+          ...frame.snapshot.derived,
+          latestAssistantUsage: prior,
+          latestProviderUsage: current,
+        },
+      },
+    };
+    h.callbacks().onWindowedSnapshot(reopened);
+    const session = h.handle.store.getState();
+    expect(session.events).toEqual([]);
+    expect(selectProviderUsage(session)).toEqual(current);
+    const next = bootstrapSnapshot(2, 0);
+    const switched = {
+      ...next,
+      snapshot: {
+        ...next.snapshot,
+        focusedIndex: { ruleVersion: 12 },
+        derived: { ...next.snapshot.derived, latestAssistantUsage: prior },
+      },
+    };
+    h.callbacks().onWindowedSnapshot(switched);
+    expect(selectProviderUsage(h.handle.store.getState())).toBeUndefined();
+    expect(
+      h.handle.store.getState().transcriptDerived?.latestAssistantUsage,
+    ).toEqual(prior);
+  } finally {
+    h.handle.dispose();
+  }
 });
 
 describe("the opening index and the ordinary snapshot share one subscribe", () => {

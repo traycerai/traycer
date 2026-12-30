@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import {
   createContext,
   use,
@@ -74,6 +75,7 @@ import {
   readEffectiveHostIdSnapshot,
   useSelectionAuthorityStore,
 } from "@/stores/host/selection-authority-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { authQueryKeys } from "@/lib/query-keys";
 import { refreshHostListOnSandboxFrozen } from "@/lib/sandboxes/sandbox-frozen-terminal";
 import {
@@ -290,10 +292,12 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         // the registered-hosts observers refetch off this invalidation
         // through their own credential-fenced path instead of running a
         // second 60s interval against the same endpoint.
-        onRegistryPollTick: () => {
-          void queryClient.invalidateQueries({
-            queryKey: authQueryKeys.registeredHostsAll(),
-          });
+        onRegistryPollTick: (reason) => {
+          void withListTrigger(queryClient, `account-refresh:${reason}`, () =>
+            queryClient.invalidateQueries({
+              queryKey: authQueryKeys.registeredHostsAll(),
+            }),
+          );
         },
       });
 
@@ -397,9 +401,11 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
                 refreshHostListOnSandboxFrozen(fatal, {
                   refreshDirectory: () => directory.refresh(),
                   invalidateRegisteredHosts: () =>
-                    queryClient.invalidateQueries(
-                      { queryKey: authQueryKeys.registeredHostsAll() },
-                      { cancelRefetch: false },
+                    withListTrigger(queryClient, "reconcile", () =>
+                      queryClient.invalidateQueries(
+                        { queryKey: authQueryKeys.registeredHostsAll() },
+                        { cancelRefetch: false },
+                      ),
                     ),
                 });
               },
@@ -741,6 +747,19 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       requestCoordinator,
       queryClient,
     ]);
+
+    // Pending claims outlive Settings, but only for the account that claimed them.
+    useEffect(
+      () =>
+        useAuthStore.subscribe((next, previous) => {
+          const userId = previous.contextMetadata?.userId;
+          if (userId !== undefined && userId !== next.contextMetadata?.userId)
+            queryClient.removeQueries({
+              queryKey: authQueryKeys.claimPlacementsFor(userId),
+            });
+        }),
+      [queryClient],
+    );
 
     useEffect(() => {
       if (binding === null) return;

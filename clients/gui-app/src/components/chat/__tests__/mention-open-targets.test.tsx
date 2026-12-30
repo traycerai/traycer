@@ -316,6 +316,7 @@ beforeEach(() => {
       byId: { "art-1": artifactProjection("art-1") },
     },
     artifactRecordMode: WHOLE_LIST_MODE,
+    snapshotLoaded: true,
   });
 });
 
@@ -556,6 +557,20 @@ describe.each(RENDERERS)("a sent mention, %s", (_name, draw) => {
 
     expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
       "This artifact is no longer in the task",
+    );
+    expect(spies.openTaskArtifact).not.toHaveBeenCalled();
+  });
+
+  it("says an absent artifact can't be opened yet while the whole list is unanswered", async () => {
+    const handle = __getOpenEpicRegistryForTests().peek(OPEN_TASK);
+    if (handle === null) throw new Error("the task is not warm");
+    handle.store.setState({ snapshotLoaded: false });
+    drawn(draw, artifact(OPEN_TASK, "art-gone"), true);
+
+    await userEvent.click(chip());
+
+    expect(spies.toastError).toHaveBeenCalledExactlyOnceWith(
+      "This artifact can't be opened yet",
     );
     expect(spies.openTaskArtifact).not.toHaveBeenCalled();
   });
@@ -1154,7 +1169,7 @@ describe("a mention chosen during a markdown file lookup", () => {
     "keeps the file lookup when the %s refuses to open",
     async (_kind, attrs, read, notice) => {
       harness.terminalReachable = false;
-      spies.openTaskChat.mockReturnValue(false);
+      spies.openTaskChat.mockReturnValue(null);
       await choose(attrs, read);
       if (attrs.contextType === "chat")
         expect(spies.openTaskChat).toHaveBeenCalledTimes(1);

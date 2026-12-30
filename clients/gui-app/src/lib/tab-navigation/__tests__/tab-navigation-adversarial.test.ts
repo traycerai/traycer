@@ -981,6 +981,77 @@ describe("adversarial navigation: corrective ignoreBlocker + finite failure", ()
     expect(focusedRefKey()).toBe(tabRefKey(a.ref));
   });
 
+  it.each([{ retry: false }, { retry: true }])(
+    "reports the winning placement once on repair acceptance (retry: $retry)",
+    async ({ retry }) => {
+      const a = openEpic("epic-a", "A");
+      const b = openEpic("epic-b", "B");
+      const nav = makeDeferredNavigate();
+      const placed = vi.fn();
+      for (const [epicId, { tabId }] of [
+        ["epic-b", b],
+        ["epic-a", a],
+      ] as const) {
+        activateTabIntent(
+          nav.asNavigate,
+          resourceEpicTabIntent({
+            epicId,
+            tabId,
+            name: undefined,
+            focus: epicIntent(epicId, tabId).focus,
+            preparation: {
+              kind: "open-tile",
+              node: {
+                type: "chat",
+                id: `chat-${epicId}`,
+                instanceId: `tile-${epicId}`,
+                name: "Chat",
+                hostId: "host",
+              },
+              gesture: "explicit",
+              onPlacement: placed,
+            },
+            includeNestedFocus: true,
+          }),
+          undefined,
+        );
+      }
+
+      const commit = (
+        index: number,
+        pathname: string,
+        action: "PUSH" | "REPLACE",
+      ) =>
+        commitInternal({
+          navigate: nav.asNavigate,
+          pathname,
+          envelope: nav.envelopeAt(index),
+          action,
+          key: `key-${index}`,
+          index,
+          search: undefined,
+        });
+
+      commit(0, b.pathname, "PUSH");
+      expect(nav.lastEnvelope().intentKind).toBe("repair-replace");
+      if (retry) await nav.reject(2);
+      expect(placed).not.toHaveBeenCalled();
+      const repair = nav.calls.length - 1;
+      commit(repair, a.pathname, "REPLACE");
+      expect(placed).toHaveBeenCalledExactlyOnceWith({
+        kind: "created",
+        instanceId: "tile-epic-a",
+      });
+
+      commit(1, a.pathname, "REPLACE");
+      commit(nav.calls.length - 1, a.pathname, "REPLACE");
+      await nav.resolve(0);
+      await nav.resolve(1);
+      await nav.resolve(repair);
+      expect(placed).toHaveBeenCalledOnce();
+    },
+  );
+
   // Trigger: external commit of a landing/non-tab route with no layout member
   // → owned landing-replace correction uses destination.kind === "route".
   it("owned landing correction uses route destination and ignoreBlocker", () => {

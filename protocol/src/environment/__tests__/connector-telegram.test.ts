@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
+  telegramBotsResponseReaderSchema,
+  telegramBotsResponseSchema,
   telegramChannelResponseReaderSchema,
   telegramChannelResponseSchema,
   telegramClaimAnswerSchema,
@@ -61,5 +64,53 @@ describe("a bot's Telegram channel", () => {
     expect(accepts({ installKey })).toBe(true);
     expect(accepts({})).toBe(false);
     expect(accepts({ setupId, installKey })).toBe(false);
+  });
+});
+
+describe("the bots in Telegram", () => {
+  const at = "2026-12-12T08:30:00+02:00";
+  const list = (...taken: readonly object[]) => ({
+    connected: 3,
+    waiting: [],
+    taken,
+  });
+  const active = { ...bot, activity: { lastAt: at, addedAt: null } };
+
+  it("tells unknown, never active and active bots apart", () => {
+    const written = list(
+      bot,
+      { ...bot, botChatId: "new", activity: { lastAt: null, addedAt: at } },
+      { ...active, botChatId: "active" },
+    );
+    expect(telegramBotsResponseSchema.parse(written)).toEqual(written);
+    expect(telegramBotsResponseReaderSchema.parse(written)).toEqual(written);
+  });
+
+  it("keeps a bot whose times it can't read, without them", () => {
+    expect(
+      telegramBotsResponseReaderSchema.parse(
+        list(
+          { ...active, activity: { ...active.activity, later: 1 } },
+          { ...bot, activity: { lastAt: "yesterday", addedAt: null } },
+        ),
+      ),
+    ).toEqual(list(active, bot));
+  });
+
+  // Why the server waits to be asked: a dashboard's answer passes through one.
+  it("is refused by a strict reader from before the times", () => {
+    const earlier = z.strictObject({
+      connected: z.number(),
+      waiting: z.array(z.never()),
+      taken: z.array(
+        z.strictObject({
+          taskId: z.string(),
+          botOwnerKey: z.string(),
+          botChatId: z.string(),
+        }),
+      ),
+    });
+    expect(earlier.safeParse(list(bot)).success).toBe(true);
+    expect(earlier.safeParse(list(active)).success).toBe(false);
   });
 });

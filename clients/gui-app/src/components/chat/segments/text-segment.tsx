@@ -8,10 +8,8 @@ import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { useOutsideConversation } from "@/components/courier/outside-conversation-context";
 import type { AssistantMarkdownImageContext } from "@/stores/composer/chat-store";
 import { AgentReferenceMarkdown } from "./agent-reference-markdown";
-import {
-  AssistantMarkdownImageNode,
-  AssistantMarkdownImageProvider,
-} from "./assistant-markdown-image";
+import { ASSISTANT_IMAGE_COMPONENTS } from "./assistant-image-components";
+import { AssistantMarkdownImageProvider } from "./assistant-markdown-image";
 import {
   NextStepsActionGroup,
   type NextStepActionHandler,
@@ -24,13 +22,6 @@ interface TextSegmentProps {
   nextStepActions: NextStepActionHandler | null;
   imageContext?: AssistantMarkdownImageContext;
 }
-
-const ASSISTANT_IMAGE_COMPONENTS: Record<
-  string,
-  ComponentType<Record<string, unknown>>
-> = {
-  img: AssistantMarkdownImageNode as ComponentType<Record<string, unknown>>,
-};
 
 function nextStepOptionLockKey(blockId: string, optionId: string): string {
   return `${blockId}:${optionId}`;

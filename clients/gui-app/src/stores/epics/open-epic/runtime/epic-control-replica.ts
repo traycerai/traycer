@@ -99,7 +99,12 @@ function snapshotFetchErrorFrom(
   return {
     code: details.code,
     message: terminalCloseMessage(details),
+    ...(details.code === "UNAUTHORIZED" &&
+    details.reason === "Host access was revoked"
+      ? { hostAccessRevoked: true as const }
+      : {}),
     upgradeGuidance: details.upgradeGuidance,
+    clientCompatibilityRequirement: details.clientCompatibilityRequirement,
     localStoreRemedy: details.localStoreRemedy,
   };
 }
@@ -248,6 +253,8 @@ export interface EpicControlReplica extends Replica<
   settleChatMigrationRetry(binding: number): void;
   /** The transport leg, published so `isClean()` can read it after a detach. */
   noteTransportDetached(): void;
+  /** Counts a lane `permission-changed` event that left a role. */
+  notePermissionChange(): void;
 }
 
 /**
@@ -398,6 +405,7 @@ export function createEpicControlReplica(
   let hasFreshRootSnapshotForOpenCycle = false;
   let hasOpenedOnce = false;
   let statusCycle = 0;
+  let permissionRevision = 0;
   let observedAtMs: number | null = null;
 
   function syncCurrentConnectionStatus(): void {
@@ -819,9 +827,11 @@ export function createEpicControlReplica(
     // keeps every local write path valid. Losing the role entirely is the only
     // downgrade left, and it returned above.
     currentRole = role;
+    permissionRevision += 1;
     publish({
       permissionRole: role,
       confirmedPermissionRole: role,
+      permissionRevision,
       accessLost: false,
     });
   }
@@ -964,6 +974,7 @@ export function createEpicControlReplica(
       sink.publish({
         ...INITIAL_CONTROL_PROJECTION,
         statusCycle,
+        permissionRevision,
         accessLost: held.accessLost,
         epicDeleted: held.epicDeleted,
       });
@@ -975,6 +986,11 @@ export function createEpicControlReplica(
 
     adoptSnapshotRole,
     noteControlSnapshot,
+    notePermissionChange(): void {
+      if (isDisposed()) return;
+      permissionRevision += 1;
+      publish({ permissionRevision });
+    },
 
     noteSnapshotLanded(role: PermissionRole | null): void {
       const state = sink.read();
@@ -1094,7 +1110,9 @@ export function createEpicControlReplica(
     },
 
     markMigrationRetrying(): number {
-      publish({ migration: PREPARING_MIGRATION });
+      publish({
+        migration: { ...PREPARING_MIGRATION, retryIsUnanswered: true },
+      });
       // AFTER the publish, which advanced the counter itself. The token means
       // "nothing has touched the migration slice since this flip", so it has
       // to include the flip.
@@ -1107,8 +1125,8 @@ export function createEpicControlReplica(
       // way the status lane owns the slice now, and restoring an error over a
       // running migration would be this method inventing a failure.
       //
-      // A token rather than a value comparison, because the two states are
-      // INDISTINGUISHABLE by value: `markMigrationRetrying` publishes exactly
+      // A token rather than a value comparison, because the two states SHOW
+      // alike: but for its mark, `markMigrationRetrying` publishes exactly
       // the shape a genuine `migrationStarted` publishes, deliberately, so the
       // modal does not flicker between them.
       if (migrationEventSeq !== retryToken) return;

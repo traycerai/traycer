@@ -7,8 +7,15 @@ import {
 } from "@playwright/test";
 import type { TiptapEditorHTMLElement } from "@tiptap/core";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  NOT_SHOWN,
+  expectPointing,
+  IN_VIEW,
+  lineSays,
+} from "./support/comment-line.ts";
+import { fixture, nextFrames, type Box } from "./support/fixtures.ts";
 import { atRest, dragFinger } from "./support/phone-artifact.ts";
+import { hoverUntilOutlined } from "./support/selection-outline.ts";
 
 // An artifact card in a task chat is a row of a virtualized list, and its
 // comment surface can be raised over the task. What the reader has typed in a
@@ -37,7 +44,7 @@ interface ChatCardProbe {
   readonly releaseBlocker: () => void;
   readonly failNextCreate: () => void;
   readonly openedArtifacts: () => readonly string[];
-  readonly revealThread: (artifactId: string) => boolean;
+  readonly revealThread: (artifactId: string) => void;
 }
 interface ProbeWindow extends Window {
   __chatCardProbe?: ChatCardProbe;
@@ -195,11 +202,11 @@ async function expandCard(page: Page, title: string): Promise<void> {
   await expect(raisedCard(page, title)).toBeVisible();
 }
 
-async function elementCenter(
+async function elementBox(
   page: Page,
   title: string,
   selector: string,
-): Promise<{ x: number; y: number }> {
+): Promise<Box> {
   const frameBox = await page.locator(`iframe[title="${title}"]`).boundingBox();
   if (frameBox === null) throw new Error("no layout box for the frame");
   const inner = await pageFrame(page, title)
@@ -208,10 +215,16 @@ async function elementCenter(
       const rect = element.getBoundingClientRect();
       return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     });
-  return {
-    x: Math.round(frameBox.x + inner.x + inner.width / 2),
-    y: Math.round(frameBox.y + inner.y + inner.height / 2),
-  };
+  return { ...inner, x: frameBox.x + inner.x, y: frameBox.y + inner.y };
+}
+
+async function elementCenter(
+  page: Page,
+  title: string,
+  selector: string,
+): Promise<{ x: number; y: number }> {
+  const { x, y, width, height } = await elementBox(page, title, selector);
+  return { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
 }
 
 /** Pick an element of the raised card's page, which opens its comment draft. */
@@ -220,11 +233,8 @@ async function pickElement(
   title: string,
   selector: string,
 ): Promise<void> {
+  await hoverUntilOutlined(page, page, () => elementBox(page, title, selector));
   const center = await elementCenter(page, title, selector);
-  await page.mouse.move(center.x, center.y);
-  await expect(
-    page.locator("[data-canvas-selection-outline]:not(.ring-1)").first(),
-  ).toBeVisible();
   await page.mouse.click(center.x, center.y);
 }
 
@@ -978,7 +988,7 @@ test.describe("on a phone", () => {
             { once: true, capture: true },
           ),
         );
-        await retry.click();
+        await retry.click({ scroll: "none" });
       } else {
         await page.evaluate(() =>
           document.body.setAttribute("data-arrived", ""),
@@ -1065,13 +1075,11 @@ test.describe("on a phone", () => {
     page,
   }) => {
     await openCutCard(page, 200);
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          (window as ProbeWindow).__chatCardProbe?.revealThread("report-a"),
-        ),
-      )
-      .toBe(true);
+    await page.evaluate(() => {
+      const probe = (window as ProbeWindow).__chatCardProbe;
+      if (probe === undefined) throw new Error("no chat card probe");
+      probe.revealThread("report-a");
+    });
     await expect(raisedCard(page, CARD_A)).toBeVisible();
     await pageFrame(page, CARD_A)
       .locator("body")
@@ -1371,6 +1379,113 @@ test("accepting the question replaces the parked draft with the new one", async 
   await closeCard(page, CARD_B);
   await expandCard(page, CARD_A);
   await expect(draftIn(page, CARD_A)).toHaveCount(0);
+});
+
+/** How far the draft's box is from standing under the element it is on. */
+async function offElement(page: Page, title: string): Promise<number> {
+  const frame = await page.locator(`iframe[title="${title}"]`).boundingBox();
+  const bottom = await pageFrame(page, title)
+    .locator("#known")
+    .evaluate((known) => known.getBoundingClientRect().bottom);
+  const box = await draftBox(page).boundingBox();
+  if (frame === null || box === null) return Number.POSITIVE_INFINITY;
+  return Math.abs(box.y - (frame.y + bottom + 8));
+}
+
+/** Scrolls the card's page, which `?tall` gives the room. */
+async function scrollPage(
+  page: Page,
+  title: string,
+  to: number,
+): Promise<void> {
+  await pageFrame(page, title)
+    .locator("body")
+    .evaluate((_, top) => scrollTo(0, top), to);
+}
+
+// A raised card's page is drawn over the window: the box is placed by where the
+// page is drawn, not by the card's row, which has no height left.
+test("a comment's box in a raised card follows its element, and says when that is out of view", async ({
+  page,
+}) => {
+  await openAt(page, `${fixture("chat-artifact-card")}?tall`);
+  await bringIntoView(page, CARD_A);
+  await raiseCard(page, CARD_A);
+  await openDraft(page, CARD_A, "#known", "typed words");
+  await expect.poll(() => offElement(page, CARD_A)).toBeLessThanOrEqual(1);
+
+  // Part of the element is still in view.
+  await scrollPage(page, CARD_A, 20);
+
+  await expect.poll(() => offElement(page, CARD_A)).toBeLessThanOrEqual(1);
+  expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
+
+  await scrollPage(page, CARD_A, 1200);
+
+  await expectPointing(draftBox(page), 0);
+
+  await draftBox(page).locator(":scope > button").first().click();
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+  await expect.poll(() => offElement(page, CARD_A)).toBeLessThanOrEqual(1);
+  await expect(draftText(page)).toBeFocused();
+});
+
+test("a parked draft's box stands under its element when the card is raised again, and as the page scrolls", async ({
+  page,
+}) => {
+  await openAt(page, `${fixture("chat-artifact-card")}?tall`);
+  await parkDraftInA(page, "unsent words");
+
+  await expandCard(page, CARD_A);
+
+  await expect(draftText(page)).toHaveText("unsent words");
+  await expect.poll(() => offElement(page, CARD_A)).toBeLessThanOrEqual(1);
+
+  await scrollPage(page, CARD_A, 20);
+
+  await expect.poll(() => offElement(page, CARD_A)).toBeLessThanOrEqual(1);
+});
+
+/** Picks a version from the raised card's history. */
+async function pickVersion(
+  page: Page,
+  title: string,
+  version: RegExp,
+): Promise<void> {
+  await raisedCard(page, title)
+    .getByRole("button", { name: /^HTML version history/ })
+    .click();
+  await page.getByRole("menuitemradio", { name: version }).click();
+  await expect(page.getByRole("menu")).toHaveCount(0);
+}
+
+// A card holding an older version takes no comments, and keeps the box.
+test("a comment's box on a card says out of view, with no arrow, while the card shows an older version", async ({
+  page,
+}) => {
+  recordConfirms(page);
+  await open(page);
+  await bringIntoView(page, CARD_A);
+  await raiseCard(page, CARD_A);
+  // The card's capture is now the older of two versions.
+  await advanceHead(page, "report-a");
+  await expectLatestVersionNotice(page, CARD_A);
+  await pickVersion(page, CARD_A, /Latest/);
+  await expect(pageFrame(page, CARD_A).locator("#known")).toHaveText(
+    `${CARD_A} version 2`,
+  );
+  await openDraft(page, CARD_A, "#known", "typed words");
+  expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
+
+  await pickVersion(page, CARD_A, /^Version 1/);
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(NOT_SHOWN);
+  await expect(draftText(page)).toHaveText("typed words");
+
+  await pickVersion(page, CARD_A, /Latest/);
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
 });
 
 test("an empty parked draft is replaced without a question", async ({

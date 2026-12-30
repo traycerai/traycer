@@ -155,6 +155,7 @@ function threadMarks(
       : new Map(),
     afterRunEnd: new Set(),
     group: true,
+    botFace: true,
     authorStart: new Set(),
     otherPersonRows: new Map([[ANSWER_ID, memberId]]),
     cardRunTime: new Map(),

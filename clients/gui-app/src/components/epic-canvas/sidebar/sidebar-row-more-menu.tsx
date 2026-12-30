@@ -20,6 +20,7 @@ import { useMenuAnchorHold } from "@/components/ui/overlay-anchor-hold";
 interface SidebarRowMoreMenuTrigger {
   readonly nodeId: string;
   readonly label: string;
+  readonly progress?: ReactNode;
   /**
    * How the "…" is drawn; `null` on a touch device, where the row's long press
    * opens the menu (`SidebarRowMenuHost`'s `pressOpensMenu`) and the trigger
@@ -79,6 +80,7 @@ export function SidebarRowMoreMenuFrame(
     ref: triggerRef,
     ...triggerIdProps,
     "aria-label": props.label,
+    "aria-busy": props.progress !== undefined || undefined,
     "aria-haspopup": "menu" as const,
     "aria-expanded": open,
     "data-state": open ? "open" : "closed",
@@ -120,7 +122,7 @@ export function SidebarRowMoreMenuFrame(
           onClick();
         }}
       >
-        <MoreHorizontal className="size-3" />
+        {props.progress ?? <MoreHorizontal className="size-3" />}
       </Button>
     );
 

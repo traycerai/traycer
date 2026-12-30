@@ -10,7 +10,6 @@ import {
 } from "lucide-react";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
-import { firstLineOf } from "./tool-row-display";
 import { useCourierDisclosure } from "@/components/courier/use-courier-disclosure";
 import {
   useCardFind,
@@ -30,6 +29,7 @@ import {
   postFindUnitId,
   postPlaceName,
   postPlaceNumber,
+  postPreview,
 } from "@/components/chat/segments/connector-post-words";
 import { NumberedPlace } from "@/components/chat/numbered-place";
 import { useCanEditProposals } from "@/components/chat/segments/trigger-proposal-context";
@@ -51,6 +51,9 @@ function deliveryLabel(post: ConnectorPostStamp): string {
   }
 }
 
+/** More than the widest row shows. */
+const PREVIEW_MAX = 400;
+
 export function ConnectorPostDisclosure(props: {
   readonly blockId: string;
   readonly post: ConnectorPostStamp;
@@ -66,8 +69,7 @@ export function ConnectorPostDisclosure(props: {
   const posted = post.status === "posted";
   const url = posted ? post.url : null;
   const Chevron = open ? ChevronDown : ChevronRight;
-  const preview =
-    firstLineOf(post.text)?.slice(0, 160) ?? post.files.join(", ");
+  const preview = postPreview(post).slice(0, PREVIEW_MAX);
   return (
     <div className="flex min-w-0 flex-col items-start gap-1">
       <Button

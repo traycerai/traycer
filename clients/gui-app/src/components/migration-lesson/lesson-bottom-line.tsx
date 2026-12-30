@@ -5,6 +5,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { DialogFooter } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { keepNoticesAbove } from "@/components/ui/notice-clearance";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useOpenLink } from "@/lib/links/open-link";
 
 const LEARN_MORE_URL = "https://docs.traycer.ai/panels/agents";
@@ -30,7 +31,8 @@ function keepMigrationButtonsClear(footer: HTMLDivElement | null) {
 export function MigrationFooter(props: {
   readonly children: ReactNode;
 }): ReactNode {
-  return (
+  const isPhone = useIsMobileViewport();
+  const footer = (
     <DialogFooter
       ref={keepMigrationButtonsClear}
       className="flex-row flex-wrap items-center justify-end"
@@ -38,11 +40,18 @@ export function MigrationFooter(props: {
       {props.children}
     </DialogFooter>
   );
+  // On a phone the window scrolls as a whole, under this line.
+  return isPhone ? (
+    <div className="sticky bottom-0 z-10 mt-auto shrink-0 bg-popover">
+      {footer}
+    </div>
+  ) : (
+    footer
+  );
 }
 
 /** The bottom line of the lesson: its box, "Learn more" and the button. */
 export function LessonBottomLine(props: {
-  readonly boxLabel: string;
   readonly checked: boolean;
   readonly onCheckedChange: (checked: boolean) => void;
   readonly saving: boolean;
@@ -53,6 +62,7 @@ export function LessonBottomLine(props: {
   readonly onClose: (() => void) | null;
 }): ReactNode {
   const openLink = useOpenLink();
+  const isPhone = useIsMobileViewport();
   const boxId = useId();
   return (
     <MigrationFooter>
@@ -66,7 +76,7 @@ export function LessonBottomLine(props: {
               props.onCheckedChange(checked === true);
             }}
           />
-          {props.boxLabel}
+          Auto-close on done in the future
         </Label>
         {props.failed ? (
           <p role="alert" className="text-destructive">
@@ -90,7 +100,11 @@ export function LessonBottomLine(props: {
           Close
         </Button>
       )}
-      <Button disabled={props.saving} onClick={props.onPress}>
+      <Button
+        disabled={props.saving}
+        onClick={props.onPress}
+        className={isPhone ? "grow" : undefined}
+      >
         {props.saving ? (
           <AgentSpinningDots
             className={undefined}

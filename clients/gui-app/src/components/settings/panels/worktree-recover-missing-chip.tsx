@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
-import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { cn } from "@/lib/utils";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
@@ -12,6 +11,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { HostReadFailure } from "@/components/settings/host-scope/host-scope-gate";
 import { isHostScopeUsable } from "@/components/settings/host-scope/host-scope-status";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { resolveAutoCleanupGate } from "@/components/settings/panels/worktree-auto-cleanup-gate";
@@ -85,20 +85,12 @@ export function WorktreeRecoverMissingChip(props: {
   if (gate !== "ready" || hostId === null) return null;
   // Keyed by host, like its neighbours: a switch between two usable hosts must
   // not carry an open menu across.
-  return (
-    <RecoverMissingChip
-      key={hostId}
-      client={scope.client}
-      hostLabel={scope.hostLabel}
-    />
-  );
+  return <RecoverMissingChip key={hostId} scope={scope} />;
 }
 
-function RecoverMissingChip(props: {
-  readonly client: HostClient<HostRpcRegistry> | null;
-  readonly hostLabel: string;
-}): ReactNode {
-  const { client } = props;
+function RecoverMissingChip(props: { readonly scope: HostScope }): ReactNode {
+  const { scope } = props;
+  const { client, hostLabel } = scope;
   const canEdit = useCanEditConfiguration();
   const query = useHostQuery<HostRpcRegistry, "config.worktrees.get">({
     cacheKeyIdentity: undefined,
@@ -156,9 +148,11 @@ function RecoverMissingChip(props: {
         <DropdownMenuSeparator />
         {query.isError ? (
           <p role="alert" className="px-1.5 py-1 text-ui-xs text-destructive">
-            Couldn&apos;t read this host&apos;s setting. Repair Traycer&apos;s
-            config.json on that computer, or back it up before resetting it,
-            then reopen Settings.
+            <HostReadFailure scope={scope} error={query.error} form="line">
+              Couldn&apos;t read this host&apos;s setting. Repair Traycer&apos;s
+              config.json on that computer, or back it up before resetting it,
+              then reopen Settings.
+            </HostReadFailure>
           </p>
         ) : (
           <DropdownMenuRadioGroup
@@ -194,7 +188,7 @@ function RecoverMissingChip(props: {
         )}
         <DropdownMenuSeparator />
         <p className="px-1.5 py-1 text-ui-xs text-pretty text-muted-foreground">
-          Applies to runs on {props.hostLabel}, from the next one.
+          Applies to runs on {hostLabel}, from the next one.
         </p>
       </DropdownMenuContent>
     </DropdownMenu>

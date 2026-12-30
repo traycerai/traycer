@@ -9,9 +9,9 @@ name: Formal regressions
 # before a fix still reaches the violation that fix removes, so a model edit
 # that hides a bug fails here as surely as one that breaks a fix.
 #
-# It runs only when a change touches the model, the production code the
-# README's mapping table names, the list patch or this workflow (the
-# `changes` job's list).
+# TLC reads only the model, so a change to the app cannot change its result:
+# it runs only when `clients/gui-app/formal/` (excluding Markdown) or this
+# workflow changes.
 #
 # `formal regressions` (the last job) always reports and fails when any job
 # that ran failed; the per-config jobs come and go with the configs. No
@@ -72,11 +72,9 @@ jobs:
           set -euo pipefail
           base="$(scripts/ci-last-green-sha.sh formal-regressions.yml "$BRANCH" "$BEFORE")"
           echo "sha=${base}" >> "$GITHUB_OUTPUT"
-      # What the model stands for: the model itself, the production files its
-      # README maps each action to, the list patch, and this workflow. A
-      # change to any of them can leave the model behind the code or break
-      # it. Markdown changes none of that.
-      - name: Does this change touch the model or what it stands for?
+      # TLC reads only the model, so a change to the app cannot change its
+      # result. Markdown changes none of that.
+      - name: Does this change touch the model?
         id: filter
         env:
           EVENT: ${{ github.event_name }}
@@ -105,11 +103,6 @@ jobs:
           relevant=$(git diff -z --name-only --no-renames "$range" | tr '\0' '\n' | awk '
             /\.md$/ { next }
             /^clients\/gui-app\/formal\// ||
-            /^clients\/gui-app\/src\/components\/chat\/chat-timeline-follow-latch\.ts$/ ||
-            /^clients\/gui-app\/src\/components\/chat\/chat-timeline\.tsx$/ ||
-            /^clients\/gui-app\/src\/components\/chat\/chat-messages\.tsx$/ ||
-            /^clients\/gui-app\/src\/stores\/chats\/chat-tab-state-cache\.ts$/ ||
-            /^patches\/@legendapp%2Flist@3\.3\.4\.patch$/ ||
             /^\.github\/workflows\/formal-regressions\.yml$/ { print }
           ')
           if [ -n "$relevant" ]; then

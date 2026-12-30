@@ -19,6 +19,7 @@ import {
   DISCLOSURE_HIDDEN_OPTIONS,
   DISCLOSURE_OPTIONS,
   DOCK_DISPLAY_OPTIONS,
+  MESSAGE_QUEUE_DISPLAY_OPTIONS,
   EDGE_SIDE_OPTIONS,
   SHOWN_HIDDEN_OPTIONS,
   type SegmentOption,
@@ -55,6 +56,7 @@ import { useLayoutStore } from "@/stores/layout/layout-store";
  * | --- | --- |
  * | Pull requests, Comments | `Auto` `Shown` `Hidden` (L-47) |
  * | dock row | `Full row` `Chip` `Hidden` |
+ * | Message queue | `Full row` `Chip` (never hidden) |
  * | Access | `Icon and label` `Icon only` (never hidden) |
  * | Thinking | `Open` `Closed` `Hidden` |
  * | Tool activity | `Open` `Closed` (never hidden) |
@@ -163,13 +165,14 @@ function sizeOptions(
   if (regionId === "thinking" || regionId === "toolActivity") {
     return hides ? DISCLOSURE_HIDDEN_OPTIONS : DISCLOSURE_OPTIONS;
   }
+  if (regionId === "messageQueue") return MESSAGE_QUEUE_DISPLAY_OPTIONS;
   return hides ? DOCK_DISPLAY_OPTIONS : ACCESS_DISPLAY_OPTIONS;
 }
 
 /**
- * Whether a region can be hidden at all: it has a `shown` leaf. Access and
- * Model do not - each is a floor the composer always draws - so they get
- * no Hidden option.
+ * Whether a region can be hidden at all: it has a `shown` leaf. Access,
+ * Model and the Message queue do not - each is always drawn - so they get no
+ * Hidden option.
  */
 function regionHides(regionId: RegionId): boolean {
   return "shown" in PRESET_VALUES.default[regionId];

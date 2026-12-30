@@ -1,30 +1,23 @@
 import {
   Fragment,
   useMemo,
-  useLayoutEffect,
   useCallback,
   useState,
   useRef,
   type ReactNode,
   type Ref,
 } from "react";
-import {
-  Check,
-  Copy,
-  ChevronDown,
-  ChevronRight,
-  ChevronUp,
-} from "lucide-react";
+import { Check, Copy, ChevronDown, ChevronUp } from "lucide-react";
 import { connectorProviderIdSchema } from "@traycer/protocol/environment/connector-bindings";
 import { connectorCatalogueProvider } from "@traycer/protocol/environment/connector-catalogue";
 import { CONNECTOR_LIST_COPY as COPY } from "@traycer/protocol/environment/connector-list";
 import type { ChannelService } from "@/components/task-bots/bot-channels/channel-row";
-import { PauseFailure } from "@/components/task-bots/bot-channels/service-row";
+
 import {
   useBotSetPlacesQuery,
   useBotServicePause,
-  type ServicePause,
 } from "@/hooks/bot-connectors/use-bot-places";
+import { ConnectorBotRows, ServiceBotRow } from "./connector-bot-list";
 import { ChatBotMenu } from "./chat-bot-menu";
 import {
   usageBotKey,
@@ -41,14 +34,13 @@ import {
   githubGroups,
   githubLines,
   githubNameOnly,
-  GITHUB_USAGE_COPY,
 } from "@traycer/protocol/environment/connector-github-usage";
-import { Input } from "@/components/ui/input";
+
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentMembers } from "@/hooks/environment/use-environment-members-query";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
-import { useHostClient } from "@/lib/host";
+import { useOptionalHostClient } from "@/lib/host";
 import { cn } from "@/lib/utils";
 import { displayPersonName } from "@/lib/identity/person-name";
 import {
@@ -96,7 +88,10 @@ export function ConnectorBotsButton(props: {
   // aren't set up for it, so they don't count here.
   const { configured, named, fold } = githubGroups(usedBy.bots, "");
   const count =
-    configured.length + (fold === null ? named.length : 0) + usedBy.more;
+    configured.length +
+    (fold === null ? named.length : 0) +
+    usedBy.more +
+    (usedBy.onTheirWay?.length ?? 0);
   const unsure = usedBy.configuredOnly && count > 0;
   return (
     <BotCountButton
@@ -195,10 +190,10 @@ interface BotListProps {
  * connector has content of its own.
  */
 export function ConnectorBotList(props: BotListProps): ReactNode {
-  const { bots, more } = props.usedBy;
+  const { bots, more, onTheirWay } = props.usedBy;
   if (props.catalogueId === "atlassian" && bots.length === 0 && more > 0)
     return <JiraBotNames environmentId={props.usedBy.environmentId} />;
-  if (bots.length === 0 && more === 0)
+  if (bots.length === 0 && more === 0 && onTheirWay === undefined)
     return (
       <div className="border-t py-2 text-ui-sm text-muted-foreground">
         No bots yet
@@ -230,60 +225,61 @@ function JiraBotNames(props: { readonly environmentId: string }): ReactNode {
 }
 
 function NamedBots(props: BotListProps): ReactNode {
-  return props.catalogueId === "slack" ? (
-    <BotsByTask usedBy={props.usedBy} />
-  ) : (
-    <BotsByTrigger {...props} />
-  );
+  const provider = chatProvider(props.catalogueId);
+  const client = useOptionalHostClient();
+  if (provider === null) return <BotsByTrigger {...props} />;
+  if (!client)
+    return <ServiceRows {...props} provider={provider} tasks={new Map()} />;
+  return <BotsByTask {...props} provider={provider} />;
 }
 
-/** Each bot with its task's name, and the way to its chat there. */
-function BotsByTask({ usedBy }: { readonly usedBy: ConnectorUse }): ReactNode {
+function BotsByTask(
+  props: BotListProps & { readonly provider: ChannelService },
+): ReactNode {
+  const { usedBy } = props;
   const { bots } = usedBy;
-  const { openChat } = useUsageBotLinks();
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
   const tasks = useTaskTitles(
-    useTaskRecordRequester(useHostClient()),
+    useTaskRecordRequester(useOptionalHostClient()),
     useMemo(() => bots.map(({ taskId }) => taskId), [bots]),
     cloudAuthorized,
   );
+  return <ServiceRows {...props} tasks={tasks} />;
+}
+function ServiceRows(
+  props: BotListProps & {
+    readonly provider: ChannelService;
+    readonly tasks: ReadonlyMap<string, string>;
+  },
+): ReactNode {
+  const { provider, usedBy, canEdit, tasks } = props;
   return (
-    <ul className="min-w-0 divide-y border-t text-ui-sm">
-      {bots.map((bot) => (
-        <ChatBotRow
-          key={usageBotKey(bot)}
-          bot={bot}
-          usedBy={usedBy}
-          provider="slack"
-          taskTitle={tasks.get(bot.taskId)}
-          lines={null}
-          activity={null}
-          legacy={null}
-        >
-          <button
-            type="button"
-            className="flex min-h-11 w-full min-w-0 items-center gap-2 py-2 text-left outline-none max-sm:@max-[8rem]:gap-1 hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring active:bg-foreground/8"
-            onClick={() => openChat(bot.taskId, bot.botChatId)}
-          >
-            <UsageBotMascot bot={bot} />
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="min-w-0 wrap-anywhere max-sm:line-clamp-2 sm:truncate">
-                {bot.title}
-              </span>
-              <span className="truncate text-ui-xs text-muted-foreground empty:hidden">
-                {tasks.get(bot.taskId)}
-              </span>
-            </span>
-            <ChevronRight
-              aria-hidden
-              className="size-4 shrink-0 text-muted-foreground"
-            />
-          </button>
-        </ChatBotRow>
-      ))}
-    </ul>
+    <ConnectorBotRows
+      provider={provider}
+      usedBy={usedBy}
+      tasks={tasks}
+      canEdit={canEdit}
+    >
+      {(shown) =>
+        provider !== "slack" ? (
+          <BotsByTrigger {...props} usedBy={{ ...usedBy, bots: shown }} />
+        ) : (
+          <ul className="min-w-0 text-ui-sm">
+            {shown.map((bot) => (
+              <ChatBotRow
+                key={usageBotKey(bot)}
+                bot={bot}
+                usedBy={usedBy}
+                provider="slack"
+                activity={null}
+              />
+            ))}
+          </ul>
+        )
+      }
+    </ConnectorBotRows>
   );
 }
 
@@ -331,8 +327,7 @@ const GITHUB_BOTS_PAGE = 50;
 function GithubBots(props: BotListProps): ReactNode {
   const [limit, setLimit] = useState(GITHUB_BOTS_PAGE);
   const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const { configured, fold, named } = githubGroups(props.usedBy.bots, search);
+  const { configured, fold, named } = githubGroups(props.usedBy.bots, "");
   const row = (bot: ConnectorUsageBot) =>
     bot.github ? (
       <GithubBot
@@ -356,25 +351,12 @@ function GithubBots(props: BotListProps): ReactNode {
             aria-expanded={open}
             onClick={() => {
               setOpen(!open);
-              setSearch("");
               setLimit(GITHUB_BOTS_PAGE);
             }}
           >
             {fold}
             {open ? <ChevronUp /> : <ChevronDown />}
           </Button>
-          {open ? (
-            <Input
-              type="search"
-              aria-label={GITHUB_USAGE_COPY.search}
-              placeholder={GITHUB_USAGE_COPY.search}
-              value={search}
-              onChange={(event) => {
-                setSearch(event.target.value);
-                setLimit(GITHUB_BOTS_PAGE);
-              }}
-            />
-          ) : null}
         </li>
       )}
       {fold === null || open ? named.slice(0, limit).map(row) : null}
@@ -424,7 +406,7 @@ function GithubBot({
       bot={bot}
       provider="github"
       usedBy={usedBy}
-      legacy={null}
+
       renderLines={(editable) => (
         <>
           {addresses.map(({ address, line }) => (
@@ -507,7 +489,7 @@ function UsingBot(props: UsingBotProps): ReactNode {
     />
   );
   const removal =
-    catalogueId === "telegram" || catalogueId === "webhook" ? (
+    catalogueId === "webhook" ? (
       <BotServiceRemoval bot={bot} service={catalogueId} />
     ) : null;
   if (provider !== null)
@@ -518,9 +500,6 @@ function UsingBot(props: UsingBotProps): ReactNode {
         provider={provider}
         lines={lines}
         activity={activity}
-        legacy={
-          catalogueId === "gitlab" ? <GitlabUsingBotMenu bot={bot} /> : removal
-        }
       />
     );
   return (
@@ -567,15 +546,12 @@ interface ChatBotProps {
   readonly usedBy: ConnectorUse;
   readonly lines?: ReactNode;
   readonly renderLines?: (editable: boolean) => ReactNode;
-  readonly taskTitle?: string | undefined;
+
   readonly activity: ReactNode;
-  readonly legacy: ReactNode;
-  /** Slack opens the task from the name. */
-  readonly children?: ReactNode;
 }
 
 function ChatBotRow(props: ChatBotProps): ReactNode {
-  const { bot, provider, usedBy, children } = props;
+  const { bot, provider, usedBy } = props;
   const { taskId, botOwnerKey, botChatId } = bot;
   const { visible, observe } = useBotInView();
   const key = { taskId, botOwnerKey, botChatId };
@@ -591,96 +567,47 @@ function ChatBotRow(props: ChatBotProps): ReactNode {
     places.isError ? null : places.data,
     bot.canEdit === false,
   );
-  const editable = pause === null || pause.toggle !== null;
-  const paused = pause?.paused === true;
-  if (children && !pause) return <li ref={observe}>{children}</li>;
+  const denied = places.data?.canEdit === false || bot.canEdit === false;
   return (
-    <BotRow
-      rowRef={observe}
+    <ServiceBotRow
       bot={bot}
-      name={editable ? children : null}
-      paused={paused}
+      observe={observe}
+      pause={pause}
+      denied={denied}
       lines={
         <>
-          {!editable && props.taskTitle ? (
-            <TriggerLine>{props.taskTitle}</TriggerLine>
-          ) : null}
-          <PauseFailure pause={pause} />
-          {props.renderLines?.(editable) ?? props.lines}
+          {props.renderLines?.(!denied) ?? props.lines}
+          {pause?.paused ? null : props.activity}
         </>
       }
-      activity={paused ? null : props.activity}
-      multipleTextButtons={
-        paused || (provider === "telegram" && pause === null)
+      readOnlyMenu={
+        provider === "gitlab" && denied ? (
+          <GitlabUsingBotMenu bot={{ ...bot, canEdit: false }} />
+        ) : null
       }
-    >
-      {editable ? <ChatBotActions {...props} pause={pause} /> : null}
-    </BotRow>
+      renderMenu={(actions) =>
+        provider === "gitlab" ? (
+          <GitlabUsingBotMenu
+            bot={bot}
+            rowActions={actions}
+            {...(pause ? { pause } : {})}
+          />
+        ) : (
+          <ChatBotMenu
+            bot={bot}
+            provider={provider}
+            pause={pause}
+            installKey={provider === "discord" ? usedBy.installKey : null}
+            rowActions={actions}
+          />
+        )
+      }
+    />
   );
 }
 
 const BOT_ACTION_LAYOUT =
   "flex items-center gap-2 @max-[7rem]:gap-1 sm:contents";
-
-function ChatBotActions(
-  props: ChatBotProps & { readonly pause: ServicePause | null },
-): ReactNode {
-  const { bot, pause } = props;
-  const edit = useRef<HTMLButtonElement>(null);
-  const pressed = useRef<HTMLButtonElement | null>(null);
-  useLayoutEffect(() => {
-    if (pause === null || pause.pending) return;
-    const button = pressed.current;
-    pressed.current = null;
-    if (
-      button !== null &&
-      !pause.paused &&
-      (document.activeElement === button ||
-        document.activeElement === document.body)
-    )
-      edit.current?.focus();
-  }, [pause]);
-  return (
-    <>
-      {pause?.paused ? (
-        <ResumeBotButton
-          title={bot.title}
-          resuming={pause.pending}
-          onPress={(button) => {
-            if (pause.pending) return;
-            pressed.current = button;
-            pause.toggle?.();
-          }}
-        />
-      ) : null}
-      <div
-        className={
-          pause?.paused ? cn(BOT_ACTION_LAYOUT, "shrink-0") : "contents"
-        }
-      >
-        <EditBotButton buttonRef={edit} bot={bot} onChannels label="Edit" />
-        <ChatActionsMenu {...props} />
-      </div>
-    </>
-  );
-}
-
-function ChatActionsMenu(
-  props: ChatBotProps & { readonly pause: ServicePause | null },
-): ReactNode {
-  const { bot, provider, pause } = props;
-  if (pause === null) return props.legacy;
-  if (provider === "gitlab")
-    return <GitlabUsingBotMenu bot={bot} pause={pause} />;
-  return (
-    <ChatBotMenu
-      bot={bot}
-      provider={provider}
-      installKey={provider === "discord" ? props.usedBy.installKey : null}
-      pause={pause}
-    />
-  );
-}
 
 function PagerDutyUsingBot(props: UsingBotProps): ReactNode {
   const { bot, usedBy, adding } = props;

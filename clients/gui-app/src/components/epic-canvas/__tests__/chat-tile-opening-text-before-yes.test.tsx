@@ -103,7 +103,12 @@ function offerCalls() {
   const start = vi.fn<() => void>();
   useVoiceSessionStore.setState({
     availability: "live",
-    driver: { start, end: () => undefined, setMuted: () => undefined },
+    driver: {
+      start,
+      startLanding: () => undefined,
+      end: () => undefined,
+      setMuted: () => undefined,
+    },
   });
   onTestFinished(() =>
     useVoiceSessionStore.setState(useVoiceSessionStore.getInitialState(), true),

@@ -28,7 +28,7 @@ it("lists the incoming account in both windows and converges to its relaunch vie
   const relaunch = await openWindow(
     incoming,
     restarted.landingProjection("first"),
-    distinctListing,
+    { checked: distinctListing },
     acknowledgedProjection,
   );
   await afterLandingApply(() =>
@@ -51,13 +51,13 @@ it("lists the incoming account in both windows and converges to its relaunch vie
   const first = await openWindow(
     previous,
     savedWindows.landingProjection("first"),
-    distinctListing,
+    { checked: distinctListing },
     acknowledgedProjection,
   );
   const second = await openWindow(
     previous,
     savedWindows.landingProjection("second"),
-    distinctListing,
+    { checked: distinctListing },
     acknowledgedProjection,
   );
   const windows = [first, second];
@@ -227,7 +227,7 @@ it("publishes the fork's last keystroke through the next account with no ancesto
   const warm = await openWindow(
     previous,
     windows.landingProjection("first"),
-    replicaListing,
+    { checked: replicaListing },
     projectInto("first"),
   );
   await afterLandingApply(() =>
@@ -251,7 +251,7 @@ it("publishes the fork's last keystroke through the next account with no ancesto
   const cold = await openWindow(
     incoming,
     reopened,
-    replicaListing,
+    { checked: replicaListing },
     acknowledgedProjection,
   );
   warm.attachTransport(incoming);

@@ -26,12 +26,13 @@ function activityOf(marks: StripAgentMarks): BotActivityParts {
 }
 
 /** The row's marks in words, its accessible name after the title. */
-function marksLabel(marks: StripAgentMarks): string {
+function marksLabel(
+  marks: StripAgentMarks,
+  activity: BotActivityParts,
+): string {
   const otherMark = marks.needsYou !== null || marks.failed;
   return [
-    ...(idleIsSaid(activityOf(marks), otherMark)
-      ? []
-      : [ACTIVITY_WORD[marks.activity].toLowerCase()]),
+    ...(idleIsSaid(activity, otherMark) ? [] : [activity.word.toLowerCase()]),
     ...(marks.needsYou === null
       ? []
       : [`needs you: ${needsYouAsk(marks.needsYou)}`]),
@@ -49,6 +50,10 @@ function marksLabel(marks: StripAgentMarks): string {
  */
 export function StripAgentRow(props: {
   readonly agent: StripAgent;
+  readonly move?: {
+    readonly state: StripAgentMarks;
+    readonly activity: BotActivityParts;
+  } | null;
   readonly pausedService?: string | null;
   readonly onScreen: boolean;
   readonly onClick: (() => void) | undefined;
@@ -59,7 +64,10 @@ export function StripAgentRow(props: {
   const { agent, onScreen, onHoverChange } = props;
   const name = displayTitle(agent.title ?? "", agent.titleKind);
   const paused = props.pausedService;
-  const said = marksLabel(agent.marks) + (paused ? `, ${paused} paused` : "");
+  const marks = props.move?.state ?? agent.marks;
+  const activity = props.move?.activity ?? activityOf(marks);
+  const said =
+    marksLabel(marks, activity) + (paused ? `, ${paused} paused` : "");
   const label = agent.unread ? `${name}, unread, ${said}` : `${name}, ${said}`;
   return (
     <button
@@ -92,9 +100,9 @@ export function StripAgentRow(props: {
       </span>
       {/* The row is the button: the marks let a press through to it. */}
       <BotStateMarks
-        state={agent.marks}
+        state={marks}
         pausedService={paused ?? null}
-        activity={activityOf(agent.marks)}
+        activity={activity}
         className="pointer-events-none"
       />
     </button>

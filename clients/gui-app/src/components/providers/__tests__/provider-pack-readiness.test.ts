@@ -853,26 +853,51 @@ describe("New bot pack", () => {
     { status: "error", reason: "network", message: "offline", retryAtMs: null },
     { enabled: false },
   );
+  it("keeps a chat on its own failed line when the default and an external binary run the other line", () => {
+    const custom = { ...candidate("custom", true), version: "1.9.0" };
+    const providers = [
+      {
+        ...engine,
+        enabled: true,
+        selected: { kind: "custom" as const, path: custom.path },
+        candidates: [custom],
+      },
+    ];
+    expect(newBotPack("opencode", providers, 2)).toMatchObject({
+      line: 2,
+      pending: true,
+    });
+    expect(newBotRail(providers, true, 2).targets.get("opencode")).toBe(
+      engine.managedLines?.[1].packId,
+    );
+    expect(newBotPack("opencode", providers, 1)?.pending).toBe(false);
+    expect(newBotPack("openrouter", [engine, product], 1)?.pending).toBe(false);
+  });
   it("uses the shared line even when OpenCode is off and the sibling has a runnable line 1", () => {
-    expect(newBotPack("openrouter", [engine, product])).toMatchObject({
+    expect(newBotPack("openrouter", [engine, product], null)).toMatchObject({
       pending: true,
       line: 2,
       pack: engine.managedLines?.[1].packId,
       preparing: { kind: "error" },
     });
     expect(
-      newBotPack("openrouter", [engine, { ...product, enabled: false }]),
+      newBotPack("openrouter", [engine, { ...product, enabled: false }], null),
     ).toBeNull();
   });
   it("waits without guessing a retry target and leaves a legacy host to its existing gate", () => {
     expect(
-      newBotPack("openrouter", [
-        { ...engine, availabilityPending: true },
-        product,
-      ]),
+      newBotPack(
+        "openrouter",
+        [{ ...engine, availabilityPending: true }, product],
+        null,
+      ),
     ).toMatchObject({ pending: true, line: null, pack: null });
     expect(
-      newBotPack("openrouter", [providerState("opencode", null), product]),
+      newBotPack(
+        "openrouter",
+        [providerState("opencode", null), product],
+        null,
+      ),
     ).toBeNull();
   });
   it("lets the host choose the line if disabled OpenCode has no custom version", () => {
@@ -883,20 +908,24 @@ describe("New bot pack", () => {
       candidates: [custom],
     };
     const providers = [external, product];
-    expect(newBotPack("openrouter", providers)).toEqual({
+    expect(newBotPack("openrouter", providers, null)).toEqual({
       pending: false,
       line: null,
       pack: null,
       preparing: null,
     });
-    const { rows, targets } = newBotRail(providers, true);
+    const { rows, targets } = newBotRail(providers, true, null);
     expect(rows.has("openrouter")).toBe(false);
     expect(targets.get("openrouter")).toBeNull();
     expect(
-      newBotPack("openrouter", [
-        { ...external, candidates: [{ ...custom, version: "1.0.0" }] },
-        product,
-      ]),
+      newBotPack(
+        "openrouter",
+        [
+          { ...external, candidates: [{ ...custom, version: "1.0.0" }] },
+          product,
+        ],
+        null,
+      ),
     ).toMatchObject({ pending: false, line: 1 });
   });
   it("scopes the unselected OpenRouter rail too, including the Retry method floor", () => {
@@ -905,10 +934,10 @@ describe("New bot pack", () => {
       engine,
       product,
     ];
-    const { rows, targets } = newBotRail(providers, true);
+    const { rows, targets } = newBotRail(providers, true, null);
     expect(rows.get("openrouter")?.kind).toBe("error");
     expect(targets.get("openrouter")).toBe(engine.managedLines?.[1].packId);
-    const unsupported = newBotRail(providers, false);
+    const unsupported = newBotRail(providers, false, null);
     expect(unsupported.targets.get("openrouter")).toBeNull();
     expect(unsupported.rows.get("openrouter")?.retryUnavailable).toBe(true);
     const ready = newBotRail(
@@ -921,6 +950,7 @@ describe("New bot pack", () => {
         },
       ],
       true,
+      null,
     );
     expect(ready.rows.has("openrouter")).toBe(false);
   });
@@ -935,6 +965,7 @@ describe("New bot pack", () => {
       const { rows, targets } = newBotRail(
         [opencodeProviderRow(state, { enabled: false }), failed],
         true,
+        null,
       );
       expect(rows.has("openrouter")).toBe(false);
       expect(targets.get("openrouter")).toBeNull();
@@ -942,12 +973,16 @@ describe("New bot pack", () => {
   );
   it("keeps a proven fallback runnable", () => {
     expect(
-      newBotPack("pi", [
-        {
-          ...providerState("pi", { status: "downloading", percent: null }),
-          candidates: [candidate("path", true)],
-        },
-      ]),
+      newBotPack(
+        "pi",
+        [
+          {
+            ...providerState("pi", { status: "downloading", percent: null }),
+            candidates: [candidate("path", true)],
+          },
+        ],
+        null,
+      ),
     ).toMatchObject({ pending: false });
   });
 });

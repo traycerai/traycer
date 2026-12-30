@@ -129,12 +129,14 @@ describe("credentials mutation store", () => {
     signOutSyncProbe.events.length = 0;
   });
 
-  function makeStoreWaiting(refresh: RefreshFn, lockWaitMs: number) {
-    return fixture.makeStore(refresh, lockWaitMs, 15);
+  function makeStore(refresh: RefreshFn) {
+    return fixture.makeStore(refresh, PRODUCTION_LOCK_WAIT_MS, 15);
   }
 
-  function makeStore(refresh: RefreshFn) {
-    return makeStoreWaiting(refresh, 500);
+  // dispose() cannot recall a retry that has already started, and one that
+  // outlives a case's frozen directory lands the write the case holds back.
+  function makeStoreThatNeverRetries(refresh: RefreshFn) {
+    return fixture.makeStore(refresh, PRODUCTION_LOCK_WAIT_MS, 60_000);
   }
 
   describe("signIn / signOut", () => {
@@ -247,7 +249,7 @@ describe("credentials mutation store", () => {
           runInitGate({
             paths: { credentialsPath, metaPath },
             lockPath,
-            waitMs: 500,
+            waitMs: PRODUCTION_LOCK_WAIT_MS,
             pollIntervalMs: 15,
           }),
         ).resolves.toBe("ready");
@@ -304,10 +306,7 @@ describe("credentials mutation store", () => {
     it.skipIf(isWindows)(
       "keeps credentials when prepare sync fails, then syncs again before recovery unlinks",
       async () => {
-        const store = makeStoreWaiting(
-          refreshStub(rotateOk).fn,
-          PRODUCTION_LOCK_WAIT_MS,
-        );
+        const store = makeStore(refreshStub(rotateOk).fn);
         await seedSignedIn(store);
         signOutSyncProbe.directoryPath = dirname(metaPath);
         signOutSyncProbe.sidecarPath = metaPath;
@@ -471,14 +470,8 @@ describe("credentials mutation store", () => {
     it("window A's stale undo vs window B's signIn on the shared file: B survives either order", async () => {
       // Two independent stores on the SAME paths model two windows' main-side
       // mutations serialized only by the real file lock.
-      const storeA = makeStoreWaiting(
-        refreshStub(rotateOk).fn,
-        PRODUCTION_LOCK_WAIT_MS,
-      );
-      const storeB = makeStoreWaiting(
-        refreshStub(rotateOk).fn,
-        PRODUCTION_LOCK_WAIT_MS,
-      );
+      const storeA = makeStore(refreshStub(rotateOk).fn);
+      const storeB = makeStore(refreshStub(rotateOk).fn);
       const bPair: StoredCredentials = {
         ...CREDS,
         token: "tok-b",
@@ -649,7 +642,7 @@ describe("credentials mutation store", () => {
     it.skipIf(!canForceCommitFailure)(
       "does not ghost a sibling sign-out that landed while a first-write is pending",
       async () => {
-        const store = makeStore(refreshStub(rotateOk).fn);
+        const store = makeStoreThatNeverRetries(refreshStub(rotateOk).fn);
         chmodSync(workDir, 0o500); // freeze so the first-write commit fails
         const failed = await store.guardedSignIn({
           credentials: CREDS,
@@ -658,7 +651,6 @@ describe("credentials mutation store", () => {
         });
         expect(failed.outcome).toBe("commit-failed");
         expect(store.hasPendingContinuation()).toBe(true);
-        store.dispose(); // stop the retry timer so we observe read()'s own gate
         chmodSync(workDir, 0o700);
         // A sibling committed a sign-out tombstone (epoch advanced), F absent.
         await writeSidecarState(metaPath, {
@@ -674,7 +666,7 @@ describe("credentials mutation store", () => {
     it.skipIf(!canForceCommitFailure)(
       "overlays the minted pair over a matching legacy file until the first-write lands",
       async () => {
-        const store = makeStore(refreshStub(rotateOk).fn);
+        const store = makeStoreThatNeverRetries(refreshStub(rotateOk).fn);
         await writeCredentialsFile(credentialsPath, CREDS, 0); // legacy snapshot
         const migrated = {
           ...CREDS,

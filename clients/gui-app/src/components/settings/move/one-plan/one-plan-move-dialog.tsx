@@ -1,3 +1,5 @@
+import { githubKeyInPlan } from "@/components/settings/move/connector-labels";
+import { useMoveGithubLogins } from "@/components/settings/move/use-move-github-logins";
 import {
   useCallback,
   useEffect,
@@ -61,11 +63,14 @@ import {
 } from "@/components/settings/move/one-plan/move-placement";
 import {
   buildMoveReview,
+  choosableRows,
   destinationLabel,
+  personalMoveIntro,
   plannedMoveCount,
   type MoveReviewDestination,
 } from "@/components/settings/move/one-plan/move-review-model";
 import {
+  MoveIntro,
   OnePlanMoveDialogFrame,
   OnePlanMoveReviewView,
 } from "@/components/settings/move/one-plan/one-plan-move-review";
@@ -91,7 +96,7 @@ import {
 } from "@/components/settings/move/use-personal-leave";
 import { ClaimRunningWork } from "@/components/settings/team/claim-running-work";
 import { TeamTransferWarning } from "@/components/settings/move/one-plan/team-transfer-warning";
-import { GIVE_RESTARTS_ONCE } from "@/components/settings/panels/team-give-copy";
+import { GIVE_RESTARTS } from "@/components/settings/panels/team-give-copy";
 import { Button } from "@/components/ui/button";
 import {
   DialogDescription,
@@ -162,7 +167,7 @@ const EMPTY_ENV_LIST_PARAMS = {};
 /**
  * The unified one-plan move dialog ("Move to Personal…" / "Move to…"),
  * mounted once app-wide in `EnvironmentSheetsHost`. Every route renders the
- * rows authn's `move-plan` returned and confirms only that plan's id and hash.
+ * rows authn's `move-plan` returned and confirms that reading with the person's choices.
  */
 export function OnePlanMoveDialog(): ReactNode {
   const request = useOnePlanMoveStore((state) => state.request);
@@ -393,6 +398,7 @@ function OnePlanMoveRouteBody(props: {
     return (
       <LoadingPlanView
         title={`Move ${hostName}`}
+        intro={personalMoveIntro(destination.kind)}
         onBack={onBack}
         onClose={onClose}
       />
@@ -858,6 +864,9 @@ function usePlannedRouteEnvironments(
     envList,
     confirmationSource,
     currentEnvironmentId,
+    personalId:
+      environments.find((env) => env.kind === "personal")?.environmentId ??
+      null,
     targetTeamEnvId: targetTeamEnv?.environmentId ?? null,
     reviewDestination,
   };
@@ -872,6 +881,69 @@ function placementFenceOf(
   ambiguousPlacement: AmbiguousPlacementCheck | null,
 ): PlacementReadFence | null {
   return ambiguousPlacement === null ? null : ambiguousPlacement.fence;
+}
+
+// The session is keyed by opening, computer, direction and destination. Keep
+// picks through a refetch only for the same *unmasked* pair on the new plan.
+function useKeptRows(reading: OnePlanMoveReading | undefined) {
+  const [selection, setSelection] = useState<{
+    reading: OnePlanMoveReading | undefined;
+    ids: ReadonlySet<string>;
+  }>({ reading, ids: new Set() });
+  if (reading !== undefined && selection.reading !== reading) {
+    const previous = selection.reading?.plan;
+    const ids = new Set<string>();
+    if (
+      previous &&
+      previous.targetEnvironmentId === reading.plan.targetEnvironmentId &&
+      previous.targetTeamId === reading.plan.targetTeamId
+    ) {
+      const old = new Map(choosableRows(previous).map((row) => [row.id, row]));
+      for (const row of choosableRows(reading.plan)) {
+        const prior = old.get(row.id);
+        if (
+          selection.ids.has(row.id) &&
+          prior &&
+          prior.before === row.before &&
+          prior.after === row.after
+        )
+          ids.add(row.id);
+      }
+    }
+    setSelection({ reading, ids });
+  }
+  return {
+    ids: selection.ids,
+    change: (id: string, keep: boolean) => {
+      setSelection((current) => {
+        if (current.reading !== reading) return current;
+        const ids = new Set(current.ids);
+        if (keep) ids.add(id);
+        else ids.delete(id);
+        return { reading, ids };
+      });
+    },
+  };
+}
+
+function useReviewGithubLogins(
+  preview: OnePlanMoveReading | undefined,
+  from: MoveDialogRequest["from"],
+  currentEnvironmentId: string | null,
+  personalId: string | null,
+) {
+  const enabled =
+    preview !== undefined &&
+    preview.plan.rows.some((row) => githubKeyInPlan(row) !== undefined);
+  const sourceId =
+    from === "local"
+      ? personalId
+      : ((preview && reportedEnvironmentId(preview, from)) ??
+        currentEnvironmentId);
+  return useMoveGithubLogins(
+    enabled ? sourceId : null,
+    enabled ? preview.plan.targetEnvironmentId : null,
+  );
 }
 
 function PlannedRouteSession(props: {
@@ -923,6 +995,7 @@ function PlannedRouteSession(props: {
     envList,
     confirmationSource,
     currentEnvironmentId,
+    personalId,
     targetTeamEnvId,
     reviewDestination,
   } = usePlannedRouteEnvironments(currentTeamId, destination, request.from);
@@ -937,6 +1010,7 @@ function PlannedRouteSession(props: {
     opening: request.opening,
     enabled: true,
   });
+  const choices = useKeptRows(planQuery.data);
   const confirm = useOnePlanMoveConfirmMutation({
     hostId: request.hostId,
     hostVersion,
@@ -1052,6 +1126,12 @@ function PlannedRouteSession(props: {
     void planQuery.refetch();
   }, [planQuery]);
 
+  const githubLogins = useReviewGithubLogins(
+    planQuery.data,
+    request.from,
+    currentEnvironmentId,
+    personalId,
+  );
   const reviewed = useMemo(() => {
     // A failed refetch retains the rejected plan in data. Only a settled
     // successful read can supply the review and its Confirm handler.
@@ -1063,6 +1143,9 @@ function PlannedRouteSession(props: {
       reading: planQuery.data,
       review: buildMoveReview({
         plan: planQuery.data.plan,
+        githubLogins,
+        snapshot: planQuery.data.target.sourceSnapshot,
+        keptRowIds: choices.ids,
         hostName,
         // A Local computer uses its owner's Personal skills.
         sourceLabel:
@@ -1075,6 +1158,8 @@ function PlannedRouteSession(props: {
       }),
     };
   }, [
+    choices.ids,
+    githubLogins,
     currentEnvironmentId,
     envList.data,
     hostName,
@@ -1089,6 +1174,7 @@ function PlannedRouteSession(props: {
   if (reviewed === null) {
     return renderUnreadPlan({
       title: `Move ${hostName} to ${dn}`,
+      intro: personalMoveIntro(reviewDestination.kind),
       pending: planQuery.isPending,
       fetching: planQuery.fetchStatus !== "idle",
       error: planQuery.error,
@@ -1208,6 +1294,7 @@ function PlannedRouteSession(props: {
     void confirm
       .mutateAsync({
         reading,
+        keptRowIds: [...choices.ids],
         sourceEnvironmentId,
         profileMode,
         profileSignIns,
@@ -1287,7 +1374,7 @@ function PlannedRouteSession(props: {
         review={
           request.purpose ? { ...review, subtitle: request.purpose } : review
         }
-        destination={reviewDestination}
+        choices={choices}
         staleNotice={staleNotice}
         confirmPending={confirmPending}
         confirmDisabled={
@@ -1367,7 +1454,7 @@ function RouteExtraContent(props: {
   return (
     <>
       {isIntoTeam(props.direction) ? (
-        <p className="text-ui-xs text-muted-foreground">{GIVE_RESTARTS_ONCE}</p>
+        <p className="text-ui-xs text-muted-foreground">{GIVE_RESTARTS}</p>
       ) : null}
       {props.direction === "team_to_local" || isIntoTeam(props.direction) ? (
         <ClaimRunningWork
@@ -1430,6 +1517,7 @@ function shouldReadPlacement(
 
 function renderUnreadPlan(input: {
   readonly title: string;
+  readonly intro: readonly string[];
   readonly pending: boolean;
   readonly fetching: boolean;
   readonly error: Error | null;
@@ -1449,6 +1537,7 @@ function renderUnreadPlan(input: {
     return (
       <LoadingPlanView
         title={input.title}
+        intro={input.intro}
         onBack={input.onBack}
         onClose={input.onClose}
       />
@@ -1681,6 +1770,7 @@ function planFailureMessage(error: Error | null): string {
 
 function LoadingPlanView(props: {
   readonly title: string;
+  readonly intro: readonly string[];
   readonly onBack: (() => void) | null;
   readonly onClose: () => void;
 }): ReactNode {
@@ -1694,6 +1784,7 @@ function LoadingPlanView(props: {
         className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-5 py-4"
         data-testid="one-plan-move-loading"
       >
+        <MoveIntro lines={props.intro} />
         <Skeleton className="h-16 w-full rounded-xl" />
         <Skeleton className="h-28 w-full rounded-xl" />
       </div>

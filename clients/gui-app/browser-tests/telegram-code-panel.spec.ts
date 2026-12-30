@@ -16,7 +16,7 @@ for (const viewport of [
     await page.getByRole("menuitem", { name: "Open again" }).click();
     const panel = page.getByRole("dialog", { name: "Telegram" });
     await expect(
-      panel.getByText("Scan to create your Telegram bot"),
+      panel.getByRole("button", { name: "Open Telegram" }),
     ).toBeVisible();
 
     const settings = await boxOf(page.locator('[data-slot="dialog-content"]'));
@@ -34,6 +34,6 @@ for (const viewport of [
       settings.y + settings.height,
     );
     await expect(
-      panel.getByRole("img", { name: "Scan to create your Telegram bot" }),
+      panel.getByRole("img", { name: "Or scan with your phone" }),
     ).toBeInViewport({ ratio: 1 });
   });

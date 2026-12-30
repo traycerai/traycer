@@ -119,15 +119,20 @@ export function ProviderCustomModelProviderDialog(props: {
 }): ReactNode {
   const initialValues = props.initial;
   const editing = initialValues !== null;
-  const [draft, setDraft] = useState<CustomProviderDraft>(() =>
+  const [localDraft, setDraft] = useState<CustomProviderDraft>(() =>
     initialValues === null
       ? emptyCustomProviderDraft()
       : customProviderDraftFrom(initialValues),
   );
-  // Whether the id is still following the name. An edit starts detached - the
-  // id is already fixed, and re-deriving it from a renamed provider would
-  // propose changing the key every stored model reference is built from.
-  const [idPinned, setIdPinned] = useState(editing);
+  // A partial save promotes the draft to an edit under the submitted ID.
+  const draft = useMemo(
+    () =>
+      initialValues === null
+        ? localDraft
+        : { ...localDraft, providerId: initialValues.modelProviderId },
+    [initialValues, localDraft],
+  );
+  const [idPinned, setIdPinned] = useState(false);
 
   useRelockAgainstCatalog({ stored: props.stored, setDraft });
 
@@ -164,12 +169,13 @@ export function ProviderCustomModelProviderDialog(props: {
       setDraft((current) => ({
         ...current,
         name,
-        providerId: idPinned
-          ? current.providerId
-          : suggestCustomProviderId(name),
+        providerId:
+          editing || idPinned
+            ? current.providerId
+            : suggestCustomProviderId(name),
       }));
     },
-    [idPinned],
+    [editing, idPinned],
   );
 
   const handleSubmit = useCallback(() => {
@@ -186,27 +192,27 @@ export function ProviderCustomModelProviderDialog(props: {
   }, [draft, props, scope]);
 
   const { ask, question, onFocusCapture } = useDiscardChanges();
-  // After a refusal the parent supplies the submitted values for retry.
-  // Only the values at open describe what was saved.
-  const [saved] = useState(initialValues);
+  // A refused edit can return the submitted values as the next initial values.
+  const [saved] = useState(localDraft);
   const close = () => {
-    const key = saved?.env?.length === 1 ? `{env:${saved.env[0]}}` : "";
     const changed =
-      draft.providerId !== (saved?.modelProviderId ?? "") ||
-      draft.name !== (saved?.name ?? "") ||
-      draft.baseUrl !== (saved?.baseUrl ?? "") ||
-      draft.apiKey !== key ||
+      draft.providerId !== saved.providerId ||
+      draft.name !== saved.name ||
+      draft.baseUrl !== saved.baseUrl ||
+      draft.apiKey !== saved.apiKey ||
       draft.models.some(
         ({ id, name }, i) =>
-          id !== (saved?.models[i]?.id ?? "") ||
-          name !== (saved?.models[i]?.name ?? ""),
+          id !== (saved.models[i]?.id ?? "") ||
+          name !== (saved.models[i]?.name ?? ""),
       ) ||
       draft.headers.some(
         ({ key, value }, i) =>
-          key !== (saved?.headers[i]?.key ?? "") ||
-          value !== (saved?.headers[i]?.value ?? ""),
+          key !== (saved.headers[i]?.key ?? "") ||
+          value !== (saved.headers[i]?.value ?? ""),
       );
-    if (changed) ask(() => props.onOpenChange(false));
+    // The submitted form stays locked through the catalog check. Cancel
+    // must release its copy of the key even if the check is still running.
+    if (!props.isPending && changed) ask(() => props.onOpenChange(false));
     else props.onOpenChange(false);
   };
   return (
@@ -249,7 +255,10 @@ export function ProviderCustomModelProviderDialog(props: {
             handleSubmit();
           }}
         >
-          <div className="flex w-full flex-col gap-4">
+          <fieldset
+            disabled={props.isPending}
+            className="flex w-full flex-col gap-4"
+          >
             <Field
               id={`${fieldId}-provider-id`}
               label="Provider ID"
@@ -349,9 +358,10 @@ export function ProviderCustomModelProviderDialog(props: {
                 }}
               />
             </Field>
-          </div>
+          </fieldset>
 
           <RowSection
+            disabled={props.isPending}
             label="Models"
             note={
               draft.models.some((model) => model.locked)
@@ -410,6 +420,7 @@ export function ProviderCustomModelProviderDialog(props: {
           </RowSection>
 
           <RowSection
+            disabled={props.isPending}
             label="Headers (optional)"
             note={
               draft.headers.some((header) => header.locked)
@@ -531,6 +542,7 @@ function Field(props: {
 }
 
 function RowSection(props: {
+  readonly disabled: boolean;
   readonly label: string;
   /** Why stored rows cannot be removed, or null when none can be. */
   readonly note: string | null;
@@ -539,7 +551,7 @@ function RowSection(props: {
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className="flex w-full flex-col gap-3">
+    <fieldset disabled={props.disabled} className="flex w-full flex-col gap-3">
       <span className="text-ui-xs font-medium text-muted-foreground">
         {props.label}
       </span>
@@ -557,7 +569,7 @@ function RowSection(props: {
         <Plus className="size-3.5" />
         {props.addLabel}
       </Button>
-    </div>
+    </fieldset>
   );
 }
 

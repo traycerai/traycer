@@ -178,10 +178,7 @@ const PERSON_BUBBLE = "[data-user-message-display] > [tabindex]";
 const ACTION_BUTTONS = '[data-testid="courier-bubble-actions"] button';
 const ACTION_LINE = '[data-testid="courier-bubble-line"]';
 
-/**
- * Aligns a person's top-edge pill with the minimap's hit strip and returns
- * the bubble's message id.
- */
+/** Aligns a person's message beside the minimap's hit strip. */
 async function scrollBubbleToRail(page: Page): Promise<string> {
   const scroller = page.locator(SCROLLER);
   await scroller.evaluate((node) => {
@@ -222,99 +219,115 @@ async function scrollBubbleToRail(page: Page): Promise<string> {
 test.describe("person bubble actions and the minimap rail, 1280", () => {
   test.use({ viewport: { width: 1280, height: 900 } });
 
-  for (const width of READING_WIDTHS) {
-    test(`${width.name}: the rail's hit strip does not cover a message action`, async ({
-      page,
-    }) => {
-      await page.goto(`${fixture("courier-group-chat")}${width.query}`);
-      await expect(page.locator(HIT_STRIP)).toBeAttached();
-      await nextFrames(page, 4);
-      const id = await scrollBubbleToRail(page);
-      const row = page.locator(`${SCROLLER} [data-message-id="${id}"]`);
+  for (const position of ["above", "beside"] as const) {
+    for (const width of READING_WIDTHS) {
+      test(`${width.name}: the rail's hit strip does not cover a message action ${position}`, async ({
+        page,
+      }) => {
+        const placement = position === "beside" ? "&messageButtons=beside" : "";
+        await page.goto(
+          `${fixture("courier-group-chat")}${width.query}${placement}`,
+        );
+        await expect(page.locator(HIT_STRIP)).toBeAttached();
+        await nextFrames(page, 4);
+        const id = await scrollBubbleToRail(page);
+        const row = page.locator(`${SCROLLER} [data-message-id="${id}"]`);
 
-      await row.locator(PERSON_BUBBLE).hover();
-      await expect(row.locator(ACTION_BUTTONS).first()).toBeVisible();
-      await expect(row.locator(ACTION_LINE)).toHaveCSS("opacity", "1");
+        await row.locator(PERSON_BUBBLE).hover();
+        await expect(row.locator(ACTION_BUTTONS).first()).toBeVisible();
+        await expect(row.locator(ACTION_LINE)).toHaveCSS("opacity", "1");
 
-      const reading = await page.evaluate(
-        ([
-          stripSelector,
-          rowSelector,
-          bubbleSelector,
-          buttonsSelector,
-          lineSelector,
-        ]) => {
-          const box = (node: Element): Box => {
-            const rect = node.getBoundingClientRect();
-            return {
-              left: rect.left,
-              right: rect.right,
-              top: rect.top,
-              bottom: rect.bottom,
+        const reading = await page.evaluate(
+          ([
+            stripSelector,
+            rowSelector,
+            bubbleSelector,
+            buttonsSelector,
+            lineSelector,
+          ]) => {
+            const box = (node: Element): Box => {
+              const rect = node.getBoundingClientRect();
+              return {
+                left: rect.left,
+                right: rect.right,
+                top: rect.top,
+                bottom: rect.bottom,
+              };
             };
-          };
-          const strip = document.querySelector(stripSelector);
-          const rowNode = document.querySelector(rowSelector);
-          const bubble = rowNode?.querySelector(bubbleSelector) ?? null;
-          const line = rowNode?.querySelector(lineSelector) ?? null;
-          const buttons = [
-            ...(rowNode?.querySelectorAll(buttonsSelector) ?? []),
-          ];
-          if (
-            strip === null ||
-            bubble === null ||
-            line === null ||
-            buttons.length === 0
-          )
-            throw new Error("no strip, bubble or actions");
-          const rightmost = buttons.reduce((best, node) =>
-            node.getBoundingClientRect().right >
-            best.getBoundingClientRect().right
-              ? node
-              : best,
-          );
-          const rightmostBox = box(rightmost);
-          const lineBox = box(line);
-          const bubbleBox = box(bubble);
-          const centreY = (rightmostBox.top + rightmostBox.bottom) / 2;
-          const hit = (x: number): boolean => {
-            const found = document.elementFromPoint(x, centreY);
-            return found !== null && rightmost.contains(found);
-          };
-          return {
-            strip: box(strip),
-            line: lineBox,
-            bubble: bubbleBox,
-            buttons: buttons.map(box),
-            hitAtCentre: hit((rightmostBox.left + rightmostBox.right) / 2),
-            hitNearRightEdge: hit(rightmostBox.right - 2),
-          };
-        },
-        [
-          HIT_STRIP,
-          `${SCROLLER} [data-message-id="${id}"]`,
-          PERSON_BUBBLE,
-          ACTION_BUTTONS,
-          ACTION_LINE,
-        ],
-      );
+            const strip = document.querySelector(stripSelector);
+            const rowNode = document.querySelector(rowSelector);
+            const bubble = rowNode?.querySelector(bubbleSelector) ?? null;
+            const line = rowNode?.querySelector(lineSelector) ?? null;
+            const buttons = [
+              ...(rowNode?.querySelectorAll(buttonsSelector) ?? []),
+            ];
+            if (
+              strip === null ||
+              bubble === null ||
+              line === null ||
+              buttons.length === 0
+            )
+              throw new Error("no strip, bubble or actions");
+            const rightmost = buttons.reduce((best, node) =>
+              node.getBoundingClientRect().right >
+              best.getBoundingClientRect().right
+                ? node
+                : best,
+            );
+            const rightmostBox = box(rightmost);
+            const lineBox = box(line);
+            const bubbleBox = box(bubble);
+            const centreY = (rightmostBox.top + rightmostBox.bottom) / 2;
+            const hit = (x: number): boolean => {
+              const found = document.elementFromPoint(x, centreY);
+              return found !== null && rightmost.contains(found);
+            };
+            return {
+              strip: box(strip),
+              line: lineBox,
+              bubble: bubbleBox,
+              buttons: buttons.map(box),
+              hitAtCentre: hit((rightmostBox.left + rightmostBox.right) / 2),
+              hitNearRightEdge: hit(rightmostBox.right - 2),
+            };
+          },
+          [
+            HIT_STRIP,
+            `${SCROLLER} [data-message-id="${id}"]`,
+            PERSON_BUBBLE,
+            ACTION_BUTTONS,
+            ACTION_LINE,
+          ],
+        );
 
-      // The rail may overlap the action pill's vertical span, but must not cover a key.
-      expect(
-        Math.min(reading.strip.bottom, reading.line.bottom) -
-          Math.max(reading.strip.top, reading.line.top),
-        "the top-edge pill overlaps the rail vertically",
-      ).toBeGreaterThan(0);
-      expect(
-        Math.abs(reading.line.bottom - reading.bubble.top - 13),
-        "the measured bubble owns the pill at its top edge",
-      ).toBeLessThanOrEqual(1);
-      for (const button of reading.buttons) {
-        expect(intersect(reading.strip, button), "action button").toBe(false);
-      }
-      expect(reading.hitAtCentre, "centre of the rightmost button").toBe(true);
-      expect(reading.hitNearRightEdge, "2px inside its right edge").toBe(true);
-    });
+        // The rail may overlap the actions' vertical span, but must not cover a key.
+        expect(
+          Math.min(reading.strip.bottom, reading.line.bottom) -
+            Math.max(reading.strip.top, reading.line.top),
+          "the actions overlap the rail vertically",
+        ).toBeGreaterThan(0);
+        if (position === "above") {
+          expect(
+            Math.abs(reading.line.bottom - reading.bubble.top - 13),
+            "the pill straddles the bubble's top edge",
+          ).toBeLessThanOrEqual(1);
+        } else {
+          expect(
+            Math.abs(reading.line.left - reading.bubble.right - 6),
+            "the bubble owns its side actions",
+          ).toBeLessThanOrEqual(1);
+        }
+        for (const button of reading.buttons) {
+          expect(intersect(reading.strip, button), "action button").toBe(false);
+        }
+        expect(reading.hitAtCentre, "centre of the rightmost button").toBe(
+          true,
+        );
+        expect(reading.hitNearRightEdge, "2px inside its right edge").toBe(
+          true,
+        );
+      });
+    }
   }
 });
 

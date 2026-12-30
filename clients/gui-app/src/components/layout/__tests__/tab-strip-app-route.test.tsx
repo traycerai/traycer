@@ -17,6 +17,7 @@ import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { useEpicMigrationState } from "@/lib/epic-selectors";
 import { NOTHING_LIT_OR_OPEN } from "@/components/migration-lesson/before-now-state";
+import { NOTHING_SAID } from "@/components/migration-lesson/use-computer-chats";
 import {
   useMigrationLessonWindow,
   type WaitList,
@@ -41,7 +42,9 @@ installTabSyncCoordinator({ readyPromise: Promise.resolve() });
 
 const EMPTY_WAIT_LIST: WaitList = {
   beganIn: 1,
-  rows: [],
+  chats: [],
+  isWhole: false,
+  computer: NOTHING_SAID,
   view: NOTHING_LIT_OR_OPEN,
   onViewChange: () => undefined,
 };

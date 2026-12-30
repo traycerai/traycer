@@ -44,6 +44,7 @@ import {
   type SettingsSectionId,
 } from "@/lib/settings-sections";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import type {
@@ -442,7 +443,12 @@ export function Ready(props: { readonly children: ReactNode }): ReactNode {
       window.__settingsModalOnly = undefined;
     };
   }, []);
-  return props.children;
+  // Installed signs in before mount. Wait for openSkillsSettings to supply
+  // the directory and set its pick before the first Personal read.
+  const waiting = useSettingsEnvironmentPickStore(
+    (state) => VARIANT.installed !== null && state.pick === null,
+  );
+  return waiting ? null : props.children;
 }
 
 export function Fixture(): ReactNode {

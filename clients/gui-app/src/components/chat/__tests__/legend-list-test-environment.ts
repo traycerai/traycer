@@ -3,6 +3,15 @@ import { onTestFinished, vi } from "vitest";
 
 const defaultViewport = { width: 800, height: 700 };
 let viewport = defaultViewport;
+let courierActionRoomLayout: "not-laid-out" | "narrow" = "not-laid-out";
+
+/** By default a chat here has room for the buttons; call this for the narrow layout with the dots. */
+export function setNarrowCourierLayout(): void {
+  courierActionRoomLayout = "narrow";
+  onTestFinished(() => {
+    courierActionRoomLayout = "not-laid-out";
+  });
+}
 
 export function setLegendListViewportSize(width: number, height: number): void {
   viewport = { width, height };
@@ -28,6 +37,8 @@ const BROWSER_FRAME_MS = 16;
 let scrollContainerScrollHeightOverridePx: number | null = null;
 // Uniform rows have no internal layout unless the scene supplies one.
 let dayHeadingHeightPx = 0;
+/** null: the dock measures the whole viewport, as any other element does. */
+let composerDockHeightPx: number | null = null;
 let messageRowHeightOverrides = new Map<string, number>();
 let syntheticScrollEventsEnabled = true;
 let legendListTestClockInstalled = false;
@@ -77,6 +88,19 @@ export function setLegendListDayHeadingHeight(heightPx: number): void {
   dayHeadingHeightPx = heightPx;
   onTestFinished(() => {
     dayHeadingHeightPx = 0;
+  });
+}
+
+/**
+ * The composer's dock lies over the end of the list, which keeps that much
+ * room below its last row. By default it is measured at the viewport, so it
+ * covers the whole list. Call this in a test that needs rows to be on screen
+ * above it.
+ */
+export function setLegendListComposerDockHeight(heightPx: number): void {
+  composerDockHeightPx = heightPx;
+  onTestFinished(() => {
+    composerDockHeightPx = null;
   });
 }
 
@@ -212,6 +236,12 @@ function heightFor(element: HTMLElement): number {
   if (isEmptyBlock(element)) {
     return 0;
   }
+  if (
+    composerDockHeightPx !== null &&
+    element.hasAttribute("data-chat-lower-surfaces-overlay")
+  ) {
+    return composerDockHeightPx;
+  }
   return viewport.height;
 }
 
@@ -254,6 +284,9 @@ function topFor(element: HTMLElement): number {
  * `chat-timeline.test.tsx` and any other suite that mounts a real (unmocked)
  * `@legendapp/list` instance - the old message-list library's testing
  * context had no LegendList equivalent, so this replaces it.
+ * By default the action-room measuring copy has zero width, as an unlaid-out
+ * element does, so its first button layout is retained. Tests that call
+ * `setNarrowCourierLayout` measure it at the viewport width like other elements.
  */
 export function installLegendListViewportMetrics(): void {
   const scrollTopByElement = new WeakMap<HTMLElement, number>();
@@ -272,8 +305,11 @@ export function installLegendListViewportMetrics(): void {
     });
   const clientWidthSpy = vi
     .spyOn(HTMLElement.prototype, "clientWidth", "get")
-    .mockImplementation(function () {
-      return viewport.width;
+    .mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "courier-action-room" &&
+        courierActionRoomLayout === "not-laid-out"
+        ? 0
+        : viewport.width;
     });
   const offsetHeightSpy = vi
     .spyOn(HTMLElement.prototype, "offsetHeight", "get")

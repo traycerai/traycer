@@ -64,12 +64,18 @@ export const chatSearchScopeSchema = lazySchema(() =>
 export type ChatSearchScope = z.infer<typeof chatSearchScopeSchema>;
 
 /**
- * Whose words a body match may land on. `human` selects user documents,
- * including messages from connected services. `assistant` selects the
- * chat's own replies. `person` (1.1) selects user documents and the
+ * Whose words a body match may land on. `human` selects what people wrote,
+ * also from a connected service. `event` (1.5) selects the events a service
+ * reported; a host before 1.5 returns them under `human`. `assistant` selects
+ * the chat's own replies. `person` (1.1) selects every user document and the
  * `reply` documents delivered to the person. Title matches are unaffected.
  */
 export const chatSearchRoleFilterSchema = lazySchema(() =>
+  z.enum(["any", "human", "assistant", "person", "event"]),
+);
+
+/** The role filters `chat.search@1.1` to `1.4` name. */
+export const chatSearchRoleFilterSchemaV14 = lazySchema(() =>
   z.enum(["any", "human", "assistant", "person"]),
 );
 
@@ -312,9 +318,16 @@ export const chatSearchResponseSchemaV12 = lazySchema(() =>
   }),
 );
 
+/** `chat.search@1.2` to `1.4`: a request cannot ask for events alone. */
+export const chatSearchRequestSchemaV14 = lazySchema(() =>
+  chatSearchRequestSchema.extend({
+    roleFilter: chatSearchRoleFilterSchemaV14,
+  }),
+);
+
 /** `chat.search@1.1`: every request asks for both lists. */
 export const chatSearchRequestSchemaV11 = lazySchema(() =>
-  chatSearchRequestSchema.extend({
+  chatSearchRequestSchemaV14.extend({
     chatLimit: pageSizeSchema,
     messageLimit: pageSizeSchema,
   }),

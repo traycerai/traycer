@@ -1016,6 +1016,7 @@ for (const width of [1280, 390] as const) {
         chips: "none",
         view: "detailed",
         agents: 0,
+        preset: "detailed",
         queue: true,
       });
 
@@ -1128,6 +1129,7 @@ for (const viewport of [
         chips: "none",
         view: "detailed",
         agents: 0,
+        preset: "detailed",
         queue: true,
       });
 
@@ -1183,6 +1185,7 @@ test.describe("a notice inside the composer above the box", () => {
       chips: "none",
       view: "detailed",
       agents: 0,
+      preset: "detailed",
       queue: true,
       restored: true,
       reconnecting: true,
@@ -1207,6 +1210,7 @@ test.describe("a notice inside the composer above the box", () => {
       chips: "none",
       view: "detailed",
       agents: 0,
+      preset: "detailed",
       queue: true,
       reconnecting: true,
     });
@@ -1228,6 +1232,7 @@ test.describe("a notice inside the composer above the box", () => {
       chips: "none",
       view: "detailed",
       agents: 0,
+      preset: "detailed",
       queue: true,
       reconnecting: false,
     });

@@ -2,6 +2,8 @@ import {
   type TranscriptQueueState,
   heldPromptActions,
   transcriptQueue,
+  transcriptPendingRows,
+  transcriptSendSource,
 } from "@/components/chat/transcript-queue";
 import {
   isWaitingServiceMessage,
@@ -71,6 +73,7 @@ import {
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
 import {
+  recordProjection,
   useRenderedMessages,
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
@@ -149,14 +152,13 @@ function selectTranscript(
   s: ChatSessionState,
 ): Omit<
   RenderedMessagesInput,
-  "epicId" | "ownerId" | "ownerKind" | "viewTabId"
+  "epicId" | "ownerId" | "ownerKind" | "viewTabId" | "pendingUserMessages"
 > {
   return {
     messages: s.messages,
     events: s.events,
     rowContext: s.transcriptRowContext,
     setupCardWindows: s.transcriptDerived?.setupCardWindows ?? EMPTY_WINDOWS,
-    pendingUserMessages: s.pendingUserMessages,
     pendingTurn: s.pendingTurn ?? null,
     withdrawnMessageId: withdrawnMessageDeliveryId(s.messageDelivery),
     liveAssistantMessage: s.liveAssistantMessage,
@@ -243,8 +245,9 @@ function ActivitySession(
   const hostLetsAct = useStore(handle.store, (s) =>
     sessionLetsAct(s, servingHostId),
   );
+  const records = useStore(store, (s) => !!s.transcriptWindow.turns);
   const queueState = useStore(
-    handle.store,
+    transcriptSendSource(handle.store, store, records),
     useShallow((s) => ({
       queue: s.queue,
       drainingQueueItems: s.drainingQueueItems,
@@ -265,7 +268,6 @@ function ActivitySession(
       courier
         ? heldPromptActions(
             queue,
-            true,
             queueItemsInFlight(pendingActions),
             canCancel ? (item) => queueCancel(item.queueItemId) : null,
           )
@@ -393,7 +395,14 @@ function RestoredActivity({
       ),
     [profile, identify],
   );
+  const window = useStore(store, (s) =>
+    isWindowedTranscript(s) ? s.transcriptWindow : null,
+  );
   const input = useStore(store, useShallow(selectTranscript));
+  const pendingUserMessages = useStore(
+    store,
+    useShallow(transcriptPendingRows),
+  );
   const liveAssistantMessage = useFocusedLiveMessage(
     input.liveAssistantMessage,
     courier,
@@ -408,6 +417,8 @@ function RestoredActivity({
   const displayedMessages = useRenderedMessages(
     {
       ...input,
+      pendingUserMessages,
+      ...recordProjection(window, courier),
       waitingPersonSends,
       liveAssistantMessage,
       epicId,
@@ -416,9 +427,6 @@ function RestoredActivity({
       viewTabId,
     },
     display,
-  );
-  const window = useStore(store, (s) =>
-    isWindowedTranscript(s) ? s.transcriptWindow : null,
   );
   const hold = useStore(store, (s) => s.holdTranscriptOrdinals);
   const exchangePeers = useChatExchangePeers(chatId);
@@ -497,7 +505,7 @@ function RestoredActivity({
     view: outsideActivityView(worker, projectBotRows),
     rows,
     turnEvents: outsideEvents,
-    activityReplies: window?.activityReplies,
+    checkingPosts: window?.checkingPosts,
     skeleton,
     carried: window?.carriedSkeleton,
     awaitingIndex:

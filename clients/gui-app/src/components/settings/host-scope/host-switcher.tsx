@@ -108,6 +108,8 @@ export interface HostSwitcherComposerMode {
   /** Already-permitted task hosts in task order. Null for a landing draft. */
   readonly inThisTask: readonly HostScopeOption[] | null;
   readonly refusalFor?: (host: HostScopeOption) => string | null;
+  /** Whether the task may use the host; one it may not is not listed. */
+  readonly offersHost?: (host: HostScopeOption) => boolean;
   readonly isInTaskAtDispatch?: (host: HostScopeOption) => boolean;
   /** Supplementary host details such as shape, rate, payer and reachability. */
   readonly subLinesFor: (hostId: string) => readonly string[];

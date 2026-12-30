@@ -1,3 +1,9 @@
+import { moveJumpHold, setBlockingRead } from "./jump-hydration-fixture";
+import { installBrowserDraftOwner } from "@/stores/home/__tests__/browser-draft-storage.fixture";
+import {
+  readInterviewDraftSnapshot,
+  useInterviewDraftStore,
+} from "@/stores/composer/interview-draft-store";
 import { describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -411,7 +417,7 @@ describe("host answers a windowed client cannot derive", () => {
       const callbacks = harness.callbacks();
       callbacks.onWindowedSnapshot(questionSnapshotAt8());
       harness.handle.store.getState().holdTranscriptOrdinal(3);
-      harness.handle.store.getState().requestTranscriptOrdinal(15);
+      moveJumpHold(harness.handle.store.getState(), 15);
 
       // The first question request is lost. The card still needs its own row.
       const before = harness.rangeRequests.length;
@@ -447,7 +453,7 @@ describe("host answers a windowed client cannot derive", () => {
     }
   });
 
-  it.each(["requestTranscriptOrdinal", "requestFindReadOrdinal"] as const)(
+  it.each(["jump", "requestFindReadOrdinal"] as const)(
     "a %s to row 5 asks at once while the question on 8 is unanswered and 15 is held",
     (request) => {
       const harness = createWindowedHarness();
@@ -456,7 +462,7 @@ describe("host answers a windowed client cannot derive", () => {
         harness.handle.store.getState().holdTranscriptOrdinal(15);
         const before = harness.rangeRequests.length;
 
-        harness.handle.store.getState()[request](5);
+        setBlockingRead(harness.handle.store.getState(), request, 5);
 
         expect(harness.rangeRequests).toHaveLength(before + 1);
         expect(harness.rangeRequests.at(-1)).toMatchObject({
@@ -735,10 +741,18 @@ describe.each(["answered", "errored"] as const)(
       });
     }
 
+    const replayDelivery = {
+      deliveryId: "delivery-old",
+      status: "failed",
+      retryable: true,
+      generation: 1,
+    } as const;
+
     function sendLifecycleFrame(
       callbacks: ChatStreamCallbacks,
       settlementId: string,
       resolvedAt: number,
+      delivery: typeof replayDelivery | null,
     ): void {
       const meta = {
         hasBinaryPayload: false as const,
@@ -748,7 +762,7 @@ describe.each(["answered", "errored"] as const)(
         settlementId,
         settlementSource: "runtime" as const,
         resolvedAt,
-        delivery: null,
+        delivery,
       };
       if (outcome === "answered") {
         callbacks.onInterviewAnswered({
@@ -850,10 +864,120 @@ describe.each(["answered", "errored"] as const)(
       return { harness, settlementId: card.settlement.settlementId };
     }
 
+    it("keeps a newer question across an older delivery update before and after its row arrives", () => {
+      installBrowserDraftOwner(OWNER_ID);
+      const harness = createWindowedHarness();
+      const address = { epicId: EPIC_ID, chatId: CHAT_ID };
+      const { store } = harness.handle;
+      try {
+        const callbacks = harness.callbacks();
+        callbacks.onConnectionStatus("open", null, null, null);
+        const pendingInterviews = [{ blockId, requestedAt: 30 }];
+        callbacks.onWindowedSnapshot(
+          runningSnapshot(
+            {
+              epoch: 1,
+              rowCount: 1,
+              tailFromOrdinal: 1,
+              tailMessages: [],
+              accumulatedFileChangeCount: 0,
+            },
+            {
+              pendingInterviews,
+              interviewAnswerability: [{ blockId, ordinal: 0 }],
+            },
+          ),
+        );
+        sendLifecycleFrame(
+          callbacks,
+          "first-settlement",
+          settledAt,
+          replayDelivery,
+        );
+        const card = { ...waitingInterview, blockId, timestamp: 30 };
+        callbacks.onRange({
+          ...delta,
+          kind: "range",
+          range: {
+            requestId: harness.lastRangeRequestId(),
+            epoch: 1,
+            fromOrdinal: 0,
+            rowIds: ["row-0"],
+            messages: [assistantWithBlocks("m-1", 30, "t-1", [card])],
+            events: [],
+            rowContext: {},
+            reachedStart: true,
+            reachedEnd: true,
+          },
+        });
+        expect(store.getState().pendingInterviews).toEqual(pendingInterviews);
+        const draft = {
+          pageIndex: 0,
+          answers: [{ selected: [], otherText: "SQLite", otherSelected: true }],
+        };
+        useInterviewDraftStore.getState().saveDraft(address, blockId, draft);
+        const actionId = store.getState().interviewAnswer(blockId, []);
+        if (actionId === null) throw new Error("Expected an answer action");
+        sendLifecycleFrame(
+          callbacks,
+          "first-settlement",
+          settledAt,
+          replayDelivery,
+        );
+        const state = store.getState();
+        expect(blockOf(state.messages[0], blockId)).toEqual(card);
+        expect(state.pendingInterviews).toEqual(pendingInterviews);
+        expect(state.pendingActions[actionId]).toBeDefined();
+        expect(readInterviewDraftSnapshot(address, blockId)).toMatchObject(
+          draft,
+        );
+
+        sendLifecycleFrame(callbacks, "second-settlement", 40, null);
+        expect(store.getState().pendingInterviews).toEqual([]);
+        expect(readInterviewDraftSnapshot(address, blockId)).toBeNull();
+      } finally {
+        useInterviewDraftStore.getState().clearDraft(address, blockId);
+        harness.handle.dispose();
+      }
+    });
+
+    it("settles the only open question when the host clock steps back", () => {
+      const harness = createWindowedHarness();
+      try {
+        const callbacks = harness.callbacks();
+        const card = { ...waitingInterview, blockId, timestamp: 30 };
+        callbacks.onWindowedSnapshot(
+          runningSnapshot(
+            {
+              epoch: 1,
+              rowCount: 1,
+              tailFromOrdinal: 0,
+              tailMessages: [assistantWithBlocks("m-1", 30, "t-1", [card])],
+              accumulatedFileChangeCount: 0,
+            },
+            {
+              pendingInterviews: [{ blockId, requestedAt: 30 }],
+              interviewAnswerability: [{ blockId, ordinal: 0 }],
+            },
+          ),
+        );
+
+        sendLifecycleFrame(callbacks, "only-settlement", 29, null);
+
+        const state = harness.handle.store.getState();
+        expect(blockOf(state.messages[0], blockId)).toMatchObject({
+          settlement: { settlementId: "only-settlement" },
+        });
+        expect(state.pendingInterviews).toEqual([]);
+      } finally {
+        harness.handle.dispose();
+      }
+    });
+
     it("is no longer pending once the frame arrives", () => {
       const { harness, settlementId } = openWithSettledCard();
       try {
-        sendLifecycleFrame(harness.callbacks(), settlementId, settledAt);
+        sendLifecycleFrame(harness.callbacks(), settlementId, settledAt, null);
         expect(harness.handle.store.getState().pendingInterviews).toEqual([]);
       } finally {
         harness.handle.dispose();
@@ -895,10 +1019,15 @@ describe.each(["answered", "errored"] as const)(
           );
           expect(pending()).toEqual([{ blockId, requestedAt: 30 }]);
           // The host sends a settlement again when its delivery changes.
-          sendLifecycleFrame(callbacks, settlementId, settledAt);
+          sendLifecycleFrame(
+            callbacks,
+            settlementId,
+            settledAt,
+            replayDelivery,
+          );
           expect(pending()).toEqual([{ blockId, requestedAt: 30 }]);
 
-          sendLifecycleFrame(callbacks, "second-settlement", 40);
+          sendLifecycleFrame(callbacks, "second-settlement", 40, null);
           expect(pending()).toEqual([]);
         } finally {
           harness.handle.dispose();
@@ -3143,10 +3272,10 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
         complete(before.entries);
         confirmPassiveBody(harness, tailSlice.fromOrdinal, tail);
         callbacks.onWindowedSnapshot(snapshot);
-        store.getState().requestTranscriptOrdinal(steerOrdinal);
+        moveJumpHold(store.getState(), steerOrdinal);
         const late = response(before, steerOrdinal);
         complete(after.entries);
-        store.getState().requestTranscriptOrdinal(assistantOrdinal);
+        moveJumpHold(store.getState(), assistantOrdinal);
         callbacks.onRange(response(after, assistantOrdinal));
         const current = () => {
           const state = store.getState();
@@ -3449,7 +3578,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
           if (delivery !== "index update")
             callbacks.onWindowedSnapshot(snapshot);
         }
-        store.getState().requestTranscriptOrdinal(targetOrdinal);
+        moveJumpHold(store.getState(), targetOrdinal);
         const late = response(before, targetOrdinal);
         if (delivery !== "restream") {
           callbacks.onIndexChanged(
@@ -3475,10 +3604,10 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
           chunk(after.entries.slice(coverage), coverage, true);
         }
         if (shape === "missing-slice") {
-          store.getState().requestTranscriptOrdinal(null);
+          moveJumpHold(store.getState(), null);
           confirmPassiveBody(harness, tailSlice.fromOrdinal, tail);
         }
-        store.getState().requestTranscriptOrdinal(assistantOrdinal);
+        moveJumpHold(store.getState(), assistantOrdinal);
         callbacks.onRange(response(after, assistantOrdinal));
         const current = () => {
           const state = store.getState();
@@ -3510,7 +3639,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
             );
         expect(targetIsSeated()).toBe(unrelated);
         if (!unrelated) {
-          store.getState().requestTranscriptOrdinal(targetOrdinal);
+          moveJumpHold(store.getState(), targetOrdinal);
           callbacks.onRange(response(after, targetOrdinal));
           expect(targetIsSeated()).toBe(true);
           expect(current()).toEqual(expected);
@@ -7328,14 +7457,14 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
             }),
           );
         };
-        harness.handle.store.getState().requestTranscriptOrdinal(9);
+        moveJumpHold(harness.handle.store.getState(), 9);
         readOrdinalNine();
         updateOrdinalNine(3);
         readOrdinalNine();
         updateOrdinalNine(4);
         readOrdinalNine();
 
-        harness.handle.store.getState().requestTranscriptOrdinal(10);
+        moveJumpHold(harness.handle.store.getState(), 10);
         expect(harness.rangeRequests.at(-1)).toMatchObject({
           fromOrdinal: 10,
           toOrdinal: 10,
@@ -7561,7 +7690,7 @@ describe("the active turn's streaming echo does not starve in-flight hydration",
             ],
           });
         }
-        harness.handle.store.getState().requestTranscriptOrdinal(10);
+        moveJumpHold(harness.handle.store.getState(), 10);
         const requestId = harness.lastRangeRequestId();
         expect(harness.rangeRequests.at(-1)).toMatchObject({
           fromOrdinal: 10,

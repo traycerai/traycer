@@ -23,7 +23,6 @@ import {
 } from "@/components/ui/notice-clearance";
 import { ProgressToastIcon } from "@/components/ui/progress-toast-icon";
 import { cn } from "@/lib/utils";
-import { MOVE_INVITATION_TOAST_ID } from "@/lib/toast/onboarding-reminder-toast";
 import { isMobileApp } from "@/lib/mobile-app";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import { APP_HEADER_HEIGHT } from "@/components/layout/header/app-header-height";
@@ -112,6 +111,19 @@ const MOBILE_APP_TOASTER_TOP = `calc(var(--safe-area-inset-top) + ${APP_HEADER_H
 // it, and a phone in landscape is wider than that.
 const MOBILE_APP_TOASTER_OFFSET = { top: MOBILE_APP_TOASTER_TOP };
 
+// Sonner's own three, and one for each offer that can wait behind Settings: a
+// hidden card still takes its place in the stack.
+const VISIBLE_TOASTS_WITH_HIDDEN_OFFERS = 6;
+
+function visibleToastCount(
+  configured: ToasterProps["visibleToasts"],
+  offerHidden: boolean,
+): number | undefined {
+  return (
+    configured ?? (offerHidden ? VISIBLE_TOASTS_WITH_HIDDEN_OFFERS : undefined)
+  );
+}
+
 const Toaster = ({ ...props }: ToasterProps) => {
   const [accountGeneration, setAccountGeneration] = useState(0);
   // Clear the outgoing account's toasts before effects announce the new state.
@@ -138,6 +150,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // don't re-anchor a toaster a toast is already showing on.
   const toastVisibleRef = useRef(false);
   const [moveInvitationVisible, setMoveInvitationVisible] = useState(false);
+  // A hidden import still occupies a slot. Expand the stack to keep the
+  // other notices readable whether Settings or a move is covering it.
+  const [offerHidden, setOfferHidden] = useState(false);
   // The toaster's own last-measured rect, cached across the `<ol>` mounting
   // and unmounting so a prospective anchor rect never has to hardcode a
   // size - see `toaster-anchor.ts`.
@@ -182,14 +197,19 @@ const Toaster = ({ ...props }: ToasterProps) => {
       // The invitation can outlive the Start page. Keep timed notices readable
       // beside it, whichever arrived first, until the invitation leaves.
       setMoveInvitationVisible(
-        section.querySelector(
-          `[data-action-toast-id="${MOVE_INVITATION_TOAST_ID}"]`,
-        ) !== null,
+        section.querySelector("[data-move-invitation]") !== null,
+      );
+      setOfferHidden(
+        section.querySelector('[data-offer-behind="true"]') !== null,
       );
     };
     sync();
     const observer = new MutationObserver(sync);
-    observer.observe(section, { childList: true, subtree: true });
+    observer.observe(section, {
+      childList: true,
+      subtree: true,
+      attributeFilter: ["data-offer-behind"],
+    });
     return () => {
       observer.disconnect();
     };
@@ -201,6 +221,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <DismissableLayer.Branch
       data-slot="toaster-branch"
       onClick={activateNotificationToastSurface}
+      onMouseDown={keepFocusOffPressedToastButton}
       onPointerDownCapture={allowErrorToastTextSelection}
     >
       <Sonner
@@ -232,8 +253,10 @@ const Toaster = ({ ...props }: ToasterProps) => {
         {...props}
         // A stack shows its newest notice alone, and that may be one the menu hides.
         expand={
-          props.expand ?? (moveInvitationVisible || (mobileApp && menuOpen))
+          props.expand ??
+          (moveInvitationVisible || offerHidden || (mobileApp && menuOpen))
         }
+        visibleToasts={visibleToastCount(props.visibleToasts, offerHidden)}
         theme={props.theme ?? resolvedTheme}
         closeButton={props.closeButton ?? true}
         position={
@@ -248,6 +271,18 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // the drawer's own task list raises notices with buttons to press (`overMenu`).
   return mobileApp ? createPortal(toaster, document.body) : toaster;
 };
+
+// A pressed button takes focus and then leaves with its toast, and Sonner hands
+// focus back only once no toast is left. Someone who clicks Undo goes on typing
+// where they were.
+function keepFocusOffPressedToastButton(
+  event: React.MouseEvent<HTMLDivElement>,
+): void {
+  const target = event.target;
+  if (target instanceof Element && target.closest("button") !== null) {
+    event.preventDefault();
+  }
+}
 
 function allowErrorToastTextSelection(
   event: React.PointerEvent<HTMLDivElement>,

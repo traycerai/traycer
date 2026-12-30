@@ -1,3 +1,4 @@
+import { setBlockingRead } from "./jump-hydration-fixture";
 import { afterEach, expect, it } from "vitest";
 import {
   answer,
@@ -59,14 +60,15 @@ function answerIncomplete(stream: FakeStream): void {
 }
 
 it.each([
-  { reader: "a jump", ask: "requestTranscriptOrdinal" },
+  { reader: "a jump", ask: "jump" },
   { reader: "find", ask: "requestFindReadOrdinal" },
   { reader: "a card", ask: "holdTranscriptOrdinal" },
 ] as const)(
   "reads the row $reader needs while no row of the first screen is complete",
   ({ ask }) => {
     const { stream, state } = detailedBeside();
-    state()[ask](5);
+    if (ask === "holdTranscriptOrdinal") state().holdTranscriptOrdinal(5);
+    else setBlockingRead(state(), ask, 5);
     expect(askAt(stream, -1).toOrdinal).toBe(79);
 
     answerIncomplete(stream);

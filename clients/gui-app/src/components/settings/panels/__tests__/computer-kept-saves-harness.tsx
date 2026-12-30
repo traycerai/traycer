@@ -1,3 +1,4 @@
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import "../../../../../__tests__/test-browser-apis";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -63,7 +64,7 @@ import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import { RateLimitPopover } from "@/components/layout/header/rate-limit-popover";
 import { ProvidersSettingsPanel } from "@/components/settings/panels/providers-settings-panel";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
 import { useRateLimitPopoverStore } from "@/stores/rate-limits/rate-limit-popover-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
@@ -443,13 +444,14 @@ export async function open(surface: Surface): Promise<Harness> {
       </RecordCommits>
     );
   };
-  useProvidersFocusStore.setState({
-    focusHarnessId: "claude",
-    focusHostId: null,
-    focusTargetHostId: null,
-    focusProfileId: null,
-    startSignIn: false,
-    focusTab: "usage",
+  useSettingsHostScopeStore.setState({
+    providerRequest: {
+      harnessId: "claude",
+      hostId: null,
+      profileId: null,
+      startSignIn: false,
+      tab: "usage",
+    },
   });
   const view = render(page(a, surface));
   await showAccounts(surface);
@@ -641,7 +643,7 @@ export function teardownComputerKeptSaves(): void {
   harness = null;
   surroundings.scope = null;
   useSettingsEnvironmentPickStore.setState({ pick: null });
-  useProvidersFocusStore.setState({ focusHarnessId: null, focusTab: null });
+  useSettingsHostScopeStore.setState({ providerRequest: null });
   useRateLimitPopoverStore.setState({ activeTab: "overview" });
   useAuthStore.getState().setSignedOut();
   resetNegotiatedManifests();

@@ -87,34 +87,34 @@ function serviceWithWorkspace(
   };
 }
 
-describe("a service that takes only the apps on its own list", () => {
-  const closed = ["vercel", "figma", "intercom", "circleci", "dropbox"];
+describe("a service closed to new connections", () => {
+  const closed = ["figma", "intercom", "circleci", "dropbox", "pagerduty"];
   const page = async (standing: "absent" | "unfinished" | "connected") => {
     const added = standing !== "absent";
     const connected = standing === "connected";
-    const vercel = serverDeclaration(
+    const figma = serverDeclaration(
       SELECTED_TOOLS_SERVER_ID,
-      "vercel",
-      catalogueEntryById("vercel").url,
-      { key: "vercel", revision: 1, toolToggles: {}, offFor: [] },
+      "figma",
+      catalogueEntryById("figma").url,
+      { key: "figma", revision: 1, toolToggles: {}, offFor: [] },
     );
     const harness = mountEnvPage({
-      servers: () => (added ? [vercel] : []),
+      servers: () => (added ? [figma] : []),
       hostServers: [],
       revision: () => "1",
       mcpServers: () => ({
         servers: added
           ? [
               connected
-                ? connectedOAuthAuthnServer(vercel)
-                : startedOAuthAuthnServer(vercel),
+                ? connectedOAuthAuthnServer(figma)
+                : startedOAuthAuthnServer(figma),
             ]
           : [],
       }),
       services: () => ({
         connectors: [...closed, "square", "posthog"].map((catalogueId) => {
           const tools =
-            added && catalogueId === "vercel"
+            added && catalogueId === "figma"
               ? {
                   status: connected ? "connected" : "disconnected",
                   serverId: SELECTED_TOOLS_SERVER_ID,
@@ -123,7 +123,10 @@ describe("a service that takes only the apps on its own list", () => {
           return {
             catalogueId,
             tools,
-            events: null,
+            events:
+              catalogueId === "pagerduty"
+                ? { status: "disconnected", installs: [] }
+                : null,
             actionSnapshot: {
               tools:
                 tools.serverId === null
@@ -154,9 +157,14 @@ describe("a service that takes only the apps on its own list", () => {
       expect(tiles).not.toContain(catalogueEntryById(id).name);
     fireEvent.change(
       screen.getByRole("searchbox", { name: "Search connectors" }),
-      { target: { value: "vercel" } },
+      { target: { value: "pagerduty" } },
     );
-    expect(connectorsNamed("Vercel")).toEqual([]);
+    expect(connectorsNamed("PagerDuty")).toEqual([]);
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search connectors" }),
+      { target: { value: "figma" } },
+    );
+    expect(connectorsNamed("Figma")).toEqual([]);
   });
 
   it.each(["connected", "unfinished"] as const)(
@@ -164,8 +172,8 @@ describe("a service that takes only the apps on its own list", () => {
     async (standing) => {
       await page(standing);
 
-      expect(listedConnectors().rows).toEqual(["Vercel"]);
-      expect(isTile(connectorNamed("Vercel"))).toBe(false);
+      expect(listedConnectors().rows).toEqual(["Figma"]);
+      expect(isTile(connectorNamed("Figma"))).toBe(false);
     },
   );
 });

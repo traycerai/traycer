@@ -7,6 +7,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { flushSync } from "react-dom";
 import { StrictMode, useState, type Key, type ReactNode } from "react";
 import type {
   WorktreeFolderIntent,
@@ -1034,6 +1035,34 @@ describe("NewWorktreeForm — new-branch name", () => {
         },
       },
     ]);
+  });
+
+  it("ignores Enter until the source list catches up to the search", () => {
+    branchesData = {
+      branches: [
+        { name: "development", isCurrent: true, isRemoteOnly: false },
+        { name: "chore/cleanup", isCurrent: false, isRemoteOnly: false },
+        { name: "release", isCurrent: false, isRemoteOnly: false },
+      ],
+      uncommittedFileCount: 0,
+    };
+    const emitted: WorktreeFolderIntent[] = [];
+    renderForm((intent) => emitted.push(intent), STAGED_DEVELOPMENT_INTENT);
+    const search = screen.getByRole("combobox", { name: "Search branches" });
+    fireEvent.change(search, { target: { value: "cleanup" } });
+    act(() => {
+      flushSync(() => {
+        fireEvent.change(search, { target: { value: "release" } });
+      });
+      expect(search).toHaveProperty("value", "release");
+      expect(screen.getByRole("option").textContent).toContain("chore/cleanup");
+      fireEvent.keyDown(search, { key: "Enter" });
+    });
+    flushAutosave();
+    expect(emitted).toEqual([]);
+    fireEvent.keyDown(search, { key: "Enter" });
+    flushAutosave();
+    expect(emitted).toMatchObject([{ branch: { source: "release" } }]);
   });
 
   it("arrow keys + Enter select the active source (keyboard nav)", () => {

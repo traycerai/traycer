@@ -27,6 +27,7 @@ import type {
   CollaboratorEntry,
   GetTaskContextsResponse,
   ListEpicCollaboratorsResponse,
+  PermissionRole,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import {
   hostRpcRegistry,
@@ -57,6 +58,8 @@ import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
+import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   recentMentionPicks,
@@ -240,6 +243,7 @@ function composer(setup: MenuSetup) {
     openBots,
     close,
     switchTask,
+    handle,
     rows,
     labels,
   };
@@ -328,6 +332,52 @@ function forgetTracyLookups(): void {
   openAssistant.mockClear();
 }
 
+/** What the task's status lane does to its store on a permission change. */
+function changePermission(
+  handle: OpenEpicStoreHandle,
+  role: PermissionRole,
+): void {
+  act(() => {
+    handle.store.setState({
+      permissionRole: role,
+      permissionRevision: handle.store.getState().permissionRevision + 1,
+    });
+  });
+}
+
+/**
+ * A menu searching "tr" whose access list has never been read, its first read
+ * held, and every row list it publishes from the start.
+ */
+async function openOnFirstRead() {
+  const reads = holdAccessReads();
+  const menu = composer(TWO_BOTS);
+  const published: string[] = [];
+  menu.store.subscribe(() => published.push(...menu.labels()));
+  menu.open("tr");
+  await waitFor(() => expect(reads).toHaveLength(1));
+  return { menu, reads, published };
+}
+
+const TEAM_WITH_MEMBER: CollaboratorEntry = {
+  ...teamRow("owner", "environment"),
+  team: {
+    teamId: "team",
+    teamName: "Team",
+    teamMembers: [
+      {
+        userId: "user-trent",
+        profile: {
+          displayName: "Trent",
+          avatarUrl: "",
+          email: "trent@example.invalid",
+          handle: "trent",
+        },
+      },
+    ],
+  },
+};
+
 function picksRemembered(): number {
   return recentMentionPicks(
     selectMentionPickBucket(
@@ -394,6 +444,7 @@ beforeEach(() => {
   toastError.mockReset();
   spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
+    schedulingPolicy: hostRpcSchedulingPolicy,
     invalidator: createHostQueryInvalidator(queryClient),
     findHostById: (hostId) =>
       hostId === OTHER_HOST.hostId ? OTHER_HOST : mockLocalHostEntry,
@@ -1123,5 +1174,140 @@ describe("Tracy in the @ menu", () => {
     expect(editor.state.doc.textContent).toBe("hello @tra");
     expect(editor.state.selection.from).toBe(cursor);
     expect(submit).not.toHaveBeenCalled();
+  });
+
+  it.each<{ readonly change: string; readonly role: PermissionRole }>([
+    { change: "repeats the same role", role: "owner" },
+    { change: "changes the role", role: "editor" },
+  ])(
+    "reads the access list once, and drops her for a team owner, when a permission event $change",
+    async ({ role }) => {
+      const menu = composer(TWO_BOTS);
+      act(() => {
+        menu.handle.store.setState({ permissionRole: "owner" });
+      });
+      menu.openBots();
+      await highlightTracy(menu);
+      listCollaborators.mockClear();
+      getTaskContexts.mockClear();
+      openAssistant.mockClear();
+      listCollaborators.mockImplementation(() =>
+        access(teamRow("owner", "environment")),
+      );
+
+      changePermission(menu.handle, role);
+      await answered(menu);
+
+      expect(menu.labels()).not.toContain("Tracy");
+      expect(listCollaborators).toHaveBeenCalledTimes(1);
+      expect(getTaskContexts).not.toHaveBeenCalled();
+      expect(openAssistant).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each<{
+    readonly when: string;
+    readonly arrange: (menu: DisturbedMenu) => void;
+  }>([
+    { when: "the menu is closed", arrange: (menu) => menu.close() },
+    {
+      when: "Tracy is switched off",
+      arrange: () => {
+        act(() => {
+          useSettingsStore.setState({ tracyEnabled: false });
+        });
+      },
+    },
+    {
+      when: "it is another task's",
+      arrange: (menu) => menu.switchTask(TEAM_TASK),
+    },
+  ])("reads nothing on a permission event when $when", async ({ arrange }) => {
+    const menu = composer(TWO_BOTS);
+    menu.openBots();
+    await highlightTracy(menu);
+    arrange(menu);
+    await answered(menu);
+    listCollaborators.mockClear();
+
+    changePermission(menu.handle, "editor");
+
+    // A started read counts here at once, before its answer.
+    expect(queryClient.isFetching()).toBe(0);
+    expect(listCollaborators).not.toHaveBeenCalled();
+  });
+
+  it("never shows her from a first read that a permission event made stale", async () => {
+    const { menu, reads, published } = await openOnFirstRead();
+
+    changePermission(menu.handle, "owner");
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => {
+      reads[0].answer(access(OWNER));
+      await Promise.resolve();
+    });
+    expect(menu.store.getState().loading).toBe(true);
+    act(() => reads[1].answer(access(TEAM_WITH_MEMBER)));
+    await answered(menu);
+
+    expect(menu.labels()).toContain("Trent");
+    expect(published).not.toContain("Tracy");
+    expect(getTaskContexts).not.toHaveBeenCalled();
+    expect(openAssistant).not.toHaveBeenCalled();
+    expect(reads).toHaveLength(2);
+  });
+
+  it("offers her once the read after the event says the task is personal", async () => {
+    const { menu, reads, published } = await openOnFirstRead();
+
+    changePermission(menu.handle, "owner");
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => {
+      reads[0].answer(access(OWNER));
+      await Promise.resolve();
+    });
+    expect(published).not.toContain("Tracy");
+    act(() => reads[1].answer(access(OWNER)));
+
+    await waitFor(() => expect(menu.labels()).toContain("Tracy"));
+    expect(reads).toHaveLength(2);
+  });
+
+  it("leaves one read running after two events during the first", async () => {
+    const { menu, reads } = await openOnFirstRead();
+
+    changePermission(menu.handle, "owner");
+    changePermission(menu.handle, "owner");
+    await waitFor(() => expect(reads.length).toBeGreaterThan(1));
+    await act(() => Promise.resolve());
+    expect(queryClient.isFetching()).toBe(1);
+    const sent = reads.length;
+
+    act(() => reads[sent - 1].answer(access(OWNER)));
+    await waitFor(() => expect(menu.labels()).toContain("Tracy"));
+    await act(async () => {
+      reads.slice(0, -1).forEach((read) => read.answer(access(OWNER)));
+      await Promise.resolve();
+    });
+    await answered(menu);
+    expect(reads).toHaveLength(sent);
+  });
+
+  it("leaves her out, reading no more, when the read after the event fails", async () => {
+    const { menu, reads, published } = await openOnFirstRead();
+
+    changePermission(menu.handle, "owner");
+    await waitFor(() => expect(reads).toHaveLength(2));
+    await act(async () => {
+      reads[0].answer(access(OWNER));
+      await Promise.resolve();
+    });
+    act(() => reads[1].fail());
+    await answered(menu);
+
+    expect(published).not.toContain("Tracy");
+    expect(getTaskContexts).not.toHaveBeenCalled();
+    expect(openAssistant).not.toHaveBeenCalled();
+    expect(reads).toHaveLength(2);
   });
 });

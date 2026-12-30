@@ -129,6 +129,10 @@ export function SkillDialog(props: {
   readonly afterReview: boolean;
   /** Whether text was typed that is not saved. */
   readonly onUnsaved: (unsaved: boolean) => void;
+  readonly discardRequest: {
+    readonly cancel: () => void;
+    readonly discard: () => void;
+  } | null;
   readonly onClose: () => void;
   readonly onReview: (change: WaitingChange) => void;
   /** What opens a copy's source, or null where the source cannot be opened from here. */
@@ -167,6 +171,12 @@ export function SkillDialog(props: {
     } else go();
   };
   const review = (change: WaitingChange) => leave(() => props.onReview(change));
+  const beforeDelete = (ask: () => void) =>
+    leave(() => {
+      setLeaves(null);
+      if (unsaved) editing?.onDiscard();
+      ask();
+    });
   const drawText = (path: string, text: string | null) => {
     if (editing !== null)
       return <EditableSkillFile path={path} text={text} editing={editing} />;
@@ -213,6 +223,7 @@ export function SkillDialog(props: {
                 environment={environment}
                 bot={props.bot}
                 skill={skill}
+                beforeDelete={beforeDelete}
                 onDeleted={props.onClose}
               />
             </>
@@ -251,13 +262,20 @@ export function SkillDialog(props: {
         onClose={() => leave(props.onClose)}
       />
       <ConfirmDestructiveDialog
-        open={leaves !== null}
+        open={leaves !== null || props.discardRequest !== null}
         onOpenChange={(open) => {
-          if (!open) setLeaves(null);
+          if (!open) {
+            setLeaves(null);
+            props.discardRequest?.cancel();
+          }
         }}
         onCloseAutoFocus={(event) => {
+          // A notification has no pressed control. Let the dialog restore focus.
+          const control = pressed.current;
+          pressed.current = null;
+          if (control === null) return;
           event.preventDefault();
-          pressed.current?.focus();
+          control.focus();
         }}
         title="Discard unsaved changes?"
         description={null}
@@ -265,7 +283,7 @@ export function SkillDialog(props: {
         actionLabel="Discard changes"
         isPending={false}
         blockedReason={null}
-        onConfirm={() => leaves?.()}
+        onConfirm={props.discardRequest?.discard ?? (() => leaves?.())}
       />
     </>
   );

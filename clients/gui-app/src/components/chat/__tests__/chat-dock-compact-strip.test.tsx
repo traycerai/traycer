@@ -639,11 +639,9 @@ describe("<ChatDockCompactStrip />", () => {
       }
     });
 
-    // `initial={false}` on the `AnimatePresence`, read off the paint rather
-    // than off the prop: a pill present at the first commit is rendered AT its
-    // resting values, and a pill that arrives later starts at the hidden ones
-    // and animates up. Asserted as "1" against "0" rather than as an empty
-    // style, because a motion element always writes the value it is holding.
+    // Motion starts a zero-opacity entrance at 0.001 so Chrome paints it
+    // before the compositor takes over. Pills present when the chat opens
+    // skip the entrance and start fully opaque.
     it("paints an opening chat's pills at rest and an arriving pill from hidden", () => {
       const { rerender } = renderStrip(stripValue([unitChip("filesChanged")]));
 
@@ -656,7 +654,7 @@ describe("<ChatDockCompactStrip />", () => {
         ),
       );
 
-      expect(pillBox("activeAgents").style.opacity).toBe("0");
+      expect(pillBox("activeAgents").style.opacity).toBe("0.001");
       expect(pillBox("filesChanged").style.opacity).toBe("1");
     });
   });

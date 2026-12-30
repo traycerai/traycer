@@ -3,7 +3,6 @@ import {
   artifactVersionsAvailability,
   type ArtifactVersionsAvailability,
 } from "@/hooks/epic/artifact-version-state";
-import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
@@ -25,7 +24,7 @@ export function useArtifactVersionHistoryAvailability(): ArtifactVersionsAvailab
   );
   const availability = artifactVersionsAvailability({
     supported: supportsList && supportsBlob,
-    computerNeeded: useComputerNeededFor(hostId, "epic.artifactVersions.list"),
+    hostId,
   });
   return openEpicHandle === null ? "hidden" : availability;
 }

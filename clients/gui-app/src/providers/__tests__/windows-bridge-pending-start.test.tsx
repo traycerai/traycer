@@ -623,6 +623,7 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
   let holdBootstrapVerification = options.holdBootstrapVerification === true;
   let releaseBootstrapVerification: (() => void) | null = null;
   const bootstrapVerificationStarted = Promise.withResolvers<void>();
+  const bootstrapAcknowledged = Promise.withResolvers<void>();
   const bootstrapVerificationGate = new Promise<void>((resolve) => {
     releaseBootstrapVerification = resolve;
   });
@@ -887,6 +888,7 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
             patch,
             acknowledgement: { ...answer, capabilities },
           });
+          if (Object.keys(patch).length === 0) bootstrapAcknowledged.resolve();
           return { ...answer, capabilities };
         },
       },
@@ -988,6 +990,8 @@ async function mountVerifiedPendingStart(options: PendingStartOptions) {
         { timeout: 2000 },
       );
     } else {
+      // Even the empty verification patch waits for a real window file write.
+      await act(() => bootstrapAcknowledged.promise);
       await waitFor(() => {
         expect(screen.getByTestId("hydration-state").textContent).toBe(
           "hydrated",

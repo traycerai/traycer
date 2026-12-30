@@ -176,8 +176,15 @@ function MyAgentsSharingSectionBody(props: {
         actionLabel={confirm?.actionLabel ?? ""}
         destructive={confirm?.destructive ?? false}
         isPending={sharingInFlight}
+        confirmDisabled={!cloudChats.isSuccess}
         onConfirm={() => {
-          if (pendingDirection === null || sharingInFlight) return;
+          if (
+            pendingDirection === null ||
+            sharingInFlight ||
+            !cloudChats.isSuccess
+          ) {
+            return;
+          }
           // The dialog may have been opened before a demotion.
           if (!authorizesCloudCapability(useAuthStore.getState().status)) {
             setPendingDirection(null);
@@ -309,6 +316,7 @@ function SharingDefaultConfirmDialog(props: {
   readonly actionLabel: string;
   readonly destructive: boolean;
   readonly isPending: boolean;
+  readonly confirmDisabled: boolean;
   readonly onConfirm: () => void;
 }): ReactNode {
   return (
@@ -347,7 +355,7 @@ function SharingDefaultConfirmDialog(props: {
             type="button"
             variant={props.destructive ? "destructive" : "default"}
             size="sm"
-            disabled={props.isPending}
+            disabled={props.isPending || props.confirmDisabled}
             onClick={props.onConfirm}
             data-testid="epic-sharing-my-agents-confirm-action"
           >

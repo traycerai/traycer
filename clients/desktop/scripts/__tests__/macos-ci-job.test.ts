@@ -165,7 +165,7 @@ describe("the macOS job's filter", () => {
       "clients/desktop/package.json",
       "clients/desktop/scripts/prepack/inject-host-launch-agent.cjs",
       "clients/scripts/release-target-stamp.cjs",
-      "patches/app-builder-lib@26.15.3.patch",
+      "patches/app-builder-lib@26.18.1.patch",
       "package.json",
       "bun.lock",
       ".github/workflows/test.yml",

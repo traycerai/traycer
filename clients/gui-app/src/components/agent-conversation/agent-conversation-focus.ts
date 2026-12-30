@@ -1,10 +1,16 @@
 import { create } from "zustand";
+import type { HostCommunicationGraphPairPageAnchor } from "@traycer/protocol/host/epic/communication-graph";
+
+export type ConversationReceipt = Extract<
+  HostCommunicationGraphPairPageAnchor,
+  { kind: "receipt" }
+>;
 
 /** The message a conversation tab is to land on, and which open asked. */
-export interface AgentConversationTarget {
+export type AgentConversationTarget = {
   readonly messageId: string;
   readonly requestId: number;
-}
+} & (ConversationReceipt | { readonly kind?: never });
 
 /**
  * The message each conversation tab was last opened at, by the tab's content
@@ -15,26 +21,40 @@ export interface AgentConversationTarget {
  */
 interface AgentConversationFocusState {
   readonly targets: Readonly<Record<string, AgentConversationTarget>>;
-  readonly focus: (tileId: string, messageId: string | null) => void;
+  readonly focus: (
+    tileId: string,
+    target: string | ConversationReceipt | null,
+  ) => void;
   /** Drops the target `requestId` asked for, and only that one. */
   readonly finish: (tileId: string, requestId: number) => void;
 }
 
 let nextRequestId = 1;
 
+export function nextConversationRequestId(): number {
+  return nextRequestId++;
+}
+
 export const useAgentConversationFocus = create<AgentConversationFocusState>()(
   (set) => ({
     targets: {},
-    focus: (tileId, messageId) => {
-      const requestId = nextRequestId;
-      nextRequestId += 1;
+    focus: (tileId, target) => {
+      const requestId = nextConversationRequestId();
       set((state) => {
         const { [tileId]: _dropped, ...rest } = state.targets;
         return {
           targets:
-            messageId === null
+            target === null
               ? rest
-              : { ...rest, [tileId]: { messageId, requestId } },
+              : {
+                  ...rest,
+                  [tileId]: {
+                    ...(typeof target === "string"
+                      ? { messageId: target }
+                      : target),
+                    requestId,
+                  },
+                },
         };
       });
     },

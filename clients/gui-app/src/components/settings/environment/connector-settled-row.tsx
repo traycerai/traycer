@@ -17,6 +17,7 @@ import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import type { ConnectorUsageRead } from "@/hooks/bot-connectors/use-connector-usage-query";
+import type { JiraAppBot } from "@/hooks/bot-connectors/use-jira-app-bots-query";
 import type { GuardedConnectorFence } from "@/hooks/environment/team/use-mcp-servers";
 import { useGitlabLinkQuery } from "@/hooks/environment/use-gitlab-link";
 import { useOpenLink } from "@/lib/links/open-link";
@@ -78,7 +79,7 @@ import {
 } from "./connector-reach";
 import { McpToolReads } from "./connector-tool-reads";
 import { ConnectorToolsPanel } from "./connector-tools-panel";
-import { DiffersOnLink } from "./environment-host-controls";
+import { ConnectorHostsMenu } from "./hosts-differ-menu";
 import type {
   ConnectorDifference,
   EnvironmentOverrideHost,
@@ -96,6 +97,7 @@ import {
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import { useJiraBotsMenu } from "./use-jira-bots-menu";
+import { BotsOnTheirWay } from "./bots-on-their-way";
 import { useRowBots } from "./use-row-bots";
 import { onlySharedTeams } from "./teams-connection-model";
 import type { TeamsListing } from "./use-teams-listing";
@@ -161,10 +163,12 @@ export interface ConnectorListPage extends ConnectorRowPage {
     opener: HTMLElement,
   ) => void;
   readonly onAddToTeam: () => void;
-  /** Asks which bot should be in Jira. */
+  /** Puts a bot in Jira. */
   readonly onAddJiraBot: (
     listing: ConnectorListing,
     opener: HTMLElement,
+    /** One on its way there, whose window opens in the place of the question. */
+    goesOnWith: JiraAppBot | null,
   ) => void;
   /** Bots' own apps in Teams. Null where Teams is the shared app's. */
   readonly teams: TeamsListing | null;
@@ -186,7 +190,9 @@ function connectedLine(
 ): string {
   const jiraBots = jiraBotsOf(service);
   if (jiraBots !== undefined && jiraBots.count > 0)
-    return COPY.jiraConnected(jiraBots.siteUrls);
+    return service?.tools?.status === "connected"
+      ? COPY.jiraAndToolsConnected(jiraBots.siteUrls)
+      : COPY.jiraConnected(jiraBots.siteUrls);
   return COPY.connected(connectorShownAccount(service) ?? address);
 }
 
@@ -267,8 +273,9 @@ function standingLine(
     case "plain":
     case "unsure":
       return address === null ? null : { tone: "plain", line: address };
-    // It has a row of its own.
+    // An approval has a row of its own; `rowLine` says what a bot waits for.
     case "approval":
+    case "bot-waits":
     case "absent":
       return null;
   }
@@ -308,9 +315,13 @@ function SettledService(props: SettledRowProps): ReactNode {
       toolsServer={null}
       rowBusy={false}
       turnOn={null}
-      pending={page.disconnectingKey === listing.key}
+      disconnecting={page.disconnectingKey === listing.key}
       items={
-        page.canEdit && service !== undefined && listing.standing !== "absent"
+        page.canEdit &&
+        service !== undefined &&
+        // Neither has a connection that could end.
+        listing.standing !== "absent" &&
+        listing.standing !== "bot-waits"
           ? [
               {
                 label: disconnectLabel,
@@ -424,8 +435,7 @@ function SettledServer(
     useServerSwitch(writes);
   const { removing, removeServer } = useServerRemoval(writes);
   const savingTools = useSavingConnectorTools(toolsServer);
-  const rowBusy =
-    switching || removing || page.disconnectingKey === listing.key;
+
   const effectiveServer = serverWithEnabled(toolsServer, shown);
   const effectiveListing = listingWithEnabled(listing, effectiveServer);
   /** The question a press opened, and the "⋯" it came from. */
@@ -434,6 +444,11 @@ function SettledServer(
     readonly bots: readonly ConnectorUsageBot[] | null;
     readonly opener: HTMLElement;
   } | null>(null);
+  // Disconnect for a pasted token removes the server through its own dialog.
+  const disconnecting = removing
+    ? removal?.disconnects === true
+    : page.disconnectingKey === listing.key;
+  const rowBusy = switching || removing || disconnecting;
   const can = serverAbilities(
     effectiveListing,
     serverActionOffered(effectiveListing),
@@ -488,7 +503,7 @@ function SettledServer(
               }
             : null
         }
-        pending={rowBusy}
+        disconnecting={disconnecting}
         items={items}
       />
       {removal !== null ? (
@@ -624,7 +639,7 @@ interface RowParts extends SettledRowProps {
   readonly rowBusy: boolean;
   readonly turnOn: TurnOn | null;
   readonly items: readonly ConnectorMenuItem[];
-  readonly pending: boolean;
+  readonly disconnecting: boolean;
 }
 
 function SettledRow(props: RowParts): ReactNode {
@@ -747,7 +762,7 @@ function RowFrame(
   const personal = useConfigurationIsPersonal();
   const toolsServer = serverWithTools(props.toolsServer, service, need);
   const usage = useLastUsage(props.usage);
-  const usedBy = useRowBots(service, usage, page.environmentId);
+  const usedBy = useRowBots(service, usage, page);
   const [open, setOpen] = useRowPanel(usedBy);
   const adding = useAddedBot(usedBy, () => setOpen("bots"));
   const { difference, addToTeam, teamUrl } = rowExtras(listing, page);
@@ -780,6 +795,7 @@ function RowFrame(
           <Standing
             listing={listing}
             page={page}
+            disconnecting={props.disconnecting}
             refusal={webhook.refusal}
             usedBy={open === "bots" ? null : usedBy}
           />
@@ -787,17 +803,10 @@ function RowFrame(
         actions={
           <>
             {difference === undefined ? null : (
-              <DiffersOnLink
+              <ConnectorHostsMenu
                 hosts={page.overrideHosts}
-                diffingHostIds={[...difference.keys()]}
-                filteredProviderTargets={difference}
-                tab="providers"
-                providerId={null}
-                segment="connectors"
-                focusKey={toolsServer?.serverId ?? null}
-                returnTo={{ section: "mcp-servers", label: COPY.title }}
-                hostFilterLabel={name}
-                className={undefined}
+                targets={difference}
+                name={name}
               />
             )}
             <ConnectorBotsButton
@@ -856,7 +865,11 @@ function RowFrame(
               listing={listing}
               page={page}
               items={items}
-              pending={props.pending || slackBots?.wait?.pending === true}
+              pending={
+                props.rowBusy ||
+                props.disconnecting ||
+                slackBots?.wait?.pending === true
+              }
               held={menuHeld(page, webhook.switching)}
             />
           </>
@@ -908,6 +921,13 @@ function SettledRowPanel(
           adding={props.adding}
         />
       )}
+      {listed?.onTheirWay === undefined ? null : (
+        <BotsOnTheirWay
+          bots={listed.onTheirWay}
+          held={!editable}
+          onContinue={(bot, opener) => page.onAddJiraBot(listing, opener, bot)}
+        />
+      )}
       {open === "tools" && toolsServer !== null ? (
         <ConnectorToolsPanel
           key={toolsServer.serverId}
@@ -946,15 +966,25 @@ function slackMenu({ wait }: SlackRowBots): readonly ConnectorMenuItem[] {
   ];
 }
 
+interface StandingProps extends ListingProps {
+  readonly disconnecting: boolean;
+  /** What Switch on was just refused for. */
+  readonly refusal: ConnectorFailureLine | null;
+  readonly usedBy: ConnectorBots | null;
+}
+
 /** What the row says of its connection, as the reads stand. */
 function rowLine(
-  { listing, page }: ListingProps,
+  { listing, page, disconnecting, refusal, usedBy }: StandingProps,
   personal: boolean,
   slack: SlackStanding,
-  usedBy: ConnectorBots | null,
 ): StandingLine | null {
+  if (disconnecting) return { tone: "waiting", line: "Disconnecting" };
+  if (refusal !== null) return { tone: "failed", line: refusal.line };
   const need = shownNeed(listing);
   if (need !== null) return linearStandingLine(need, personal);
+  if (listing.jiraWait !== null)
+    return { tone: "waiting", line: listing.jiraWait.line };
   if (showsNoBots(listing, page.usage))
     return {
       tone: "done",
@@ -1028,21 +1058,12 @@ function reachedLine(reach: ServerReach, standing: StandingLine): StandingLine {
   }
 }
 
-function Standing(
-  props: ListingProps & {
-    /** What Switch on was just refused for, which says more than the standing. */
-    readonly refusal: ConnectorFailureLine | null;
-    readonly usedBy: ConnectorBots | null;
-  },
-): ReactNode {
-  const { listing, page, refusal } = props;
+function Standing(props: StandingProps): ReactNode {
+  const { listing, page } = props;
   const { name, catalogueId } = listing;
   const personal = useConfigurationIsPersonal();
   const slack = slackStanding(listing, page.slack);
-  const standing =
-    refusal === null
-      ? rowLine(props, personal, slack, props.usedBy)
-      : ({ tone: "failed", line: refusal.line } as const);
+  const standing = rowLine(props, personal, slack);
   const ended = slack.connectAgain || connectorApprovalEnded(listing.service);
   return (
     <>
@@ -1062,7 +1083,7 @@ function Standing(
       ) : null}
       {slack.leftBehind.length === 0 ? null : (
         <ConnectorLine tone="plain">
-          {`Still in Slack: ${slack.leftBehind.join(", ")}. Remove them in Slack.`}
+          {`Still in Slack: ${slack.leftBehind.join(", ")}. Remove ${slack.leftBehind.length === 1 ? "it" : "them"} in Slack.`}
         </ConnectorLine>
       )}
     </>
@@ -1196,6 +1217,7 @@ function withTools(
   ];
 }
 
+/** Adds a bot to Jira, or goes on with those on their way there. */
 function AddJiraBotButton(
   props: SettledRowProps & { readonly held: boolean },
 ): ReactNode {
@@ -1207,15 +1229,20 @@ function AddJiraBotButton(
     jiraBotsOf(listing.service) === undefined
   )
     return null;
+  const { jiraWait } = listing;
+  const bot = jiraWait?.bot ?? null;
   return (
     <Button
       data-connector-add=""
       type="button"
-      variant="outline"
+      variant={jiraWait === null ? "outline" : "default"}
+      aria-label={
+        bot === null ? undefined : JIRA_APP_COPY.continuing(bot.title)
+      }
       disabled={props.held}
-      onClick={(event) => page.onAddJiraBot(listing, event.currentTarget)}
+      onClick={(event) => page.onAddJiraBot(listing, event.currentTarget, bot)}
     >
-      {JIRA_APP_COPY.addBot}
+      {jiraWait === null ? JIRA_APP_COPY.addBot : JIRA_APP_COPY.continueAdding}
     </Button>
   );
 }

@@ -83,6 +83,14 @@ import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { useTabsStore } from "@/stores/tabs/store";
 import { useHostLocalTasksStore } from "@/stores/layout/host-local-tasks-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import {
+  landingDraftAdmission,
+  landingDraftPresentation,
+} from "@/lib/drafts/landing-draft-retirement";
+import {
+  landingDraftRetirementPrefix,
+  readLandingRetirementAt,
+} from "@/lib/persist/legacy-landing-draft-retirements";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { tabItemId, type SplitStripItem } from "@/stores/tabs/layout";
 import {
@@ -4006,6 +4014,58 @@ describe("useLandingComposerActions", () => {
       // Its text is the one sent, but it is marked anew now: it stays.
       expect(hasDraft(draftId)).toBe(true);
       expect(introOf(draftId)).toEqual(remarked);
+      queryClient.clear();
+    });
+
+    it("keeps the draft available until the task takes its tab but a crash cannot restore it", async () => {
+      const draftId = markedDraft("phone-placing", TASK_INTRO, "Plan it");
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      const { result } = renderActions(queryClient);
+      const snapshot = new Map<string, string>();
+      const onCreated = vi.fn(() => {
+        for (const key of Object.keys(window.localStorage)) {
+          const stored = window.localStorage.getItem(key);
+          if (stored !== null) snapshot.set(key, stored);
+        }
+        return [
+          landingDraftAdmission(draftId),
+          landingDraftPresentation(draftId, undefined),
+        ];
+      });
+      await act(() =>
+        result.current.submit({
+          draftId,
+          onCreated,
+          editor: editorHandleForPrompt("Plan it"),
+          slashCatalog: null,
+          owner: null,
+          settled: null,
+          toolbar: defaultToolbar(),
+        }),
+      );
+      await waitFor(() => expect(hasDraft(draftId)).toBe(false));
+      expect(onCreated).toHaveReturnedWith(["retired", "allowed"]);
+      expect(landingDraftAdmission(draftId)).toBe("retired");
+      cleanup();
+      const receipt = [...snapshot.keys()].find(
+        (key) =>
+          key.startsWith(landingDraftRetirementPrefix) && key.endsWith(draftId),
+      );
+      if (!receipt) throw new Error("missing durable receipt during placement");
+      expect(
+        [...snapshot.entries()].some(
+          ([key, value]) =>
+            key.startsWith(browserLandingDraftKey()) && value.includes(draftId),
+        ),
+      ).toBe(true);
+      window.localStorage.clear();
+      for (const [key, value] of snapshot)
+        window.localStorage.setItem(key, value);
+      expect(readLandingRetirementAt(receipt)).toBeDefined();
+      await reloadDrafts();
+      expect(hasDraft(draftId)).toBe(false);
       queryClient.clear();
     });
 

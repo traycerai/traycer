@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { at, paged } from "@/lib/comm-graph/__tests__/held-stretch-fixture";
 import {
-  heldRangeFromMemory,
   mergeHeldRanges,
   type HeldRange,
 } from "@/lib/comm-graph/held-feed-merge";
-import { commGraphCursorForEvent } from "@/lib/comm-graph/comm-graph-timeline";
 import type { StretchEdge, StretchRow } from "@/lib/comm-graph/held-stretch";
 
 const END: StretchEdge = { kind: "end" };
@@ -82,20 +80,5 @@ describe("mergeHeldRanges", () => {
         range([A, first, last, C], END, END),
       ]),
     ).toEqual(["a", "first", "last", "c"]);
-  });
-});
-
-describe("a stretch of an environment history", () => {
-  it("takes a bounded range around replay without passing the full arm to the graph", () => {
-    const arm = Array.from({ length: 5_000 }, (_, index) =>
-      paged(String(index), index, index),
-    );
-    const held = heldRangeFromMemory(arm, commGraphCursorForEvent(arm[2_999]));
-
-    expect(held.rows).toHaveLength(2_250);
-    expect(held.rows[0]).toBe(arm[1_000]);
-    expect(held.rows.at(-1)).toBe(arm[3_249]);
-    expect(held.older).toEqual(from(1_000, "1000"));
-    expect(held.newer).toEqual(from(3_249, "3249"));
   });
 });

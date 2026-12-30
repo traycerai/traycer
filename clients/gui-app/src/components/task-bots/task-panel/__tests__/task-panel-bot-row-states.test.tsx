@@ -1,3 +1,11 @@
+import {
+  beginChatLiveMove,
+  completeChatLiveMoveRequest,
+  clearChatLiveMove,
+  failChatLiveMove,
+  resetChatLiveMovesForTests,
+  subscribeChatLiveMoves,
+} from "@/lib/chats/chat-live-move-state";
 import { useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -265,6 +273,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetChatLiveMovesForTests();
   disposeAllChatSessions();
   coolAllEpics();
   queryClient.clear();
@@ -374,6 +383,76 @@ describe("a bot's row for each activity, Needs you and Failed", () => {
   });
 });
 
+describe("the bot being moved", () => {
+  const move = {
+    epicId: EPIC_ID,
+    chatId: BOT_ID,
+    operationId: "move",
+    sourceHostId: HOST_ID,
+    targetHostId: "destination",
+    targetLabel: null,
+    carriedMessages: null,
+    carriedTranscriptWindow: null,
+    retry: null,
+  };
+  it("notifies the moving row and its task without waking other rows", () => {
+    const task = vi.fn();
+    const row = vi.fn();
+    const other = vi.fn();
+    const release = [
+      subscribeChatLiveMoves(EPIC_ID, null, task),
+      subscribeChatLiveMoves(EPIC_ID, BOT_ID, row),
+      subscribeChatLiveMoves(EPIC_ID, "another", other),
+      subscribeChatLiveMoves("another", BOT_ID, other),
+      subscribeChatLiveMoves("another", null, other),
+    ];
+    try {
+      beginChatLiveMove(move);
+      failChatLiveMove({ ...move, errorMessage: "Unavailable" });
+      expect(task).toHaveBeenCalledTimes(2);
+      expect(row).toHaveBeenCalledTimes(2);
+      expect(other).not.toHaveBeenCalled();
+    } finally {
+      for (const stop of release) stop();
+    }
+  });
+  it("keeps the working dots through the source shutdown and destination snapshot", () => {
+    const row = renderRow({ activity: "working" });
+    expect(activityWord(row)).toBe("Working");
+    act(() => {
+      beginChatLiveMove(move);
+    });
+    expect(activityWord(row)).toBe("Moving");
+    expect(drawn(row, ".working-dots")).toHaveLength(1);
+    changeState({ failed: true });
+    expect(activityWord(row)).toBe("Moving");
+    expect(drawnByTestId(row, "bot-failed-ping")).toHaveLength(0);
+    act(() =>
+      completeChatLiveMoveRequest({ ...move, ownerHostId: move.targetHostId }),
+    );
+    changeState({ activity: "working" });
+    expect(activityWord(row)).toBe("Moving");
+    act(() => clearChatLiveMove(EPIC_ID, BOT_ID));
+    expect(activityWord(row)).toBe("Working");
+  });
+  it.each(["failure", "cancel", "reload"])(
+    "reads a move on mount and restores the current activity on %s",
+    (exit) => {
+      beginChatLiveMove(move);
+      const row = renderRow({});
+      expect(activityWord(row)).toBe("Moving");
+      changeState({ activity: "waiting" });
+      act(() => {
+        if (exit === "failure")
+          failChatLiveMove({ ...move, errorMessage: "Unavailable" });
+        else if (exit === "cancel") clearChatLiveMove(EPIC_ID, BOT_ID);
+        else resetChatLiveMovesForTests();
+      });
+      expect(activityWord(row)).toBe("Waiting");
+    },
+  );
+});
+
 describe("a bot's resting words", () => {
   it("says Idle with its time for a bot the person has not looked at", () => {
     const row = renderRow({});
@@ -392,10 +471,12 @@ describe("a bot's resting words", () => {
     const resting = renderRow({});
     expect(activityWord(resting)).toMatch(/^Idle · \S+/);
     cleanup();
+    resetChatLiveMovesForTests();
 
     const working = renderRow({ activity: "working" });
     expect(activityWord(working)).toBe("Working");
     cleanup();
+    resetChatLiveMovesForTests();
 
     const waiting = renderRow({ activity: "waiting" });
     expect(activityWord(waiting)).toBe("Waiting");
@@ -524,6 +605,7 @@ describe("a bot's Needs you label", () => {
       "Needs you: approve an action",
     );
     cleanup();
+    resetChatLiveMovesForTests();
 
     const quiet = renderRow({ activity: "working", failed: true });
     act(() => {

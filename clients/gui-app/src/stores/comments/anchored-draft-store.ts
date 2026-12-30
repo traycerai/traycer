@@ -42,17 +42,26 @@ export interface AnchoredCommentDraft extends AnchoredDraftOwner {
   readonly artifactType: "html" | "canvas" | "file";
   readonly anchor: AnchoredDraftAnchor;
   readonly quotedText: string;
+  /**
+   * What was pressed, as the surface the comment is on measures it: in its
+   * page's frame, on the canvas, or for a document in the window.
+   */
   readonly rect: CanvasBox;
   /** Frozen source identity for the first-comment id insertion. */
   readonly selection: CanvasSelection | null;
   readonly retargeted: boolean;
   readonly generatedText?: boolean;
   readonly submitting?: boolean;
-  readonly submission?: CreateCommentThreadVariables;
+  /** Each wording sent that may be saved, with no proof that it is not. */
+  readonly submissions?: readonly CreateCommentThreadVariables[];
   /** The id written into the page for this comment, not yet its anchor. */
   readonly insertedId?: string;
-  /** The page no longer has the element: the next one picked takes the text. */
-  readonly selectAgain?: boolean;
+  /**
+   * Set once its element can no longer be told on its own page, wherever the
+   * reader is: the next one picked there takes the text. By whom: what its page
+   * said that page can take back, and a save that was refused stands.
+   */
+  readonly elementLost?: "page" | "save";
   readonly content?: JsonContent;
 }
 
@@ -108,33 +117,43 @@ export function focusOpenDraft(epicId: string): void {
   if (box !== undefined && box.draftId === current?.draftId) box.focus();
 }
 
-/** Asks before the words of an unsent comment are dropped. */
-export function confirmDraftDiscard(): boolean {
-  return window.confirm(
-    "Discard this comment draft? Unsaved text will be lost.",
-  );
+/**
+ * What to ask before a draft ends, or `null` with nothing to lose. A draft with
+ * a save whose answer never came never ends without the person being asked, not
+ * even with its box empty. That guards a discard: a comment saved, or its words
+ * sent to a bot, completes the draft. With their yes its keys go too, and a
+ * comment typed afterwards is a new one.
+ */
+function questionBeforeEnd({
+  submitting,
+  submissions,
+  content,
+}: AnchoredCommentDraft): string | null {
+  if (submitting === true)
+    return "This comment is still being sent. Close anyway? It may be lost.";
+  if (submissions !== undefined)
+    return "This comment may not have been saved. Discard it anyway?";
+  return content === undefined
+    ? null
+    : "Discard this comment draft? Unsaved text will be lost.";
 }
 
 /**
- * The tile that holds the task's unsent comment, if there is something to lose.
- * The words last as long as the tile is open, on screen or not, and go with it.
- * So can a comment still being saved, or sent to a bot: the box sees it through.
+ * The tile that holds the task's draft, if that has something to lose. It lasts
+ * as long as the tile is open, on screen or not, and goes with it.
  */
-export function tileWithUnsentWords(epicId: string): string | null {
+export function tileWithDraftToLose(epicId: string): string | null {
   const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
-  return draft?.content === undefined && draft?.submitting !== true
+  return draft === undefined || questionBeforeEnd(draft) === null
     ? null
     : draft.tileId;
 }
 
-/** Asks before the tile of {@link tileWithUnsentWords} closes. */
-export function confirmCloseWithUnsentWords(epicId: string): boolean {
+/** Whether the task's draft may end: asks the person if it has something to lose. */
+export function mayEndDraft(epicId: string): boolean {
   const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
-  return draft?.submitting === true
-    ? window.confirm(
-        "This comment is still being sent. Close anyway? It may be lost.",
-      )
-    : confirmDraftDiscard();
+  const question = draft === undefined ? null : questionBeforeEnd(draft);
+  return question === null || window.confirm(question);
 }
 
 /**
@@ -144,7 +163,7 @@ export function confirmCloseWithUnsentWords(epicId: string): boolean {
  * box's own discard refuses only while a request is in flight, not between the
  * steps of a submission. An opener that keeps the open draft (the same element
  * picked again) goes ahead. Any other goes first through the open draft's own
- * discard, which asks before dropping typed text. Neither a pick inside a page
+ * discard, which asks if it has something to lose. Neither a pick inside a page
  * nor a draft out of sight (a card lowered under it, a pane in the background)
  * meets the box's question on a press outside it, so without this the draft
  * would be replaced without a word. While its box is unmounted, the draft
@@ -160,7 +179,7 @@ export function yieldOpenDraft(
   if (keepsOpenDraft) return true;
   const box = openDraftBoxes.get(epicId);
   if (box?.draftId === current.draftId) return box.discard();
-  return current.content === undefined || confirmDraftDiscard();
+  return mayEndDraft(epicId);
 }
 
 const draftTurns = new Map<string, symbol>();

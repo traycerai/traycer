@@ -667,7 +667,15 @@ describe("StopSharingSession over the real remote session", () => {
       null,
     );
 
-    await screen.findByTestId("personal-leave-accounts");
+    const accounts = await screen.findByTestId("personal-leave-accounts");
+    expect(
+      Array.from(accounts.querySelectorAll("li"), (row) => row.dataset.testid),
+    ).toEqual([
+      "personal-leave-claude-code-home",
+      "personal-leave-claude-code-read-only",
+      "personal-leave-codex-other-work",
+      "personal-leave-codex-work",
+    ]);
     expect(guidanceParagraphs()).toEqual([GUIDANCE]);
     expect(screen.queryByText(new RegExp(CUT_GUIDANCE_SENTENCE))).toBeNull();
     expect(screen.getByText("Keeps working. No sign-in needed.")).toBeTruthy();

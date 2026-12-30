@@ -1,7 +1,14 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readHostStagedRecordAt as readStageHint } from "@traycer/protocol/config/installation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
 
 let sandboxRoot = "";
 
@@ -70,6 +77,7 @@ describe("host-staged sidecar (readHostStagedRecordAt / writeHostStagedRecordAt)
   });
 
   afterEach(() => {
+    vi.mocked(readFile).mockReset();
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -83,6 +91,19 @@ describe("host-staged sidecar (readHostStagedRecordAt / writeHostStagedRecordAt)
   it("returns null when staged.json is absent", async () => {
     expect(await readHostStagedRecordAt(dir)).toBeNull();
   });
+
+  it.each(["EIO", "EACCES", "EPERM", "EBUSY"])(
+    "keeps status available but refuses a CLI decision on %s reading the sidecar",
+    async (code) => {
+      await writeHostStagedRecordAt(dir, sampleRecord("1.5.0"));
+      const failure = Object.assign(new Error("read failed"), { code });
+      vi.mocked(readFile)
+        .mockRejectedValueOnce(failure)
+        .mockRejectedValueOnce(failure);
+      await expect(readStageHint(dir)).resolves.toBeNull();
+      await expect(readHostStagedRecordAt(dir)).rejects.toBe(failure);
+    },
+  );
 
   it("returns null for malformed JSON instead of throwing", async () => {
     writeFileSync(join(dir, "staged.json"), "{not json");

@@ -34,11 +34,14 @@ import {
   liveHandle,
   UNCHECKED_NOTICE,
 } from "./chat-tile-migration-reason-harness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 // A chat that carries a reason while the task's chats are updated takes Edit
 // and Steer off a queued message and leaves Cancel, keeps the rights that do
 // not write a message, and gives way to an agent's chat's own notice once its
 // record says so.
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(resetMigrationReadOnlyTile);
 afterEach(cleanUpQueueEditTileTest);

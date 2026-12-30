@@ -36,3 +36,15 @@ function countDrawnCover(hostId: string, delta: 1 | -1): void {
     return { drawn: next };
   });
 }
+
+// Only the window's update card owns this computer's version offer. Other
+// covers (including a tile's) leave the Start page banner alone.
+export const useLocalUpdateCardDrawn = create<boolean>(() => false);
+
+export function useMarkLocalUpdateCard(drawn: boolean): void {
+  useLayoutEffect(() => {
+    if (!drawn) return undefined;
+    useLocalUpdateCardDrawn.setState(true);
+    return () => useLocalUpdateCardDrawn.setState(false);
+  }, [drawn]);
+}

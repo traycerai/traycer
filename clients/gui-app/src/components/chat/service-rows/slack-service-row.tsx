@@ -127,6 +127,7 @@ function stateInChat(
   { service, state }: SlackRow,
   look: ServiceRowProps["look"],
 ): SlackRowState | null {
+  if (look === "line" && service?.removed) return null;
   if (state !== null || look === "line") return state;
   if (service === null) return null;
   return service.canEdit === false

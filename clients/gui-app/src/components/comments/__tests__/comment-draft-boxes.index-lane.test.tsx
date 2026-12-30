@@ -31,6 +31,7 @@ import {
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
 import { AnchoredDraftPopover } from "@/components/comments/anchored-draft-popover";
 import { FloatingDraftPopover } from "@/components/comments/floating-draft-popover";
+import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 import { buildArtifactExtensions, deriveCollabUser } from "@/editor-core";
 import { SAVE_COMMENT_FAILED } from "@/lib/comments/pending-comment-text";
 import {
@@ -199,6 +200,7 @@ async function openPageBox(
       artifactId="page"
       tileId={TILE_ID}
       hostClient={host.client}
+      surface={STILL_COMMENT_SURFACE}
       isOnPage={() => false}
       onCreated={() => undefined}
       onClosed={() => undefined}

@@ -33,6 +33,7 @@ import {
   SAMPLE_BACKGROUND_ITEMS,
   SAMPLE_CHAT_ID,
   SAMPLE_DOCK,
+  SAMPLE_QUEUE_CHIP,
   SAMPLE_EPIC_ID,
   SAMPLE_HOST_ID,
   SAMPLE_NO_PENDING_STOPS,
@@ -122,6 +123,8 @@ const NO_LIVE_LEAF: Readonly<Partial<Record<RegionId, string>>> = {
     "a reasoning row reads its open state from the transcript's per-chat stores, which this fixture does not mount; the canvas phase drives the sample scene's real rows",
   timestamps:
     "the stamp lives in a transcript row's sender overline, which only the canvas phase's sample scene mounts",
+  messageButtons:
+    "the actions live on a focused transcript bubble, which the editor's static depiction does not mount",
   railArtifacts:
     "the shipped rail stacks Artifacts under Bots, and a stack draws only its top panel's icon (G3), so Artifacts has no live leaf of its own; the driver's groups phase covers the pair on the real rail",
 };
@@ -271,6 +274,10 @@ function LiveToolbar(): ReactNode {
  * live side is too - the state is not what is being compared here.
  */
 function LiveDockChips(): ReactNode {
+  const queue = useLayoutRegion({
+    regionId: "messageQueue",
+    instanceId: SAMPLE_TILE_ID,
+  });
   const files = useLayoutRegion({
     regionId: "changedFiles",
     instanceId: SAMPLE_TILE_ID,
@@ -309,11 +316,14 @@ function LiveDockChips(): ReactNode {
     todo: todo.ref,
     goal: goal.ref,
   };
-  const chips = SAMPLE_DOCK.map((chip) => ({
-    ...chip,
-    working: false,
-    hotspotRef: refs[chip.section],
-  }));
+  const chips = [
+    { ...SAMPLE_QUEUE_CHIP, hotspotRef: queue.ref },
+    ...SAMPLE_DOCK.map((chip) => ({
+      ...chip,
+      working: false,
+      hotspotRef: refs[chip.section],
+    })),
+  ];
   return (
     <ChatDockCompactStripProvider
       value={{

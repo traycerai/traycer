@@ -1024,7 +1024,24 @@ vi.mock("@/lib/commands/actions/new-chat", () => ({
 
 // The control plane's sandbox session: it advances whenever the signed-in
 // account changes, sign-out included, as `AuthService`'s does.
-const sandboxSession = vi.hoisted(() => ({ generation: 0 }));
+const sandboxSession = vi.hoisted(() => ({
+  accountGeneration: 0,
+  identityGeneration: 0,
+  sessionFamily: "family-1",
+  bearerListeners: new Set<(bearerChanged: boolean) => void>(),
+  contextListeners: new Set<() => void>(),
+}));
+
+export function replaceSameUserSessionFamily(sessionFamily: string): void {
+  sandboxSession.sessionFamily = sessionFamily;
+  act(() => {
+    for (const listener of sandboxSession.bearerListeners) listener(true);
+  });
+}
+
+export function chosenSignInForTests(): ChosenSignIn {
+  return hostBinding.auth.chosenSignIn();
+}
 
 // The control plane and the account's host directory.
 // One binding for the whole run, as the app's is, so what is derived from it
@@ -1034,7 +1051,7 @@ const hostBinding = vi.hoisted(() => {
     createSandbox: mocks.createSandbox,
     getSandboxCatalogue: () =>
       Promise.resolve({ kind: "ok", catalogue: { providers: [] } }),
-    getAccountGeneration: () => sandboxSession.generation,
+    getAccountGeneration: () => sandboxSession.accountGeneration,
     getTeamEnvironment: () =>
       Promise.resolve<TeamEnvironmentFetchResult>({
         kind: "ok",
@@ -1049,14 +1066,28 @@ const hostBinding = vi.hoisted(() => {
     auth: {
       ...stagedAuth,
       chosenSignIn: (): ChosenSignIn => ({
-        identityGeneration: sandboxSession.generation,
-        accountGeneration: sandboxSession.generation,
-        sessionFamily: null,
+        identityGeneration: sandboxSession.identityGeneration,
+        accountGeneration: sandboxSession.accountGeneration,
+        sessionFamily: sandboxSession.sessionFamily,
         userId: useAuthStore.getState().contextMetadata?.userId ?? null,
       }),
       signInCurrent: (chosen: ChosenSignIn): boolean =>
-        chosen.identityGeneration === sandboxSession.generation &&
-        chosen.accountGeneration === sandboxSession.generation,
+        chosen.identityGeneration === sandboxSession.identityGeneration &&
+        chosen.accountGeneration === sandboxSession.accountGeneration &&
+        chosen.sessionFamily === sandboxSession.sessionFamily,
+      getRequestContextProvider: () => ({
+        current: () => null,
+        onChange: (listener: () => void) => {
+          sandboxSession.contextListeners.add(listener);
+          return () => sandboxSession.contextListeners.delete(listener);
+        },
+        getCredentialGeneration: () => sandboxSession.identityGeneration,
+        onBearerRotated: (listener: (bearerChanged: boolean) => void) => {
+          sandboxSession.bearerListeners.add(listener);
+          return () => sandboxSession.bearerListeners.delete(listener);
+        },
+        onSessionVerified: () => () => undefined,
+      }),
       supportsCapacityWait: (): boolean => mocks.capacityWaitSupported,
       cancelSandboxWake: mocks.cancelSandboxWake,
       environmentCloud: () => ({ onOriginSignIn: () => true }),
@@ -1078,6 +1109,7 @@ const hostBinding = vi.hoisted(() => {
     },
     directory: {
       refresh: () => Promise.resolve(),
+      refreshAfterJoinedMiss: () => undefined,
       findById: (hostId: string) => mocks.findById(hostId),
       getLocalHostId: () => null,
       getLocalEntry: () => null,
@@ -1095,7 +1127,10 @@ useAuthStore.subscribe((state) => {
   const userId = state.contextMetadata?.userId ?? null;
   if (userId === sandboxSessionUserId) return;
   sandboxSessionUserId = userId;
-  sandboxSession.generation += 1;
+  sandboxSession.accountGeneration += 1;
+  sandboxSession.identityGeneration += 1;
+  sandboxSession.sessionFamily = `family-${sandboxSession.identityGeneration + 1}`;
+  for (const listener of sandboxSession.contextListeners) listener();
 });
 
 // The hosts the "Use <host>" action names, as the host chips list them.
@@ -1730,6 +1765,12 @@ const deliveredLineSchema = z.strictObject({
   handoffMs: z.number().nonnegative(),
   settingsMs: z.number().nonnegative(),
   agentMs: z.number().nonnegative(),
+  executableMs: z.number().nonnegative(),
+  accountWaitStartMs: z.number().nonnegative().optional(),
+  agentRelease: z.enum(["expiry", "account-positive", "executable", "other"]),
+  hintAttempts: z.union([z.literal(0), z.literal(1), z.literal(2)]),
+  hint1Ms: z.number().nonnegative().optional(),
+  hint2Ms: z.number().nonnegative().optional(),
   modelMs: z.number().nonnegative(),
   prepareMs: z.number().nonnegative(),
   contentMs: z.number().nonnegative(),
@@ -1750,6 +1791,11 @@ const deliveredLineSchema = z.strictObject({
 export function expectDeliveredLine(fields: unknown, pendingId: string): void {
   const line = deliveredLineSchema.parse(fields);
   expect(line.pendingId).toBe(pendingId);
+  expect(line.executableMs).toBeLessThanOrEqual(line.agentMs);
+  if (line.hint2Ms !== undefined) {
+    expect(line.hint1Ms).toBeLessThanOrEqual(line.hint2Ms);
+    expect(line.hint2Ms).toBeLessThanOrEqual(line.agentMs);
+  }
   const inOrder = [
     line.prepareMs,
     line.contentMs,

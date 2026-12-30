@@ -5,27 +5,18 @@ import type {
   EpicIndexSort,
 } from "@traycer/protocol/host/epic/index-subscribe";
 import type { ArtifactIndexSession } from "@/stores/epics/artifact-index/artifact-index-session";
+import type { PagedSidebarTree } from "@/stores/epics/artifact-index/use-artifact-page-tree";
 import type { ArtifactIndexTree } from "@/stores/epics/artifact-index/use-artifact-index-tree";
 import type {
   ArtifactIndexSelectionAction,
   ArtifactIndexSelectionState,
-  OnlySelectedArtifact,
 } from "@/stores/epics/artifact-index/artifact-index-selection";
 
 export interface LaneSelection {
   readonly selection: EpicIndexSelection;
   readonly selectedCount: number;
-  readonly onlySelected: OnlySelectedArtifact | null;
   readonly cancelSelection: () => void;
   readonly readSelectionRevision: () => number;
-  /**
-   * Drops the picks of artifacts that have ended. Nothing when the person has
-   * changed the selection since `revision`, or its session was replaced.
-   */
-  readonly dropEndedPicks: (
-    ended: ReadonlySet<string>,
-    revision: number,
-  ) => void;
   /** Drops deleted roots and everything selected under them, on the same terms. */
   readonly dropDeletedRoots: (
     roots: ReadonlySet<string>,
@@ -37,6 +28,7 @@ export interface SidebarIndexTree {
   readonly session: ArtifactIndexSession;
   readonly sort: EpicIndexSort;
   readonly tree: ArtifactIndexTree;
+  readonly paged: PagedSidebarTree | null;
   readonly state: ArtifactIndexSelectionState;
   readonly allSelected: boolean;
   readonly dispatch: (action: ArtifactIndexSelectionAction) => void;

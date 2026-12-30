@@ -421,6 +421,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "Host ids from dead offline leases in one selection snapshot. The return watch rebuilds this set on each reconciliation and consumes it synchronously to hold setup. No host or mint response is retained in it.",
   },
+  "gui-app/src/lib/host/return-watch.ts::pending": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Rebuilt on every reportDemand call from connecting leases and live readers waiting for a session. It replaces reported to deduplicate local demand until the next call and is cleared on attachment, auth epoch or user change. It holds no host or mint answer.",
+  },
   "gui-app/src/lib/host/return-watch.ts::wanted": {
     class: "NOT-AN-ANSWER",
     reason:
@@ -658,6 +663,11 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
   "shared/host-transport/remote/active-remote-sessions.ts::hostIds": {
     class: "NOT-AN-ANSWER",
     reason: "The host ids of the active remote sessions, derived from them",
+  },
+  "shared/host-transport/remote/active-remote-sessions.ts::hosts": {
+    class: "NOT-AN-ANSWER",
+    reason:
+      "Rebuilt on every waitingRemoteSessionHostIds call from current session entries with a reader awaiting a grant or handshake for this user and auth epoch. The caller checks membership against live leases and discards the set.",
   },
   "shared/host-transport/remote/active-remote-sessions.ts::lastReadyHostIds": {
     class: "NOT-AN-ANSWER",

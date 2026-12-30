@@ -1,4 +1,9 @@
-import type { LaunchOptions, Locator, Page } from "@playwright/test";
+import type {
+  FrameLocator,
+  LaunchOptions,
+  Locator,
+  Page,
+} from "@playwright/test";
 
 declare global {
   interface Window {
@@ -13,6 +18,33 @@ declare global {
  */
 export function fixture(name: string): string {
   return `/src/__tests__/browser/${name}.html`;
+}
+
+/** Fails before interaction when a fixture ignored the requested layout. */
+export async function expectFixtureMessageButtonsPosition(
+  page: Page,
+  expected: "above" | "beside" | "below",
+): Promise<void> {
+  const actual = await page
+    .locator("html")
+    .getAttribute("data-message-buttons-position");
+  if (actual !== expected) {
+    throw new Error(
+      `fixture stored message button position ${String(actual)}; expected ${expected}`,
+    );
+  }
+}
+
+/**
+ * A time zone where it is between noon and 1 pm at `now`, for a
+ * `test.use({ timezoneId })`. A fixture that dates its messages back from the
+ * present crosses midnight when it runs shortly after it, and the "Today"
+ * divider then moves everything below it.
+ */
+export function middayTimeZone(now: Date): string {
+  const ahead = 12 - now.getUTCHours();
+  // These names count the other way: "Etc/GMT-3" is three hours ahead of UTC.
+  return ahead < 0 ? `Etc/GMT+${String(-ahead)}` : `Etc/GMT-${String(ahead)}`;
 }
 
 export interface Point {
@@ -53,6 +85,41 @@ export async function centreOf(locator: Locator): Promise<Point> {
 }
 
 /**
+ * Resolves once the page in a frame has been drawn. Until then Chrome drops a
+ * click sent to its place on the screen, or gives it to the page before it.
+ * The page's elements and its script can be there well before that.
+ */
+export async function pageDrawn(framed: FrameLocator): Promise<void> {
+  await framed.locator("html").evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const observer = new PerformanceObserver(() => {
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe({ type: "paint", buffered: true });
+      }),
+  );
+}
+
+/** Whether the element owns the input point a centre tap would hit. */
+export function isHitAtCentre(locator: Locator): Promise<boolean> {
+  return locator.evaluate((element) => {
+    const { x, y, width, height } = element.getBoundingClientRect();
+    return element.contains(
+      document.elementFromPoint(x + width / 2, y + height / 2),
+    );
+  });
+}
+
+/**
+ * Far beyond one frame on a loaded runner. Now and then Chrome stops drawing a
+ * page that still answers, and a wait for its next frame would then run out the
+ * test's 180-second timeout without saying what it waited for.
+ */
+const FRAME_TIMEOUT_MS = 30_000;
+
+/**
  * Resolves once web fonts have loaded and `count` animation frames have been
  * presented, counted page-side. It is the wait for "the browser has laid out
  * and painted what I just changed", and the synchronisation for a NEGATIVE
@@ -63,21 +130,48 @@ export async function centreOf(locator: Locator): Promise<Point> {
  * time but never reads early.
  */
 export async function nextFrames(page: Page, count: number): Promise<void> {
-  await page.evaluate(async (frames: number) => {
-    await document.fonts.ready;
-    await new Promise<void>((resolve) => {
-      let remaining = frames;
-      const tick = (): void => {
-        remaining -= 1;
-        if (remaining <= 0) {
-          resolve();
-          return;
+  await page.evaluate(
+    async ({ frames, limitMs }) => {
+      const within = async (what: string, wait: Promise<unknown>) => {
+        let timer: number | undefined;
+        const limit = new Promise<never>((_resolve, reject) => {
+          timer = window.setTimeout(() => {
+            reject(new Error(`nextFrames: no ${what} in ${String(limitMs)}ms`));
+          }, limitMs);
+        });
+        try {
+          await Promise.race([wait, limit]);
+        } finally {
+          window.clearTimeout(timer);
         }
-        requestAnimationFrame(tick);
       };
-      requestAnimationFrame(tick);
-    });
-  }, count);
+      await within("end of font loading", document.fonts.ready);
+      let frame = 0;
+      do {
+        frame += 1;
+        await within(
+          `animation frame ${String(frame)} of ${String(frames)}`,
+          new Promise((resolve) => {
+            requestAnimationFrame(resolve);
+          }),
+        );
+      } while (frame < frames);
+    },
+    { frames: count, limitMs: FRAME_TIMEOUT_MS },
+  );
+}
+
+/**
+ * Has Chrome repaint the page as it is now, by taking a picture of it. Chrome
+ * aims a press by a frame it drew, which on a loaded runner can lag animation
+ * frames by 200ms. After something moved over a board's or page's frame, a
+ * press sent at once can still land in that frame.
+ */
+export async function waitForRepaint(page: Page): Promise<void> {
+  await page.screenshot({
+    clip: { x: 0, y: 0, width: 1, height: 1 },
+    caret: "initial",
+  });
 }
 
 /**
@@ -201,15 +295,32 @@ export async function wheelsDelivered(
 }
 
 /**
- * Chrome launch options carrying extra command-line flags, for a
+ * Chrome can deadlock without this. On four processors or more a page starts
+ * its next frame before the compositor has activated the last one, and now and
+ * then a resize, which first waits for the frame handed over, never returns.
+ * The page then answers nothing until the test times out.
+ */
+const NO_EARLY_MAIN_FRAMES = "--disable-main-frame-before-activation";
+
+/**
+ * Chrome can stop drawing a page for good without this. The thread that paints
+ * a tile also lends itself to the garbage collector, and now and then it never
+ * comes back to the next tile. No frame follows, though the page still answers.
+ * With one thread the collector borrows none.
+ */
+const COLLECT_ON_THE_PAGE_THREAD = "--js-flags=--single-threaded-gc";
+
+/**
+ * How every test's Chrome starts, with a spec's extra command-line flags for a
  * `test.use({ launchOptions })`. That REPLACES the config's `launchOptions`
- * (Playwright merges options one level deep), so a run under `CHROME_BIN`
- * would lose its `executablePath`; this carries it across. `channel` is a
+ * (Playwright merges options one level deep), so a spec that wrote its own
+ * would lose what the config sets; this carries it across. `channel` is a
  * separate option and is kept from the config untouched.
  */
 export function chromeLaunchOptions(args: readonly string[]): LaunchOptions {
   const chromeBin = process.env.CHROME_BIN;
+  const all = [NO_EARLY_MAIN_FRAMES, COLLECT_ON_THE_PAGE_THREAD, ...args];
   return chromeBin === undefined
-    ? { args: [...args] }
-    : { args: [...args], executablePath: chromeBin };
+    ? { args: all }
+    : { args: all, executablePath: chromeBin };
 }

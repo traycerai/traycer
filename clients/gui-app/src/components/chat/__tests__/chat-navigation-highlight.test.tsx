@@ -99,7 +99,7 @@ describe("useChatNavigationBlockReveal", () => {
     );
 
     act(() => {
-      result.current.requestReveal("assistant:turn", "block-1");
+      result.current.requestReveal("assistant:turn", "block-1", undefined);
     });
     flushAnimationFrames(1);
     expect(pendingFrames.size).toBe(0);
@@ -138,7 +138,7 @@ describe("useChatNavigationBlockReveal", () => {
     );
 
     act(() => {
-      result.current.requestReveal("assistant:turn", "block-1");
+      result.current.requestReveal("assistant:turn", "block-1", undefined);
     });
     flushAnimationFrames(8);
     expect(pendingFrames.size).toBe(1);
@@ -174,7 +174,7 @@ describe("useChatNavigationBlockReveal", () => {
       }),
     );
     act(() => {
-      result.current.requestReveal("assistant:turn", "block-1");
+      result.current.requestReveal("assistant:turn", "block-1", undefined);
     });
     movingIndex.current = index;
     flushAnimationFrames(1);
@@ -201,7 +201,7 @@ describe("useChatNavigationBlockReveal", () => {
     );
 
     act(() => {
-      result.current.requestReveal("assistant:turn", "block-1");
+      result.current.requestReveal("assistant:turn", "block-1", undefined);
     });
     flushAnimationFrames(1);
 
@@ -238,7 +238,7 @@ describe("useChatNavigationBlockReveal", () => {
     );
 
     act(() => {
-      result.current.requestReveal("assistant:turn", "block-1");
+      result.current.requestReveal("assistant:turn", "block-1", undefined);
     });
     act(() => {
       result.current.clearReveal();
@@ -272,7 +272,7 @@ describe("useChatNavigationBlockReveal", () => {
     );
 
     act(() => {
-      result.current.requestReveal("assistant:turn", "block-1");
+      result.current.requestReveal("assistant:turn", "block-1", undefined);
     });
     flushAnimationFrames(4);
     expect(pendingFrames.size).toBe(0);

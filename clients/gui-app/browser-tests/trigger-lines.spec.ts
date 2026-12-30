@@ -51,67 +51,132 @@ async function expectStacked(targets: ReadonlyArray<Locator>): Promise<void> {
   }
 }
 
-/** `target` stands within the sides of the transcript column holding it. */
+/** The target and non-action content stay inside the transcript column and list. */
 async function expectInColumn(target: Locator): Promise<void> {
   const sides = await target.evaluate((element) => {
-    const column = element.closest(".chat-transcript-column");
+    const column = element.closest<HTMLElement>(".chat-transcript-column");
     if (column === null) throw new Error("Missing transcript column");
     const bounds = element.getBoundingClientRect();
     const around = column.getBoundingClientRect();
+    const actions = Array.from(
+      column.querySelectorAll<HTMLElement>(
+        '[data-testid="courier-bubble-line"]',
+      ),
+    );
+    const scroller = column.closest<HTMLElement>(
+      '[data-testid="chat-messages-scroll"]',
+    );
+    if (scroller === null) throw new Error("Missing chat scroller");
+    const scroll = scroller.getBoundingClientRect();
+    const listRight = scroll.left + scroller.clientLeft + scroller.clientWidth;
+    const scrollerOverflow = scroller.scrollWidth - scroller.clientWidth;
+    const actionsInsideList = actions.every(
+      (action) => action.getBoundingClientRect().right <= listRight + 0.5,
+    );
+    // Only Beside can reach outside the column into the list's gutter.
+    const sideActions = actions.filter(
+      (action) => action.querySelector("[data-courier-action-dots]") !== null,
+    );
+    const displays = sideActions.map((action) => action.style.display);
+    let overflow: number;
+    try {
+      for (const action of sideActions) action.style.display = "none";
+      overflow = column.scrollWidth - column.clientWidth;
+    } finally {
+      sideActions.forEach((action, index) => {
+        action.style.display = displays[index];
+      });
+    }
     return {
       pastLeft: around.left - bounds.left,
       pastRight: bounds.right - around.right,
-      overflow: column.scrollWidth - column.clientWidth,
+      overflow,
+      scrollerOverflow,
+      actionsInsideList,
     };
   });
   expect(sides.pastLeft).toBeLessThanOrEqual(0.5);
   expect(sides.pastRight).toBeLessThanOrEqual(0.5);
   expect(sides.overflow).toBeLessThanOrEqual(0);
+  expect(sides.scrollerOverflow).toBe(0);
+  expect(sides.actionsInsideList).toBe(true);
 }
 
-test("a Sentry standing request uses the chat width and keeps its label inside at 800px", async ({
-  page,
-}) => {
-  await page.setViewportSize({ width: 800, height: 860 });
-  await open(page, "scene=ask");
-  await page.addStyleTag({
-    content: `
+for (const position of ["above", "beside"] as const) {
+  test(`a Sentry standing request uses the chat width and keeps its label inside at 800px with actions ${position}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 800, height: 860 });
+    await open(
+      page,
+      position === "beside" ? "scene=ask&messageButtons=beside" : "scene=ask",
+    );
+    await page.addStyleTag({
+      content: `
       html { font-size: 15px; }
       #root { width: 158px; }
       [data-testid="chat-tile"] { --chat-rail-room-right: 2.25rem; }
     `,
-  });
-  const card = page.locator("[data-request-card]");
-  const label = card.getByRole("button", {
-    name: SENTRY_STANDING_LABEL,
-    exact: true,
-  });
-  await expect(card).toBeVisible();
-  await expect(label).toBeVisible();
-  await nextFrames(page, 2);
+    });
+    const card = page.locator("[data-request-card]");
+    const label = card.getByRole("button", {
+      name: SENTRY_STANDING_LABEL,
+      exact: true,
+    });
+    await expect(card).toBeVisible();
+    await expect(label).toBeVisible();
+    await nextFrames(page, 2);
 
-  const column = page
-    .locator("[data-courier-bubble-group]")
-    .filter({ has: card });
-  const available = await boxOf(column);
-  expect(available.width).toBeGreaterThan(90);
-  expect((await boxOf(card)).width).toBeCloseTo(available.width, 0);
-  await expectInColumn(card);
-  await expectStacked([
-    card.getByRole("button", { name: "Not now", exact: true }),
-    label,
-    card.getByRole("button", { name: "Allow", exact: true }),
-  ]);
-  for (const target of [card, label]) {
-    expect(
-      await target.evaluate(
-        (element) => element.scrollWidth - element.clientWidth,
-      ),
-    ).toBe(0);
-  }
-  // The standing permission used to take nearly the whole window height.
-  expect((await boxOf(label)).height).toBeLessThan(120);
-});
+    const column = page
+      .locator("[data-courier-bubble-group]")
+      .filter({ has: card });
+    const available = await boxOf(column);
+    expect(available.width).toBeGreaterThan(90);
+    if (position === "above") {
+      expect((await boxOf(card)).width).toBeCloseTo(available.width, 0);
+    } else {
+      const inset = await column.evaluate((element) =>
+        Number.parseFloat(
+          getComputedStyle(element).getPropertyValue("--courier-dots-inset"),
+        ),
+      );
+      expect(inset).toBeGreaterThan(0);
+      expect((await boxOf(card)).width).toBeCloseTo(available.width - inset, 0);
+      const line = column.getByTestId("courier-bubble-line");
+      const scroller = page.getByTestId("chat-messages-scroll");
+      const [lineBox, scrollerBox, scrollerMetrics] = await Promise.all([
+        boxOf(line),
+        boxOf(scroller),
+        scroller.evaluate((element) => ({
+          clientLeft: element.clientLeft,
+          clientWidth: element.clientWidth,
+        })),
+      ]);
+      const listRight =
+        scrollerBox.x +
+        scrollerMetrics.clientLeft +
+        scrollerMetrics.clientWidth;
+      expect(
+        Math.abs(lineBox.x + lineBox.width - listRight),
+      ).toBeLessThanOrEqual(1);
+    }
+    await expectInColumn(card);
+    await expectStacked([
+      card.getByRole("button", { name: "Not now", exact: true }),
+      label,
+      card.getByRole("button", { name: "Allow", exact: true }),
+    ]);
+    for (const target of [card, label]) {
+      expect(
+        await target.evaluate(
+          (element) => element.scrollWidth - element.clientWidth,
+        ),
+      ).toBe(0);
+    }
+    // The standing permission used to take nearly the whole window height.
+    expect((await boxOf(label)).height).toBeLessThan(120);
+  });
+}
 
 /** The card's answers stay inside it; the long service label wraps on phones. */
 async function expectAnswerLayout(

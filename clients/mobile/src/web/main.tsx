@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "@capacitor/app";
@@ -66,6 +67,7 @@ import { MobileLinkCodeScanner } from "../link-code-scanner";
 import { MobileLinkLoginDeepLinks } from "../link-login-deep-links";
 import { MobileWebhookLinks } from "../webhook-links";
 import { MobileHaptics, TouchFeedback } from "../haptics";
+import { CoveredAreasNative, startCoveredAreas } from "../covered-areas";
 import { MobileStatusBarTap } from "../status-bar-tap";
 import { MobileSystemBack } from "../system-back";
 import { startSystemGestureInsets } from "../system-gesture-insets";
@@ -301,6 +303,7 @@ function bootstrap(): void {
     });
   }
   installNativeCompositionEnd(nativePlatform, TextComposition);
+  if (nativePlatform === "ios") startCoveredAreas(CoveredAreasNative);
   installNativeClipboardTextRead(
     Capacitor.isPluginAvailable("ClipboardText") ? ClipboardText : null,
   );
@@ -407,6 +410,14 @@ async function mount(input: {
     ? config.returnScheme
     : null;
   const nativePlatform = Capacitor.getPlatform();
+  if (Capacitor.isNativePlatform()) {
+    listVolume.start(
+      "phone",
+      config.sentryRelease.replace(/^traycer-mobile@/u, ""),
+      () => document.visibilityState === "visible",
+      (interval) => console.info("[list volume]", JSON.stringify(interval)),
+    );
+  }
   const host: MobileRunnerHost = new MobileRunnerHost({
     signInUrl: config.signInUrl,
     authnBaseUrl: config.authnBaseUrl,

@@ -1,7 +1,24 @@
+import { useState } from "react";
+import type {
+  HostEffectiveMcpServer,
+  HostEffectiveDeclarativeSettings,
+} from "@traycer/protocol/host/environment/effective-settings-contracts";
+import {
+  makeEffectiveSnapshot,
+  makeCloudSnapshot,
+  buildServerMovePlanResponse,
+  TEST_PERSONAL_ENV_ID,
+  TEST_TEAM_A_ID,
+  TEST_TEAM_A_ENV_ID,
+  TEST_HOST_ID,
+} from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
+import { GIVE_RESTARTS } from "@/components/settings/panels/team-give-copy";
+import { TeamTransferWarning } from "@/components/settings/move/one-plan/team-transfer-warning";
 import { createRoot } from "react-dom/client";
 import type {
-  MoveRow,
-  MoveRowSettingKind,
+  MoveDirection,
+  MoveCloudEnvironmentSnapshot,
+  MoveEnvironmentItem,
 } from "@traycer/protocol/environment/move-plan";
 import {
   buildMoveReview,
@@ -54,146 +71,310 @@ const CONNECTOR_NAMES = [
 ];
 const CONNECTOR_HOLDERS = ["claude", "codex", "copilot", "cursor", "opencode"];
 
-function planRow(
-  row: Pick<MoveRow, "category" | "label" | "harnessId"> & {
-    readonly settingKind: MoveRowSettingKind;
-    readonly before: string;
-    readonly after: string;
-  },
-): MoveRow {
-  const key = `${row.settingKind}:${row.harnessId ?? ""}:${row.label}`;
+const query = new URLSearchParams(window.location.search);
+const screen = query.get("screen");
+const longTable = screen === null && !query.has("connectors");
+const team = screen === "15" || longTable;
+const local = screen === "16";
+const leavingTeam = screen === "team-to-local";
+
+function machineConnector(
+  harnessId: string,
+  name: string,
+  sourceLabel: "native_config" | "host_override",
+): HostEffectiveMcpServer {
   return {
-    ...row,
-    id: key,
-    key,
-    keys: [key],
-    os: null,
-    beforeDetail: null,
-    afterDetail: null,
+    scope: "machine_only",
+    harnessId,
+    name,
+    command: "example",
+    transport: "stdio",
+    enabled: name !== "computer-use",
+    sourceLabel,
   };
 }
 
-function manyConnectorsReview(): MoveReview {
-  const stay = (
-    settingKind: MoveRowSettingKind,
-    label: string,
-    harnessId: string | null,
-  ): MoveRow =>
-    planRow({
-      category: "stay",
-      settingKind,
-      label,
-      harnessId,
-      before: "On",
-      after: "On",
-    });
+function sourceBinding() {
+  if (leavingTeam)
+    return {
+      bindingKind: "team" as const,
+      environmentId: TEST_TEAM_A_ENV_ID,
+      teamId: TEST_TEAM_A_ID,
+    };
+  if (local || team)
+    return {
+      bindingKind: "personal" as const,
+      environmentId: TEST_PERSONAL_ENV_ID,
+      teamId: null,
+    };
+  return { bindingKind: "local" as const, environmentId: null, teamId: null };
+}
+
+function example(
+  hostName: string,
+  declarative: Partial<HostEffectiveDeclarativeSettings>,
+  destSnapshot: MoveCloudEnvironmentSnapshot | null,
+): MoveReview {
+  const sourceLabel = leavingTeam ? "Orchard" : "Personal";
+  const sourceSnapshot = makeEffectiveSnapshot({
+    hostId: TEST_HOST_ID,
+    hostOs: leavingTeam ? "linux" : "macos",
+    ...sourceBinding(),
+    declarative,
+    detectedPathVersions: {},
+    nativeMcpServers: local
+      ? { codex: { "computer-use": false, node_repl: true } }
+      : undefined,
+  });
+  let direction: MoveDirection = "local_to_personal";
+  if (local) direction = "personal_to_local";
+  if (team) direction = "personal_to_team";
+  if (leavingTeam) direction = "team_to_local";
+  const { response: plan } = buildServerMovePlanResponse({
+    planIndex: 1,
+    hostId: TEST_HOST_ID,
+    hostName,
+    sourceHostOs: sourceSnapshot.hostOs,
+    direction,
+    sourceEnvironmentId: sourceSnapshot.environmentId,
+    sourceEnvironmentLabel:
+      sourceSnapshot.bindingKind === "local" ? null : sourceLabel,
+    sourceTeamId: sourceSnapshot.teamId ?? null,
+    sourceSnapshot,
+    destSnapshot,
+    storedSourceTeamSnapshot: null,
+    isThisHost: true,
+    sourceOnline: true,
+    skills: { before: [], after: [] },
+  });
   return buildMoveReview({
-    hostName: HOST_NAME,
-    sourceLabel: "Personal",
-    destination: { kind: "personal" },
-    plan: {
-      planId: "11111111-1111-4111-8111-111111111111",
-      planHash: "a".repeat(64),
-      direction: "local_to_personal",
-      targetEnvironmentId: "personal",
-      targetTeamId: null,
-      firstMoveToPersonal: false,
-      rows: [
-        planRow({
-          category: "replaced",
-          settingKind: "provider_enabled",
-          label: "OpenRouter",
-          harnessId: "openrouter",
-          before: "Off",
-          after: "On",
-        }),
-        ...[
-          "Codex · build@example.com, personal plus, pg, team@example.com",
-          "Cursor · API key",
-          "OpenRouter · API key",
-        ].map((label) =>
-          planRow({
-            category: "gain",
-            settingKind: "provider_account",
-            label,
-            harnessId: null,
-            before: "",
-            after: "On",
-          }),
-        ),
-        ...["openai", "opencode-go", "openrouter"].map((name) =>
-          stay("machine_model_provider", name, "opencode"),
-        ),
-        ...CONNECTOR_HOLDERS.flatMap((holder) =>
-          CONNECTOR_NAMES.map((name) =>
-            stay("machine_connector", name, holder),
-          ),
-        ),
-      ],
-      summary: {
-        replacedCount: 1,
-        gainCount: 3,
-        stayCount: 153,
-        moveCount: 0,
-        keepCount: 0,
-        departCount: 0,
-        sameCount: 0,
-        hasRemoteAccessChange: false,
-        offlineWipePending: false,
-        requiresExecutableWrite: false,
-        footerNote: `You can move ${HOST_NAME} back to local later.`,
-      },
-      destRevision: "1",
-      overrideRevision: "0",
-      sharingGeneration: 0,
-      sourceSnapshotHash: null,
-    },
+    plan,
+    hostName,
+    sourceLabel,
+    snapshot: sourceSnapshot,
+    destination: destSnapshot === null ? { kind: "local" } : destSnapshot,
   });
 }
 
-const longReview: MoveReview = {
-  title: "Move Studio to Personal",
-  subtitle: null,
-  sections: [
-    {
-      kind: "replaced",
-      heading: "Replaced by Personal",
-      description:
-        "These host settings will be replaced by Personal's values after the move.",
-      rows: Array.from({ length: 24 }, (_, index) => ({
-        id: String(index),
-        label: `Tool ${String(index + 1)}`,
-        before: `/opt/company/custom-toolchains/nested/directory/bin/tool-${String(index + 1)}`,
-        beforeDetail: "1.4.2",
-        after: "Managed",
-        afterDetail: null,
-      })),
-    },
-  ],
-  footer: "Studio will restart once.",
-  confirmLabel: "Move to Personal",
-};
+function variableItems(
+  variables: Record<string, string>,
+): MoveEnvironmentItem[] {
+  return Object.entries(variables).map(([key, value]) => ({
+    kind: "variable",
+    key,
+    os: "any",
+    value: { value },
+  }));
+}
 
-const review = new URLSearchParams(window.location.search).has("connectors")
-  ? manyConnectorsReview()
-  : longReview;
+function teamSnapshot(
+  variables: Record<string, string>,
+): MoveCloudEnvironmentSnapshot {
+  return makeCloudSnapshot({
+    kind: "team",
+    label: "Acme",
+    teamId: TEST_TEAM_A_ID,
+    environmentId: TEST_TEAM_A_ENV_ID,
+    items: variableItems(variables),
+  });
+}
+
+function fixtureReview(): MoveReview {
+  if (query.has("connectors")) {
+    return example(
+      HOST_NAME,
+      {
+        providerEnabled: Object.fromEntries(
+          CONNECTOR_HOLDERS.map((id) => [id, true]),
+        ),
+        mcpServers: CONNECTOR_HOLDERS.flatMap((holder) =>
+          CONNECTOR_NAMES.map((name) =>
+            machineConnector(holder, name, "native_config"),
+          ),
+        ),
+      },
+      makeCloudSnapshot({ hostCount: 1 }),
+    );
+  }
+  if (longTable) {
+    const keys = Array.from(
+      { length: 24 },
+      (_, index) => `Tool ${String(index + 1).padStart(2, "0")}`,
+    );
+    const variables = Object.fromEntries(
+      keys.map((key) => [
+        key,
+        `/opt/company/custom-toolchains/nested/directory/bin/${key}`,
+      ]),
+    );
+    return example(
+      "Studio",
+      { variables },
+      teamSnapshot(Object.fromEntries(keys.map((key) => [key, "Managed"]))),
+    );
+  }
+  if (screen === "4") {
+    const names = [
+      "EDITOR",
+      "AWS_REGION",
+      "LANG",
+      "LC_ALL",
+      "TZ",
+      "PAGER",
+      "GIT_EDITOR",
+      "DEBUG",
+      "BROWSER",
+      "VISUAL",
+      "PS1",
+      "TERM",
+    ];
+    return example(
+      "Work-MacBook",
+      {
+        variables: {
+          ...Object.fromEntries(names.map((key) => [key, "example"])),
+          NODE_OPTIONS: "--max-old-space-size=4096",
+          GH_HOST: "github.example.com",
+        },
+        providerAccounts: [
+          {
+            harnessId: "claude",
+            label: "work@example.com",
+            profileId: "work",
+            shared: false,
+          },
+        ],
+        cliSelections: {
+          codex: {
+            selection: "custom",
+            path: "/opt/homebrew/bin/codex",
+            pinnedVersion: null,
+          },
+        },
+      },
+      makeCloudSnapshot({
+        hostCount: 1,
+        items: variableItems({
+          NODE_OPTIONS: "--max-old-space-size=8192",
+          GH_HOST: "github.com",
+        }),
+      }),
+    );
+  }
+  const installed = {
+    selection: "path",
+    path: null,
+    pinnedVersion: null,
+  } as const;
+  if (leavingTeam) {
+    return example(
+      "Atlas",
+      {
+        providerEnabled: { claude: true, codex: true, droid: false },
+        cliSelections: {
+          claude: installed,
+          codex: installed,
+          droid: {
+            selection: "custom",
+            path: "/usr/bin/true",
+            pinnedVersion: null,
+          },
+        },
+        variables: { MOVE_TEAM: "sample" },
+      },
+      null,
+    );
+  }
+  const connectors = ["computer-use", "node_repl"].map((name) =>
+    machineConnector("codex", name, "native_config"),
+  );
+  if (local)
+    connectors.push(
+      machineConnector("codex", "GitHub", "host_override"),
+      machineConnector("codex", "internal-docs", "host_override"),
+    );
+  const settings: Partial<HostEffectiveDeclarativeSettings> = {
+    providerEnabled: {
+      claude: true,
+      codex: true,
+      antigravity: true,
+      opencode: true,
+      cursor: true,
+    },
+    cliSelections: {
+      claude: installed,
+      codex: installed,
+      cursor: installed,
+      opencode: { selection: "bundled", path: null, pinnedVersion: null },
+    },
+    autoJudge: {
+      claude: "traycer",
+      codex: "traycer",
+      opencode: "traycer",
+      cursor: "traycer",
+    },
+    providerEnvOverrides: team ? {} : { claude: { ANTHROPIC_API_KEY: null } },
+    variables: team ? { NODE_OPTIONS: "…=4096" } : {},
+    providerAccounts: local
+      ? ["claude", "codex"].map((harnessId) => ({
+          harnessId,
+          label: "[account]",
+          shared: true,
+        }))
+      : [],
+    mcpServers: connectors,
+    modelProviders: [
+      {
+        harnessId: "opencode",
+        modelProviderId: "openai",
+        hidden: false,
+        origin: "local_native",
+        sourceKind: "oauth",
+      },
+    ],
+  };
+  if (local) return example("Studio-MacBook-Pro", settings, null);
+  const target = team
+    ? teamSnapshot({ NODE_OPTIONS: "…=8192" })
+    : makeCloudSnapshot({});
+  return example("Studio-MacBook-Pro", settings, target);
+}
+
+const review = fixtureReview();
+
+export function WindowFixture() {
+  const [ids, setIds] = useState<ReadonlySet<string>>(new Set());
+  return (
+    <OnePlanMoveDialogFrame onClose={() => undefined}>
+      <OnePlanMoveReviewView
+        review={review}
+        choices={{
+          ids,
+          change: (id, keep) => {
+            const next = new Set(ids);
+            if (keep) next.add(id);
+            else next.delete(id);
+            setIds(next);
+          },
+        }}
+        staleNotice={false}
+        confirmPending={false}
+        confirmDisabled={false}
+        confirmError={null}
+        extraContent={
+          team ? (
+            <p className="text-ui-xs text-muted-foreground">{GIVE_RESTARTS}</p>
+          ) : null
+        }
+        footerWarning={team ? <TeamTransferWarning /> : null}
+        onBack={team || local || leavingTeam ? () => undefined : null}
+        onClose={() => undefined}
+        onConfirm={() => undefined}
+      />
+    </OnePlanMoveDialogFrame>
+  );
+}
 
 const root = document.querySelector("#root");
 if (root === null) throw new Error("fixture root missing");
-createRoot(root).render(
-  <OnePlanMoveDialogFrame onClose={() => undefined}>
-    <OnePlanMoveReviewView
-      review={review}
-      destination={{ kind: "personal" }}
-      staleNotice={false}
-      confirmPending={false}
-      confirmDisabled={false}
-      confirmError={null}
-      extraContent={null}
-      footerWarning={null}
-      onBack={null}
-      onClose={() => undefined}
-      onConfirm={() => undefined}
-    />
-  </OnePlanMoveDialogFrame>,
-);
+createRoot(root).render(<WindowFixture />);

@@ -1,3 +1,5 @@
+import type { SandboxListTransport } from "@traycer-clients/shared/host-client/sandbox-control";
+import { type ListRead } from "@traycer/protocol/common/list-read";
 import { invokeRunnerHost } from "./runner-host-invoke";
 import {
   type SandboxSetupBuildCalls,
@@ -160,7 +162,10 @@ export interface AuthBridgeSurface {
   validateAuthTokenIdentity(
     token: string,
   ): Promise<AuthIdentityValidationResult>;
-  listRegisteredHosts(bearerToken: string): Promise<DesktopHostListFetchResult>;
+  listRegisteredHosts(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<DesktopHostListFetchResult>;
   listUserSessions(bearerToken: string): Promise<ListUserSessionsFetchResult>;
   revokeUserSession(
     bearerToken: string,
@@ -217,7 +222,11 @@ export interface AuthBridgeSurface {
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
   cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
+  readonly sandboxListTransport: SandboxListTransport;
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   saveAutoPolicy(
     bearerToken: string,
@@ -237,10 +246,14 @@ export interface AuthBridgeSurface {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
-  getSandboxCosts(bearerToken: string): Promise<SandboxCostsFetchResult>;
+  getSandboxCosts(
+    bearerToken: string,
+    timezone: string | null,
+  ): Promise<SandboxCostsFetchResult>;
   getSandboxCost(
     bearerToken: string,
     sandboxId: string,
+    timezone: string | null,
   ): Promise<SandboxCostFetchResult>;
   getSandbox(
     bearerToken: string,
@@ -349,10 +362,11 @@ export function buildAuthBridge(): AuthBridgeSurface {
         token,
       ) as Promise<AuthIdentityValidationResult>,
 
-    listRegisteredHosts: (bearerToken) =>
+    listRegisteredHosts: (bearerToken, read) =>
       invokeRunnerHost(
         RunnerHostInvoke.listRegisteredHosts,
         bearerToken,
+        read,
       ) as Promise<DesktopHostListFetchResult>,
 
     listUserSessions: (bearerToken) =>
@@ -489,10 +503,23 @@ export function buildAuthBridge(): AuthBridgeSurface {
         turnOnCount,
       ) as SandboxSetupBuildReturn<"useSandboxSetupBuild">,
 
-    listSandboxes: (bearerToken) =>
+    sandboxListTransport: {
+      prepare: () => invokeRunnerHost(RunnerHostInvoke.prepareSandboxList),
+      send: (id, request) =>
+        invokeRunnerHost(RunnerHostInvoke.sendSandboxList, id, request),
+      finish: (id, outcome, patch) =>
+        invokeRunnerHost(
+          RunnerHostInvoke.finishSandboxList,
+          id,
+          outcome,
+          patch,
+        ),
+    },
+    listSandboxes: (bearerToken, read) =>
       invokeRunnerHost(
         RunnerHostInvoke.listSandboxes,
         bearerToken,
+        read,
       ) as Promise<SandboxListFetchResult>,
 
     listEnvironments: (bearerToken) =>
@@ -535,17 +562,19 @@ export function buildAuthBridge(): AuthBridgeSurface {
         body,
       ) as Promise<SkillsRequestResult>,
 
-    getSandboxCosts: (bearerToken) =>
+    getSandboxCosts: (bearerToken, timezone) =>
       invokeRunnerHost(
         RunnerHostInvoke.getSandboxCosts,
         bearerToken,
+        timezone,
       ) as Promise<SandboxCostsFetchResult>,
 
-    getSandboxCost: (bearerToken, sandboxId) =>
+    getSandboxCost: (bearerToken, sandboxId, timezone) =>
       invokeRunnerHost(
         RunnerHostInvoke.getSandboxCost,
         bearerToken,
         sandboxId,
+        timezone,
       ) as Promise<SandboxCostFetchResult>,
 
     getSandbox: (bearerToken, sandboxId) =>

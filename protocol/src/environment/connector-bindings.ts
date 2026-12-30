@@ -237,6 +237,23 @@ export const CONNECTOR_TRIGGER_ANSWERS_CAPABILITY = "connector-trigger-answers";
  */
 export const CONNECTOR_USAGE_PAUSED_CAPABILITY = "connector-usage-paused";
 
+/**
+ * Sent on the usage read and on the read of the bots in Telegram by a caller
+ * that reads `activity`. Both answers are strict.
+ */
+export const CONNECTOR_USAGE_ACTIVITY_CAPABILITY = "connector-usage-activity";
+
+/** When a bot was last active in a service, in either direction, and since when it is there. */
+export const connectorBotActivitySchema = lazySchema(() =>
+  z.strictObject({
+    /** Null when it never was. */
+    lastAt: z.string().datetime({ offset: true }).nullable(),
+    /** Null when that isn't known. */
+    addedAt: z.string().datetime({ offset: true }).nullable(),
+  }),
+);
+export type ConnectorBotActivity = z.infer<typeof connectorBotActivitySchema>;
+
 /** The computer a bot runs on. */
 export const connectorBotComputerSchema = lazySchema(() =>
   z.strictObject({
@@ -335,6 +352,8 @@ const usageBot = lazySchema(() =>
        */
       paused: z.literal(true).optional(),
       github: githubUsage.optional(),
+      /** Absent if unknown. */
+      activity: connectorBotActivitySchema.optional(),
       /** The last event that reached the bot. Null before the first one. */
       lastEvent: z
         .strictObject({

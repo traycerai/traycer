@@ -204,15 +204,30 @@ function blockParts(
       case "blockquote":
         return blockParts(readList(token, "tokens"), reading);
       case "list":
-        return readList(token, "items").flatMap((item) =>
-          blockParts(readList(item, "tokens"), reading),
-        );
+        return listParts(readList(token, "items"), reading);
       default: {
         const text = blockText(token, reading);
         return text.length > 0 ? [text] : [];
       }
     }
   });
+}
+
+/** A number with no second item, as in "42. That is it.", is the writer's own. */
+function listParts(
+  items: ReadonlyArray<unknown>,
+  reading: BlockReading,
+): ReadonlyArray<string> {
+  const parts = items.flatMap((item) =>
+    blockParts(readList(item, "tokens"), reading),
+  );
+  const number =
+    items.length === 1
+      ? /^ *(\d+[.)])/.exec(readString(items[0], "raw"))
+      : null;
+  return number === null
+    ? parts
+    : [joinParts([number[1], ...parts.slice(0, 1)], " "), ...parts.slice(1)];
 }
 
 function joinParts(parts: ReadonlyArray<string>, separator: string): string {

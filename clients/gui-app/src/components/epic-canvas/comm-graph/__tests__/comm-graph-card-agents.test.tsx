@@ -1,3 +1,4 @@
+import { placeFixtureTile } from "@/__tests__/posted-transcript-jump";
 /**
  * The graph tile over agents its task's chat list does not hold. The held feed
  * stands for the cloud; the task, its chat list and the tile are the real ones.
@@ -51,9 +52,8 @@ vi.mock("@/components/epic-canvas/sidebar/agent-hover-tooltip", () => ({
 
 const tileNavigation = vi.hoisted(() => ({
   openTileReportingPlacement: vi.fn(
-    (_intent: { readonly node: { readonly id: string } }) => ({
-      placement: { kind: "created", instanceId: "opened-tab" },
-    }),
+    (intent: Parameters<typeof placeFixtureTile>[0]) =>
+      placeFixtureTile(intent),
   ),
 }));
 
@@ -120,7 +120,15 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  onTestFinished,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { CommGraphTile } from "@/components/epic-canvas/renderers/comm-graph-tile";
 import { TestEpicSessionWrapper } from "@/components/epic-canvas/__tests__/test-epic-session";
 import { createEpicSessionTestHarness } from "@/components/epic-canvas/__tests__/test-epic-session-harness";
@@ -139,6 +147,7 @@ import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-gra
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-store";
 import { useCommGraphRowOpenStore } from "@/stores/epics/comm-graph-row-open-store";
+import { useCommGraphTimelineStore } from "@/stores/epics/comm-graph-timeline-store";
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 
 const EPIC_ID = "epic-graph-cards";
@@ -205,6 +214,7 @@ afterEach(() => {
   harness.teardown();
   cleanup();
   useCommGraphRowOpenStore.setState({ openRowKeysByEpicId: {} });
+  useCommGraphTimelineStore.setState({ stateByEpicId: {}, waitingEpicIds: [] });
   hovered.clear();
   tileNavigation.openTileReportingPlacement.mockReset();
   useChatTranscriptJumpStore.setState(
@@ -417,8 +427,12 @@ describe("the graph's agents known only by what the messages bring", () => {
   });
 
   it("links only the local end of a message from another task's chat with that agent's id", async () => {
-    const requestTileJump = vi.fn();
-    useChatTranscriptJumpStore.setState({ requestTileJump });
+    const before = useChatTranscriptJumpStore.getState().requestJump;
+    const requestJump = vi.fn();
+    useChatTranscriptJumpStore.setState({ requestJump });
+    onTestFinished(() =>
+      useChatTranscriptJumpStore.setState({ requestJump: before }),
+    );
     await renderTileOver(
       acrossTasks(
         {
@@ -444,12 +458,14 @@ describe("the graph's agents known only by what the messages bring", () => {
     expect(
       tileNavigation.openTileReportingPlacement.mock.calls[0][0].node.id,
     ).toBe(SECOND_LISTED_ID);
-    expect(requestTileJump).toHaveBeenCalledExactlyOnceWith(
-      "host-a",
-      SECOND_LISTED_ID,
-      "opened-tab",
-      { kind: "message", messageId: "agent-msg-1" },
-    );
+    expect(requestJump).toHaveBeenCalledExactlyOnceWith({
+      chatId: SECOND_LISTED_ID,
+      tileInstanceId:
+        tileNavigation.openTileReportingPlacement.mock.calls[0][0].node
+          .instanceId,
+      publicId: null,
+      target: { kind: "message", messageId: "agent-msg-1" },
+    });
   });
 
   it("does not link a sender to the origin of a message to another task's chat with its id", async () => {
@@ -675,10 +691,11 @@ describe("the graph with nobody to draw", () => {
 
     it("says nobody is there until the position reaches a message that names an agent", async () => {
       const events = [strangers(1), fromWorker(2)];
-      const pausedOn = (event: CommGraphEvent) => ({
-        events,
-        position: commGraphCursorForEvent(event),
-      });
+      const pausedOn = (event: CommGraphEvent) => {
+        const position = commGraphCursorForEvent(event);
+        useCommGraphTimelineStore.getState().setCursor(EPIC_ID, position);
+        return { events, position };
+      };
       const expectNobody = (): void => {
         expect(
           within(screen.getByTestId(canvasId)).getByTestId(
@@ -690,11 +707,11 @@ describe("the graph with nobody to draw", () => {
       await screen.findByTestId(canvasId);
       expectNobody();
 
-      tile.show(pausedOn(events[1]));
+      act(() => tile.show(pausedOn(events[1])));
       expect(await screen.findByTestId(agentId)).toBeDefined();
       expect(screen.queryByTestId("comm-graph-quiet-line")).toBeNull();
 
-      tile.show(pausedOn(events[0]));
+      act(() => tile.show(pausedOn(events[0])));
       expectNobody();
     });
   });

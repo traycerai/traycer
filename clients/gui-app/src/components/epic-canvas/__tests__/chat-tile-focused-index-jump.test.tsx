@@ -348,7 +348,7 @@ beforeEach(() => {
   evictChatTabStateForEpic(EPIC_ID);
   hostState.turnRunning = false;
   useToolOpenStore.setState({ openIds: new Set() });
-  useChatTranscriptJumpStore.setState({ requestsByChatId: {} });
+  useChatTranscriptJumpStore.setState({ requestsByTileId: {} });
   useSubagentOpenStore.setState({ openIds: new Set() });
   subagentOpenInitializedScopes.delete(CHAT_ARTIFACT.instanceId);
   evictSubagentOpenStoresForEpic(EPIC_ID);
@@ -426,6 +426,51 @@ describe("a jump in the Focused view over the Focused index", () => {
     expectLandedOn("message-person");
     expect(highlighted()).toBe(1);
     expect(locateRequests).toEqual([]);
+  });
+
+  it("takes back a jump before its row arrives and scrolls nothing", async () => {
+    const messages = longChat();
+    const { focused, session } = await openDense({
+      ...allLoaded(messages),
+      focusedTailFrom: 190,
+      detailedTailFrom: 190,
+      scrollHeight: 40_000,
+    });
+    await serveRanges(session, focused);
+    const target = ordinalIn(focused, "message-person");
+    locate = () => ({
+      found: true,
+      ordinal: target,
+      epoch: FOCUSED_EPOCH,
+      rowId: "message-person",
+      blockId: null,
+    });
+    await serveRanges(session, focused);
+    expect(mountedRow("message-person")).toBeNull();
+
+    const takeBack = jumpTo({ kind: "message", messageId: "message-person" });
+    await settleLegendList();
+    const before = scrollTop();
+    expect(
+      session.rangeRequests.some(
+        (request) =>
+          request.fromOrdinal <= target && request.toOrdinal >= target,
+      ),
+    ).toBe(true);
+
+    act(takeBack);
+    await serveRanges(session, focused);
+
+    expect(scrollTop()).toBe(before);
+    expect(
+      useChatTranscriptJumpStore.getState().requestsByTileId[
+        CHAT_ARTIFACT.instanceId
+      ],
+    ).toBeUndefined();
+    const handle = __getChatSessionRegistryForTests()
+      .listHandles()
+      .find((each) => each.chatId === CHAT_ARTIFACT.id);
+    expect(handle?.store.getState().heldJumpOrdinals).toEqual([]);
   });
 
   it("keeps Focused when a message has not arrived", async () => {
@@ -703,6 +748,21 @@ describe("a jump in the Focused view over the Focused index", () => {
     expect(scrollTop()).not.toBe(landed);
     expect(focusedOnScreen()).toBe(false);
     expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
+  });
+
+  it("takes back a hidden link before the new Detailed list loads", async () => {
+    const finishLoading = await openWithDetailedWaiting();
+    const takeBack = jumpTo({ kind: "message", messageId: hiddenLink });
+    await settleLegendList();
+    expect(readCourierDetailedView(CHAT_ARTIFACT.id, "new")).toBe(true);
+    expect(focusedOnScreen()).toBe(true);
+
+    act(takeBack);
+    await finishLoading();
+
+    expect(focusedOnScreen()).toBe(false);
+    expect(highlighted()).toBe(0);
+    expect(mountedRow("assistant:turn-message-silent")).toBeNull();
   });
 
   it("lands a newer link after a wheel cancels the first lookup", async () => {
@@ -1227,21 +1287,9 @@ describe("a jump in the Focused view over the Focused index", () => {
     };
   }
 
-  /** Until the tile has the row of the parked jump, and no longer. */
-  async function untilTakenUp(): Promise<void> {
-    const parked = () =>
-      Object.values(useChatTranscriptJumpStore.getState().requestsByChatId);
-    for (let turn = 0; turn < 50 && parked().length > 0; turn += 1) {
-      await advanceLegendListTime(1);
-    }
-    expect(parked()).toEqual([]);
-    // The tile takes the landing up once the request is spent.
-    await advanceLegendListTime(1);
-  }
-
   async function press(target: ChatTranscriptJumpTarget): Promise<void> {
     jumpTo(target);
-    await untilTakenUp();
+    await settleLegendList();
   }
 
   it.each(JUMPS)(

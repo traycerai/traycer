@@ -3,8 +3,7 @@
  * (`epic.state.subscribe@1`) by a computer that names no artifact pair, while
  * its status stream is held and its records stream stays open. The list keeps
  * New artifact and the row's actions. A create goes to the computer at once; a
- * rename or delete waits in the write queue until the status answers, and no
- * longer: a records stream the app reopens is never answered here.
+ * rename or delete waits for the status answer.
  */
 import {
   act,
@@ -151,6 +150,7 @@ interface ServedTask {
   readonly wire: WholeListWire;
   readonly status: ServedSubscription;
   readonly records: ServedSubscription;
+  readonly showList: (visible: boolean) => void;
 }
 
 /** Mounts the phone list over the pool transport and serves it the whole list. */
@@ -197,15 +197,16 @@ async function serveWholeListTask(): Promise<ServedTask> {
   );
   pool.client = spine.createRequesterForHostId(POOL_HOST_ID);
 
-  render(
+  const surface = (visible: boolean) => (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <TestEpicSessionTab epicId={EPIC_ID} tabId={TAB_ID}>
-          <Panel />
+          {visible ? <Panel /> : null}
         </TestEpicSessionTab>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const view = render(surface(true));
 
   const status = await act(() => statusOpened);
   act(() =>
@@ -224,7 +225,12 @@ async function serveWholeListTask(): Promise<ServedTask> {
     ),
   );
   await screen.findByTestId(`switcher-artifact-node-${ARTIFACT_ID}`);
-  return { wire, status, records };
+  return {
+    wire,
+    status,
+    records,
+    showList: (visible) => view.rerender(surface(visible)),
+  };
 }
 
 interface Hold {
@@ -452,26 +458,50 @@ describe("the phone artifact list through a whole-list status hold", () => {
     expect(sentMethods(task)).toEqual(["epic.renameArtifact"]);
   });
 
-  it("sends a queued delete on the status answer alone", async () => {
+  it("keeps a whole-list row's pending Delete when it remounts", async () => {
+    const task = await serveWholeListTask();
+    const sent = task.wire.nextRequest("epic.deleteArtifact");
+    const row = `switcher-artifact-row-${ARTIFACT_ID}`;
+    const indicator = `switcher-delete-progress-${ARTIFACT_ID}`;
+    const deleteItem = `switcher-delete-${ARTIFACT_ID}`;
+    const actions = `switcher-more-${ARTIFACT_ID}`;
+
+    await openMenu(screen.getByTestId(actions));
+    fireEvent.click(screen.getByTestId(deleteItem));
+    const request = await act(() => sent);
+    await screen.findByTestId(indicator);
+    task.showList(false);
+    expect(screen.queryByTestId(row)).toBeNull();
+    task.showList(true);
+    await screen.findByTestId(indicator);
+
+    await openMenu(screen.getByTestId(actions));
+    const pendingItem = screen.getByTestId(deleteItem);
+    expect(isDisabled(pendingItem)).toBe(true);
+    fireEvent.click(pendingItem);
+    act(() =>
+      request.socket.sendResponse(request.streamId, {
+        requestId: request.requestId,
+        method: request.method,
+        result: null,
+        error: { code: "FORBIDDEN", message: "No access" },
+      }),
+    );
+    await waitFor(() => expect(isDisabled(pendingItem)).toBe(false));
+    expect(sentMethods(task)).toEqual(["epic.deleteArtifact"]);
+  });
+
+  it("queues Delete on a mobile row during a hold and sends on the status answer", async () => {
     const task = await serveWholeListTask();
     const hold = await holdStatus(task);
 
     await openMenu(screen.getByTestId(`switcher-more-${ARTIFACT_ID}`));
     fireEvent.click(screen.getByTestId(`switcher-delete-${ARTIFACT_ID}`));
-    const confirm = within(await screen.findByRole("dialog")).getByRole(
-      "button",
-      { name: "Delete" },
-    );
-    expect(isDisabled(confirm)).toBe(false);
-    fireEvent.click(confirm);
-
+    expect(screen.queryByRole("dialog")).toBeNull();
     await expectQueued("delete-artifact");
     expect(sentMethods(task)).toEqual([]);
     const sent = await recover(task, hold, "epic.deleteArtifact");
-    expect(sent.params).toMatchObject({
-      epicId: EPIC_ID,
-      artifactId: ARTIFACT_ID,
-    });
+    expect(sent.params).toEqual({ epicId: EPIC_ID, artifactId: ARTIFACT_ID });
     expect(sentMethods(task)).toEqual(["epic.deleteArtifact"]);
   });
 });

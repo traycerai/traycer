@@ -7,6 +7,7 @@ import {
   render as renderWithLibrary,
   screen,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import type {
   WorktreeBinding,
@@ -31,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   // Flips a test's `mutateAsync` to reject, exercising the dialog's failed-save
   // path (must NOT show "Saved").
   rejectSave: { current: false },
+  scriptsUpdated: { current: true },
   // Host method gate for the repo-prefix section Save button.
   supportsSetRepoBranchPrefix: { current: true },
   // The mutation's simulated RPC response - `false` reproduces the host's
@@ -82,7 +84,7 @@ vi.mock("@/hooks/worktree/use-worktree-set-repo-scripts-mutation", () => ({
       mocks.setRepoScriptsMutate(variables, undefined);
       return mocks.rejectSave.current
         ? Promise.reject(new Error("save failed"))
-        : Promise.resolve();
+        : Promise.resolve({ updated: mocks.scriptsUpdated.current });
     },
     isPending: false,
   }),
@@ -317,7 +319,7 @@ function renderDialog(
   summary: WorktreeWorkspaceSummaryV14,
 ) {
   const onOpenChange = vi.fn();
-  render(
+  const dialog = () => (
     <TooltipProvider>
       <WorktreeScriptsDialog
         open
@@ -325,9 +327,10 @@ function renderDialog(
         target={{ workspacePath: WORKSPACE, summary }}
         context={context}
       />
-    </TooltipProvider>,
+    </TooltipProvider>
   );
-  return { onOpenChange };
+  const { rerender } = render(dialog());
+  return { onOpenChange, rerender: () => rerender(dialog()) };
 }
 
 function applyRepoPrefixOverride(): void {
@@ -362,6 +365,7 @@ describe("<WorktreeScriptsDialog />", () => {
     mocks.setRepoScriptsMutate.mockReset();
     mocks.setRepoBranchPrefixMutate.mockReset();
     mocks.rejectSave.current = false;
+    mocks.scriptsUpdated.current = true;
     mocks.supportsSetRepoBranchPrefix.current = true;
     mocks.repoBranchPrefixUpdated.current = true;
     mocks.listAllForHost.mockReset();
@@ -488,7 +492,7 @@ describe("<WorktreeScriptsDialog />", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
   });
 
-  it("prefills from the staged override for a new worktree", () => {
+  it("keeps edits to a staged override when the source branch read settles", () => {
     useWorktreeIntentStagingStore.getState().setIntent(
       STAGING_KEY,
       stagedWorktreeIntent({
@@ -497,9 +501,26 @@ describe("<WorktreeScriptsDialog />", () => {
       }),
     );
 
-    renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
-
+    mocks.readScriptsAtRef.mockReturnValue({
+      data: undefined,
+      isSuccess: false,
+      isError: false,
+    });
+    const { rerender } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
     expect(setupDefaultField().value).toBe("echo staged");
+    fireEvent.change(setupDefaultField(), { target: { value: "echo edited" } });
+    mocks.readScriptsAtRef.mockReturnValue({
+      data: { scripts: null },
+      isSuccess: true,
+      isError: false,
+    });
+    rerender();
+    fireEvent.click(saveScriptsButton());
+    const staged =
+      useWorktreeIntentStagingStore.getState().intentByKey[KEY_STRING];
+    expect(staged?.entries[0]).toMatchObject({
+      scripts: { setup: { default: "echo edited" } },
+    });
   });
 
   it("prefills from the SOURCE branch's committed scripts for a new worktree (not the primary checkout)", () => {
@@ -589,6 +610,27 @@ describe("<WorktreeScriptsDialog />", () => {
 
     expect(setupDefaultField().value).toBe("echo wt-own");
   });
+
+  it.each([
+    { target: "local", context: PRE_CREATE_CONTEXT },
+    { target: "existing worktree", context: IN_EPIC_CONTEXT },
+  ])(
+    "keeps the $target script draft open when the host reports updated false",
+    async ({ context }) => {
+      mocks.scriptsUpdated.current = false;
+      renderDialog(context, summaryWith(null));
+      fireEvent.change(setupDefaultField(), {
+        target: { value: "make build" },
+      });
+      await userEvent.setup().click(saveScriptsButton());
+
+      expect(mocks.setRepoScriptsMutate).toHaveBeenCalledTimes(1);
+      expect(setupDefaultField().value).toBe("make build");
+      const save = screen.getByRole("button", { name: /^(Save|Saved)$/ });
+      expect(save.textContent.trim()).toBe("Save");
+      expect(save.hasAttribute("disabled")).toBe(false);
+    },
+  );
 
   it("renders scripts, then Branch naming, and titles the dialog Repository settings", () => {
     renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));

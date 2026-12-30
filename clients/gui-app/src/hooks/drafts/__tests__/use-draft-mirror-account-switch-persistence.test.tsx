@@ -49,7 +49,7 @@ it("keeps each desktop window's typed draft in its own strip when the host lists
   const first = await openWindow(
     previous,
     projections.first,
-    listing,
+    { checked: listing },
     acknowledgedProjection,
   );
   await first.installTabStrip();
@@ -57,7 +57,7 @@ it("keeps each desktop window's typed draft in its own strip when the host lists
   const second = await openWindow(
     previous,
     projections.second,
-    listing,
+    { checked: listing },
     acknowledgedProjection,
   );
   await second.installTabStrip();
@@ -83,8 +83,10 @@ it("restores three open drafts after a browser and desktop account round trip", 
   const browser = await openWindow(
     previous,
     savedProjection,
-    (owner) =>
-      owner === previous ? browserIds.map((id) => hostDraft(id)) : [],
+    {
+      checked: (owner) =>
+        owner === previous ? browserIds.map((id) => hostDraft(id)) : [],
+    },
     null,
   );
   await browser.installTabStrip();
@@ -114,8 +116,10 @@ it("restores three open drafts after a browser and desktop account round trip", 
   const desktop = await openWindow(
     previous,
     initial,
-    (owner) =>
-      owner === previous ? browserIds.map((id) => hostDraft(id)) : [],
+    {
+      checked: (owner) =>
+        owner === previous ? browserIds.map((id) => hostDraft(id)) : [],
+    },
     file.projectInto("first"),
   );
   await desktop.installTabStrip();
@@ -160,8 +164,10 @@ it("restores three open drafts after a browser and desktop account round trip", 
   const restoredRenderer = await openWindow(
     previous,
     restoredFirst,
-    (owner) =>
-      owner === previous ? browserIds.map((id) => hostDraft(id)) : [],
+    {
+      checked: (owner) =>
+        owner === previous ? browserIds.map((id) => hostDraft(id)) : [],
+    },
     file.projectInto("first"),
   );
   await restoredRenderer.installTabStrip();
@@ -473,7 +479,7 @@ it.each([
   const warm = await openWindow(
     previous,
     windows.landingProjection("first"),
-    () => [],
+    { checked: () => [] },
     projectInto("first"),
   );
   const id = "installed-draft";
@@ -532,6 +538,32 @@ it.each([
     mirrorHostId: host.hostId,
   });
   expect(acknowledged?.localContentEdit).toBeUndefined();
+});
+
+it("keeps an installed edit on disk without an unchecked write to a legacy host", async () => {
+  const { projectInto, readWindows, windows } = await savedWindowFile();
+  const renderer = await openWindow(
+    previous,
+    windows.landingProjection("first"),
+    () => [],
+    projectInto("first"),
+  );
+  await afterLandingApply(() =>
+    expect(renderer.transport.sessions).toHaveLength(1),
+  );
+  const id = "installed-draft";
+  renderer.installDraft(id);
+  await renderer.flushMirror();
+  await renderer.flushProjection();
+  expect(renderer.writes()).toEqual([]);
+  const reopened = (await readWindows()).landingProjection("first");
+  expect(reopened.landingDrafts.find((draft) => draft.id === id)).toMatchObject(
+    {
+      content: content("restored text"),
+      localContentEdit: true,
+      mirrorHostId: host.hostId,
+    },
+  );
 });
 
 it("saves a browser install that exactly fits the existing storage quota", async () => {

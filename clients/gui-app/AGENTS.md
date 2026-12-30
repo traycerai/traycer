@@ -173,6 +173,10 @@ inset-0` and marked `data-full-bleed-surface`, so it takes the viewport
 Every host RPC / AuthService / RunnerHost request goes through Query. No
 `useState` loading flags or ad-hoc `toast.error` in components.
 
+`epic.index.read` through the task's page session is the exception. The live attachment
+combines host revisions, change notices and several windows in one projection.
+Components read that projection through hooks.
+
 | Kind     | Use                                                                                                                        |
 | -------- | -------------------------------------------------------------------------------------------------------------------------- |
 | Host RPC | `useHostQuery` / `useHostMutation` / `useHostQueries` (owns host key + null gate); `useHostInfiniteQuery` for a paged list |

@@ -5,15 +5,19 @@ import {
 } from "./environment-mcp-servers-test-support";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EnvironmentConnectorSummary } from "@traycer/protocol/environment/connector-installs";
+import { connectorServicesEnvironmentKey } from "@/hooks/environment/use-connector-services";
 import ConnectorSettingsVisit from "@/components/settings/environment/connector-settings-visit";
 import {
   WIRE_LAUNCH_NONCE,
   WIRE_PHASE_ID,
   mountConnectorReturns,
+  offerPagerDuty,
   wireEnvelope,
   type ConnectorReturnWireOptions,
+  type ConnectorReturnWire,
+  type ConnectorRuntimeFixture,
 } from "./connector-return-runtime-test-support";
 import { negotiateMethods } from "./mcp-skills-test-support";
 import { RECEIPT } from "./environment-connectors-github-test-support";
@@ -26,6 +30,7 @@ import {
   mountSignedInTeamPage,
   poolSource,
   teamEnvironmentList,
+  type TeamPageHarness,
 } from "./team-configuration-test-support";
 
 const INSTALL_URL = "https://app.pagerduty.com/oauth_apps/traycer";
@@ -46,10 +51,14 @@ async function openWindow(
     ...handlers({ servers: () => [], hostServers: [] }),
     "environment.list": () => teamEnvironmentList("editor"),
   });
-  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => ({
-    status: 200,
-    text: JSON.stringify({ connectors: [service] }),
-  }));
+  let serviceReads = 0;
+  harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () => {
+    serviceReads += 1;
+    return {
+      status: 200,
+      text: JSON.stringify({ connectors: [service] }),
+    };
+  });
   const returns = await mountConnectorReturns(harness, wire);
   const onReturn = vi.fn<(connected: boolean) => void>();
   userEvent.setup();
@@ -69,11 +78,20 @@ async function openWindow(
     />,
     { wrapper: harness.Wrapper, reactStrictMode: true },
   );
-  return { harness, onReturn, ...returns };
+  return { harness, onReturn, serviceReads: () => serviceReads, ...returns };
 }
 
 /** The same window once the browser came back with `refusal`. */
 async function refusedWindow(
+  catalogueId: "pagerduty" | "slack" | "sentry",
+  refusal: Readonly<Record<string, unknown>>,
+) {
+  const visit = await openForRefusal(catalogueId, refusal);
+  await receiveRefusal(visit);
+  return visit;
+}
+
+async function openForRefusal(
   catalogueId: "pagerduty" | "slack" | "sentry",
   refusal: Readonly<Record<string, unknown>>,
 ) {
@@ -88,6 +106,16 @@ async function refusedWindow(
         : null,
   });
   await waitFor(() => expect(visit.runtime.opened).toHaveLength(1));
+  return visit;
+}
+
+async function receiveRefusal(visit: {
+  readonly harness: TeamPageHarness;
+  readonly runtime: ConnectorRuntimeFixture;
+  readonly wire: ConnectorReturnWire;
+  readonly serviceReads: () => number;
+}) {
+  const before = visit.serviceReads();
   act(() =>
     visit.runtime.receive({
       attemptId: visit.wire.prepares()[0].attemptId ?? "",
@@ -95,8 +123,19 @@ async function refusedWindow(
     }),
   );
   await screen.findByRole("alert");
-  await settled(visit.harness);
-  return visit;
+  // The refusal can appear before the services refresh finishes. Other
+  // queries on this team page need not finish before the person can retry.
+  expect(
+    visit.wire.attemptCalls().filter(({ operation }) => operation === "redeem"),
+  ).toHaveLength(1);
+  await waitFor(() => {
+    expect(visit.serviceReads()).toBeGreaterThan(before);
+    expect(
+      visit.harness.queryClient.isFetching({
+        queryKey: connectorServicesEnvironmentKey("env-a"),
+      }),
+    ).toBe(0);
+  });
 }
 
 /** What the window offers beside Cancel, leaving out its own Back and Close. */
@@ -112,7 +151,17 @@ function button(name: string): HTMLElement {
   return screen.getByRole("button", { name });
 }
 
+it("does not start a first connection from a saved PagerDuty visit", async () => {
+  const { runtime, harness } = await openWindow("pagerduty", {});
+  await screen.findByText("Unavailable");
+  await settled(harness);
+  expect(runtime.opened).toEqual([]);
+  expect(button("Continue in browser")).toHaveProperty("disabled", true);
+});
+
 describe("The window a press on PagerDuty opens", () => {
+  beforeEach(offerPagerDuty);
+
   it("opens PagerDuty's page at once and waits behind it, with Open the page again", async () => {
     const { harness, runtime, onReturn } = await openWindow("pagerduty", {});
     await waitFor(() => expect(runtime.opened).toEqual([WIRE_LAUNCH_NONCE]));
@@ -208,6 +257,30 @@ describe("The window a press on PagerDuty opens", () => {
 
     await userEvent.click(button("Try again"));
     await waitFor(() => expect(runtime.opened).toHaveLength(2));
+  });
+
+  it("offers Continue while an unrelated fetch is still pending", async () => {
+    const queryKey = ["unrelated-team-read"];
+    const held = Promise.withResolvers<boolean>();
+    const visit = await openForRefusal("pagerduty", {
+      code: "connector_access_denied",
+    });
+    const { queryClient } = visit.harness;
+    const pending = queryClient.fetchQuery({
+      queryKey,
+      queryFn: () => held.promise,
+    });
+    try {
+      await receiveRefusal(visit);
+      expect(queryClient.isFetching({ queryKey })).toBe(1);
+      expect(screen.getByRole("alert").textContent).toBe(
+        "You cancelled in PagerDuty",
+      );
+      expect(button("Continue in browser")).toHaveProperty("disabled", false);
+    } finally {
+      held.resolve(true);
+      await pending;
+    }
   });
 
   it("keeps its own button where nobody else has to act", async () => {

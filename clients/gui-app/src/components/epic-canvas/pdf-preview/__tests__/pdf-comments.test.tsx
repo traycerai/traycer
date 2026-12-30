@@ -4,11 +4,26 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { revealCommentThreadAnchor } from "@/lib/comments/comment-editor-registry";
+import {
+  clearCommentEditorRegistryForTests,
+  requestCommentThreadAnchorReveal,
+} from "@/lib/comments/comment-editor-registry";
+import {
+  personChoosesTile,
+  putTileInFront,
+  registerShownSurface,
+  showTiles,
+} from "@/lib/comments/__tests__/comment-tile-test-support";
+import {
+  EMPTY_ANCHOR_POSITION_MAP,
+  useArtifactAnchorPositions,
+} from "@/stores/comments/anchor-positions-store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import {
@@ -16,6 +31,8 @@ import {
   leaveEveryTile,
 } from "@/stores/tile-find/test-support/activate-tile";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import { toast } from "sonner";
+import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import { PdfComments } from "../pdf-comments";
 
 vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
@@ -63,31 +80,57 @@ const scope = {
   sha256: "a".repeat(64),
 };
 
-function Surface(props: { readonly tileId: string }) {
+interface SurfaceProps {
+  readonly tileId: string;
+  /** Whether the viewer has drawn the pages; the PDF's page count can precede it. */
+  readonly ready: boolean;
+  readonly pageCount: number;
+}
+
+function Surface(props: SurfaceProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   return (
     <>
       <PdfComments
         scope={{ ...scope, tileId: props.tileId }}
         containerRef={containerRef}
-        ready
+        ready={props.ready}
         rotation={0}
-        pageCount={1}
+        pageCount={props.pageCount}
       />
-      <div ref={containerRef}>
-        <div className="page" data-page-number="1" data-testid="pdf-test-page">
-          <div className="textLayer">
-            <span>Revenue forecast</span>
+      <div ref={containerRef} data-testid="pdf-test-viewer">
+        {props.ready ? (
+          <div
+            className="page"
+            data-page-number="1"
+            data-testid="pdf-test-page"
+          >
+            <div className="textLayer">
+              <span>Revenue forecast</span>
+            </div>
           </div>
-        </div>
+        ) : null}
       </div>
     </>
   );
 }
 
+/** A thread opened from the list, for the first PDF tile to show. */
+function openThreadPlace(threadId: string): void {
+  act(() => {
+    useCommentThreadsStore.getState().setActiveThread(scope.epicId, threadId);
+    requestCommentThreadAnchorReveal(
+      { ...scope, tileInstanceId: scope.tileId },
+      threadId,
+    );
+  });
+}
+
 /** One tile's PDF with its comments on, and the page its pins are drawn on. */
 function openCommentsIn(tileId: string): HTMLElement {
-  const view = within(render(<Surface tileId={tileId} />).container);
+  const view = within(
+    render(<Surface tileId={tileId} ready pageCount={1} />).container,
+  );
   const page = view.getByTestId("pdf-test-page");
   page.getBoundingClientRect = () => new DOMRect(10, 20, 200, 300);
   Object.defineProperties(page, {
@@ -99,6 +142,7 @@ function openCommentsIn(tileId: string): HTMLElement {
 }
 
 function openComments(): HTMLElement {
+  putTileInFront(scope.viewTabId, scope.tileId);
   return openCommentsIn(scope.tileId);
 }
 
@@ -110,6 +154,7 @@ afterEach(() => {
   useAnchoredDraftStore.getState().clearDrafts();
   useLeftPanelStore.setState(useLeftPanelStore.getInitialState(), true);
   leaveEveryTile();
+  clearCommentEditorRegistryForTests();
 });
 
 it("uses the selected text and page coordinates for the comment draft", () => {
@@ -274,13 +319,9 @@ it("opens a saved pin and reveals it from the sidebar only on its revision", () 
     "saved",
   );
   scroll.mockClear();
-  act(() => {
-    revealCommentThreadAnchor(scope.epicId, scope.artifactId, "earlier");
-  });
+  openThreadPlace("earlier");
   expect(scroll).not.toHaveBeenCalled();
-  act(() => {
-    revealCommentThreadAnchor(scope.epicId, scope.artifactId, "saved");
-  });
+  openThreadPlace("saved");
   expect(scroll).toHaveBeenCalledWith({ top: 65, left: 80 });
 });
 
@@ -296,7 +337,8 @@ it.each(["pdf-tile", "pdf-tile-second"])(
       container.scrollBy = scroll;
       return { tileId, page, scroll };
     });
-    // The press makes its pane the active one, as it does in the app.
+    // The first stays in front, as on a phone that shows two tiles.
+    showTiles(scope.viewTabId, ["pdf-tile", "pdf-tile-second"], "pdf-tile");
     act(() => activateTile(pressed, scope.artifactId));
 
     for (const { tileId, page } of panes)
@@ -312,3 +354,156 @@ it.each(["pdf-tile", "pdf-tile-second"])(
     );
   },
 );
+
+it.each([
+  { holds: "another artifact", artifactInA: "another-artifact" },
+  { holds: "the same artifact", artifactInA: scope.artifactId },
+])(
+  "shows a pressed pin's place in its own tile, with $holds in the tile in front",
+  ({ artifactInA }) => {
+    feed.threads = [savedThread];
+    showTiles(scope.viewTabId, ["A", "B"], "A");
+    const inA = vi.fn(() => true);
+    registerShownSurface(
+      { epicId: scope.epicId, artifactId: artifactInA, tileInstanceId: "A" },
+      inA,
+    );
+    const page = openCommentsIn("B");
+    const container = page.parentElement;
+    if (container === null) throw new Error("Missing viewer container");
+    const scroll = vi.fn();
+    container.scrollBy = scroll;
+
+    fireEvent.click(
+      within(page).getByRole("button", {
+        name: "Show comment on Page 1 · Forecast",
+      }),
+    );
+
+    expect(scroll).toHaveBeenCalledWith({ top: 65, left: 80 });
+    expect(inA).not.toHaveBeenCalled();
+  },
+);
+
+/** What a PDF opened on a comment gets, one thing after another. */
+type Arrival = "page count" | "pages" | "threads" | "request";
+
+it.each<{ readonly order: readonly Arrival[] }>([
+  { order: ["threads", "request", "page count", "pages"] },
+  { order: ["request", "page count", "pages", "threads"] },
+  { order: ["page count", "pages", "threads", "request"] },
+])(
+  "scrolls to the requested comment once when a PDF gets, in turn, $order",
+  ({ order }) => {
+    let ready = false;
+    let pageCount = 0;
+    const surface = () => (
+      <Surface tileId={scope.tileId} ready={ready} pageCount={pageCount} />
+    );
+    useCommentThreadsStore
+      .getState()
+      .setActiveThread(scope.epicId, savedThread.threadId);
+    putTileInFront(scope.viewTabId, scope.tileId);
+    const view = render(surface());
+    const scroll = vi.fn();
+    screen.getByTestId("pdf-test-viewer").scrollBy = scroll;
+
+    for (const arrival of order) {
+      act(() => {
+        if (arrival === "request") {
+          requestCommentThreadAnchorReveal(
+            { ...scope, tileInstanceId: scope.tileId },
+            savedThread.threadId,
+          );
+          return;
+        }
+        if (arrival === "page count") pageCount = 1;
+        if (arrival === "pages") ready = true;
+        if (arrival === "threads") feed.threads = [savedThread];
+        view.rerender(surface());
+      });
+    }
+
+    expect(scroll).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each([
+  { what: "stays in the first", goesToSecond: false, scrolls: [1, 0] },
+  { what: "goes to the second", goesToSecond: true, scrolls: [0, 0] },
+])(
+  "leaves a thread's place to the named tile while its pages load, and the person $what",
+  ({ goesToSecond, scrolls }) => {
+    feed.threads = [savedThread];
+    const tiles = ["pdf-tile", "pdf-tile-second"];
+    useEpicCanvasStore
+      .getState()
+      .openEpicTabWithId(scope.viewTabId, scope.epicId, "Task");
+    showTiles(scope.viewTabId, tiles, tiles[0]);
+    const views = tiles.map((tileId, index) => {
+      const view = render(
+        <Surface tileId={tileId} ready={index === 1} pageCount={index} />,
+      );
+      const scroll = vi.fn();
+      within(view.container).getByTestId("pdf-test-viewer").scrollBy = scroll;
+      return { view, scroll };
+    });
+    openThreadPlace(savedThread.threadId);
+
+    if (goesToSecond)
+      act(() => personChoosesTile(scope.epicId, scope.viewTabId, tiles[1]));
+    views[0].view.rerender(<Surface tileId={tiles[0]} ready pageCount={1} />);
+
+    expect(views.map(({ scroll }) => scroll.mock.calls.length)).toEqual(
+      scrolls,
+    );
+  },
+);
+
+it("moves nothing and raises no toast for a deleted thread, and still brings the next opened thread into view", () => {
+  feed.threads = [savedThread];
+  putTileInFront(scope.viewTabId, scope.tileId);
+  render(<Surface tileId={scope.tileId} ready pageCount={1} />);
+  const scroll = vi.fn();
+  screen.getByTestId("pdf-test-viewer").scrollBy = scroll;
+  const toasts = toast.getHistory().length;
+  const open = (threadId: string): void => {
+    act(() =>
+      openCommentThread(
+        { ...scope, tileInstanceId: scope.tileId, usesModal: false },
+        threadId,
+      ),
+    );
+  };
+
+  open("deleted-thread");
+
+  expect(scroll).not.toHaveBeenCalled();
+  expect(
+    screen
+      .getByRole("button", { name: /^Comments/ })
+      .getAttribute("aria-pressed"),
+  ).toBe("false");
+  expect(toast.getHistory()).toHaveLength(toasts);
+
+  open(savedThread.threadId);
+
+  expect(scroll).toHaveBeenCalledOnce();
+});
+
+it("says nothing of where threads are until the pages are drawn", () => {
+  feed.threads = [savedThread];
+  const positions = renderHook(() =>
+    useArtifactAnchorPositions(scope.epicId, scope.artifactId),
+  );
+  const view = render(
+    <Surface tileId={scope.tileId} ready={false} pageCount={1} />,
+  );
+  expect(positions.result.current).toBe(EMPTY_ANCHOR_POSITION_MAP);
+
+  view.rerender(<Surface tileId={scope.tileId} ready pageCount={1} />);
+
+  expect([...positions.result.current.positions.keys()]).toEqual([
+    savedThread.threadId,
+  ]);
+});

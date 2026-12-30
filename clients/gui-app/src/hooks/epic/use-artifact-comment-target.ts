@@ -1,8 +1,5 @@
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
-import {
-  isEpicArtifactKind,
-  isMarkdownArtifactKind,
-} from "@/lib/artifacts/node-display";
+import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import {
   isCommentArtifactKind,
   supportsArtifactComments,
@@ -28,9 +25,9 @@ export interface ArtifactCommentTarget {
   /** Markdown, a page, a canvas, or a file that opens as a presentation or a PDF. */
   readonly commentable: boolean;
   /**
-   * Whether readers of its shared page can comment on it: Markdown, or a
-   * presentation or a PDF. The server goes by a file's name alone, so one known
-   * only by its media type takes none.
+   * Whether readers of its shared page can comment on it: any kind but a file
+   * that is no presentation or PDF. The server goes by a file's name alone, so
+   * one known only by its media type takes none.
    */
   readonly takesReaderComments: boolean;
 }
@@ -39,7 +36,7 @@ function takesReaderComments(
   kind: EpicArtifactKind,
   fileName: string,
 ): boolean {
-  if (kind !== "file") return isMarkdownArtifactKind(kind);
+  if (kind !== "file") return isCommentArtifactKind(kind);
   const viewer = artifactFileViewerFromName(fileName);
   return viewer === "pptx" || viewer === "pdf";
 }

@@ -21,6 +21,12 @@ export type CommGraphEvent = EpicCommunicationGraphEvent & {
    * People see the rows by capture time.
    */
   readonly ingestVersion?: number;
+  /**
+   * The team environment whose feed the row is from, `null` for the person's
+   * own. Each feed counts its versions by itself. Absent where nobody compares
+   * the rows of two feeds.
+   */
+  readonly environmentId?: string | null;
   /** Backlog rows render normally but never drive a live arrival pulse. */
   readonly historicalUpload?: boolean;
   /** The page omitted text and origin. An opened panel can ask for them. */

@@ -27,12 +27,15 @@ import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
-import type {
-  MoveCloudEnvironmentSnapshot,
-  MoveDirection,
-  MoveOperation,
-  MoveRow,
-  MoveStoredTeamSource,
+import {
+  type MoveCloudEnvironmentSnapshot,
+  type MoveDirection,
+  moveOperationSchema,
+  type MoveRow,
+  type MoveStoredTeamSource,
+  type MoveSkills,
+  MOVE_ROW_CATEGORIES,
+  MOVE_ROW_SETTING_KINDS,
 } from "@traycer/protocol/environment/move-plan";
 import type { HostEffectiveSettingsSnapshot } from "@traycer/protocol/host/environment/effective-settings-contracts";
 import type { EnvironmentMovePersonalProfile } from "@traycer/protocol/host/environment/move-contracts";
@@ -103,6 +106,8 @@ import {
   TEST_TEAM_B_ID,
   TEST_USER_ID,
 } from "./one-plan-move-test-fixtures";
+import { reviewCells } from "./move-review-cells";
+import olderPlan from "./move-plan-before-choices.json";
 
 const OTHER_HOST_ID = "9f0c2a4e-5b1d-4c3e-9a7f-1e2d3c4b5a61";
 const OTHER_ACCEPTANCE_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -256,7 +261,6 @@ interface ServedPlan {
   readonly planHash: string;
   readonly sharingGeneration: number;
   readonly rows: readonly MoveRow[];
-  readonly operations: readonly MoveOperation[];
 }
 
 interface E2eHarness {
@@ -317,6 +321,8 @@ function handleE2eMovePlan(
     readonly destSnapshot: MoveCloudEnvironmentSnapshot | null;
     readonly storedSourceTeamSnapshot: MoveStoredTeamSource | null;
     readonly plansServed: ServedPlan[];
+    readonly providerConnectorKeys: ReadonlySet<string> | undefined;
+    readonly skills: MoveSkills;
   },
 ) {
   const body = rawBody as {
@@ -347,14 +353,14 @@ function handleE2eMovePlan(
     storedSourceTeamSnapshot: ctx.storedSourceTeamSnapshot,
     isThisHost: body.isThisHost,
     sourceOnline: true,
-    skills: { before: [], after: [] },
+    providerConnectorKeys: ctx.providerConnectorKeys,
+    skills: ctx.skills,
   });
   ctx.plansServed.push({
     planId: built.response.planId,
     planHash: built.response.planHash,
     sharingGeneration: built.response.sharingGeneration,
     rows: built.response.rows,
-    operations: built.operations,
   });
   return jsonEnvironmentAnswer(built.response);
 }
@@ -401,6 +407,8 @@ function handleE2eMoveAcceptance(
 
 function mountE2eDialog(input: {
   readonly strictMode?: boolean;
+  readonly providerConnectorKeys?: ReadonlySet<string>;
+  readonly skills?: MoveSkills | undefined;
   readonly initialSnapshot: HostEffectiveSettingsSnapshot;
   readonly destSnapshot: MoveCloudEnvironmentSnapshot | null;
   readonly storedSourceTeamSnapshot: MoveStoredTeamSource | null;
@@ -529,6 +537,8 @@ function mountE2eDialog(input: {
             destSnapshot: input.destSnapshot,
             storedSourceTeamSnapshot: input.storedSourceTeamSnapshot,
             plansServed,
+            providerConnectorKeys: input.providerConnectorKeys,
+            skills: input.skills ?? { before: [], after: [] },
           });
         }
         const listed = listedHosts(request.url, input.hostsByEnvironmentId);
@@ -932,20 +942,19 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(harness.planCalls).toEqual([]);
   });
 
-  it("One-Plan Invariant E2E: renders only server plan rows, sends planHash (no operations) to accept+execute, and post-move snapshot matches every after row with zero drift", async () => {
-    const customPath = "/usr/local/bin/codex-custom";
+  it("reviews an older server response, sends its hash without operations and matches every after row", async () => {
     const initialSnapshot = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,
       hostOs: "macos",
       bindingKind: "local",
       environmentId: null,
       teamId: null,
-      detectedPathVersions: { [customPath]: "0.9.1" },
+      detectedPathVersions: {},
       declarative: {
         providerEnabled: { claude: true, codex: true, antigravity: true },
         cliSelections: {
           claude: { selection: "bundled", path: null, pinnedVersion: "1.5.0" },
-          codex: { selection: "custom", path: customPath, pinnedVersion: null },
+          codex: { selection: "bundled", path: null, pinnedVersion: "0.9.1" },
         },
         autoJudge: { claude: "provider" },
         providerOptions: { claude: { nativeMemory: true } },
@@ -1006,7 +1015,11 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       ],
     });
 
+    // The response and private operations were captured together from the
+    // pre-choice planner (e0cd6a6f08). Only the response crosses the wire.
+    const served = olderPlan.response;
     const harness = mountE2eDialog({
+      planResponder: () => ({ status: 200, body: served }),
       initialSnapshot,
       destSnapshot,
       storedSourceTeamSnapshot: null,
@@ -1030,61 +1043,35 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     });
 
     const body = await screen.findByTestId("one-plan-move-review-body");
-    expect(harness.plansServed).toHaveLength(1);
-    const served = harness.plansServed.at(0);
-    if (served === undefined) throw new Error("Expected a served plan");
+    expect(harness.planCalls).toEqual([
+      { direction: "local_to_personal", sourceEnvironmentId: null },
+    ]);
 
-    // Compare every cell in order so duplicate rows and misplaced values fail.
-    // This plan moves one variable, shell and connector.
-    const rows = (category: MoveRow["category"]) =>
-      served.rows.filter((row) => row.category === category);
-    const rendered = within(body)
-      .getAllByTestId(/^one-plan-move-section-/u)
-      .map((section) => [
-        section.dataset.testid,
-        ...Array.from(
-          section.querySelectorAll("span"),
-          (cell) => cell.textContent,
-        ),
-      ]);
-    expect(rendered).toEqual([
+    expect(reviewCells(body)).toEqual([
       [
-        "one-plan-move-section-replaced",
-        "Setting",
-        "Current",
-        "After move",
-        ...rows("replaced").flatMap((row) =>
-          [
-            row.label,
-            row.before,
-            row.beforeDetail,
-            row.after,
-            row.afterDetail,
-          ].filter((cell) => cell !== null),
-        ),
+        "Changes to Personal's settings",
+        ["Setting", "Now", "After the move"],
+        ["OVERRIDDEN_VAR", "old-local-value", "personal-authoritative"],
+        ["Claude Code CLI", "Managed · 1.5.0", "Managed"],
+        [
+          "Claude Code · Permissions",
+          "Claude Code's classifier",
+          "Traycer's judge",
+        ],
+        ["Claude Code · CLI options", "Memory On", "Default"],
+        ["Codex CLI", "Managed · 0.9.1", "Managed · 1.2.0"],
+      ],
+      ["From Personal", ["Variables", "PERSONAL_GAIN"]],
+      [
+        "Shared with your computers in Personal",
+        ["Variables", "MOVING_VAR"],
+        ["Shell", "/bin/zsh -l"],
+        ["Connectors", "docs"],
       ],
       [
-        "one-plan-move-section-gain",
-        "From Personal · 1",
-        ...rows("gain").map((row) => row.label),
-      ],
-      [
-        "one-plan-move-section-stay",
-        "1 connector",
-        ...rows("stay").map((row) => row.label),
-      ],
-      [
-        "one-plan-move-section-move",
-        ...rows("move").flatMap((row) =>
-          row.settingKind === "shell"
-            ? [row.label]
-            : [`1 ${row.settingKind}`, row.label],
-        ),
-      ],
-      [
-        "one-plan-move-section-same",
-        "Already the same · 1",
-        ...rows("same").map((row) => row.label),
+        "Stays the same on this Mac",
+        ["Claude Code", "Connectors: host-only-mcp"],
+        ["Variables", "SHARED_KEEP"],
       ],
     ]);
 
@@ -1100,6 +1087,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       direction: "local_to_personal",
       profileMode: null,
     });
+    expect(harness.acceptanceRequests[0]?.keyChoices).toBeUndefined();
     expect(
       Object.hasOwn(harness.acceptanceRequests[0] ?? {}, "operations"),
     ).toBe(false);
@@ -1122,16 +1110,20 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     const postMove = applyPlanOperationsToEffectiveSnapshot({
       sourceDeclarative: initialSnapshot.declarative,
       destSnapshot,
-      operations: served.operations,
+      operations: olderPlan.operations.map((op) =>
+        moveOperationSchema.parse(op),
+      ),
       hostOs: "macos",
     });
     expect(postMove.boundTargetKind).toBe("personal");
     expect(postMove.boundEnvironmentId).toBe(TEST_PERSONAL_ENV_ID);
-    expect(postMove.declarative.cliSelections.codex).toEqual({
-      selection: "bundled",
-      path: null,
-      pinnedVersion: "1.2.0",
+    expect(postMove.declarative.cliSelections).toEqual({
+      claude: { selection: "bundled", path: null, pinnedVersion: null },
+      codex: { selection: "bundled", path: null, pinnedVersion: "1.2.0" },
     });
+    // No provider overrides means Traycer's judge and default CLI options.
+    expect(postMove.declarative.autoJudge).toEqual({});
+    expect(postMove.declarative.providerOptions).toEqual({});
     expect(postMove.declarative.variables).toEqual({
       SHARED_KEEP: "same-value",
       OVERRIDDEN_VAR: "personal-authoritative",
@@ -1158,17 +1150,13 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
           hostName: TEST_HOST_NAME,
         },
         tab: "overview",
-        providerId: null,
-        segment: null,
-        focusKey: null,
         returnTo: null,
-        hostFilter: null,
-        hostFilterLabel: null,
       },
     ]);
   });
 
   it("recomputes and reshows with inline banner on authn 409 E_MOVE_PLAN_STALE, then confirms with fresh attemptId", async () => {
+    const providerEnvOverrides = { claude: { REGION: "studio" } };
     const firstSnapshot = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,
       hostOs: "macos",
@@ -1176,7 +1164,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       environmentId: null,
       teamId: null,
       detectedPathVersions: {},
-      declarative: { variables: { FIRST_VAR: "one" } },
+      declarative: { providerEnvOverrides, variables: { FIRST_VAR: "one" } },
     });
     const updatedSnapshot = makeEffectiveSnapshot({
       hostId: TEST_HOST_ID,
@@ -1186,13 +1174,34 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       teamId: null,
       detectedPathVersions: {},
       declarative: {
-        variables: { FIRST_VAR: "one", SECOND_VAR: "added-concurrently" },
+        providerEnvOverrides,
+        variables: {
+          FIRST_VAR: "changed-concurrently",
+          SECOND_VAR: "added-concurrently",
+        },
       },
+    });
+    const personal = makeCloudSnapshot({
+      hostCount: 0,
+      items: [
+        {
+          kind: "env_override",
+          key: "claude:REGION",
+          os: "any",
+          value: { value: "personal" },
+        },
+        {
+          kind: "variable",
+          key: "FIRST_VAR",
+          os: "any",
+          value: { value: "personal-value" },
+        },
+      ],
     });
 
     const harness = mountE2eDialog({
       initialSnapshot: firstSnapshot,
-      destSnapshot: makeCloudSnapshot({ hostCount: 0 }),
+      destSnapshot: personal,
       storedSourceTeamSnapshot: null,
       environments: [personalDescriptor(0)],
       registeredOwner: undefined,
@@ -1221,7 +1230,18 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       to: { kind: "personal" },
     });
 
-    await screen.findByText("FIRST_VAR");
+    const firstChoice = within(
+      await screen.findByRole("radiogroup", { name: "FIRST_VAR" }),
+    );
+    fireEvent.click(
+      firstChoice.getByRole("radio", { name: /Keep this Mac's/u }),
+    );
+    const region = () =>
+      within(screen.getByRole("radiogroup", { name: /REGION/u })).getByRole(
+        "radio",
+        { name: /Keep this Mac's/u },
+      );
+    fireEvent.click(region());
     fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
     const failure = await screen.findByTestId("one-plan-move-plan-error");
     expect(failure.classList).toContain("border-destructive/30");
@@ -1229,6 +1249,10 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(failure.classList).toContain("text-destructive");
     expect(screen.queryByTestId("one-plan-move-confirm")).toBeNull();
     expect(harness.acceptanceRequests).toHaveLength(1);
+    expect(harness.acceptanceRequests[0]?.keyChoices).toEqual([
+      { key: "keep:replaced:var:FIRST_VAR", choice: "stays" },
+      { key: "keep:replaced:penv:claude::REGION", choice: "stays" },
+    ]);
     expect(harness.executeRequests).toHaveLength(0);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 
@@ -1243,7 +1267,14 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(harness.executeRequests).toEqual([]);
     expect(useOnePlanMoveStore.getState().request).not.toBeNull();
     expect(harness.plansServed).toHaveLength(2);
+    const refreshedChoice = within(
+      screen.getByRole("radiogroup", { name: "FIRST_VAR" }),
+    );
+    expect(
+      refreshedChoice.getByRole("radio", { name: /Use Personal's/u }),
+    ).toHaveProperty("checked", true);
 
+    expect(region()).toHaveProperty("checked", true);
     fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
     await waitFor(() =>
       expect(useOnePlanMoveStore.getState().request).toBeNull(),
@@ -1253,6 +1284,9 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
     expect(harness.acceptanceRequests[1]?.expectedPlanHash).toBe(
       harness.plansServed[1]?.planHash,
     );
+    expect(harness.acceptanceRequests[1]?.keyChoices).toEqual([
+      { key: "keep:replaced:penv:claude::REGION", choice: "stays" },
+    ]);
     expect(harness.acceptanceRequests[1]?.attemptId).not.toBe(
       harness.acceptanceRequests[0]?.attemptId,
     );
@@ -1301,6 +1335,592 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
       "personal_to_local",
     ]);
     expect(screen.queryByText("The settings request was refused.")).toBeNull();
+  });
+
+  it("masks both secret alternatives in the real move dialog and defaults to Personal", async () => {
+    const localSecret = "local-secret-value-123";
+    const personalSecret = "personal-secret-value-456";
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      teamId: null,
+      detectedPathVersions: {},
+      declarative: {
+        variables: { OPENAI_API_KEY: localSecret },
+        modelProviders: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "openai",
+            sourceKind: "env",
+            origin: "local_native",
+            hidden: false,
+          },
+        ],
+        providerEnvOverrides: { claude: { SERVICE_TOKEN: null } },
+      },
+    });
+    const personal = makeCloudSnapshot({
+      hostCount: 0,
+      items: [
+        {
+          kind: "variable",
+          key: "OPENAI_API_KEY",
+          os: "any",
+          value: { value: personalSecret },
+        },
+        {
+          kind: "env_override",
+          key: "claude:SERVICE_TOKEN",
+          os: "any",
+          value: { value: "personal-only-456" },
+        },
+      ],
+    });
+    const harness = mountE2eDialog({
+      initialSnapshot: snapshot,
+      destSnapshot: personal,
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(0)],
+      registeredOwner: undefined,
+      manifest: fullHostManifest(),
+      acceptanceResponder: () => null,
+      executeResponder: (_attempt, request) => ({
+        outcome: "completed",
+        newEnvironmentId: request.targetEnvironmentId,
+        newSharingGeneration: 3,
+        profileResults: [],
+      }),
+      extraHostHandlers: {},
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "local", to: { kind: "personal" } });
+
+    const group = within(
+      await screen.findByRole("radiogroup", { name: "OPENAI_API_KEY" }),
+    );
+    expect(
+      group.getByRole("radio", { name: /Use Personal's/u }),
+    ).toHaveProperty("checked", true);
+    expect(
+      group.getByRole("radio", { name: /Keep this Mac's/u }),
+    ).toHaveProperty("checked", false);
+    expect(group.getAllByText("•••", { exact: true })).toHaveLength(2);
+    const table = within(screen.getByRole("table"));
+    expect(
+      table.getByRole("rowheader", { name: "Claude Code · SERVICE_TOKEN" }),
+    ).toBeTruthy();
+    expect(table.getByText("Unset")).toBeTruthy();
+    expect(table.getByText("•••")).toBeTruthy();
+    expect(screen.getAllByRole("radiogroup")).toHaveLength(1);
+    expect(screen.queryByText("personal-only-456")).toBeNull();
+    expect(screen.queryByText(localSecret)).toBeNull();
+    expect(screen.queryByText(personalSecret)).toBeNull();
+    const connection = () =>
+      within(screen.getByTestId("one-plan-move-section-stay")).getByRole(
+        "listitem",
+      ).textContent;
+    expect(connection()).toBe("OpenAI");
+    fireEvent.click(group.getByRole("radio", { name: /Keep this Mac's/u }));
+    expect(connection()).toBe("Connected to OpenAI");
+    fireEvent.click(group.getByRole("radio", { name: /Use Personal's/u }));
+    expect(connection()).toBe("OpenAI");
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+    await waitFor(() =>
+      expect(useOnePlanMoveStore.getState().request).toBeNull(),
+    );
+    expect(harness.acceptanceRequests).toHaveLength(1);
+    expect(harness.acceptanceRequests[0]?.keyChoices).toBeUndefined();
+  });
+
+  it("defaults a null Personal variable to Unset while letting the computer value be chosen", async () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      teamId: null,
+      detectedPathVersions: {},
+      declarative: { variables: { MOVE_VALUE: "computer-value" } },
+    });
+    const personal = makeCloudSnapshot({
+      hostCount: 0,
+      items: [
+        {
+          kind: "variable",
+          key: "MOVE_VALUE",
+          os: "any",
+          value: { value: null },
+        },
+      ],
+    });
+    const harness = mountE2eDialog({
+      initialSnapshot: snapshot,
+      destSnapshot: personal,
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(0)],
+      registeredOwner: undefined,
+      manifest: fullHostManifest(),
+      acceptanceResponder: () => null,
+      executeResponder: (_attempt, request) => ({
+        outcome: "completed",
+        newEnvironmentId: request.targetEnvironmentId,
+        newSharingGeneration: 3,
+        profileResults: [],
+      }),
+      extraHostHandlers: {},
+    });
+
+    openFor({ hostId: TEST_HOST_ID, from: "local", to: { kind: "personal" } });
+
+    const group = within(
+      await screen.findByRole("radiogroup", { name: "MOVE_VALUE" }),
+    );
+    expect(
+      group.getByRole("radio", { name: /Use Personal's\s*Unset/u }),
+    ).toHaveProperty("checked", true);
+    const computerChoice = group.getByRole("radio", {
+      name: /Keep this Mac's\s*computer-value/u,
+    });
+    expect(computerChoice).toHaveProperty("checked", false);
+
+    fireEvent.click(computerChoice);
+    expect(computerChoice).toHaveProperty("checked", true);
+    fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+    await waitFor(() =>
+      expect(useOnePlanMoveStore.getState().request).toBeNull(),
+    );
+    expect(harness.acceptanceRequests[0]?.keyChoices).toEqual([
+      { key: "keep:replaced:var:MOVE_VALUE", choice: "stays" },
+    ]);
+  });
+
+  it.each([
+    { team: false, keep: true, old: false },
+    { team: false, keep: false, old: false },
+    { team: true, keep: true, old: false },
+    { team: true, keep: false, old: true },
+  ])(
+    "reviews OpenCode replacement team=$team keep=$keep old=$old",
+    async ({ team, keep, old }) => {
+      const snapshot = makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: team ? "personal" : "local",
+        environmentId: team ? TEST_PERSONAL_ENV_ID : null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {
+          modelProviders: [
+            {
+              harnessId: "opencode",
+              modelProviderId: "openai",
+              sourceKind: "api_key",
+              origin: "local_native",
+              hidden: false,
+            },
+          ],
+        },
+      });
+      if (!old) snapshot.telemetry.openCodeKeyWitness = "a".repeat(64);
+      const dest = makeCloudSnapshot({
+        ...(team
+          ? {
+              kind: "team" as const,
+              environmentId: TEST_TEAM_A_ENV_ID,
+              label: "Alpha",
+              teamId: TEST_TEAM_A_ID,
+            }
+          : {}),
+        modelProviderKeys: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "openai",
+            sourceKind: "api_key",
+          },
+        ],
+      });
+      const harness = mountE2eDialog({
+        initialSnapshot: snapshot,
+        destSnapshot: dest,
+        storedSourceTeamSnapshot: null,
+        environments: team
+          ? [
+              personalDescriptor(1),
+              makeEnvironmentDescriptor({
+                environmentId: TEST_TEAM_A_ENV_ID,
+                ownerId: TEST_TEAM_A_ID,
+                label: "Alpha",
+              }),
+            ]
+          : [personalDescriptor(0)],
+        registeredOwner: undefined,
+        manifest: fullHostManifest(),
+        acceptanceResponder: () => null,
+        executeResponder: (_attempt, request) => ({
+          outcome: "completed",
+          newEnvironmentId: request.targetEnvironmentId,
+          newSharingGeneration: 3,
+          profileResults: [],
+        }),
+        extraHostHandlers: {},
+      });
+
+      if (team) {
+        useSettingsEnvironmentPickStore
+          .getState()
+          .setPick({ kind: "personal" });
+        openFor({
+          hostId: TEST_HOST_ID,
+          from: "personal",
+          to: { kind: "team", teamId: TEST_TEAM_A_ID },
+        });
+      } else
+        openFor({
+          hostId: TEST_HOST_ID,
+          from: "local",
+          to: { kind: "personal" },
+        });
+      if (old) {
+        expect(
+          await screen.findByText(
+            /Alpha's key will replace this computer's key/,
+          ),
+        ).toBeTruthy();
+        expect(
+          screen.queryByRole("radiogroup", { name: "OpenAI key in OpenCode" }),
+        ).toBeNull();
+        fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+        await waitFor(() => expect(harness.executeRequests).toHaveLength(1));
+        expect(harness.acceptanceRequests[0]?.keyChoices).toBeUndefined();
+        return;
+      }
+
+      const group = within(
+        await screen.findByRole("radiogroup", {
+          name: "OpenAI key in OpenCode",
+        }),
+      );
+      expect(
+        group.getByRole("radio", {
+          name: team ? /Use Alpha's key/u : /Use Personal's key/u,
+        }),
+      ).toHaveProperty("checked", true);
+      const computerChoice = group.getByRole("radio", {
+        name: /Keep this Mac's/u,
+      });
+      expect(computerChoice).toHaveProperty("checked", false);
+
+      if (keep) fireEvent.click(computerChoice);
+      fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
+      await waitFor(() =>
+        expect(useOnePlanMoveStore.getState().request).toBeNull(),
+      );
+      expect(harness.acceptanceRequests[0]?.keyChoices).toEqual([
+        {
+          key:
+            (keep ? "keep:" : "keep:shared:") +
+            "replaced:model-key:opencode::openai",
+          choice: "stays",
+        },
+      ]);
+    },
+  );
+
+  it("separates lost Personal connectors and keys from connectors in the provider’s own setup", async () => {
+    const snapshot = makeEffectiveSnapshot({
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      bindingKind: "personal",
+      environmentId: TEST_PERSONAL_ENV_ID,
+      teamId: null,
+      detectedPathVersions: {},
+      nativeMcpServers: { codex: { "computer-use": false, node_repl: true } },
+      declarative: {
+        modelProviders: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "openai",
+            origin: "traycer_cloud",
+            sourceKind: "api_key",
+            hidden: false,
+          },
+        ],
+        mcpServers: [
+          ...["GitHub", "internal-docs", "computer-use"].map((name) => ({
+            scope: "machine_only" as const,
+            harnessId: "codex",
+            sourceLabel: "host_override",
+            name,
+            transport: "stdio" as const,
+            command: name,
+            enabled: true,
+          })),
+          ...["shared-removed", "computer-use"].map((name) => ({
+            scope: "environment" as const,
+            name,
+            transport: "stdio" as const,
+            command: name,
+            enabledByHarness: { codex: true },
+          })),
+          {
+            scope: "machine_only",
+            harnessId: "claude",
+            sourceLabel: "host_override",
+            name: "unknown-switch",
+            transport: "stdio",
+            command: "example",
+            enabled: false,
+          },
+        ],
+      },
+    });
+    mountE2eDialog({
+      initialSnapshot: snapshot,
+      providerConnectorKeys: new Set(["claude:unknown-switch"]),
+      destSnapshot: null,
+      storedSourceTeamSnapshot: null,
+      environments: [personalDescriptor(1)],
+      registeredOwner: undefined,
+      manifest: fullHostManifest(),
+      acceptanceResponder: () => null,
+      executeResponder: null,
+      extraHostHandlers: {},
+    });
+    openFor({ hostId: TEST_HOST_ID, from: "personal", to: { kind: "local" } });
+    expect(
+      reviewCells(await screen.findByTestId("one-plan-move-review-body")),
+    ).toEqual([
+      [
+        "Removed from this Mac",
+        ["Codex", "Connectors: GitHub, internal-docs"],
+        ["OpenCode", "OpenAI"],
+        ["Connectors", "shared-removed"],
+      ],
+      [
+        "Kept on this Mac",
+        ["Claude Code", "Connectors: unknown-switch"],
+        ["Codex", "Connectors: node_repl, computer-use (off)"],
+      ],
+    ]);
+    expect(
+      screen.queryByText(`${TEST_HOST_NAME} keeps what it uses now.`),
+    ).toBeNull();
+  });
+
+  it("draws every protocol row category and setting kind from the reviewed plan", async () => {
+    const rows: MoveRow[] = [];
+    const review = async (
+      snapshot: HostEffectiveSettingsSnapshot,
+      destSnapshot: MoveCloudEnvironmentSnapshot | null,
+    ) => {
+      const from = snapshot.bindingKind;
+      const team = from === "team";
+      const harness = mountE2eDialog({
+        initialSnapshot: snapshot,
+        destSnapshot,
+        storedSourceTeamSnapshot: null,
+        environments: [
+          personalDescriptor(0),
+          makeEnvironmentDescriptor({
+            environmentId: TEST_TEAM_A_ENV_ID,
+            ownerId: TEST_TEAM_A_ID,
+            label: "Alpha",
+          }),
+        ],
+        registeredOwner: team
+          ? { kind: "team", id: TEST_TEAM_A_ID, name: "Alpha" }
+          : undefined,
+        skills: team
+          ? { before: [{ key: "store:team", name: "team-review" }], after: [] }
+          : undefined,
+        manifest: fullHostManifest(),
+        acceptanceResponder: () => null,
+        executeResponder: null,
+        extraHostHandlers: {},
+      });
+      openFor({
+        hostId: TEST_HOST_ID,
+        from,
+        to: destSnapshot === null ? { kind: "local" } : { kind: "personal" },
+      });
+      const body = await screen.findByTestId("one-plan-move-review-body");
+      rows.push(...harness.plansServed[0].rows);
+      const cells = reviewCells(body);
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      cleanup();
+      return cells;
+    };
+    const base = {
+      hostId: TEST_HOST_ID,
+      hostOs: "macos",
+      detectedPathVersions: {},
+      teamId: null,
+    } as const;
+    const local = makeEffectiveSnapshot({
+      ...base,
+      bindingKind: "local",
+      environmentId: null,
+      declarative: {
+        providerEnabled: {
+          claude: true,
+          codex: true,
+          antigravity: true,
+          opencode: true,
+        },
+        providerAccounts: [
+          { harnessId: "claude", label: "Work", shared: false },
+        ],
+        cliSelections: {
+          codex: { selection: "path", path: null, pinnedVersion: null },
+        },
+        autoJudge: { claude: "provider" },
+        providerOptions: { claude: { nativeMemory: true } },
+        providerEnvOverrides: { claude: { REGION: "west", TOKEN: null } },
+        variables: { LANG: "en", EDITOR: "vim" },
+        shell: { path: "/bin/zsh", args: [] },
+        mcpServers: [
+          {
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "archive",
+            enabled: false,
+            transport: "stdio",
+            command: "example",
+            sourceLabel: "native_config",
+          },
+          {
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "docs",
+            enabled: true,
+            transport: "stdio",
+            command: "example",
+            sourceLabel: "native_config",
+          },
+          {
+            scope: "environment",
+            name: "wiki",
+            transport: "http",
+            url: "https://wiki.example",
+            enabledByHarness: { claude: true, codex: false },
+          },
+        ],
+        modelProviders: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "openai",
+            origin: "local_native",
+            hidden: false,
+            sourceKind: "oauth",
+          },
+          {
+            harnessId: "opencode",
+            modelProviderId: "example",
+            origin: "traycer_cloud",
+            hidden: false,
+            sourceKind: "config",
+          },
+        ],
+      },
+    });
+    expect(
+      await review(
+        local,
+        makeCloudSnapshot({
+          items: [
+            {
+              kind: "variable",
+              key: "LANG",
+              os: "any",
+              value: { value: "en" },
+            },
+            {
+              kind: "variable",
+              key: "EDITOR",
+              os: "any",
+              value: { value: "code" },
+            },
+            {
+              kind: "variable",
+              key: "PAGER",
+              os: "any",
+              value: { value: "less" },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      ["Different in Personal", ["EDITOR", "code", "vim"]],
+      ["From Personal", ["Variables", "PAGER"]],
+      [
+        "Shared with your computers in Personal",
+        [
+          "Claude Code",
+          "Account: Work",
+          "Permissions · Claude Code's classifier",
+          "CLI options · Memory On",
+          "REGION",
+        ],
+        ["OpenCode", "Turned on", "example"],
+        ["Shell", "/bin/zsh"],
+        ["Connectors", "wiki (off for Codex)"],
+      ],
+      [
+        "Stays the same on this Mac",
+        ["Claude Code", "TOKEN stays cleared"],
+        [
+          "Codex",
+          "Uses the Codex installed on this Mac",
+          "Connectors: docs, archive (off)",
+        ],
+        ["OpenCode", "Connected to OpenAI"],
+        ["Variables", "LANG"],
+      ],
+    ]);
+    expect(
+      await review(
+        makeEffectiveSnapshot({
+          ...base,
+          bindingKind: "personal",
+          environmentId: TEST_PERSONAL_ENV_ID,
+          declarative: {
+            cliSelections: {
+              codex: { selection: "path", path: null, pinnedVersion: null },
+            },
+          },
+        }),
+        null,
+      ),
+    ).toEqual([
+      ["Kept on this Mac", ["Codex", "Uses the Codex installed on this Mac"]],
+    ]);
+    expect(
+      await review(
+        makeEffectiveSnapshot({
+          ...base,
+          bindingKind: "team",
+          teamId: TEST_TEAM_A_ID,
+          environmentId: TEST_TEAM_A_ENV_ID,
+          declarative: { variables: { LANG: "en" } },
+        }),
+        null,
+      ),
+    ).toEqual([
+      ["Who can reach this computer", "Members of Alpha→Only you"],
+      [
+        "Removed from this Mac",
+        ["Variables", "LANG"],
+        ["Skills", "team-review"],
+      ],
+    ]);
+    expect(new Set(rows.map((row) => row.category))).toEqual(
+      new Set(MOVE_ROW_CATEGORIES),
+    );
+    expect(new Set(rows.map((row) => row.settingKind))).toEqual(
+      new Set(MOVE_ROW_SETTING_KINDS),
+    );
   });
 
   it("loads the plan from the team the computer is on, with the changed-plan banner", async () => {
@@ -3068,7 +3688,7 @@ describe("<OnePlanMoveDialog /> one-plan invariant, staleness, handoffs, and leg
         to: { kind: "personal" },
       });
       await screen.findByTestId("one-plan-move-confirm");
-      expect(screen.getByText(/^6 settings move/)).toBeTruthy();
+      expect(screen.getByText("V1, V2, V3 and 3 more")).toBeTruthy();
       fireEvent.click(screen.getByTestId("one-plan-move-confirm"));
 
       await waitFor(() =>

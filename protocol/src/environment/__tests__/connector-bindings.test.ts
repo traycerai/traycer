@@ -366,6 +366,35 @@ describe("what each bot listens to, on the usage answer", () => {
     ).toBe(false);
   });
 
+  it("distinguishes unknown, never active and active bots in one answer", () => {
+    const at = "2026-12-12T08:30:00+02:00";
+    const written = answer({
+      ...row,
+      total: 3,
+      bots: [
+        bot,
+        { ...bot, botChatId: "new", activity: { lastAt: null, addedAt: at } },
+        {
+          ...bot,
+          botChatId: "active",
+          activity: { lastAt: at, addedAt: null },
+        },
+      ],
+    });
+    expect(connectorUsageResponseSchema.parse(written)).toEqual(written);
+    for (const activity of [
+      { lastAt: at },
+      { addedAt: null, lastAt: "yesterday" },
+      { lastAt: null, addedAt: null, extra: true },
+    ]) {
+      expect(
+        connectorUsageResponseSchema.safeParse(
+          answer({ ...row, bots: [{ ...bot, activity }] }),
+        ).success,
+      ).toBe(false);
+    }
+  });
+
   it("keeps a bot with no event yet apart from a bot that wasn't asked about", () => {
     const [before, unasked] = [{ ...bot, lastEvent: null }, bot].map(
       (listed) =>
@@ -405,6 +434,7 @@ describe("what each bot listens to, on the usage answer", () => {
       { ...row, moreBots: true },
       { ...row, bots: [{ ...bot, canEdit: true }] },
       { ...row, bots: [{ ...bot, paused: true }] },
+      { ...row, bots: [{ ...bot, activity: { lastAt: null, addedAt: null } }] },
     ]) {
       expect(
         connectorUsageResponseSchema.safeParse(answer(later)).success,

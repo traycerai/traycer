@@ -1,7 +1,12 @@
+import {
+  sentLandingSchema,
+  type SentLanding,
+} from "@traycer-clients/shared/landing-send-operations";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 
 /** Evidence identifying the source, never authority to remove or issue. */
 export interface PendingLandingSourceRef {
+  readonly sentLanding?: SentLanding;
   readonly draftId: string;
   readonly windowId: string;
   readonly ownershipEpoch: string | null;
@@ -38,7 +43,8 @@ export function parsePendingLandingSourceRef(
 ): PendingLandingSourceRef | null {
   if (
     !isFieldRecord(value) ||
-    Object.keys(value).length !== 4 ||
+    Object.keys(value).length !==
+      (Object.hasOwn(value, "sentLanding") ? 5 : 4) ||
     !SOURCE_KEYS.every((key) => Object.hasOwn(value, key))
   )
     return null;
@@ -52,7 +58,10 @@ export function parsePendingLandingSourceRef(
     clearRevision < 0
   )
     return null;
-  return { draftId, windowId, ownershipEpoch, clearRevision };
+  const source = { draftId, windowId, ownershipEpoch, clearRevision };
+  if (!Object.hasOwn(value, "sentLanding")) return source;
+  const parsed = sentLandingSchema.safeParse(value.sentLanding);
+  return parsed.success ? { ...source, sentLanding: parsed.data } : null;
 }
 
 function isBoundedId(value: unknown): value is string {

@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -6,6 +7,7 @@ import {
   parseWindowsWmiCreationDate,
 } from "@traycer/protocol/host/lifecycle";
 import {
+  getPublishedProcessIdentityVerdict,
   matchLiveProcessStartIdentity,
   readProcessStartIdentity,
 } from "../process-identity";
@@ -305,5 +307,30 @@ describe.skipIf(process.platform !== "win32")(
       // as `different` against every later exact read of the same process.
       expect(readProcessStartIdentity(candidate.pid)).toBeNull();
     }, 85_000);
+
+    it("checks a live child's published creation stamp and detects its exit", async () => {
+      const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], {
+        stdio: ["pipe", "ignore", "ignore"],
+        windowsHide: true,
+      });
+      await once(child, "spawn");
+      const pid = child.pid;
+      if (pid === undefined) throw new Error("child did not get a pid");
+      const exited = once(child, "exit");
+      const stamp = readProcessStartIdentity(pid);
+      try {
+        expect(await getPublishedProcessIdentityVerdict(pid, stamp)).toBe(
+          "current",
+        );
+        const wrong = tokenFromUtcMicros(1_700_000_000_000_000, "0");
+        expect(await getPublishedProcessIdentityVerdict(pid, wrong)).toBe(
+          "mismatch",
+        );
+      } finally {
+        child.stdin.end();
+        await exited;
+      }
+      expect(await getPublishedProcessIdentityVerdict(pid, stamp)).toBe("dead");
+    }, 45_000);
   },
 );

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { typed } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { heldComposerDraftKeyPrefix } from "@/lib/persist";
@@ -87,6 +87,25 @@ it("joins what two windows left, in the order it was written, and passes over wh
     ...(typed("written first").content ?? []),
     ...(typed("written second").content ?? []),
   ]);
+});
+
+it("retains held text when its replacement write throws", () => {
+  holdComposerDraft(
+    CHAT,
+    { content: typed("held words"), selection: null },
+    typed("saved"),
+  );
+  const write = vi
+    .spyOn(useComposerDraftStore.getState(), "setSnapshot")
+    .mockImplementationOnce(() => {
+      throw new Error("write failed");
+    });
+  try {
+    expect(() => storeHeldComposerDraft(CHAT, HOST)).toThrow("write failed");
+  } finally {
+    write.mockRestore();
+  }
+  expect(heldComposerDraft(CHAT)?.content).toEqual(typed("held words"));
 });
 
 it("is the text of the account that wrote it", () => {
