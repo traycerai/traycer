@@ -71,6 +71,7 @@ export class SandboxStartObservation {
       this.directory,
     );
     const stopConnection = observeConnectionTiming(hostId, this.origin, data);
+    this.entry(directory.findById(hostId));
     const changes = directory.onChange((entries) =>
       this.entry(entries.find((e) => e.hostId === hostId) ?? null),
     );

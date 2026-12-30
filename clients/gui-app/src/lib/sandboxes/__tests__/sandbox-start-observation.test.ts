@@ -2,6 +2,8 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { SandboxStartObservation } from "@/lib/sandboxes/sandbox-start-observation";
+import { sandboxHostEntry } from "./sandbox-host-directory-fixture";
+import { listingDirectory } from "./sandbox-listing-fixture";
 import {
   harness,
   NEW_HOST_ID,
@@ -81,4 +83,27 @@ it("keeps the first matching stamp and times only the one still standing", () =>
   publish(readyAgain(4));
   expect(setup.setupFor(NEW_HOST_ID)?.report?.id).toBe(SANDBOX_ID);
   expect(observation.data).toEqual(finished);
+});
+
+it("times an entry the directory can already dial at the start itself", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(1_000);
+  onTestFinished(() => {
+    vi.useRealTimers();
+    setup.resetSandboxSetupOwner();
+  });
+  const { directory } = listingDirectory(() =>
+    sandboxHostEntry(NEW_HOST_ID, null),
+  );
+  await directory.start();
+  const base = harness({}, true, 0);
+  onTestFinished(() => base.directory.dispose());
+  const observation = new SandboxStartObservation();
+  onTestFinished(() => observation.finish());
+
+  observation.begin({ ...base.deps, directory }, NEW_HOST_ID, SANDBOX_ID);
+
+  expect(observation.data).toMatchObject({ entryMs: 0, dialableMs: 0 });
+  expect(observation.data).not.toHaveProperty("rejection");
+  expect(observation.data).not.toHaveProperty("firstStampMs");
 });

@@ -3514,7 +3514,6 @@ export function useLandingComposerActions(
       const authorized = (): boolean =>
         stagedIssueCurrentAtDispatch(lifetime, true, originCurrent);
       const reportHeld = (reason: string): void => {
-        dropSandboxCreateTiming(handed.sendId);
         const shown = authorized();
         logLandingSendStop("report-held", { reason, authorized: shown });
         if (shown) toast.error("Couldn't finish sending this message.");
@@ -3585,11 +3584,18 @@ export function useLandingComposerActions(
           }
         }
       };
-      if (!placeTask()) {
-        dropSandboxCreateTiming(handed.sendId);
-        return null;
-      }
-      showNewTaskOpening(handed.sendId, tabId);
+      const openTask = (): boolean => {
+        let opened = false;
+        try {
+          if (!placeTask()) return false;
+          showNewTaskOpening(handed.sendId, tabId);
+          opened = true;
+          return true;
+        } finally {
+          if (!opened) dropSandboxCreateTiming(handed.sendId);
+        }
+      };
+      if (!openTask()) return null;
       const sourceStillGone = (): boolean =>
         desktop !== undefined &&
         desktop.consumptionState() === "consumed" &&
@@ -3673,7 +3679,6 @@ export function useLandingComposerActions(
         }
       };
       const refused = (): void => {
-        dropSandboxCreateTiming(handed.sendId);
         if (!sameAccount()) return;
         forgetCreate();
         giveBack();
@@ -3706,6 +3711,7 @@ export function useLandingComposerActions(
             if (authorized()) toast(returnedSandboxMessageLine(!reopened));
           }
         });
+      let confirmed = false;
       const landDesktopCreate = (): void => {
         if (!currentDesktopIssue()) return;
         args.onCreated?.(epicId);
@@ -3714,13 +3720,13 @@ export function useLandingComposerActions(
         if (finishLaunch === null || !sameAccount() || !handed.isCurrent())
           return;
         handed.confirm();
+        confirmed = true;
         finishLaunch();
         args.onCreated?.(epicId);
       };
       // A create the host never took or refused left no task to hold the
       // message: it goes back to the composer or Drafts.
       const returnUnissued = async (): Promise<void> => {
-        dropSandboxCreateTiming(handed.sendId);
         if (
           desktop === undefined ||
           args.stagedRecoveryCurrent?.() !== true ||
@@ -3760,6 +3766,7 @@ export function useLandingComposerActions(
             reportHeld("confirm-refused");
             return;
           }
+          confirmed = true;
           markSandboxCreate(handed.sendId, "confirmed");
           // The confirmation itself can publish a new owner.
           landDesktopCreate();
@@ -3860,10 +3867,7 @@ export function useLandingComposerActions(
           owner: args.owner,
         }).then(
           async (response) => {
-            if (!sameAccount()) {
-              dropSandboxCreateTiming(handed.sendId);
-              return;
-            }
+            if (!sameAccount()) return;
             if (epicCreateResponseUncommitted(response)) {
               logLandingSendStop("create-refused", {
                 desktop: desktop !== undefined,
@@ -3895,10 +3899,14 @@ export function useLandingComposerActions(
           },
         );
       };
-      // The source proof outlives placement but belongs to this create only.
-      if (desktop !== undefined)
-        return launch().finally(desktop.finishConfirmation);
-      void launch().catch(() => undefined);
+      // Only a confirmed Send hands its timing to the runner. Cancellation
+      // and sign-out can end the launch without reporting a held message.
+      const finish = (): void => {
+        if (!confirmed) dropSandboxCreateTiming(handed.sendId);
+        desktop?.finishConfirmation();
+      };
+      if (desktop !== undefined) return launch().finally(finish);
+      void launch().then(finish, finish);
       return null;
     },
     [

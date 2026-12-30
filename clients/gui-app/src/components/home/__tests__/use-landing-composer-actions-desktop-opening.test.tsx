@@ -20,9 +20,18 @@ import {
   installDesktopUndeliveredSends,
   resetUndeliveredSendsForTests,
 } from "@/lib/persist/undelivered-sends-port";
+import { appLogger } from "@/lib/logger";
 import { followOpeningSends } from "@/lib/sandboxes/opening-send-delivery";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { pendingSandboxSendChatId } from "@/lib/sandboxes/pending-sandbox-send";
+import {
+  beginSandboxCreateTiming,
+  finishSandboxCreateTiming,
+  markSandboxCreate,
+  sandboxTimingNow,
+  setSandboxDeliveryClockForTests,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
@@ -63,7 +72,13 @@ function desktopHandoff() {
     consumptionState: () => state,
     postConsumeCurrent: () => true,
     removeSource: () => Promise.resolve(true),
-    issueCurrent: () => true,
+    issueCurrent: () => {
+      const { sends } = usePendingSandboxSendStore.getState();
+      return (
+        Object.hasOwn(sends, SEND_ID) &&
+        sends[SEND_ID].returnRequested === undefined
+      );
+    },
     unwindBeforeConsume: () => true,
     recoverUnissued: vi.fn(() => {
       usePendingSandboxSendStore.setState({ sends: {} });
@@ -245,6 +260,8 @@ async function sendWhileCreating(
             epicConfirmed: false,
           });
           usePendingSandboxSendStore.getState().add(send);
+          // As the composer does with the hand-off it was given.
+          beginSandboxCreateTiming(SEND_ID, sandboxTimingNow());
           return {
             sendId: SEND_ID,
             desktop,
@@ -328,6 +345,100 @@ describe("a desktop Send opens the new task on its first message", () => {
       "Couldn't finish sending this message.",
     );
     expect(desktop.confirmAccepted).not.toHaveBeenCalled();
+  });
+
+  describe("a Send that stops after its source is removed keeps no create timing", () => {
+    beforeEach(() => {
+      setSandboxDeliveryClockForTests(() => 100);
+      return () => setSandboxDeliveryClockForTests(null);
+    });
+
+    /** A later run of the same send logs only what that run reached. */
+    function expectNoTimingKept(): void {
+      const info = vi.spyOn(appLogger, "info");
+      onTestFinished(() => info.mockRestore());
+      markSandboxCreate(SEND_ID, "run");
+      markSandboxCreate(SEND_ID, "issued");
+      finishSandboxCreateTiming(SEND_ID);
+      expect(info).toHaveBeenCalledExactlyOnceWith("[sandbox-create]", {
+        pendingId: SEND_ID,
+        runMs: 0,
+        issuedMs: 0,
+      });
+    }
+
+    it.for([
+      {
+        stop: "the person asked for the message back",
+        end: () => {
+          usePendingSandboxSendStore.setState(({ sends }) => ({
+            sends: {
+              [SEND_ID]: {
+                ...sends[SEND_ID],
+                returnRequested: { saveInDrafts: false, destination: null },
+              },
+            },
+          }));
+        },
+      },
+      {
+        stop: "the send was cancelled",
+        end: () => usePendingSandboxSendStore.setState({ sends: {} }),
+      },
+    ])(
+      "when $stop before the create answers that it made the task",
+      async ({ end }, { signal }) => {
+        const {
+          desktop,
+          refuse: created,
+          pressed,
+        } = await sendWhileCreating(signal, {
+          before: [],
+          after: [],
+        });
+        act(end);
+
+        await act(async () => {
+          created.resolve({ roomInfo: null });
+          await pressed.done;
+        });
+
+        expect(desktop.confirmAccepted).not.toHaveBeenCalled();
+        expectNoTimingKept();
+      },
+    );
+
+    it("when the account signs out while a create of unknown outcome is looked up", async ({
+      signal,
+    }) => {
+      const {
+        desktop,
+        refuse: created,
+        pressed,
+      } = await sendWhileCreating(signal, { before: [], after: [] });
+      const lookupAsked = deferred<void>();
+      const lookup = deferred<unknown>();
+      landingMocks.request.mockImplementation((method) => {
+        if (method !== "epic.getTaskContexts")
+          return Promise.resolve({ roomInfo: null });
+        lookupAsked.resolve();
+        return lookup.promise;
+      });
+
+      await act(async () => {
+        created.reject(new Error("connection closed"));
+        await lookupAsked.promise;
+      });
+      await act(async () => {
+        useAuthStore.getState().setSignedOut();
+        lookup.resolve({ tasks: {} });
+        await pressed.done;
+      });
+
+      expect(desktop.recoverUnissued).not.toHaveBeenCalled();
+      expect(desktop.confirmAccepted).not.toHaveBeenCalled();
+      expectNoTimingKept();
+    });
   });
 
   describe("when the host refuses the task's create", () => {
