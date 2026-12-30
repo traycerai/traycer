@@ -67,7 +67,7 @@ The permission picker in the message box sets how much the bot can do before ask
 | **Full access** | Runs commands and edits files without asking. [A few actions](#what-full-access-still-asks) still ask. |
 | **Auto** (Experimental) | Edits files without asking, except ones that decide what runs later, such as git hooks. A judge approves routine commands and asks you about risky ones. |
 
-A new conversation keeps the mode you last used on that computer. If there is none, it starts in the mode set under **New conversations start in** in [Settings › Permissions](/settings/permissions#modes), which is **Full access** unless you change it. Cursor, Amp and Hermes Agent run only in **Full access**.
+A new bot starts in the mode you last used in this Task on that computer, or else the one you last used there in any Task. A thread starts in its bot's mode. If there is no earlier mode to use, **New conversations start in** in [Settings › Permissions](/settings/permissions#modes) decides. That is **Full access** unless you change it. Cursor, Amp and Hermes Agent run only in **Full access**.
 
 A change applies to the running turn. Switching to **Full access** also approves most requests that are already waiting. A few that need your own decision stay.
 
