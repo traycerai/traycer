@@ -162,7 +162,8 @@ async function start(options: {
     openTerminal,
     draftStart,
   });
-  onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+  const unmount = holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount);
+  onTestFinished(unmount);
   onTestFinished(() => useStagedSandboxStore.getState().cancel(surfaceKey));
 
   const readSettings = vi.fn<StagedSandboxRunDeps["readSettings"]>(() =>
@@ -188,6 +189,7 @@ async function start(options: {
     listing,
     auth: base.auth,
     surfaceKey,
+    unmount,
     showRow,
     readSettings,
     phase: () => readStagedSandbox(surfaceKey)?.phase,
@@ -398,6 +400,25 @@ it("a still-owned speculative read stays shared through ready and gets one follo
   await listing.answer(listed());
   await vi.advanceTimersByTimeAsync(250);
   expect(run.phase()).toBe("handoff");
+});
+
+it("sends no unpaced read for a held miss once its composer has unmounted", async () => {
+  const run = await start({});
+  const { listing } = run;
+  await listing.answer(MISSING);
+  await run.showRow(ATTACHING);
+  await run.showRow(READY);
+  expect(listing.directory.isRefreshing()).toBe(true);
+
+  run.unmount();
+  // The owner is let go after the commit, in a microtask.
+  await vi.advanceTimersByTimeAsync(0);
+  expect(readStagedSandbox(run.surfaceKey)?.sendTaken).toBe(false);
+  const boundary = listing.starts.length;
+  await listing.answer(MISSING);
+  await vi.advanceTimersByTimeAsync(250);
+
+  expect(listing.starts.slice(boundary)).toEqual([]);
 });
 
 it.each([

@@ -46,7 +46,7 @@ export interface StartTiming {
 export class NewSandboxStart {
   private readonly createdAt: number;
   private readyAt: number | undefined;
-  private checkedDirectory = false;
+  private directoryCheck: "unused" | "deferred" | "spent" = "unused";
   // Undefined until the first eligible observation, null once spent.
   private early: Promise<readonly HostDirectoryEntry[]> | null | undefined;
   private lastGate: DialGate | "none" = "none";
@@ -113,15 +113,18 @@ export class NewSandboxStart {
   ): void {
     if (this.readyAt === undefined) return;
     this.lastGate = gate;
-    if (this.checkedDirectory) return;
-    // A join spends the one early opportunity. Preserve the ready read for
-    // a miss, including when the joined transport has since been retired.
-    if (
-      this.early &&
-      (!this.earlyAllowed() || directory.canJoinRefresh(this.early))
-    )
-      return;
-    this.checkedDirectory = true;
+    if (this.directoryCheck === "spent") return;
+    // A joined read can settle after the composer releases its Send.
+    // Keep the deferred opportunity tied to its owner even after settlement.
+    if (this.early || this.directoryCheck === "deferred") {
+      this.directoryCheck = "deferred";
+      if (
+        !this.earlyAllowed() ||
+        (this.early && directory.canJoinRefresh(this.early))
+      )
+        return;
+    }
+    this.directoryCheck = "spent";
     if (!refreshed) {
       directoryStep(directory, gate);
       void directory.refresh();
