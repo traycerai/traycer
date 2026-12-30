@@ -3306,6 +3306,11 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         await store.getSettledSignIn();
         return store.get();
       };
+      expect((await tick(15_000))?.token).toBe(initialToken);
+      expect(changes).toEqual([
+        { present: true, userId: IDENTITY.id, revision: 1 },
+      ]);
+      changes.length = 0;
       return { store, path, changes, removals, tick };
     }
 
@@ -3320,7 +3325,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       expect(removals).toEqual([]);
 
       expect(await tick(200)).toBeNull();
-      expect(changes).toEqual([{ present: false, userId: null, revision: 1 }]);
+      expect(changes).toEqual([{ present: false, userId: null, revision: 2 }]);
       expect(removals).toEqual([
         {
           accountId: IDENTITY.id,
@@ -3334,7 +3339,9 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       const token = "steady-token";
       const { changes, removals, tick } = await openSilentWatchStore(token);
 
-      expect((await tick(30_000))?.token).toBe(token);
+      expect((await tick(15_000))?.token).toBe(token);
+      expect(changes).toEqual([]);
+      expect((await tick(15_000))?.token).toBe(token);
       expect(changes).toEqual([]);
       expect(removals).toEqual([]);
     });
@@ -3350,7 +3357,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
 
       expect((await tick(15_000))?.token).toBe("after-rotate");
       expect(changes).toEqual([
-        { present: true, userId: IDENTITY.id, revision: 1 },
+        { present: true, userId: IDENTITY.id, revision: 2 },
       ]);
       expect(removals).toEqual([]);
 
@@ -3364,8 +3371,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       );
       expect((await tick(15_000))?.token).toBe("second-rotate");
       expect(changes).toEqual([
-        { present: true, userId: IDENTITY.id, revision: 1 },
         { present: true, userId: IDENTITY.id, revision: 2 },
+        { present: true, userId: IDENTITY.id, revision: 3 },
       ]);
     });
 
@@ -3396,7 +3403,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
 
         expect((await tick(15_000))?.token).toBe("in-app-next");
         expect(changes).toEqual([
-          { present: true, userId: IDENTITY.id, revision: 1 },
+          { present: true, userId: IDENTITY.id, revision: 2 },
         ]);
         expect(removals).toEqual([]);
 
@@ -3418,7 +3425,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
 
       expect((await tick(15_000))?.token).toBe("seen-by-get");
       expect(changes).toEqual([
-        { present: true, userId: IDENTITY.id, revision: 1 },
+        { present: true, userId: IDENTITY.id, revision: 2 },
       ]);
       expect(removals).toEqual([]);
     });
@@ -3438,7 +3445,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       ]);
 
       expect(await tick(15_000)).toBeNull();
-      expect(changes).toEqual([{ present: false, userId: null, revision: 1 }]);
+      expect(changes).toEqual([{ present: false, userId: null, revision: 2 }]);
       expect(removals).toHaveLength(1);
 
       expect(await tick(15_000)).toBeNull();

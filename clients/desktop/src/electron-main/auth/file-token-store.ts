@@ -125,12 +125,6 @@ const MIGRATION_DEADLINE_MS = 15_000;
 // Bounded re-entry for superseded / mid-flight state changes (§6).
 const MIGRATION_MAX_ATTEMPTS = 3;
 
-function announcedIdentity(
-  file: StoredCredentials | null,
-): { readonly token: string; readonly accountId: string } | null {
-  return file === null ? null : { token: file.token, accountId: file.user.id };
-}
-
 export class FileTokenStore {
   private readonly store: ObservableCredentialsMutationStore;
   private readonly authnBaseUrl: string;
@@ -154,11 +148,7 @@ export class FileTokenStore {
   private nextObservation = 0;
   private latestObservation = 0;
   private fileIdentity: RemovedAccountCredentials | null = null;
-  private announced:
-    | { readonly token: string; readonly accountId: string }
-    | null
-    | undefined = undefined;
-  private initialGetSeeded = false;
+  private announced: RemovedAccountCredentials | null | undefined = undefined;
   // Another save can supersede the rollback pair while the original window
   // still has an outstanding cancellation for its own saved bearer. Keyed by
   // the bearer's fingerprint, so no superseded bearer is held.
@@ -502,18 +492,15 @@ export class FileTokenStore {
         this.scheduleWatchReadRetry();
         return;
       }
-      if (this.sameAnnounced(observation.file)) return;
+      const { file } = observation;
+      if (
+        this.announced !== undefined &&
+        file?.token === this.announced?.token &&
+        file?.user.id === this.announced?.accountId
+      )
+        return;
       this.applyObservedCredentials(observation, revision);
     });
-  }
-
-  private sameAnnounced(file: StoredCredentials | null): boolean {
-    if (this.announced === undefined) return false;
-    return file === null
-      ? this.announced === null
-      : this.announced !== null &&
-          file.token === this.announced.token &&
-          file.user.id === this.announced.accountId;
   }
 
   private applyObservedCredentials(
@@ -544,10 +531,11 @@ export class FileTokenStore {
       }
     }
     if (superseded) return;
+    // Keep undefined after an I/O fault so a later lost-event absence still removes.
     this.announced =
       observation.kind === "unavailable"
         ? undefined
-        : announcedIdentity(observation.file);
+        : this.identityOf(observation.file);
     const file = observation.served;
     this.revision += 1;
     const change: TokenStoreChange = {
@@ -585,12 +573,6 @@ export class FileTokenStore {
         observation.kind === "unresolved-absence"
       ) {
         throw new Error("credentials file is unavailable");
-      }
-      if (!this.initialGetSeeded) {
-        this.initialGetSeeded = true;
-        if (this.announced === undefined && this.latestObservation === 0) {
-          this.announced = announcedIdentity(observation.file);
-        }
       }
       if (observation.kind === "present") {
         this.rememberFile(observation.file, revision);
