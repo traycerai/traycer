@@ -533,28 +533,32 @@ export function CanvasSelectionProvider(
     if (state.selection?.artifactId === artifactId) state.clear();
   }, [artifactId, selectionOwner]);
   /**
-   * Whether a board element is picked, or being picked, that is this view's to
-   * let go. Another view of the same artifact (a tile beside a chat card) keeps
-   * the selection it made; a selection nobody owns, such as a revealed
-   * comment's element, is this view's.
+   * The boards with an element that is picked, or being picked, and is this
+   * view's to let go. Another view of the same artifact (a tile beside a chat
+   * card) keeps the selection it made; a selection nobody owns, such as a
+   * revealed comment's element, is this view's.
    */
-  const holdsElement = useCallback((): boolean => {
-    const state = useCanvasSelectionStore.getState();
-    return (
-      (state.selection?.artifactId === artifactId &&
-        (state.selectionOwner === selectionOwner ||
-          state.selectionOwner === null)) ||
-      state.pendingPick?.owner === selectionOwner
-    );
+  const boardsHeld = useCallback((): readonly string[] => {
+    const {
+      selection,
+      selectionOwner: holder,
+      pendingPick,
+    } = useCanvasSelectionStore.getState();
+    const boards: string[] = [];
+    if (
+      selection?.artifactId === artifactId &&
+      (holder === selectionOwner || holder === null)
+    )
+      boards.push(selection.boardPath);
+    if (pendingPick?.owner === selectionOwner)
+      boards.push(pendingPick.boardPath);
+    return boards;
   }, [artifactId, selectionOwner]);
-  /** The same for an Escape, which is not spent on what is out of sight here. */
-  const holdsElementOnShow = useCallback((): boolean => {
-    const { selection } = useCanvasSelectionStore.getState();
-    return (
-      holdsElement() &&
-      (selection === null || isBoardOnShow(registry, selection.boardPath))
-    );
-  }, [holdsElement, registry]);
+  /** For an Escape, which is not spent on what is out of sight here. */
+  const holdsElementOnShow = useCallback(
+    (): boolean => boardsHeld().some((path) => isBoardOnShow(registry, path)),
+    [boardsHeld, registry],
+  );
   const escapeSelection = useCallback((): void => {
     registry.view?.setCommenting(false);
     requestSequence.current += 1;
@@ -710,7 +714,7 @@ export function CanvasSelectionProvider(
             if (
               !yielded &&
               registry.view?.commenting === true &&
-              holdsElement()
+              boardsHeld().length > 0
             )
               dropElement();
           }}
@@ -969,7 +973,7 @@ export function CanvasSelectionProvider(
       retire,
       dropElement,
       escapeSelection,
-      holdsElement,
+      boardsHeld,
       holdsElementOnShow,
       leaveCommentMode,
       scope,

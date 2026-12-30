@@ -160,10 +160,7 @@ export function CanvasSelectionOverlay(props: {
   const isOnShow = useSyncExternalStore(props.registry.subscribe, () =>
     isBoardOnShow(props.registry, props.boardPath),
   );
-  // Every view of the artifact has the one selection, and its action bar stands
-  // over the whole canvas: a view that has the board out of sight shows neither.
   const selection = useCanvasSelectionStore((state) =>
-    isOnShow &&
     state.selection?.artifactId === props.scope.artifactId &&
     state.selection.boardPath === props.boardPath
       ? state.selection
@@ -493,14 +490,12 @@ export function CanvasSelectionOverlay(props: {
         selection={selection}
         box={box}
         frame={frame}
-        // A press while the bar is concealed is the user working in the
-        // surface standing in for it (typing in the draft box, pressing its
-        // buttons); the bar is already out of sight, and unmounting it would
-        // drop the chat its send remembers.
-        hideAction={
-          Boolean(props.hideAction) || (pointerDown && !props.concealAction)
-        }
-        concealAction={Boolean(props.concealAction)}
+        hideAction={Boolean(props.hideAction)}
+        // Out of the way of a press. And every view has the one selection, while
+        // the bar stands over the whole canvas: a view that has the board out of
+        // sight must not offer it. Concealed, it keeps the chat its send
+        // remembers for as long as the element is selected.
+        concealAction={Boolean(props.concealAction) || pointerDown || !isOnShow}
         capturing={capturing}
         scope={props.scope}
         actionControls={props.actionControls}

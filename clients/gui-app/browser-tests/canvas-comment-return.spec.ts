@@ -956,8 +956,44 @@ test("takes the action bar of an attached comment's element away with its board,
   await turnTo(page, first(page), "Page 2");
 
   await expect(actionBar(first(page))).toHaveCount(0);
+  // Nor is it there for Tab or a screen reader.
+  await expect(
+    first(page).getByRole("button", { name: "Comment", exact: true }),
+  ).toHaveCount(0);
   await turnTo(page, first(page), "Page");
   await expect(outlines(page)).toHaveCount(1);
+});
+
+// A press selects the board it lands on, and its page says later which element.
+// Escape is for that pick, which is on show, whatever page the element selected
+// before it is on.
+test("ends at the first Escape a pick its page has not answered, and keeps its board selected, with an attached comment's element on another page", async ({
+  page,
+}) => {
+  await installAnswerHold(page);
+  await open(page, "&twoPages");
+  await keepBoardA(first(page));
+  await openAttachedComment(page, "play-tile");
+  await expect(outlines(page)).toHaveCount(1);
+  await turnTo(page, first(page), "Page 2");
+  await waitForViewportSteady(first(page));
+  await holdBoardAnswers(page, "element", "B");
+  const name = await pointOnBoard(first(page), "B", '[data-tid="name"]');
+  await page.mouse.click(name.x, name.y);
+  await waitForHeldAnswer(page);
+
+  await page.keyboard.press("Escape");
+  await releaseAnswers(page);
+
+  // A board answers in turn, so the app is done with the held answer by the
+  // time it outlines an element of B for the pointer.
+  await hoverUntilOutlined(page, first(page), () =>
+    boxOnBoard(first(page), "B", '[data-tid="name"]'),
+  );
+  await expect(outlines(page)).toHaveCount(0);
+  await expect(
+    first(page).locator(".react-flow__node.selected"),
+  ).toHaveAttribute("data-id", "board:boards/b.html");
 });
 
 // Comment asks the page about the element before it opens a box, and nothing

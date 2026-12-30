@@ -46,6 +46,7 @@ import {
   BOARD_PATH,
   disposeBridges,
   pendingSaves,
+  canvasCommentView,
   canvasElement,
   quotedSelection,
   realBridge,
@@ -152,6 +153,22 @@ const CHAT_ONE: ChatProjection = chatProjection("chat-1", {
   title: "Chat one",
   hostId: SCOPE.hostId,
 });
+const CHAT_TWO: ChatProjection = chatProjection("chat-2", {
+  chatKind: "bot",
+  title: "Chat two",
+  hostId: SCOPE.hostId,
+});
+
+/** A canvas view on `page`, for a canvas that places the board on its first. */
+function viewOfPage(page: string) {
+  return {
+    ...canvasCommentView(false, () => undefined, []),
+    page,
+    placedBoards: new Map([
+      [BOARD_PATH, { page: "first", frame: { x: 0, y: 0, w: 1, h: 1 } }],
+    ]),
+  };
+}
 
 function mountOverlay() {
   return mountOverlayOver([CHAT_ONE]);
@@ -617,6 +634,52 @@ describe("attaching a selected range to a chat", () => {
         ?.browserAnnotations,
     ).toHaveLength(1);
   });
+
+  it.each([
+    {
+      meanwhile: "the board goes off show and comes back",
+      happens: () => {
+        act(() => registry.setView(viewOfPage("second")));
+        act(() => registry.setView(viewOfPage("first")));
+      },
+    },
+    {
+      meanwhile: "a press lands outside the bar",
+      happens: () => {
+        fireEvent.pointerDown(document.body);
+        fireEvent.pointerUp(document.body);
+      },
+    },
+  ])(
+    "moves the unsent card to the next chat chosen when, meanwhile, $meanwhile",
+    async ({ happens }) => {
+      outside.attach.mockImplementation((input) => {
+        useComposerDraftStore
+          .getState()
+          .addBrowserAnnotation(input.address, input.record);
+        return Promise.resolve(input.record);
+      });
+      const cardsIn = (chatId: string) =>
+        useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))]
+          ?.browserAnnotations ?? [];
+      mountOverlayOver([CHAT_ONE, CHAT_TWO]);
+      select(LITERAL);
+      await screen.findByRole("button", CHOOSE_WHO);
+      await addToChat();
+
+      // No other press may come between the two sends: each is its own reason
+      // for the bar to have forgotten the first.
+      happens();
+
+      await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
+      await userEvent.click(screen.getByRole("menuitem", { name: "Chat two" }));
+      await waitFor(() => {
+        expect(outside.reveal).toHaveBeenCalledWith("chat-2");
+      });
+      expect(cardsIn("chat-1")).toHaveLength(0);
+      expect(cardsIn("chat-2")).toHaveLength(1);
+    },
+  );
 
   it("screenshots the window only once the list is gone and the selection chrome is hidden", async () => {
     // What the window looked like at the instant it was photographed. The
