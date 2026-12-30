@@ -12,28 +12,42 @@ Do this on the machine that will run the simulator, even if you use Traycer from
 
 <Steps>
   <Step title="Install the platform tools">
-    - **iOS:** an Apple silicon Mac with Xcode and an iOS simulator. The Xcode Command Line Tools alone are not enough.
-    - **Android:** the Android SDK with Platform-Tools, Emulator and Command-line Tools, plus a virtual device. Android Studio installs all of these. If Traycer can't find the SDK, set `ANDROID_HOME` on that host.
+    See [what each platform needs](#what-each-platform-needs).
+  </Step>
+  <Step title="Check that the host is ready">
+    Open **Settings › Hosts**, select the host and open **Simulators**. If something is missing, the page says what. Install it and click **Check again**, or click **Set up with an agent** to get help.
   </Step>
   <Step title="Turn on simulators">
-    Open **Settings › Hosts**, select the host, open **Simulators**, and turn on **Use mobile simulators**. This downloads the simulator tools once, under 60 MB. It lets both you and agents use the host's simulators.
-  </Step>
-  <Step title="Check the platforms">
-    **Platforms** shows what the host can run and what is missing. Click **Set up with an agent** to have an agent help, or **Check again** after installing something.
+    Turn on **Use mobile simulators**. You can do this once the host can run iOS or Android. It downloads the simulator tools, under 60 MB, and lets both you and agents use the host's simulators.
   </Step>
 </Steps>
 
-Intel Macs can't run mobile simulators in Traycer.
+### What each platform needs
+
+| Platform | Computer | Tools |
+|---|---|---|
+| **iOS** | An Apple silicon Mac. | Xcode and an iOS simulator. The Xcode Command Line Tools alone are not enough. |
+| **Android** | An Apple silicon Mac, or Linux or Windows on an x64 processor. Hardware acceleration must be available. | The Android SDK, a virtual device, Java 17 or later, and a full build of ffmpeg. |
+
+For Android, the easiest way is Android Studio, which includes Java:
+
+1. In its SDK Manager, install **Android SDK Platform-Tools**, **Android Emulator** and **Android SDK Command-line Tools (latest)**.
+2. In its Device Manager, create a virtual device.
+3. Install ffmpeg separately: `brew install ffmpeg` on macOS, `sudo apt install ffmpeg` on Debian or Ubuntu, or `winget install Gyan.FFmpeg` on Windows.
+
+If Traycer can't find the SDK, add its `platform-tools` folder to your `PATH` and restart the host.
 
 ## Open a simulator
 
-In the Task's **Mobile simulators** panel, click **Add simulator** (**+**), choose the machine, then a device:
+The **Mobile simulators** panel appears when this computer can run simulators or the Task has one open. To use another machine's simulators, right-click a panel's icon in the sidebar and check **Mobile simulators**.
+
+In the panel, click **Add simulator** (**+**), choose the machine, then a device:
 
 - **Boot** starts a device that isn't running.
 - **Open** opens a running one. It says **Watch** if an agent is using it.
 - **Boot another** starts a separate copy of a running device.
 
-Click the device's screen to tap, drag to swipe, and type while it has focus. The toolbar has **Rotate**, **Save a screenshot** and **Simulator settings**.
+Click the device's screen to tap, drag to swipe, and type while it has focus. The toolbar has the device's own buttons, such as **Home** and **Lock**, and **Rotate** and **Save a screenshot**. **Simulator settings** changes things like the appearance, text size, location and an app's permissions.
 
 To have an agent test your app, ask it to. Simulators it opens appear in the same panel.
 
@@ -42,9 +56,9 @@ To have an agent test your app, ask it to. Simulators it opens appear in the sam
 | Action | What it does |
 |---|---|
 | **Close** in the device toolbar | Closes your view. An agent using the device keeps going. |
-| **Close** on the panel row | Ends every session this Task has on the device, including agents'. |
+| **Close** on the panel row | Ends your sessions and your agents' sessions on the device in this Task, without asking. |
 | **Power off** | Shuts the device down for every Task. |
 
 A separate copy is deleted when it powers off or its last session ends. Your original devices are kept.
 
-A device Traycer started powers off after sitting unused. To change how long that takes, or to keep one device running, use **Power off when idle** and **Keep running** on the host's **Simulators** tab.
+A device Traycer started powers off after 15 minutes unused. To change how long that takes, or to keep one device running, use **Power off when idle** and **Keep running** on the host's **Simulators** tab.

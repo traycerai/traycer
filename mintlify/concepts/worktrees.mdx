@@ -12,12 +12,12 @@ Each folder in a Task has its own run location. Set it in the folder picker when
 | Location | What it does |
 |---|---|
 | **Local** | Works in the folder itself. The only option for a folder that isn't a git repository. |
-| **New worktree** | Creates a worktree on a new branch. |
+| **New worktree** | Creates a worktree on a new branch. The default when the folder is on a branch with at least one commit, until you choose something else. |
 | **Existing worktree** | Uses a worktree of the same repository that is already on disk, on whatever branch it has checked out. |
 
 **Local** here is only about the folder. It isn't the **Local** [environment](/sandboxes-and-cloud/environments) in Settings.
 
-You can change the location later. The change applies when you send the next message.
+You can change the location later. **New worktree** is created when you send the next message. The other two apply at once, or with your next message if the bot is working.
 
 ## Name a new branch
 
@@ -25,35 +25,40 @@ After choosing **New worktree**, click the folder's branch to pick what the new 
 
 | Source | What the new branch starts from |
 |---|---|
-| Current branch | The branch checked out in the folder, without your uncommitted changes. This is the default. |
-| **Working tree** | The current branch plus your uncommitted changes, tracked and untracked. Shown only when you have some. |
+| Current branch | The branch checked out in the folder, without your uncommitted changes. This is the default the first time. Later, it's usually the branch you last used. |
+| **Working tree** | The current branch plus your uncommitted changes, including new files. Shown only when you have some. Check that they all arrived before you discard the originals. |
 | Another local branch | That branch. |
-| **Remote** | That remote branch. The remote branch's name is filled in for you. |
+| A branch marked **remote** | That remote branch. Its name is filled in for you. |
 
 Otherwise Traycer proposes a name such as `traycer/swift-otter`. To change the first part, see [Branch prefix](/concepts/worktrees/scripts#branch-prefix). If you type a name that already exists, creating the worktree fails.
 
 <Note>
-  To check out an existing branch in a new worktree, use the CLI: `traycer worktree create --existing <branch>`. See [CLI](/cli/commands).
+  To check out an existing local branch in a new worktree, use the CLI: `traycer worktree create --workspace <path> --existing <branch>`. The branch can't be checked out anywhere else. See [CLI](/cli/commands).
 </Note>
 
-If new worktrees need dependencies installed first, add a [setup script](/concepts/worktrees/scripts).
+### What a new worktree doesn't have
+
+A new worktree has no installed dependencies, no files that git ignores, such as `.env`, and no submodule contents. To add them, use a [setup script](/concepts/worktrees/scripts#copy-ignored-files).
 
 ## Where worktrees live
 
-Traycer creates worktrees on the host, in `~/.traycer/worktrees/<owner>__<repo>/<branch>`. It lists and removes only worktrees in this folder.
+Traycer creates worktrees on the host, in `~/.traycer/worktrees/<owner>__<repo>/`. Each has a folder named after its branch, with other characters replaced by dashes and sometimes a suffix. For a repository without a remote, the first folder starts with `local__`. Traycer removes only worktrees in this folder.
 
 ## Remove worktrees
 
 - [Sweep](/concepts/sweep) cleans up the worktrees of one or more Tasks.
-- [Settings › Worktrees](/settings/worktrees) lists every worktree on a host, and can remove inactive ones automatically.
+- [Settings › Worktrees](/settings/worktrees) lists the worktrees Traycer created on a host, and can remove inactive ones automatically.
 - [Deleting a Task](/concepts/history#delete-tasks) can remove its worktrees too.
 
 ### What removal deletes
 
 However you remove a worktree, Traycer runs its [teardown script](/concepts/worktrees/scripts#how-teardown-runs) and deletes its folder, including uncommitted and ignored files. This can't be undone.
 
-The branch and its commits stay in the repository. The exception is a submodule on its own branch: that branch is deleted with the worktree, along with any commits that exist only there.
+The local branch and its commits stay in the repository. Commits are lost in two cases:
+
+- **Commits made in a submodule:** all the submodule's local branches are deleted with the worktree. Push the commits first.
+- **A worktree with no branch checked out (detached HEAD):** commits made there are eventually deleted by git, unless you push them or put them on a branch.
 
 <Warning>
-  Removing a worktree yourself closes every terminal open inside it, even one that is running a command.
+  Removing a worktree yourself closes every Traycer terminal open inside it, even one that is running a command.
 </Warning>

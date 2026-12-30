@@ -10,11 +10,11 @@ Traycer has its own browser. Tabs open next to your chats, terminals and artifac
 
 - In the **Browsers** panel, click **Add browser** and choose a host.
 - In the [pane opener](/panels#pane-opener) (⌘T / Ctrl+T), choose **Browser**, then **New browser**. You can also paste an address there.
-- Click a link in a message, artifact or terminal. To send links to your default browser instead, see [Opening behavior](/settings/opening-behavior).
+- In the desktop app, click a link in a message, artifact or terminal. To send links to your default browser instead, see [Opening behavior](/settings/opening-behavior).
 
-A new tab lists the **Local servers** it finds, so you can open your dev server with a click. To choose where tabs open and which search engine they use, see [Browser settings](/settings/browser).
+A new tab lists **Local servers** running in the Task on that host, so you can open your dev server with a click. To choose where tabs open and which search engine they use, see [Browser settings](/settings/browser).
 
-Links open on this computer's host when it is available. To use another, choose it under **Filter browsers**, then **Open links on**.
+Links open on this computer's host when it is available. To use another, choose it under **Filter browsers**, then **Open links on**. A `localhost` link always opens on the host it came from.
 
 ## The Browsers panel
 
@@ -22,13 +22,15 @@ The panel lists the Task's browser tabs, grouped by host. Click a row to preview
 
 | Icon | Meaning |
 |---|---|
-| Robot | An agent is using the tab. Click the icon to open its conversation. |
+| A bot's picture, or a robot | An agent is using the tab. Click the icon to open its conversation. |
 | Moon | The tab is asleep. It starts again when you open it. |
 | Warning | The tab failed. Open it to recover it. |
 
 Tabs on offline hosts are hidden unless you turn on **Show offline hosts** under **Filter browsers**.
 
 ## Mark up a page for a bot
+
+This works in the desktop app, in tabs that aren't [streamed from another machine](#tabs-on-another-machine).
 
 1. Click **Annotate page** in the tab's toolbar.
 2. **Select** a part of the page, or **Draw** on it.
@@ -43,7 +45,7 @@ The annotation lands in that chat's composer, where you can add to it before sen
 |---|---|
 | **Responsive viewport** | Sizes the page like a device, such as **Pixel 7**, or to a width and height you type. |
 | **Convert to picture-in-picture** | Moves the tab to a small floating window. |
-| **More browser controls** | Zoom, site information, clearing the site's cookies, and **Open DevTools**. |
+| **More browser controls** | Zoom, site information, clearing the site's cookies, and **Open DevTools**. Not in streamed tabs. |
 
 ## Agents in the browser
 
@@ -53,17 +55,23 @@ Tabs an agent opens stay in the Browsers panel until you click them. To open the
 
 You can click and type in a tab while an agent is using it. Agents are told to ask you before an action that is public, destructive, paid or hard to undo.
 
+An agent may ask before it opens a site with your saved sign-in. When a page needs you, for example for a password, a code or a CAPTCHA, the agent can stop and send you a notification that leads to the tab.
+
 ## Sign-ins
 
-Browser tabs share the sign-ins saved on their host. To bring in sign-ins from another browser, or to review and remove saved ones, see [Website sessions](/settings/browser#website-sessions).
+Browser tabs share your saved sign-ins, on all your personal computers and sandboxes. To bring in sign-ins from another browser, or to review and remove saved ones, see [Website sessions](/settings/browser#website-sessions).
 
-For a page that should start signed out, ask an agent to open a private session. It has its own cookies, and everything in it is discarded when it closes.
+For a page that should start signed out, ask an agent to open a private session. It has its own cookies, which are deleted when its last tab closes.
 
 ## Tabs on another machine
 
-When a tab runs on another machine, Traycer streams it to you, and you can click and type in it as usual.
+When a tab runs on another machine, Traycer streams it to you, and you can click and type in it as usual. In a streamed tab you can't upload files, zoom, use find or open DevTools, and downloads are saved on the machine that runs the tab.
 
-A tab that is open in the desktop app on another device may show **Open on** and that device's name. If you opened the tab yourself, **Continue here** moves it to this device. The page reloads, and anything not saved on it is lost.
+A tab that is open in the desktop app on another device may show **Open on** and that device's name. If you opened the tab yourself, **Continue here** (on a phone, **Continue on phone**) moves it to this device. The page reloads, and anything not saved on it is lost.
+
+## What pages can't use
+
+Pages can't use your camera, microphone, location, notifications or screen sharing. The request is refused without asking you. Open the page in your default browser instead.
 
 ## Shortcuts
 
@@ -74,6 +82,7 @@ These act on the browser while a tab has focus:
 | ⌘L / Ctrl+L | Focus the address bar. |
 | ⌘T / Ctrl+T | Open a new browser tab. |
 | ⌘W / Ctrl+W | Close the tab. |
+| ⌘R / Ctrl+R | Reload the page. |
 | ⌘= / ⌘- / ⌘0 (Ctrl on Windows and Linux) | Zoom the page. |
 
-In a tab streamed from another machine, ⌘T and ⌘W go to the page.
+In a tab streamed from another machine, the zoom shortcuts don't work. On the canvas, ⌘T and ⌘W go to its page.
