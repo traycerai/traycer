@@ -1,3 +1,6 @@
+import { useDeregisterHostFromAccount } from "@/hooks/auth/use-deregister-host-mutation";
+import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { TEST_TEAM_A_ID } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import {
   act,
@@ -15,8 +18,10 @@ import {
 } from "@/hooks/auth/use-team-computers";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  reload,
   machine,
   members,
+  MAC_NAME,
   saveTeamPick,
   showsMac,
   mountShell,
@@ -100,8 +105,9 @@ async function claimBeforePlacement() {
       personalAt: 7,
     });
   });
-  claim.unmount();
   return {
+    claim,
+    harness,
     tree,
     read,
     placement: () =>
@@ -122,6 +128,96 @@ async function claimBeforePlacement() {
 }
 
 const wanted = { state: "wanted", generation: 8 };
+
+it("retires the claim after a confirmed team move even if a stale answer arrives on reopen", async () => {
+  const { placement, answer, refresh } = await claimBeforePlacement();
+  const page = placement();
+  await waitFor(() => expect(page.result.current.placement).toEqual(wanted));
+  act(() =>
+    followMovedComputer({
+      hostId: WINDOW_HOST_ID,
+      hostName: MAC_NAME,
+      destination: { kind: "team" },
+      targetEnvironmentId: TEAM_ID,
+      act: useSettingsEnvironmentPickStore.getState().startMove(WINDOW_HOST_ID),
+      commitGeneration: 9,
+    }),
+  );
+  await waitFor(() => expect(page.result.current.placement).toBeNull());
+  page.unmount();
+  act(() => {
+    useSettingsEnvironmentPickStore.getState().startFollow();
+  });
+  answer(200, wanted);
+  const reopened = placement();
+  await waitFor(() => expect(reopened.result.current).toBeTruthy());
+  await refresh();
+  expect(reopened.result.current.placement).toBeNull();
+});
+
+it("replaces an earlier pending claim on a new Personal claim and ends it on a Local claim", async () => {
+  const { placement, claim, harness, refresh } = await claimBeforePlacement();
+  const page = placement();
+  await waitFor(() => expect(page.result.current.placement).toEqual(wanted));
+  await act(async () => {
+    await claim.result.current.mutateAsync({
+      hostId: WINDOW_HOST_ID,
+      personalAt: 10,
+    });
+  });
+  await waitFor(() =>
+    expect(page.result.current.placement).toEqual({
+      state: "wanted",
+      generation: 11,
+    }),
+  );
+  harness.auth.releaseTeamComputer = () => Promise.resolve({ kind: "ok" });
+  await act(async () => {
+    await claim.result.current.mutateAsync(WINDOW_HOST_ID);
+  });
+  await refresh();
+  await waitFor(() => expect(page.result.current.placement).toBeNull());
+});
+
+it("drops the old claim on removal even if the same computer registers again", async () => {
+  const { placement, harness, refresh } = await claimBeforePlacement();
+  const page = placement();
+  await waitFor(() => expect(page.result.current.placement).toEqual(wanted));
+  page.unmount();
+  harness.auth.deregisterHostFromAccount = () =>
+    Promise.resolve({ kind: "ok" });
+  const remove = renderHook(
+    () => useDeregisterHostFromAccount(WINDOW_HOST_ID),
+    { wrapper: harness.Wrapper },
+  );
+  await waitFor(() => expect(remove.result.current).toBeTruthy());
+  await act(async () => {
+    await remove.result.current.mutateAsync();
+  });
+  const reopened = placement();
+  await waitFor(() => expect(reopened.result.current).toBeTruthy());
+  await refresh();
+  await waitFor(() => expect(reopened.result.current.placement).toBeNull());
+});
+
+it("restores the saved computer after a reload without restoring an unverified claim", async () => {
+  const { tree, harness, read, placement, refresh } =
+    await claimBeforePlacement();
+  render(tree());
+  fireEvent.click(
+    await findSettingsElement(`hosts-list-row-${WINDOW_HOST_ID}`),
+  );
+  await screen.findByRole("button", { name: "Keep it local" });
+  read.mockClear();
+  reload(tree, () => harness.queryClient.clear());
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  const reopened = placement();
+  await waitFor(() => expect(reopened.result.current).toBeTruthy());
+  await refresh();
+  await waitFor(() => expect(reopened.result.current.placement).toBeNull());
+  expect(screen.queryByRole("button", { name: "Keep it local" })).toBeNull();
+});
+
 it("shows Keep it local after the claim even when the first placement read hits an older server and polls again", async () => {
   const { tree, read } = await claimBeforePlacement();
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -227,6 +323,7 @@ it.each(["personal", "refused"] as const)(
           return { status: 200, text: JSON.stringify({ personalAt: 23 }) };
         if (req.url.endsWith("/team-release/join")) {
           await join.promise;
+          if (generation === 26) return { status: 404, text: "" };
           return {
             status: 200,
             text: JSON.stringify({ state: outcome, generation }),
@@ -279,6 +376,29 @@ it.each(["personal", "refused"] as const)(
     if (outcome === "personal") {
       await showsMac("in Personal");
       await screen.findAllByText("From Personal");
+      generation = 26;
+      machine.place = { kind: "local" };
+      members.set(PERSONAL_ENV, [OTHER_HOST_ID]);
+      act(() =>
+        followMovedComputer({
+          hostId: WINDOW_HOST_ID,
+          hostName: MAC_NAME,
+          destination: { kind: "local" },
+          targetEnvironmentId: null,
+          act: useSettingsEnvironmentPickStore
+            .getState()
+            .startMove(WINDOW_HOST_ID),
+          commitGeneration: generation,
+        }),
+      );
+      await readPlacement();
+      await showsMac("back in Local");
+      expect(useSettingsEnvironmentPickStore.getState().pick?.kind).toBe(
+        "local",
+      );
+      expect(
+        screen.getByText(`Local · settings stay on ${MAC_NAME}`),
+      ).toBeTruthy();
     } else {
       await screen.findByText(/couldn't join Personal/);
       await screen.findByRole("button", { name: "Move to Personal…" });

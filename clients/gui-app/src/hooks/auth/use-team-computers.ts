@@ -1,5 +1,16 @@
+import { useEffect, useSyncExternalStore } from "react";
+import {
+  currentConfirmedMove,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
+import { useQueryEntrySubscribe } from "@/lib/query/use-query-entry-subscribe";
 import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryKey,
+  queryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   type ClaimPlacement,
   claimForPersonal,
@@ -18,12 +29,13 @@ import {
   isUntoldSaveFailure,
   SettingsSaveSignInEndedError,
 } from "@/lib/environment/settings-save-follow";
-import { useHostBinding } from "@/lib/host";
+import { type HostRpcRegistry, useHostBinding } from "@/lib/host";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import {
   authMutationKeys,
   authQueryKeys,
   environmentQueryKeys,
+  hostQueryKeys,
 } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { noteOwnClaim } from "@/stores/hosts/claimed-computer-notice-store";
@@ -102,15 +114,37 @@ export function useClaimOffer(hostId: string | null, environmentId: string) {
   );
 }
 
+// A move can outlive its Overview. Remember the generation without
+// presenting a team move as a Local or Personal claim.
+type PlacementRead =
+  | ClaimPlacement
+  | { readonly state: "superseded"; readonly generation: number }
+  | null;
+
 function newerPlacement(
-  previous: ClaimPlacement | null | undefined,
+  previous: PlacementRead | undefined,
   answer: ClaimPlacement | null,
-): ClaimPlacement | null {
+): PlacementRead {
   if (!previous) return answer;
   if (!answer || previous.generation > answer.generation) return previous;
-  if (previous.generation === answer.generation && answer.state === "wanted")
+  if (
+    previous.generation === answer.generation &&
+    previous.state !== "superseded" &&
+    answer.state === "wanted"
+  )
     return previous;
   return answer;
+}
+
+// Follow the existing ownership and status reads without changing their fetch policy.
+function useSharingGeneration(key: QueryKey): number {
+  const client = useQueryClient();
+  return useSyncExternalStore(
+    useQueryEntrySubscribe(key),
+    () =>
+      client.getQueryData<{ readonly sharingGeneration: number | null }>(key)
+        ?.sharingGeneration ?? 0,
+  );
 }
 
 export function useClaimPlacementRead(hostId: string, enabled: boolean) {
@@ -119,8 +153,38 @@ export function useClaimPlacementRead(hostId: string, enabled: boolean) {
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const queryClient = useQueryClient();
   const queryKey = authQueryKeys.claimPlacement(auth, userId, hostId);
+  const confirmed = useSettingsEnvironmentPickStore(currentConfirmedMove);
+  const ownerGeneration = useSharingGeneration(
+    authQueryKeys.hostOwnership(auth, userId, hostId),
+  );
+  const statusGeneration = useSharingGeneration(
+    hostQueryKeys.method<HostRpcRegistry, "environment.status">(
+      hostId,
+      "environment.status",
+      {},
+    ),
+  );
+  const generation = Math.max(
+    confirmed?.hostId === hostId ? confirmed.commitGeneration : 0,
+    ownerGeneration,
+    statusGeneration,
+  );
+  useEffect(() => {
+    if (!generation || userId === null || auth === null) return;
+    queryClient.setQueryData<PlacementRead>(
+      authQueryKeys.claimPlacement(auth, userId, hostId),
+      (previous) =>
+        previous && previous.generation < generation
+          ? { state: "superseded", generation }
+          : undefined,
+    );
+  }, [queryClient, auth, userId, hostId, generation]);
   return useQuery(
-    queryOptions<ClaimPlacement | null>({
+    queryOptions<PlacementRead, Error, ClaimPlacement | null>({
+      select: (value) =>
+        value && value.generation >= generation && value.state !== "superseded"
+          ? value
+          : null,
       queryKey,
       meta: signInReadMeta(userId, null),
       enabled: enabled && auth !== null && userId !== null,
@@ -129,10 +193,10 @@ export function useClaimPlacementRead(hostId: string, enabled: boolean) {
       retry: false,
       refetchInterval: (q) =>
         enabled && q.state.data?.state === "wanted" ? 10000 : false,
-      queryFn: async (context): Promise<ClaimPlacement | null> => {
+      queryFn: async (context): Promise<PlacementRead> => {
         if (auth === null) return null;
         const current = () =>
-          queryClient.getQueryData<ClaimPlacement | null>(context.queryKey);
+          queryClient.getQueryData<PlacementRead>(context.queryKey);
         try {
           const answer = await claimPlacement(
             auth.environmentCloud(),
@@ -176,7 +240,7 @@ export function useClaimPlacement(hostId: string) {
       }),
     onSuccess: async (answer) => {
       await queryClient.cancelQueries({ queryKey, exact: true });
-      queryClient.setQueryData<ClaimPlacement | null>(queryKey, (previous) =>
+      queryClient.setQueryData<PlacementRead>(queryKey, (previous) =>
         newerPlacement(previous, answer),
       );
     },
@@ -251,28 +315,30 @@ export function useTeamComputerClaim(
         );
       }),
     onSuccess: async (_data, choice) => {
-      if (typeof choice !== "string" && userId !== null) {
+      if (userId !== null) {
         const queryKey = authQueryKeys.claimPlacement(
           auth,
           userId,
-          choice.hostId,
+          typeof choice === "string" ? choice : choice.hostId,
         );
         await queryClient.cancelQueries({ queryKey, exact: true });
         if (useAuthStore.getState().contextMetadata?.userId !== userId) return;
         // The claim confirms this generation even when the first read hits an older server.
         const query = queryClient.getQueryCache().build(
           queryClient,
-          queryClient.defaultQueryOptions<ClaimPlacement | null>({
+          queryClient.defaultQueryOptions<PlacementRead>({
             queryKey,
             gcTime: Infinity,
             meta: signInReadMeta(userId, null),
           }),
         );
         query.setData(
-          newerPlacement(query.state.data, {
-            state: "wanted",
-            generation: choice.personalAt + 1,
-          }),
+          typeof choice === "string"
+            ? null
+            : newerPlacement(query.state.data, {
+                state: "wanted",
+                generation: choice.personalAt + 1,
+              }),
           { manual: true },
         );
       }

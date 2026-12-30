@@ -935,10 +935,7 @@ function useJoiningClaim(
 ): string | null {
   const move = useSettingsEnvironmentPickStore(currentConfirmedMove);
   const joining = move?.joiningClaimName !== undefined;
-  const placement = useClaimPlacementRead(
-    joining ? move.hostId : "",
-    joining,
-  ).data;
+  const placement = useClaimPlacementRead(move?.hostId ?? "", joining).data;
   if (
     !joining ||
     !inventory.isPersonalPick ||
