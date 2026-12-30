@@ -1949,8 +1949,18 @@ function indexHistory(
     history: completed ?? history,
     working: changes,
     remember,
-    position(id: string) {
-      return working?.get(id) ?? history.get(id);
+    known(id: string) {
+      return working?.has(id) || history.has(id);
+    },
+    // The stream can restart before the last chunk. Only a row still
+    // drawn can bring its position from that interrupted rebuild.
+    drawnPosition(id: string) {
+      if (
+        previous?.working &&
+        (working || publishedRowOwners(previous.seats).has(id))
+      )
+        return previous.working.get(id) ?? history.get(id);
+      return history.get(id);
     },
     retired(id: string) {
       if (!retired.has(id) && working?.get(id) !== null) return false;
@@ -1991,11 +2001,7 @@ export function publishedRowGaps(
       if (omitsReactionPlaceholder(window, next, greetingEnd)) continue;
       const gap = placeholderAt(next);
       if (index.retired(gap.key)) continue;
-      if (
-        next >= openingCount &&
-        index.position(gap.key) === undefined &&
-        !gap.unavailable
-      ) {
+      if (next >= openingCount && !index.known(gap.key) && !gap.unavailable) {
         waiting.add(next);
         continue;
       }
@@ -2007,7 +2013,7 @@ export function publishedRowGaps(
   for (const { rowId, ordinal } of seats) {
     // Unconfirmed rows preserve history in front of them without
     // consuming an ordinal of the new index.
-    const position = ordinal ?? index.position(rowId);
+    const position = ordinal ?? index.drawnPosition(rowId);
     if (position !== undefined) {
       fill(rowId, position);
       index.remember(rowId, position);
