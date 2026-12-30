@@ -46,6 +46,15 @@ After **Choose host**, you also get **Local sign-in**, the login that host's own
 
 Skills have their own page: see [Skills](/bots/skills).
 
+## Who can use your keys and accounts
+
+Keys and accounts you add in Personal or a team are shared, and stored encrypted in Traycer's cloud. Before you add one:
+
+- **On computers:** every computer running the environment receives the key. Tools and agents there can read it.
+- **In a team:** everyone, including Viewers, can run agents that use the team's keys and accounts. The usage counts against that account.
+
+To keep a key or account on one computer, add it with **A Local computer** picked. A **Local sign-in** also stays on its computer.
+
 ## API keys
 
 On the **Account** tab, paste a key and save it. The status reads **Not set** or **Key set**. On a Local computer it can also read **From a shell variable**, when Traycer found the key in your shell. A saved key is used instead of the one in your shell. **Clear** removes it.
@@ -62,13 +71,15 @@ On the **Account** tab, paste a key and save it. The status reads **Not set** or
 
 ## Managed profiles
 
-Claude Code, Codex, Grok, Antigravity and Kiro can hold more than one account. The login you use in a terminal is the **local sign-in**. A managed profile is an extra account next to it.
+Claude Code, Codex, Grok, Antigravity and Kiro can hold more than one account. The login you use in a terminal is the **local sign-in**. A managed profile is an extra account next to it. In Personal or a team, it is [shared](#who-can-use-your-keys-and-accounts).
+
+Add a Kiro account on a Local computer with macOS or Linux, after choosing Kiro CLI 3 under **CLI & Args**. It stays on that computer.
 
 1. Open the provider's **Profiles & Limits** tab (**Profiles** for Antigravity) and click **Add a profile**.
 2. Give it a name and a color. Kiro asks for a name only.
 3. Sign in to the account it should use. For Kiro, sign in with a device code or save an API key.
 
-Each profile has its own switch. **Edit profile** changes its name, color or account, and removes the profile. **Open from terminal** there gives you a command that starts the coding agent with that profile. Choose a profile for a chat in the composer's model picker.
+Each profile has its own switch. **Edit profile** changes its name, color or account, and removes the profile. Where it appears, **Open from terminal** there gives you a command that starts the coding agent with that profile. Choose a profile for a chat in the composer's model picker.
 
 Managed profiles keep their sign-in separate. What else they share with the local sign-in depends on the provider:
 
@@ -110,8 +121,8 @@ Which options you see depends on the provider.
 | **Use this provider's memories** | Claude Code and Codex. On by default. When off, agents neither use nor save the provider's automatic memories. |
 | **Use memories in agents started by another agent** | Claude Code. Lets those agents use memories too, while the option above is on. In Personal or a team it reads **Also in agents started by another agent**. |
 | **Allow Claude artifacts** | Claude Code. When off, agents make Traycer artifacts only. |
-| **Use a shorter skill list in agents started by another agent** | Claude Code. Shows those agents fewer skill descriptions and turns off Slack and document skills. |
-| **Model list timeout** | How long to wait for the provider's models. The default is 60 seconds, and you can choose up to 180. Raise it on a slow computer. |
+| **Use a shorter skill list in agents started by another agent** | Claude Code. Shows those agents fewer skill descriptions and turns off Slack and document skills. On a Local computer it reads **Use a shorter skill list**. |
+| **Model list timeout** | How long to wait for the provider's models. The default is 60 seconds, and you can choose up to 180. Raise it on a slow computer. On a Local computer it applies to every provider, unless you turn off **Same for all providers**. |
 
 ## Environment variables
 
