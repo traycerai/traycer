@@ -15,6 +15,7 @@ import {
 } from "@/hooks/comments/use-comment-thread-mutations";
 import type { HostRpcRegistry } from "@/lib/host";
 import { queryClient } from "@/lib/query-client";
+import { hostQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   getEpicSessionHandleHostClient,
@@ -382,13 +383,31 @@ async function keepBackAfterAsking(
 ): Promise<boolean> {
   const { variables } = change;
   const { epicId, artifactType, artifactId } = variables;
-  let comment: ThreadComment | undefined;
-  try {
+  const request = () => {
     commentThreadReadPreflight(epicId, null)();
-    const { threads } = await client.request("epic.listCommentThreads", {
+    return client.request("epic.listCommentThreads", {
       epicId,
       artifactType,
       artifactId,
+    });
+  };
+  let comment: ThreadComment | undefined;
+  try {
+    const { threads } = await queryClient.fetchQuery({
+      // A key of its own: the read of the list on screen can have begun before
+      // the press, and other writes cancel it.
+      queryKey: [
+        ...hostQueryKeys.methodScope(
+          client.getActiveHostId(),
+          "epic.listCommentThreads",
+        ),
+        "before-edit",
+        change.id,
+      ],
+      queryFn: request,
+      staleTime: 0,
+      gcTime: 0,
+      retry: false,
     });
     comment = commentIn(threads, variables);
   } catch {

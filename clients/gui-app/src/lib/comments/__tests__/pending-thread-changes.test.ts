@@ -1,13 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CancelledError } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
-import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
+import type {
+  CommentThreadWire,
+  ListCommentThreadsResponse,
+} from "@traycer/protocol/host/epic/unary-schemas";
 import {
   createDeferred,
   type Deferred,
 } from "@/components/comments/__tests__/comment-submit-test-support";
+import { commentThreadsQueryKey } from "@/hooks/comments/use-epic-comment-threads";
 import { LAST_LIST_REFRESH_AT_MS } from "@/lib/comments/pending-comment-sender";
 import {
   discardPendingThreadChange,
@@ -18,6 +23,7 @@ import {
   settleListedThreadChanges,
   withPendingThreadChanges,
 } from "@/lib/comments/pending-thread-changes";
+import { queryClient } from "@/lib/query-client";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -27,6 +33,7 @@ import {
 } from "@/stores/comments/pending-thread-change-store";
 import {
   EPIC_ID as SESSION_EPIC_ID,
+  HOST_ID,
   openCommentSession,
   type CommentSession,
 } from "./pending-comment-test-support";
@@ -542,6 +549,7 @@ describe("an edit checked against its comment before it is sent", () => {
   afterEach(() => {
     getOpenEpicRegistry().disposeAll();
     resetNegotiatedManifests();
+    queryClient.clear();
     vi.restoreAllMocks();
   });
 
@@ -670,6 +678,64 @@ describe("an edit checked against its comment before it is sent", () => {
       expect(outcomes()).toEqual([left]);
     },
   );
+
+  /** A read of the list on screen, not yet answered. */
+  function startOnScreenRead() {
+    const queryKey = commentThreadsQueryKey(
+      HOST_ID,
+      {
+        epicId: target.epicId,
+        artifactType: target.artifactType,
+        artifactId: target.artifactId,
+      },
+      "viewer",
+    );
+    const answer = createDeferred<ListCommentThreadsResponse>();
+    const read = queryClient.fetchQuery({
+      queryKey,
+      queryFn: () => answer.promise,
+    });
+    return { queryKey, answer, read };
+  }
+
+  it("is not sent on the answer of a list read that was already on its way at the press", async () => {
+    const list = vi.fn(() => ({ threads: [withText("theirs")] }));
+    session.list = list;
+    const onScreen = startOnScreenRead();
+    expect(queryClient.getQueryState(onScreen.queryKey)?.fetchStatus).toBe(
+      "fetching",
+    );
+
+    await pressSave();
+    onScreen.answer.resolve({ threads: [listed] });
+    await onScreen.read;
+    await flush();
+
+    expect(list).toHaveBeenCalledOnce();
+    expect(sends).toHaveLength(0);
+    expect(outcomes()).toEqual([{ status: "failed", returned: true }]);
+  });
+
+  it("is still checked when the read of the list on screen is cancelled", async () => {
+    const own = createDeferred<ListCommentThreadsResponse>();
+    session.list = () => own.promise;
+    const onScreen = startOnScreenRead();
+    const cancelled = expect(onScreen.read).rejects.toBeInstanceOf(
+      CancelledError,
+    );
+    expect(queryClient.getQueryState(onScreen.queryKey)?.fetchStatus).toBe(
+      "fetching",
+    );
+
+    await pressSave();
+    await queryClient.cancelQueries({ queryKey: onScreen.queryKey });
+    await cancelled;
+    own.resolve({ threads: [withText("theirs")] });
+    await flush();
+
+    expect(sends).toHaveLength(0);
+    expect(outcomes()).toEqual([{ status: "failed", returned: true }]);
+  });
 
   it("is not sent while the list can't be read, and a Retry that reads it sends it", async () => {
     session.list = () => {
