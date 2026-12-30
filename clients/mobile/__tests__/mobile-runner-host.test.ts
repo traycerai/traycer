@@ -1577,12 +1577,33 @@ describe("MobileRunnerHost", () => {
         seed: (): void => {},
       },
       {
-        name: "an undecryptable item",
+        name: "an Android item evicted on read by secure storage 0.15",
         seed: (): void => {
           nativeMocks.storage.set(CREDENTIALS_KEY, "ciphertext");
-          nativeMocks.storageGet.mockRejectedValue(
-            new Error("Item with given key does not exist"),
+          nativeMocks.storageGet.mockImplementation(
+            async ({ key }: { key: string }) => {
+              nativeMocks.storage.delete(key);
+              throw new Error("Item with given key does not exist");
+            },
           );
+        },
+      },
+      {
+        name: "an undecodable iOS keychain item",
+        seed: (): void => {
+          nativeMocks.storage.set(CREDENTIALS_KEY, "invalid UTF-8");
+          nativeMocks.storageGet.mockRejectedValue(
+            Object.assign(new Error("Keychain error -26275: Decode error"), {
+              code: "-26275",
+            }),
+          );
+        },
+      },
+      {
+        name: "a malformed Android preference",
+        seed: (): void => {
+          nativeMocks.storage.set(CREDENTIALS_KEY, "malformed");
+          nativeMocks.storageGet.mockRejectedValue(new Error("bad base-64"));
         },
       },
       {
@@ -1610,6 +1631,26 @@ describe("MobileRunnerHost", () => {
         signedOutCause: "no-credentials",
       });
       expect(auth.getLastError()).toBeNull();
+      expect(credentialsReads()).toBeLessThanOrEqual(1);
+      expect(nativeMocks.storageRemove).not.toHaveBeenCalledWith({
+        key: CREDENTIALS_KEY,
+      });
+    });
+
+    it("keeps credentials while the iOS keychain is locked before first unlock", async () => {
+      const stored = storedFixtureUser();
+      nativeMocks.storage.set(CREDENTIALS_KEY, JSON.stringify(stored));
+      const locked = Object.assign(
+        new Error("Keychain error -25308: Interaction not allowed"),
+        { code: "-25308" },
+      );
+      const host = runnerWithFleet(() => Promise.resolve([]));
+      nativeMocks.storageKeys.mockRejectedValueOnce(locked);
+      await expect(host.secureStorage.get(CREDENTIALS_KEY)).rejects.toBe(
+        locked,
+      );
+      await expect(host.tokenStore.get()).resolves.toEqual(stored);
+      expect(nativeMocks.storageRemove).not.toHaveBeenCalled();
     });
 
     it("reports the store unavailable when the credentials read throws, and reads storage again on the next get", async () => {
