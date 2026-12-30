@@ -1468,13 +1468,57 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
   });
 
   it.each([
-    { hostEnabled: false, hasNativeCopy: true },
-    { hostEnabled: true, hasNativeCopy: true },
-    { hostEnabled: false, hasNativeCopy: false },
-    { hostEnabled: true, hasNativeCopy: false },
+    {
+      sharedEnabled: false,
+      hostEnabled: false,
+      hasNativeCopy: true,
+      before: "Off",
+    },
+    {
+      sharedEnabled: false,
+      hostEnabled: true,
+      hasNativeCopy: true,
+      before: "On",
+    },
+    {
+      sharedEnabled: true,
+      hostEnabled: false,
+      hasNativeCopy: true,
+      before: "On",
+    },
+    {
+      sharedEnabled: true,
+      hostEnabled: true,
+      hasNativeCopy: true,
+      before: "On",
+    },
+    {
+      sharedEnabled: false,
+      hostEnabled: false,
+      hasNativeCopy: false,
+      before: "Off",
+    },
+    {
+      sharedEnabled: false,
+      hostEnabled: true,
+      hasNativeCopy: false,
+      before: "On",
+    },
+    {
+      sharedEnabled: true,
+      hostEnabled: false,
+      hasNativeCopy: false,
+      before: "Off",
+    },
+    {
+      sharedEnabled: true,
+      hostEnabled: true,
+      hasNativeCopy: false,
+      before: "On",
+    },
   ])(
-    "uses the Codex override ($hostEnabled) for departures with Claude native copy $hasNativeCopy",
-    ({ hostEnabled, hasNativeCopy }) => {
+    "reviews shared $sharedEnabled and host $hostEnabled with Claude native copy $hasNativeCopy",
+    ({ sharedEnabled, hostEnabled, hasNativeCopy, before: codexState }) => {
       for (const direction of ["personal_to_local", "team_to_local"] as const) {
         const team = direction === "team_to_local";
         const environmentId = team ? "env-team" : "env-personal";
@@ -1488,7 +1532,7 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
                 name: "docs",
                 transport: "stdio",
                 command: "fixture",
-                enabledByHarness: { claude: true, codex: !hostEnabled },
+                enabledByHarness: { claude: true, codex: sharedEnabled },
               },
               {
                 scope: "machine_only",
@@ -1539,8 +1583,8 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
         ).toEqual([
           ...(hasNativeCopy
             ? []
-            : [["conn:docs", hostEnabled ? "On" : "Off for Codex"]]),
-          ["xconn:codex::docs", hostEnabled ? "On" : "Off"],
+            : [["conn:docs", sharedEnabled ? "On" : "Off for Codex"]]),
+          ["xconn:codex::docs", codexState],
         ]);
       }
     },

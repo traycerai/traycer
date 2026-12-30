@@ -1799,13 +1799,10 @@ function collectSourceSnapshotRows(
       ),
     );
   };
-  const hostSwitches = new Map<string, Record<string, boolean>>();
+  const hostSwitches = new Map<string, boolean>();
   for (const s of d.mcpServers) {
-    if (s.scope !== "machine_only" || s.sourceLabel !== "host_override")
-      continue;
-    const switches = hostSwitches.get(s.name) ?? {};
-    switches[s.harnessId] = s.enabled;
-    hostSwitches.set(s.name, switches);
+    if (s.scope === "machine_only" && s.sourceLabel === "host_override")
+      hostSwitches.set(`${s.harnessId}:${s.name}`, s.enabled);
   }
   const departConnector = (
     id: string,
@@ -1833,7 +1830,6 @@ function collectSourceSnapshotRows(
         Object.hasOwn(s.enabledByHarness, id),
       );
       if (known.length === 0) continue;
-      const overrides = hostSwitches.get(s.name);
       // When the name survives, only providers losing an active connection
       // belong in Removed. Otherwise retain the shared switch summary.
       const retained = new Set(
@@ -1841,18 +1837,20 @@ function collectSourceSnapshotRows(
       );
       if (retained.size > 0) {
         for (const id of known) {
-          if (!activeSet.has(id) || overrides?.[id] !== undefined) continue;
-          if (retained.has(id)) {
-            if (mode === "keep")
-              effectiveSwitches.set(`${id}:${s.name}`, s.enabledByHarness[id]);
-          } else if (s.enabledByHarness[id]) {
-            departConnector(id, s.name, true);
-          }
+          if (!activeSet.has(id)) continue;
+          const key = `${id}:${s.name}`;
+          const host = hostSwitches.get(key);
+          // The host uses an enabled shared connector first, then an
+          // enabled computer definition. A native namesake stays hidden.
+          const enabled = s.enabledByHarness[id] || host === true;
+          effectiveSwitches.set(key, enabled);
+          if (!retained.has(id) && (enabled || host !== undefined))
+            departConnector(id, s.name, enabled);
         }
       } else {
         const { label, state } = sharedItemDisplay(
           s.name,
-          { ...s.enabledByHarness, ...overrides },
+          s.enabledByHarness,
           known,
         );
         emit("depart", "connector", `conn:${s.name}`, null, label, state);
@@ -1860,8 +1858,11 @@ function collectSourceSnapshotRows(
       continue;
     }
     const { harnessId: id, name } = s;
+    const key = `${id}:${name}`;
+    // The shared entry sorts first. When it emits a per-provider row,
+    // that row already accounts for the computer definition.
     if (s.sourceLabel === "host_override" && !remains(id, name)) {
-      departConnector(id, name, s.enabled);
+      if (!effectiveSwitches.has(key)) departConnector(id, name, s.enabled);
     } else if (
       native?.[id] === undefined &&
       mode === "keep" &&
@@ -1869,9 +1870,8 @@ function collectSourceSnapshotRows(
     ) {
       const enabled = s.sourceLabel === "host_override" ? null : s.enabled;
       keepConnector(id, name, enabled, enabled);
-    } else if (mode === "keep") {
-      // Machine entries sort after shared entries of the same name.
-      effectiveSwitches.set(`${id}:${name}`, s.enabled);
+    } else if (mode === "keep" && !effectiveSwitches.has(key)) {
+      effectiveSwitches.set(key, s.enabled);
     }
   }
   if (mode === "keep" && native) {

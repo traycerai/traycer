@@ -767,7 +767,7 @@ describe("Move review", () => {
         {
           id: "claude",
           title: "Claude Code",
-          connectors: ["shared-c", "disabled-c (off)"],
+          connectors: ["disabled-c", "shared-c"],
         },
       ],
     });
