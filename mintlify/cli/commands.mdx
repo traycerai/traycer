@@ -226,11 +226,11 @@ These manage the [accounts](/settings/providers#managed-profiles) for `claude`, 
 | --- | --- |
 | `traycer profile list [provider]` | List profiles with their account, state and last known limit. |
 | `traycer profile add <provider>` | Create a profile and sign it in. `--label <name>` names it. |
-| `traycer profile login <provider> <profile>` | Sign a profile in again. `--switch-account` moves it to another account. |
+| `traycer profile login <provider> <profile>` | Sign a profile in again. Add `--switch-account` to sign in to a different account. |
 | `traycer profile rename <provider> <profile> <label>` | Rename a profile. |
 | `traycer profile enable <provider> <profile>` | Let Traycer use a profile. |
 | `traycer profile disable <provider> <profile>` | Stop using a profile without removing it. |
-| `traycer profile remove <provider> <profile>` | Remove a managed profile and its sign-in. `--yes` skips the question. |
+| `traycer profile remove <provider> <profile>` | Remove a managed profile and its sign-in. `--yes` skips the question; scripts need it. |
 
 `add` and `login` need a person at a terminal, so they don't work with `--json` or in CI.
 
@@ -238,18 +238,21 @@ These manage the [accounts](/settings/providers#managed-profiles) for `claude`, 
 
 | Command | Purpose |
 | --- | --- |
-| `traycer workspace list` | List this Task's folders and worktrees, and which agents use them. Needs [agent context](#agent-context). |
+| `traycer workspace list` | List this Task's folders and worktrees, and how many agents use each. Needs [agent context](#agent-context). |
 | `traycer worktree list` | List every Traycer worktree on this computer. |
 | `traycer worktree create --workspace <path> --branch <name>` | Create a worktree on a new branch and print its path. |
 | `traycer worktree create --workspace <path> --existing <branch>` | Create a worktree from an existing branch. |
-| `traycer worktree delete --path <path>` | Run the teardown script and delete a worktree. |
+| `traycer worktree delete --path <path>` | Run the teardown script and delete a worktree, with its uncommitted changes. It doesn't ask first. |
 
 | Option | Applies to | Purpose |
 | --- | --- | --- |
 | `--include-activity` | `list` | Add last activity and branch status. Slower. |
-| `--limit <n>`, `--cursor <path>` | `list` | Read one page, starting after a path. |
+| `--limit <n>` | `list` | Read one page of at most this many worktrees. |
+| `--cursor <path>` | `list` | Start after this worktree. |
 | `--source-branch <branch>` | `create --branch` | Branch to start from. The default is the current one. |
 | `--carry-uncommitted` | `create --branch` | Bring uncommitted changes along. |
+
+In an agent session, `worktree create` works only while [**Agent worktrees**](/settings/worktrees#agent-worktrees) is set to **Allow**, the default.
 
 See [Worktrees](/concepts/worktrees).
 
