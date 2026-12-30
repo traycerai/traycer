@@ -1714,13 +1714,13 @@ describe("AssistantMessageBody, the time inside a bot's bubble", () => {
     expect(screen.queryByTestId("courier-sending-bar")).toBeNull();
   });
 
-  it("keeps no fixed room for the bot's time", () => {
+  it("keeps no least room for its time: the bot's frame has a zero minimum, as it always did", () => {
     const { container } = render(<Bubble skin hidden={false} />);
 
     const frame = container.querySelector<HTMLElement>(
       "[data-courier-stamp-frame]",
     );
-    expect(frame?.style.getPropertyValue("--courier-stamp-width")).toBe("auto");
+    expect(frame?.style.getPropertyValue("--courier-stamp-min")).toBe("0");
     expect(frame?.style.getPropertyValue("--courier-stamp")).toBe(
       JSON.stringify(courierBubbleTimeLabel(SENT_AT, Date.now())),
     );

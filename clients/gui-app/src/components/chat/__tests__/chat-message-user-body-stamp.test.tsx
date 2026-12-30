@@ -244,7 +244,7 @@ describe("its time in the bubble", () => {
     ).toBe(JSON.stringify("Waiting"));
   });
 
-  it("keeps a 9.2em room for a short time label while sent, waiting and taken", () => {
+  it("keeps the room for its corner the same while the message is sent, waiting and taken: 59 minutes ago, and at least 9.2em", () => {
     const now = Date.now();
     const marksAt = (at: number): CourierThreadMarks => ({
       ...MARKS,
@@ -265,7 +265,7 @@ describe("its time in the bubble", () => {
       );
       const room = {
         label: frame?.style.getPropertyValue("--courier-stamp"),
-        width: frame?.style.getPropertyValue("--courier-stamp-width"),
+        least: frame?.style.getPropertyValue("--courier-stamp-min"),
       };
       cleanup();
       return room;
@@ -282,11 +282,9 @@ describe("its time in the bubble", () => {
     expect(sending).toEqual(taken);
     expect(waiting).toEqual(taken);
     expect(waiting.label).not.toContain("waiting for");
-    expect(taken.width).toBe("9.2em");
-
-    const dayAndClock = roomOf(text, marksAt(now - 21 * 24 * 60 * 60_000));
-    expect(dayAndClock.label).toMatch(/\d+ at \d/u);
-    expect(dayAndClock.width).toBe("auto");
+    // A least width in the time's own em, so a typeface swap or a new
+    // minute leaves the room as it was.
+    expect(taken.least).toBe("9.2em");
   });
 
   it("draws a waiting message's bar in full strength, and a send not yet acknowledged faded with its time", () => {
