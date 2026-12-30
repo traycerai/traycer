@@ -1549,38 +1549,63 @@ test.describe("reports the lock's release reads", () => {
       top: 300,
     },
   ]) {
-    test(`an aligned command holds row-${String(target.index)} when growth moves only its target`, async ({
-      page,
-    }) => {
-      await open(page);
-      const seen = await page.locator(SCROLLER).evaluate(
-        async (node, params) => {
-          const {
-            __structural: append,
-            __scrollToIndex: scroll,
-            __measureRowNow: measure,
-            __commandInFlight: active,
-          } = window;
-          if (!append || !scroll || !measure || !active)
-            throw new Error("missing alignment fixture");
-          append();
-          const done = scroll(params.target);
-          const issued = {
-            active: active(),
-            lock: window.__listView?.()?.lock?.id,
-            scroll: node.scrollTop,
-          };
-          measure(params.resized, 150);
-          await done;
-          return issued;
-        },
-        { target, resized },
-      );
-      expect(seen).toEqual({ active: true, lock: ANCHOR, scroll: 3000 });
-      await viewSettled(page);
-      await expectRowTopAt(page, `row-${String(target.index)}`, top);
-      expect(await scrollTop(page)).toBe(3050);
-    });
+    for (const twoPasses of [false, true]) {
+      const change = twoPasses
+        ? "the lock moves back while its target stays put"
+        : "growth moves only its target";
+      test(`an aligned command holds row-${String(target.index)} when ${change}`, async ({
+        page,
+      }) => {
+        await open(page);
+        const seen = await page.locator(SCROLLER).evaluate(
+          async (node, params) => {
+            const {
+              __structural: append,
+              __scrollToIndex: scroll,
+              __measureRowNow: measure,
+              __commandInFlight: active,
+            } = window;
+            if (!append || !scroll || !measure || !active)
+              throw new Error("missing alignment fixture");
+            append();
+            const done = scroll(params.target);
+            const issued = {
+              active: active(),
+              lock: window.__listView?.()?.lock?.id,
+              scroll: node.scrollTop,
+            };
+            if (params.twoPasses) {
+              // The first pass moves both rows down. In the second, the shrink
+              // above the lock offsets the growth below it only for the target.
+              measure(28, 150);
+              append();
+            }
+            const first = node.scrollTop;
+            if (params.twoPasses) measure(29, 50);
+            measure(params.resized, 150);
+            if (params.twoPasses) append();
+            const second = node.scrollTop;
+            const held = active();
+            await done;
+            return { issued, first, second, held };
+          },
+          { target, resized, twoPasses },
+        );
+        expect(seen.issued).toEqual({
+          active: true,
+          lock: ANCHOR,
+          scroll: 3000,
+        });
+        expect(seen.held).toBe(true);
+        if (twoPasses) {
+          expect(seen.first).toBe(3050);
+          expect(seen.second).toBe(3050);
+        }
+        await viewSettled(page);
+        await expectRowTopAt(page, `row-${String(target.index)}`, top);
+        expect(await scrollTop(page)).toBe(3050);
+      });
+    }
   }
 
   test("an end command keeps its landing when the next append follows growth below the lock", async ({

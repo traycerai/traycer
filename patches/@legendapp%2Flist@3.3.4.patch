@@ -172,7 +172,7 @@ index b6c7481603..508df789a9 100644
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react-native.web.js b/react-native.web.js
-index ea0348877f..a55ef17016 100644
+index ea0348877f..e34f8e1084 100644
 --- a/react-native.web.js
 +++ b/react-native.web.js
 @@ -789,7 +789,15 @@ function recalculateSettledScroll(ctx) {
@@ -1330,17 +1330,18 @@ index ea0348877f..a55ef17016 100644
      }
      if (dataChanged && idsInView.length > 0 && state.didContainersLayout) {
        for (let i = 0; i < idsInView.length; i++) {
-@@ -1690,7 +2657,8 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1690,7 +2657,9 @@ function prepareMVCP(ctx, dataChanged) {
          prevPosition = positions[targetIndex];
        }
      }
 -    return () => {
 +    return (owedHeader = 0) => {
-+      let rowDiff = 0;
++      // A resolved, unclamped target can have zero displacement.
++      let targetDiff;
        let positionDiff = 0;
        let anchorIdForLock = anchorLock == null ? void 0 : anchorLock.id;
        let anchorPositionForLock;
-@@ -1744,23 +2712,51 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1744,23 +2713,50 @@ function prepareMVCP(ctx, dataChanged) {
                diff = Math.max(0, totalSize - state.scroll - state.scrollLength);
              } else {
                const maxScroll = Math.max(0, totalSize - state.scrollLength);
@@ -1358,8 +1359,8 @@ index ea0348877f..a55ef17016 100644
                state.scrollPending = maxScroll;
                diff = 0;
              }
-           }
-+          rowDiff = diff;
+-          }
++          } else targetDiff = diff;
            positionDiff = diff;
            anchorIdForLock = targetId;
            anchorPositionForLock = newPosition;
@@ -1408,7 +1409,7 @@ index ea0348877f..a55ef17016 100644
            furthestProgressTowardAmount: 0,
            manualApplied: 0,
            startScroll: prevScroll
-@@ -1782,11 +2779,33 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1782,12 +2779,34 @@ function prepareMVCP(ctx, dataChanged) {
          maybeApplyPredictedNativeMVCPAdjust(ctx);
          return;
        }
@@ -1421,31 +1422,32 @@ index ea0348877f..a55ef17016 100644
 +      // The app may already have followed the growth while the locked pass waited.
 +      if (state.mvcpDeferredSizePassRunning && adjustment > 0 && !props.horizontal && !state.scrollingTo && !state.touchScroll?.touching && !state.touchScroll?.momentum)
 +        adjustment = Math.max(0, clampScrollOffset(ctx, state.scroll + adjustment) - state.scroll);
++      // An indexed command can hold its target still while the locked row
++      // moves. Track that row on every anchored pass, before a write can
++      // re-enter. Only count this pass so a prior plain layout still owes
++      // its resize. An offset command measures from the saved baseline and
++      // consumes that displacement only when the correction is applied.
++      if (targetDiff !== void 0 && !shouldSkipAdjustForMaintainedEnd &&
++          anchorLock && state.mvcpAnchorLock === anchorLock && anchoringCommand && !anchoringCommand.isInitialScroll &&
++          !anchoringCommand.sourceAnchorLock && commandPlacedAtItsTarget(ctx) === anchoringCommand) {
++        if (scrollTarget === void 0) {
++          if (targetDiff !== 0 && Math.abs(adjustment) > MVCP_POSITION_EPSILON) anchorLock.position += targetDiff;
++        } else if (lockedBefore !== void 0) {
++          const index = indexByKey.get(anchorLock.id);
++          const after = index !== void 0 ? positions[index] : void 0;
++          if (after !== void 0) anchorLock.position += after - lockedBefore;
+         }
+       }
 +      if (Math.abs(adjustment) > MVCP_POSITION_EPSILON || owedHeader !== 0 && adjustment !== 0) {
 +        // A size correction with no command or lock changes the layout
 +        // by this delta. Its writer must carry the live view if native
 +        // movement arrived before its scroll report.
 +        const fromLiveOffset = !dataChanged && anchorLock === void 0 && state.scrollingTo === void 0 && !props.horizontal && !state.adjustingFromInitialMount && peek$(ctx, "readyToRender");
-+        // updateAnchorLock waits for the command to finish. Account here for
-+        // movement already paid, before the write can re-enter. A plain pass
-+        // can have laid out an unpaid resize, so advance the baseline by the
-+        // locked row's movement in this pass only. An offset command already
-+        // measured from that baseline. Neither includes alignment or header.
-+        if (rowDiff !== 0 && !shouldSkipAdjustForMaintainedEnd && Math.abs(adjustment) > MVCP_POSITION_EPSILON &&
-+            anchorLock && state.mvcpAnchorLock === anchorLock && anchoringCommand && !anchoringCommand.isInitialScroll &&
-+            !anchoringCommand.sourceAnchorLock && commandPlacedAtItsTarget(ctx) === anchoringCommand) {
-+          if (scrollTarget === void 0) {
-+            anchorLock.position += rowDiff;
-+          } else if (lockedBefore !== void 0) {
-+            const index = indexByKey.get(anchorLock.id);
-+            const after = index !== void 0 ? positions[index] : void 0;
-+            if (after !== void 0) anchorLock.position += after - lockedBefore;
-+          }
-         }
 +        requestAdjust(ctx, adjustment, fromLiveOffset);
-       }
++      }
      };
    }
+ }
 @@ -1854,6 +2873,189 @@ function isInMVCPActiveMode(state) {
  }
  
@@ -3984,7 +3986,7 @@ index ea0348877f..a55ef17016 100644
      };
    }, [state]);
 diff --git a/react-native.web.mjs b/react-native.web.mjs
-index c96345be15..4513c9ce91 100644
+index c96345be15..9b105ad86e 100644
 --- a/react-native.web.mjs
 +++ b/react-native.web.mjs
 @@ -768,7 +768,15 @@ function recalculateSettledScroll(ctx) {
@@ -5142,17 +5144,18 @@ index c96345be15..4513c9ce91 100644
      }
      if (dataChanged && idsInView.length > 0 && state.didContainersLayout) {
        for (let i = 0; i < idsInView.length; i++) {
-@@ -1669,7 +2636,8 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1669,7 +2636,9 @@ function prepareMVCP(ctx, dataChanged) {
          prevPosition = positions[targetIndex];
        }
      }
 -    return () => {
 +    return (owedHeader = 0) => {
-+      let rowDiff = 0;
++      // A resolved, unclamped target can have zero displacement.
++      let targetDiff;
        let positionDiff = 0;
        let anchorIdForLock = anchorLock == null ? void 0 : anchorLock.id;
        let anchorPositionForLock;
-@@ -1723,23 +2691,51 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1723,23 +2692,50 @@ function prepareMVCP(ctx, dataChanged) {
                diff = Math.max(0, totalSize - state.scroll - state.scrollLength);
              } else {
                const maxScroll = Math.max(0, totalSize - state.scrollLength);
@@ -5170,8 +5173,8 @@ index c96345be15..4513c9ce91 100644
                state.scrollPending = maxScroll;
                diff = 0;
              }
-           }
-+          rowDiff = diff;
+-          }
++          } else targetDiff = diff;
            positionDiff = diff;
            anchorIdForLock = targetId;
            anchorPositionForLock = newPosition;
@@ -5220,7 +5223,7 @@ index c96345be15..4513c9ce91 100644
            furthestProgressTowardAmount: 0,
            manualApplied: 0,
            startScroll: prevScroll
-@@ -1761,11 +2758,33 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1761,12 +2758,34 @@ function prepareMVCP(ctx, dataChanged) {
          maybeApplyPredictedNativeMVCPAdjust(ctx);
          return;
        }
@@ -5233,31 +5236,32 @@ index c96345be15..4513c9ce91 100644
 +      // The app may already have followed the growth while the locked pass waited.
 +      if (state.mvcpDeferredSizePassRunning && adjustment > 0 && !props.horizontal && !state.scrollingTo && !state.touchScroll?.touching && !state.touchScroll?.momentum)
 +        adjustment = Math.max(0, clampScrollOffset(ctx, state.scroll + adjustment) - state.scroll);
++      // An indexed command can hold its target still while the locked row
++      // moves. Track that row on every anchored pass, before a write can
++      // re-enter. Only count this pass so a prior plain layout still owes
++      // its resize. An offset command measures from the saved baseline and
++      // consumes that displacement only when the correction is applied.
++      if (targetDiff !== void 0 && !shouldSkipAdjustForMaintainedEnd &&
++          anchorLock && state.mvcpAnchorLock === anchorLock && anchoringCommand && !anchoringCommand.isInitialScroll &&
++          !anchoringCommand.sourceAnchorLock && commandPlacedAtItsTarget(ctx) === anchoringCommand) {
++        if (scrollTarget === void 0) {
++          if (targetDiff !== 0 && Math.abs(adjustment) > MVCP_POSITION_EPSILON) anchorLock.position += targetDiff;
++        } else if (lockedBefore !== void 0) {
++          const index = indexByKey.get(anchorLock.id);
++          const after = index !== void 0 ? positions[index] : void 0;
++          if (after !== void 0) anchorLock.position += after - lockedBefore;
+         }
+       }
 +      if (Math.abs(adjustment) > MVCP_POSITION_EPSILON || owedHeader !== 0 && adjustment !== 0) {
 +        // A size correction with no command or lock changes the layout
 +        // by this delta. Its writer must carry the live view if native
 +        // movement arrived before its scroll report.
 +        const fromLiveOffset = !dataChanged && anchorLock === void 0 && state.scrollingTo === void 0 && !props.horizontal && !state.adjustingFromInitialMount && peek$(ctx, "readyToRender");
-+        // updateAnchorLock waits for the command to finish. Account here for
-+        // movement already paid, before the write can re-enter. A plain pass
-+        // can have laid out an unpaid resize, so advance the baseline by the
-+        // locked row's movement in this pass only. An offset command already
-+        // measured from that baseline. Neither includes alignment or header.
-+        if (rowDiff !== 0 && !shouldSkipAdjustForMaintainedEnd && Math.abs(adjustment) > MVCP_POSITION_EPSILON &&
-+            anchorLock && state.mvcpAnchorLock === anchorLock && anchoringCommand && !anchoringCommand.isInitialScroll &&
-+            !anchoringCommand.sourceAnchorLock && commandPlacedAtItsTarget(ctx) === anchoringCommand) {
-+          if (scrollTarget === void 0) {
-+            anchorLock.position += rowDiff;
-+          } else if (lockedBefore !== void 0) {
-+            const index = indexByKey.get(anchorLock.id);
-+            const after = index !== void 0 ? positions[index] : void 0;
-+            if (after !== void 0) anchorLock.position += after - lockedBefore;
-+          }
-         }
 +        requestAdjust(ctx, adjustment, fromLiveOffset);
-       }
++      }
      };
    }
+ }
 @@ -1833,6 +2852,189 @@ function isInMVCPActiveMode(state) {
  }
  
@@ -7977,7 +7981,7 @@ index b6c7481603..c6d2f59dc5 100644
 -export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 +export { type AdaptiveRender, type AdaptiveRenderChangeReason, type AdaptiveRenderConfig, type AlwaysRenderConfig, type AnchoredEndSpaceConfig, type ColumnWrapperStyle, type Insets, type LayoutRectangle, LegendList, type LegendListAverageItemSize, type LegendListComponent, type LegendListMetrics, type LegendListProps, type LegendListReaderAnchor, type LegendListReaderAnchorCandidate, type LegendListReaderAnchorHeld, type LegendListRecyclingState, type LegendListRef, type LegendListRenderItemProps, type LegendListState, type MaintainScrollAtEndOnOptions, type MaintainScrollAtEndOptions, type MaintainVisibleContentPositionConfig, type NativeScrollEvent, type NativeSyntheticEvent, type OnViewableItemsChanged, type OnViewableItemsChangedInfo, type ScrollIndexWithOffset, type ScrollIndexWithOffsetAndContentOffset, type ScrollIndexWithOffsetPosition, type StickyHeaderConfig, type StyleProp, type ViewAmountToken, type ViewStyle, type ViewToken, type ViewabilityAmountCallback, type ViewabilityCallback, type ViewabilityConfig, type ViewabilityConfigCallbackPair, type ViewabilityConfigCallbackPairs, useAdaptiveRender, useAdaptiveRenderChange, useIsLastItem, useListScrollSize, useRecyclingEffect, useRecyclingState, useSyncLayout, useViewability, useViewabilityAmount };
 diff --git a/react.js b/react.js
-index ea0348877f..8731302657 100644
+index ea0348877f..46df2fc723 100644
 --- a/react.js
 +++ b/react.js
 @@ -785,11 +785,37 @@ function checkThresholds(ctx, allowedEdge) {
@@ -9254,7 +9258,7 @@ index ea0348877f..8731302657 100644
      }
      if (dataChanged && idsInView.length > 0 && state.didContainersLayout) {
        for (let i = 0; i < idsInView.length; i++) {
-@@ -1690,7 +2732,18 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1690,7 +2732,19 @@ function prepareMVCP(ctx, dataChanged) {
          prevPosition = positions[targetIndex];
        }
      }
@@ -9270,11 +9274,12 @@ index ea0348877f..8731302657 100644
 +      return void 0;
 +    }
 +    return (owedHeader = 0) => {
-+      let rowDiff = 0;
++      // A resolved, unclamped target can have zero displacement.
++      let targetDiff;
        let positionDiff = 0;
        let anchorIdForLock = anchorLock == null ? void 0 : anchorLock.id;
        let anchorPositionForLock;
-@@ -1744,23 +2797,51 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1744,23 +2798,50 @@ function prepareMVCP(ctx, dataChanged) {
                diff = Math.max(0, totalSize - state.scroll - state.scrollLength);
              } else {
                const maxScroll = Math.max(0, totalSize - state.scrollLength);
@@ -9292,8 +9297,8 @@ index ea0348877f..8731302657 100644
                state.scrollPending = maxScroll;
                diff = 0;
              }
-           }
-+          rowDiff = diff;
+-          }
++          } else targetDiff = diff;
            positionDiff = diff;
            anchorIdForLock = targetId;
            anchorPositionForLock = newPosition;
@@ -9342,7 +9347,7 @@ index ea0348877f..8731302657 100644
            furthestProgressTowardAmount: 0,
            manualApplied: 0,
            startScroll: prevScroll
-@@ -1782,11 +2864,33 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1782,12 +2864,34 @@ function prepareMVCP(ctx, dataChanged) {
          maybeApplyPredictedNativeMVCPAdjust(ctx);
          return;
        }
@@ -9355,31 +9360,32 @@ index ea0348877f..8731302657 100644
 +      // The app may already have followed the growth while the locked pass waited.
 +      if (state.mvcpDeferredSizePassRunning && adjustment > 0 && !props.horizontal && !state.scrollingTo && !state.touchScroll?.touching && !state.touchScroll?.momentum)
 +        adjustment = Math.max(0, clampScrollOffset(ctx, state.scroll + adjustment) - state.scroll);
++      // An indexed command can hold its target still while the locked row
++      // moves. Track that row on every anchored pass, before a write can
++      // re-enter. Only count this pass so a prior plain layout still owes
++      // its resize. An offset command measures from the saved baseline and
++      // consumes that displacement only when the correction is applied.
++      if (targetDiff !== void 0 && !shouldSkipAdjustForMaintainedEnd &&
++          anchorLock && state.mvcpAnchorLock === anchorLock && anchoringCommand && !anchoringCommand.isInitialScroll &&
++          !anchoringCommand.sourceAnchorLock && commandPlacedAtItsTarget(ctx) === anchoringCommand) {
++        if (scrollTarget === void 0) {
++          if (targetDiff !== 0 && Math.abs(adjustment) > MVCP_POSITION_EPSILON) anchorLock.position += targetDiff;
++        } else if (lockedBefore !== void 0) {
++          const index = indexByKey.get(anchorLock.id);
++          const after = index !== void 0 ? positions[index] : void 0;
++          if (after !== void 0) anchorLock.position += after - lockedBefore;
+         }
+       }
 +      if (Math.abs(adjustment) > MVCP_POSITION_EPSILON || owedHeader !== 0 && adjustment !== 0) {
 +        // A size correction with no command or lock changes the layout
 +        // by this delta. Its writer must carry the live view if native
 +        // movement arrived before its scroll report.
 +        const fromLiveOffset = !dataChanged && anchorLock === void 0 && state.scrollingTo === void 0 && !props.horizontal && !state.adjustingFromInitialMount && peek$(ctx, "readyToRender");
-+        // updateAnchorLock waits for the command to finish. Account here for
-+        // movement already paid, before the write can re-enter. A plain pass
-+        // can have laid out an unpaid resize, so advance the baseline by the
-+        // locked row's movement in this pass only. An offset command already
-+        // measured from that baseline. Neither includes alignment or header.
-+        if (rowDiff !== 0 && !shouldSkipAdjustForMaintainedEnd && Math.abs(adjustment) > MVCP_POSITION_EPSILON &&
-+            anchorLock && state.mvcpAnchorLock === anchorLock && anchoringCommand && !anchoringCommand.isInitialScroll &&
-+            !anchoringCommand.sourceAnchorLock && commandPlacedAtItsTarget(ctx) === anchoringCommand) {
-+          if (scrollTarget === void 0) {
-+            anchorLock.position += rowDiff;
-+          } else if (lockedBefore !== void 0) {
-+            const index = indexByKey.get(anchorLock.id);
-+            const after = index !== void 0 ? positions[index] : void 0;
-+            if (after !== void 0) anchorLock.position += after - lockedBefore;
-+          }
-         }
 +        requestAdjust(ctx, adjustment, fromLiveOffset);
-       }
++      }
      };
    }
+ }
 @@ -1842,6 +2946,13 @@ function hasActiveMVCPAnchorLock(state) {
      return false;
    }
@@ -12126,7 +12132,7 @@ index ea0348877f..8731302657 100644
      };
    }, [state]);
 diff --git a/react.mjs b/react.mjs
-index c96345be15..e1ccd9cbb0 100644
+index c96345be15..c70a7c1067 100644
 --- a/react.mjs
 +++ b/react.mjs
 @@ -764,11 +764,37 @@ function checkThresholds(ctx, allowedEdge) {
@@ -13403,7 +13409,7 @@ index c96345be15..e1ccd9cbb0 100644
      }
      if (dataChanged && idsInView.length > 0 && state.didContainersLayout) {
        for (let i = 0; i < idsInView.length; i++) {
-@@ -1669,7 +2711,18 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1669,7 +2711,19 @@ function prepareMVCP(ctx, dataChanged) {
          prevPosition = positions[targetIndex];
        }
      }
@@ -13419,11 +13425,12 @@ index c96345be15..e1ccd9cbb0 100644
 +      return void 0;
 +    }
 +    return (owedHeader = 0) => {
-+      let rowDiff = 0;
++      // A resolved, unclamped target can have zero displacement.
++      let targetDiff;
        let positionDiff = 0;
        let anchorIdForLock = anchorLock == null ? void 0 : anchorLock.id;
        let anchorPositionForLock;
-@@ -1723,23 +2776,51 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1723,23 +2777,50 @@ function prepareMVCP(ctx, dataChanged) {
                diff = Math.max(0, totalSize - state.scroll - state.scrollLength);
              } else {
                const maxScroll = Math.max(0, totalSize - state.scrollLength);
@@ -13441,8 +13448,8 @@ index c96345be15..e1ccd9cbb0 100644
                state.scrollPending = maxScroll;
                diff = 0;
              }
-           }
-+          rowDiff = diff;
+-          }
++          } else targetDiff = diff;
            positionDiff = diff;
            anchorIdForLock = targetId;
            anchorPositionForLock = newPosition;
@@ -13491,7 +13498,7 @@ index c96345be15..e1ccd9cbb0 100644
            furthestProgressTowardAmount: 0,
            manualApplied: 0,
            startScroll: prevScroll
-@@ -1761,11 +2843,33 @@ function prepareMVCP(ctx, dataChanged) {
+@@ -1761,12 +2843,34 @@ function prepareMVCP(ctx, dataChanged) {
          maybeApplyPredictedNativeMVCPAdjust(ctx);
          return;
        }
@@ -13504,31 +13511,32 @@ index c96345be15..e1ccd9cbb0 100644
 +      // The app may already have followed the growth while the locked pass waited.
 +      if (state.mvcpDeferredSizePassRunning && adjustment > 0 && !props.horizontal && !state.scrollingTo && !state.touchScroll?.touching && !state.touchScroll?.momentum)
 +        adjustment = Math.max(0, clampScrollOffset(ctx, state.scroll + adjustment) - state.scroll);
++      // An indexed command can hold its target still while the locked row
++      // moves. Track that row on every anchored pass, before a write can
++      // re-enter. Only count this pass so a prior plain layout still owes
++      // its resize. An offset command measures from the saved baseline and
++      // consumes that displacement only when the correction is applied.
++      if (targetDiff !== void 0 && !shouldSkipAdjustForMaintainedEnd &&
++          anchorLock && state.mvcpAnchorLock === anchorLock && anchoringCommand && !anchoringCommand.isInitialScroll &&
++          !anchoringCommand.sourceAnchorLock && commandPlacedAtItsTarget(ctx) === anchoringCommand) {
++        if (scrollTarget === void 0) {
++          if (targetDiff !== 0 && Math.abs(adjustment) > MVCP_POSITION_EPSILON) anchorLock.position += targetDiff;
++        } else if (lockedBefore !== void 0) {
++          const index = indexByKey.get(anchorLock.id);
++          const after = index !== void 0 ? positions[index] : void 0;
++          if (after !== void 0) anchorLock.position += after - lockedBefore;
+         }
+       }
 +      if (Math.abs(adjustment) > MVCP_POSITION_EPSILON || owedHeader !== 0 && adjustment !== 0) {
 +        // A size correction with no command or lock changes the layout
 +        // by this delta. Its writer must carry the live view if native
 +        // movement arrived before its scroll report.
 +        const fromLiveOffset = !dataChanged && anchorLock === void 0 && state.scrollingTo === void 0 && !props.horizontal && !state.adjustingFromInitialMount && peek$(ctx, "readyToRender");
-+        // updateAnchorLock waits for the command to finish. Account here for
-+        // movement already paid, before the write can re-enter. A plain pass
-+        // can have laid out an unpaid resize, so advance the baseline by the
-+        // locked row's movement in this pass only. An offset command already
-+        // measured from that baseline. Neither includes alignment or header.
-+        if (rowDiff !== 0 && !shouldSkipAdjustForMaintainedEnd && Math.abs(adjustment) > MVCP_POSITION_EPSILON &&
-+            anchorLock && state.mvcpAnchorLock === anchorLock && anchoringCommand && !anchoringCommand.isInitialScroll &&
-+            !anchoringCommand.sourceAnchorLock && commandPlacedAtItsTarget(ctx) === anchoringCommand) {
-+          if (scrollTarget === void 0) {
-+            anchorLock.position += rowDiff;
-+          } else if (lockedBefore !== void 0) {
-+            const index = indexByKey.get(anchorLock.id);
-+            const after = index !== void 0 ? positions[index] : void 0;
-+            if (after !== void 0) anchorLock.position += after - lockedBefore;
-+          }
-         }
 +        requestAdjust(ctx, adjustment, fromLiveOffset);
-       }
++      }
      };
    }
+ }
 @@ -1821,6 +2925,13 @@ function hasActiveMVCPAnchorLock(state) {
      return false;
    }
