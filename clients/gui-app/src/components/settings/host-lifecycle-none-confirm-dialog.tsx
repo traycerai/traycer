@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { HostQuitDialogView } from "@/components/host/host-quit-dialog-view";
 import { useDisclosedStopForce } from "@/components/host/use-disclosed-stop-force";
@@ -156,6 +156,10 @@ function NoneConfirm(props: {
   const { status } = props;
   const setMode = useRunnerHostLifecycleSetMutation();
   const { localHostId, verdict } = status;
+  const renderedHost = useRef(localHostId);
+  useLayoutEffect(() => {
+    renderedHost.current = localHostId;
+  }, [localHostId]);
   const [offer, setOffer] = useState<{
     hostId: string | null;
     refusal: string | null;
@@ -221,14 +225,21 @@ function NoneConfirm(props: {
             case "stop-refused":
             case "failed": {
               const liveId = status.liveLocalHostIdNow();
-              if (liveId !== null && liveId !== localHostId) return;
+              const refusal = hostLifecycleSetRefusalCopy(result.reason);
+              if (
+                renderedHost.current !== localHostId ||
+                (liveId !== null && liveId !== localHostId)
+              ) {
+                toast.error(refusal);
+                return;
+              }
               const hostBusy =
                 result.kind === "stop-refused" && result.reason === "host-busy";
               setOffer((current) =>
                 current.hostId === localHostId
                   ? {
                       ...current,
-                      refusal: hostLifecycleSetRefusalCopy(result.reason),
+                      refusal,
                       forceNext: current.forceNext || hostBusy,
                     }
                   : current,

@@ -1034,7 +1034,7 @@ describe("<HostLifecycleSettingsSection /> - the 'none' option and the subscript
     });
   }
 
-  it("keeps Stop pending and closes on success after the local host changes", async () => {
+  async function pendingStop() {
     hostBindingMock.current = { directory: { getLocalEntry: () => null } };
     localHostQuitStatusMock.current = idleVerdict("host-a");
     const write = Promise.withResolvers<HostLifecycleSetResult>();
@@ -1046,6 +1046,64 @@ describe("<HostLifecycleSettingsSection /> - the 'none' option and the subscript
     fireEvent.click(screen.getByTestId("host-quit-stop"));
     await waitFor(() => expect(fixture.setMock).toHaveBeenCalledTimes(1));
 
+    return { fixture, write };
+  }
+
+  it("reports a failed write after the local host disappears", async () => {
+    const { fixture, write } = await pendingStop();
+    await showNextVerdict(
+      fixture,
+      {
+        localHostId: null,
+        verdict: { kind: "unknown", reason: "no-connection" },
+        liveLocalHostIdNow: () => null,
+        recheck: vi.fn(),
+      },
+      HOST_QUIT_TITLE_UNKNOWN,
+    );
+    write.resolve({
+      kind: "failed",
+      reason: "write-failed",
+      message: WRITE_FAILED_HOME,
+      view: view({}),
+    });
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(WRITE_FAILED_COPY),
+    );
+  });
+
+  it("reports the old host's busy refusal without forcing the replacement", async () => {
+    const { fixture, write } = await pendingStop();
+    await showNextVerdict(
+      fixture,
+      busyVerdict("host-b"),
+      HOST_NONE_CONFIRM_TITLE_BUSY,
+    );
+    write.resolve({
+      kind: "stop-refused",
+      reason: "host-busy",
+      message: CLI_BUSY,
+      view: view({}),
+    });
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(HOST_BUSY_STOP_REFUSED_COPY),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByTestId<HTMLButtonElement>("host-quit-stop").disabled,
+      ).toBe(false),
+    );
+    fireEvent.click(screen.getByTestId("host-quit-stop"));
+    await waitFor(() =>
+      expect(fixture.setMock).toHaveBeenNthCalledWith(2, {
+        mode: "none",
+        stop: "if-idle",
+      }),
+    );
+  });
+
+  it("keeps Stop pending and closes on success after the local host changes", async () => {
+    const { fixture, write } = await pendingStop();
     await showNextVerdict(
       fixture,
       busyVerdict("host-b"),

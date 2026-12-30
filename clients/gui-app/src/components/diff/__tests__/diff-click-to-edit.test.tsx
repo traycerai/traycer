@@ -154,6 +154,36 @@ describe("click-to-edit adapter", () => {
     }
   });
 
+  it("skips token measurements for modified clicks in files and diffs", () => {
+    const activate = vi.fn<Activate>(() =>
+      Promise.resolve({ kind: "activated" }),
+    );
+    const { result } = renderAdapter(activate, vi.fn());
+    const tokenElement = document.createElement("span");
+    tokenElement.textContent = "abc";
+    const measure = vi.spyOn(tokenElement, "getClientRects");
+    const token = {
+      type: "token" as const,
+      lineNumber: 1,
+      lineCharStart: 0,
+      lineCharEnd: 3,
+      tokenText: tokenElement.textContent,
+      tokenElement,
+    };
+    act(() => {
+      result.current.fileOptions.onTokenClick?.(
+        token,
+        new PointerEvent("click", { metaKey: true }),
+      );
+      result.current.diffOptions.onTokenClick?.(
+        { ...token, side: "additions" },
+        new PointerEvent("click", { ctrlKey: true }),
+      );
+    });
+    expect(measure).not.toHaveBeenCalled();
+    expect(activate).not.toHaveBeenCalled();
+  });
+
   it("keeps old-side, gutter, modified, and non-primary clicks read-only", () => {
     const activate = vi.fn<Activate>(() =>
       Promise.resolve({ kind: "activated" }),

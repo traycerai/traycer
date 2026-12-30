@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   IRunnerHost,
   TraycerDetectedShell,
+  TraycerShellProbeResult,
 } from "@traycer-clients/shared/platform/runner-host";
 import {
   MockRunnerHost,
@@ -157,6 +158,27 @@ describe("adversarial: Add-a-shell race conditions", () => {
     expect(onAdd).not.toHaveBeenCalled();
     const input = screen.getByRole("textbox", { name: "Add a shell by path" });
     expect((input as HTMLInputElement).value).toBe("/etc/hosts");
+  });
+
+  it("does not report a cancelled Browse probe when typing another path", async () => {
+    const picked = Promise.withResolvers<TraycerShellProbeResult>();
+    const onAdd = vi.fn();
+    renderCombobox({
+      onAdd,
+      configure: (cli) => {
+        cli.pickedProgramFile = "/opt/picked";
+        cli.probeFs = new Map([["/opt/typed", true]]);
+        vi.spyOn(cli, "shellProbe").mockReturnValueOnce(picked.promise);
+      },
+    });
+    openPopover();
+    fireEvent.click(await screen.findByText("Browse…"));
+    const input = await screen.findByDisplayValue("/opt/picked");
+    fireEvent.change(input, { target: { value: "/opt/typed" } });
+    picked.resolve({ exists: true, executable: true });
+    await screen.findByText("✓ found · executable");
+    expect(toastSpy).not.toHaveBeenCalled();
+    expect(onAdd).not.toHaveBeenCalled();
   });
 
   it("Browse rejection routes through the toast boundary with no unhandled rejection", async () => {

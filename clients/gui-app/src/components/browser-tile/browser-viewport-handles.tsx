@@ -85,16 +85,29 @@ export function BrowserViewportHandles({
   readonly controller: BrowserViewportController | null;
   readonly scrollRef: RefObject<HTMLDivElement | null>;
 }) {
-  if (controller === null || !controller.expanded || controller.disabled)
+  if (
+    controller === null ||
+    !controller.expanded ||
+    controller.disabled ||
+    controller.size === null
+  )
     return null;
-  return <ViewportHandles controller={controller} scrollRef={scrollRef} />;
+  return (
+    <ViewportHandles
+      controller={controller}
+      dimensions={controller.size}
+      scrollRef={scrollRef}
+    />
+  );
 }
 
 function ViewportHandles({
   controller,
+  dimensions,
   scrollRef,
 }: {
   readonly controller: BrowserViewportController;
+  readonly dimensions: ResizeSize;
   readonly scrollRef: RefObject<HTMLDivElement | null>;
 }) {
   const drag = useRef<ResizeDrag | null>(null);
@@ -115,8 +128,6 @@ function ViewportHandles({
   const resize = useAnimationFrameThrottle((current: ResizeDrag) => {
     if (drag.current === current) applyPending(current);
   });
-  const dimensions = controller.size;
-  if (dimensions === null) return null;
   const start = (
     event: PointerEvent<HTMLElement>,
     handle: ResizeHandle,

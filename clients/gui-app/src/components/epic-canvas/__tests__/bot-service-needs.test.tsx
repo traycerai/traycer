@@ -333,19 +333,23 @@ describe("BotServiceNeeds", () => {
     expect(server.reads).toBe(1);
   });
 
-  it("keeps the last need until a reopened task's fresh answer clears it", async () => {
-    server.service = { ...SLACK_SERVICE, permissions: "refused" };
-    const first = openTask();
-    await answered();
-    first.unmount();
-    queryClient.clear();
-    server.service = SLACK_SERVICE;
+  it.each([200, 403])(
+    "keeps the last need until a reopened task answers with %i",
+    async (status) => {
+      server.service = { ...SLACK_SERVICE, permissions: "refused" };
+      const first = openTask();
+      await answered();
+      first.unmount();
+      queryClient.clear();
+      server.status = status;
+      server.service = SLACK_SERVICE;
 
-    openTask();
-    expect(needs()?.map((entry) => entry.reason)).toEqual(["permissions"]);
-    await answered();
-    expect(needs()).toBeUndefined();
-  });
+      openTask();
+      expect(needs()?.map((entry) => entry.reason)).toEqual(["permissions"]);
+      await answered();
+      expect(needs()).toBeUndefined();
+    },
+  );
 
   it("does not show the previous viewer's approval when the new viewer is denied access", async () => {
     server.service = { ...SLACK_SERVICE, permissions: "refused" };

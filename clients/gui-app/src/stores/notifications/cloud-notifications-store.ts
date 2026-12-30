@@ -19,7 +19,6 @@ import {
   isBotNotification,
   isDroppedNotification,
   notificationSummaryContribution,
-  visibleSummaryCounts,
 } from "@/lib/notifications/dropped-notification-kinds";
 import { EVERY_SEVERITY_COUNTED } from "@/lib/notifications/notification-count-gate";
 import { countsTowardEntityUnread } from "@/lib/notifications/unread-count";
@@ -1026,11 +1025,10 @@ export function isServerEndedCloudNotificationKind(kind: string): boolean {
 }
 
 /** Captures the visible rows and off-window summary counts covered by a
- * bulk `clearAll` gesture at dispatch time, using the authoritative raw
+ * bulk clear or mark-all-read at dispatch time, using the authoritative raw
  * snapshot when present so intermediate optimistic overlays do not skew it.
  * A server-ended row ({@link isServerEndedCloudNotificationKind}) is never
- * covered: the cloud leaves it in place, so hiding it here would show a
- * clear the cloud did not make. */
+ * covered: the cloud leaves it in place and preserves its read marker. */
 export function captureCloudBulkClearScope(
   state: Pick<CloudNotificationsState, "rows" | "summary" | "rawSnapshot">,
 ): CloudBulkClearScope {
@@ -1041,25 +1039,27 @@ export function captureCloudBulkClearScope(
   const summary =
     state.rawSnapshot !== null ? state.rawSnapshot.summary : state.summary;
   const coveredEntryIds = new Set<string>();
+  let total = 0;
+  let unread = 0;
+  let attention = 0;
   for (const row of rowList) {
-    if (
-      row !== undefined &&
-      !isServerEndedCloudNotificationKind(row.entry.kind)
-    ) {
+    if (row === undefined) continue;
+    total += 1;
+    const counted = countedOnRead(row);
+    unread += counted.unread;
+    attention += counted.attention;
+    if (!isServerEndedCloudNotificationKind(row.entry.kind)) {
       coveredEntryIds.add(row.entryId);
     }
   }
-  const visible = visibleSummaryCounts(rowList);
   return {
     coveredEntryIds,
     coveredOffWindowTotal:
-      summary === null ? 0 : Math.max(0, summary.totalCount - visible.total),
+      summary === null ? 0 : Math.max(0, summary.totalCount - total),
     coveredOffWindowUnread:
-      summary === null ? 0 : Math.max(0, summary.unreadCount - visible.unread),
+      summary === null ? 0 : Math.max(0, summary.unreadCount - unread),
     coveredOffWindowAttention:
-      summary === null
-        ? 0
-        : Math.max(0, summary.attentionCount - visible.attention),
+      summary === null ? 0 : Math.max(0, summary.attentionCount - attention),
   };
 }
 
@@ -1600,27 +1600,8 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
           state.mutationOverlay,
           state.accountId,
         );
-        const scopeRows =
-          state.rawSnapshot !== null
-            ? state.rawSnapshot.rowList
-            : Object.values(state.rows);
-        const scopeSummary =
-          state.rawSnapshot !== null
-            ? state.rawSnapshot.summary
-            : state.summary;
-        const visible = visibleSummaryCounts(scopeRows);
-        // A server-ended row is neither covered nor shown read: the cloud's
-        // mark-all-read never reaches it, and its own read by id shows it
-        // read once that lands.
-        const coveredEntryIds = new Set<string>();
-        for (const row of scopeRows) {
-          if (
-            row !== undefined &&
-            !isServerEndedCloudNotificationKind(row.entry.kind)
-          ) {
-            coveredEntryIds.add(row.entryId);
-          }
-        }
+        const scope = captureCloudBulkClearScope(state);
+        const coveredEntryIds = new Set(scope.coveredEntryIds);
         const rows = { ...state.rows };
         let serverEndedUnread = 0;
         let serverEndedAttention = 0;
@@ -1641,14 +1622,8 @@ export const useCloudNotificationsStore = create<CloudNotificationsState>()(
         const bulkOverlay: CloudBulkReadOverlay = {
           readAt,
           coveredEntryIds,
-          coveredOffWindowUnread:
-            scopeSummary === null
-              ? 0
-              : Math.max(0, scopeSummary.unreadCount - visible.unread),
-          coveredOffWindowAttention:
-            scopeSummary === null
-              ? 0
-              : Math.max(0, scopeSummary.attentionCount - visible.attention),
+          coveredOffWindowUnread: scope.coveredOffWindowUnread,
+          coveredOffWindowAttention: scope.coveredOffWindowAttention,
           floor: null,
           expiresAt: Date.now() + CLOUD_MUTATION_OVERLAY_TTL_MS,
         };
