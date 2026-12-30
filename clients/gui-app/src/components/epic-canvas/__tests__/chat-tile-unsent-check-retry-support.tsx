@@ -14,7 +14,11 @@ import {
   FIRST_TEXT,
   SECOND_TEXT,
   sendFramesOf,
-  type streams,
+  streams,
+  ADMITTED_SAVED_CREATOR_ACCESS,
+  TEAM_CREATOR_CHAT_SOURCE,
+  mountOnItsHost,
+  putInComposer,
   textInContent,
 } from "./chat-tile-evicted-send-support";
 
@@ -85,4 +89,16 @@ export async function retryAfterCheck() {
     unconfirmedActionId: retry.clientActionId,
   });
   return { ...fixture, saved, retry };
+}
+
+export async function acceptedOrdinarySend() {
+  await mountOnItsHost(ADMITTED_SAVED_CREATOR_ACCESS, TEAM_CREATOR_CHAT_SOURCE);
+  const stream = streams[0];
+  stream.sendCheckProtocolSupported = true;
+  putInComposer(FIRST_TEXT);
+  fireEvent.keyDown(screen.getByTestId("composer-editor"), { key: "Enter" });
+  await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
+  const first = sendFramesOf(stream)[0];
+  act(() => acknowledgeSend(stream, first));
+  return { stream, first };
 }

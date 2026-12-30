@@ -8,10 +8,10 @@ import {
 import { openTab } from "./unsent-browser-test-support";
 import { controls, lose } from "./unsent-window-test-support";
 
-// Captured on plain b1098acd9f. Preserve every frame, storage value and
-// operation boundary. Only generated UUIDs and wall time vary across runs.
+// The two capability modes share the same frames and storage effects apart
+// from the receipt check. An ACK alone must leave the saved record intact.
 it.each([false, true])(
-  "matches main for send, retry, ack and close (receipt support %s)",
+  "keeps the same retry through ack and close (receipt support %s)",
   async (supported) => {
     const a = await openTab(identity.userId);
     const { session } = a;
@@ -199,16 +199,7 @@ it.each([false, true])(
         "frames": [],
         "removes": [],
         "step": "ack",
-        "writes": [
-          [
-            "traycer-gui-app:unsent-messages:records:uuid-1",
-            "null",
-          ],
-          [
-            "traycer-gui-app:unsent-messages",
-            "{"state":{"messages":{}},"version":1,"recordStorage":true}",
-          ],
-        ],
+        "writes": [],
       },
       {
         "frames": [],

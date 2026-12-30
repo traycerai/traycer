@@ -186,11 +186,6 @@ export type ReconcileQueuePatch = {
  * needed to reconcile pending actions against a newly-received snapshot.
  */
 export type ReconcileSnapshotInput = {
-  /** An absent retry already has a recovery offer for this exact send. */
-  readonly hasSavedRetry?: (
-    messageId: string,
-    clientActionId: string,
-  ) => boolean;
   /** A replacement stream can settle the old send even when access was lost. */
   readonly mayResend?: boolean;
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
@@ -1165,19 +1160,13 @@ export function reconcileQueueChange(
 function confirmAcceptedSendsInQueue(
   input: ReconcileQueueInput,
 ): Readonly<Record<string, AcceptedChatAction>> {
-  // A send that still has an optimistic row belongs to the settled pass, the
-  // same partition `reconcileAcceptedSends` keeps.
-  const optimisticRowIds = new Set(
-    input.pendingUserMessages.map((message) => message.clientActionId),
-  );
   return Object.values(input.acceptedActions).reduce<
     Record<string, AcceptedChatAction>
   >((confirmed, accepted) => {
     if (
       accepted.action !== "send" ||
       accepted.messageId === null ||
-      accepted.confirmedByHost ||
-      optimisticRowIds.has(accepted.clientActionId)
+      accepted.confirmedByHost
     ) {
       return confirmed;
     }
@@ -1186,6 +1175,7 @@ function confirmAcceptedSendsInQueue(
     }
     confirmed[accepted.clientActionId] = {
       ...accepted,
+      unconfirmedSend: undefined,
       confirmedByHost: true,
     };
     return confirmed;
@@ -1241,6 +1231,7 @@ export function confirmAcceptedSendByMessageId(
     ...acceptedActions,
     [accepted.clientActionId]: {
       ...accepted,
+      unconfirmedSend: undefined,
       confirmedByHost: true,
       displayWorktreeIntent: null,
     },
@@ -1283,6 +1274,9 @@ export function reconcileSnapshotChange(
     settledAcceptedActionIds: NO_SETTLED_ACCEPTED_IDS,
     confirmedAcceptedActions: {},
   };
+  const hostSawMessage = (pending: PendingChatAction) =>
+    pending.messageConfirmedByHost ||
+    (pending.messageId !== null && acceptedMessageIds.has(pending.messageId));
   const afterPending = Object.values(input.pendingActions).reduce(
     (next, pending): ReconcileSnapshotPatch => {
       if (
@@ -1291,8 +1285,9 @@ export function reconcileSnapshotChange(
       ) {
         return next;
       }
+      const messageConfirmedByHost = hostSawMessage(pending);
       if (
-        acceptedMessageIds.has(pending.messageId) ||
+        messageConfirmedByHost ||
         (pending.action === "send" &&
           queueContainsPendingSend(input.queue, pending.messageId))
       ) {
@@ -1307,9 +1302,9 @@ export function reconcileSnapshotChange(
             pending,
             input.nowMs,
             {
-              // Reached only when the snapshot SHOWS the message or queue.
+              // This or an earlier host observation confirmed the message.
               confirmedByHost: true,
-              messageConfirmedByHost: acceptedMessageIds.has(pending.messageId),
+              messageConfirmedByHost,
             },
           ),
           pendingUserMessages: next.pendingUserMessages.filter(
@@ -1599,22 +1594,16 @@ function fromEarlierConnection(
  * same-connection refresh snapshot built before the host processed the send
  * has simply outrun it, and its `queueChanged` is still coming.
  *
- * Death then goes through exactly the machinery the pending pass uses - the
- * single-slot `failedSendRestoration` on first-writer-wins, the shared
- * {@link deadSendAccountClauses} account, `unrecoverableSendNotice` for
- * whoever loses the slot. No new dialect for a fourth speaker.
+ * A send with a wire identity stays checkable under its original IDs.
+ * Only a local restore without such a send uses the restoration slot.
  */
 function reconcileAcceptedSends(
   patch: ReconcileSnapshotPatch,
   input: ReconcileSnapshotInput,
   acceptedMessageIds: ReadonlySet<string>,
 ): ReconcileSnapshotPatch {
-  // A send that still has an optimistic user-message row belongs to
-  // {@link reconcileTurnSettled}, which walks exactly those and states them as
-  // "not recorded before the turn stopped". Claiming it here would be a second
-  // pass settling one send - the slot is single and first-writer-wins, so the
-  // two would race and the account would depend on pass order. The gap this
-  // pass exists for is the send with NO row: queued, so never optimistic.
+  // Remember delivery even while the optimistic row is still visible.
+  // Only reconcileTurnSettled decides when an absent optimistic row can go.
   const optimisticRowIds = new Set(
     input.pendingUserMessages.map((message) => message.clientActionId),
   );
@@ -1623,8 +1612,7 @@ function reconcileAcceptedSends(
       if (
         accepted.action !== "send" ||
         accepted.messageId === null ||
-        !carriesContent(accepted) ||
-        optimisticRowIds.has(accepted.clientActionId)
+        !carriesContent(accepted)
       ) {
         return next;
       }
@@ -1650,6 +1638,7 @@ function reconcileAcceptedSends(
             ...next.confirmedAcceptedActions,
             [accepted.clientActionId]: {
               ...accepted,
+              unconfirmedSend: undefined,
               confirmedByHost: true,
               displayWorktreeIntent: acceptedMessageIds.has(accepted.messageId)
                 ? null
@@ -1658,16 +1647,21 @@ function reconcileAcceptedSends(
           },
         };
       }
-      if (!absenceIsLoss(accepted, input)) return next;
+      if (
+        optimisticRowIds.has(accepted.clientActionId) ||
+        !absenceIsLoss(accepted, input)
+      )
+        return next;
       const settledAcceptedActionIds = new Set(next.settledAcceptedActionIds);
       settledAcceptedActionIds.add(accepted.clientActionId);
-      if (input.hasSavedRetry?.(accepted.messageId, accepted.clientActionId))
-        return { ...next, settledAcceptedActionIds };
-      if (accepted.restore === null) {
+      if (accepted.unconfirmedSend || accepted.restore === null) {
         return {
           ...next,
           settledAcceptedActionIds,
-          lostSends: joinLostSends(next.lostSends, lostSpeechIn([accepted])),
+          lostSends: joinLostSends(
+            next.lostSends,
+            unconfirmedSendsIn([accepted]),
+          ),
         };
       }
       const handBack = returnedDraftSend(next.returnedDraftSends, {
@@ -1754,11 +1748,13 @@ function absenceIsLoss(
   );
 }
 
-/** The sends among these that were spoken on a call, as lost for good. */
-function lostSpeechIn(
+/** Retain the original wire identity until the host can answer for it. */
+function unconfirmedSendsIn(
   accepted: ReadonlyArray<AcceptedChatAction>,
 ): LostSends | undefined {
-  const unsent = accepted.flatMap(({ spokenSend }) => spokenSend ?? []);
+  const unsent = accepted.flatMap(
+    ({ unconfirmedSend }) => unconfirmedSend ?? [],
+  );
   return unsent.length === 0 ? undefined : { resent: [], unsent };
 }
 
@@ -1767,7 +1763,6 @@ function lostSpeechIn(
  * which optimistic pending user messages can no longer materialize.
  */
 export type ReconcileTurnSettledInput = {
-  readonly hasSavedRetry?: ReconcileSnapshotInput["hasSavedRetry"];
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   /**
    * Action ids whose send is being silently RECOVERED - the host refused a
@@ -1802,7 +1797,7 @@ export type ReconcileTurnSettledInput = {
 
 export type ReconcileTurnSettledPatch = {
   readonly returnedDraftSends?: readonly ReturnedDraftSend[];
-  /** The spoken sends whose row this pass dropped unrecorded. */
+  /** The sends this pass could not confirm. */
   readonly lostSends?: LostSends;
   readonly pendingUserMessages: ReadonlyArray<PendingUserMessage>;
   readonly failedSendRestoration: FailedSendRestorationState | null;
@@ -1844,44 +1839,11 @@ export function turnSettledFromStatus(
 }
 
 /**
- * Drop stranded optimistic user messages when the turn settles.
- *
- * An accepted send ack deliberately keeps its `pendingUserMessages` entry
- * alive - the durable `messageAccepted` frame is what normally clears it. A
- * stop during turn activation can abort the send after the accepted ack but
- * before the host appends the message, in which case neither
- * `messageAccepted` nor a rejected ack ever arrives and the entry would
- * survive indefinitely - keeping edit/delete gated off and rendering a user
- * message the host never recorded. A settled report is the authoritative
- * "this send will never materialize" signal. It arrives two ways, and this
- * runs on both: a live `turnStateChanged` frame, and a re-subscribe snapshot
- * (`reconcileSnapshotChange` only settles sends still in `pendingActions`,
- * so an already-acked entry needs this pass on reconnect too).
- *
- * An entry survives while a path to materialization remains open: its ack is
- * still in flight (`pendingActions`) or it was parked in the queue (a later
- * `queueChanged`/`messageAccepted` settles it, and the mutation gate stays
- * closed on the queue anyway). An entry whose message already reached the
- * transcript is stale bookkeeping - dropped without restoration. Truly dead
- * entries are dropped and the first one's content is restored to the
- * composer via the `failedSendRestoration` slot (single-slot; an occupied
- * slot is never overwritten).
- *
- * Every OTHER truly-dead entry - the ones the single slot cannot take - is
- * stated via {@link unrecoverableSendNotice}, which inlines the message body.
- * Dropping the row is correct here but it takes the last copy of that text
- * with it, so the statement has to carry the text or the send is simply gone.
- * An entry already in the transcript needs no notice: dropping it loses
- * nothing.
- *
- * The invariant both passes now share: a dead send is either RESTORED to the
- * composer (it won the slot) or STATED with its text inlined (it did not).
- * Never both - which is what made the reconnect path manufacture duplicate
- * sends - and never neither.
- *
- * Pure function - all state is passed explicitly. `settled` is
- * {@link turnSettledFromStatus}'s answer for the triggering frame/snapshot; a
- * non-settled report returns the input slices unchanged.
+ * Retire optimistic messages on an idle snapshot or a live turn settlement.
+ * Pending, recovering and queued sends still have a path to delivery. For an
+ * acknowledged send, silence is ambiguous. Move its wire copy to the same
+ * receipt path as an unanswered send. Only a local restore without a wire
+ * attempt can go directly to the composer.
  */
 export function reconcileTurnSettled(
   settled: boolean,
@@ -1928,9 +1890,11 @@ export function reconcileTurnSettled(
   const handedBack = stranded.filter(
     (message): message is PendingUserMessage & { restore: ChatSendRestore } =>
       message.restore !== null &&
-      // Drop the optimistic row so the saved offer can be checked. Restoring
-      // it as well would leave a second copy in the editor after a receipt.
-      !input.hasSavedRetry?.(message.messageId, message.clientActionId),
+      // A settled turn can omit a delivered send. Keep the original wire
+      // identity for a receipt instead of creating a new draft on Enter.
+      !message.hostAcknowledged &&
+      !input.acceptedActions[message.clientActionId]?.confirmedByHost &&
+      !input.acceptedActions[message.clientActionId]?.unconfirmedSend,
   );
   const restorable = handedBack.find(
     (message) => !confirmedMessageIds.has(message.messageId),
@@ -1938,7 +1902,7 @@ export function reconcileTurnSettled(
   const strandedActionIds = new Set(
     stranded.map((message) => message.clientActionId),
   );
-  const lostSends = lostSpeechIn(
+  const lostSends = unconfirmedSendsIn(
     Object.values(input.acceptedActions).filter(
       (accepted) =>
         strandedActionIds.has(accepted.clientActionId) &&
@@ -2209,7 +2173,12 @@ export function addAcceptedAction(
         acceptedAt: now,
         sentAt: pending.createdAt,
         restore: pending.restore,
-        ...(pending.spoken === true ? { spokenSend: pending } : {}),
+        ...(!confirmation.confirmedByHost &&
+        pending.action === "send" &&
+        isComposedOrSpoken(pending) &&
+        pending.wireContent !== null
+          ? { unconfirmedSend: pending }
+          : {}),
         // The recovery tuple travels with the record now - see
         // `AcceptedChatAction`. A queued send's ONLY copy lives here between
         // its accepted ack and the host's durable confirmation.
@@ -2785,13 +2754,13 @@ function isAcceptedActionLifecycleLocked(action: AcceptedChatAction): boolean {
 
 /** Whether the record has what was sent: a prompt to hand back, or words spoken. */
 function carriesContent(action: AcceptedChatAction): boolean {
-  return action.restore !== null || action.spokenSend !== undefined;
+  return action.restore !== null || action.unconfirmedSend?.spoken === true;
 }
 
 /**
  * The record still holds the ONLY copy of a prompt the host has not confirmed.
  *
- * Reads `restore` (or a spoken message's own copy, `spokenSend`), not the
+ * Reads `restore` (or a spoken message's own copy, `unconfirmedSend`), not the
  * action kind, because `restore` already IS this fact:
  * it is `null` on every non-`send` action and is nulled by
  * `takeSetupFailedRestoration` the moment the content is handed back. So a

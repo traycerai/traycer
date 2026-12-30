@@ -104,6 +104,10 @@ export class UnsentMessageChecks {
       message: UnsentMessage,
     ) => ChatStreamClientHandle | null,
     private readonly canStart: (messageId: string) => boolean,
+    private readonly settle: (
+      target: ChatCheckSend["target"],
+      retire: () => boolean,
+    ) => Promise<boolean>,
   ) {}
 
   reset(): void {
@@ -205,13 +209,7 @@ export class UnsentMessageChecks {
     client.sendAction(frame);
   }
 
-  receive(
-    reply: ChatSendStatus,
-    withRecovery: (
-      id: string,
-      action: (owns: () => boolean) => boolean,
-    ) => Promise<boolean>,
-  ): void {
+  receive(reply: ChatSendStatus): void {
     const id = reply.target.messageId;
     const request = this.requests.get(id);
     if (
@@ -221,7 +219,7 @@ export class UnsentMessageChecks {
     )
       return;
     if (request.presses) {
-      request.resume ??= () => this.receive(reply, withRecovery);
+      request.resume ??= () => this.receive(reply);
       return;
     }
     request.answered = true;
@@ -229,10 +227,9 @@ export class UnsentMessageChecks {
       this.cancel(id);
       return;
     }
-    void withRecovery(
-      id,
-      (owns) =>
-        owns() &&
+    void this.settle(
+      request.frame.target,
+      () =>
         this.requests.get(id) === request &&
         request.current() &&
         request.retire(),

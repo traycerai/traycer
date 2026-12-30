@@ -247,7 +247,7 @@ describe("duplicate tiles for a reconnecting chat", () => {
     expect(secondEditor.textContent).toContain(SECOND_TEXT);
   });
 
-  it("returns an unconfirmed send once to the surviving tile when the snapshot omits it", async () => {
+  it("offers one checkable message outside the surviving editor when the snapshot omits it", async () => {
     const mounted = mountedTiles(true);
     await waitFor(() => expect(streams).toHaveLength(1));
     const stream = streams[0];
@@ -291,13 +291,12 @@ describe("duplicate tiles for a reconnecting chat", () => {
       undefined,
       TEAM_ENVIRONMENT_OWNER_ID,
     );
-    await waitFor(() => {
-      expect(hasStatus("This may already have been sent.")).toBe(true);
-      expect(currentDraftText().replace(/\n+$/, "")).toBe(FIRST_TEXT);
-      expect(
-        within(surviving).queryByRole("button", { name: "Send again" }),
-      ).toBeNull();
-    });
+    await within(surviving).findByRole("button", { name: "Send again" });
+    expect(hasStatus("This may already have been sent.")).toBe(false);
+    expect(currentDraftText()).not.toContain(FIRST_TEXT);
+    const editor = within(surviving).getByTestId("composer-editor");
+    expect(editor.textContent).not.toContain(FIRST_TEXT);
+    fireEvent.keyDown(editor, { key: "Enter" });
     expect(sendFramesOf(stream)).toHaveLength(1);
   });
 });

@@ -201,6 +201,22 @@ export function readUnsentMessage(messageId: string): UnsentMessage | null {
   return Object.hasOwn(messages, messageId) ? messages[messageId] : null;
 }
 
+/** An outstanding send can outlive an Edit, Remove or receipt in another
+ * window. Its old wire copy must not replace that decision. A missing key,
+ * unlike a removal marker, still needs recovery. */
+export function needsUnsentRecovery(messageId: string): boolean {
+  if (readUnsentMessage(messageId)) return false;
+  try {
+    const record = storedOffer(messageId);
+    if (record === null) return true;
+    if (record !== "null") void useUnsentMessageStore.persist.rehydrate();
+    return false;
+  } catch {
+    // Keep the only copy in memory if storage is unavailable.
+    return true;
+  }
+}
+
 /** A web lock may be granted before the previous holder's change notice
  * reaches this window. Check the saved row itself while holding the lock. */
 export function unsentOfferCurrent(message: UnsentMessage): boolean {

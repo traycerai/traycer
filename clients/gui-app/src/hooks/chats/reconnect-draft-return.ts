@@ -22,12 +22,7 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import { subscribeDraftsClear } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import {
-  chatSendConfirmed,
-  retireSendReturnedToDraft,
-  type ChatSendRestore,
-  type ChatSessionStoreHandle,
-} from "@/stores/chats/chat-session-store";
+import type { ChatSendRestore } from "@/stores/chats/chat-session-store";
 import {
   type ClaimedDraftExtras,
   persistClaimedCanvas,
@@ -40,7 +35,6 @@ import {
   useComposerDraftStore,
 } from "@/stores/composer/composer-draft-store";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
-import { markUnconfirmedDraft } from "./reconnect-draft-notice";
 import type { ParkedEvictedSend } from "./use-evicted-chat-send";
 
 // Keep main's recovery copy while the only other copy is a waiting row.
@@ -188,10 +182,6 @@ interface DraftReturn {
   readonly address: ChatDraftAddress;
   readonly messages: readonly ChatSendRestore[];
   readonly refusedHead: JsonContent | null;
-  readonly uncertain: {
-    readonly session: ChatSessionStoreHandle["store"];
-    readonly messageId: string;
-  } | null;
 }
 
 function waitingContent(
@@ -214,7 +204,7 @@ function waitingContent(
 }
 
 function restoreWaiting(batch: DraftReturn): boolean {
-  const { address, owner, uncertain } = batch;
+  const { owner } = batch;
   const auth = useAuthStore.getState();
   if (
     auth.status !== "signed-in" ||
@@ -222,19 +212,7 @@ function restoreWaiting(batch: DraftReturn): boolean {
     currentDraftOwner() !== owner
   )
     return false;
-  // A deferred restore may now have a host answer. The uncertain prompt,
-  // when present, is the first in the batch, ahead of the unsent text.
-  const confirmed =
-    uncertain !== null &&
-    chatSendConfirmed(uncertain.session.getState(), uncertain.messageId);
-  const messages = confirmed ? batch.messages.slice(1) : batch.messages;
-  if (messages.length === 0) return true;
-  if (!writeWaiting(batch, messages)) return false;
-  if (!confirmed && uncertain !== null) {
-    markUnconfirmedDraft(owner, address);
-    retireSendReturnedToDraft(uncertain.session, uncertain.messageId);
-  }
-  return true;
+  return writeWaiting(batch, batch.messages);
 }
 
 function writeWaiting(
@@ -398,7 +376,6 @@ export function editReconnectDraft(
     address,
     messages: [send.input.restore],
     refusedHead: null,
-    uncertain: null,
   });
 }
 
@@ -441,7 +418,6 @@ export function returnReconnectDrafts(
   address: ChatDraftAddress,
   sends: readonly ParkedEvictedSend[],
   refused: ParkedEvictedSend | null,
-  uncertain: ParkedEvictedSend | null,
 ): void {
   // A saved Edit already has a durable recovery source. Exclude it so
   // the other waiting messages get their own handback on close.
@@ -457,7 +433,6 @@ export function returnReconnectDrafts(
           address,
           messages: [send.input.restore],
           refusedHead: null,
-          uncertain: null,
         },
         [imageRootsHolder(send)],
       );
@@ -481,10 +456,6 @@ export function returnReconnectDrafts(
         source: "close",
         owner,
         address,
-        uncertain:
-          uncertain?.session !== undefined && rows[0] === uncertain
-            ? { session: uncertain.session, messageId: uncertain.row.messageId }
-            : null,
         messages: rows.map((send) => send.input.restore),
         refusedHead:
           refused?.row.sender.type === "user" &&

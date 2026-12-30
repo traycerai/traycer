@@ -15,6 +15,7 @@ import {
   forgetSentPictures,
 } from "@/lib/attachments/sent-chat-pictures";
 import { computerReturnPossible } from "./chat-owner-return";
+import { onWindowGoing } from "@/lib/windows/window-going";
 import { holdLiveSend } from "@/hooks/chats/reconnect-send-order";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
@@ -476,6 +477,7 @@ import {
   dropUnsentMessages,
   keepUnsentMessage,
   readUnsentMessage,
+  needsUnsentRecovery,
   useUnsentMessageStore,
   unsentFolders,
   type UnsentMessage,
@@ -1748,12 +1750,8 @@ export interface AcceptedChatAction {
    * the content has been consumed once by `takeSetupFailedRestoration`.
    */
   readonly restore: ChatSendRestore | null;
-  /**
-   * The whole send, when its words were spoken on a call: it has no composer
-   * to go back to, so a pass that finds the host never recorded it leaves it
-   * in the chat as "Not sent".
-   */
-  readonly spokenSend?: PendingChatAction;
+  /** The original wire attempt survives its ACK until delivery is known. */
+  readonly unconfirmedSend?: PendingChatAction | undefined;
   /**
    * The rest of the recovery tuple, for `send` records only.
    *
@@ -4250,13 +4248,13 @@ function rejectionSurfaces(input: {
     readonly clientActionId: string;
   };
   readonly account: DeadSendAccount | null;
-  /** The message stays in the chat, and its row says why. */
-  readonly keptUnsent: boolean;
+  /** The chat already contains the message or its saved offer. */
+  readonly keptInChat: boolean;
 }): Pick<
   ChatSessionState,
   "failedSendRestoration" | "errorNotices" | "lastCopyPrompts"
 > {
-  if (input.keptUnsent) {
+  if (input.keptInChat) {
     const { failedSendRestoration, errorNotices, lastCopyPrompts } =
       input.state;
     return { failedSendRestoration, errorNotices, lastCopyPrompts };
@@ -4479,17 +4477,25 @@ export function messageDeliveryIsFrom(
   return state.access?.role === "owner" && state.access.ownerUserId === userId;
 }
 
-/**
- * Whether a refusal leaves this send in the chat as "Not sent": one that has
- * gone out before, or a spoken one, which has no composer to go back to. Not
- * one the host's delivery view names: that view hands its message back.
- */
+// A page can return from the browser's back-forward cache with the
+// original attempt still live and its recovery copy already saved.
+function hasSavedAttempt(pending: PendingChatAction): boolean {
+  if (pending.resent) return true;
+  if (!pending.messageId || pending.action !== "send") return false;
+  const saved = readUnsentMessage(pending.messageId);
+  return (
+    saved?.unconfirmedActionId === pending.clientActionId && !saved.editing
+  );
+}
+
+/** An explicit refusal updates the saved offer if one exists. The host
+ * delivery view owns its own handback, and speech has no composer. */
 function staysUnsent(
   pending: PendingChatAction,
   delivery: ChatMessageDeliveryV169 | null,
 ): boolean {
   return (
-    (pending.resent === true || pending.spoken === true) &&
+    (hasSavedAttempt(pending) || pending.spoken === true) &&
     !messageDeliveryNames(delivery, pending.messageId)
   );
 }
@@ -4505,6 +4511,7 @@ function rejectionReturnsPick(
   state: Pick<ChatSessionState, "failedSendRestoration" | "messageDelivery">,
 ): boolean {
   return (
+    !pending.messageConfirmedByHost &&
     (frame.code === MISSING_ATTACHMENT_BYTES_CODE ||
       !staysUnsent(pending, state.messageDelivery)) &&
     !restorationSlotHeldByOther(
@@ -4982,9 +4989,15 @@ function restoreStagedWorktreeIntent(
   return restoring;
 }
 
-const liveChatSessionStores = new Set<{
-  getState: () => ChatSessionState;
-}>();
+const liveChatSessionStores = new Map<
+  ChatSessionStoreHandle["store"],
+  Pick<ChatSessionStoreOptions, "userId" | "epicId" | "chatId"> & {
+    withRecovery: (
+      messageId: string,
+      act: (owns: () => boolean) => boolean | Promise<boolean>,
+    ) => Promise<boolean>;
+  }
+>();
 
 /** A successful draft handback transfers exclusive recovery to the editor.
  * Retire the original pending action as well as any retry row. Otherwise a
@@ -5088,7 +5101,7 @@ function restoreAnnotationsOf(
 
 function collectPendingAnnotationImageHashes(): ReadonlyArray<string> {
   const records: BrowserAnnotationRecord[] = [];
-  for (const sessionStore of liveChatSessionStores) {
+  for (const sessionStore of liveChatSessionStores.keys()) {
     const state = sessionStore.getState();
     for (const pending of Object.values(state.pendingActions)) {
       if (pending.restore !== null) {
@@ -5177,7 +5190,7 @@ registerExtraImageRootSource({
  */
 function pendingRestoreContents(): ReadonlyArray<JsonContent> {
   const contents: JsonContent[] = [];
-  for (const sessionStore of liveChatSessionStores) {
+  for (const sessionStore of liveChatSessionStores.keys()) {
     const state = sessionStore.getState();
     for (const pending of Object.values(state.pendingActions)) {
       if (pending.restore !== null) {
@@ -5578,14 +5591,77 @@ function buildChatSessionStore(
     if (action?.action !== "send") return;
     const messageId = action.messageId;
     if (messageId === null) return;
-    // A frame ack ends the press. A saved retry still needs a receipt,
-    // a queue entry or its message in the transcript to survive a restart.
-    if (status === "accepted" && !action.resent)
+    // The ACK ends the press. Keep a typed offer for a delivery check.
+    // A spoken message has no such check.
+    if (status === "accepted" && action.spoken && !action.resent)
       dropUnsentMessages([messageId]);
     sendTimings.mark(
       messageId,
       status === "accepted" ? "ack_accepted" : "ack_rejected",
     );
+  };
+  const confirmSessionSends = (
+    session: ChatSessionStoreHandle["store"],
+    seen: (messageId: string, clientActionId: string) => boolean,
+  ): void => {
+    const state = session.getState();
+    let { pendingActions, acceptedActions } = state;
+    for (const action of Object.values(pendingActions)) {
+      if (
+        action.action === "send" &&
+        !action.messageConfirmedByHost &&
+        action.messageId &&
+        seen(action.messageId, action.clientActionId)
+      ) {
+        pendingActions = releasePendingWorktreeIntentDisplayByMessageId(
+          pendingActions,
+          action.messageId,
+        );
+      }
+    }
+    for (const action of Object.values(acceptedActions)) {
+      if (
+        action.unconfirmedSend &&
+        action.messageId &&
+        seen(action.messageId, action.clientActionId)
+      ) {
+        acceptedActions = confirmAcceptedSendByMessageId(
+          acceptedActions,
+          action.messageId,
+        );
+      }
+    }
+    if (
+      pendingActions !== state.pendingActions ||
+      acceptedActions !== state.acceptedActions
+    ) {
+      session.setState({
+        pendingActions,
+        acceptedActions,
+        pendingUserMessages: state.pendingUserMessages.filter(
+          (message) => !seen(message.messageId, message.clientActionId),
+        ),
+      });
+    }
+  };
+  // A second session can see delivery while this one is disconnected.
+  // Stamp the outstanding attempt before retiring the shared offer. Its
+  // absence alone says nothing about what the host received.
+  const confirmOutstandingSends = (
+    seen: (messageId: string, clientActionId: string) => boolean,
+    peersOnly: boolean,
+  ): void => {
+    if (!namedOwner || ownerUserId === null) return;
+    for (const [session, scope] of liveChatSessionStores) {
+      if (
+        (peersOnly && session === store) ||
+        scope.userId !== ownerUserId ||
+        scope.epicId !== options.epicId ||
+        scope.chatId !== options.chatId
+      )
+        continue;
+      confirmSessionSends(session, seen);
+    }
   };
   const noteSendSnapshot = (
     messages: readonly { readonly messageId: string }[],
@@ -5597,6 +5673,12 @@ function buildChatSessionStore(
         item.kind === "prompt" ? [item.messageId] : [],
       ),
     ];
+    // The local queue reducer must see its own pending entries so it can
+    // retain the worktree choice until the queued turn starts.
+    if (shown.length) {
+      const ids = new Set(shown);
+      confirmOutstandingSends((id) => ids.has(id), true);
+    }
     observeDesktopChatDraftSends(chatDraftScope, shown);
     dropUnsentMessages(shown);
     removeConfirmedDraftPrompts(options, ownerUserId, (id) =>
@@ -6176,15 +6258,9 @@ function buildChatSessionStore(
     message.userId === ownerUserId &&
     message.sender.type === "user" &&
     message.sender.userId === ownerUserId;
-  const hasSavedRetry = (messageId: string, clientActionId: string) => {
-    const message = readUnsentMessage(messageId);
-    return (
-      message?.unconfirmedActionId === clientActionId &&
-      message.reason === null &&
-      !message.spoken &&
-      matchesReceiptOwner(message)
-    );
-  };
+  const withRecovery = createMessageRecovery((id) =>
+    chatSendSettled(store, id, "custody"),
+  );
   const sendChecks = new UnsentMessageChecks(
     () => streamClient?.sendCheckProtocolSupported?.() === true,
     (message): ChatStreamClientHandle | null => {
@@ -6213,6 +6289,40 @@ function buildChatSessionStore(
           (row) => row.messageId === messageId,
         )
       );
+    },
+    (target, retire) => {
+      // An in-flight retry holds the recovery grant until it settles. Ask
+      // its owning store to apply the receipt under that same grant.
+      let recover = withRecovery;
+      for (const [session, scope] of liveChatSessionStores) {
+        if (
+          scope.userId !== ownerUserId ||
+          scope.epicId !== options.epicId ||
+          scope.chatId !== options.chatId
+        )
+          continue;
+        const pending = pendingActionForId(
+          session.getState().pendingActions,
+          target.clientActionId,
+        );
+        if (
+          pending?.action === "send" &&
+          pending.messageId === target.messageId &&
+          pending.resent
+        ) {
+          recover = scope.withRecovery;
+          break;
+        }
+      }
+      return recover(target.messageId, (owns) => {
+        if (!owns() || !retire()) return false;
+        confirmOutstandingSends(
+          (id, actionId) =>
+            id === target.messageId && actionId === target.clientActionId,
+          false,
+        );
+        return true;
+      });
     },
   );
 
@@ -8550,10 +8660,6 @@ function buildChatSessionStore(
       };
     }
 
-    const withRecovery = createMessageRecovery((id) =>
-      chatSendSettled(store, id, "custody"),
-    );
-
     const recoverUnsentMessage: ChatSessionState["recoverUnsentMessage"] = (
       messageId,
       action,
@@ -8764,27 +8870,42 @@ function buildChatSessionStore(
       return true;
     };
 
-    /**
-     * What was said and the host had not recorded when this session ends,
-     * whether or not it had taken it. It has no composer to go back to, so its
-     * chat keeps it, until it shows the message.
-     */
-    const keepUnrecordedSpeech = (): void => {
-      const { pendingActions, acceptedActions, messageDelivery } = get();
-      const unrecorded = [
-        ...Object.values(pendingActions).filter(
-          (send) => send.spoken === true && !send.messageConfirmedByHost,
-        ),
-        ...Object.values(acceptedActions).flatMap((accepted) =>
-          accepted.confirmedByHost ? [] : (accepted.spokenSend ?? []),
-        ),
-      ];
-      for (const send of unrecorded) {
-        if (!messageDeliveryNames(messageDelivery, send.messageId)) {
-          keepUnsentSend(send, null);
-        }
+    // Page close and handoff consumption may discard the session's only
+    // copy before a receipt arrives. Preserve the attempt unless a different
+    // recovery path already owns it.
+    const preserveAttempt = (send: PendingChatAction): void => {
+      if (
+        send.action !== "send" ||
+        !send.messageId ||
+        send.messageConfirmedByHost ||
+        !isComposedOrSpoken(send) ||
+        messageDeliveryNames(get().messageDelivery, send.messageId) ||
+        (desktopLandingSends() &&
+          send.restore?.draftDeliveries !== undefined) ||
+        !needsUnsentRecovery(send.messageId)
+      )
+        return;
+      keepUnsentSend(send, null);
+    };
+    const keepUnconfirmedSends = (closing: "session" | "window"): void => {
+      if (identityTeardownInProgress) return;
+      const { pendingActions, acceptedActions } = get();
+      for (const send of Object.values(pendingActions)) {
+        // On session disposal the Drafts handoff owns an unsaved inline
+        // image retry and records its full workspace context. Window close
+        // needs a synchronous write because that handoff may never finish.
+        if (closing === "session" && send.hashOnlyRetry && !send.resent)
+          continue;
+        preserveAttempt(send);
+      }
+      for (const accepted of Object.values(acceptedActions)) {
+        if (accepted.unconfirmedSend) preserveAttempt(accepted.unconfirmedSend);
       }
     };
+    const stopSavingSends =
+      role === "session"
+        ? onWindowGoing(() => keepUnconfirmedSends("window"))
+        : undefined;
 
     /**
      * Keeps what is not to go out again, and sends the rest, under the same action and
@@ -8796,7 +8917,8 @@ function buildChatSessionStore(
       if (lost === undefined) return;
       for (const send of lost.unsent) {
         retireSweptEvidence(send.clientActionId);
-        keepUnsentSend(send, null);
+        if (send.messageId && needsUnsentRecovery(send.messageId))
+          keepUnsentSend(send, null);
       }
       for (const send of lost.resent) resendPending(send, "speech");
     };
@@ -9327,7 +9449,6 @@ function buildChatSessionStore(
         // waiting for their ack (a steady-state refresh snapshot is not
         // evidence they were lost).
         const pending = reconcileSnapshotChange({
-          hasSavedRetry,
           mayResend: mayReplay,
           pendingActions: sweep.pendingActions,
           pendingUserMessages: state.pendingUserMessages,
@@ -9344,20 +9465,18 @@ function buildChatSessionStore(
           tailMessageIds,
           nowMs: now,
         });
-        // `reconcileSnapshotChange` only settles sends still awaiting their
-        // ack. A send whose accepted ack landed before the connection died
+        // A send whose accepted ack landed before the connection died
         // has already left `pendingActions`, so its optimistic user message
         // needs its own settled pass: when this authoritative snapshot
         // reports no turn in progress, an entry with no remaining path to
         // materialization will never be cleared by a later frame - drop it
-        // (restoring its content if the transcript never recorded it).
+        // and keep its wire identity for the delivery check.
         const settled = reconcileTurnSettled(
           turnSettledFromStatus(
             frame.snapshot.turnInProgress,
             frame.snapshot.runStatus,
           ),
           {
-            hasSavedRetry,
             pendingActions: pending.pendingActions,
             recoveringActionIds: new Set(Object.keys(get().hashOnlyRecoveries)),
             pendingUserMessages: pending.pendingUserMessages,
@@ -15401,14 +15520,14 @@ function buildChatSessionStore(
       const deferred = deferredWindowedSnapshot;
       if (deferred === null) {
         publishWindowedTranscript(window, hydrated);
-        // Only the admitted range can confirm older messages. A refused
-        // send or an Edit already transferring to the draft keeps its row.
+        // An admitted message proves delivery even if a later retry was
+        // refused. Leave an Edit already transferring to the draft alone.
         const { messages } = get();
+        confirmOutstandingSends((id) => messageExists(messages, id), false);
         for (const row of Object.values(
           useUnsentMessageStore.getState().messages,
         )) {
           if (
-            row.reason === null &&
             !row.editing &&
             matchesReceiptOwner(row) &&
             messageExists(messages, row.messageId)
@@ -16137,6 +16256,7 @@ function buildChatSessionStore(
               desktopLandingSends() &&
               action.restore?.draftDeliveries !== undefined
             ) &&
+            !action.messageConfirmedByHost &&
             !messageDeliveryNames(delivery, action.messageId) &&
             // A pressed Retry: the chat still holds its "Not sent" copy.
             (action.messageId === null ||
@@ -17064,7 +17184,7 @@ function buildChatSessionStore(
         ) ?? null;
       const recovery: HashOnlyRecoveryState = {
         ...retry,
-        ...(rejectedPending.resent === true ? { resent: true } : {}),
+        ...(hasSavedAttempt(rejectedPending) ? { resent: true } : {}),
         pendingUserMessage: echo,
         hadOptimisticQueueRow: get().queue.items.some(
           (item) =>
@@ -17104,8 +17224,15 @@ function buildChatSessionStore(
     const recoverOrRefuseTakenSend = (
       frame: ChatActionAckFrame,
       pending: PendingChatAction | null,
-    ): "retrying" | "displaced" | "unsent" | "ordinary" => {
+    ): "retrying" | "displaced" | "kept" | "ordinary" => {
       if (pending === null) return "ordinary";
+      // History can show the original send before its retry is refused.
+      // A refusal of that attempt cannot undo delivery or start a resend.
+      if (pending.messageConfirmedByHost) {
+        releaseStagingRevisionFor(frame.clientActionId);
+        suppressNoticeAfterDispatch(frame.clientActionId);
+        return "kept";
+      }
       if (beginHashOnlyRecovery(frame, pending)) return "retrying";
       if (
         pending.messageId !== null &&
@@ -17128,7 +17255,7 @@ function buildChatSessionStore(
         releaseStagingRevisionFor(frame.clientActionId);
         // The row says it; the host's own notice for it would say it again.
         suppressNoticeAfterDispatch(frame.clientActionId);
-        return "unsent";
+        return "kept";
       }
       if (
         pending.action === "send" &&
@@ -18759,7 +18886,7 @@ function buildChatSessionStore(
                 ),
                 frame,
                 account: rejectionAccountForFrame,
-                keptUnsent: refusal === "unsent",
+                keptInChat: refusal === "kept",
               }),
               lineBreakNotices,
             ),
@@ -18793,6 +18920,7 @@ function buildChatSessionStore(
           frame.message.messageId,
           true,
         );
+        confirmOutstandingSends((id) => id === frame.message.messageId, true);
         dropUnsentMessages([frame.message.messageId]);
         removeConfirmedDraftPrompts(
           options,
@@ -19035,11 +19163,10 @@ function buildChatSessionStore(
           // where a send stopped during activation can be declared dead:
           // its accepted ack kept the optimistic user message waiting for a
           // `messageAccepted` that will now never arrive. Drop such stranded
-          // entries and restore their content to the composer.
+          // entries and check for delivery under their original identities.
           const settledPatch = reconcileTurnSettled(
             turnSettledFromStatus(frame.turnInProgress, frame.runStatus),
             {
-              hasSavedRetry,
               pendingActions: state.pendingActions,
               recoveringActionIds: new Set(
                 Object.keys(state.hashOnlyRecoveries),
@@ -20197,9 +20324,7 @@ function buildChatSessionStore(
             callbacks.openingTranscript?.onState(frame),
           ),
         },
-        onSendStatus: guarded((frame) =>
-          sendChecks.receive(frame, withRecovery),
-        ),
+        onSendStatus: guarded((frame) => sendChecks.receive(frame)),
         onActionAck: guarded(callbacks.onActionAck),
         onMessageAccepted: guarded((frame) => {
           transcripts?.acceptMessage(frame);
@@ -21110,7 +21235,7 @@ function buildChatSessionStore(
             sentFromHostId: frame.sentFromHostId,
             deliveryPolicy: frame.deliveryPolicy,
             hashOnlyRetry: false,
-            wireContent: null,
+            wireContent: frame.content,
             createdAt: Date.now(),
           },
           pendingUserMessage: {
@@ -22238,6 +22363,10 @@ function buildChatSessionStore(
         });
       },
       ackAcceptedAction: (clientActionId) => {
+        const { acceptedActions } = get();
+        if (!Object.hasOwn(acceptedActions, clientActionId)) return;
+        const { unconfirmedSend } = acceptedActions[clientActionId];
+        if (unconfirmedSend) preserveAttempt(unconfirmedSend);
         set((state) => {
           if (!Object.hasOwn(state.acceptedActions, clientActionId)) {
             return state;
@@ -22531,6 +22660,7 @@ function buildChatSessionStore(
                   ...state.acceptedActions,
                   [acceptedActionMatch.entry.clientActionId]: {
                     ...acceptedActionMatch.entry,
+                    unconfirmedSend: undefined,
                     restore: null,
                   },
                 },
@@ -22669,6 +22799,7 @@ function buildChatSessionStore(
             restoringWithdrawnOrigin: null,
           });
         }
+        stopSavingSends?.();
         stopExchangePeers();
         stopDisplacedRecovery?.();
         stopResumedHandBackReview();
@@ -22711,7 +22842,7 @@ function buildChatSessionStore(
         // it.
         if (!identityTeardownInProgress) {
           handOffUnrecordedPromptToStash();
-          keepUnrecordedSpeech();
+          keepUnconfirmedSends("session");
         }
         transcripts?.dispose();
         clearSuppressedNotices();
@@ -22907,7 +23038,12 @@ function buildChatSessionStore(
   });
 
   if (role === "session") {
-    liveChatSessionStores.add(store);
+    liveChatSessionStores.set(store, {
+      withRecovery,
+      userId: ownerUserId,
+      epicId: options.epicId,
+      chatId: options.chatId,
+    });
     chatSessionsBuilt += 1;
     transcripts = openTranscriptViews(
       options,

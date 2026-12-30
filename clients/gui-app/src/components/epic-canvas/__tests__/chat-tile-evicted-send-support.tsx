@@ -1,3 +1,4 @@
+import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 import { noteChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
 import { expect, onTestFinished } from "vitest";
@@ -1160,6 +1161,7 @@ export function resetEvictedSendFixture(): void {
   // `browser-tests/chat-send-courier-pending.spec.ts`.
   setCourierDetailedView(CHAT_ARTIFACT.id, true);
   publishEnvironmentArmScope(null, "ready", false);
+  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
   window.localStorage.clear();
   useAuthStore.setState({
     status: "signed-in",

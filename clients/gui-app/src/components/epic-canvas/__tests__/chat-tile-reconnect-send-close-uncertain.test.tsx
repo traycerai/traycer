@@ -18,9 +18,9 @@ import {
   snapshotMessages,
   streams,
   teardownEvictedSendFixture,
-  draftOf,
 } from "./chat-tile-evicted-send-support";
 import { TEAM_ENVIRONMENT_OWNER_ID } from "./chat-tile-evicted-send-mock-state";
+import { readUnsentMessage } from "@/stores/chats/unsent-message-store";
 import { contentHasInput } from "@/lib/composer/composer-blocks";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -85,7 +85,7 @@ describe("closing a tile after a parked send was dispatched without an ack", () 
   it.each([
     {
       mode: "absent",
-      title: "restores the unconfirmed send with its exact notice when omitted",
+      title: "keeps the omitted send checkable outside the draft",
     },
     {
       mode: "present",
@@ -117,15 +117,14 @@ describe("closing a tile after a parked send was dispatched without an ack", () 
     });
 
     expect(sendFramesOf(streams[0])).toHaveLength(1);
+    const draft = restoredDraft();
+    expect(draft !== undefined && contentHasInput(draft)).toBe(false);
+    expect(hasStatus("This may already have been sent.")).toBe(false);
     if (mode === "absent") {
-      await waitFor(() => expect(restoredDraft()).toEqual(draftOf(FIRST_TEXT)));
-      await waitFor(() => {
-        expect(hasStatus("This may already have been sent.")).toBe(true);
+      expect(readUnsentMessage(frame.messageId)).toMatchObject({
+        unconfirmedActionId: frame.clientActionId,
+        reason: null,
       });
-    } else {
-      const draft = restoredDraft();
-      expect(draft !== undefined && contentHasInput(draft)).toBe(false);
-      expect(hasStatus("This may already have been sent.")).toBe(false);
-    }
+    } else expect(readUnsentMessage(frame.messageId)).toBeNull();
   });
 });

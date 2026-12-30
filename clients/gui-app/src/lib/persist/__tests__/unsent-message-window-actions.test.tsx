@@ -2,6 +2,7 @@ import { act, waitFor } from "@testing-library/react";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { MESSAGE_CONTENT } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { nextFakeWebLocksClient } from "../test-support/fake-web-locks";
+import { firstCheck, grant, reply } from "./unsent-check-support";
 import { base } from "./mirrored-draft-delivery-test-support";
 import {
   controls,
@@ -59,9 +60,33 @@ it.each([
           token: null,
         }),
       );
+      // The ACK ends the press. Only delivery evidence can retire the offer.
+      await waitFor(() =>
+        expect(
+          locks.heldNames().filter((n) => n.includes("retry-unsent")),
+        ).toHaveLength(0),
+      );
+      const { messageId, clientActionId } = sends()[1];
+      for (const row of [first, second]) {
+        expect(row.read()).toMatchObject({
+          messageId,
+          unconfirmedActionId: clientActionId,
+          reason: null,
+        });
+      }
+      b.session.enableSendCheck?.();
+      grant(b.session, true);
+      const request = firstCheck(b.session);
+      expect(request.target).toEqual({ messageId, clientActionId });
+      await reply(b.session, request, "accepted");
       await waitFor(() =>
         expect([first.read(), second.read()]).toEqual([null, null]),
       );
+      act(() => lose(a));
+      expect(
+        a.session.handle.store.getState().failedSendRestoration,
+      ).toBeNull();
+      expect([first.read(), second.read()]).toEqual([null, null]);
       expect(second.draft()).toEqual(before);
     } else {
       act(() => lose(a));

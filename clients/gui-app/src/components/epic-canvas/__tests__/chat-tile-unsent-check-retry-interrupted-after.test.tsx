@@ -6,7 +6,7 @@ import {
   retryAfterCheck,
 } from "./chat-tile-unsent-check-retry-support";
 import { readUnsentMessage } from "@/stores/chats/unsent-message-store";
-import { openOlderMessage } from "./chat-tile-unsent-check-range-support";
+import { openOlderTail } from "./chat-tile-unsent-check-range-support";
 import {
   FIRST_TEXT,
   SECOND_TEXT,
@@ -28,29 +28,33 @@ it("checks A by id after B left and preserves text typed during reconnect", asyn
     putInComposer(PERSON_TYPED_DRAFT);
   });
   const before = stream.sent.length;
-  const { stream: reopened } = await openOlderMessage(
-    stream,
-    first,
-    false,
-    false,
+  openOlderTail(stream, first, false);
+  const checks = () =>
+    stream.sent.slice(before).filter((frame) => frame.kind === "checkSend");
+  await waitFor(() => expect(checks()).toHaveLength(2));
+  expect(checks().map((frame) => frame.target)).toEqual(
+    expect.arrayContaining(
+      [retry, b].map(({ messageId, clientActionId }) => ({
+        messageId,
+        clientActionId,
+      })),
+    ),
   );
-  const checks = reopened.sent
-    .slice(before)
-    .filter((frame) => frame.kind === "checkSend");
-  const checkA = checks.find(
-    (frame) => frame.target.messageId === first.messageId,
-  );
-  if (!checkA) throw new Error("Expected A's checkSend after reconnect");
-  expect(checkA.target.clientActionId).toBe(retry.clientActionId);
-  act(() => {
-    reopened.callbacks.onSendStatus?.({
-      ...checkA,
-      kind: "sendStatus",
-      status: "accepted",
-    });
-  });
-
-  await waitFor(() => expect(readUnsentMessage(first.messageId)).toBeNull());
+  for (const check of checks()) {
+    expect(readUnsentMessage(check.target.messageId)?.unconfirmedActionId).toBe(
+      check.target.clientActionId,
+    );
+    act(() =>
+      stream.callbacks.onSendStatus?.({
+        ...check,
+        kind: "sendStatus",
+        status: "accepted",
+      }),
+    );
+    await waitFor(() =>
+      expect(readUnsentMessage(check.target.messageId)).toBeNull(),
+    );
+  }
   expect(sends()).toEqual(expected);
   expect(screen.getByTestId("composer-editor").textContent).not.toContain(
     FIRST_TEXT,

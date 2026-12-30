@@ -142,8 +142,11 @@ it("checks the new action after a refused retry and a restart, then retires it f
   act(() =>
     reopened.callbacks.onConnectionStatus("reconnecting", null, null, null),
   );
+  const beforeReopen = reopened.sent.length;
   const { load } = await openOlderMessage(reopened, first, false, true);
-  const checks = reopened.sent.filter((frame) => frame.kind === "checkSend");
+  const checks = reopened.sent
+    .slice(beforeReopen)
+    .filter((frame) => frame.kind === "checkSend");
   expect(checks).toHaveLength(1);
   expect(checks[checks.length - 1]?.target).toEqual({
     messageId: first.messageId,

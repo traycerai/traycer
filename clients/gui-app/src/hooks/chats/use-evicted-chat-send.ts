@@ -53,7 +53,6 @@ import {
 import {
   chatSendSettled,
   connectionChatAccessVerdict,
-  chatSendConfirmed,
   type ChatSessionStoreHandle,
   type ChatSessionState,
   type WaitingChatWrite,
@@ -202,15 +201,6 @@ function savedPredecessors(address: ReconnectAddress) {
         !message.spoken,
     )
     .map(({ messageId, sentAt }) => ({ messageId, sentAt }));
-}
-
-// Send again reuses the message ID. Its saved offer now owns recovery,
-// so closing the original tile must not also put it back in the draft.
-function retryOwnsMessage(state: ChatSessionState, id: string): boolean {
-  return [
-    ...Object.values(state.pendingActions),
-    ...Object.values(state.hashOnlyRecoveries),
-  ].some((attempt) => attempt.messageId === id && attempt.resent);
 }
 
 function reconnectPredecessors(
@@ -380,7 +370,6 @@ export function useEvictedChatSend(input: {
   );
   const [awaitingAck, setAwaitingAck] = useState(false);
   const lastDispatch = useRef<ParkedEvictedSend | null>(null);
-  const uncertain = useRef<ParkedEvictedSend | null>(null);
   const parkedRef = useRef<readonly ParkedEvictedSend[]>([]);
   const editing = useRef(new Set<ParkedEvictedSend>());
   // Taking a send may open consent before the live session accepts it.
@@ -421,12 +410,7 @@ export function useEvictedChatSend(input: {
       replaceParked([]);
       for (const send of sends)
         send.turn?.finish(reason === CHAT_CLOSED ? "removed" : "refused");
-      returnReconnectDrafts(
-        { epicId, chatId },
-        sends,
-        lastDispatch.current,
-        null,
-      );
+      returnReconnectDrafts({ epicId, chatId }, sends, lastDispatch.current);
       releaseIfIdle();
       if (reason !== null)
         reportableWarningToast(reason, undefined, CHAT_ACTION_REPORT_CONTEXT);
@@ -811,8 +795,11 @@ export function useEvictedChatSend(input: {
             readUnsentMessage(send.row.messageId)?.reason === null;
           turn.finish(unchecked ? "removed" : result);
           if (lastDispatch.current !== send) return;
-          if (unchecked) uncertain.current = send;
-          else if (result === "refused" && parkedRef.current.length > 0)
+          if (
+            !unchecked &&
+            result === "refused" &&
+            parkedRef.current.length > 0
+          )
             returnWaiting(
               "The earlier message wasn't confirmed. Check the chat before sending again.",
             );
@@ -915,40 +902,9 @@ export function useEvictedChatSend(input: {
   useEffect(() => {
     const close = () => {
       staged.current?.finish();
-      const lost = uncertain.current;
-      const dispatched =
-        lastDispatch.current ??
-        (lost !== null && readUnsentMessage(lost.row.messageId)?.reason === null
-          ? lost
-          : null);
-      uncertain.current = null;
-      const waiting = parkedRef.current;
-      if (
-        dispatched?.session !== undefined &&
-        dispatched.onOriginSignIn() &&
-        !retryOwnsMessage(
-          dispatched.session.getState(),
-          dispatched.row.messageId,
-        ) &&
-        !chatSendConfirmed(
-          dispatched.session.getState(),
-          dispatched.row.messageId,
-        )
-      ) {
-        // A survivor can offer the text, but never resume an uncertain action.
-        lastDispatch.current = null;
-        setAwaitingAck(false);
-        takenRef.current.clear();
-        replaceParked([]);
-        for (const send of waiting) send.turn?.finish("removed");
-        dispatched.turn?.finish("refused");
-        returnReconnectDrafts(
-          { epicId, chatId },
-          [dispatched, ...waiting],
-          null,
-          dispatched,
-        );
-      } else handBackParked();
+      // Only messages that never left belong in the composer. The session
+      // preserves dispatched attempts for a receipt, including on pagehide.
+      handBackParked();
       owner.release();
     };
     const stop = onWindowGoing(close);
@@ -958,7 +914,7 @@ export function useEvictedChatSend(input: {
       releaseHoldRef.current?.();
       releaseHoldRef.current = null;
     };
-  }, [chatId, epicId, handBackParked, owner, replaceParked]);
+  }, [handBackParked, owner]);
 
   const parks = served || askFirst || parked.length > 0;
   return useMemo(
