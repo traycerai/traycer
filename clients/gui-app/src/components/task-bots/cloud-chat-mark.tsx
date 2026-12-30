@@ -7,10 +7,11 @@ import type { ResolvedTaskChatMark } from "@/components/task-bots/use-task-chat-
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 
 /**
- * The mark of a chat of the open task `epicId` that the task does not record,
- * by the list the Bots panel reads its team's bots from. Pass it as the
+ * The mark of a team's chat of the open task `epicId` that the task does not
+ * record, by the list the Bots panel reads its team's bots from. Pass it as the
  * `fallback` of a `TaskChatMark`, so the list is read only for such a chat.
- * `fallback` is the surface's own icon, for a chat the list does not have.
+ * `fallback` is the surface's own icon, for a chat the list
+ * has only under a person, or not at all.
  */
 export function CloudChatMark(props: {
   readonly epicId: string;
@@ -22,12 +23,12 @@ export function CloudChatMark(props: {
   const { chatId, epicId } = props;
   const { rows } = useRailTeammates(epicId, undefined);
   const mark = useMemo<ResolvedTaskChatMark | null>(() => {
-    const named = rows.filter(({ identity }) => identity.chatId === chatId);
-    // A person's copy can share the id of the team's chat, which is the one a
-    // mention reaches.
-    const row =
-      named.find(({ identity }) => identity.ownerUserId.startsWith("env_")) ??
-      named.at(0);
+    // A mention does not say whose chat it names, and a person's row can be a
+    // copy that shares the id. Only a team's row is trusted.
+    const row = rows.find(
+      ({ identity }) =>
+        identity.chatId === chatId && identity.ownerUserId.startsWith("env_"),
+    );
     if (row === undefined) return null;
     const role = cloudChatRoles({
       rows,

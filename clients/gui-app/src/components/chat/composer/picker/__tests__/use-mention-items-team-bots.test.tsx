@@ -512,24 +512,40 @@ describe("the chip of a team's chat the task's records do not hold", () => {
     expect(document.querySelectorAll(".lucide-message-square")).toHaveLength(1);
   });
 
-  it("wears the mark of the team's chat over a person's copy with its id", async () => {
+  it("takes no mark from a person's copy with the id of the team's chat", async () => {
+    const copyOf = (chatId: string): CloudChatSummaryV17 => ({
+      ...cloudBot(chatId, "Copy", "teammate"),
+      chatKind: "thread",
+      threadOf: "their-bot",
+    });
     listCloudChats.mockResolvedValue({
       chats: [
-        {
-          ...cloudBot("team-bot", "Copy", "teammate"),
-          chatKind: "agent",
-          parentChatId: "elsewhere",
-        },
+        copyOf("team-bot"),
         cloudBot("team-bot", "Deploy", TEAM),
+        copyOf("copied"),
       ],
     });
-    draw(inBox("team-bot"));
-    expect(await screen.findByTestId("bot-mascot-team-bot")).toBeTruthy();
+    draw(
+      <>
+        {inBox("team-bot")}
+        {inBox("copied")}
+      </>,
+    );
+    await screen.findByTestId("bot-mascot-team-bot");
+
+    expect(document.querySelectorAll(".lucide-message-square")).toHaveLength(1);
+    expect(screen.queryByTestId("thread-mark")).toBeNull();
   });
 
   it("asks no list for a chat the task records", async () => {
-    draw(inBox("own-bot"));
-    expect(await screen.findByTestId("bot-mascot-own-bot")).toBeTruthy();
-    expect(listCloudChats).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    try {
+      draw(inBox("own-bot"));
+      expect(screen.getByTestId("bot-mascot-own-bot")).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(listCloudChats).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
