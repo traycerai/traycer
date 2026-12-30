@@ -4450,9 +4450,7 @@ describe("Team boundary CLI and provider defaults", () => {
       ),
     );
     expect(plan.rows.some((row) => row.key === "cli:amp")).toBe(false);
-    expect(
-      plan.rows.find((row) => row.key === "cli:antigravity"),
-    ).toMatchObject({ category: "depart", before: "/opt/saved" });
+    expect(plan.rows.some((row) => row.key === "cli:antigravity")).toBe(false);
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         key: "cli:claude",
@@ -4825,11 +4823,13 @@ describe("provider state changes across all Team boundaries", () => {
     ] as const
   ).flatMap((direction) =>
     [false, true].flatMap((sourceOn) =>
-      [false, true].map((destinationOn) => ({
-        direction,
-        sourceOn,
-        destinationOn,
-      })),
+      (direction === "team_to_local" ? [false] : [false, true]).map(
+        (destinationOn) => ({
+          direction,
+          sourceOn,
+          destinationOn,
+        }),
+      ),
     ),
   );
 
@@ -4913,15 +4913,7 @@ describe("provider state changes across all Team boundaries", () => {
         teamId: direction.startsWith("team_") ? "team-source" : null,
         sharingGeneration: 1,
       };
-      const source = makeHostSnapshot(
-        declarative,
-        {
-          ...(direction === "team_to_local"
-            ? { verifiedSignInHarnessIds: destinationOn ? ["kilocode"] : [] }
-            : {}),
-        },
-        meta,
-      );
+      const source = makeHostSnapshot(declarative, {}, meta);
       const toLocal = direction === "team_to_local";
       const personalDestination = direction === "team_to_personal";
       const destination = toLocal
@@ -5022,7 +5014,7 @@ describe("provider state changes across all Team boundaries", () => {
     },
   );
 
-  it("uses verified kilocode sign-in after Team clearing, not Amp or Kiro profiles", () => {
+  it("uses defaults after clearing even when a profile is listed", () => {
     const source = makeHostSnapshot(
       {
         providerEnabled: { kilocode: true, amp: true, kiro: true },
@@ -5041,7 +5033,7 @@ describe("provider state changes across all Team boundaries", () => {
           },
         ],
       },
-      { verifiedSignInHarnessIds: ["kilocode"] },
+      {},
       {
         hostId: "host-signin",
         hostOs: "linux",
@@ -5062,17 +5054,6 @@ describe("provider state changes across all Team boundaries", () => {
         }),
       ),
     );
-    expect(plan.rows.some((row) => row.key === "pon:kilocode")).toBe(false);
-    const older = computeMovePlan(
-      { ...source, telemetry: makeTelemetry({}) },
-      null,
-      makeContext({
-        direction: "team_to_local",
-        sourceEnvironmentId: "env-team",
-        sourceTeamId: "team-a",
-      }),
-    );
-    expect(older.sourceSnapshotHash).toEqual(plan.sourceSnapshotHash);
     const toTeam = computeMovePlan(
       source,
       makeCloudSnapshot({
@@ -5091,12 +5072,8 @@ describe("provider state changes across all Team boundaries", () => {
         .filter((row) => row.settingKind === "provider_enabled")
         .map((row) => row.key)
         .sort(),
-    ).toEqual(["pon:amp", "pon:kiro"]);
-    expect(older.rows.find((row) => row.key === "pon:kilocode")).toMatchObject({
-      category: "depart",
-      before: "On",
-    });
-    for (const id of ["amp", "kiro"])
+    ).toEqual(["pon:amp", "pon:kilocode", "pon:kiro"]);
+    for (const id of ["amp", "kilocode", "kiro"])
       expect(plan.rows).toContainEqual(
         expect.objectContaining({
           key: `pon:${id}`,
@@ -5106,4 +5083,79 @@ describe("provider state changes across all Team boundaries", () => {
         }),
       );
   });
+});
+
+it("uses Cursor key-presence telemetry only to review its computer account on a Team join", () => {
+  const source = makeDeclarative({ providerEnabled: { cursor: false } });
+  const makeSource = (cursorApiKeyPresent: boolean | undefined) =>
+    makeHostSnapshot(
+      source,
+      cursorApiKeyPresent === undefined ? {} : { cursorApiKeyPresent },
+      {
+        hostId: "host-1",
+        hostOs: "linux",
+        bindingKind: "personal",
+        environmentId: "env-personal",
+        teamId: null,
+        sharingGeneration: 1,
+      },
+    );
+  const context = makeContext({
+    direction: "personal_to_team",
+    sourceEnvironmentId: "env-personal",
+  });
+  const destinationWithoutKey = makeCloudSnapshot({
+    kind: "team",
+    label: "Team",
+    environmentId: "env-team",
+    teamId: "team-a",
+  });
+  const absentTelemetry = parsePlan(
+    computeMovePlan(makeSource(undefined), destinationWithoutKey, context),
+  );
+  const presentWithoutTeamKey = parsePlan(
+    computeMovePlan(makeSource(true), destinationWithoutKey, context),
+  );
+  const presentWithTeamKey = parsePlan(
+    computeMovePlan(
+      makeSource(true),
+      makeCloudSnapshot({
+        kind: "team",
+        label: "Team",
+        environmentId: "env-team",
+        teamId: "team-a",
+        providerKeys: [{ harnessId: "cursor" }],
+      }),
+      context,
+    ),
+  );
+
+  const telemetryAccountRows = presentWithoutTeamKey.rows.filter(
+    (row) => row.key === "acct:cursor",
+  );
+  expect(telemetryAccountRows).toHaveLength(1);
+  expect(telemetryAccountRows[0]).toMatchObject({
+    category: "replaced",
+    settingKind: "provider_account",
+    before: "API key on this computer",
+    after: "Not in Team",
+  });
+  expect(
+    presentWithTeamKey.rows.filter((row) => row.key === "acct:cursor"),
+  ).toEqual([
+    expect.objectContaining({
+      category: "replaced",
+      settingKind: "provider_account",
+      before: "API key on this computer",
+      after: "API key",
+    }),
+  ]);
+  expect(presentWithoutTeamKey.operations).toEqual(absentTelemetry.operations);
+  expect(presentWithTeamKey.operations).toEqual(absentTelemetry.operations);
+  expect(presentWithoutTeamKey.sourceSnapshotHash).toBe(
+    absentTelemetry.sourceSnapshotHash,
+  );
+  expect(presentWithTeamKey.sourceSnapshotHash).toBe(
+    absentTelemetry.sourceSnapshotHash,
+  );
 });

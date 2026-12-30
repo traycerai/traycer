@@ -1291,15 +1291,10 @@ function hasStoredKey(
   );
 }
 
-function enabledAfterClearing(
-  id: string,
-  storedKey: boolean,
-  telemetry: HostEffectiveTelemetry | undefined,
-): boolean {
+function enabledAfterClearing(id: string, storedKey: boolean): boolean {
   return (
     DEFAULT_ENABLED_HARNESS_IDS.has(id) ||
-    (!OPT_IN_ONLY_HARNESS_IDS.has(id) &&
-      (storedKey || telemetry?.verifiedSignInHarnessIds?.includes(id) === true))
+    (!OPT_IN_ONLY_HARNESS_IDS.has(id) && storedKey)
   );
 }
 
@@ -1584,7 +1579,7 @@ function synthesizeStoredTeamDeclarative(
   for (const id of CANONICAL_HARNESS_IDS) {
     providerEnabled[id] =
       projected.explicitEnabled.get(id) ??
-      enabledAfterClearing(id, hasStoredKey(stored.environment, id), undefined);
+      enabledAfterClearing(id, hasStoredKey(stored.environment, id));
     const packId = resolvePackId(id, "team");
     const pin =
       (packId ? projected.packPolicies.get(packId) : undefined)
@@ -1830,7 +1825,7 @@ function collectSourceSnapshotRows(
     if (
       mode === "depart" &&
       d.providerEnabled[id] !== undefined &&
-      activeSet.has(id) !== enabledAfterClearing(id, false, telemetry)
+      activeSet.has(id) !== enabledAfterClearing(id, false)
     ) {
       emit(
         "depart",
@@ -1844,24 +1839,20 @@ function collectSourceSnapshotRows(
     const defaultPath =
       cli?.selection === "path" &&
       (telemetry?.unmanagedHarnessIds?.includes(id) ||
-        resolvePackId(id, "personal") === null) &&
-      !cli.customPaths?.length;
+        resolvePackId(id, "personal") === null);
     if (
       cli !== undefined &&
       (mode === "keep" ||
         (cli.selection !== "bundled" && !defaultPath) ||
         cli.line !== undefined ||
-        cli.pinnedVersion !== null ||
-        (cli.customPaths?.length ?? 0) > 0)
+        cli.pinnedVersion !== null)
     ) {
       const text =
         cli.selection === "bundled"
           ? cli.pinnedVersion !== null
             ? `Managed · ${cli.pinnedVersion}`
-            : mode === "depart"
-              ? cli.line !== undefined
-                ? `Managed · ${cli.line}.x`
-                : (cli.customPaths ?? []).join(", ")
+            : mode === "depart" && cli.line !== undefined
+              ? `Managed · ${cli.line}.x`
               : "Managed"
           : (cli.path ?? "PATH");
       const ver =
@@ -2455,11 +2446,10 @@ function planToCloudEnvironment(
         putItem("provider_enabled", id, "any", { enabled: sEnabled }, false);
       }
     } else {
-      // Local → Personal retains the computer's mode. At a team boundary
-      // clearing removes it and boot can seed a new mode from an own login.
+      // Only Local → Personal retains the computer's mode.
       dEnabled = isFromLocalToPersonal
         ? sEnabled || storedKey
-        : enabledAfterClearing(id, storedKey, telemetry);
+        : enabledAfterClearing(id, storedKey);
     }
     destOff.set(id, !dEnabled);
     if (!movedEnablement && sEnabled !== dEnabled) {
@@ -2492,11 +2482,18 @@ function planToCloudEnvironment(
     if (isFromLocalToPersonal && destOff.get(id) === true) continue;
     const sAcc = sourceAccounts.get(id) ?? [];
     const dAcc = dest.accountsByHarness.get(id) ?? [];
-    if (sAcc.length === 0 && dAcc.length === 0) continue;
+    // The local Cursor slot is separate from profiles. Report its loss
+    // without turning it into an account to stage on a Personal join.
+    const labels = new Set(sAcc.map((a) => a.label));
+    if (
+      context.direction === "personal_to_team" &&
+      id === "cursor" &&
+      telemetry?.cursorApiKeyPresent
+    )
+      labels.add("API key on this computer");
+    if (labels.size === 0 && dAcc.length === 0) continue;
     const hName = harnessName(id);
-    const sLabels = [...new Set(sAcc.map((a) => a.label))].sort(
-      compareCodeUnits,
-    );
+    const sLabels = [...labels].sort(compareCodeUnits);
     const dLabels = [...dAcc].sort(compareCodeUnits);
     const isSame = stringArraysEqual(sLabels, dLabels);
     const sSum = sLabels.length > 0 ? sLabels.join(", ") : null;
