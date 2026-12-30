@@ -641,9 +641,9 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.claimTelegram",
       hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
     ] as const,
-  endTelegramLink: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
+  endTelegramClaim: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
-      "bot-connector-settings.endTelegramLink",
+      "bot-connector-settings.endTelegramClaim",
       hashAppQueryKey(botConnectorQueryKeys.telegram(scope, bot)),
     ] as const,
   writeTelegram: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
@@ -709,9 +709,10 @@ export const botConnectorMutationKeys = {
       "bot-connector-settings.linearApp",
       hashAppQueryKey(botConnectorQueryKeys.linearApp(scope, bot)),
     ] as const,
+  writeJiraAppPrefix: ["bot-connector-settings.jiraApp"] as const,
   writeJiraApp: (scope: BotConnectorReadScope, bot: ConnectorBotKey) =>
     [
-      "bot-connector-settings.jiraApp",
+      ...botConnectorMutationKeys.writeJiraAppPrefix,
       hashAppQueryKey(botConnectorQueryKeys.jiraApp(scope, bot)),
     ] as const,
   pauseJiraTrigger: (

@@ -23,7 +23,10 @@ import {
   scopedChatOpenId,
   useChatOpenStoreScope,
 } from "@/stores/chats/open-store-scope";
-import { useSubagentOpenStore } from "@/stores/chats/subagent-open-store";
+import {
+  useSubagentOpenStore,
+  useSubagentOpenPreference,
+} from "@/stores/chats/subagent-open-store";
 import {
   deriveSubagentCollapsibleKey,
   type ChatCollapsibleKey,
@@ -71,8 +74,11 @@ import type {
 interface SubagentSegmentProps {
   /** Display identity for collapsible and find state, including promotion. */
   id: string;
+  /** Durable expansion preference, shared only at tab close and reopen. */
+  savedId?: string;
   /** Original transcript block identity for navigation and focus return. */
   cardId: string;
+  sourceMessageId?: string;
   toolImageResults: ReadonlyArray<ImageGenerationResult>;
   name: string | null;
   agentType: string | null;
@@ -112,6 +118,7 @@ type CompactSubagentSegmentProps = Omit<
 };
 
 export function SubagentSegment(props: SubagentSegmentProps) {
+  useSubagentOpenPreference(props.id, props.savedId);
   // Both child variants take the same props minus `variant`; spread the rest so
   // a new card field only needs adding to the interface, not to two hand-kept
   // forwarding lists.
@@ -177,7 +184,11 @@ function CompactSubagentSegment(props: CompactSubagentSegmentProps) {
   );
   const imageGallery =
     toolImageResults.length === 0 ? null : (
-      <ToolImageGallery id={cardId} imageResults={toolImageResults} />
+      <ToolImageGallery
+        id={cardId}
+        sourceMessageId={props.sourceMessageId}
+        imageResults={toolImageResults}
+      />
     );
 
   const displayTask = cleanSubagentNotificationText(task);
@@ -379,7 +390,11 @@ function PromotedSubagentSegment(
   const headerAction = useOpenAsChatHeaderAction(cardId, "cell");
   const imageGallery =
     toolImageResults.length === 0 ? null : (
-      <ToolImageGallery id={cardId} imageResults={toolImageResults} />
+      <ToolImageGallery
+        id={cardId}
+        sourceMessageId={props.sourceMessageId}
+        imageResults={toolImageResults}
+      />
     );
   // Shown only while the subagent runs. Finished cards omit it because the
   // final result is visible in the expanded body and duplicates the title.

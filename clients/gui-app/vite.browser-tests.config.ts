@@ -57,13 +57,22 @@ function modulesSpecsImport(): string[] {
   return [...modules];
 }
 
-/** `vite preview` would serve those `.ts` entries as MPEG transport streams. */
-function typescriptEntriesAreJavascript(): Plugin {
+function fixturePreviewHeaders(): Plugin {
   return {
-    name: "traycer:browser-tests-typescript-entries-are-javascript",
+    name: "traycer:browser-tests-fixture-preview-headers",
     configurePreviewServer(server) {
       server.middlewares.use((req, res, next) => {
-        if (req.url?.split("?")[0].endsWith(".ts") === true) {
+        const pathname = req.url?.split("?")[0];
+        // Chrome can retain a 2 MiB temporary file per 304 on repeat visits.
+        // Only /assets/ has content hashes. HTML and spec imports keep stable URLs.
+        res.setHeader(
+          "Cache-Control",
+          pathname?.startsWith("/assets/")
+            ? "max-age=31536000, immutable"
+            : "no-store",
+        );
+        // Preview would otherwise serve the .ts entries as MPEG transport streams.
+        if (pathname?.endsWith(".ts")) {
           res.setHeader("Content-Type", "text/javascript");
         }
         next();
@@ -140,7 +149,7 @@ const fixturePages = readdirSync(path.join(GUI_APP_ROOT, FIXTURE_DIR))
 export default mergeConfig(base, {
   plugins: [
     sandboxAssets(),
-    typescriptEntriesAreJavascript(),
+    fixturePreviewHeaders(),
     legendListIntegrityProbe(),
     chatJumpSettlementProbe(),
   ],

@@ -1,8 +1,7 @@
 import { create } from "zustand";
 
 /**
- * A one-shot intent for Settings › Browser, the same shape as
- * `providers-focus-store`: an entry point elsewhere in the app arms it, and
+ * An entry point elsewhere in the app requests Settings › Browser, and
  * the row that can honour it consumes it the next time it mounts.
  *
  * It exists because `ImportLoginsRow` owns its dialog's `open` in local state,

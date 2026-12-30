@@ -49,7 +49,7 @@ export function buildSnapshotUnifiedPatchBundle(args: {
         beforeContent: entry.beforeContent,
         afterContent: entry.afterContent,
         ignoreWhitespace: args.ignoreWhitespace,
-      }).trimEnd(),
+      }).replace(/\n$/, ""),
     )
     .join("\n");
 }

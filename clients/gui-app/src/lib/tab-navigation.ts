@@ -47,6 +47,7 @@ import {
 } from "@/stores/epics/canvas/store";
 import {
   isOpenLandingDraft,
+  replacedSiblingId,
   resumableLandingDraftId,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -1133,6 +1134,46 @@ export class TabNavigationController {
       !this.queuedExternal.preserveStartupFocus &&
       sameQueuedLocation(this.queuedExternal, location)
     );
+  }
+
+  /** A sibling Send can rekey the selected tab without a navigation.
+   * Replace its history entry without activating a tab or stealing a pending visit. */
+  followKeptDraftRoutes(): () => void {
+    return useTabsStore.subscribe((next, previous) => {
+      if (
+        next.items === previous.items ||
+        !this.hydrationReady ||
+        this.pending.size > 0
+      )
+        return;
+      const from = backingRefOfLayout(previous);
+      const to = backingRefOfLayout(next);
+      if (from?.kind !== "draft" || to?.kind !== "draft" || from.id === to.id)
+        return;
+      const row = useLandingDraftStore
+        .getState()
+        .drafts.find((draft) => draft.id === to.id);
+      if (!row || replacedSiblingId(row) !== from.id) return;
+      const location = this.readCurrentLocation();
+      if (
+        !location ||
+        !this.navigator ||
+        readDraftIdFromPath(location.pathname) !== from.id
+      )
+        return;
+      const backing = this.backingNavigation();
+      if (!refsEqual(backing.ref, to)) return;
+      this.issueCorrection(this.navigator, {
+        navigation: {
+          ...backing,
+          options: { ...backing.options, search: true },
+        },
+        kind: "repair-replace",
+        attempt: 0,
+        correctionKey: locationIdentity(location),
+        historyOriginStamp: undefined,
+      });
+    });
   }
 
   synchronizeInitialLocation(): void {

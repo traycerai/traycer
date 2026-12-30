@@ -5,19 +5,26 @@ import type {
 import { useCloudNotificationsStore } from "@/stores/notifications/cloud-notifications-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-export function commentEntry({
-  id,
-  updatedAt,
-  epicId,
-  artifactId,
-  threadId,
-}: {
+interface CommentEntryInput {
   readonly id: string;
   readonly updatedAt: number;
   readonly epicId: string;
   readonly artifactId: string;
   readonly threadId: string;
-}): HostNotificationsCloudFeedRowV112 {
+}
+
+/** A reply to a comment on a ticket. */
+export function commentEntry(
+  input: CommentEntryInput,
+): HostNotificationsCloudFeedRowV112 {
+  return commentEntryOn("ticket", input);
+}
+
+/** `artifactType` is a string so that it can name a kind this app has not. */
+export function commentEntryOn(
+  artifactType: string,
+  { id, updatedAt, epicId, artifactId, threadId }: CommentEntryInput,
+): HostNotificationsCloudFeedRowV112 {
   return {
     entryId: id,
     originHostId: "00000000-0000-0000-0000-000000000000",
@@ -38,11 +45,71 @@ export function commentEntry({
         epicId,
         artifactId,
         threadId,
-        artifactType: "ticket",
+        artifactType,
         actorName: "Alice",
       },
     },
   };
+}
+
+type ThreadChange = "created" | "resolved" | "deleted";
+
+/** Alice opening a thread, resolving it or deleting it. */
+export function threadChangeEntryOn(
+  change: ThreadChange,
+  artifactType: string,
+  input: CommentEntryInput,
+): HostNotificationsCloudFeedRowV112 {
+  const reply = commentEntryOn(artifactType, input);
+  return { ...reply, entry: threadChange(change, artifactType, input) };
+}
+
+function threadChange(
+  change: ThreadChange,
+  artifactType: string,
+  { updatedAt, epicId, artifactId, threadId }: CommentEntryInput,
+): HostNotificationsCloudFeedRowV112["entry"] {
+  const entry = {
+    id: `collab:comment:commentAdded:${threadId}`,
+    updatedAt,
+    epicId,
+    readAt: null,
+    chatId: null,
+    sourceRef: null,
+  };
+  const payload = {
+    epicId,
+    artifactId,
+    threadId,
+    artifactType,
+    actorName: "Alice",
+  };
+  switch (change) {
+    case "created":
+      return {
+        ...entry,
+        kind: "collab.thread.created",
+        severity: "info",
+        outcome: "completed",
+        payload: { ...payload, kind: "collab_thread_created" },
+      };
+    case "resolved":
+      return {
+        ...entry,
+        kind: "collab.thread.resolved",
+        severity: "info",
+        outcome: "completed",
+        payload: { ...payload, kind: "collab_thread_resolved" },
+      };
+    case "deleted":
+      return {
+        ...entry,
+        kind: "collab.thread.deleted",
+        severity: "info",
+        outcome: "completed",
+        payload: { ...payload, kind: "collab_thread_deleted" },
+      };
+  }
 }
 
 export function publishCloudRows(

@@ -1110,6 +1110,51 @@ describe("TaskList section pins", () => {
     expect(pinButton.querySelector('[aria-hidden="true"]')).not.toBeNull();
   });
 
+  it("keeps each unpin confirmation when two pinned rows are unpinned together", async () => {
+    const first = mine("pin-overlap-a");
+    const second = mine("pin-overlap-b");
+    openTabs(
+      [epicTab("pin-overlap-a"), epicTab("pin-overlap-b")],
+      [first, second],
+      "pin-overlap-a",
+    );
+    setPinned([first, second], { isPlaceholderData: false, version: "1" });
+    const completions: Array<(response: SetEpicPinnedResponse) => void> = [];
+    pinnedState.setPinnedHandler = () =>
+      new Promise((resolve) => {
+        completions.push(resolve);
+      });
+    await renderList(createOrganization(() => undefined));
+
+    for (const id of ["pin-overlap-a", "pin-overlap-b"]) {
+      const row = document.querySelector<HTMLElement>(
+        `[data-task-list-row="${id}"][data-pinned="true"]`,
+      );
+      if (row === null) throw new Error(`missing pinned row ${id}`);
+      fireEvent.click(within(row).getByTestId("task-list-row-pin"));
+    }
+    await waitFor(() => expect(completions).toHaveLength(2));
+
+    act(() => {
+      completions[1]({ pinned: false });
+      completions[0]({ pinned: false });
+    });
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(2));
+    const confirmations = vi
+      .mocked(toast.success)
+      .mock.calls.map(([message, options]) => {
+        const action = options?.action;
+        return [message, isToastAction(action) ? action.label : null];
+      });
+    expect(confirmations).toEqual(
+      expect.arrayContaining([
+        ["Unpinned “pin-overlap-a”", "Undo"],
+        ["Unpinned “pin-overlap-b”", "Undo"],
+      ]),
+    );
+  });
+
   it("re-reveals the active unpinned row when a sibling is pinned above it or a preceding section unfolds", async () => {
     const factory1 = mineFactory("f-1");
     const taskActive = mine("u-active");

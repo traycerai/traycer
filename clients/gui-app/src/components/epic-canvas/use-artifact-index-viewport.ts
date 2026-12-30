@@ -36,13 +36,22 @@ export function useArtifactIndexViewportRows(
       });
   }, []);
 
-  const { count, layout, setWindow } = tree;
+  const { count, layout, setWindow, holdRows } = tree;
+  useEffect(() => {
+    holdRows?.([...heldRows.values()]);
+  }, [heldRows, holdRows]);
   const { start, end } = window;
   useEffect(() => {
     const last = Math.min(count, end);
     setWindow(last > start ? { start, end: last } : null);
   }, [count, end, setWindow, start]);
-  useEffect(() => () => setWindow(null), [setWindow]);
+  useEffect(
+    () => () => {
+      setWindow(null);
+      holdRows?.([]);
+    },
+    [holdRows, setWindow],
+  );
 
   const offsets = new Set<number>();
   for (let index = start; index < Math.min(end, count); index += 1) {

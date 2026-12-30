@@ -181,4 +181,63 @@ describe("useFileEditSession reconciliation vs recovery race (RESUME13)", () => 
       "user-retry",
     );
   });
+  it("a late Use disk answer cannot discard another editor's newer draft", async () => {
+    const queryClient = new QueryClient();
+    const { result } = renderHook(
+      () => {
+        const props = {
+          client: null,
+          identity: IDENTITY,
+          diskContent: "outside",
+          autoAttach: true,
+        };
+        const a = useFileEditSession({ ...props, surfaceId: "a" });
+        const b = useFileEditSession({ ...props, surfaceId: "b" });
+        return { a, b };
+      },
+      {
+        wrapper: ({ children }: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            {children}
+          </QueryClientProvider>
+        ),
+      },
+    );
+    await waitFor(() => {
+      expect(result.current.a.runtime).not.toBeNull();
+      expect(result.current.b.runtime).toBe(result.current.a.runtime);
+    });
+    const runtime = result.current.a.runtime;
+    if (runtime === null || state.pendingLoad === null)
+      throw new Error("Missing draft recovery");
+    await act(async () => {
+      state.pendingLoad?.resolve({
+        version: 2,
+        identity: IDENTITY,
+        baselineRevision: "before",
+        draftContent: "mine",
+        contentRevision: 2,
+      });
+      await runtime.whenRecovered();
+      expect(runtime.claimOwnership("a")).toBe(true);
+    });
+    expect(result.current.a.state?.status).toBe("conflict");
+    const read = deferred<string>();
+    const resolved = read.promise.then(result.current.a.resolveUseDisk);
+    act(() => {
+      runtime.releaseOwnership("a");
+      expect(runtime.claimOwnership("b")).toBe(true);
+      result.current.b.setDraft("newer draft");
+    });
+    await act(async () => {
+      read.resolve("outside");
+      await resolved;
+    });
+    expect(result.current.b.state).toMatchObject({
+      status: "conflict",
+      ownerSurfaceId: "b",
+      draftContent: "newer draft",
+      conflict: { diskContent: "outside" },
+    });
+  });
 });

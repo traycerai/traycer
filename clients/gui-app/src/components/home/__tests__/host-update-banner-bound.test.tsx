@@ -2211,4 +2211,41 @@ describe("HostUpdateBanner — bound arm (Ticket 06 subject E)", () => {
       expect(activateInstalled).not.toHaveBeenCalled();
     });
   });
+
+  it("routes Update now to local management after an incompatible stage is consumed", async () => {
+    bindLocalHost({ "host.status": () => attemptStatus({ kind: "none" }) });
+    const applyStaged = vi.fn(() =>
+      Promise.resolve({
+        kind: "ok" as const,
+        value: {
+          appliedVersion: "2.0.0-rc.2",
+          runningActivated: true,
+          applied: true,
+        },
+      }),
+    );
+    const management: IHostManagement = {
+      ...makeManagement(),
+      getHostControllerStatus: vi.fn(() =>
+        Promise.resolve<HostControllerStatus>({
+          ...UP_TO_DATE_STATUS,
+          installedVersion: "1.5.5",
+          runningRuntimeVersion: "1.5.5",
+          latestVersion: "1.5.5",
+        }),
+      ),
+      applyStaged,
+    };
+    renderBanner(
+      createFakeRunnerHost({
+        hostManagement: management,
+      }),
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: /Update now/i }));
+
+    await waitFor(() => {
+      expect(applyStaged).toHaveBeenCalledWith("manual", false);
+    });
+  });
 });

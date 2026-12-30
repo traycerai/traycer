@@ -12,8 +12,12 @@ import {
   useFrontBotChatId,
   useOpenTaskBots,
 } from "@/components/task-bots/task-panel/use-task-bots";
+import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostBinding } from "@/lib/host";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  EpicSessionHostClientContext,
+} from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { EPIC_ID, HOST_ID, OPEN_SESSION, USER } from "./new-bot-chat-support";
 
@@ -32,6 +36,17 @@ export function RequestContext(props: {
     return unsubscribe;
   }, [binding, ready]);
   return ready ? props.children : null;
+}
+
+/** Reads and writes the task through its computer, as an open task does. */
+export function SessionHostClient(props: {
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <EpicSessionHostClientContext value={useHostClientForHostId(HOST_ID)}>
+      {props.children}
+    </EpicSessionHostClientContext>
+  );
 }
 
 /** The tab the pane shows: the draft's, then the chat's in its place. */

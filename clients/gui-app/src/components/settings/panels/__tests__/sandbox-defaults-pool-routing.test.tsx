@@ -1,4 +1,5 @@
 import "../../../../../__tests__/test-browser-apis";
+import { useConfigurationSandboxDefaults } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { invalidateEnvironmentReads } from "@/hooks/environment/use-environment-cloud";
 import {
   act,
@@ -12,7 +13,10 @@ import {
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { settleProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import type { EnvironmentConfigurationItem } from "@traycer/protocol/host/environment/configuration-contracts";
+import type {
+  EnvironmentConfigurationItem,
+  EnvironmentConfigurationItemWriteResponse,
+} from "@traycer/protocol/host/environment/configuration-contracts";
 import type {
   EnvironmentMembersResponseV12,
   EnvironmentDescriptorV11,
@@ -291,6 +295,129 @@ describe("<SandboxDefaultsSection /> on a build with a server pool", () => {
       ]);
     });
   });
+
+  it.each(["saved", "failed", "conflict"])(
+    "locks fields during save and shows the resulting defaults after %s",
+    async (outcome) => {
+      const write =
+        Promise.withResolvers<EnvironmentConfigurationItemWriteResponse>();
+      catalogueInUse = autoSizingCatalogue();
+      const savedRead = Promise.withResolvers<{
+        items: EnvironmentConfigurationItem[];
+      }>();
+      const defaults = (revision: number, idleMinutes: number) =>
+        configurationItem({
+          kind: "sandbox_defaults",
+          key: "sandbox",
+          revision,
+          value: {
+            os: "linux",
+            cpus: 2,
+            memoryMb: 4_096,
+            diskMb: 51_200,
+            idleMinutes,
+            restingMinutes: null,
+          },
+        });
+      let submitted = false;
+      const harness = mountTeamPageOnPoolBuild(poolSource("editor"), {
+        "environment.list": () => ({
+          environments: [{ ...TEAM_ENVIRONMENT, effectiveRole: "editor" }],
+        }),
+        "environment.configuration.items": () =>
+          submitted ? savedRead.promise : { items: [defaults(6, 30)] },
+        "environment.members": () => MEMBERS_RESPONSE,
+        "environment.configuration.items.put": () => {
+          submitted = true;
+          return write.promise;
+        },
+      });
+      // Wait for the shared read to reach React before checking the form's draft.
+      function ReadRevision() {
+        const { read } = useConfigurationSandboxDefaults("team-1");
+        return (
+          <output aria-label="Read revision">
+            {read?.kind === "ready" ? read.value.revision : null}
+          </output>
+        );
+      }
+      const editor = (
+        <>
+          <SandboxDefaultsSection
+            configuration={{
+              kind: "team",
+              teamId: "team-1",
+              teamName: "Acme",
+              environmentId: "env-acme",
+            }}
+          />
+          <ReadRevision />
+        </>
+      );
+      const view = render(editor, { wrapper: harness.Wrapper });
+
+      const input = "sandboxes-defaults-idle-input";
+      const idle = await screen.findByTestId(input);
+      fireEvent.change(idle, { target: { value: "45" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save defaults" }));
+      await waitFor(() => {
+        expect(
+          harness.paramsOf("environment.configuration.items.put"),
+        ).toMatchObject([{ revision: 6, value: { idleMinutes: 45 } }]);
+      });
+      const locked = () => {
+        const form = screen.getByTestId("sandboxes-defaults-form");
+        for (const field of [
+          screen.getByTestId(input),
+          screen.getByTestId("sandboxes-defaults-resting-input"),
+          ...within(form).getAllByRole("combobox"),
+        ]) {
+          expect(field.matches(":disabled")).toBe(true);
+        }
+      };
+      locked();
+      if (outcome === "conflict") {
+        write.resolve({
+          outcome: "conflict",
+          current: { revision: 7, changedBy: "Grace", changedAt: 2 },
+        });
+        const warning = "Changed by Grace a moment ago";
+        await screen.findByText(warning);
+        savedRead.resolve({ items: [defaults(7, 55)] });
+        await waitFor(() =>
+          expect(screen.getByTestId(input)).toHaveProperty("value", "55"),
+        );
+        expect(screen.getByText(warning)).toBeTruthy();
+        return;
+      }
+      if (outcome === "failed") {
+        write.reject(new Error("Save failed"));
+        await waitFor(() =>
+          expect(
+            screen.getByTestId("sandboxes-defaults-save").matches(":disabled"),
+          ).toBe(false),
+        );
+      } else {
+        write.resolve({ outcome: "saved", revision: 7 });
+        await waitFor(() => {
+          expect(
+            harness.paramsOf("environment.configuration.items"),
+          ).toHaveLength(2);
+          expect(harness.queryClient.isMutating()).toBe(0);
+        });
+        locked();
+        view.unmount();
+        render(editor, { wrapper: harness.Wrapper });
+        locked();
+        savedRead.resolve({ items: [defaults(7, 45)] });
+        await waitFor(() =>
+          expect(screen.getByLabelText("Read revision").textContent).toBe("7"),
+        );
+      }
+      expect(screen.getByTestId(input).matches(":disabled")).toBe(false);
+      expect(screen.getByTestId(input)).toHaveProperty("value", "45");
+    },
+  );
 
   it("lists growing Linux starts with their ranges in the Defaults size picker", async () => {
     catalogueInUse = autoSizingCatalogue();

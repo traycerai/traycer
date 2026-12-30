@@ -1,3 +1,4 @@
+import { noteListJoin, withListTrigger } from "@/lib/list-reads";
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { AuthService } from "@/lib/auth/auth-service";
@@ -14,6 +15,7 @@ import {
   useSandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
 import {
+  fetchSandboxListObservation,
   sandboxListQueryOptions,
   sandboxListReadAfter,
   sandboxListReadBoundary,
@@ -287,18 +289,27 @@ function useSandboxLifecycleRead(
       )
         return;
       // Host chips read the registry as well as the directory and sandbox list.
-      void queryClient.invalidateQueries({
-        queryKey: authQueryKeys.registeredHosts(auth, userId),
-        exact: true,
-        refetchType: "all",
-      });
+      void withListTrigger(queryClient, "chat-lifecycle:reconcile", () =>
+        queryClient.invalidateQueries({
+          queryKey: authQueryKeys.registeredHosts(auth, userId),
+          exact: true,
+          refetchType: "all",
+        }),
+      );
       void directory?.refresh();
       try {
+        if (shared === null)
+          noteListJoin(queryClient, queryKey, "chat-lifecycle:reconcile");
         await (shared ??
-          queryClient.fetchQuery({
-            ...sandboxListQueryOptions(auth, userId, true),
-            staleTime: 0,
-          }));
+          fetchSandboxListObservation(
+            queryClient,
+            sandboxListQueryOptions(
+              auth,
+              userId,
+              true,
+              "chat-lifecycle:reconcile",
+            ),
+          ));
       } catch {
         // The shared query retains its error and last good answer.
       }

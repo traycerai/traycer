@@ -2,23 +2,19 @@ import { Trash2 } from "lucide-react";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useDeletedArtifactsAvailable } from "@/hooks/epic/use-deleted-artifacts-available";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
-import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useEpicOpenDeletedArtifacts } from "./use-epic-open-deleted-artifacts";
 
 /**
- * The task ⋯ menu's "Deleted artifacts". Deleted artifacts live on a
- * computer, so while Traycer cloud holds the task the item is shown but not
- * pressable; a computer that predates the recovery methods omits it.
+ * The task ⋯ menu’s recovery item follows the task’s serving peer.
+ * An older computer omits it. An older cloud peer shows it disabled.
  */
 export function DeletedArtifactsOpenMenuItem(props: {
   readonly epicId: string;
 }) {
   const hostId = useEpicSessionHostId();
   const available = useDeletedArtifactsAvailable(hostId);
-  const computerNeeded = useComputerNeededFor(
-    hostId,
-    "epic.deletedArtifacts.list",
-  );
+  const computerNeeded = hostId === POOL_HOST_ID && !available;
   const openDeletedArtifacts = useEpicOpenDeletedArtifacts(
     props.epicId,
     hostId,

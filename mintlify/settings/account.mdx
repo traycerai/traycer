@@ -1,79 +1,66 @@
 ---
 title: "Account"
-description: "Review and sign out signed-in sessions, link the mobile app, see your account's usage, and find where each account setting lives."
-keywords: ['account', 'sessions', 'sign out', 'sign out everywhere', 'verification code', 'link mobile app', 'qr code', 'usage', 'tokens', 'cost', 'manage subscription', 'web dashboard']
+description: "Review and sign out sessions, link the mobile app, and see your account's usage."
+keywords: ['account', 'sessions', 'sign out', 'sign out everywhere', 'verification code', 'link mobile app', 'qr code', 'usage', 'tokens', 'cost', 'credits', 'manage subscription', 'web dashboard']
 ---
 
-The **Account** group in Settings holds **Sessions**, **Link mobile app** and **Usage**. In the mobile app it also holds **Delete account**, and has no **Link mobile app**. Billing, teams and privacy are managed in the [web dashboard](https://traycer.ai/settings) instead; see [Where to Manage Your Account](#where-to-manage-your-account).
+The **Account** group in Settings holds **Sessions**, **Link mobile app**, **Usage** and **Credits**. Billing and teams are in the [web dashboard](https://traycer.ai/settings); see [Where to manage your account](#where-to-manage-your-account).
 
 ## Sessions
 
-**Sessions** lists everywhere your account is signed in: browsers, the desktop app, the CLI, the IDE extension, the mobile app, Traycer hosts and your running sandboxes. Each row shows a badge for the kind of client (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**, **Host** or **Sandbox**), the device, platform and app version, a rough location, and when the session was created and last seen. The session you are using is marked **This session**.
+**Sessions** lists where your account is signed in. The current one is marked **This session**.
 
-- Click **Sign out** on a session to end it. Signing out a sandbox stops it; a sandbox in use stays awake.
-- Click **Sign out everywhere** to end every session at once. This also stops your sandboxes, ending any work running on them, and names any that may still be running.
+- **Sign out** ends one session. Signing out a sandbox stops it; a sandbox in use stays awake.
+- **Sign out everywhere** signs out all your devices, including this one. It also tries to stop sandboxes signed in to your account, which ends work running there. Save your work first.
 
-Both ask you to verify it's you first. Traycer emails you a 6-digit code; enter it in the dialog and click **Verify**. After you verify, you can sign out more sessions one by one for a short while without another code. **Sign out everywhere** always asks for a fresh code.
+Both ask for a 6-digit code that Traycer emails you.
 
-Signing out **This session**, or clicking **Sign out everywhere**, also signs this app out.
+If you are warned that sandboxes are still running, sign in again, pick **Personal** in Settings and check **Sandboxes**.
 
-The web dashboard has the same list under **Account → Sessions**.
+## Link mobile app
 
-## Link Mobile App
-
-**Link mobile app** signs the [Traycer mobile app](/account/mobile-app) in to your account. It shows a QR code and a code to type. The code changes on its own about once a minute; the panel shows **New code in** with the seconds left.
+**Link mobile app** signs the [mobile app](/account/mobile-app) in to your account.
 
 <Steps>
-  <Step title="Scan or type the code on your phone">
-    In the mobile app, tap **Scan QR code**, or tap **Enter code manually** and type the code. The phone then shows a two-digit code and waits.
+  <Step title="Scan the code">
+    In the mobile app, tap **Scan QR code**, or **Enter code manually** and type the code.
   </Step>
-  <Step title="Check the code and approve">
-    The QR code is replaced by "Does your phone show NN?", where the request came from, and a countdown (**Expires in**). If the digits match the phone and you just scanned the code yourself, click **Approve**. Otherwise click **Reject**.
+  <Step title="Approve on the computer">
+    If the digits on the computer match the ones on your phone, and you just scanned the code yourself, click **Approve**. Otherwise click **Reject**.
   </Step>
 </Steps>
 
-Scanning alone signs nothing in. Each code signs in one phone, expires after about a minute, and only works once you approve it. After you approve, click **Link another device** to show a new code.
+Each code signs in one phone and changes about once a minute. If it stops working, click **Show a new code here**.
 
-If the phone shows no code, the desktop warns "This phone did not show a sign-in code." Approve only if you just scanned the code yourself and the phone is waiting; otherwise reject it and update the mobile app.
-
-If the code stops working (it expired before anyone approved it, or a code shown in another window or browser replaced it), the panel says so. Click **Show a new code here** to start again.
-
-You can also link a phone from a terminal with `traycer link-phone`. See [Link From a Terminal](/account/mobile-app#link-from-a-terminal).
+You can also run `traycer link-phone` in a terminal. See [Link from a terminal](/account/mobile-app#link-from-a-terminal).
 
 ## Usage
 
-**Usage** covers your whole account in two tabs: **Models**, what your agents spent in tokens and estimated cost, and **Sandboxes**, what your sandboxes were charged. Both cover the last **7 days**, **30 days** (the default) or **90 days**.
-
-For a single Task's or agent's usage, and for your coding agents' plan limits, see [Usage Limits and Model Routing](/agents-and-models/usage-limits-and-routing).
+**Usage** shows the last **7 days**, **30 days** (the default) or **90 days**. For one Task's usage, or your coding agents' plan limits, see [Usage Limits and Model Routing](/agents-and-models/usage-limits-and-routing).
 
 ### Models
 
-- **Filters.** Pick a computer (**All computers** by default). Buttons at the top right export the dashboard as an image.
-- **Headline.** The total for the period, and how it splits across harnesses (Claude Code, Codex and so on). With more than one host in the period, a **By host** list follows.
-- **Tiles.** **Processed tokens**, **Cached input**, **Uncached input**, **Output** and **Cache savings**.
-- **Daily chart.** Usage per day, grouped by **Harness** or by **Model**. Switch between **Cost**, **Tokens** and **Turns** above it.
-- **Activity.** A calendar of daily activity over the past year, in the same measure as the chart.
-- **Breakdown.** A table grouped by **Model** or by **Day**.
+Token counts and estimated cost, by coding agent, model and day. Pick a computer to narrow it down from **All computers**. You can export the dashboard as an image.
 
-Costs are estimated at the providers' published list prices, so they can differ from what you are actually billed; the headline is marked "* if billed at full API rate".
-
-If this machine's host can't read your account's usage from the cloud, **Models** shows this machine's usage only and says so under the headline.
+Costs are estimated at the providers' published API prices, so they can differ from what you are billed.
 
 ### Sandboxes
 
-**Sandbox charges** is the total for the period. Below it are the period's sandboxes, largest charge first, each with its time awake, time suspended and charge. Click a sandbox's name to see its CPU, memory and disk. The mobile app doesn't show these three.
+What your sandboxes were charged in the period: the total, cost per day, and the sandboxes with the highest charges. Click a sandbox's name to see its own cost per day and its CPU, memory and disk charts.
 
-For all the credits Traycer charged, open **Billing → Usage** in the web dashboard.
+**Awake with nothing running** counts sandboxes you may want to suspend.
 
-## Where to Manage Your Account
+## Credits
+
+**Credits** shows the credits you have left and any offers. Click **Add credits** to buy more. See [Pricing](/account/pricing) for what uses credits.
+
+## Where to manage your account
 
 | To… | Go to |
 | --- | --- |
-| Sign out, or sign out other devices | Desktop avatar menu → **Sign out**, or **Settings → Sessions** |
-| Link the mobile app | **Settings → Link mobile app**, or `traycer link-phone` |
-| Manage your subscription | Desktop avatar menu → **Manage subscription**, which opens the web dashboard |
-| Buy credits, view credit usage, get a referral link | Web dashboard → **Billing**, **Usage**, **Referrals** |
-| Turn Privacy Mode on or off | Web dashboard → **Settings → Privacy Settings** |
-| Manage a team's members, billing and settings | Web dashboard → pick the team in the team switcher → **Members**, **Billing**, **Settings** |
-| Delete your account | Mobile app → **Settings → Delete account**. See [Delete Your Account](/account/mobile-app#delete-your-account). |
-| Download the mobile app | [Install → Mobile App](/install#mobile-app) |
+| Sign out | Avatar menu › **Sign out**, or **Settings › Sessions** |
+| Link the mobile app | **Settings › Link mobile app** |
+| Manage your subscription | Avatar menu › **Manage subscription** |
+| Buy credits, see credit usage, get a referral link | Web dashboard › **Billing**, **Usage**, **Referrals** |
+| Manage a team | Web dashboard › pick the team › **Members**, **Billing**, **Settings** |
+| Delete your account | Mobile app › **Settings › Delete account**. See [Delete your account](/account/mobile-app#delete-your-account). |

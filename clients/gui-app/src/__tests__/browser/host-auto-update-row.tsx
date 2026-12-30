@@ -115,8 +115,6 @@ function bodies(): HostOverviewTabBodies {
     overview: <div />,
     running: <div />,
     updates: <UpdatesBody />,
-    providers: <div />,
-    variables: <div />,
     ports: <div />,
     simulators: <div />,
     data: <div />,

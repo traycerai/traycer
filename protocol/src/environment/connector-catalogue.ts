@@ -150,13 +150,6 @@ export const CONNECTOR_CATALOGUE: readonly ConnectorCatalogueEntry[] = [
     category: "Development",
   },
   {
-    id: "canva",
-    name: "Canva",
-    url: "https://mcp.canva.com/mcp",
-    signIn: "browser",
-    category: "Productivity",
-  },
-  {
     id: "asana",
     name: "Asana",
     url: "https://mcp.asana.com/v2/mcp",
@@ -371,15 +364,15 @@ const SERVICE_ONLY_PLACES = {
 >;
 
 /**
- * Services that sign in only the apps on their own list, which Traycer isn't
- * on yet: connecting one always fails.
+ * These services haven't approved Traycer for new connections. In particular,
+ * PagerDuty's app for Traycer isn't open to other accounts yet.
  */
 const CLOSED_TO_TRAYCER: ReadonlySet<string> = new Set([
-  "vercel",
   "figma",
   "intercom",
   "circleci",
   "dropbox",
+  "pagerduty",
 ]);
 
 /** Whether a service may be offered to somebody who hasn't connected it. */

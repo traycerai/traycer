@@ -50,6 +50,7 @@ import {
   projectTileChatAs,
 } from "./chat-tile-side-chat-support";
 import { NO_FILES } from "@/lib/composer/message-files";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 function unrelatedCreateChatError(): HostRpcError {
   return new HostRpcError({
@@ -60,6 +61,8 @@ function unrelatedCreateChatError(): HostRpcError {
     fatalDetails: null,
   });
 }
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   resetQueueEditTileTest();

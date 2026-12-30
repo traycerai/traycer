@@ -1,3 +1,4 @@
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import {
   cleanup,
   fireEvent,
@@ -32,7 +33,7 @@ import {
   __resetSupportContextRegistryForTests,
 } from "@/lib/support-context-registry";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   SandboxBillingRuntime,
@@ -716,8 +717,7 @@ describe("<ErrorSegment />", () => {
       'environment — your "Terminal account" sign-in was bypassed.';
 
     afterEach(() => {
-      useProvidersFocusStore.getState().clearFocusHarnessId();
-      useProvidersFocusStore.getState().clearFocusTab();
+      useSettingsHostScopeStore.setState({ providerRequest: null });
     });
 
     it("deep-links to the turn's own provider Env tab", () => {
@@ -742,9 +742,10 @@ describe("<ErrorSegment />", () => {
       // Both halves matter: the provider that actually failed, and the tab that
       // holds the unset control. Landing on Providers alone would leave the user
       // hunting through ~16 providers for a tab they have never opened.
-      const focus = useProvidersFocusStore.getState();
-      expect(focus.focusHarnessId).toBe("claude");
-      expect(focus.focusTab).toBe("env");
+
+      expect(
+        useSettingsHostScopeStore.getState().providerRequest,
+      ).toMatchObject({ harnessId: "claude", tab: "env" });
     });
 
     it("still offers the affordance when the turn's harness is unknown", () => {
@@ -769,8 +770,7 @@ describe("<ErrorSegment />", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Manage variables" }));
 
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
-      expect(useProvidersFocusStore.getState().focusTab).toBeNull();
+      expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
     });
 
     it("does not offer it on an ordinary error", () => {

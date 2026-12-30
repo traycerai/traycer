@@ -56,6 +56,8 @@ export interface TransportEvidenceReporter {
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void;
+  /** Only a healthy relay connection whose last consumer left. */
+  relayRetired?(hostId: string, sessionId: string): void;
   /** A dial that reached the host. Clears the host's death streak. */
   reportDialSuccess(
     hostId: string,
@@ -394,6 +396,7 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
         });
       },
       sessionLost: (...args) => this.sessionLost(...args),
+      relayRetired: (hostId, sessionId) => this.relayRetired(hostId, sessionId),
       reportDialSuccess: (...args) => this.reportDialSuccess(...args),
       reportDialRefusal: (...args) => this.reportDialRefusal(...args),
       reportDialHostAbsent: (...args) => this.reportDialHostAbsent(...args),
@@ -450,6 +453,17 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     sessionId: string,
     transportKind: SelectionTransportKind,
   ): void {
+    this.removeSession(hostId, sessionId);
+    this.target?.sessionLost(hostId, sessionId, transportKind);
+  }
+
+  relayRetired(hostId: string, sessionId: string): void {
+    this.removeSession(hostId, sessionId);
+    if (this.target?.relayRetired) this.target.relayRetired(hostId, sessionId);
+    else this.target?.sessionLost(hostId, sessionId, "remote-relay");
+  }
+
+  private removeSession(hostId: string, sessionId: string): void {
     // Dropped from the inventory whether or not a target is bound. A session
     // lost during an unbound window must never be replayed as live - that is
     // the phantom-LIVENESS direction of blocker 6, and it is worse than the
@@ -482,7 +496,6 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
         this.currentSessionIds.set(hostId, survivor);
       }
     }
-    this.target?.sessionLost(hostId, sessionId, transportKind);
   }
 
   /**

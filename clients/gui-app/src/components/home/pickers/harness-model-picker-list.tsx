@@ -31,6 +31,7 @@ interface HarnessModelPickerListProps {
   readonly activeProvider: GuiHarnessCatalogEntry | null;
   readonly activeProviderState: ProviderCliState | null;
   readonly localSignInShown: boolean;
+  readonly managedProfile: boolean;
   /**
    * Model provider ids turned off in Settings. A hidden provider's group is
    * listed only while the selected model is in it, and its header says so.
@@ -110,6 +111,7 @@ export function HarnessModelPickerList(
     activeProvider,
     activeProviderState,
     localSignInShown,
+    managedProfile: props.managedProfile,
     rowsCount: rows.length,
     onOpenProviderSettings,
     onOpenHostUpdates,

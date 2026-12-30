@@ -17,6 +17,12 @@ export type SandboxesPageConfigurationId = SandboxCreateBelongsTo;
 
 export type SandboxesPageRequest =
   | SandboxesPageConfigurationId
+  /** The configuration's list opened with an explicit row filter applied. */
+  | {
+      readonly kind: "filter";
+      readonly configuration: SandboxesPageConfigurationId;
+      readonly filter: SandboxRowFilter;
+    }
   /** The environment's setup, scrolled to `anchor` in it. */
   | {
       readonly kind: "setup";

@@ -338,9 +338,14 @@ describe("removing several bots from Jira", () => {
 
   it("sends nothing for a bot without an app of its own, and doesn't name it", async () => {
     const world = inJira();
-    const { ask, sent } = setup(world);
+    const { ask, sent, server } = setup(world);
+    // It left after the page counted it.
+    server.instead = ({ op }) => {
+      if (op === "jira-apps.list")
+        world.bots[2].jiraApp = jiraAppOf("none", "Scout");
+      return null;
+    };
     const asked = ask(["Reviewer", "Triage", "Scout"], true);
-    world.bots[2].jiraApp = jiraAppOf("none", "Scout");
 
     expect((await bodyOf(asked)).textContent).toContain(
       "Reviewer and Triage stop answering in Jira now.",

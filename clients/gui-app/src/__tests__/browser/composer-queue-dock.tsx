@@ -223,6 +223,7 @@ export function ComposerQueueDockFixture(): ReactElement {
     backgroundHasContent: backgroundVisible,
     sandboxesHasContent: false,
     queueItemCount: queue.items.length,
+    queueFolded: chrome.queueRegion.folded,
   });
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground">
@@ -244,6 +245,7 @@ export function ComposerQueueDockFixture(): ReactElement {
               folded={chrome.folded}
               dockOrder={chrome.dockOrder}
               hotspots={chrome.hotspots}
+              queueRegion={chrome.queueRegion}
               backgroundItems={[]}
               runningManagedCommandCount={0}
               heldManagedCommandCount={0}

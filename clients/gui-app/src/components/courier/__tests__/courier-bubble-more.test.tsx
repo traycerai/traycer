@@ -75,7 +75,7 @@ const SCOPE: CourierChatScope = {
 };
 
 function copyEntry(copied: boolean): CourierBubbleMoreEntry {
-  return { kind: "copy-text", copied, onCopy: vi.fn() };
+  return { kind: "copy-text", copying: false, copied, onCopy: vi.fn() };
 }
 
 /** Two entries of one kind: the menu has two items though only Copy exists. */
@@ -303,7 +303,6 @@ function eightFrames(move: () => void): void {
 /** A bubble as the conversation draws one in its touch layer, with its actions. */
 function TappableBubble(props: { readonly words: string }): ReactNode {
   const [bubble, setBubble] = useState<HTMLElement | null>(null);
-  const [column, setColumn] = useState<HTMLElement | null>(null);
   const bindBubble = (el: HTMLDivElement | null): void => {
     if (el !== null) {
       el.getBoundingClientRect = () => new DOMRect(16, bubbleTop, 200, 40);
@@ -311,14 +310,13 @@ function TappableBubble(props: { readonly words: string }): ReactNode {
     setBubble(el);
   };
   return (
-    <div ref={setColumn}>
+    <div>
       <div ref={bindBubble} data-courier-bubble-box="">
         {props.words}
       </div>
       <CourierBubbleLine
         align="end"
         bubble={bubble}
-        column={column}
         actions={
           <CourierBubbleActions
             scope={SCOPE}

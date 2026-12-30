@@ -58,7 +58,7 @@ export function TelegramSetupActions(props: {
     <>
       <HavingTrouble
         telegram={telegram}
-        locked={locked}
+        locked={locked || telegram.busy}
         onOpen={() => press.press(false)}
         setAnchor={setAnchor}
       />

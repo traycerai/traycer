@@ -11,6 +11,7 @@ import {
   hostSandboxUsageSummaryRequestSchemaV20,
   hostSandboxUsageSummaryResponseSchema,
   hostSandboxUsageSummaryResponseSchemaV20,
+  hostSandboxUsageSummaryResponseSchemaV21,
   hostUsageSummaryRequestSchema,
   hostUsageSummaryRequestSchemaV10,
   hostUsageSummaryRequestSchemaV30,
@@ -363,15 +364,39 @@ export const hostSandboxUsageSummaryUpgradeV10ToV20 = defineUpgradePath<
 });
 
 /**
- * `@2.0` -> `@1.0`. REFUSES a page by time awake (a `@1.0` host would answer
+ * `host.usage.sandboxSummary@2.1`: each sandbox row carries its name. The
+ * request is unchanged. 2.0.0 released `@2.0` without it.
+ */
+export const hostSandboxUsageSummaryV21 = defineRpcContract({
+  method: "host.usage.sandboxSummary",
+  schemaVersion: { major: 2, minor: 1 } as const,
+  requestSchema: hostSandboxUsageSummaryRequestSchemaV20,
+  responseSchema: hostSandboxUsageSummaryResponseSchemaV21,
+});
+
+export const hostSandboxUsageSummaryUpgradeV20ToV21 = defineUpgradePath<
+  typeof hostSandboxUsageSummaryV20,
+  typeof hostSandboxUsageSummaryV21
+>({
+  from: hostSandboxUsageSummaryV20.schemaVersion,
+  to: hostSandboxUsageSummaryV21.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({
+    ...response,
+    sandboxes: response.sandboxes.map((row) => ({ ...row, label: null })),
+  }),
+});
+
+/**
+ * `@2.1` -> `@1.0`. REFUSES a page by time awake (a `@1.0` host would answer
  * by charge under the other order's name) and an account-scoped read of one
  * sandbox (accepted only for a task in `@1.0`).
  */
-export const hostSandboxUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
-  typeof hostSandboxUsageSummaryV20,
+export const hostSandboxUsageSummaryDowngradeV21ToV10 = defineDowngradePath<
+  typeof hostSandboxUsageSummaryV21,
   typeof hostSandboxUsageSummaryV10
 >({
-  from: hostSandboxUsageSummaryV20.schemaVersion,
+  from: hostSandboxUsageSummaryV21.schemaVersion,
   to: hostSandboxUsageSummaryV10.schemaVersion,
   downgradeRequest: (request) => {
     if (request.page === null) {
@@ -401,7 +426,7 @@ export const hostSandboxUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
     return { ok: true, value: { ...request, page } };
   },
   downgradeResponse: (response) => {
-    const { sortedBy: _sortedBy, totals, ...rest } = response;
+    const { sortedBy: _sortedBy, totals, sandboxes, ...rest } = response;
     return {
       ok: true,
       value: {
@@ -413,6 +438,7 @@ export const hostSandboxUsageSummaryDowngradeV20ToV10 = defineDowngradePath<
                 settledAmountMc: totals.settledAmountMc,
                 sandboxCount: totals.sandboxCount,
               },
+        sandboxes: sandboxes.map(({ label: _label, ...row }) => row),
       },
     };
   },

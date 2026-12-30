@@ -206,7 +206,6 @@ const marksContext = {
   unseen: null,
   greetedAt: null,
   teamChat: false,
-  group: true,
   authors: null,
   viewerUserId: null,
   ownerUserId: null,
@@ -1199,6 +1198,7 @@ describe("Focused bot exchange line projection", () => {
       failed: 0,
       failedPeers: [],
       messageId: first.id,
+      receiptPeer: { agentId: "agent-a", direction: "received" },
     });
   });
 

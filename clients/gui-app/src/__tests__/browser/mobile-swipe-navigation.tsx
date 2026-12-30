@@ -28,6 +28,7 @@ export function Fixture() {
         open={open}
         onOpenChange={setOpen}
         widthClassName="w-3/4"
+        groundClassName="bg-popover"
         label="Menu"
         followsOpenDrag={false}
       >

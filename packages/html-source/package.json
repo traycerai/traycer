@@ -8,7 +8,8 @@
   ],
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./passages": "./src/passages.ts"
   },
   "scripts": {
     "compile": "node ../../scripts/tsrs.mjs --noEmit --singleThreaded --incremental --tsBuildInfoFile node_modules/.tmp/compile.tsbuildinfo",
@@ -17,7 +18,7 @@
     "lint:files": "eslint --cache --cache-strategy content --fix --max-warnings 0 --no-warn-ignored"
   },
   "dependencies": {
-    "parse5": "8.0.1"
+    "parse5": "8.1.1"
   },
   "devDependencies": {
     "@typescript-eslint/eslint-plugin": "catalog:",

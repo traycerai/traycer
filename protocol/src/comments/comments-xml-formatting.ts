@@ -155,11 +155,15 @@ function serializeThread(
 
 /**
  * What a comment on the canvas itself points at: a spot, by its page and
- * canvas-space coordinates, or an item drawn there, by its key under `notes`
- * alone. The spot clicked on an item is wrong as soon as the item moves.
+ * canvas-space coordinates or by its board and the offset from the board's top
+ * left corner, or an item drawn there, by its key under `notes` alone. The spot
+ * clicked on an item or a board is wrong as soon as that moves.
  */
 function canvasPointAttributes({
   anchorKind,
+  board,
+  boardX,
+  boardY,
   noteId,
   page,
   x,
@@ -167,6 +171,12 @@ function canvasPointAttributes({
 }: CommentThreadWire["data"]): string | null {
   if (anchorKind !== "canvas-point") return null;
   if (noteId !== undefined) return exactAttribute("note", noteId);
+  if (board !== undefined && boardX !== undefined && boardY !== undefined)
+    return [
+      exactAttribute("board", board),
+      attribute("x", String(Math.round(boardX))),
+      attribute("y", String(Math.round(boardY))),
+    ].join(" ");
   if (page === undefined || x === undefined || y === undefined) return null;
   return [
     exactAttribute("page", page),

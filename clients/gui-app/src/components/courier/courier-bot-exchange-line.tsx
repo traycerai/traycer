@@ -1,4 +1,5 @@
 import { Fragment, use, useCallback, useState, type ReactNode } from "react";
+import { ChatBlockNavigationAnchor } from "@/components/chat/chat-navigation-highlight";
 import { Bot, ChevronRight } from "lucide-react";
 import { useOpenAgentConversation } from "@/components/agent-conversation/use-open-agent-conversation";
 import {
@@ -50,7 +51,7 @@ export function CourierBotExchangeLine(props: {
   /** Its names, which find reads; the words around them it does not. */
   readonly findUnitId: string;
 }): ReactNode {
-  const { direction, peers, messageId } = props.exchange;
+  const { direction, peers, messageId, receiptPeer } = props.exchange;
   const words = exchangeLineWords(props.exchange);
   const failure = exchangeLineFailure(props.exchange);
   // The drawn words count what did not arrive; the row's spoken name also
@@ -72,15 +73,30 @@ export function CourierBotExchangeLine(props: {
     scope === null
       ? null
       : (peer: string, index: number) => {
+          const receipt =
+            index === 0 && messageId !== null && receiptPeer !== undefined
+              ? {
+                  kind: "receipt" as const,
+                  messageId,
+                  receiverAgentId:
+                    receiptPeer.direction === "sent"
+                      ? receiptPeer.agentId
+                      : scope.chatId,
+                  senderAgentId:
+                    receiptPeer.direction === "sent"
+                      ? scope.chatId
+                      : receiptPeer.agentId,
+                }
+              : null;
           openConversation({
             epicId: scope.taskId,
             from: scope.chatId,
             to: peer,
-            // The line's message is its first chat's.
+            ...(receipt === null ? {} : { receipt }),
             messageId: index === 0 ? messageId : null,
           });
         };
-  return (
+  const line = (
     <div
       data-courier-exchange-line={direction}
       // On touch each name gets a finger-sized hit area, the line's height
@@ -175,6 +191,19 @@ export function CourierBotExchangeLine(props: {
         </p>
       </div>
     </div>
+  );
+  return withJoinedSendAnchor(props.exchange, line);
+}
+
+function withJoinedSendAnchor(
+  { send }: CourierExchange,
+  line: ReactNode,
+): ReactNode {
+  if (!send) return line;
+  return (
+    <ChatBlockNavigationAnchor blockId={send.id} segment={send}>
+      {line}
+    </ChatBlockNavigationAnchor>
   );
 }
 

@@ -1,3 +1,6 @@
+import { usePersonalHostName } from "@/components/settings/personal/personal-page-context";
+import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
+import { computerNameFromLabel } from "@/lib/host/host-name";
 import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
 import {
   providerCanStartProfileOauth,
@@ -9,6 +12,17 @@ import {
   useIndependentProviderTerminalLoginSupport,
   type ProviderTerminalLoginScopeSupport,
 } from "@/hooks/providers/use-provider-terminal-login-scope-support";
+
+export function useProviderSignInComputerName(hostId: string | null): string {
+  const pick = useEnvironmentPick();
+  const personalName = usePersonalHostName();
+  return computerNameFromLabel(
+    pick.kind === "local" && pick.hostId === hostId
+      ? pick.hostName
+      : personalName,
+    hostId ?? "",
+  );
+}
 
 export type LocalProviderSignInMode = "browser" | "terminal";
 

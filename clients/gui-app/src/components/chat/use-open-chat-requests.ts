@@ -33,6 +33,7 @@ import type {
 import {
   useChatTranscriptJumpStore,
   type ChatTranscriptJumpTarget,
+  type TakeBackJump,
 } from "@/stores/chats/chat-transcript-jump-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -69,7 +70,7 @@ export function useScopedChatSession() {
  * Scrolls this tile's transcript to a request's card. Only this tile's: the
  * chat may be open in another tile too.
  */
-export function useRequestJump(): (blockId: string) => void {
+export function useRequestJump(): (blockId: string) => TakeBackJump {
   const jump = useTranscriptJump();
   return (blockId) => jump({ kind: "block", blockId });
 }
@@ -81,18 +82,18 @@ export function useRequestJump(): (blockId: string) => void {
  */
 export function useTranscriptJump(): (
   target: ChatTranscriptJumpTarget,
-) => void {
+) => TakeBackJump {
   const scope = useChatAttachmentScope();
   const tileInstanceId = scope?.transcriptJump?.tileInstanceId;
   const publicId = scope?.transcriptJump?.publicId ?? null;
   const chatId = scope?.chatId;
   return useCallback(
     (target) => {
-      if (tileInstanceId !== undefined && chatId !== undefined) {
-        useChatTranscriptJumpStore
-          .getState()
-          .requestJump({ tileInstanceId, publicId, chatId, target });
-      }
+      if (tileInstanceId === undefined || chatId === undefined)
+        return () => undefined;
+      return useChatTranscriptJumpStore
+        .getState()
+        .requestJump({ tileInstanceId, publicId, chatId, target });
     },
     [tileInstanceId, publicId, chatId],
   );

@@ -43,6 +43,9 @@ vi.mock(
 );
 
 const MOCK_HOST_CLIENT = {
+  createRequesterForHostId() {
+    return this;
+  },
   request: () => new Promise(() => {}),
   requestWithOptions: () => Promise.reject(new Error("not answered here")),
   getActiveHostId: () => "host-test",

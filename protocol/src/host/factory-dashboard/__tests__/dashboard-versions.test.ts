@@ -48,8 +48,9 @@ import {
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import {
-  hostSandboxUsageSummaryDowngradeV20ToV10,
+  hostSandboxUsageSummaryDowngradeV21ToV10,
   hostSandboxUsageSummaryUpgradeV10ToV20,
+  hostSandboxUsageSummaryUpgradeV20ToV21,
 } from "@traycer/protocol/host/usage-analytics/contracts";
 import type {
   HostSandboxUsageSummaryRequestV10,
@@ -562,7 +563,7 @@ describe("host.usage.sandboxSummary", () => {
   const { upgradeRequest, upgradeResponse } =
     hostSandboxUsageSummaryUpgradeV10ToV20;
   const { downgradeRequest, downgradeResponse } =
-    hostSandboxUsageSummaryDowngradeV20ToV10;
+    hostSandboxUsageSummaryDowngradeV21ToV10;
 
   it("upgrades a page to a page by charge", () => {
     expect(upgradeRequest(PAGE_V1)).toEqual(PAGE_V2);
@@ -605,7 +606,16 @@ describe("host.usage.sandboxSummary", () => {
     coverage: "complete",
     totals: { settledAmountMc: 5, sandboxCount: 1 },
     nextCursor: null,
-    sandboxes: [],
+    sandboxes: [
+      {
+        sandboxId: "sandbox-1",
+        settledAmountMc: 5,
+        awakeMinutes: 1,
+        suspendedMinutes: 0,
+        lifetimeAwakeMinutes: 1,
+        days: [],
+      },
+    ],
   };
 
   it.each<
@@ -624,20 +634,23 @@ describe("host.usage.sandboxSummary", () => {
     ],
     ["an answer without a page", null, null, null],
   ])(
-    "says the order and daily totals of %s, and drops them for @1",
+    "says the order, daily totals and row labels of %s, and drops them for @1",
     (_name, totals, upgradedTotals, sortedBy) => {
       const answer = { ...ANSWER_V1, totals };
-      const upgraded = upgradeResponse(answer);
+      const upgraded = hostSandboxUsageSummaryUpgradeV20ToV21.upgradeResponse(
+        upgradeResponse(answer),
+      );
       expect(upgraded).toEqual({
         ...answer,
         totals: upgradedTotals,
         sortedBy,
+        sandboxes: answer.sandboxes.map((row) => ({ ...row, label: null })),
       });
       expect(downgradeResponse(upgraded)).toEqual({ ok: true, value: answer });
     },
   );
 
-  it("drops a page's daily totals for @1", () => {
+  it("drops a page's daily totals and row labels for @1", () => {
     expect(
       downgradeResponse({
         ...ANSWER_V1,
@@ -647,8 +660,12 @@ describe("host.usage.sandboxSummary", () => {
           days: [{ date: "2026-12-01", settledAmountMc: 5 }],
         },
         sortedBy: "charge",
+        sandboxes: ANSWER_V1.sandboxes.map((row) => ({
+          ...row,
+          label: "Build box",
+        })),
       }),
-    ).toEqual({ ok: true, value: ANSWER_V1 });
+    ).toStrictEqual({ ok: true, value: ANSWER_V1 });
   });
 });
 

@@ -1,4 +1,9 @@
 import {
+  isWrittenByPerson,
+  outsideCategory,
+} from "@traycer/protocol/persistence/chat-transcript/outside-activity";
+import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
+import {
   isPersonReactionEntry,
   personReactionOfRow,
 } from "@/lib/chat/person-reaction-rows";
@@ -340,17 +345,31 @@ export interface ChatTurnMinimapItem extends MinimapListEntry {
 }
 
 /**
+ * Whether the index says an unloaded user row is a service's event. Its `end`
+ * can be a service's notice, an answer to a request or a person's message the
+ * agent never got, and an older host says nothing: those rows are known once
+ * they load.
+ */
+function isServiceEventEntry({ outside }: RowSkeletonEntry): boolean {
+  return outside?.kind === "arrival" && !isWrittenByPerson(outside.category);
+}
+
+/**
  * Whether a row is a HUMAN-sent user turn - the only kind the rail lists. A
  * person's reaction is no turn of theirs: it is a mark under a bot's message.
+ * Nor is an event a connected service sent, though its row has the user role.
  * Answerable for unhydrated rows too: the skeleton carries `role`,
  * `sentByAgent` and `preview` precisely so the minimap can list a turn whose
  * body has not arrived (see `row-skeleton.ts`).
  */
 function isHumanUserRow(row: TranscriptListRow): boolean {
   if (row.kind === "hydrated") {
+    const { role, agentSenderInfo, externalMessage } = row.model;
     return (
-      row.model.role === "user" &&
-      row.model.agentSenderInfo === null &&
+      role === "user" &&
+      agentSenderInfo === null &&
+      (externalMessage === undefined ||
+        isWrittenByPerson(outsideCategory(externalMessage))) &&
       personReactionOfRow(row.model) === null
     );
   }
@@ -359,6 +378,7 @@ function isHumanUserRow(row: TranscriptListRow): boolean {
     row.entry !== null &&
     row.entry.role === "user" &&
     row.entry.sentByAgent !== true &&
+    !isServiceEventEntry(row.entry) &&
     !isPersonReactionEntry(row.entry)
   );
 }

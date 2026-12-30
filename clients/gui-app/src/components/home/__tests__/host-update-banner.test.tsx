@@ -839,6 +839,63 @@ describe("HostUpdateBanner (Host Update Layer Redesign, D4)", () => {
     expect(banner.getAttribute("aria-live")).toBe("assertive");
   });
 
+  it("keeps the local action through a restart until a compatible host answers", async () => {
+    const statusBridge = createStatusBridge();
+    const oldHost = {
+      ...UP_TO_DATE_STATUS,
+      installedVersion: "1.5.5",
+      runningRuntimeVersion: "1.5.5",
+      latestVersion: "1.5.5",
+    };
+    const management = makeManagement({ status: oldHost });
+    const host = Object.assign(makeHost(management), {
+      hostControllerStatus: statusBridge.bridge,
+    });
+    renderBannerWithStatusListener(host);
+    const action = await screen.findByRole("button", { name: "Update now" });
+    expect(screen.queryByTestId("host-update-banner-snooze")).toBeNull();
+
+    act(() => useLocalUpdateCardDrawn.setState(true));
+    expect(action.isConnected).toBe(false);
+    act(() => useLocalUpdateCardDrawn.setState(false));
+    expect(
+      await screen.findByRole("button", { name: "Update now" }),
+    ).toBeTruthy();
+
+    // The install has advanced, but its new process has not answered yet.
+    const restarting = {
+      ...oldHost,
+      installedVersion: "2.0.0-rc.2",
+      runningRuntimeVersion: null,
+      reachable: false,
+      activation: "unavailable" as const,
+      mutation: {
+        kind: "apply" as const,
+        progress: null,
+        startedAt: oldHost.checkedAt,
+      },
+    };
+    act(() => statusBridge.emit(restarting));
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("button", { name: "Update now" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+    });
+
+    act(() =>
+      statusBridge.emit({
+        ...oldHost,
+        installedVersion: "2.0.0-rc.2",
+        runningRuntimeVersion: "2.0.0-rc.2",
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByTestId("host-update-banner")).toBeNull();
+    });
+  });
+
   it("hides when a pushed controller-status status clears updateReady", async () => {
     const statusBridge = createStatusBridge();
     const management = makeManagement({ status: READY_STATUS });

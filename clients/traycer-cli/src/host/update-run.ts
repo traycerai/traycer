@@ -6,9 +6,12 @@ import {
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import { hostUpdateFailureMessage } from "@traycer-clients/shared/host-update/store-format-refusal-copy";
 import {
+  activeSinceAnotherBoot,
   attemptIdentityOf,
+  deriveAttemptLiveness,
   isParkedPhase,
   probeAttemptHolder,
+  RECOMMENDED_ATTEMPT_STALENESS_MS,
   writeHostUpdateLastAttempt,
   decideLegacyMarkerConcurrency,
   isTerminalPhase,
@@ -594,9 +597,22 @@ export async function runHostUpdate(
       await refuseUpdateOrigin(args, "origin-changed", settlement);
     }
 
+    // Bind a manual retry before a wait or registry lookup can expose a
+    // successor attempt for the same release.
+    const platform = currentInstallPlatform();
+    const beforeWait =
+      platform === "win32" &&
+      trigger === "manual" &&
+      intent === "install" &&
+      args.ackNonce === null &&
+      args.desktopActivation === undefined
+        ? await readUpdateAttemptRecord(home)
+        : null;
+
     // Ahead of the service read and the plan, which can take a slow machine
     // minutes: a person whose update cannot start hears why before any of it.
-    contendedVersionPick = (await waitOutUpdateLock(args)) && isVersionPick;
+    contendedVersionPick =
+      (await waitOutUpdateLock(args)).waited && isVersionPick;
     // Before the plan, which would count on that stage.
     await dropStageOfCutOffUpdate(environment);
     // The legacy service check updates deferred markers. An origin-guarded
@@ -634,8 +650,12 @@ export async function runHostUpdate(
     // A continuation that needs a transfer can wait on the registry. Check
     // its origin after that wait, and let ineligibility take priority over
     // advisory plan failures caused by a moved or discarded park.
-    const waitedAfterPlan = await waitOutUpdateLock(args);
-    contendedVersionPick ||= isVersionPick && waitedAfterPlan;
+    const afterPlan = await waitOutUpdateLock(args);
+    contendedVersionPick ||= isVersionPick && afterPlan.waited;
+    const recovery =
+      beforeWait === null
+        ? null
+        : await preparingUpdate(beforeWait, args.versionRequest, plan);
     const requireEligibleOrigin = async (): Promise<void> => {
       if (origin === null) return;
       const eligibility = await checkUpdateOrigin(environment, origin);
@@ -645,12 +665,21 @@ export async function runHostUpdate(
     };
     const segment = await runLocalAttemptExecutorSegment(
       {
-        platform: currentInstallPlatform(),
+        platform,
         contender: executorContenderOptions(environment),
         authorizeCorruptAttemptRepair:
-          intent === "install" && args.desktopActivation === undefined
+          recovery === null &&
+          intent === "install" &&
+          args.desktopActivation === undefined
             ? requireEligibleOrigin
             : null,
+        ...(recovery === null
+          ? {}
+          : {
+              validateRecoveryEvidence: (
+                observation: AttemptRecoveryEvidenceObservation,
+              ) => requireStagedUpgrade(recovery, observation),
+            }),
         request: async (current) => {
           if (expectedPark !== null) {
             await assertOriginBoundPark(
@@ -684,6 +713,15 @@ export async function runHostUpdate(
             };
           }
           if (plan.kind === "failed") throw plan.error;
+          if (beforeWait !== null) {
+            await checkInterruptedUpdate(
+              args,
+              current,
+              recovery,
+              afterPlan.holder,
+              plan,
+            );
+          }
           return selectClaim({
             args,
             intent,
@@ -724,6 +762,7 @@ export async function runHostUpdate(
                   ...(origin === null ? {} : { expectedShutdownHost: origin }),
                 },
           plan: plan.value,
+          requireExistingStage: recovery !== null,
           selection,
           mirror,
           writerRef,
@@ -805,15 +844,18 @@ export async function runHostUpdate(
  * longer counts toward it.
  *
  * Read-only on purpose: a holder that died reads as `no-holder`, and breaking
- * its lock stays the acquisition's job. `indeterminate` is left to the
- * acquisition too, which has the arbitration to judge it.
+ * its lock stays the acquisition's job. The final observation also lets
+ * a staged Windows retry refuse an indeterminate holder.
  */
-async function waitOutUpdateLock(args: HostUpdateRunArgs): Promise<boolean> {
+async function waitOutUpdateLock(args: HostUpdateRunArgs): Promise<{
+  readonly waited: boolean;
+  readonly holder: AttemptHolderEvidence;
+}> {
   const home = hostHomeDir(args.environment);
   const probe = (): Promise<AttemptHolderEvidence> =>
     probeAttemptHolder({ hostHomeDir: home, nowMs: Date.now(), cacheTtlMs: 0 });
   const first = await probe();
-  if (first.kind !== "holder-live") return false;
+  if (first.kind !== "holder-live") return { waited: false, holder: first };
   const budgetMs = args.lockWaitMs ?? CONTENDER_WAIT_MS;
   const notice = `${describeUpdateLockHolder(first.holder)}. Waiting up to ${String(Math.ceil(budgetMs / 1_000))} seconds for it to finish; you can also watch 'traycer host status'.`;
   args.logger.info("Host update found the update lock held", {
@@ -826,7 +868,8 @@ async function waitOutUpdateLock(args: HostUpdateRunArgs): Promise<boolean> {
   while (Date.now() < deadline) {
     await delay(Math.min(LOCK_WAIT_POLL_INTERVAL_MS, deadline - Date.now()));
     const current = await probe();
-    if (current.kind !== "holder-live") return true;
+    if (current.kind !== "holder-live")
+      return { waited: true, holder: current };
     holder = current.holder;
   }
   throw cliError({
@@ -1627,6 +1670,164 @@ async function selectClaim(
 
 function isNoOpPlan(plan: RunPlan): boolean {
   return plan.kind === "installer" && plan.plan.kind === "no-op";
+}
+
+/** A manual Windows update can encounter an interrupted pre-swap stage. */
+async function preparingUpdate(
+  read: HostUpdateAttemptRead,
+  requested: string | null,
+  plan: AdvisoryPlan,
+): Promise<HostUpdateAttemptRecord | null> {
+  if (read.kind !== "valid") return null;
+  const record = read.value;
+  if (
+    record.execution !== "active" ||
+    record.phase !== "preparing" ||
+    record.continuation === "activate" ||
+    // A private downgrade does not use the shared staged build.
+    (record.claim?.allowDowngrade &&
+      !strictlyNewer(record.targetVersion, record.claim.installedVersion)) ||
+    // A known reboot discards the stage in dropStageOfCutOffUpdate.
+    // Leave that recovery to the existing fresh transfer path.
+    (await activeSinceAnotherBoot(record))
+  ) {
+    return null;
+  }
+  if (requested !== null) {
+    return requested === record.targetVersion ? record : null;
+  }
+  if (plan.kind !== "resolved") return null;
+  if (planTargetVersion(plan.value) === record.targetVersion) return record;
+  if (plan.value.kind !== "installer" || plan.value.plan.kind !== "no-op") {
+    return null;
+  }
+  // An unrelated attempt already overtaken by the installed host still
+  // goes through the executor's normal stale-attempt cleanup.
+  return strictlyNewer(
+    plan.value.plan.identity.installedVersion,
+    record.targetVersion,
+  )
+    ? null
+    : record;
+}
+
+function recoveryRefused(message: string): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+    message,
+    details: null,
+    exitCode: 75,
+  });
+}
+
+function requireStagedUpgrade(
+  record: HostUpdateAttemptRecord,
+  observation: AttemptRecoveryEvidenceObservation,
+): void {
+  requireMatchingArtifacts(record, observation);
+  const { running } = observation.evidence;
+  if (
+    running.kind !== "absent" &&
+    (running.kind !== "verified" ||
+      !observation.identityCompared ||
+      running.version !== record.claim?.installedVersion)
+  ) {
+    throw recoveryRefused(
+      "Traycer could not verify the running host. Sign in and run 'traycer host status' before retrying.",
+    );
+  }
+}
+
+// Reporting a possible next command does not require access to the
+// signed-in host. Executing it still needs both locked runtime checks.
+function requireMatchingArtifacts(
+  record: HostUpdateAttemptRecord,
+  observation: AttemptRecoveryEvidenceObservation,
+): void {
+  const { claim, targetVersion } = record;
+  const { installed, staged } = observation.evidence;
+  if (
+    claim === undefined ||
+    installed.kind !== "verified" ||
+    installed.version !== claim.installedVersion ||
+    observation.installIdentity === null ||
+    encodeInstallGeneration(observation.installIdentity) !==
+      claim.installGeneration ||
+    !strictlyNewer(targetVersion, installed.version) ||
+    staged.kind !== "verified" ||
+    staged.version !== targetVersion ||
+    claim.stageFingerprint === null ||
+    observation.stageFingerprint !== claim.stageFingerprint
+  ) {
+    throw recoveryRefused(
+      "Traycer could not verify the installed host and staged update. Run 'traycer host doctor' before retrying.",
+    );
+  }
+}
+
+async function checkInterruptedUpdate(
+  args: HostUpdateRunArgs,
+  current: HostUpdateAttemptRead,
+  expected: HostUpdateAttemptRecord | null,
+  holder: AttemptHolderEvidence,
+  plan: Extract<AdvisoryPlan, { readonly kind: "resolved" }>,
+): Promise<void> {
+  const record = await preparingUpdate(current, args.versionRequest, plan);
+  if (expected === null && record === null) return;
+  if (
+    expected === null ||
+    record === null ||
+    !sameAttemptIdentity(
+      attemptIdentityOf(expected),
+      attemptIdentityOf(record),
+    ) ||
+    expected.targetVersion !== record.targetVersion ||
+    expected.claim?.installedVersion !== record.claim?.installedVersion ||
+    expected.claim?.installGeneration !== record.claim?.installGeneration ||
+    expected.claim?.stageFingerprint !== record.claim?.stageFingerprint
+  ) {
+    throw recoveryRefused(
+      "The pending update changed. Run 'traycer host status' before retrying.",
+    );
+  }
+  // The executor now owns the attempt lock. Probing here would see our
+  // own process. Use the uncached pre-acquisition probe with the locked
+  // record, and always require the full grace period for a staged retry.
+  const liveness = deriveAttemptLiveness({
+    current,
+    holder,
+    nowMs: Date.now(),
+    stalenessMs: RECOMMENDED_ATTEMPT_STALENESS_MS,
+    bootId: null,
+  });
+  if (liveness.kind !== "interrupted") {
+    throw recoveryRefused(
+      "A host update may still be running. Wait two minutes, then try again.",
+    );
+  }
+  if (args.force) {
+    throw recoveryRefused("Retry the interrupted update without --force.");
+  }
+  if (planTargetVersion(plan.value) === record.targetVersion) return;
+  if (args.versionRequest !== null || !isNoOpPlan(plan.value)) {
+    throw recoveryRefused(
+      "The requested release could not be confirmed. Run 'traycer host status' before retrying.",
+    );
+  }
+
+  // Leave the attempt intact. Following stable must not opt a user
+  // into a newer staged prerelease without an explicit request.
+  requireMatchingArtifacts(
+    record,
+    await observeAttemptRecoveryEvidence(
+      args.environment,
+      hostHomeDir(args.environment),
+      "identity-required",
+    ),
+  );
+  throw recoveryRefused(
+    `The update to host ${record.targetVersion} was interrupted. To resume it, sign in, let work finish, then run 'traycer host update --release ${record.targetVersion}' in a terminal outside Traycer.`,
+  );
 }
 
 /**
@@ -2659,6 +2860,7 @@ interface RunArmInput {
   readonly shutdown: UpdateShutdownOptions | undefined;
   readonly args: HostUpdateRunArgs;
   readonly plan: RunPlan;
+  readonly requireExistingStage: boolean;
   readonly selection: SelectionFacts;
   readonly mirror: MarkerMirror;
   readonly writerRef: { current: AttemptRecordWriter | null };
@@ -3159,6 +3361,17 @@ async function resumedApplyArm(
   const observed = await observeHostStage(input.args.environment);
   const staged = observed?.record ?? null;
   const stageIsHere = staged !== null && staged.version === target;
+  if (input.requireExistingStage && !stageIsHere) {
+    // Recovery authorized only the exact stage verified under the lock.
+    // Never fall back to the parked update's ordinary re-download.
+    return terminalizeStageMismatch(
+      input,
+      writer,
+      staged,
+      null,
+      "the interrupted update resumed",
+    );
+  }
   if (stageIsHere) {
     if (observed?.evidenceReadable === false) {
       throw unreadableStageEvidenceError(input.args.environment);

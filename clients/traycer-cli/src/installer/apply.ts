@@ -40,6 +40,7 @@ import type { ServiceRegistrationWarning } from "../service/registration-owner";
 import {
   purgeHostStage,
   reconcileHostStageWithAttempt,
+  requireSafeStageMutation,
 } from "./stage-reconcile";
 import { refuseOlderHostWhileDataMoved } from "./moved-data-root-guard";
 import {
@@ -358,7 +359,7 @@ export async function applyHost(
     });
   }
 
-  await reconcileHostStageWithAttempt(
+  const reconciliation = await reconcileHostStageWithAttempt(
     opts.environment,
     opts.verifyMutationCapability,
   );
@@ -373,13 +374,8 @@ export async function applyHost(
     });
   }
 
-  // Reconcile above already applies the Version Identity policy for us:
-  // its own "stale-or-equal-version" deletion rule removes a `comparable
-  // staged <= installed` stage before this read ever sees it, and its
-  // orphan rule guarantees a surviving stage never outlives its install
-  // record. So if a stage is still here, it's already either incomparable
-  // to `installed` (proceeds - D6 parity) or strictly newer - there is no
-  // separate "staged but not newer" case left to check.
+  // Only a completed reconciliation has ruled out stale or invalid stages.
+  await requireSafeStageMutation(opts.environment, reconciliation);
   const staged = await readHostStagedRecord(opts.environment);
   const expectedStageFingerprint = opts.expectedStageFingerprint;
   if (

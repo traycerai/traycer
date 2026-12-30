@@ -297,7 +297,7 @@ interface DispatchGuardRecord {
  * A refusal is recorded as the guard gives it: whether the read is wanted
  * again by the time the failure arrives does not make it a failure.
  */
-function dispatchLifetime(
+export function dispatchLifetime(
   signal: AbortSignal,
   dispatchIsCurrent: ((dispatchSignal: AbortSignal) => boolean) | undefined,
   record: DispatchGuardRecord,
@@ -358,7 +358,7 @@ function droppedByDispatchGuard(
 }
 
 /** What a failed request attempt throws, once it has reverted what it must. */
-function failedAttemptOutcome(
+export function failedAttemptOutcome(
   error: unknown,
   attempt: {
     readonly guardRecord: DispatchGuardRecord;
@@ -934,6 +934,8 @@ export interface UseHostMutationOptions<
    * way to have a command applied twice under one name.
    */
   readonly idempotencyKey?: (variables: TVariables) => string | null;
+  /** Use the original press when an operation issues several mutations. */
+  readonly writePressFor?: (variables: TVariables) => WritePress;
   /** Keep a refused write pending on its original press, before any settlement. */
   readonly sendPending?: (
     client: HostRequester<Registry>,
@@ -1089,7 +1091,7 @@ export function useHostMutation<
     TContext
   >(
     (variables) => {
-      const write = press();
+      const write = args.writePressFor?.(variables) ?? press();
       const follow = args.followSettingsSave;
       if (follow === undefined) return { write, settings: null };
       try {
@@ -1305,7 +1307,10 @@ export function useHostMutationWithResponseTimeout<
   TVariables = RequestOfMethod<Registry, Method>,
 >(
   args: UseHostMutationOptions<Registry, Method, TContext, TVariables> & {
-    readonly responseTimeoutMs: number;
+    /** Choose the policy's extended wait per press, or null for the normal dispatch. */
+    readonly responseTimeoutMs:
+      | number
+      | ((variables: TVariables) => number | null);
     readonly dispatchSignalFor?: (
       variables: TVariables,
     ) => AbortSignal | undefined;
@@ -1330,9 +1335,19 @@ export function useHostMutationWithResponseTimeout<
   >(press, {
     ...withHostMutationLifecycleBoundary(args.method, baseOptions),
     mutationFn: (variables, write) =>
-      failedOnPress(write, args.method, null, () =>
-        dispatchWithResponseTimeout(args, variables, write),
-      ),
+      failedOnPress(write, args.method, null, () => {
+        const responseTimeoutMs =
+          typeof args.responseTimeoutMs === "function"
+            ? args.responseTimeoutMs(variables)
+            : args.responseTimeoutMs;
+        return responseTimeoutMs === null
+          ? dispatchOnPress(args, variables, write, null)
+          : dispatchWithResponseTimeout(
+              { ...args, responseTimeoutMs },
+              variables,
+              write,
+            );
+      }),
   });
 }
 

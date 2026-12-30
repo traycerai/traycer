@@ -40,6 +40,7 @@ import {
   ChatTileSetAside,
   type ChatTilePreContentSession,
 } from "../chat-tile-runtime-gate";
+import { ChatStateLineContext } from "../chat-state-line";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
   openStoreForTest,
@@ -174,7 +175,7 @@ function frameForHostKind(
     restartWait,
     reachability: { ...reachability(status), hostKind },
     hasReadySession: false,
-    sandboxFooter: false,
+    sandbox: null,
   };
 }
 
@@ -694,6 +695,105 @@ describe("<ChatTilePreContent />: the calm waits", () => {
   });
 });
 
+describe("<ChatTilePreContent />: a sandbox on its way", () => {
+  const LINE = "Connecting to build-box…";
+  const frameWhileSandboxWaits = (
+    hostAnswers: boolean,
+  ): ChatTilePreContentFrame => ({
+    ...frameFor(firstRenderWait(), "reachable", vi.fn()),
+    sandbox: {
+      line: { allowsPoolActions: false, line: LINE, actions: null },
+      hostAnswers,
+    },
+  });
+  const failedLoad = (): ChatTilePreContentSession =>
+    session({
+      connectionStatus: "closed",
+      fatalClose: {
+        code: "CHAT_STORE_UNUSABLE",
+        reason: "CHAT_STORE_UNUSABLE: damaged",
+        upgradeGuidance: null,
+      },
+    });
+
+  it.each([false, true])(
+    "says the sandbox's wait in the loading line's place (host answers: %s)",
+    (hostAnswers) => {
+      renderPreContent(frameWhileSandboxWaits(hostAnswers), session({}));
+
+      expect(arm()).toBe("sandbox-wait");
+      expect(screen.getByText(LINE)).toBeTruthy();
+      expect(screen.queryByText(/Loading/)).toBeNull();
+    },
+  );
+
+  it("shows the wait for a load that failed only because the sandbox does not answer yet", () => {
+    renderPreContent(frameWhileSandboxWaits(false), failedLoad());
+
+    expect(arm()).toBe("sandbox-wait");
+  });
+
+  it("shows a failed load, with Try again, once the host answers", () => {
+    renderPreContent(frameWhileSandboxWaits(true), failedLoad());
+
+    expect(arm()).toBe("failed");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByText(LINE)).toBeNull();
+  });
+
+  it("leaves the wait to the footer over a drawn transcript", () => {
+    const { container } = renderPreContentOver(
+      "transcript",
+      frameWhileSandboxWaits(false),
+      session({}),
+    );
+
+    expect(container.textContent).toBe("");
+  });
+
+  describe("while the message box says the same line, its payer not known yet", () => {
+    const renderBesideBox = (
+      calmWait: "body" | "transcript",
+      hostAnswers: boolean,
+      sessionValue: ChatTilePreContentSession,
+    ): RenderResult =>
+      render(
+        <ChatStateLineContext
+          value={{ allowsPoolActions: false, line: LINE, actions: null }}
+        >
+          <ChatTilePreContent
+            calmWait={calmWait}
+            chatId="chat-1"
+            testId={TEST_ID}
+            frame={frameWhileSandboxWaits(hostAnswers)}
+            session={sessionValue}
+          />
+        </ChatStateLineContext>,
+        { wrapper: WithQueryClient },
+      );
+
+    it("still shows a failed load once the host answers", () => {
+      renderBesideBox("body", true, failedLoad());
+
+      expect(arm()).toBe("failed");
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    });
+
+    it.each([false, true])(
+      "never covers a drawn first message (host answers: %s)",
+      (hostAnswers) => {
+        const { container } = renderBesideBox(
+          "transcript",
+          hostAnswers,
+          session({}),
+        );
+
+        expect(container.textContent).toBe("");
+      },
+    );
+  });
+});
+
 describe("<ChatTilePreContent /> over a transcript drawn before the snapshot", () => {
   it("renders nothing for a calm wait", () => {
     const { container } = renderPreContentOver(
@@ -1016,7 +1116,7 @@ describe("<ChatTilePreContent />: verdicts", () => {
 
     expect(arm()).toBe("failed");
     expect(screen.getByText("This agent could not be opened.")).toBeTruthy();
-    expect(screen.getByText("this agent no longer exists")).toBeTruthy();
+    expect(screen.getByText("This agent no longer exists")).toBeTruthy();
     expect(body().getAttribute("data-error-code")).toBe("CHAT_INVALID");
     // The attempt is over: no spinner, and the live region ESCALATES rather
     // than going away. The wait and the verdict are the same element, so a

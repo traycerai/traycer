@@ -51,7 +51,6 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import type {
@@ -1168,8 +1167,6 @@ beforeEach(() => {
   });
   useRateLimitPopoverStore.persist.clearStorage();
   useLayoutStore.setState(useLayoutStore.getInitialState(), true);
-  useProvidersFocusStore.getState().clearFocusHarnessId();
-  useProvidersFocusStore.getState().clearFocusTab();
   // Both are written by the popover's Settings jumps - the reveal request the
   // rail gear arms for Appearance's Usage and resources group, and the viewed host the
   // per-provider links carry across. Neither is reset by the render, so a
@@ -1337,13 +1334,6 @@ describe("<RateLimitPopover /> zero-provider state", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Open provider settings" }),
     );
-    expect(mocks.openSettings).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 });
@@ -3324,17 +3314,13 @@ describe("<RateLimitPopover /> per-provider states", () => {
     );
 
     expect(events).toEqual(["close", "settings"]);
-    expect(mocks.openSettings).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "opencode",
-      focusTab: "modelProviders",
-    });
+    expect(mocks.openSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        section: "providers",
+        hostId: "host-a",
+        provider: { harnessId: "opencode", tab: "modelProviders" },
+      }),
+    );
   });
 
   it("offers a confirmed Codex reset on the detail panel but keeps Overview read-only", () => {
@@ -4212,10 +4198,9 @@ describe("<RateLimitPopover /> rail settings", () => {
       screen.getByRole("button", { name: "Status bar settings" }),
     );
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: null,
-      focusTab: null,
-    });
+    expect(mocks.openSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ section: "providers" }),
+    );
   });
 });
 
@@ -4255,19 +4240,13 @@ describe("<RateLimitPopover /> manage provider links", () => {
     // Closing first matters for the same reason it does for the OpenCode
     // link: the popover must be gone before Settings takes the surface.
     expect(events).toEqual(["close", "settings"]);
-    expect(mocks.openSettings).toHaveBeenCalledWith({
-      section: "providers",
-      resetToGeneral: false,
-      tab: null,
-      draft: null,
-      hostId: null,
-    });
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "codex",
-      // No tab named: Providers resolves this provider's own first tab.
-      focusTab: null,
-    });
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe("host-a");
+    expect(mocks.openSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        section: "providers",
+        hostId: "host-a",
+        provider: { harnessId: "codex" },
+      }),
+    );
   });
 
   it("deep-links an ambient provider from its own header", () => {
@@ -4281,26 +4260,14 @@ describe("<RateLimitPopover /> manage provider links", () => {
       screen.getByRole("button", { name: "Manage provider: Kilo Code" }),
     );
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "kilocode",
-      focusTab: null,
-    });
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
-  it("clears a previous deep link's tab so the provider opens on its own first tab", () => {
-    useProvidersFocusStore.getState().setFocusTab("modelProviders");
-    mocks.configured = [
-      { providerId: "kilocode", lane: "httpFetch", profiles: undefined },
-    ];
-    mocks.results = { kilocode: kilocodeReady() };
-    renderPopover();
-
-    fireEvent.click(
-      screen.getByRole("button", { name: "Manage provider: Kilo Code" }),
+    expect(mocks.openSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        section: "providers",
+        hostId: "host-a",
+        provider: { harnessId: "kilocode" },
+      }),
     );
-
-    expect(useProvidersFocusStore.getState().focusTab).toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("names one link per provider in Overview and orders it after the title", () => {

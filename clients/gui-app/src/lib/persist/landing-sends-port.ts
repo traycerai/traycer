@@ -503,18 +503,23 @@ export function retireDesktopLandingDraft(
   return answer.kind === "draft-retired";
 }
 
+function importedProof(receipt: LegacyLandingDraftRetirement) {
+  return receipt.sentLanding ? { landing: receipt.sentLanding.landing } : {};
+}
+
 export function importDesktopLandingDraftRetirement(
   draftId: string,
   receipt: LegacyLandingDraftRetirement,
   accountId: string | null,
 ): boolean {
   const hostDeleted = receipt.ownerResolved && !receipt.pendingDelete;
+  const landing = importedProof(receipt);
   const deleteTarget =
     !hostDeleted &&
     !receipt.retract &&
     receipt.hostId !== null &&
     accountId !== null
-      ? { hostId: receipt.hostId, accountId }
+      ? { hostId: receipt.hostId, accountId, ...landing }
       : null;
   const answer = callLandingRetirement({
     kind: "retire-draft",
@@ -1017,7 +1022,12 @@ export function recordConfirmedLandingDraftDelivery(
   accountId: string,
   source: ConfirmedLandingDraftSource,
 ): boolean {
-  return recordConfirmedDraftDelivery(draftId, target, accountId, source);
+  return recordConfirmedDraftDelivery(
+    draftId,
+    source.sentLanding ?? target,
+    accountId,
+    source,
+  );
 }
 
 export function recordDesktopDraftDeliveries(
@@ -1043,6 +1053,36 @@ export function acknowledgeLandingDeliveries(
   takenDraftIds: string[] | undefined,
 ): void {
   heard(requireBridge().call({ kind: "ack", revision, takenDraftIds }));
+}
+
+/** A stale window must not use the old host path after another has upgraded. */
+export function currentDesktopLandingDelivery(draftId: string) {
+  const reply = callLandingRetirement({ kind: "list" });
+  return reply.kind === "listed" && reply.view.coverage === "complete"
+    ? reply.view.deliveries.find((row) => row.draftId === draftId)
+    : null;
+}
+
+export function currentDesktopLandingDelete(draftId: string) {
+  return currentDesktopLandingDelivery(draftId)?.deleteTarget?.landing;
+}
+
+export function bindDesktopLandingDelete(
+  draftId: string,
+  target: LandingDraftDeleteTarget,
+  revision: number,
+): boolean {
+  const { hostId, accountId, landing } = target;
+  if (!landing) return false;
+  const reply = requireBridge().call({
+    kind: "resolve-delete-target",
+    draftId,
+    hostId,
+    accountId,
+    bind: { operationId: landing.operationId, revision },
+  });
+  heard(reply);
+  return reply.kind === "delete-target-resolved";
 }
 
 /** Record the owning host's delete answer against the exact intent. */

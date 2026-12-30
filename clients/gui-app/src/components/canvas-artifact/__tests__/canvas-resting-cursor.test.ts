@@ -5,6 +5,7 @@ import {
   FakePeer,
   layout,
   NOTE,
+  NOTE_AND_BOARD,
   openOn,
   type SentFrame,
 } from "./canvas-peer-test-support";
@@ -19,7 +20,7 @@ let store: RecordsCanvasLayoutStore;
 beforeEach(() => {
   vi.useFakeTimers();
   peer = new FakePeer(1, "pool");
-  store = openOn(peer);
+  store = openOn(peer, NOTE_AND_BOARD);
 });
 
 afterEach(() => {

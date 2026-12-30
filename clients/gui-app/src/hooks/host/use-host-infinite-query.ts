@@ -2,6 +2,7 @@ import {
   infiniteQueryOptions,
   useInfiniteQuery,
   useQueryClient,
+  type GetNextPageParamFunction,
   type InfiniteData,
   type QueryKey,
   type UseInfiniteQueryResult,
@@ -12,10 +13,12 @@ import type {
   ResponseOfMethod,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { HostRpcRegistry } from "@/lib/host";
-import { HostBelowMinimumError } from "@/lib/host/host-below-minimum-error";
+import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
 import { computerNeededError } from "@/hooks/host/use-computer-needed";
 import {
   hostClientUnavailableError,
+  dispatchLifetime,
+  failedAttemptOutcome,
   runHostQueryPreflight,
   useHostQueryEntry,
   type HostQueryEntryArgs,
@@ -30,27 +33,31 @@ export interface UseHostInfiniteQueryOptions<
   Registry extends HostRpcRegistry,
   Method extends keyof Registry & keyof HostRpcRegistry & string,
   TSelected,
+  TPage = ResponseOfMethod<Registry, Method>,
 > extends HostQueryEntryArgs<Registry, Method> {
   /** What is sent for the page at `cursor`, `null` for the first page. */
   readonly pageRequest: (
     cursor: string | null,
   ) => RequestOfMethod<Registry, Method>;
-  readonly nextCursor: (
-    page: ResponseOfMethod<Registry, Method>,
-  ) => string | null;
-  /** Throws for an answer that is not the page asked for, failing the read. */
-  readonly checkPage: (
+  readonly nextCursor: GetNextPageParamFunction<string | null, TPage>;
+  /** Validates the response and supplies the page stored together with its data. */
+  readonly acceptPage: (
     page: ResponseOfMethod<Registry, Method>,
     cursor: string | null,
-  ) => void;
-  readonly select: (
-    data: InfiniteData<ResponseOfMethod<Registry, Method>, string | null>,
-  ) => TSelected;
+    queryKey: QueryKey,
+  ) => TPage;
+  readonly select: (data: InfiniteData<TPage, string | null>) => TSelected;
   /** Runs before each page goes out; a throw refuses it with nothing sent. */
   readonly preflight: () => void;
   /** The method's declared response allowance; `null` keeps the ordinary one. */
   readonly responseTimeoutMs: number | null;
   readonly enabled: boolean;
+  readonly subscribed?: boolean;
+  readonly dispatchIsCurrent?: (signal: AbortSignal) => boolean;
+  readonly placeholderData?: (
+    previous: InfiniteData<TPage, string | null> | undefined,
+    query: { readonly queryKey: QueryKey } | undefined,
+  ) => InfiniteData<TPage, string | null> | undefined;
   /** Empty keeps the app's default. */
   readonly freshness: { readonly staleTime?: number };
 }
@@ -68,10 +75,13 @@ export function useHostInfiniteQuery<
   Registry extends HostRpcRegistry,
   Method extends keyof Registry & keyof HostRpcRegistry & string,
   TSelected,
+  TPage = ResponseOfMethod<Registry, Method>,
 >(
-  args: UseHostInfiniteQueryOptions<Registry, Method, TSelected>,
-): UseInfiniteQueryResult<TSelected, HostRpcError> {
-  type Page = ResponseOfMethod<Registry, Method>;
+  args: UseHostInfiniteQueryOptions<Registry, Method, TSelected, TPage>,
+): {
+  readonly query: UseInfiniteQueryResult<TSelected, HostRpcError>;
+  readonly entryHash: string;
+} {
   const { client, method } = args;
   const queryClient = useQueryClient();
   const { queryKey, canExecute, computerNeeded } = useHostQueryEntry<
@@ -92,11 +102,17 @@ export function useHostInfiniteQuery<
   }: {
     readonly pageParam: string | null;
     readonly signal: AbortSignal;
-  }): Promise<Page> =>
+  }): Promise<TPage> =>
     withHostQueryErrorBoundary(method, async () => {
+      const guardRecord = { asked: false, refused: false };
+      const checkStanding = () => {
+        if (args.dispatchIsCurrent?.(signal) === false)
+          throw new HostRequestControlFlowError("request-superseded");
+      };
       if (computerNeeded) throw computerNeededError(method);
       if (client === null) throw hostClientUnavailableError(method);
       runHostQueryPreflight(args.preflight, signal, cancelCurrentFetch);
+      runHostQueryPreflight(checkStanding, signal, cancelCurrentFetch);
       try {
         const page = await client.requestWithOptions(
           method,
@@ -106,18 +122,22 @@ export function useHostInfiniteQuery<
             idempotencyKey: null,
             requiredHostMethodVersion: null,
             signal,
+            ...dispatchLifetime(signal, args.dispatchIsCurrent, guardRecord),
           },
         );
-        args.checkPage(page, pageParam);
-        return page;
+        runHostQueryPreflight(checkStanding, signal, cancelCurrentFetch);
+        return args.acceptPage(page, pageParam, queryKey);
       } catch (error) {
-        if (error instanceof HostBelowMinimumError) cancelCurrentFetch();
-        throw error;
+        throw failedAttemptOutcome(error, {
+          guardRecord,
+          signal,
+          cancelCurrentFetch,
+        });
       }
     });
-  return useInfiniteQuery(
+  const query = useInfiniteQuery(
     infiniteQueryOptions<
-      Page,
+      TPage,
       HostRpcError,
       TSelected,
       QueryKey,
@@ -128,6 +148,10 @@ export function useHostInfiniteQuery<
       initialPageParam: null,
       getNextPageParam: args.nextCursor,
       select: guardedHostSelect(args.select, method),
+      ...(args.placeholderData === undefined
+        ? {}
+        : { placeholderData: args.placeholderData }),
+      ...(args.subscribed === undefined ? {} : { subscribed: args.subscribed }),
       meta: stampHostRpcMethod(undefined, method),
       // A computer-needed read runs, to settle on its refusal at once.
       enabled:
@@ -136,4 +160,8 @@ export function useHostInfiniteQuery<
       ...args.freshness,
     }),
   );
+  return {
+    query,
+    entryHash: queryClient.defaultQueryOptions({ queryKey }).queryHash,
+  };
 }

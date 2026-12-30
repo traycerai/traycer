@@ -204,6 +204,7 @@ function chargesAnswer(request: HostSandboxUsageSummaryRequest) {
       settledAmountMc: dollars * 1000,
       awakeMinutes: 1,
       suspendedMinutes: 0,
+      label: null,
       lifetimeAwakeMinutes: 1,
       days: [],
     })),

@@ -1278,7 +1278,20 @@ export function installPublishedChatTileHooks(
               "host-request",
             );
           }
-          const response = servingBehaviour(fixture).resolve();
+          const answered = servingBehaviour(fixture).resolve();
+          const response =
+            answered.chat === null
+              ? answered
+              : {
+                  ...answered,
+                  // The cloud says it for whoever is signed in.
+                  chat: {
+                    ...answered.chat,
+                    isOwnedByViewer:
+                      answered.chat.identity.ownerUserId ===
+                      useAuthStore.getState().profile?.userId,
+                  },
+                };
           if (fixtureState.cloudResolverDeferred !== null) {
             return fixtureState.cloudResolverDeferred.promise;
           }

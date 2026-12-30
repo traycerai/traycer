@@ -193,10 +193,11 @@ export function RepoBranchPrefixSection(props: {
     : "Example";
 
   const cancelEditing = useCallback((): void => {
+    if (saveMutation.isPending) return;
     setPendingFocusRestore(true);
     setMode("viewing");
     setSaveFailedNote(null);
-  }, []);
+  }, [saveMutation.isPending]);
 
   // Registers/unregisters `cancelEditing` with the containing dialog so its
   // `onEscapeKeyDown` can reach it - see the `onEditingCancelAvailable` doc
@@ -636,6 +637,7 @@ function EditingBranchNaming(props: {
       ) : (
         <RadioGroup
           value="override"
+          disabled={props.isPending}
           aria-label="Branch prefix source"
           className="grid grid-cols-1 sm:grid-cols-2"
           onValueChange={(next) => {
@@ -666,6 +668,7 @@ function EditingBranchNaming(props: {
           ref={inputRef}
           id={`${props.uid}-prefix-input`}
           value={props.draft}
+          disabled={props.isPending}
           aria-invalid={props.draftError !== null}
           aria-describedby={
             props.draftError !== null ? `${props.uid}-prefix-error` : undefined

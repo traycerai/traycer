@@ -16,7 +16,11 @@ import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtu
 import { makeFactory } from "@traycer-clients/shared/test-fixtures/stub-web-socket";
 import { HostRpcError } from "../../host-transport/host-messenger";
 import { WsRpcClient } from "../../host-transport/ws-rpc-client";
-import { readCommunicationGraphPairPage } from "../communication-graph-reads";
+import {
+  NonAdvancingPairPageError,
+  readCommunicationGraphPairPage,
+  readCommunicationGraphPairWindow,
+} from "../communication-graph-reads";
 import { HostClient } from "../host-client";
 import { HostRequestControlFlowError } from "../host-request-coordinator";
 import { mockLocalHostEntry } from "../mock/mock-host-directory";
@@ -216,7 +220,7 @@ describe.each([
   ])("refuses a page whose next is $where", async ({ next }) => {
     const outcome = await read({ ...PAIR_ANSWER, next });
 
-    expect(outcome.error).toSatisfy(isUnreadable);
+    expect(outcome.error).toBeInstanceOf(NonAdvancingPairPageError);
   });
 
   it("accepts a page whose next has the same time and an earlier event id", async () => {
@@ -271,6 +275,33 @@ describe.each([
 
     await expect(pending).rejects.toBeInstanceOf(HostRequestControlFlowError);
   });
+});
+
+it("distinguishes a newer page that repeats its bound", async () => {
+  const peer = hostAnswering();
+  const method = "host.communicationGraph.readPairPage";
+  const after = PAIR_PARAMS.before;
+  const pending = readCommunicationGraphPairWindow(
+    peer.reader,
+    method,
+    { ...PAIR_PARAMS, before: null, after },
+    new AbortController().signal,
+  );
+  const settled = expect(pending).rejects.toBeInstanceOf(
+    NonAdvancingPairPageError,
+  );
+  await peer.answer(
+    method,
+    { major: 2, minor: 1 },
+    {
+      ...PAIR_ANSWER,
+      events: [],
+      next: null,
+      newer: after,
+      anchor: null,
+    },
+  );
+  await settled;
 });
 
 describe("host.communicationGraph.readPairPage against a relay at 1.0", () => {

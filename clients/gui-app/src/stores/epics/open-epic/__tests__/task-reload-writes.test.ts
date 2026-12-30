@@ -34,8 +34,8 @@ interface Shown {
 const WRITES: readonly {
   readonly write: string;
   readonly intent: EpicWriteCommandIntent;
-  /** The artifact on screen once the write shows. */
-  readonly shows: Shown | undefined;
+  /** The artifact on screen while the host answer is outstanding. */
+  readonly shows: Shown;
 }[] = [
   {
     write: "a rename",
@@ -49,7 +49,7 @@ const WRITES: readonly {
   {
     write: "a delete",
     intent: { kind: "delete-artifact", artifactId: ARTIFACT_ID },
-    shows: undefined,
+    shows: { title: "Old title", parentId: null },
   },
   {
     write: "a move",
@@ -126,7 +126,7 @@ async function land(
 
 describe("a write made while a shown task loads again", () => {
   it.each(WRITES)(
-    "shows $write at once and sends it once, after the records",
+    "projects the row during $write and sends the write once after the records",
     async ({ intent, shows }) => {
       const sent: EpicWriteCommandIntent[] = [];
       const session = await openReloadingTask(sent);

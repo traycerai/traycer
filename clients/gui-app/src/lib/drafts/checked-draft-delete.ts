@@ -3,7 +3,7 @@ import { LEGACY_COMPOSER_DRAFT_ID_PREFIX } from "@traycer-clients/shared/legacy-
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   draftsDeleteCheckedResponseSchema,
-  type DraftsDeleteCheckedRequest,
+  type DraftsDeleteCheckedRequestV11,
 } from "@traycer/protocol/host/drafts/schemas";
 import {
   currentDraftOwner,
@@ -15,7 +15,7 @@ import { RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS } from "./draft-capability";
 import { draftMirrorRequestLifetime } from "./draft-mirror-write-lifetime";
 import { draftPlaceKind } from "./draft-place-kind";
 
-export type CheckedDraftCommand = DraftsDeleteCheckedRequest;
+export type CheckedDraftCommand = DraftsDeleteCheckedRequestV11;
 export type DraftDeleteSelection =
   | DraftDeleteWitness
   | {
@@ -58,6 +58,17 @@ export function canCheckDraftDelete(hostId: string, draftId: string): boolean {
   return list?.major === 2 && list.minor >= 2 && checked?.major === 1;
 }
 
+export function supportsLandingDelete(hostId: string): boolean {
+  const list = getNegotiatedHostMethodVersion(hostId, "drafts.list");
+  const method = getNegotiatedHostMethodVersion(hostId, "drafts.deleteChecked");
+  return (
+    list?.major === 2 &&
+    list.minor >= 2 &&
+    method?.major === 1 &&
+    method.minor >= 1
+  );
+}
+
 export async function sendCheckedDraftDelete(
   client: VersionedHostRequester<HostRpcRegistry>,
   command: CheckedDraftCommand,
@@ -72,14 +83,20 @@ export async function sendCheckedDraftDelete(
       !canCheckDraftDelete(command.hostId, command.draftId)
     )
       return "failed";
+    const landing = "kind" in command;
+    if (landing && !supportsLandingDelete(command.hostId)) return "failed";
+    const version = landing
+      ? ({ major: 1, minor: 1 } as const)
+      : RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS.callerVersion;
     const reply = await client.requestAsVersion(
       "drafts.deleteChecked",
       command,
       {
         ...RELEASED_DRAFT_DELETE_AND_RETRACT_OPTIONS,
+        callerVersion: version,
         requiredHostMethodVersion: {
           method: "drafts.deleteChecked",
-          version: { major: 1, minor: 0 },
+          version,
         },
         ...draftMirrorRequestLifetime(signal),
       },

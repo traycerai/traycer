@@ -246,18 +246,18 @@ function useTelegramClaimMutation(
 }
 
 /**
- * A cancelled link still ends its setup, which one started meanwhile could
+ * A cancelled claim still ends its setup, which one started meanwhile could
  * join, so every view of the bot knows of it until that is over.
  */
-function useEndingTelegramLink(bot: ConnectorBotKey): {
+function useEndingTelegramClaim(bot: ConnectorBotKey): {
   readonly ending: boolean;
-  readonly end: (link: Promise<string>) => void;
+  readonly end: (made: Promise<unknown>) => void;
 } {
   const viewer = useBotConnectorViewer();
-  const mutationKey = botConnectorMutationKeys.endTelegramLink(viewer, bot);
+  const mutationKey = botConnectorMutationKeys.endTelegramClaim(viewer, bot);
   const { mutate } = useMutation({
     mutationKey,
-    mutationFn: (link: Promise<string>) => link.catch(() => null),
+    mutationFn: (made: Promise<unknown>) => made.catch(() => null),
     networkMode: "always",
   });
   return { ending: useIsMutatingOf({ mutationKey }) > 0, end: mutate };
@@ -499,10 +499,10 @@ function removalRead(
 /** A claim still out, with nothing on screen for it, keeps the presses off. */
 function isTelegramBusy(
   holder: string | null,
-  claimOut: boolean,
+  claimsOut: number,
   idle: boolean,
 ): boolean {
-  return holder !== null || (claimOut && idle);
+  return holder !== null || (claimsOut > 0 && idle);
 }
 
 /** The unanswered read when it failed, and its Retry, which keeps its place. */
@@ -640,7 +640,7 @@ export function useBotTelegram(args: {
     read,
   });
   const claims = useTelegramClaimMutation(bot);
-  const { ending, end } = useEndingTelegramLink(bot);
+  const { ending, end } = useEndingTelegramClaim(bot);
   const writes = useTelegramWriteMutation(bot);
   const [held, setHeld] = useState<{
     readonly stamp: string;
@@ -885,8 +885,16 @@ export function useBotTelegram(args: {
       onDone,
     });
 
+  /** Lets a code still being made end its setup. */
+  const endCode = (): void => {
+    const press = claiming.current;
+    if (press?.stamp !== stamp || press.cancelled) return;
+    press.cancelled = true;
+    if (press.code !== null) end(press.code);
+  };
+
   const dismissSetup = (onDone: (() => void) | null): void => {
-    if (claiming.current?.stamp === stamp) claiming.current.cancelled = true;
+    endCode();
     if (answer === undefined) return;
     const request = dismissalOf(bot, answer.state, step);
     if (request === null) {
@@ -906,7 +914,7 @@ export function useBotTelegram(args: {
     unreadSinceMount,
     code,
     claiming: waitsFor?.kind === "claiming",
-    busy: isTelegramBusy(slot.holder, claimsOut > 0 || ending, step === null),
+    busy: ending || isTelegramBusy(slot.holder, claimsOut, step === null),
     finishing: slot.holder === "finish",
     removing: removingQueued === stamp,
     openCode: () =>
@@ -927,7 +935,7 @@ export function useBotTelegram(args: {
     },
     needApp: () => hold({ kind: "no_app" }),
     cancel: () => {
-      if (claiming.current?.stamp === stamp) claiming.current.cancelled = true;
+      endCode();
       const copy = copying.current;
       if (copy?.stamp === stamp && !copy.cancelled) {
         copy.cancelled = true;
