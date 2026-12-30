@@ -111,6 +111,14 @@ function presentationMessageId(
   return active?.userMessageId ?? pending?.messageId ?? active?.turnId ?? "";
 }
 
+const DRAIN_INPUTS = [
+  "messages",
+  "messageDelivery",
+  "events",
+  "cancelledQueueItemIds",
+  "queueBaselineEpoch",
+] as const;
+
 type SendAction = PendingChatAction | AcceptedChatAction;
 type TurnEvidence = NonNullable<ChatSessionState["pendingTurnEvidence"]>;
 const SEND_STATE_KEYS: ReadonlyArray<keyof ChatSessionState> = [
@@ -118,8 +126,7 @@ const SEND_STATE_KEYS: ReadonlyArray<keyof ChatSessionState> = [
   "pendingActions",
   "acceptedActions",
   "queue",
-  "messages",
-  "messageDelivery",
+  ...DRAIN_INPUTS,
   "activeTurn",
   "turnInProgress",
   "pendingTurn",
@@ -127,7 +134,6 @@ const SEND_STATE_KEYS: ReadonlyArray<keyof ChatSessionState> = [
   "hashOnlyRecoveries",
   "sendHostFrameRevision",
   "unplacedSendIds",
-  "events",
   "sendWouldQueue",
   "runStatus",
   "backgroundItems",
@@ -222,7 +228,16 @@ class SendStateReconciler {
   reconcile(): Partial<ChatSessionState> {
     this.observeTurn();
     this.placeBufferedSends();
-    this.retainDrainingPrompts(this.next.drainingQueueItems);
+    this.retainDrainingPrompts(this.next.drainingQueueItems, this.next);
+    // A cancellation is needed through the update that removes its item.
+    // The other view still sees it in its previous session snapshot.
+    const cancelled = this.next.cancelledQueueItemIds;
+    if (cancelled?.size && this.queue !== this.previous.queue) {
+      const ids = this.queue.items.map((item) => item.queueItemId);
+      Object.assign(this.patch, {
+        cancelledQueueItemIds: new Set(ids.filter((id) => cancelled.has(id))),
+      });
+    }
     if (this.next.drainingUserMessages?.length)
       this.retainDirectSends(this.next);
     this.keepComposerAcrossDrain();
@@ -368,6 +383,11 @@ class SendStateReconciler {
   }
 
   private cancelled(item: OpenChatQueuedPromptItem): boolean {
+    if (
+      this.next.cancelledQueueItemIds?.has(item.queueItemId) ||
+      this.previous.cancelledQueueItemIds?.has(item.queueItemId)
+    )
+      return true;
     const previous = [
       ...Object.values(this.previous.pendingActions),
       ...Object.values(this.previous.acceptedActions),
@@ -394,7 +414,7 @@ class SendStateReconciler {
   }
 
   windowDrain(session: ChatSessionState) {
-    this.retainDrainingPrompts(this.previous.drainingQueueItems);
+    this.retainDrainingPrompts(this.previous.drainingQueueItems, session);
     if (
       this.previous.drainingUserMessages?.length ||
       this.previous.pendingUserMessages.length
@@ -453,12 +473,11 @@ class SendStateReconciler {
 
   private retainDrainingPrompts(
     held: ChatSessionState["drainingQueueItems"],
+    session: ChatSessionState,
   ): void {
     if (
       this.queue === this.previous.queue &&
-      this.next.messages === this.previous.messages &&
-      this.next.messageDelivery === this.previous.messageDelivery &&
-      this.next.events === this.previous.events
+      DRAIN_INPUTS.every((key) => this.next[key] === this.previous[key])
     )
       return;
     const retained = new Map(
@@ -481,8 +500,16 @@ class SendStateReconciler {
         continue;
       retained.set(item.messageId, item);
     }
+    // A new subscription can miss the cancellation entirely. Once its
+    // authoritative queue and tail are in, an old waiting row has no claim
+    // unless the host still names it. A mere disconnect proves nothing.
+    const freshBaseline =
+      this.next.transcriptWindow.turns &&
+      this.next.queueBaselineEpoch === this.next.connectionEpoch &&
+      this.previous.queueBaselineEpoch !== this.next.queueBaselineEpoch;
     const drainingQueueItems = [...retained.values()].filter(
       (item) =>
+        (!freshBaseline || stillHandingOff(session, item.messageId)) &&
         !this.queued(item.messageId) &&
         !this.hasSavedRow(item.messageId) &&
         !this.withdrawn(item.messageId) &&
@@ -725,6 +752,26 @@ class SendStateReconciler {
         : null,
     };
   }
+}
+
+// Both views use the session's baseline, even when one's manifest or
+// saved row is still in flight. Only that view can retire its own carry.
+function stillHandingOff(session: ChatSessionState, id: string): boolean {
+  if (
+    session.activeTurn?.userMessageId === id ||
+    session.transcriptWindow.turnLayout?.messageOwners.has(id)
+  )
+    return true;
+  for (const target of session.transcriptWindow.turns?.targets?.values() ??
+    []) {
+    if (
+      target.manifest.order.some(
+        (ref) => ref.kind === "message" && ref.id === id,
+      )
+    )
+      return true;
+  }
+  return false;
 }
 
 function isTerminalTurn(turn: ChatActiveTurn | null): boolean {

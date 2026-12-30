@@ -1,3 +1,9 @@
+import {
+  appendedFacts,
+  retainedApprovals,
+  setupEventsForActions,
+  type ChatEventFacts,
+} from "./chat-event-facts";
 import type { FocusedTurn } from "./focused-replies";
 import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
@@ -1991,7 +1997,7 @@ export interface RestoringWithdrawnOrigin {
   readonly settings: ChatRunSettings | null;
 }
 
-export interface ChatSessionState {
+export interface ChatSessionState extends ChatEventFacts {
   /** A continued stream retains its epoch. Only parked sends need a new baseline. */
   readonly pendingResume?: (() => void) | undefined;
   readonly sendWouldQueue?: boolean;
@@ -2016,6 +2022,7 @@ export interface ChatSessionState {
   } | null;
   readonly sendHostFrameRevision?: number;
   readonly lastSendSnapshotRevision?: number;
+  readonly queueBaselineEpoch?: number;
   readonly unplacedSendIds?: ReadonlySet<string>;
   readonly drainingQueueItems?: ReadonlyArray<OpenChatQueuedPromptItem>;
   readonly epicId: string;
@@ -9579,6 +9586,7 @@ function buildChatSessionStore(
           sendWouldQueue: frame.snapshot.sendWouldQueue,
           sendHostFrameRevision: (state.sendHostFrameRevision ?? 0) + 1,
           lastSendSnapshotRevision: (state.sendHostFrameRevision ?? 0) + 1,
+          queueBaselineEpoch: transcriptBaselineEpoch,
           runStatus: frame.snapshot.runStatus,
           retirementHold: frame.snapshot.retirementHold ?? null,
           activeTurn: frame.snapshot.activeTurn,
@@ -15983,6 +15991,8 @@ function buildChatSessionStore(
           codexGoal: frame.snapshot.codexGoal ?? null,
           transcriptWindow: emptyTranscriptWindow(),
           transcriptDerived: null,
+          setupFacts: [],
+          approvalTimes: new Map(),
           liveProviderUsage: undefined,
           // The rest of the windowed line's aux state, back to its initial
           // values: nothing reads either once `transcriptDerived` is null,
@@ -17398,6 +17408,15 @@ function buildChatSessionStore(
     ): Partial<ChatSessionState> {
       if (!accepted) return {};
       return {
+        setupFacts: [],
+        ...retainedApprovals(
+          get(),
+          (id) =>
+            snapshot.pendingApprovals.some((item) => item.approvalId === id) ||
+            snapshot.pendingFileEditApprovals.some(
+              (item) => item.approvalId === id,
+            ),
+        ),
         codexGoal: snapshot.codexGoal ?? null,
         ...(poolSessionId !== null
           ? {
@@ -17562,6 +17581,9 @@ function buildChatSessionStore(
         drainingUserMessages: [],
         queue: EMPTY_QUEUE,
         drainingQueueItems: [],
+        cancelledQueueItemIds: new Set<string>(),
+        setupFacts: [],
+        approvalTimes: new Map(),
         transcriptDerived: null,
         messages: [],
         events: [],
@@ -19653,6 +19675,7 @@ function buildChatSessionStore(
           return;
         }
         set((state) => ({
+          ...retainedApprovals(state, (id) => id !== frame.approvalId),
           pendingApprovals: state.pendingApprovals.filter(
             (approval) => approval.approvalId !== frame.approvalId,
           ),
@@ -19715,6 +19738,7 @@ function buildChatSessionStore(
           return;
         }
         set((state) => ({
+          ...retainedApprovals(state, (id) => id !== frame.approvalId),
           pendingFileEditApprovals: state.pendingFileEditApprovals.filter(
             (approval) => approval.approvalId !== frame.approvalId,
           ),
@@ -19896,8 +19920,12 @@ function buildChatSessionStore(
           });
         }
         if (windowedLine) {
-          if (!session)
+          if (!session) {
             takeLiveRecords({ messages: [], events: [frame.event] });
+          } else if (role === "session") {
+            const facts = appendedFacts(get(), frame.event);
+            if (facts) set(facts);
+          }
           return;
         }
         set((state) => ({
@@ -24278,7 +24306,7 @@ function setupFailedQueueRowRestore(
   // things.)
   if (row.message.kind !== "user") return null;
   const rows = buildSetupCardRows(
-    state.events,
+    setupEventsForActions(state.events, state.setupFacts),
     { epicId, ownerId: chatId, ownerKind: "chat" },
     setupCardWindowsWithOwnedEvents(
       state.transcriptDerived?.setupCardWindows ?? EMPTY_SETUP_CARD_WINDOWS,
