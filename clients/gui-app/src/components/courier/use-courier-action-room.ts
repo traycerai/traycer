@@ -10,7 +10,7 @@ import {
 /**
  * The widths a message's actions take at its right, in the app's rem: the gap
  * to the message (`ml-1.5`), and the capsule's 0.25rem shell around 1.5rem
- * keys 0.125rem apart (`courier-bubble-actions.tsx`): five keys at most, or
+ * keys 0.125rem apart (`courier-capsule.tsx`): five keys at most, or
  * the three dots alone.
  */
 const GAP_REM = 0.375;

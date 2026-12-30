@@ -313,7 +313,8 @@ export function CourierCapsule(props: {
         className={cn(
           "pointer-events-none absolute z-10",
           placement === "side" && SIDE_RAIL,
-          placement === "bottom" && "flex flex-col justify-end",
+          placement === "bottom" &&
+            "flex flex-col justify-end data-courier-top:justify-start data-courier-top:[&>[data-courier-line]]:top-0 data-courier-top:[&>[data-courier-line]]:bottom-auto!",
         )}
       >
         <div
