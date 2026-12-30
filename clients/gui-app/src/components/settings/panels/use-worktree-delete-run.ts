@@ -398,9 +398,10 @@ const useWorktreeDeleteRunStore = create<WorktreeDeleteRunStore>((set) => ({
               }
             : candidate,
         ),
-        // Surface the force-delete dialog even for a batch item — holders
-        // are consent, not a strip tally.
-        foregroundKey: key,
+        // Keep the question already on screen when another target reports busy.
+        foregroundKey:
+          pendingBusyOffer(state.runs, record.hostId, state.foregroundKey)
+            ?.key ?? key,
       };
     }),
 }));
@@ -477,12 +478,11 @@ export function useWorktreeDeleteRun(
 
   const visibleRuns = runs.filter((record) => record.hostId === hostId);
   const visibleRecord =
-    foregroundKey === null
-      ? null
-      : (visibleRuns.find(
-          (record) =>
-            record.key === foregroundKey && shouldShowProgress(record),
-        ) ?? null);
+    visibleRuns.find(
+      (record) => record.key === foregroundKey && shouldShowProgress(record),
+    ) ??
+    pendingBusyOffer(visibleRuns, hostId, foregroundKey) ??
+    null;
 
   const background = useCallback(() => {
     if (visibleRecord === null) return;
@@ -1017,6 +1017,21 @@ function upsertRun(
   const exists = runs.some((record) => record.key === next.key);
   if (!exists) return [...runs, next];
   return runs.map((record) => (record.key === next.key ? next : record));
+}
+
+function pendingBusyOffer(
+  runs: readonly WorktreeDeleteRunRecord[],
+  hostId: string,
+  foregroundKey: string | null,
+): WorktreeDeleteRunRecord | undefined {
+  let first: WorktreeDeleteRunRecord | undefined;
+  for (const record of runs) {
+    if (record.hostId !== hostId || record.run.pendingBusyHolders === null)
+      continue;
+    if (record.key === foregroundKey) return record;
+    first ??= record;
+  }
+  return first;
 }
 
 function shouldShowProgress(record: WorktreeDeleteRunRecord): boolean {

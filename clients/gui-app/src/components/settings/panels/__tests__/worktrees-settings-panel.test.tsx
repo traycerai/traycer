@@ -2739,6 +2739,45 @@ describe("WorktreesList delete flow", () => {
     expect(streamMock.closeCount).toBe(1);
   });
 
+  it("keeps each busy worktree question in place until answered and forces only the chosen one", () => {
+    renderDefault();
+    selectRows(["feat-clean", "feat-dirty", "feat-busy"]);
+    fireEvent.click(screen.getByTestId("worktrees-list-delete-selected"));
+    fireEvent.click(screen.getByTestId("confirm-action"));
+
+    const reportBusy = (path: string) =>
+      act(() => {
+        callbacksFor(path).onFailed(
+          "Worktree is in use",
+          BUSY_HOLDERS,
+          "WORKTREE_BUSY",
+        );
+      });
+    reportBusy("/wt/dirty");
+    reportBusy("/wt/busy");
+    screen.getByRole("dialog", { name: "Delete worktree feat-dirty?" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    screen.getByRole("dialog", { name: "Delete worktree feat-busy?" });
+    reportBusy("/wt/clean");
+    screen.getByRole("dialog", { name: "Delete worktree feat-busy?" });
+    fireEvent.click(screen.getByRole("button", { name: "Stop all & delete" }));
+    expect(streamMock.stopOwnersByPath).toEqual(
+      new Map([
+        ["/wt/dirty", false],
+        ["/wt/busy", true],
+        ["/wt/clean", false],
+      ]),
+    );
+    act(() => callbacksFor("/wt/busy").onComplete(true));
+    fireEvent.click(screen.getByTestId("worktree-delete-close-button"));
+
+    screen.getByRole("dialog", { name: "Delete worktree feat-clean?" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText(/\d+\/\d+ deleted/)).toBeNull();
+    expect(screen.queryByTestId("worktree-row-deleting-spinner")).toBeNull();
+  });
+
   it("opens the force-delete dialog on a typed busy refusal and retries with stopOwners", () => {
     renderDefault();
     confirmDelete("feat-clean");

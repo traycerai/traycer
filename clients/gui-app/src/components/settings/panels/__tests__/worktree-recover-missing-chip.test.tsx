@@ -11,6 +11,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { HostTransportFailureError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ConfigWorktreesSetRequest } from "@traycer/protocol/host/config/schemas";
 import { hostRpcRegistry, type HostRpcRegistry } from "@/lib/host";
@@ -57,11 +58,11 @@ import {
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
 
-function createHarness(initial: boolean) {
+function createHarness(initial: boolean | HostTransportFailureError) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  let stored = initial;
+  let stored = initial === true;
   let gets = 0;
   const sets: ConfigWorktreesSetRequest[] = [];
   const spine = new HostClient<HostRpcRegistry>({
@@ -75,6 +76,7 @@ function createHarness(initial: boolean) {
       handlers: {
         "config.worktrees.get": () => {
           gets += 1;
+          if (initial instanceof HostTransportFailureError) throw initial;
           return { agentCreate: "allow", recoverMissing: stored };
         },
         "config.worktrees.set": (params) => {
@@ -141,6 +143,29 @@ describe("WorktreeRecoverMissingChip", () => {
       expect(harness.gets()).toBe(0);
       cleanup();
     }
+  });
+
+  it("names the unreachable computer when the setting read loses its connection", async () => {
+    createHarness(
+      new HostTransportFailureError({
+        code: "RPC_ERROR",
+        message: "Connection lost",
+        requestId: "worktrees-read",
+        method: "config.worktrees.get",
+        fatalDetails: null,
+      }),
+    );
+    fireEvent.pointerDown(
+      screen.getByRole("button", { name: "Missing folders setting" }),
+      {
+        button: 0,
+        ctrlKey: false,
+        pointerType: "mouse",
+      },
+    );
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Can't reach Host A from here",
+    );
   });
 
   it("states Recover when the host answers recoverMissing true", async () => {

@@ -19,6 +19,12 @@ import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-s
 import { appLogger } from "@/lib/logger";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { Attachment } from "@/lib/composer/types";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import { installBrowserDraftOwner } from "@/stores/home/__tests__/browser-draft-storage.fixture";
+import { textDocument } from "@/stores/home/__tests__/sending-draft-fixture";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 
 /**
@@ -31,12 +37,7 @@ import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
  * chat-composer-submit-gate.test.tsx.
  */
 
-const DIRTY: JsonContent = {
-  type: "doc",
-  content: [
-    { type: "paragraph", content: [{ type: "text", text: "steer me" }] },
-  ],
-};
+const DIRTY = textDocument("steer me");
 
 const MATCHING_TURN: ChatActiveTurn = {
   agentMode: "regular",
@@ -68,6 +69,7 @@ function acceptSubmit(_input: ChatComposerSubmitInput): boolean {
 
 afterEach(() => {
   cleanup();
+  useComposerDraftStore.setState({ drafts: {} });
   vi.restoreAllMocks();
   useSettingsStore.setState({ askBeforeEndingTurn: true });
 });
@@ -294,6 +296,39 @@ describe("useChatComposerSubmit steer drift gate", () => {
     } satisfies Partial<ChatRunSettings>);
     expect(input.restartConfirmed).toBe(true);
     expect(result.current.steerConflict.open).toBe(false);
+  });
+
+  it("keeps a newer draft from another window when confirming an old steering question", () => {
+    installBrowserDraftOwner("user-1");
+    const address = epic1Chat("task-steer-1");
+    const draft = useComposerDraftStore.getState();
+    draft.setSnapshot(address, DIRTY, null);
+    const editor = editorHandle(DIRTY);
+    const clear = vi.spyOn(editor, "clear");
+    const onSubmitMessage = vi.fn(acceptSubmit);
+    const { result } = mountSubmit({
+      activeTurn: MATCHING_TURN,
+      onSubmitMessage,
+      modelSlug: "claude-opus",
+      permission: null,
+      editorRef: { current: editor },
+      steerCapable: true,
+      steerProtocolSupported: null,
+    });
+
+    act(() => result.current.submitDraft("mod-enter"));
+    expect(result.current.steerConflict.open).toBe(true);
+    const newer = textDocument("keep this instead");
+    act(() => {
+      draft.setSnapshot(address, newer, null);
+      vi.spyOn(editor, "getJSON").mockReturnValue(newer);
+    });
+    act(() => result.current.steerConflict.onRestart());
+
+    expect(onSubmitMessage).not.toHaveBeenCalled();
+    expect(result.current.steerConflict.open).toBe(false);
+    expect(clear).not.toHaveBeenCalled();
+    expect(readComposerDraftSnapshot(address).content).toEqual(newer);
   });
 
   it("dismisses the staged conflict without sending when the dialog closes", () => {

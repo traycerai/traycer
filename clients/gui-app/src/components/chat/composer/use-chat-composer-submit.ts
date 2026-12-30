@@ -51,6 +51,7 @@ import {
   captureComposerSubmitGeneration,
   submitAccountChangedOnHost,
   type ComposerSubmitAccount,
+  type ComposerSubmitGeneration,
 } from "@/lib/composer/composer-submit-generation";
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
 import { currentDraftBlobOwnerId } from "@/lib/drafts/draft-blob-transport";
@@ -400,6 +401,7 @@ function automaticAccountAtPress(
 }
 
 interface PendingSteerConflict {
+  readonly generation: ComposerSubmitGeneration;
   readonly automaticAccount: ComposerSubmitAccount | null;
   readonly press: WritePress;
   // The submit INTENT only - deliberately NOT the resolved `deliveryPolicy`. The
@@ -1266,6 +1268,7 @@ export function useChatComposerSubmit(
               agentSwitch: decision.agentSwitch,
             });
             setPendingConflict({
+              generation,
               automaticAccount,
               press,
               content: submittedContent,
@@ -1738,7 +1741,7 @@ export function useChatComposerSubmit(
       // deferred confirm too. If any holds now, the consent cannot be honored -
       // dismiss the dialog (the composer text is kept, so the user can retry once it
       // clears) rather than pushing the send through the guards.
-      if (submitBlocked(null)) {
+      if (!pendingConflict.generation.stillCurrent() || submitBlocked(null)) {
         noteRefusedSubmit("after-confirmation");
         setPendingConflict(null);
         return;
