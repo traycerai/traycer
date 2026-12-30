@@ -4372,14 +4372,14 @@ describe("provider variables lost when the destination turns on a provider", () 
 });
 
 describe("Team boundary CLI and provider defaults", () => {
-  it("keeps PATH, custom and managed-line CLIs and cleared env values on Team→Local while departing the pack pin and configured env value", () => {
+  it("lists lost CLI selections, pin and provider variables on Team → Local", () => {
     const source = makeHostSnapshot(
       {
         providerEnabled: {
           claude: true,
           codex: true,
-          opencode: true,
           cursor: true,
+          opencode: false,
         },
         cliSelections: {
           claude: { selection: "path", path: null, pinnedVersion: null },
@@ -4429,24 +4429,25 @@ describe("Team boundary CLI and provider defaults", () => {
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         key: "cli:claude",
-        category: "keep",
+        category: "depart",
         before: "PATH",
-        after: "PATH",
+        after: null,
       }),
     );
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         key: "cli:cursor",
-        category: "keep",
+        category: "depart",
         before: "/opt/cursor/bin/cursor",
+        after: null,
       }),
     );
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         key: "cli:opencode",
-        category: "keep",
-        before: "Managed",
-        after: "Managed",
+        category: "depart",
+        before: "Managed · 2.x",
+        after: null,
       }),
     );
     expect(plan.rows).toContainEqual(
@@ -4460,9 +4461,9 @@ describe("Team boundary CLI and provider defaults", () => {
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         key: "penv:claude::CLEARED",
-        category: "keep",
+        category: "depart",
         before: "Unset",
-        after: "Unset",
+        after: null,
       }),
     );
     expect(plan.rows).toContainEqual(
@@ -4475,120 +4476,117 @@ describe("Team boundary CLI and provider defaults", () => {
     );
   });
 
-  it("uses default provider states across every Team boundary, while explicit destination On wins and Local→Personal retains local state", () => {
+  it("predicts provider switches from keys and sign-ins across team boundaries", () => {
     const source = makeDeclarative({
-      providerEnabled: { cursor: true, opencode: true },
-      providerEnvOverrides: {
-        cursor: { CURSOR_TOKEN: "cursor-value" },
-        opencode: { OPENAI_API_KEY: "openai-value" },
+      providerEnabled: {
+        cursor: false,
+        opencode: true,
+        amp: true,
+        kiro: true,
+        traycer: true,
+        droid: true,
+      },
+      providerAccounts: [
+        { harnessId: "amp", label: "own", shared: false },
+        { harnessId: "kiro", label: "shared", shared: true },
+        { harnessId: "traycer", label: "own", shared: false },
+      ],
+      providerEnvOverrides: { opencode: { OPENAI_API_KEY: "source" } },
+      cliSelections: {
+        opencode: {
+          selection: "bundled",
+          path: null,
+          pinnedVersion: null,
+          line: 1,
+        },
       },
     });
-    const routeCases = [
-      {
-        direction: "local_to_team" as const,
-        sourceEnvironmentId: null,
-        sourceTeamId: null,
-        kind: "team" as const,
-      },
-      {
-        direction: "personal_to_team" as const,
-        sourceEnvironmentId: "env-personal",
-        sourceTeamId: null,
-        kind: "team" as const,
-      },
-      {
-        direction: "team_to_personal" as const,
-        sourceEnvironmentId: "env-team",
-        sourceTeamId: "team-a",
-        kind: "personal" as const,
-      },
-      {
-        direction: "team_to_team" as const,
-        sourceEnvironmentId: "env-team",
-        sourceTeamId: "team-a",
-        kind: "team" as const,
-      },
-    ];
-    for (const route of routeCases) {
+    const routes = [
+      ["local_to_team", null, null],
+      ["personal_to_team", "env-personal", null],
+      ["team_to_personal", "env-team", "team-a"],
+      ["team_to_team", "env-team", "team-a"],
+    ] as const;
+    for (const [direction, sourceEnvironmentId, sourceTeamId] of routes) {
+      const personal = direction === "team_to_personal";
       const plan = parsePlan(
         computeMovePlan(
           source,
           makeCloudSnapshot({
-            kind: route.kind,
-            label: "Destination",
-            teamId: route.kind === "team" ? "team-dest" : null,
+            kind: personal ? "personal" : "team",
+            teamId: personal ? null : "team-dest",
+            environmentId: "env-dest",
             items: [
               {
-                kind: "env_override",
-                key: "cursor:CURSOR_TOKEN",
+                kind: "provider_options",
+                key: "cursor",
                 os: "any",
-                value: { value: "destination-cursor" },
+                value: { nativeSubagents: false },
               },
               {
                 kind: "env_override",
-                key: "opencode:OPENAI_API_KEY",
+                key: "cursor:NEW",
                 os: "any",
-                value: { value: "destination-openai" },
+                value: { value: "destination" },
+              },
+              {
+                kind: "provider_enabled",
+                key: "droid",
+                os: "any",
+                value: { enabled: false },
               },
             ],
+            providerKeys: [
+              { harnessId: "cursor", label: "cursor-key" },
+              { harnessId: "opencode" },
+              { harnessId: "droid" },
+            ],
           }),
-          makeContext({
-            direction: route.direction,
-            sourceEnvironmentId: route.sourceEnvironmentId,
-            sourceTeamId: route.sourceTeamId,
-          }),
+          makeContext({ direction, sourceEnvironmentId, sourceTeamId }),
         ),
       );
-      expect(plan.rows).toContainEqual(
-        expect.objectContaining({
-          key: "pon:cursor",
+      const row = (key: string) => plan.rows.find((r) => r.key === key);
+      expect(row("pon:cursor")).toMatchObject({
+        category: "replaced",
+        before: "Off",
+        after: "On",
+      });
+      expect(row("acct:cursor")).toMatchObject({
+        category: "gain",
+        after: "cursor-key",
+      });
+      expect(row("poptions:cursor")).toMatchObject({ category: "gain" });
+      expect(row("penv:cursor::NEW")).toMatchObject({ category: "gain" });
+      expect(row("pon:amp")).toBeUndefined();
+      for (const id of ["kiro", "opencode", "traycer", "droid"])
+        expect(row(`pon:${id}`)).toMatchObject({
           category: "replaced",
           before: "On",
           after: "Off",
-        }),
-      );
-      expect(plan.rows).toContainEqual(
-        expect.objectContaining({
-          key: "pon:opencode",
-          category: "replaced",
-          before: "On",
-          after: "Off",
-        }),
-      );
+        });
+      expect(plan.rows.filter((r) => r.key === "cli:opencode")).toMatchObject([
+        { category: "replaced", before: "Managed · 1.x", after: "Managed" },
+      ]);
     }
+  });
 
-    const explicitOn = parsePlan(
-      computeMovePlan(
-        source,
-        makeCloudSnapshot({
-          kind: "team",
-          teamId: "team-dest",
-          items: [
-            {
-              kind: "provider_enabled",
-              key: "cursor",
-              os: "any",
-              value: { enabled: true },
-            },
-          ],
-        }),
-        makeContext({ direction: "local_to_team" }),
-      ),
+  it("retains local modes on a later Personal join and shows a newly supplied stored key", () => {
+    const source = makeDeclarative({
+      providerEnabled: { opencode: true, cursor: false },
+    });
+    const plan = computeMovePlan(
+      source,
+      makeCloudSnapshot({
+        hostCount: 2,
+        providerKeys: [{ harnessId: "cursor" }],
+      }),
+      makeContext({}),
     );
-    expect(explicitOn.rows.some((row) => row.key === "pon:cursor")).toBe(false);
-
-    const personal = parsePlan(
-      computeMovePlan(
-        source,
-        makeCloudSnapshot({ kind: "personal", hostCount: 2 }),
-        makeContext({ direction: "local_to_personal" }),
-      ),
-    );
-    expect(
-      personal.rows.some(
-        (row) => row.key === "pon:cursor" || row.key === "pon:opencode",
-      ),
-    ).toBe(false);
+    expect(plan.rows.some((row) => row.key === "pon:opencode")).toBe(false);
+    expect(plan.rows.find((row) => row.key === "pon:cursor")).toMatchObject({
+      before: "Off",
+      after: "On",
+    });
   });
 
   it("drops only an OpenCode env-backed key when the provider turns on, retaining config/native controls and honoring a replacement key", () => {
@@ -4696,5 +4694,96 @@ describe("Team boundary CLI and provider defaults", () => {
         category: "stay",
       }),
     );
+  });
+
+  it("lists lost clears with and without a destination value", () => {
+    const source = makeDeclarative({
+      providerEnvOverrides: { claude: { CLEARED: null, REPLACED: null } },
+    });
+    const destination = makeCloudSnapshot({
+      kind: "team",
+      label: "Team",
+      teamId: "team-a",
+      items: [
+        {
+          kind: "env_override",
+          key: "claude:REPLACED",
+          os: "any",
+          value: { value: "team-value" },
+        },
+      ],
+    });
+    const plan = computeMovePlan(
+      source,
+      destination,
+      makeContext({ direction: "local_to_team" }),
+    );
+    expect(
+      plan.rows.filter((r) => r.settingKind === "provider_env"),
+    ).toMatchObject([
+      {
+        key: "penv:claude::CLEARED",
+        category: "replaced",
+        before: "Unset",
+        after: "Not in Team",
+      },
+      {
+        key: "penv:claude::REPLACED",
+        category: "replaced",
+        before: "Unset",
+        after: "team-value",
+      },
+    ]);
+  });
+
+  it("matches mixed-case OpenAI key names only on Windows for env-backed OpenCode retention", () => {
+    const source = makeDeclarative({
+      providerEnabled: { opencode: false },
+      providerEnvOverrides: { opencode: { OPENAI_API_KEY: "configured-key" } },
+      modelProviders: [
+        {
+          harnessId: "opencode",
+          modelProviderId: "openai",
+          origin: "local_native",
+          sourceKind: "env",
+          hidden: false,
+        },
+      ],
+    });
+    const destination = makeCloudSnapshot({
+      kind: "team",
+      teamId: "team-a",
+      items: [
+        {
+          kind: "provider_enabled",
+          key: "opencode",
+          os: "any",
+          value: { enabled: true },
+        },
+        {
+          kind: "env_override",
+          key: "opencode:openai_api_key",
+          os: "any",
+          value: { value: "replacement-key" },
+        },
+      ],
+    });
+    const plan = (sourceHostOs: "linux" | "windows"): MovePlan =>
+      parsePlan(
+        computeMovePlan(
+          source,
+          destination,
+          makeContext({ direction: "local_to_team", sourceHostOs }),
+        ),
+      );
+    expect(plan("windows").rows).toContainEqual(
+      expect.objectContaining({
+        key: "xmprov:opencode::openai",
+        category: "stay",
+      }),
+    );
+    expect(
+      plan("linux").rows.some((row) => row.key === "xmprov:opencode::openai"),
+    ).toBe(false);
   });
 });

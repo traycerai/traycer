@@ -65,3 +65,14 @@ export const providerIdSchemaV20 = lazySchema(() =>
   ]),
 );
 export type ProviderIdV20 = z.infer<typeof providerIdSchemaV20>;
+
+/** Providers whose installed API key enables them without an explicit switch. */
+export const PROVIDER_KEY_PROVIDER_IDS = [
+  "cursor",
+  "kiro",
+  "droid",
+  "openrouter",
+  "huggingface",
+  "amp",
+  "antigravity",
+] as const satisfies readonly ProviderId[];

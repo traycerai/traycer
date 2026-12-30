@@ -40,7 +40,7 @@ describe("desktop v2.0.0 move review compatibility", () => {
     ]);
   });
 
-  it("shows the manual Team connector and variable conflict as replaced, with the cleared key in stays", () => {
+  it("shows the manual Team connector, variable conflict and lost clear as replaced", () => {
     const plan = frozenOnePlanMovePlanSchema.parse(teamReleasePlan);
     const review = buildMoveReview({
       plan,
@@ -67,12 +67,13 @@ describe("desktop v2.0.0 move review compatibility", () => {
         after: "personal-value",
       }),
     );
-    const stay = review.sections.find((section) => section.kind === "stay");
-    if (stay?.kind !== "stay") throw new Error("expected stay section");
-    expect(stay.groups.flatMap((group) => group.names)).toContainEqual({
-      name: "Claude Code · ANTHROPIC_API_KEY · Unset",
-      detail: null,
-    });
+    expect(replaced.rows).toContainEqual(
+      expect.objectContaining({
+        label: "Claude Code · ANTHROPIC_API_KEY",
+        before: "Unset",
+        after: "Not in Personal",
+      }),
+    );
   });
 
   it("keeps cloud operations and hash when the released parser drops native connector telemetry", () => {
