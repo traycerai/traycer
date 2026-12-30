@@ -4,6 +4,7 @@ import {
   listCheckUnsupported,
   readListCheckResponse,
 } from "@traycer/protocol/common/list-check-reader";
+import type { SandboxPatchCounts } from "@traycer/protocol/common/list-volume";
 import { LIST_CHECK_HEADER } from "@traycer/protocol/common/list-check";
 import { isListRead, type ListRead } from "@traycer/protocol/common/list-read";
 import {
@@ -133,10 +134,16 @@ export async function readCheckedSandboxList(
   let fallback = false;
   const receipt = { pending: true, completed: false };
   let staged = false;
-  function finish(outcome: "accept" | "accept-whole" | "discard") {
+  function finish(
+    outcome: "accept" | "accept-whole" | "discard",
+    patch: SandboxPatchCounts | void,
+  ) {
     if (!receipt.pending) return;
     receipt.pending = false;
-    void session.finish(prepared.id, outcome).catch(() => undefined);
+    const sent = patch
+      ? session.finish(prepared.id, outcome, patch)
+      : session.finish(prepared.id, outcome);
+    void sent.catch(() => undefined);
   }
 
   try {
@@ -190,8 +197,11 @@ export async function readCheckedSandboxList(
       kind: "ok" as const,
       response: candidate.value,
       commit() {
-        candidate.commit();
-        finish(whole ? "accept-whole" : "accept");
+        const committed = candidate.commit();
+        finish(
+          whole ? "accept-whole" : "accept",
+          committed ? candidate.sandboxPatch : undefined,
+        );
       },
       discard() {
         candidate.discard();

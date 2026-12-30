@@ -747,3 +747,124 @@ it("does not spend a second HTTP budget on a late recovery proxy", async () => {
   await released.promise;
   expect(send).toHaveBeenCalledTimes(2);
 });
+
+it("measures adopted activity-only replacements against raw rows by id, including UTF-8 and index costs", async () => {
+  const { read, send, finish } = await reader();
+  const rows = Array.from({ length: 11 }, (_, i) => ({
+    ...row,
+    id: String(i),
+    hostId: "host-" + i,
+    displayName: "試験 🧭",
+    lastActivityAt: 100,
+    future: { first: true, nested: { lastActivityAt: 1 } },
+  }));
+  const previous = { sandboxes: rows };
+  send.mockResolvedValueOnce(response(previous, "sandboxes/1"));
+  await read();
+  const activity = {
+    ...rows[10],
+    lastActivityAt: null,
+    future: { nested: { lastActivityAt: 1 }, first: true },
+  };
+  const guest = { ...rows[2], lastActivityAt: 101, guestConfigured: false };
+  const disk = { ...rows[3], lastActivityAt: 101, lowDiskFreeMb: 25 };
+  const extra = {
+    ...rows[4],
+    lastActivityAt: 101,
+    future: { first: true, nested: { lastActivityAt: 2 } },
+  };
+  const added = { ...activity, id: "new", hostId: "new-host" };
+  const data = { sandboxes: [activity, rows[1], guest, disk, extra, added] };
+  const patch: ListCheckAnswer<"sandboxes"> = {
+    rev: 1,
+    kind: "patch",
+    order: [activity, 1, guest, disk, extra, added],
+    base: listAnswerDigest("sandboxes", {}, previous),
+    digest: listAnswerDigest("sandboxes", {}, data),
+  };
+  send.mockResolvedValueOnce(response(patch, null));
+  expect(await read()).toStrictEqual(sandboxListResponseSchema.parse(data));
+  const bytes = new TextEncoder().encode(JSON.stringify(activity)).length;
+  expect(finish).toHaveBeenLastCalledWith(2, "accept", {
+    changedRows: 5,
+    activityOnlyRows: 1,
+    activityOnlyBytes: bytes,
+    avoidableBytes: bytes - 2,
+  });
+});
+
+it("counts the order array saved when the reduced list would be unchanged, and never reports an invalid patch", async () => {
+  const { start, read, send, finish } = await reader();
+  await start();
+  const active = { ...seed.sandboxes[0], lastActivityAt: 123 };
+  const data = { sandboxes: [active, ending] };
+  const digest = listAnswerDigest("sandboxes", {}, data);
+  const patch = { kind: "patch", rev: 1, base, digest, order: [active, 1] };
+  send
+    .mockResolvedValueOnce(response({ ...patch, digest: base }, null))
+    .mockResolvedValueOnce(response(seed, "sandboxes/1"));
+  await read();
+  expect(finish.mock.calls.slice(1)).toEqual([
+    [2, "discard"],
+    [3, "accept"],
+  ]);
+  send.mockResolvedValueOnce(response(patch, null));
+  await read();
+  const bytes = (value: object) =>
+    new TextEncoder().encode(JSON.stringify(value)).length;
+  expect(finish).toHaveBeenLastCalledWith(4, "accept", {
+    changedRows: 1,
+    activityOnlyRows: 1,
+    activityOnlyBytes: bytes(active),
+    avoidableBytes: bytes(patch) - bytes(unchanged),
+  });
+});
+
+it.each(["references move", "replacements move", "a row disappears"] as const)(
+  "keeps the cost of ordering when only activity changes and %s",
+  async (change) => {
+    const { read, send, finish } = await reader();
+    const rows = ["a", "b", "c"].map((id) => ({
+      ...row,
+      id,
+      hostId: "host-" + id,
+      lastActivityAt: 100,
+    }));
+    const previous = { sandboxes: rows };
+    send.mockResolvedValueOnce(response(previous, "sandboxes/1"));
+    await read();
+    const a = { ...rows[0], lastActivityAt: 101 };
+    const b = { ...rows[1], lastActivityAt: 101 };
+    const order = {
+      "references move": [a, 2, 1],
+      "replacements move": [b, a, 2],
+      "a row disappears": [a, 1],
+    }[change];
+    const data = {
+      sandboxes: order.map((slot) =>
+        typeof slot === "number" ? rows[slot] : slot,
+      ),
+    };
+    const patch = {
+      kind: "patch",
+      rev: 1,
+      base: listAnswerDigest("sandboxes", {}, previous),
+      digest: listAnswerDigest("sandboxes", {}, data),
+      order,
+    };
+    send.mockResolvedValueOnce(response(patch, null));
+    await read();
+    const changed = order.filter((slot) => typeof slot !== "number");
+    const bytes = changed.reduce(
+      (total, item) =>
+        total + new TextEncoder().encode(JSON.stringify(item)).length,
+      0,
+    );
+    expect(finish).toHaveBeenLastCalledWith(2, "accept", {
+      changedRows: changed.length,
+      activityOnlyRows: changed.length,
+      activityOnlyBytes: bytes,
+      avoidableBytes: bytes - changed.length,
+    });
+  },
+);

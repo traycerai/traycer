@@ -18,7 +18,16 @@ type Observation = {
   ageMs: number | null;
 };
 type Loss = { count: number; ms: number };
+export interface SandboxPatchCounts {
+  changedRows: number;
+  activityOnlyRows: number;
+  activityOnlyBytes: number;
+  avoidableBytes: number;
+}
+
 type Interval = {
+  sandboxPatchTotals?: SandboxPatchCounts;
+  sandboxPatches?: (SandboxPatchCounts & { read: ListRead })[];
   backlog?: Loss;
   transport?: Loss;
   activeMs: number;
@@ -95,6 +104,7 @@ class ListVolume {
   private reader: {
     stamp: (read: ListRead, drain: boolean) => string;
     note: (list: List, event: "accepted" | "fallbacks") => void;
+    sandboxPatch: (read: ListRead, counts: SandboxPatchCounts) => void;
     failed: (ms: number) => void;
     close: () => void;
   } | null = null;
@@ -126,6 +136,14 @@ class ListVolume {
       List,
       { accepted: number; fallbacks: number; last: number | null }
     >();
+    const patches = new Map<ListRead, SandboxPatchCounts>();
+    const emptyPatch = {
+      changedRows: 0,
+      activityOnlyRows: 0,
+      activityOnlyBytes: 0,
+      avoidableBytes: 0,
+    };
+    let patchTotals = { ...emptyPatch };
     const pending: Interval = { activeMs: 0, idleMs: 0, observations: [] };
     const sample = () => {
       const time = now();
@@ -186,6 +204,18 @@ class ListVolume {
         row.accepted = row.fallbacks = 0;
       }
       const interval: Interval = { activeMs, idleMs, observations };
+      // Patch estimates belong to the local minute only. Keep the HTTP
+      // observations and their backlog independent of this breakdown.
+      if (patches.size) {
+        // The desktop logger keeps only the first 20 entries of an array.
+        interval.sandboxPatchTotals = patchTotals;
+        patchTotals = { ...emptyPatch };
+        interval.sandboxPatches = Array.from(patches, ([read, counts]) => ({
+          read,
+          ...counts,
+        }));
+        patches.clear();
+      }
       if (excess > 0) interval.backlog = { count: 1, ms: excess };
       if (transport) interval.transport = transport;
       transport = undefined;
@@ -221,6 +251,21 @@ class ListVolume {
         if (event === "accepted") row.last = now();
         events.set(list, row);
       },
+      sandboxPatch: (read, counts) => {
+        const total = patches.get(read) ?? { ...emptyPatch };
+        for (const field of [
+          "changedRows",
+          "activityOnlyRows",
+          "activityOnlyBytes",
+          "avoidableBytes",
+        ] as const)
+          for (const bucket of [total, patchTotals])
+            bucket[field] = Math.min(
+              Number.MAX_SAFE_INTEGER,
+              bucket[field] + counts[field],
+            );
+        patches.set(read, total);
+      },
       stamp: (read, drain) => {
         sample();
         const prefix = [read, platform, release, busy ? "active" : "idle"];
@@ -245,6 +290,10 @@ class ListVolume {
       },
     };
     return close;
+  }
+
+  sandboxPatch(read: ListRead, counts: SandboxPatchCounts): void {
+    this.reader?.sandboxPatch(read, counts);
   }
 
   note(list: List, event: "accepted" | "fallbacks"): void {
