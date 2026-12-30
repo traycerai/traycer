@@ -55,6 +55,18 @@ export async function reconnectWithOlderMessage(waitForGrant: boolean) {
   await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
   const [first] = sendFramesOf(stream);
   await park(SECOND_TEXT);
+  const result = await openOlderMessage(stream, first, waitForGrant, false);
+  await screen.findByText(SECOND_TEXT);
+  return result;
+}
+
+export async function openOlderMessage(
+  stream: (typeof streams)[number],
+  first: Parameters<typeof asSnapshotMessage>[0],
+  waitForGrant: boolean,
+  jump: boolean,
+) {
+  const { callbacks } = stream;
   const messages = [
     asSnapshotMessage(first),
     { ...HOST_ONLY_MESSAGE, timestamp: 5 },
@@ -89,21 +101,26 @@ export async function reconnectWithOlderMessage(waitForGrant: boolean) {
     },
     ADMITTED_SAVED_CREATOR_ACCESS,
     undefined,
-    source.ownerUserId,
+    TEAM_CREATOR_CHAT_SOURCE.ownerUserId,
   );
   await screen.findByText(warning);
-  await screen.findByText(SECOND_TEXT);
+  const handle = __getChatSessionRegistryForTests().peek(
+    CHAT_ADDRESS.epicId,
+    CHAT_ADDRESS.chatId,
+    HOST_ID,
+  );
+  if (!handle) throw Error("Missing chat session");
+  let release: (() => void) | undefined;
+  if (jump)
+    act(() => {
+      release = handle.store.getState().holdJumpTranscriptOrdinal(0);
+    });
   await waitFor(() => expect(stream.ranges?.length).toBeGreaterThan(0));
   const request = stream.ranges?.[0];
   if (!request) throw Error("Missing history request");
   const load = () => {
     act(() => callbacks.onRange(rangeOf(CHAT_ADDRESS, chat, request)));
-    const handle = __getChatSessionRegistryForTests().peek(
-      CHAT_ADDRESS.epicId,
-      CHAT_ADDRESS.chatId,
-      HOST_ID,
-    );
-    if (!handle) throw Error("Missing chat session");
+    if (release) act(release);
     expect(chatSendConfirmed(handle.store.getState(), first.messageId)).toBe(
       true,
     );
