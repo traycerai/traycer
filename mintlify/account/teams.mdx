@@ -8,7 +8,7 @@ A team shares Tasks, a pool of credits, and an [environment](/sandboxes-and-clou
 
 ## Create a team
 
-In the [web dashboard](https://traycer.ai/settings), open the team switcher and click **Create team**. Enter a name, add the email addresses of people to invite if you like, and click **Create Team**. The team's **Billing** page opens, where you can subscribe to Sync.
+In the [web dashboard](https://traycer.ai/settings), open the team switcher and click **Create team**. Enter a name, add the email addresses of people to invite if you like, and click **Create Team**. You become its admin. To subscribe to Sync, pick the team in the team switcher and open **Billing**.
 
 ## Members
 
@@ -30,16 +30,19 @@ Ask an admin to remove you on the **Members** page. Admins can use **Remove** on
 
 ## Seats and billing
 
-To subscribe or change the plan, open **Billing** with the team selected. You pay per seat, and the number of seats is the number of members, including pending invites.
+To subscribe or change the plan, open **Billing** with the team selected. You pay per seat. Every member has one, and so does every pending invite.
 
-- A seat is billed as soon as you send the invite, prorated for the current period.
-- A removed seat drops off at the end of the billing cycle.
+- If you have no free seat, sending an invite adds one. It is charged right away, prorated for the rest of the billing period.
+- When you remove someone or revoke an invite, you stop paying for the seat at the end of the billing period. Until then, a new invite can use it for free.
+- When a member deletes their Traycer account, their seat stays on your bill. The next person you invite takes it.
 
 ## Team credits
 
 The team's pool pays for its sandboxes and for models used through Traycer Inference. An admin can buy credits with **Purchase Credits** on the team's **Billing** page. See [Pricing](/account/pricing#inference-credits).
 
-To limit what one member can spend each month, open **Members** in the dashboard on a computer, edit the member's **Bundle Allocation** and click **Save Changes**. [Sandbox charges](/sandboxes-and-cloud/sandboxes#what-costs-credits) come straight from the pool and don't count toward this limit.
+Each member has a monthly limit on the bought credits they can spend on models. It starts at 0, for admins too, so set it before they use Traycer Inference with the team: open **Members** in the dashboard on a computer, enter the number of credits under **Bundle Allocation** and click **Save Changes**.
+
+[Sandbox charges](/sandboxes-and-cloud/sandboxes#what-costs-credits) come straight from the pool and don't count toward this limit.
 
 ## Share Tasks with a team
 
@@ -49,7 +52,7 @@ Sharing with individual people works on every plan. Tasks already shared with a 
 
 ## Delete a team
 
-Open **Settings** with the team selected and click **Delete team**. This deletes the team's data and cancels its subscription immediately, with no refund. It can't be undone.
+An admin can delete the team. First, have a member take back each of the team's computers with [`traycer host claim`](/cli/commands#add-a-team-computer), and destroy the team's sandboxes in **Settings › Sandboxes** in Traycer. Then open **Settings** in the dashboard with the team selected and click **Delete team**. This deletes the team's data and cancels its subscription immediately, with no refund. It can't be undone.
 
 ## Frequently asked questions
 
