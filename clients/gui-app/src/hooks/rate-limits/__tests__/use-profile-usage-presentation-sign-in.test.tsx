@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
 import { profile } from "@/components/chat/composer/__tests__/profile-rate-limit-fixtures";
 import type { ProfileUsageComparison } from "@/hooks/rate-limits/use-profile-usage-comparison";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
 const mocks = vi.hoisted(() => ({
@@ -88,7 +87,6 @@ describe("useProfileUsagePresentation Antigravity sign-in", () => {
   beforeEach(() => {
     mocks.openSettings.mockReset();
     mocks.binding = "personal";
-    useProvidersFocusStore.setState(useProvidersFocusStore.getInitialState());
     useSettingsHostScopeStore.setState(
       useSettingsHostScopeStore.getInitialState(),
     );
@@ -108,18 +106,21 @@ describe("useProfileUsagePresentation Antigravity sign-in", () => {
     expect(mocks.openSettings).not.toHaveBeenCalled();
     act(() => entry?.onSignIn?.());
 
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: "antigravity",
-      focusHostId: RUN_HOST,
-      focusTargetHostId: RUN_HOST,
-      focusProfileId: "work",
-      focusTab: "usage",
-      startSignIn: true,
-    });
-    expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(RUN_HOST);
-    expect(mocks.openSettings).toHaveBeenCalledWith(
-      expect.objectContaining({ section: "providers" }),
-    );
+    expect(mocks.openSettings.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: RUN_HOST,
+          provider: {
+            harnessId: "antigravity",
+
+            profileId: "work",
+            tab: "usage",
+            startSignIn: true,
+          },
+        },
+      ],
+    ]);
   });
 
   it.each([

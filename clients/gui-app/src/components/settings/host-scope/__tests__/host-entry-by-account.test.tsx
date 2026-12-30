@@ -54,12 +54,7 @@ function openComputer(): void {
     openHostPage({
       hostId: SUBJECT_HOST,
       tab: "overview",
-      providerId: null,
-      segment: null,
-      focusKey: null,
       returnTo: null,
-      hostFilter: null,
-      hostFilterLabel: null,
     });
   });
 }

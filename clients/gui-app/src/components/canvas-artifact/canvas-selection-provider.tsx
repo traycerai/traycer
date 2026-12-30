@@ -20,6 +20,7 @@ import {
   noteServedRevision,
   showBoardFiles,
 } from "@/lib/comments/board-file-order";
+import { openingIn, watchReader } from "@/lib/comments/comment-editor-registry";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { fullscreenSurface } from "@/lib/sandbox/overlay-owner";
@@ -64,7 +65,12 @@ import {
 import { frameLocator } from "./canvas-element-locator";
 import { CanvasFrameEventsContext } from "./canvas-surface-context";
 import type { CanvasFrameEvents } from "./canvas-frame";
-import { adoptedFrameText, CanvasFrameRegistry } from "./canvas-frame-registry";
+import {
+  adoptedFrameText,
+  boardOutlineShown,
+  CanvasFrameRegistry,
+  isBoardOnShow,
+} from "./canvas-frame-registry";
 import { CanvasEditingOverlay } from "./canvas-editing-overlay";
 import { CanvasTextUndo } from "./canvas-text-undo";
 import { FailedCommentToasts } from "./failed-comment-toasts";
@@ -123,7 +129,10 @@ function commentedElement(
  */
 function copySelectedText(
   event: ClipboardEvent<HTMLElement>,
-  artifactId: string,
+  {
+    artifactId,
+    registry,
+  }: { readonly artifactId: string; readonly registry: CanvasFrameRegistry },
 ): void {
   if (
     event.target instanceof Element &&
@@ -131,7 +140,11 @@ function copySelectedText(
   )
     return;
   const { selection } = useCanvasSelectionStore.getState();
-  if (selection?.artifactId !== artifactId || selection.textRange === null)
+  if (
+    selection?.artifactId !== artifactId ||
+    selection.textRange === null ||
+    !isBoardOnShow(registry, selection.boardPath)
+  )
     return;
   event.preventDefault();
   event.clipboardData.setData("text/plain", selection.textRange.quote);
@@ -310,24 +323,67 @@ export function CanvasSelectionProvider(
     },
     [epicId, owner, artifactId],
   );
+  /**
+   * Outlines what the comment open here is on. Losing the pane lets go of that,
+   * and so does taking its page off, as with another page of the canvas.
+   */
+  const outlineCommented = useCallback((): void => {
+    const draft = openDraft(useAnchoredDraftStore.getState().byEpicId);
+    if (!paneFocused || draft === null || draft.elementLost === "page") return;
+    const commented = commentedElement(draft, { artifactId, registry });
+    if (commented === null || !boardOutlineShown(registry, commented.boardPath))
+      return;
+    // Its page is about to outline the element of what the reader opened: of an
+    // attached comment in any mode, of a thread in comment mode.
+    const opening = openingIn({ epicId, tileInstanceId });
+    if (
+      opening === "attached" ||
+      (opening === "thread" && registry.view?.commenting === true)
+    )
+      return;
+    const { selection, pendingPick, selectCommented } =
+      useCanvasSelectionStore.getState();
+    // What the reader has picked since keeps its outline.
+    if (selection !== null || pendingPick !== null) return;
+    selectCommented(selectionOwner, commented);
+  }, [
+    epicId,
+    artifactId,
+    registry,
+    selectionOwner,
+    tileInstanceId,
+    openDraft,
+    paneFocused,
+  ]);
+  const watchReaderHere = useCallback(
+    () => watchReader({ epicId, viewTabId, tileInstanceId }),
+    [epicId, viewTabId, tileInstanceId],
+  );
   const commentedInPage = useCommentedInPage({
     registry,
+    watchReader: watchReaderHere,
+    onShown: outlineCommented,
     selection: useAnchoredDraftStore(
       ({ byEpicId }) => openDraft(byEpicId)?.selection ?? null,
     ),
     readDraft: () => openDraft(useAnchoredDraftStore.getState().byEpicId),
-    // As after a save the page refused: the next element picked takes the
-    // words. One being saved, or saved with its answer lost, must not be saved
-    // again there.
-    onPageChanged: (isChanged) => {
+    // The next page of an html artifact stands in the same frame before this
+    // one is taken off the registry. A board has a frame to itself.
+    hasLeft: (path) => {
+      const filed = filedDocuments.current.get(path);
+      return (
+        artifactType === "html" &&
+        filed !== undefined &&
+        filed.bridge.servedDocumentGeneration() !== filed.generation
+      );
+    },
+    onLost: (isLost) => {
       const { byEpicId, updateDraft } = useAnchoredDraftStore.getState();
       const draft = openDraft(byEpicId);
-      if (draft === null) return;
-      const canMove =
-        draft.submitting !== true && draft.submission === undefined;
-      updateDraft(epicId, draft.draftId, {
-        selectAgain: isChanged && canMove ? true : undefined,
-      });
+      const elementLost = isLost ? "page" : undefined;
+      if (draft === null || draft.elementLost === "save") return;
+      if (draft.elementLost !== elementLost)
+        updateDraft(epicId, draft.draftId, { elementLost });
     },
   });
   /** Out of the way of the comment's box, which stands at its element. */
@@ -343,6 +399,7 @@ export function CanvasSelectionProvider(
   );
   const htmlSurface = useHtmlCommentedSurface({
     registry,
+    watchReader: watchReaderHere,
     view: root,
     inPage: commentedInPage,
     draftId: useAnchoredDraftStore(
@@ -375,6 +432,8 @@ export function CanvasSelectionProvider(
       const generation = useCanvasSelectionStore
         .getState()
         .beginPick(selectionOwner, artifactId, path);
+      // From after this pick, which is an act of the reader itself.
+      const hasActed = watchReaderHere();
       const keyboardAt = document.activeElement;
       const isLastPick = (): boolean =>
         sequence === requestSequence.current &&
@@ -412,8 +471,12 @@ export function CanvasSelectionProvider(
           .getState()
           .completePick(selectionOwner, generation, selection);
         const openBefore = useAnchoredDraftStore.getState().byEpicId[epicId];
+        // The store takes no pick that was let go of before the page answered.
+        const isTaken =
+          useCanvasSelectionStore.getState().selection === selection;
         if (
           selection !== null &&
+          isTaken &&
           registry.view?.tool === "comment" &&
           holdsTurn()
         )
@@ -423,8 +486,8 @@ export function CanvasSelectionProvider(
             // The page can answer late, once the keyboard is wanted elsewhere.
             const draft = useAnchoredDraftStore.getState().byEpicId[epicId];
             if (draft === undefined) return;
-            if (ownsAnchoredDraft(draft, owner) && isLastAct())
-              focusOpenDraft(epicId);
+            const isOwn = ownsAnchoredDraft(draft, owner);
+            if (isOwn && isLastAct() && !hasActed()) focusOpenDraft(epicId);
             // The reader kept the comment they had open, so the outline goes
             // back to what that one is on.
             if (
@@ -435,15 +498,26 @@ export function CanvasSelectionProvider(
               return;
             const commented = commentedElement(draft, { artifactId, registry });
             const selected = useCanvasSelectionStore.getState();
+            const isOutlined =
+              commented !== null &&
+              !hasActed() &&
+              (!isOwn || boardOutlineShown(registry, commented.boardPath));
             // Another view's comment must not leave its outline to this view,
             // or closing that comment's box could not take it away.
-            if (commented === null || !ownsAnchoredDraft(draft, owner))
-              selected.clear();
-            if (commented !== null) selected.select(commented);
+            if (!isOutlined || !isOwn) selected.clear();
+            if (isOutlined) selected.select(commented);
           });
       });
     },
-    [artifactId, registry, selectionOwner, openComment, epicId, owner],
+    [
+      artifactId,
+      registry,
+      watchReaderHere,
+      selectionOwner,
+      openComment,
+      epicId,
+      owner,
+    ],
   );
   const retire = useCallback(
     (path: string): void => {
@@ -569,7 +643,7 @@ export function CanvasSelectionProvider(
         } as const;
         if (kept !== null) {
           // A send with no answer yet is repeated as it was, from its own
-          // `submission`, or the comment could be saved twice.
+          // `submissions`, or the comment could be saved twice.
           setDraft(epicId, { ...kept, ...owner, ...target, rect });
           focusOpenDraft(epicId);
           return;
@@ -733,7 +807,7 @@ export function CanvasSelectionProvider(
             bridge,
             generation: bridge.servedDocumentGeneration(),
           });
-        registry.update(path, { bridge });
+        registry.update(path, { bridge, readyDocument: null });
         parent?.onBridge(path, bridge);
         const current = useCanvasSelectionStore.getState().selection;
         if (current?.artifactId !== artifactId || current.boardPath !== path)
@@ -749,6 +823,12 @@ export function CanvasSelectionProvider(
         parent?.onStatus(path, status);
         registry.setCrashed(path, status === "crashed");
         const bridge = registry.get(path).bridge;
+        registry.update(path, {
+          readyDocument:
+            status === "ready" && bridge !== null
+              ? bridge.servedDocumentGeneration()
+              : null,
+        });
         const current = useCanvasSelectionStore.getState().selection;
         if (
           status !== "ready" ||
@@ -946,6 +1026,7 @@ export function CanvasSelectionProvider(
         void registry.get(previousPath).bridge?.setTextSelectionTarget(null);
     };
   }, [artifactId, registry]);
+  useEffect(outlineCommented, [outlineCommented]);
   useEffect(() => {
     const escape = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.defaultPrevented || !paneFocused)
@@ -996,7 +1077,7 @@ export function CanvasSelectionProvider(
         onCopy={
           props.viewOnly === true || artifactType !== "canvas"
             ? undefined
-            : (event) => copySelectedText(event, artifactId)
+            : (event) => copySelectedText(event, { artifactId, registry })
         }
       >
         <CanvasCommentedSpotProvider

@@ -1,4 +1,3 @@
-import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import {
   use,
   useLayoutEffect,
@@ -10,21 +9,12 @@ import {
   type ReactNode,
 } from "react";
 import { PanelRightOpen } from "lucide-react";
-import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
-import {
-  FailedIcon,
-  NeedsYouDot,
-  WorkingDots,
-} from "@/components/layout/tabs/side-strip/task-list-row";
-import { StatusGlyph } from "@/components/notifications/status-glyph";
-import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { BotStateMarks } from "@/components/task-bots/task-panel/bot-state-marks";
+import { SettingsSegmentedControl } from "@/components/settings/controls/settings-segmented-control";
 import { TaskChatIndicatorScope } from "@/components/task-bots/task-panel/task-chat-indicator-scope";
 import {
   workersByRow,
   type RowWorkers,
   type TaskChatRow,
-  type TaskThreadSummary,
 } from "@/components/task-bots/task-panel/task-bots-model";
 import {
   PanelListFailure,
@@ -33,9 +23,9 @@ import {
 import {
   BotListStatusContext,
   useBotListPresentation,
+  type BotListStatus,
 } from "@/components/task-bots/task-panel/task-rail-context";
 import { useBotListStatus } from "@/components/task-bots/task-panel/use-bot-list-status";
-import { botActivityParts } from "@/components/task-bots/task-panel/task-thread-state";
 import {
   useOpenTaskBotSummaries,
   useOpenTaskChatRows,
@@ -43,18 +33,18 @@ import {
   useTaskChatFailures,
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
-import { useThreadDisplayTitle } from "@/components/task-bots/task-panel/use-thread-display-title";
-import { ThreadMark } from "@/components/task-bots/thread-mark";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
 import { Button } from "@/components/ui/button";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import type { EpicAgentActivity } from "@/lib/agent-activity";
 import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
 import { displayTitle } from "@/lib/display-title";
-import { useSampledNow } from "@/lib/relative-time";
 import { cn } from "@/lib/utils";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
-import { usePausedService } from "@/stores/task-bots/paused-services-store";
+import {
+  useWorkersViewStore,
+  type WorkersShape,
+} from "@/stores/task-bots/workers-view-store";
 import {
   depthLane,
   depthRows,
@@ -76,10 +66,20 @@ import {
   type WorkerFilter,
   type WorkerState,
 } from "./bots-depth-model";
+import { BotRowBody, ThreadRowBody } from "./bots-depth-row-body";
 import { BotsDepthWorkers } from "./bots-depth-workers";
 import { useOpenWorkerTile, type OpenWorkerTile } from "./use-open-worker-tile";
+import { WorkersTree } from "./workers-tree";
 
 const NO_WORKERS: RowWorkers = { live: [], archived: [] };
+
+const SHAPES: ReadonlyArray<{
+  readonly value: WorkersShape;
+  readonly label: string;
+}> = [
+  { value: "3d", label: "3D" },
+  { value: "2d", label: "2D" },
+];
 
 /** A worker's block seen from the side, where its name is read. */
 const SIDE_TONE: Readonly<Record<WorkerState, string>> = {
@@ -104,8 +104,10 @@ const TOP_HATCH =
   "repeating-linear-gradient(0deg, var(--border) 0 1px, transparent 1px 4px)";
 
 /**
- * A task's Bots list drawn as the front of a block, each row's workers
- * running back from it, with the selected row's workers listed beside it.
+ * A task's bots and threads with the workers under them, in the shape the
+ * person last picked: the Bots list drawn as the front of a block, each row's
+ * workers running back from it, or one tree. The selected row's workers are
+ * listed beside either.
  */
 export function BotsDepthView(props: {
   readonly epicId: string;
@@ -149,6 +151,10 @@ function BotsDepthBody(props: {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<WorkerFilter>("all");
   const [listFolded, setListFolded] = useState(false);
+  // Kept here, so the tree is as the person left it after a look at the drawing.
+  const [toggled, setToggled] = useState<ReadonlySet<string>>(new Set());
+  const shape = useWorkersViewStore((state) => state.shape);
+  const setShape = useWorkersViewStore((state) => state.setShape);
 
   const { rows, height } = useMemo(
     () =>
@@ -175,6 +181,123 @@ function BotsDepthBody(props: {
     () => (selected === null ? [] : rowTree(rows, selected.id)),
     [rows, selected],
   );
+  const toggle = (part: string): void => {
+    setToggled((before) => {
+      const next = new Set(before);
+      if (!next.delete(part)) next.add(part);
+      return next;
+    });
+  };
+  const select = (rowId: string | null, next: WorkerFilter): void => {
+    setSelectedId(rowId);
+    setFilter(next);
+    setListFolded(false);
+  };
+
+  return (
+    <div
+      className="flex size-full min-h-0 flex-col bg-background"
+      data-testid="bots-depth-view"
+    >
+      <div className="flex shrink-0 items-center gap-2 px-3 pt-2">
+        <SettingsSegmentedControl
+          value={shape}
+          options={SHAPES}
+          onChange={setShape}
+          ariaLabel="Show workers in"
+          disabled={false}
+        />
+        {selected !== null && listFolded ? (
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            className="ms-auto"
+            aria-label="Show workers list"
+            data-testid="bots-depth-workers-unfold"
+            onClick={() => setListFolded(false)}
+          >
+            <PanelRightOpen aria-hidden />
+          </Button>
+        ) : null}
+      </div>
+      <div className="flex min-h-0 flex-1 flex-wrap overflow-auto">
+        {shape === "2d" ? (
+          <WorkersTree
+            epicId={epicId}
+            rows={rows}
+            workers={workers}
+            activity={activity}
+            failures={failures}
+            count={count}
+            emptyStatus={awaitingRows ? emptyStatus : null}
+            selectedId={selectedId}
+            toggled={toggled}
+            onToggle={toggle}
+            onSelect={(rowId) => select(rowId, "all")}
+            onOpenWorker={openWorker}
+          />
+        ) : (
+          <WorkersDrawing
+            epicId={epicId}
+            rows={rows}
+            height={height}
+            workers={workers}
+            activity={activity}
+            failures={failures}
+            count={count}
+            emptyStatus={awaitingRows ? emptyStatus : null}
+            selectedId={selectedId}
+            tree={tree}
+            filter={filter}
+            onSelect={select}
+            onOpenWorker={openWorker}
+          />
+        )}
+        {selected !== null && !listFolded ? (
+          <BotsDepthWorkers
+            epicId={epicId}
+            // A new row starts its list over: the search, the page.
+            key={selected.id}
+            rows={rows}
+            selected={selected}
+            tree={tree}
+            workers={workers}
+            activity={activity}
+            failures={failures}
+            filter={filter}
+            onFilterChange={setFilter}
+            onOpenWorker={openWorker}
+            onFold={() => setListFolded(true)}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+/** The Bots list as the front of a block, each row's lane of workers behind it. */
+function WorkersDrawing(props: {
+  readonly epicId: string;
+  readonly rows: ReadonlyArray<DepthRow>;
+  /** The front face's height. */
+  readonly height: number;
+  readonly workers: ReadonlyMap<string, RowWorkers>;
+  readonly activity: EpicAgentActivity;
+  readonly failures: ReadonlyMap<string, boolean>;
+  /** How many bots the heading counts; `null` until that is known. */
+  readonly count: number | null;
+  /** What stands in for the rows while none can be drawn; `null` once one can. */
+  readonly emptyStatus: BotListStatus | null;
+  readonly selectedId: string | null;
+  /** The selected row and the rows under it, whose lanes are open. */
+  readonly tree: ReadonlyArray<DepthRow>;
+  readonly filter: WorkerFilter;
+  readonly onSelect: (rowId: string | null, filter: WorkerFilter) => void;
+  readonly onOpenWorker: OpenWorkerTile;
+}): ReactNode {
+  const { epicId, rows, height, workers, activity, failures } = props;
+  const { selectedId, tree, filter, emptyStatus } = props;
   const openIds = new Set(tree.map((row) => row.id));
   const lanes = rows.map((row) => {
     const lane = depthLane(workers.get(row.id) ?? NO_WORKERS);
@@ -207,126 +330,82 @@ function BotsDepthBody(props: {
     drawing.scrollTop += spare - scrolledSpare.current;
     scrolledSpare.current = spare;
   }, [spare]);
-  const select = (rowId: string | null, next: WorkerFilter): void => {
-    setSelectedId(rowId);
-    setFilter(next);
-    setListFolded(false);
-  };
 
   return (
     <div
-      className="relative flex size-full min-h-0 flex-wrap overflow-auto bg-background"
-      data-testid="bots-depth-view"
+      // Without its own scroll anchoring: the browser would move the scroll
+      // as a lane grows, and the list stays put.
+      className="h-full min-h-0 min-w-0 flex-[1_1_24rem] overflow-auto p-4 [overflow-anchor:none]"
+      data-testid="bots-depth-drawing"
+      ref={drawingRef}
     >
       <div
-        // Without its own scroll anchoring: the browser would move the scroll
-        // as a lane grows, and the list stays put.
-        className="h-full min-h-0 min-w-0 flex-[1_1_24rem] overflow-auto p-4 [overflow-anchor:none]"
-        data-testid="bots-depth-drawing"
-        ref={drawingRef}
-      >
-        <div
-          // Room below, so the room above can always be scrolled away.
-          className="relative min-h-[calc(100%+var(--spare))]"
-          style={
-            {
-              width: box.width,
-              height: box.height,
-              "--spare": `${String(spare)}px`,
-            } as CSSProperties
-          }
-        >
+        // Room below, so the room above can always be scrolled away.
+        className="relative min-h-[calc(100%+var(--spare))]"
+        style={
           {
-            // Lowest row first, so a row's lane covers the lane of the row
-            // below it where the two meet.
-            lanes.toReversed().map(({ row, lane, depths }) => (
-              <RowLane
-                key={row.id}
-                row={row}
-                lane={lane}
-                depths={depths}
-                lift={box.lift}
-                open={openIds.has(row.id)}
-                dimmed={selected !== null && !openIds.has(row.id)}
-                archivedListed={selectedId === row.id && filter === "archived"}
-                activity={activity}
-                failures={failures}
-                onOpen={() => select(row.id, "all")}
-                onOpenWorker={openWorker}
-                onListArchived={() => select(row.id, "archived")}
-              />
-            ))
-          }
+            width: box.width,
+            height: box.height,
+            "--spare": `${String(spare)}px`,
+          } as CSSProperties
+        }
+      >
+        {
+          // Lowest row first, so a row's lane covers the lane of the row
+          // below it where the two meet.
+          lanes.toReversed().map(({ row, lane, depths }) => (
+            <RowLane
+              key={row.id}
+              row={row}
+              lane={lane}
+              depths={depths}
+              lift={box.lift}
+              open={openIds.has(row.id)}
+              dimmed={selectedId !== null && !openIds.has(row.id)}
+              archivedListed={selectedId === row.id && filter === "archived"}
+              activity={activity}
+              failures={failures}
+              onOpen={() => props.onSelect(row.id, "all")}
+              onOpenWorker={props.onOpenWorker}
+              onListArchived={() => props.onSelect(row.id, "archived")}
+            />
+          ))
+        }
+        <div
+          className="absolute top-0 left-0 origin-top-left border border-border bg-background"
+          style={{
+            width: FRONT_WIDTH,
+            height: emptyStatus === null ? height : undefined,
+            transform: frontFaceMatrix(box.lift),
+          }}
+        >
           <div
-            className="absolute top-0 left-0 origin-top-left border border-border bg-background"
-            style={{
-              width: FRONT_WIDTH,
-              height: awaitingRows ? undefined : height,
-              transform: frontFaceMatrix(box.lift),
-            }}
+            className="flex items-center gap-1.5 px-2 text-ui-xs tracking-wider text-muted-foreground uppercase"
+            style={{ height: HEADING_HEIGHT }}
           >
-            <div
-              className="flex items-center gap-1.5 px-2 text-ui-xs tracking-wider text-muted-foreground uppercase"
-              style={{ height: HEADING_HEIGHT }}
-            >
-              <span>Bots</span>
-              {count === null ? null : (
-                <span className="tracking-normal tabular-nums">
-                  {String(count)}
-                </span>
-              )}
-            </div>
-            {awaitingRows && emptyStatus === "pending" ? (
-              <PanelLoadingRows />
-            ) : null}
-            {awaitingRows && emptyStatus === "failed" ? (
-              <PanelListFailure list="bots" />
-            ) : null}
-            {rows.map((row) => (
-              <FrontRow
-                key={row.id}
-                epicId={epicId}
-                row={row}
-                selected={row.id === selectedId}
-                dimmed={selected !== null && !openIds.has(row.id)}
-                onSelect={() =>
-                  select(row.id === selectedId ? null : row.id, "all")
-                }
-              />
-            ))}
+            <span>Bots</span>
+            {props.count === null ? null : (
+              <span className="tracking-normal tabular-nums">
+                {String(props.count)}
+              </span>
+            )}
           </div>
+          {emptyStatus === "pending" ? <PanelLoadingRows /> : null}
+          {emptyStatus === "failed" ? <PanelListFailure list="bots" /> : null}
+          {rows.map((row) => (
+            <FrontRow
+              key={row.id}
+              epicId={epicId}
+              row={row}
+              selected={row.id === selectedId}
+              dimmed={selectedId !== null && !openIds.has(row.id)}
+              onSelect={() =>
+                props.onSelect(row.id === selectedId ? null : row.id, "all")
+              }
+            />
+          ))}
         </div>
       </div>
-      {selected !== null && listFolded ? (
-        <Button
-          type="button"
-          size="icon-sm"
-          variant="ghost"
-          className="absolute top-2 right-2"
-          aria-label="Show workers list"
-          data-testid="bots-depth-workers-unfold"
-          onClick={() => setListFolded(false)}
-        >
-          <PanelRightOpen aria-hidden />
-        </Button>
-      ) : null}
-      {selected !== null && !listFolded ? (
-        <BotsDepthWorkers
-          epicId={epicId}
-          // A new row starts its list over: the search, the page.
-          key={selected.id}
-          rows={rows}
-          selected={selected}
-          tree={tree}
-          workers={workers}
-          activity={activity}
-          failures={failures}
-          filter={filter}
-          onFilterChange={setFilter}
-          onOpenWorker={openWorker}
-          onFold={() => setListFolded(true)}
-        />
-      ) : null}
     </div>
   );
 }
@@ -559,85 +638,6 @@ function FrontRow(props: {
           <ThreadRowBody epicId={props.epicId} row={row} thread={row.thread} />
         )}
       </button>
-    </>
-  );
-}
-
-function BotRowBody(props: {
-  readonly row: DepthRow;
-  readonly epicId: string;
-}): ReactNode {
-  const { bot } = props.row;
-  const move = useChatRowMove(props.epicId, bot.chat.id);
-  const now = useSampledNow();
-  const pausedService = usePausedService(props.epicId, bot.chat.id);
-  return (
-    <>
-      <BotMascot
-        chatId={bot.chat.id}
-        appearance={bot.chat.appearance ?? null}
-        taskId={null}
-        size="sm"
-      />
-      <span className="flex min-w-0 flex-1 flex-col gap-px">
-        <span className="min-w-0 truncate text-ui-sm text-foreground">
-          {displayTitle(bot.chat.title, "bot")}
-        </span>
-        <BotStateMarks
-          state={move?.state ?? bot.state}
-          activity={
-            move?.activity ?? botActivityParts(bot.state, bot.chat, false, now)
-          }
-          pausedService={pausedService}
-          className="pointer-events-none"
-        />
-      </span>
-    </>
-  );
-}
-
-function ThreadRowBody(props: {
-  readonly epicId: string;
-  readonly row: DepthRow;
-  readonly thread: TaskThreadSummary;
-}): ReactNode {
-  const { row } = props;
-  const move = useChatRowMove(props.epicId, props.thread.chat.id);
-  const thread = move?.state ?? props.thread;
-  const title = useThreadDisplayTitle(row.chat);
-  return (
-    <>
-      <ThreadMark className="size-3.5" />
-      <span className="min-w-0 flex-1 truncate">{title}</span>
-      {thread.activity === "working" ? (
-        <>
-          <WorkingDots />
-          <span className="sr-only">{move?.activity.word ?? "Working"}</span>
-        </>
-      ) : null}
-      {thread.activity === "waiting" ? (
-        <StatusGlyph
-          status="background"
-          className="size-3.5"
-          testId={undefined}
-          label="Waiting"
-        />
-      ) : null}
-      {thread.needsYou === null ? null : (
-        <>
-          <NeedsYouDot />
-          <span className="sr-only">Needs you</span>
-        </>
-      )}
-      {thread.failed ? (
-        <>
-          <FailedIcon />
-          <span className="sr-only">Failed</span>
-        </>
-      ) : null}
-      {thread.activity === "idle" ? (
-        <ChatRowIdleTime updatedAt={row.chat.updatedAt} />
-      ) : null}
     </>
   );
 }

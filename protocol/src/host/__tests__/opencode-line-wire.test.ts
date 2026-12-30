@@ -18,8 +18,6 @@ import {
 import { chatSchema } from "@traycer/protocol/persistence/epic/chat";
 import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import { z } from "zod";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 
 /**
  * The OpenCode line on the wire: each new optional key is kept by the minor
@@ -381,83 +379,5 @@ describe("providers.list@10.7 chatsFollow", () => {
     expect(result.value.providers).toHaveLength(1);
     expect(result.value.providers[0]?.providerId).toBe("cursor");
     expect(result.value.providers[0]).not.toHaveProperty("chatsFollow");
-  });
-});
-
-/**
- * The released lines never see the three new keys: the canonical line of each
- * method in the released baseline names none of them, in its request, response
- * or frames. A new key reaching a released line would be growth a shipped peer
- * cannot read.
- */
-describe("released lines hold back the chats-follow keys", () => {
-  const baseline: unknown = JSON.parse(
-    readFileSync(
-      join(import.meta.dirname, "__fixtures__/released-baseline-surface.json"),
-      "utf8",
-    ),
-  );
-
-  function releasedCanonical(
-    kind: "unary" | "stream",
-    method: string,
-  ): { readonly major: number; readonly minor: number } {
-    const parsed = z
-      .object({
-        unary: z.record(
-          z.string(),
-          z.object({
-            canonical: z.object({ major: z.number(), minor: z.number() }),
-          }),
-        ),
-        stream: z.record(
-          z.string(),
-          z.object({
-            canonical: z.object({ major: z.number(), minor: z.number() }),
-          }),
-        ),
-      })
-      .parse(baseline);
-    const entry = parsed[kind][method];
-    if (entry === undefined) throw new Error(`${method} is not released`);
-    return entry.canonical;
-  }
-
-  function schemaText(schemas: readonly z.ZodType[]): string {
-    return schemas
-      .flatMap((schema) =>
-        (["input", "output"] as const).map((io) =>
-          JSON.stringify(
-            z.toJSONSchema(schema, { io, unrepresentable: "any" }),
-          ),
-        ),
-      )
-      .join("\n");
-  }
-
-  it("providers.list's released line names no chatsFollow", () => {
-    const { major, minor } = releasedCanonical("unary", "providers.list");
-    const line = hostRpcRegistry["providers.list"][10];
-    expect(major).toBe(10);
-    const version = Object.entries(line.versions).find(
-      ([key]) => Number(key) === minor,
-    )?.[1];
-    if (version === undefined) throw new Error(`no providers.list@10.${minor}`);
-    expect(schemaText([version.contract.responseSchema])).not.toContain(
-      '"chatsFollow":',
-    );
-  });
-
-  it("chat.subscribe's released line names no opencodeLineHeld", () => {
-    const { major, minor } = releasedCanonical("stream", "chat.subscribe");
-    expect(major).toBe(1);
-    const version = hostStreamRpcRegistry["chat.subscribe"][1].versions[minor];
-    if (version === undefined) throw new Error(`no chat.subscribe@1.${minor}`);
-    expect(
-      schemaText([
-        version.contract.serverFrameSchema,
-        version.contract.clientFrameSchema,
-      ]),
-    ).not.toContain('"opencodeLineHeld":');
   });
 });

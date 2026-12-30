@@ -3,10 +3,11 @@ import { toast } from "sonner";
 import { v4 as uuidv4 } from "uuid";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
-import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
+import { tileShowing } from "@/lib/comments/comment-editor-registry";
+import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import { pendingCommentText } from "@/lib/comments/pending-comment-text";
 import {
   filePendingCommentSurface,
@@ -21,6 +22,7 @@ import {
 import { useIsActiveEpicArtifact } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 import { useMainPanelCollapsed } from "@/stores/epics/left-panel-store";
+import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import {
   boardPinsShown,
@@ -110,10 +112,21 @@ function FailedCommentToast(props: {
   const onScreen = useTileBodyVisible();
   const isActiveTile = useIsActiveEpicArtifact(viewTabId, artifactId);
   const { openTile } = useEpicTileNavigation();
-  const activate = useActivateCommentThread(scope);
+  // By then the artifact can be in front in another tile than this one.
+  const activate = (): void =>
+    openCommentThread(
+      {
+        epicId: scope.epicId,
+        artifactId,
+        viewTabId,
+        tileInstanceId: tileShowing(viewTabId, artifactId),
+        usesModal: usesModalTaskPanel(viewTabId),
+      },
+      threadId,
+    );
   const show = useEffectEvent((): void => {
     if (isActiveTile) {
-      activate(threadId);
+      activate();
       return;
     }
     // The panel lists the comments of the task's active tile.
@@ -134,7 +147,7 @@ function FailedCommentToast(props: {
     );
     // The phone's drawer closes when another tile comes to the front, so it
     // opens once that has happened.
-    window.setTimeout(() => activate(threadId));
+    window.setTimeout(activate);
   });
   const inPanel = listed && (mobile || !sidebarCollapsed);
   const shown = pinned === null ? null : pinned || inPanel;

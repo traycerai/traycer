@@ -101,7 +101,7 @@ export async function readEnvironmentGraphPage(
   read: GraphPageRequest,
   signal: AbortSignal,
 ): Promise<HostCommunicationGraphFeedPageResponseV10> {
-  const answer = await askEnvironmentGraph(feed, () =>
+  const answer = await askEnvironmentGraph(feed, signal, () =>
     client.requestWithOptions(
       "environment.communicationGraph.readPage",
       { ...feed, ...pageParams(read) },

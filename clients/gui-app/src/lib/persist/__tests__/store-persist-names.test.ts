@@ -12,6 +12,7 @@ import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-s
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { usePrPanelStore } from "@/stores/epics/pr-panel-store";
 import { useDashboardPreferencesStore } from "@/stores/epics/dashboard-preferences-store";
+import { useWorkersViewStore } from "@/stores/task-bots/workers-view-store";
 import { usePrPresenceStore } from "@/stores/epics/pr-presence-store";
 import { useFileTreeStore } from "@/stores/file-tree/file-tree-store";
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
@@ -90,6 +91,7 @@ const STORE_PERSIST_NAME_CASES: ReadonlyArray<
     useDashboardPreferencesStore,
     "traycer-gui-app:dashboard-preferences",
   ],
+  ["useWorkersViewStore", useWorkersViewStore, "traycer-gui-app:workers-view"],
   [
     "useInitialChatHandoffStore",
     useInitialChatHandoffStore,

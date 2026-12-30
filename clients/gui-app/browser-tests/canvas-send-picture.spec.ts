@@ -16,6 +16,10 @@ import {
   type Box,
 } from "./support/fixtures.ts";
 import { photo } from "./support/photo.ts";
+import {
+  serveArtifactFiles,
+  type ServedFile,
+} from "./support/serve-artifacts.ts";
 
 // Browser regression: Send to, from the comment box on a canvas, gives the card
 // a picture of the selected element. Where the window shows it well, it is
@@ -60,11 +64,7 @@ const DRAWN = {
 
 interface ProbeWindow extends Window {
   __sendProbe?: {
-    readonly serve: (url: string) => Promise<{
-      readonly status: number;
-      readonly mediaType: string;
-      readonly base64: string;
-    }>;
+    readonly serve: (url: string) => Promise<ServedFile>;
     readonly raiseToast: () => void;
     readonly saveByAnother: () => void;
     readonly captures: () => readonly {
@@ -131,38 +131,34 @@ async function open(page: Page, query: Query): Promise<void> {
   await page.exposeFunction("__photograph", async (rect: Box) =>
     (await page.screenshot({ clip: rect })).toString("base64"),
   );
-  // Boards come from an address no network answers; the page serves them.
+  await serveArtifactFiles(page, async (url) => {
+    const served = await page.evaluate(
+      (requested) => (window as ProbeWindow).__sendProbe?.serve(requested),
+      url,
+    );
+    const held = ALSO_HELD[query];
+    if (
+      served === undefined ||
+      held === undefined ||
+      !new URL(url).pathname.endsWith("/first.html")
+    )
+      return served;
+    const html = Buffer.from(served.base64, "base64")
+      .toString()
+      .replace(/<section[^>]*>/, (tag) => tag + held);
+    return { ...served, base64: Buffer.from(html).toString("base64") };
+  });
+  // The photos in a board are no files of the fixture's. Asked before the above.
   await page.route(
-    /^https:\/\/artifact-[^/]+\.traycer-artifact\.invalid\//,
-    async (route) => {
-      const { pathname } = new URL(route.request().url());
-      if (pathname.endsWith(".png")) {
-        await route.fulfill({
-          contentType: "image/png",
-          headers: { "Access-Control-Allow-Origin": "*" },
-          body: photo(1_200_000),
-        });
-        return;
-      }
-      const served = await page.evaluate(
-        (url) => (window as ProbeWindow).__sendProbe?.serve(url),
-        route.request().url(),
-      );
-      if (served === undefined) {
-        await route.abort();
-        return;
-      }
-      const file = Buffer.from(served.base64, "base64");
-      const held = ALSO_HELD[query];
-      await route.fulfill({
-        status: served.status,
-        contentType: served.mediaType,
-        body:
-          held !== undefined && pathname.endsWith("/first.html")
-            ? file.toString().replace(/<section[^>]*>/, (tag) => tag + held)
-            : file,
-      });
-    },
+    ({ hostname, pathname }) =>
+      hostname.endsWith(".traycer-artifact.invalid") &&
+      pathname.endsWith(".png"),
+    (route) =>
+      route.fulfill({
+        contentType: "image/png",
+        headers: { "Access-Control-Allow-Origin": "*" },
+        body: photo(1_200_000),
+      }),
   );
   await page.goto(`${fixture("canvas-send-picture")}${query}`);
   await expect(

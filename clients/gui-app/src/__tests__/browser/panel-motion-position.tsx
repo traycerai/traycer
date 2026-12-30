@@ -159,7 +159,7 @@ export function Fixture(): ReactElement {
       </Popover>
       <QuoteSelectionPopover
         snapshot={quoteSnapshot}
-        onQuote={() => undefined}
+        onQuote={() => true}
         onDismiss={() => undefined}
         onQuoted={() => undefined}
         boundaryRef={noBoundary}

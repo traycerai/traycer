@@ -209,6 +209,11 @@ interface LanesRig {
    * consumer reacts to an availability change through, synchronously.
    */
   setRoomEventReaction(reaction: (() => void) | null): void;
+  /**
+   * What the runtime does inside a replacement request. It answers one by
+   * tearing the lanes down, and one already answered by doing nothing.
+   */
+  setReplacementReaction(reaction: (() => void) | null): void;
 }
 
 /**
@@ -231,6 +236,7 @@ function createLanesRig(
   let laneUnsupportedCount = 0;
   let authorityEpoch = initialAuthorityEpoch;
   let roomEventReaction: (() => void) | null = null;
+  let replacementReaction: (() => void) | null = null;
   const lanes = createEpicArtifactBodyLanes({
     epicId: "epic-1",
     environment: createRendererRuntimeEnvironment(),
@@ -245,6 +251,7 @@ function createLanesRig(
     },
     onReplacementRequested: (reason) => {
       replacementReasons.push(reason);
+      replacementReaction?.();
     },
     onLaneUnsupported: () => {
       laneUnsupportedCount += 1;
@@ -261,6 +268,9 @@ function createLanesRig(
     },
     setRoomEventReaction: (reaction) => {
       roomEventReaction = reaction;
+    },
+    setReplacementReaction: (reaction) => {
+      replacementReaction = reaction;
     },
   };
 }
@@ -525,45 +535,66 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
     expect(outcome.kind).not.toBe("queued");
   });
 
-  it("(h) a stale-authority-epoch unavailable frame requests a replacement and emits no room event; a bodyUnavailable frame does the opposite", () => {
-    const rig = createLanesRig("epoch-1", null);
-    rig.lanes.ensureAttached("art-1");
-    const client = requireAt(rig.artifacts.clients, 0);
-    const baselineRoomEvents = rig.roomEvents.length;
-    expect(rig.roomEvents).toEqual([
-      {
-        kind: "room-body-attachment",
-        artifactRoomId: "art-1",
-        state: "pending",
-      },
-    ]);
-
-    client.callbacks.onUnavailable(
+  function refuseAsStale(rig: LanesRig): void {
+    requireAt(rig.artifacts.clients, 0).callbacks.onUnavailable(
       buildUnavailableFrame({
-        authorityEpoch: "epoch-1",
+        authorityEpoch: "epoch-2",
         artifactId: "art-1",
         code: "staleAuthorityEpoch",
         terminal: true,
       }),
     );
+  }
 
-    // The client's whole epic view is void - not a per-body availability
-    // state - so no room event may leak through for it.
-    expect(rig.roomEvents).toHaveLength(baselineRoomEvents);
-    expect(rig.roomEvents[0]).toEqual({
-      kind: "room-body-attachment",
-      artifactRoomId: "art-1",
-      state: "pending",
-    });
-    expect(rig.replacementReasons.length).toBeGreaterThan(0);
-    expect(
-      rig.replacementReasons.every(
-        (reason) => reason === "authority-epoch-changed",
-      ),
-    ).toBe(true);
-    const replacementCountAfterStaleEpoch = rig.replacementReasons.length;
+  function attachmentEvent(state: "reset" | "released"): EpicRoomEvent {
+    return { kind: "room-body-attachment", artifactRoomId: "art-1", state };
+  }
 
-    client.callbacks.onUnavailable(
+  it("(h) a stale-authority-epoch frame asks for one replacement, and says nothing of the body beyond its teardown", () => {
+    const rig = createLanesRig("epoch-1", null);
+    rig.lanes.ensureAttached("art-1");
+    rig.setReplacementReaction(() => rig.lanes.detachAll("superseded"));
+    const before = rig.roomEvents.length;
+
+    refuseAsStale(rig);
+
+    expect(rig.replacementReasons).toEqual(["authority-epoch-changed"]);
+    expect(rig.roomEvents.slice(before)).toEqual([attachmentEvent("reset")]);
+    // Not marked refused: the rebuilt replica's epoch dials it again.
+    rig.lanes.syncToAuthorityEpoch();
+    expect(rig.artifacts.clients).toHaveLength(2);
+  });
+
+  it("(h) a body still open after the replacement request ends as released until the status stream reconnects", () => {
+    const rig = createLanesRig("epoch-1", null);
+    rig.lanes.ensureAttached("art-1");
+    // The runtime has synced this epoch and seen the stream open by now.
+    rig.lanes.syncToAuthorityEpoch();
+    rig.lanes.noteTransportStatus("open");
+    const before = rig.roomEvents.length;
+
+    refuseAsStale(rig);
+
+    expect(rig.replacementReasons).toEqual(["authority-epoch-changed"]);
+    expect(rig.roomEvents.slice(before)).toEqual([
+      attachmentEvent("reset"),
+      attachmentEvent("released"),
+    ]);
+    expect(requireAt(rig.artifacts.clients, 0).closeCount()).toBe(1);
+    rig.lanes.syncToAuthorityEpoch();
+    expect(rig.artifacts.clients).toHaveLength(1);
+
+    rig.lanes.noteTransportStatus("reconnecting");
+    rig.lanes.noteTransportStatus("open");
+    expect(rig.artifacts.clients).toHaveLength(2);
+  });
+
+  it("(h) a bodyUnavailable frame is a room event and asks for no replacement", () => {
+    const rig = createLanesRig("epoch-1", null);
+    rig.lanes.ensureAttached("art-1");
+    const before = rig.roomEvents.length;
+
+    requireAt(rig.artifacts.clients, 0).callbacks.onUnavailable(
       buildUnavailableFrame({
         authorityEpoch: "epoch-1",
         artifactId: "art-1",
@@ -572,10 +603,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
       }),
     );
 
-    // The opposite outcome: a room-level availability event, and no
-    // additional replacement request beyond what the first frame already
-    // produced.
-    expect(rig.roomEvents.slice(baselineRoomEvents)).toEqual([
+    expect(rig.roomEvents.slice(before)).toEqual([
       {
         kind: "room-availability",
         artifactRoomId: "art-1",
@@ -588,9 +616,7 @@ describe("createEpicArtifactBodyLanes - demand-tracked artifact body lanes", () 
         state: "pending",
       },
     ]);
-    expect(rig.replacementReasons).toHaveLength(
-      replacementCountAfterStaleEpoch,
-    );
+    expect(rig.replacementReasons).toEqual([]);
   });
 
   it("(i) two demands, one release keeps the stream open; the second release closes it", () => {

@@ -79,7 +79,7 @@ import {
 } from "./connector-reach";
 import { McpToolReads } from "./connector-tool-reads";
 import { ConnectorToolsPanel } from "./connector-tools-panel";
-import { DiffersOnLink } from "./environment-host-controls";
+import { ConnectorHostsMenu } from "./hosts-differ-menu";
 import type {
   ConnectorDifference,
   EnvironmentOverrideHost,
@@ -190,7 +190,9 @@ function connectedLine(
 ): string {
   const jiraBots = jiraBotsOf(service);
   if (jiraBots !== undefined && jiraBots.count > 0)
-    return COPY.jiraConnected(jiraBots.siteUrls);
+    return service?.tools?.status === "connected"
+      ? COPY.jiraAndToolsConnected(jiraBots.siteUrls)
+      : COPY.jiraConnected(jiraBots.siteUrls);
   return COPY.connected(connectorShownAccount(service) ?? address);
 }
 
@@ -796,17 +798,10 @@ function RowFrame(
         actions={
           <>
             {difference === undefined ? null : (
-              <DiffersOnLink
+              <ConnectorHostsMenu
                 hosts={page.overrideHosts}
-                diffingHostIds={[...difference.keys()]}
-                filteredProviderTargets={difference}
-                tab="providers"
-                providerId={null}
-                segment="connectors"
-                focusKey={toolsServer?.serverId ?? null}
-                returnTo={{ section: "mcp-servers", label: COPY.title }}
-                hostFilterLabel={name}
-                className={undefined}
+                targets={difference}
+                name={name}
               />
             )}
             <ConnectorBotsButton

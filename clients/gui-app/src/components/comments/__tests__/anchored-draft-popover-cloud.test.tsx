@@ -2,10 +2,20 @@
 // over the REAL `useArtboardEdit`, with one real `HostClient` and a recording
 // transport: a comment on an element with an id saves to the pool, and one on
 // an element with no id has the pool write an id into its source first.
-import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
+import {
+  CanvasFrameRegistry,
+  type CanvasSelectionFrame,
+} from "@/components/canvas-artifact/canvas-frame-registry";
+import type { CanvasSelection } from "@/components/canvas-artifact/canvas-selection-store";
 import { appLogger } from "@/lib/logger";
+import { SAVE_COMMENT_FAILED } from "@/lib/comments/pending-comment-text";
+import { canvasSourceAuthority } from "@/lib/query-keys/canvas-query-keys";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
-import { createKeyedLostAnswerHost } from "@/lib/host/test-support/keyed-lost-answer-host";
+import {
+  createKeyedLostAnswerHost,
+  type AnswerFate,
+  type KeyedLostAnswerHost,
+} from "@/lib/host/test-support/keyed-lost-answer-host";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -32,7 +42,20 @@ import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { createHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { poolEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  MockHostMessenger,
+  type MockHandlerMap,
+} from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import {
+  HostRpcError,
+  HostTransportFailureError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { responseTimeoutMessage } from "@traycer-clients/shared/host-transport/transport-config";
+import {
+  markMayHaveReachedHost,
+  markTargetAnswer,
+} from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -40,6 +63,9 @@ import {
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import { epicEditArtboardV10 } from "@traycer/protocol/host/epic/artboard-edit";
 import { epicCreateCommentThreadV12 } from "@traycer/protocol/host/epic/contracts";
+import type { CreateCommentThreadResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import type { RpcErrorCode } from "@traycer/protocol/framework/versioned-rpc-types";
+import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import {
   BOARD_PATH,
   quotedSelection,
@@ -65,6 +91,7 @@ import {
 import {
   composerEditorAt,
   typeIntoEditor,
+  UNANSWERED_SAVE_QUESTION,
 } from "./comment-submit-test-support";
 import { createPageCloud, newCloudPage } from "./page-cloud-test-support";
 import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
@@ -94,7 +121,7 @@ vi.mock("@/components/ui/agent-spinning-dots", () => ({
 }));
 
 let messenger: MockHostMessenger<HostRpcRegistry>;
-let poolClient: HostClient<HostRpcRegistry>;
+let boxClient: HostClient<HostRpcRegistry>;
 const onClosed = vi.fn<() => void>();
 
 function storeDraft(overrides: Partial<AnchoredCommentDraft>): void {
@@ -135,7 +162,7 @@ function popover(captureFrameDocument: (path: string) => () => boolean) {
         epicId={EPIC_ID}
         artifactId={ARTIFACT_ID}
         tileId={TILE_ID}
-        hostClient={poolClient}
+        hostClient={boxClient}
         // The page commented on, in these trees, is what carries `data-page`.
         isOnPage={(target) => target.closest("[data-page]") !== null}
         onCreated={() => undefined}
@@ -201,8 +228,8 @@ beforeEach(() => {
   spine.setRequestContext(
     createRequestContextFixture({ origin: "renderer", bearerToken: "tok-1" }),
   );
-  poolClient = spine.createRequesterForHostId(POOL_HOST_ID);
-  mocks.taskClient = poolClient;
+  boxClient = spine.createRequesterForHostId(POOL_HOST_ID);
+  mocks.taskClient = boxClient;
   useAnchoredDraftStore.setState({ byEpicId: {} });
   useAuthStore
     .getState()
@@ -242,8 +269,8 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
       })),
     }));
     onTestFinished(() => host.dispose());
-    poolClient = host.requester;
-    mocks.taskClient = poolClient;
+    boxClient = host.requester;
+    mocks.taskClient = boxClient;
     host.fates.push("dropped-ambiguous");
     const bridge = realBridge();
     onTestFinished(disposeBridges);
@@ -325,33 +352,37 @@ describe("a comment on a canvas tile on Traycer cloud", () => {
   });
 });
 
-it("stops a declined middle press on the page too, and only that one", async () => {
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-  onTestFinished(() => confirm.mockRestore());
-  const acted = vi.fn();
-  render(
-    <p data-page onAuxClick={acted}>
-      Page words
-    </p>,
-  );
-  storeDraft({});
-  render(popover(() => () => true));
-  typeIntoEditor(composerEditorAt(0), "Needs attention");
-  const middlePress = () =>
-    userEvent.pointer({
-      keys: "[MouseMiddle]",
-      target: screen.getByText("Page words"),
-    });
+// The other buttons move the page or open a menu: neither is a wish to leave.
+it.each([
+  { press: "middle", keys: "[MouseMiddle]" },
+  { press: "right", keys: "[MouseRight]" },
+])(
+  "asks nothing at a $press press on the page, which acts, and leaves the box and its words",
+  async ({ keys }) => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    onTestFinished(() => confirm.mockRestore());
+    const acted = vi.fn();
+    render(
+      <p data-page onAuxClick={acted}>
+        Page words
+      </p>,
+    );
+    storeDraft({});
+    render(popover(() => () => true));
+    const press = () =>
+      userEvent.pointer({ keys, target: screen.getByText("Page words") });
 
-  await middlePress();
-  expect(confirm).toHaveBeenCalledOnce();
-  expect(acted).not.toHaveBeenCalled();
-  expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    // With nothing typed too, where a left press would close the box.
+    await press();
+    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeDefined();
+    typeIntoEditor(composerEditorAt(0), "Needs attention");
+    await press();
 
-  confirm.mockReturnValue(true);
-  await middlePress();
-  expect(acted).toHaveBeenCalledOnce();
-});
+    expect(acted).toHaveBeenCalledTimes(2);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(composerEditorAt(0).getText()).toBe("Needs attention");
+  },
+);
 
 it("leaves a click elsewhere alone, and asks nothing, while the comment is being saved", async () => {
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
@@ -491,6 +522,17 @@ it("closes an empty box at a press off the page", async () => {
 
 /** Opens a comment on the paragraph at `marker`, as a pick in the page does. */
 async function pick(marker: number, tid: string | null): Promise<void> {
+  await openOn(textSelection(null, { tid, marker }), {
+    adoptedText: null,
+    source: null,
+  });
+}
+
+/** Opens a comment on `picked` in the page as it is stored now. */
+async function openOn(
+  picked: CanvasSelection,
+  board: Pick<CanvasSelectionFrame, "adoptedText" | "source">,
+): Promise<void> {
   const bridge = realBridge();
   vi.spyOn(bridge, "describeElement").mockResolvedValue(null);
   await act(() =>
@@ -499,12 +541,12 @@ async function pick(marker: number, tid: string | null): Promise<void> {
       tileId: TILE_ID,
       artifactType: "html",
       selection: {
-        ...textSelection(null, { tid, marker }),
+        ...picked,
         artifactId: ARTIFACT_ID,
         servedSha256: page.sha256,
       },
       bridge,
-      board: { adoptedText: null, source: null },
+      board,
       registry: new CanvasFrameRegistry(),
       queryClient: new QueryClient(),
       isCurrent: () => true,
@@ -525,8 +567,8 @@ function cloudThatShowsThePageFirst(afterWrite: () => void) {
     afterWrite();
   });
   onTestFinished(() => host.dispose());
-  poolClient = host.requester;
-  mocks.taskClient = poolClient;
+  boxClient = host.requester;
+  mocks.taskClient = boxClient;
   return { fates: host.fates, saved };
 }
 
@@ -544,6 +586,40 @@ const pressSettled = () =>
   );
 const SELECT_AGAIN =
   "The page changed. Select the element again. Your text is kept.";
+
+/** What the provider writes once the page no longer has the element. */
+function pageSaysElementLost(): void {
+  const { byEpicId, updateDraft } = useAnchoredDraftStore.getState();
+  const draft = byEpicId[EPIC_ID];
+  if (draft === undefined) throw new Error("no comment box is open");
+  updateDraft(EPIC_ID, draft.draftId, { elementLost: "page" });
+}
+
+/** Takes the last `typed` back out of the box, as it was before. */
+function erase(typed: string): void {
+  act(() => {
+    const editor = composerEditorAt(0);
+    const { to } = editor.state.selection;
+    editor.commands.deleteRange({ from: to - typed.length, to });
+  });
+}
+
+/** Takes all the words back out of the box. */
+function emptyTheBox(): void {
+  act(() => {
+    composerEditorAt(0).commands.clearContent(true);
+  });
+  expect(composerEditorAt(0).getText()).toBe("");
+}
+
+/** Sends the draft, the thread made and the answer to that lost. */
+async function sendAndLoseTheAnswer(
+  saved: readonly (string | null)[],
+): Promise<void> {
+  renderPopover(captureLoads);
+  await waitFor(() => expect(saved).toHaveLength(1));
+  await pressSettled();
+}
 
 describe("a comment on a page that loads again before Traycer cloud answers", () => {
   beforeEach(async () => {
@@ -686,6 +762,8 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
   ])(
     "is saved once when the saving lost its answer, the element is selected before the page shows its id, and $then",
     async ({ second, refused }) => {
+      const confirm = vi.spyOn(window, "confirm");
+      onTestFinished(() => confirm.mockRestore());
       const shown = page.sha256;
       const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
       fates.push("answered", "answered", "dropped-ambiguous");
@@ -704,8 +782,219 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
 
       await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
       expect(saved).toEqual(["written-1"]);
+      expect(confirm).not.toHaveBeenCalled();
     },
   );
+
+  it("asks before words selected in the element take a comment whose answer was lost", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    onTestFinished(() => confirm.mockRestore());
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "answered", "dropped-ambiguous");
+    await sendAndLoseTheAnswer(saved);
+
+    await openOn(
+      quotedSelection("Hello big world", 6, 9, {
+        tid: "written-1",
+        marker: 12,
+      }),
+      {
+        adoptedText: {
+          sha256: page.sha256,
+          authority: canvasSourceAuthority(null),
+          text: "<p>Hello big world</p>",
+        },
+        source: null,
+      },
+    );
+
+    expect(confirm).toHaveBeenCalledOnce();
+    pressComment();
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1"]);
+  });
+
+  // The host answers a key it knows with what it saved under it, so changed
+  // words sent under the first one would be lost.
+  it("sends words changed after a lost answer as a comment of their own, and ends the draft with no question", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    onTestFinished(() => confirm.mockRestore());
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "answered", "dropped-ambiguous");
+    await sendAndLoseTheAnswer(saved);
+
+    typeIntoEditor(composerEditorAt(0), " now");
+    pressComment();
+
+    await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+    expect(saved).toEqual(["written-1", "written-1"]);
+    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeUndefined();
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  // Words changed after the send do not undo it, and as they were they are the
+  // same comment.
+  it.each([
+    { where: "with the element in place", isLost: false },
+    { where: "with the element lost", isLost: true },
+  ])(
+    "asks before another element takes words changed after a lost answer, and saves them once as they were, $where",
+    async ({ isLost }) => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      onTestFinished(() => confirm.mockRestore());
+      const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+      fates.push("answered", "answered", "dropped-ambiguous");
+      await sendAndLoseTheAnswer(saved);
+      typeIntoEditor(composerEditorAt(0), " now");
+      if (isLost) pageSaysElementLost();
+
+      await pick(40, "other");
+
+      expect(confirm).toHaveBeenCalledOnce();
+      expect(composerEditorAt(0).getText()).toBe("Needs attention now");
+      erase(" now");
+      pressComment();
+      await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+      expect(saved).toEqual(["written-1"]);
+    },
+  );
+
+  // Nothing was sent. Only the page's word that the element is lost gives the
+  // words to whatever stands at its place on a page someone else changed.
+  it.each([
+    { then: "asks", isLost: false, asked: 1, on: "0" },
+    {
+      then: "takes the words with no question",
+      isLost: true,
+      asked: 0,
+      on: "e",
+    },
+  ])(
+    "$then at a pick of the same place, unsent, on a changed page",
+    async ({ isLost, asked, on }) => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      onTestFinished(() => confirm.mockRestore());
+      render(popover(captureLoads));
+      typeIntoEditor(composerEditorAt(0), "Needs attention");
+      page.sha256 = "e".repeat(64);
+      if (isLost) pageSaysElementLost();
+
+      await pick(12, null);
+
+      expect(confirm).toHaveBeenCalledTimes(asked);
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.selection
+          ?.servedSha256,
+      ).toBe(on.repeat(64));
+      expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    },
+  );
+
+  // Any wording sent may be saved, its answer lost. So each keeps its key,
+  // whatever is done with the box until it is sent again.
+  it.each([
+    {
+      after: "changed words were sent and lost too",
+      // One for the first words and one for the changed.
+      threads: 2,
+      between: async (
+        fates: AnswerFate[],
+        saved: readonly (string | null)[],
+      ) => {
+        typeIntoEditor(composerEditorAt(0), " now");
+        fates.push("dropped-ambiguous");
+        pressComment();
+        await waitFor(() => expect(saved).toHaveLength(2));
+        await pressSettled();
+        erase(" now");
+      },
+    },
+    {
+      after: "the box was emptied and they were typed again",
+      threads: 1,
+      between: () => {
+        emptyTheBox();
+        typeIntoEditor(composerEditorAt(0), "Needs attention");
+        return Promise.resolve();
+      },
+    },
+  ])(
+    "sends the first words as the same comment after $after",
+    async ({ between, threads }) => {
+      const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+      fates.push("answered", "answered", "dropped-ambiguous");
+      await sendAndLoseTheAnswer(saved);
+      await between(fates, saved);
+
+      pressComment();
+
+      await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+      expect(saved).toHaveLength(threads);
+    },
+  );
+
+  // The box holds the keys of what was sent with its text cleared too, and
+  // without them the same words would make a second thread.
+  it.each([
+    { box: "on screen", answer: "Cancel", saves: ["written-1"] },
+    { box: "on screen", answer: "OK", saves: ["written-1", "written-1"] },
+    { box: "off screen", answer: "Cancel", saves: ["written-1"] },
+  ])(
+    "asks before a pick of its relabelled element takes the emptied box $box, and after $answer has $saves.length of the same words saved",
+    async ({ box, answer, saves }) => {
+      const confirm = vi
+        .spyOn(window, "confirm")
+        .mockReturnValue(answer === "OK");
+      onTestFinished(() => confirm.mockRestore());
+      const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+      fates.push("answered", "answered", "dropped-ambiguous");
+      await sendAndLoseTheAnswer(saved);
+      emptyTheBox();
+      if (box === "off screen") cleanup();
+
+      await openOn(
+        textSelection(null, {
+          tid: "written-1",
+          marker: 12,
+          textPreview: "Hello again",
+        }),
+        { adoptedText: null, source: null },
+      );
+
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(UNANSWERED_SAVE_QUESTION);
+      if (box === "off screen") render(popover(captureLoads));
+      typeIntoEditor(composerEditorAt(0), "Needs attention");
+      pressComment();
+      await waitFor(() =>
+        expect(
+          useAnchoredDraftStore.getState().byEpicId[EPIC_ID],
+        ).toBeUndefined(),
+      );
+      expect(saved).toEqual(saves);
+    },
+  );
+
+  it("stays at a press off the page with the box emptied after a lost answer, and asks at one on it", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    onTestFinished(() => confirm.mockRestore());
+    const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
+    fates.push("answered", "answered", "dropped-ambiguous");
+    render(
+      <>
+        <p data-page>Page words</p>
+        <button type="button">Elsewhere</button>
+      </>,
+    );
+    await sendAndLoseTheAnswer(saved);
+    emptyTheBox();
+
+    await userEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(useAnchoredDraftStore.getState().byEpicId[EPIC_ID]).toBeDefined();
+    await userEvent.click(screen.getByText("Page words"));
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(UNANSWERED_SAVE_QUESTION);
+  });
 
   it("writes a new id when the same place is selected on a changed page", async () => {
     const { fates, saved } = cloudThatShowsThePageFirst(() => undefined);
@@ -715,6 +1004,7 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
     await pressSettled();
 
     page.sha256 = "e".repeat(64);
+    pageSaysElementLost();
     await pick(12, null);
     expect(composerEditorAt(0).getText()).toBe("Needs attention");
     pressComment();
@@ -764,4 +1054,304 @@ describe("a comment on a page that loads again before Traycer cloud answers", ()
     expect(saved).toEqual(["written-1"]);
     expect(page.writes).toBe(1);
   });
+});
+
+/** A save the cloud never answered, so it may have gone through. */
+function neverAnswered(): never {
+  throw new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: "The connection dropped after the request was sent.",
+    requestId: "never-answered",
+    method: "epic.createCommentThread",
+    fatalDetails: null,
+  });
+}
+
+/** A save the host answered with a no, under `code`. */
+function refusedAs(
+  code: RpcErrorCode,
+  fatalDetails: FatalErrorDetails | null,
+): () => never {
+  return () => {
+    const error = new HostRpcError({
+      code,
+      message: "The host turned the save away.",
+      requestId: "refused",
+      method: "epic.createCommentThread",
+      fatalDetails,
+    });
+    markTargetAnswer(error);
+    throw error;
+  };
+}
+
+/** A no to the comment itself, which the same words would get every time. */
+const refused = refusedAs("E_INVALID_ARGUMENT", null);
+
+/** A computer that could not check the sign-in just now, and says to ask again. */
+const signInUnchecked = refusedAs("UNAUTHORIZED", {
+  code: "UNAUTHORIZED",
+  reason: "The sign-in could not be checked.",
+  incompatibleMethods: null,
+  upgradeGuidance: null,
+  retryable: true,
+});
+
+const SAVED = { threadId: "thread-1", commentId: "comment-1" };
+
+/** What the cloud does with every save from here on. */
+function cloudMeetsASaveWith(
+  save: NonNullable<
+    MockHandlerMap<HostRpcRegistry>["epic.createCommentThread"]
+  >,
+): void {
+  messenger.setHandlers({
+    "epic.listCollaborators": () => ({
+      collaborators: [],
+      collaboratorsAvailable: true,
+    }),
+    "epic.createCommentThread": save,
+  });
+}
+
+/** Moves the task to a computer that meets each save with `save`. */
+function moveTheTaskToAComputer(
+  save: () => CreateCommentThreadResponse,
+): KeyedLostAnswerHost {
+  const computer = createKeyedLostAnswerHost("local", (keyed) => ({
+    "epic.listCollaborators": () => ({
+      collaborators: [],
+      collaboratorsAvailable: true,
+    }),
+    "epic.createCommentThread": keyed("epic.createCommentThread", save),
+  }));
+  onTestFinished(() => computer.dispose());
+  recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {
+    "epic.createCommentThread": epicCreateCommentThreadV12.schemaVersion,
+  });
+  boxClient = computer.requester;
+  mocks.taskClient = computer.requester;
+  return computer;
+}
+
+/** A save a computer did not answer in time. */
+function timesOut(): never {
+  const error = new HostTransportFailureError({
+    code: "RPC_ERROR",
+    message: responseTimeoutMessage(30_000),
+    requestId: "timed-out",
+    method: "epic.createCommentThread",
+    fatalDetails: null,
+  });
+  markMayHaveReachedHost(error);
+  throw error;
+}
+
+/** The connection closed over the access, with the save not answered. */
+function closedOverTheAccess(): never {
+  throw new HostRpcError({
+    code: "FORBIDDEN",
+    message: "Access to this task was removed.",
+    requestId: "closed",
+    method: "epic.createCommentThread",
+    fatalDetails: {
+      code: "FORBIDDEN",
+      reason: "Access to this task was removed.",
+      incompatibleMethods: null,
+      upgradeGuidance: null,
+    },
+  });
+}
+
+describe("a comment whose send failed", () => {
+  /** Words on an element that has an id, sent from beside its page. */
+  function sendFromBesideThePage(): void {
+    storeDraft({
+      anchor: {
+        kind: "element",
+        artboard: BOARD_PATH,
+        elementId: "t",
+        label: "p",
+      },
+    });
+    render(<p data-page>Page words</p>);
+    renderPopover(() => () => true);
+  }
+
+  /** A press on the page closes a box that has nothing to lose. */
+  async function emptyTheBoxAndPressThePage(): Promise<void> {
+    emptyTheBox();
+    await userEvent.click(screen.getByText("Page words"));
+  }
+
+  const box = () => screen.queryByRole("dialog", { name: "New comment" });
+
+  // Only a send that never left, or a refusal from the host, proves that
+  // nothing was saved.
+  it.each([
+    {
+      failed: "the cloud refused",
+      arrange: () => cloudMeetsASaveWith(refused),
+      asked: [],
+    },
+    {
+      failed: "it never left",
+      arrange: () => boxClient.getRequestContext()?.credentials.release(),
+      asked: [],
+    },
+    {
+      failed: "a computer did not answer in time",
+      arrange: () => moveTheTaskToAComputer(timesOut),
+      asked: [[UNANSWERED_SAVE_QUESTION]],
+    },
+    {
+      failed: "a computer closed the connection over the access",
+      arrange: () => moveTheTaskToAComputer(closedOverTheAccess),
+      asked: [[UNANSWERED_SAVE_QUESTION]],
+    },
+  ])(
+    "asks $asked.length times at a press on the page with the box emptied, after $failed",
+    async ({ arrange, asked }) => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      onTestFinished(() => confirm.mockRestore());
+      arrange();
+      sendFromBesideThePage();
+      await screen.findByRole("alert");
+      await pressSettled();
+
+      await emptyTheBoxAndPressThePage();
+
+      expect(confirm.mock.calls).toEqual(asked);
+      expect(box() !== null).toBe(asked.length > 0);
+    },
+  );
+
+  // The transport's own message tells a reader nothing. A refusal the app knows
+  // has a sentence of its own.
+  it.each([
+    {
+      failed: "a computer did not answer in time",
+      arrange: () => moveTheTaskToAComputer(timesOut),
+      says: SAVE_COMMENT_FAILED,
+    },
+    {
+      failed: "the cloud had no room for another comment",
+      arrange: () =>
+        cloudMeetsASaveWith(refusedAs("E_COMMENT_ARTIFACT_FULL", null)),
+      says: "This artifact has no room for more comments.",
+    },
+  ])(
+    "keeps the words and says what a reader can act on, after $failed",
+    async ({ arrange, says }) => {
+      arrange();
+      sendFromBesideThePage();
+
+      expect((await screen.findByRole("alert")).textContent).toBe(says);
+      expect(composerEditorAt(0).getText()).toBe("Needs attention");
+    },
+  );
+
+  // A computer can answer with a plain error after passing the write on.
+  it.each(["RPC_ERROR", "E_HOST_REQUEST_OUTCOME_UNKNOWN"] as const)(
+    "sends the same words under the same key after a computer answered %s",
+    async (code) => {
+      const save = vi
+        .fn<() => CreateCommentThreadResponse>(() => SAVED)
+        .mockImplementationOnce(refusedAs(code, null));
+      const computer = moveTheTaskToAComputer(save);
+      sendFromBesideThePage();
+      await screen.findByRole("alert");
+      await pressSettled();
+
+      pressComment();
+      await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+
+      const [first, second] = computer.arrivals;
+      expect(first.key).not.toBeNull();
+      expect(second.key).toBe(first.key);
+    },
+  );
+
+  /** A send the cloud never answers, the same words sent again, the box emptied. */
+  async function loseASendAndTryAgain(arrange: () => void): Promise<void> {
+    cloudMeetsASaveWith(neverAnswered);
+    sendFromBesideThePage();
+    await waitFor(() => expect(sentMethods()).toHaveLength(1));
+    await pressSettled();
+    arrange();
+    pressComment();
+    await screen.findByRole("alert");
+    await pressSettled();
+    emptyTheBox();
+  }
+
+  // A later send of the same words does not speak for the first one, whatever
+  // it meets.
+  it.each([
+    {
+      again: "refused",
+      arrange: () => cloudMeetsASaveWith(refused),
+    },
+    {
+      again: "not sent",
+      // The client itself refuses it, before anything leaves.
+      arrange: () => boxClient.getRequestContext()?.credentials.release(),
+    },
+    {
+      again: "refused the access",
+      arrange: () => cloudMeetsASaveWith(refusedAs("FORBIDDEN", null)),
+    },
+    {
+      again: "answered that this write had not started",
+      arrange: () =>
+        cloudMeetsASaveWith(refusedAs("E_WRITE_NOT_STARTED", null)),
+    },
+    {
+      again: "turned away with the sign-in unchecked",
+      arrange: () => cloudMeetsASaveWith(signInUnchecked),
+    },
+  ])(
+    "asks with the box emptied, after a send with no answer was tried again and $again",
+    async ({ arrange }) => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      onTestFinished(() => confirm.mockRestore());
+      await loseASendAndTryAgain(arrange);
+      expect(
+        useAnchoredDraftStore.getState().byEpicId[EPIC_ID]?.submissions,
+      ).toHaveLength(1);
+
+      await userEvent.click(screen.getByText("Page words"));
+
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(UNANSWERED_SAVE_QUESTION);
+      expect(box()).not.toBeNull();
+    },
+  );
+
+  it.each([
+    { again: "with the sign-in ended", code: "UNAUTHORIZED" },
+    { again: "with the task read-only", code: "E_EPIC_READ_ONLY" },
+  ] as const)(
+    "asks before a pick elsewhere takes the emptied box, and saves the words typed again under the first key, after a resend $again",
+    async ({ code }) => {
+      onTestFinished(disposeBridges);
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      onTestFinished(() => confirm.mockRestore());
+      await loseASendAndTryAgain(() =>
+        cloudMeetsASaveWith(refusedAs(code, null)),
+      );
+
+      await pick(40, "other");
+
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(UNANSWERED_SAVE_QUESTION);
+      cloudMeetsASaveWith(() => SAVED);
+      typeIntoEditor(composerEditorAt(0), "Needs attention");
+      pressComment();
+      await waitFor(() => expect(onClosed).toHaveBeenCalledOnce());
+      const [first, ...later] = messenger.calls
+        .filter((call) => call.method === "epic.createCommentThread")
+        .map((call) => call.idempotencyKey);
+      expect(first).not.toBeNull();
+      expect(later).toEqual([first, first]);
+    },
+  );
 });

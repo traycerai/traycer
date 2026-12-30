@@ -484,6 +484,37 @@ describe("<SelectedRepoChanges /> module groups", () => {
     expect(screen.queryByTestId("git-diff-empty-refresh")).toBeNull();
   });
 
+  it("keeps the focused search field through a debounced multi-module no-match result", () => {
+    vi.useFakeTimers();
+    renderChanges({
+      snapshot: snapshotResult(
+        response({
+          files: [file("src/app.ts", null), file("traycer", normalPointer)],
+          submodules: [changeset({ files: [file("src/index.ts", null)] })],
+        }),
+      ),
+    });
+    const search = screen.getByRole("textbox", {
+      name: "Filter submodules and files",
+    });
+    search.focus();
+    fireEvent.change(search, { target: { value: "no-such-path" } });
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(screen.getByTestId("git-no-matching-files")).toBeDefined();
+
+    const replacement = screen.getByRole("textbox", {
+      name: "Filter submodules and files",
+    });
+    expect(replacement).toBe(document.activeElement);
+    fireEvent.change(replacement, { target: { value: "src" } });
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(replacement).toBe(document.activeElement);
+  });
+
   it("turns an unmatched dirty gitlink into an unavailable module group", async () => {
     renderChanges({
       snapshot: snapshotResult(

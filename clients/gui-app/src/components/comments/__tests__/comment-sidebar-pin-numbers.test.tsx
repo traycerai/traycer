@@ -76,6 +76,7 @@ function renderSidebar(
         laneDroppedAt={null}
         commentRoomAvailability={{ kind: "available" }}
         anchorPositions={{ positions: anchorPositions }}
+        anchorsRead
         currentUserId="user-1"
         canModerate={false}
         onActivateThread={() => undefined}

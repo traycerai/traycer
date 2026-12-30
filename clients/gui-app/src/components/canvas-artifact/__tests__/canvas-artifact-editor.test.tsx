@@ -1718,6 +1718,19 @@ describe("CanvasArtifactEditor placing items", () => {
     );
   }
 
+  it("keeps the shape shortcut in the toolbar slot after returning to Select", () => {
+    const { store } = mountEditorWithEvents(canvasFrameEvents({}));
+    const canvas = screen.getByLabelText("Canvas");
+    fireEvent.keyDown(canvas, { code: "KeyO" });
+    drawWith("oval");
+    expect(noteTypes(store)).toContain("oval");
+    fireEvent.keyDown(canvas, { code: "KeyV" });
+    expect(pressed("Select (V)")).toBe("true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Oval (O)" }));
+    expect(pressed("Oval (O)")).toBe("true");
+  });
+
   it("goes back to Select once a shape is placed, and selects it", () => {
     const onBoardSelect = vi.fn();
     const { store } = mountEditorWithEvents(
@@ -1992,10 +2005,14 @@ describe("CanvasArtifactEditor revealing a canvas point", () => {
     let revealed = false;
     act(() => {
       revealed =
-        view?.revealCanvasPin("page-1", {
-          box: { x: 120, y: 80 },
-          stacked: 0,
-        }) ?? false;
+        view?.revealCanvasPin(
+          "page-1",
+          {
+            box: { x: 120, y: 80 },
+            stacked: 0,
+          },
+          null,
+        ) ?? false;
     });
 
     expect(revealed).toBe(true);

@@ -144,7 +144,7 @@ function SwitcherSimulatorRow(props: {
     (state) => state.servingPeer?.kind === "pool",
   );
   const unavailable = usePoolComputerUnavailable(row.hostId);
-  const watchDisabled = onPool && (unavailable || offline);
+  const watchDisabled = offline || (onPool && unavailable);
   const onSelect = useCallback(() => {
     if (row.kind !== "live") return;
     const blocked =
@@ -158,7 +158,7 @@ function SwitcherSimulatorRow(props: {
   if (row.kind === "pending")
     return (
       <SwitcherListRow
-        disabled={false}
+        disabled
         icon={icon}
         label={row.name}
         secondaryLabel={row.attaching ? "Opening" : "Booting"}
@@ -179,7 +179,7 @@ function SwitcherSimulatorRow(props: {
   if (row.kind === "ended")
     return (
       <SwitcherListRow
-        disabled={false}
+        disabled
         icon={icon}
         label={row.name}
         secondaryLabel={simulatorSessionEndedLabel(row.reason)}

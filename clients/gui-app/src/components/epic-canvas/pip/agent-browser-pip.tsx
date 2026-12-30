@@ -59,8 +59,6 @@ import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/bro
 import type { EpicPipGeometry } from "@/stores/epics/canvas/types";
 import { hostNameFromLabel } from "@/hooks/agent/use-host-reachability";
 
-const PIP_DRAG_CLICK_SLOP_PX = 4;
-
 export function AgentBrowserPip(props: {
   readonly epicId: string;
   readonly viewTabId: string;
@@ -146,7 +144,6 @@ function AgentBrowserPipSurface(props: {
   );
   const rootRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<PipPointerSession | null>(null);
-  const dragMovedRef = useRef(false);
 
   useEffect(() => {
     const onResize = (): void => {
@@ -200,7 +197,6 @@ function AgentBrowserPipSurface(props: {
       }
       event.preventDefault();
       event.stopPropagation();
-      dragMovedRef.current = false;
       dragRef.current = {
         pointerId: event.pointerId,
         mode,
@@ -219,12 +215,6 @@ function AgentBrowserPipSurface(props: {
       if (drag === null || drag.pointerId !== event.pointerId) return;
       const dx = event.clientX - drag.startX;
       const dy = event.clientY - drag.startY;
-      if (
-        Math.abs(dx) > PIP_DRAG_CLICK_SLOP_PX ||
-        Math.abs(dy) > PIP_DRAG_CLICK_SLOP_PX
-      ) {
-        dragMovedRef.current = true;
-      }
       applyLiveGeometry(
         drag.mode === "move"
           ? {
@@ -368,7 +358,6 @@ function AgentBrowserPipSurface(props: {
         items={props.items}
         preview={preview}
         stream={stream}
-        dragMovedRef={dragMovedRef}
         onHeaderPointerDown={(event) => handlePointerDown(event, "move")}
         onResizePointerDown={(event) => handlePointerDown(event, "resize")}
       />
@@ -401,11 +390,10 @@ function PipWindow(props: {
   readonly items: readonly BrowserSessionInfo[];
   readonly preview: PipPreview;
   readonly stream: MediaStream | null;
-  readonly dragMovedRef: { current: boolean };
   readonly onHeaderPointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
   readonly onResizePointerDown: (event: ReactPointerEvent<HTMLElement>) => void;
 }): ReactElement {
-  const { snapshot, dragMovedRef } = props;
+  const { snapshot } = props;
   const meta = usePipTargetMeta(snapshot.target, props.items);
   const openTile = useOpenPipTarget(props.viewTabId, props.items);
   const restore = (): void => {
@@ -474,13 +462,7 @@ function PipWindow(props: {
         // A web page, even one shown passively, is never the app's to swipe.
         data-history-gesture-owner=""
         className="relative min-h-0 flex-1 overflow-hidden bg-background p-0 text-left disabled:cursor-default"
-        onClick={() => {
-          if (dragMovedRef.current) {
-            dragMovedRef.current = false;
-            return;
-          }
-          restore();
-        }}
+        onClick={restore}
       >
         <PipPreviewSurface preview={props.preview} stream={props.stream} />
         <PipCaptionBadge caption={snapshot.caption} />

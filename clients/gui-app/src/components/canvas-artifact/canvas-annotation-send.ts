@@ -9,6 +9,7 @@ import {
 } from "@/lib/persist/draft-owner";
 import { insertedText } from "@/lib/comments/board-file-order";
 import { untilAborted } from "@/lib/until-aborted";
+import { rememberAttachedCommentRevision } from "@/stores/comments/attached-comment-revision-store";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import {
   attachCanvasAnnotation,
@@ -25,6 +26,9 @@ import type { CanvasSelection } from "./canvas-selection-store";
  * composer shows as a card and the agent reads as structured context. Throws
  * while the served source is still loading, since the source range is part of
  * the record for an element that has one.
+ *
+ * This device also keeps the revision it was made on, so that its card can find
+ * the element again.
  */
 export function canvasSelectionAnnotationRecord(
   scope: CanvasAnnotationScope,
@@ -42,9 +46,11 @@ export function canvasSelectionAnnotationRecord(
     (served.source?.kind === "text" ? served.source.text : null);
   if (!selection.element.generated && text === null)
     throw new Error("The artboard source is still loading. Try again.");
+  const annotationId = crypto.randomUUID();
+  rememberAttachedCommentRevision(annotationId, selection.servedSha256);
   return {
     kind: "browser-annotation",
-    annotationId: crypto.randomUUID(),
+    annotationId,
     source: {
       kind: "canvas",
       artifactId: scope.artifactId,

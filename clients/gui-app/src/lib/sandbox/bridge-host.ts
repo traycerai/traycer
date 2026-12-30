@@ -293,6 +293,8 @@ export const LOAD_TIMEOUT_MS = 15_000;
 export const PING_TIMEOUT_MS = 5_000;
 /** A page that hangs must not hold up the one that replaces it. */
 const SCROLL_POSITION_TIMEOUT_MS = 500;
+/** Nor a press on what is in it. */
+const KEEP_IN_VIEW_TIMEOUT_MS = 500;
 /**
  * A later page's ready follows its load within milliseconds. A load with no
  * ready after this long is a document without the prelude: a child
@@ -689,7 +691,7 @@ export class SandboxBridgeHost {
   }
 
   literalAncestor(
-    locator: CanvasElementLocator | { readonly selector: string },
+    locator: CanvasElementLocator,
   ): Promise<CanvasElement | null> {
     return this.canvasRequest("literal-ancestor", locator).then((result) =>
       canvasRecord(result) ? parseCanvasElement(result.element) : null,
@@ -728,13 +730,10 @@ export class SandboxBridgeHost {
   }
 
   /** `null` where the page gives no answer, which says nothing of the element. */
-  async elementPlace(
+  elementPlace(
     locator: CanvasElementLocator,
   ): Promise<CanvasElementPlace | null> {
-    const result = await this.canvasRequest("element-box", locator);
-    if (result === null) return null;
-    if (result.box === null) return "not-there";
-    return result.drawn === true ? parseCanvasBox(result.box) : "not-drawn";
+    return this.canvasRequest("element-box", locator).then(parseElementPlace);
   }
 
   /**
@@ -773,9 +772,19 @@ export class SandboxBridgeHost {
     );
   }
 
-  /** Brings an element into view only if some of it is out of it. */
-  async keepElementInView(locator: CanvasElementLocator): Promise<void> {
-    await this.canvasRequest("keep-element-in-view", locator);
+  /**
+   * Brings an element into view only if some of it is out of it, and answers
+   * with its place then. `null` where the page has not answered in time.
+   */
+  keepElementInView(
+    locator: CanvasElementLocator,
+  ): Promise<CanvasElementPlace | null> {
+    return this.canvasRequestWithin(
+      "keep-element-in-view",
+      locator,
+      KEEP_IN_VIEW_TIMEOUT_MS,
+      "json",
+    ).then(parseElementPlace);
   }
 
   /** Writes a source-inserted tid onto the live element, avoiding a reload. */
@@ -1928,6 +1937,14 @@ export class SandboxBridgeHost {
     if (this.phase === "disposed") return;
     this.options.post(message);
   }
+}
+
+function parseElementPlace(
+  result: Record<string, unknown> | null,
+): CanvasElementPlace | null {
+  if (result === null) return null;
+  if (result.box === null) return "not-there";
+  return result.drawn === true ? parseCanvasBox(result.box) : "not-drawn";
 }
 
 /** `deltaMode` 1 is lines and 2 is pages; a page is read as a few lines. */

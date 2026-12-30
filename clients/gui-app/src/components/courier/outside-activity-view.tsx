@@ -1,11 +1,4 @@
-import { v4 as uuidv4 } from "uuid";
-import { useHoldChat } from "@/hooks/chats/use-chat-lookups";
-import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
-import { useChatById, useMaybeOpenEpicId } from "@/lib/epic-selectors";
-import { tileIntent } from "@/lib/canvas/tile-open/intent";
-import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
-import { displayTitle } from "@/lib/display-title";
-import { useActivityReplies } from "./use-activity-replies";
+import { useCheckingPosts } from "./use-checking-posts";
 import { useEffect, useMemo, type ReactNode } from "react";
 import { LegendList } from "@legendapp/list/react";
 import { ChatTranscriptPlaceholderRow } from "@/components/chat/chat-transcript-placeholder-row";
@@ -40,47 +33,11 @@ import {
 
 const FILTERS: readonly [OutsideActivityFilter, string][] = [
   ["all", "All"],
-  ["answered", "Answered"],
-  ["unanswered", "Not answered"],
   ["failed", "Not sent"],
 ];
 const NO_BACKGROUND_TOOLS: ReadonlySet<string> = new Set();
 
 type HoldRows = (ordinals: readonly number[]) => () => void;
-
-function WorkerAnswer({ chatId }: { readonly chatId: string }): ReactNode {
-  useHoldChat(chatId);
-  const chat = useChatById(chatId);
-  const epicId = useMaybeOpenEpicId();
-  const titleKind = useChatTitleKind(chatId);
-  const { openTile } = useEpicTileNavigation();
-  const hostId = chat?.hostId;
-  if (!epicId || !hostId || chat.chatKind !== "agent" || chat.pendingMove)
-    return <span className="text-ui-xs text-muted-foreground">Answered</span>;
-  const name = displayTitle(chat.title, titleKind);
-  return (
-    <div className="text-ui-xs text-muted-foreground">
-      Answered by{" "}
-      <button
-        type="button"
-        className="max-w-full rounded-sm text-left font-medium wrap-anywhere text-foreground underline-offset-2 outline-none hover:underline focus-visible:underline focus-visible:ring-2 focus-visible:ring-foreground/70"
-        onClick={() =>
-          openTile(
-            tileIntent(
-              { id: chatId, instanceId: uuidv4(), type: "chat", hostId, name },
-              { epicId },
-              "explicit",
-              "direct_ui",
-            ),
-            "user",
-          )
-        }
-      >
-        {name}
-      </button>
-    </div>
-  );
-}
 
 function ConversationRow(props: {
   readonly group: Conversation;
@@ -108,7 +65,7 @@ function ConversationRow(props: {
         toggle={props.toggle}
       />
       {expanded
-        ? group.parts.map(({ row, arrival }) =>
+        ? group.parts.map(({ row }) =>
             row.kind === "hydrated" ? (
               <OutsideConversationMessage
                 key={row.key}
@@ -122,9 +79,6 @@ function ConversationRow(props: {
                   backgroundToolBlockIds={NO_BACKGROUND_TOOLS}
                   nextStepActions={null}
                 />
-                {arrival?.workerAnswer ? (
-                  <WorkerAnswer chatId={arrival.workerAnswer.chatId} />
-                ) : null}
               </OutsideConversationMessage>
             ) : (
               <ChatTranscriptPlaceholderRow
@@ -180,8 +134,6 @@ function atPlace(
   | "day"
   | "complete"
   | "conversations"
-  | "answered"
-  | "unanswered"
   | "failed"
   | "count"
 > | null {
@@ -191,7 +143,7 @@ function atPlace(
   );
   if (!conversations.length) return null;
   const [first] = conversations;
-  const sum = (key: "answered" | "unanswered" | "failed" | "count") =>
+  const sum = (key: "failed" | "count") =>
     conversations.reduce((n, group) => n + group[key], 0);
   return {
     day: line.day,
@@ -200,8 +152,6 @@ function atPlace(
     providers: [first.provider],
     conversations,
     count: sum("count"),
-    answered: sum("answered"),
-    unanswered: sum("unanswered"),
     failed: sum("failed"),
   };
 }
@@ -218,7 +168,7 @@ export function OutsideActivityView(props: {
     () => atPlace(props.line, node.place),
     [props.line, node.place],
   );
-  useActivityReplies(props.line);
+  useCheckingPosts(props.line);
   const { instanceId } = node;
   const filter =
     node.filter === "failed" && line?.complete && !line.failed
@@ -235,47 +185,50 @@ export function OutsideActivityView(props: {
       orderedConversations(
         line?.conversations.filter(
           (group) =>
-            filter === "all" || group[filter] > 0 || opened.has(group.id),
+            filter === "all" || group.failed > 0 || opened.has(group.id),
         ) ?? [],
       ),
     [filter, line, opened],
   );
   if (line === null) return <ActivityGone />;
+  const showFilters = line.failed > 0 || filter !== "all";
   const severalPlaces = line.conversations.some(
     (group) => group.place !== line.conversations[0].place,
   );
   return (
     <div className="@container flex h-full min-h-0 min-w-0 flex-col bg-canvas">
       <ActivityTitle line={line} node={node} />
-      <div className="flex flex-wrap gap-1.5 px-4 py-3 @3xl:px-10">
-        {FILTERS.map(([choice, label]) => {
-          if (choice === "failed" && !line.failed) return null;
-          const count = choice === "all" ? line.count : line[choice];
-          return (
-            <button
-              key={choice}
-              type="button"
-              aria-pressed={filter === choice}
-              className={cn(
-                "rounded-md border px-2 py-1 text-ui-xs hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11",
-                filter === choice
-                  ? "bg-foreground/8 text-foreground"
-                  : "text-muted-foreground",
-                choice === "failed" && "text-destructive",
-                choice === "failed" &&
-                  filter === choice &&
-                  "border-destructive/50 bg-destructive/15 hover:bg-destructive/20",
-              )}
-              onClick={() => {
-                if (filter === choice) return;
-                onFilter(choice);
-              }}
-            >
-              {line.complete ? `${label} ${formatCount(count)}` : label}
-            </button>
-          );
-        })}
-      </div>
+      {showFilters ? (
+        <div className="flex flex-wrap gap-1.5 px-4 py-3 @3xl:px-10">
+          {FILTERS.map(([choice, label]) => {
+            if (choice === "failed" && !line.failed) return null;
+            const count = choice === "all" ? line.count : line[choice];
+            return (
+              <button
+                key={choice}
+                type="button"
+                aria-pressed={filter === choice}
+                className={cn(
+                  "rounded-md border px-2 py-1 text-ui-xs hover:bg-foreground/5 focus-visible:ring-1 focus-visible:ring-ring pointer-coarse:min-h-11",
+                  filter === choice
+                    ? "bg-foreground/8 text-foreground"
+                    : "text-muted-foreground",
+                  choice === "failed" && "text-destructive",
+                  choice === "failed" &&
+                    filter === choice &&
+                    "border-destructive/50 bg-destructive/15 hover:bg-destructive/20",
+                )}
+                onClick={() => {
+                  if (filter === choice) return;
+                  onFilter(choice);
+                }}
+              >
+                {line.complete ? `${label} ${formatCount(count)}` : label}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
       <ActivityTabContentContext value>
         <ChatOpenStoreScopeProvider value={instanceId}>
           <ChatFindForceStoreProvider tileInstanceId={instanceId}>
@@ -284,7 +237,12 @@ export function OutsideActivityView(props: {
                   right, so its actions are behind the three dots, and what
                   reaches the list's edge makes the room they take. */}
               <CourierButtonsFitContext value={false}>
-                <div className="mx-4 mb-4 @3xl:mx-10 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-foreground/3 p-2 md:pointer-fine:[--courier-dots-inset:2.375rem]">
+                <div
+                  className={cn(
+                    "mx-4 mb-4 @3xl:mx-10 flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border bg-foreground/3 p-2 md:pointer-fine:[--courier-dots-inset:2.375rem]",
+                    !showFilters && "mt-3",
+                  )}
+                >
                   <LegendList<Conversation>
                     key={filter}
                     data={groups}

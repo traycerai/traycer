@@ -2,6 +2,7 @@
 // only the far ends faked: each board's page, played by messages, and the
 // computer that writes comment ids into the files.
 import { createHash } from "node:crypto";
+import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -37,6 +38,7 @@ import {
   type ServedPage,
 } from "@/components/sandbox/__tests__/served-page-test-support";
 import { CommentSidebar } from "@/components/comments/comment-sidebar";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
@@ -531,12 +533,49 @@ export interface LiveBoards {
   ) => Promise<EpicEditArtboardResponse>;
 }
 
+function placedInTile(
+  placement: SurfaceLayout["placement"],
+  tileInstanceId: string,
+  surface: ReactNode,
+): ReactNode {
+  if (placement === "outside-tiles") return surface;
+  return (
+    <TileFindContext
+      value={{ tileInstanceId, registerAdapter: () => () => undefined }}
+    >
+      {surface}
+    </TileFindContext>
+  );
+}
+
 /** Mounts one board per path, each with its page served. */
 export async function openLiveBoards(
   session: CommentSession,
   boards: Readonly<Record<string, string>>,
 ): Promise<LiveBoards> {
-  const [only] = await openSurfaces(session, boards, ["tile-1"], null);
+  const [only] = await openSurfaces(
+    session,
+    boards,
+    { tiles: ["tile-1"], placement: "outside-tiles" },
+    null,
+  );
+  return only;
+}
+
+/**
+ * The same, drawn inside the tile `tile-1`, where a surface can be asked to
+ * show a place.
+ */
+export async function openLiveBoardsInTile(
+  session: CommentSession,
+  boards: Readonly<Record<string, string>>,
+): Promise<LiveBoards> {
+  const [only] = await openSurfaces(
+    session,
+    boards,
+    { tiles: ["tile-1"], placement: "in-tiles" },
+    null,
+  );
   return only;
 }
 
@@ -546,7 +585,12 @@ export async function openLiveBoardsWithHistory(
   boards: Readonly<Record<string, string>>,
   store: CanvasLayoutStorePort,
 ): Promise<LiveBoards> {
-  const [only] = await openSurfaces(session, boards, ["tile-1"], store);
+  const [only] = await openSurfaces(
+    session,
+    boards,
+    { tiles: ["tile-1"], placement: "outside-tiles" },
+    store,
+  );
   return only;
 }
 
@@ -558,16 +602,22 @@ export async function openTwoSurfaces(
   const [first, second] = await openSurfaces(
     session,
     boards,
-    ["tile-1", "tile-2"],
+    { tiles: ["tile-1", "tile-2"], placement: "outside-tiles" },
     null,
   );
   return [first, second];
 }
 
+interface SurfaceLayout {
+  readonly tiles: readonly string[];
+  /** A surface outside every tile can be asked to show no place. */
+  readonly placement: "in-tiles" | "outside-tiles";
+}
+
 async function openSurfaces(
   session: CommentSession,
   boards: Readonly<Record<string, string>>,
-  tiles: readonly string[],
+  { tiles, placement }: SurfaceLayout,
   store: CanvasLayoutStorePort | null,
 ): Promise<LiveBoards[]> {
   // Without layout every box is zero-sized and no pin is placed.
@@ -643,28 +693,34 @@ async function openSurfaces(
                   <TabBodySelectedContext.Provider
                     value={!coveredTiles.has(tile)}
                   >
-                    <div data-surface={tile}>
-                      <CanvasSelectionProvider
-                        epicId={EPIC_ID}
-                        artifactId={ARTIFACT_ID}
-                        artifactTitle="Canvas"
-                        artifactType="canvas"
-                        hostId={HOST_ID}
-                        viewTabId="tab-1"
-                        draftOwner={tile}
-                      >
-                        <LiveBoardStage
-                          paths={shown.get(tile) ?? []}
-                          sourceOf={(path) =>
-                            files.source(path, heads.get(path) ?? "")
-                          }
-                          navigationOf={(path) => navigations.get(path) ?? null}
-                          onEvents={onEvents.get(tile) ?? (() => undefined)}
-                          editing={editing}
-                          store={store}
-                        />
-                      </CanvasSelectionProvider>
-                    </div>
+                    {placedInTile(
+                      placement,
+                      tile,
+                      <div data-surface={tile}>
+                        <CanvasSelectionProvider
+                          epicId={EPIC_ID}
+                          artifactId={ARTIFACT_ID}
+                          artifactTitle="Canvas"
+                          artifactType="canvas"
+                          hostId={HOST_ID}
+                          viewTabId="tab-1"
+                          draftOwner={tile}
+                        >
+                          <LiveBoardStage
+                            paths={shown.get(tile) ?? []}
+                            sourceOf={(path) =>
+                              files.source(path, heads.get(path) ?? "")
+                            }
+                            navigationOf={(path) =>
+                              navigations.get(path) ?? null
+                            }
+                            onEvents={onEvents.get(tile) ?? (() => undefined)}
+                            editing={editing}
+                            store={store}
+                          />
+                        </CanvasSelectionProvider>
+                      </div>,
+                    )}
                   </TabBodySelectedContext.Provider>
                 </PaneVisibilityContext.Provider>
               ),
@@ -680,6 +736,7 @@ async function openSurfaces(
                 laneDroppedAt={null}
                 commentRoomAvailability={{ kind: "available" }}
                 anchorPositions={{ positions: new Map() }}
+                anchorsRead
                 currentUserId="viewer"
                 canModerate
                 onActivateThread={() => undefined}
@@ -748,10 +805,12 @@ async function openSurfaces(
         ...canvas,
         tool: canvas.commenting ? "comment" : "select",
         setCommenting: () => undefined,
+        outlinesSelection: true,
         sourceForBoard: (path) => files.source(path, heads.get(path) ?? ""),
         revealBoard: () => true,
-        placedNotesOn: () => new Map(),
+        placedOn: () => ({ notes: new Map(), boards: new Map() }),
         revealCanvasPin: () => true,
+        page: null,
         clearNodeSelection: () => undefined,
       });
     });

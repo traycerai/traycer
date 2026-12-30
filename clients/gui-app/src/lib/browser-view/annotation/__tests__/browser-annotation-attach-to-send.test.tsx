@@ -232,6 +232,7 @@ describe("browser annotation attach to send", () => {
             Promise.resolve({ bytes: stub.png, mediaType: "image/png" }),
         }}
         sessionObjectUrl={() => null}
+        opensIn={null}
       />,
     );
     expect(screen.getByTestId("browser-annotation-card")).toBeTruthy();

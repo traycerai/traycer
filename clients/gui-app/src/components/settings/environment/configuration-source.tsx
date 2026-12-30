@@ -180,3 +180,10 @@ export function configurationSourceOf(
     ),
   };
 }
+
+export function useHostSelectionKey(): string {
+  const source = useConfigurationSource();
+  return source.kind === "pool" && source.configuration === "team"
+    ? `team:${source.environmentId}`
+    : "personal";
+}

@@ -34,4 +34,13 @@ export interface DrawingFixture {
       readonly colorScheme: "light" | "dark";
     },
   ) => Promise<string | null>;
+  /** Where the app shows a comment on the element that a selector names. */
+  readonly commentPlace: (selector: string) => Promise<unknown>;
+  /**
+   * The picture that a Send has of an element, by what was said of it at its
+   * pick: asked for and checked by the app's own code.
+   */
+  readonly send: (
+    picked: Readonly<Record<string, unknown>>,
+  ) => Promise<string | null>;
 }

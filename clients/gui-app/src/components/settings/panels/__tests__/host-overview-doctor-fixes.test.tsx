@@ -536,6 +536,73 @@ describe("Overview doctor — a local fix re-runs Doctor only when applied", () 
   // below pin the re-run to exactly the APPLIED outcome, at both call sites
   // (`onLocalFix(issue, run)` and the free-port confirm's `onLocalFix(freePortIssue, run)`).
 
+  it("rereads after an applied repair even when a later repair is declined", async () => {
+    const first = Promise.withResolvers<DoctorRepairDispatch>();
+    const second = Promise.withResolvers<DoctorRepairDispatch>();
+    let repairs = 0;
+    const doctorCalls = { count: 0 };
+    const management = buildOverviewManagement({
+      installedRecord: vi.fn(() =>
+        Promise.resolve(makeInstalledRecord("1.5.0")),
+      ),
+      runDoctorRepairIfIdle: vi.fn(() =>
+        repairs++ === 0 ? first.promise : second.promise,
+      ),
+    });
+    const secondIssue: HostDoctorIssue = {
+      ...SERVICE_NOT_REGISTERED,
+      code: "CLI_UPGRADE_PENDING",
+      title: "Host install is pending",
+      fixAction: "host-install-latest",
+      terminalCommand: "traycer host install latest",
+    };
+    renderDoctorPanel({
+      hostId: "host-local",
+      isLocalMachine: true,
+      negotiatedMethods: OVERVIEW_METHODS,
+      overrideHandlers: {
+        "host.doctor": () => {
+          doctorCalls.count += 1;
+          return {
+            status: "ok" as const,
+            issues:
+              doctorCalls.count === 1
+                ? [SERVICE_NOT_REGISTERED, secondIssue]
+                : [],
+            triviallyGreenIssueCodes: [],
+          };
+        },
+      },
+      management,
+      extra: undefined,
+    });
+
+    await openHostOverviewMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Run doctor" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Register service" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Install host" }),
+    );
+    await waitFor(() => expect(repairs).toBe(2));
+    await act(async () => {
+      second.resolve({ kind: "lane-busy", message: "Maintenance is busy." });
+      first.resolve({
+        kind: "dispatched",
+        outcome: { kind: "ok", value: null },
+      });
+      await Promise.all([first.promise, second.promise]);
+    });
+
+    await waitFor(() => {
+      expect(doctorCalls.count).toBe(2);
+      expect(
+        screen.queryByTestId("host-doctor-issue-SERVICE_NOT_REGISTERED"),
+      ).toBeNull();
+    });
+  });
+
   it("an applied local fix re-runs Doctor exactly once, and the fixed row is gone without a manual re-run", async () => {
     const doctorCalls = { count: 0 };
     const runDoctorRepairIfIdle = vi.fn((): Promise<DoctorRepairDispatch> =>

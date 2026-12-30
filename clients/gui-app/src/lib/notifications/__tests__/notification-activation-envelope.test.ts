@@ -23,12 +23,35 @@ describe("notification activation envelope", () => {
       chimeEventType: "needs_action",
       originHostId: "host-a",
       sender: null,
+      recipient: null,
     });
     expect(feedIdFromEnvelopeFeed(envelope.feed)).toBe("host:n-1");
     expect(parseNotificationActivationPayload(envelope)).toEqual({
       kind: "v1",
       envelope,
     });
+  });
+
+  it("keeps the end-jump instruction on a normalized completed chat route", () => {
+    const route = {
+      kind: "chat",
+      epicId: "epic-done",
+      chatId: "chat-done",
+      scrollToEnd: true,
+    } as const;
+    const envelope = buildNotificationActivationEnvelope({
+      route,
+      feed: { source: "host", id: "done-1" },
+      chimeEventType: "done",
+      originHostId: "host-a",
+      sender: null,
+    });
+
+    const parsed = parseNotificationActivationPayload(
+      JSON.parse(JSON.stringify(envelope)),
+    );
+
+    expect(parsed).toMatchObject({ kind: "v1", envelope: { route } });
   });
 
   it("round-trips a terminal agent's chat route through JSON, keeping what marks it a terminal", () => {
@@ -247,7 +270,12 @@ describe("notification activation envelope", () => {
 
     expect(parseNotificationActivationPayload(legacyEnvelope)).toEqual({
       kind: "v1",
-      envelope: { ...legacyEnvelope, chimeEventType: "info", sender: null },
+      envelope: {
+        ...legacyEnvelope,
+        chimeEventType: "info",
+        sender: null,
+        recipient: null,
+      },
     });
   });
 

@@ -1,3 +1,4 @@
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { Profiler, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -48,6 +49,7 @@ import {
   acknowledgeSettingsOpenIntent,
   resetSettingsOpenIntentForTests,
   useSettingsOpenIntent,
+  useSettingsOpenIntentStore,
   type SettingsOpenIntent,
 } from "@/stores/tabs/settings-open-intent-store";
 
@@ -209,16 +211,58 @@ describe("settings section is store-backed, not URL-backed", () => {
     expect(navigateSpy).not.toHaveBeenCalled();
   });
 
-  it("opens Providers on Environment after a host-scoped page was retained", async () => {
+  it.each([
+    {
+      requestedTab: "providers",
+      expectedSection: "providers",
+      hostId: "studio",
+    },
+    { requestedTab: "variables", expectedSection: "shell", hostId: "studio" },
+    { requestedTab: "providers", expectedSection: "providers", hostId: null },
+    { requestedTab: "variables", expectedSection: "shell", hostId: null },
+  ] as const)(
+    "routes the host $requestedTab page to $expectedSection with host $hostId",
+    async ({ requestedTab, expectedSection, hostId }) => {
+      const router = buildModalRouter();
+      render(<RouterProvider router={router} />);
+      await waitFor(() => expect(modalProbe.current).not.toBeNull());
+
+      act(() => {
+        modalProbe.current?.openSettings({
+          section: "host",
+          resetToGeneral: false,
+          tab: requestedTab,
+          draft: null,
+          hostId,
+        });
+      });
+
+      await waitFor(() => {
+        expect(useSettingsSectionStore.getState().section).toBe(
+          expectedSection,
+        );
+        expect(useSettingsOpenIntentStore.getState().intent).toBeNull();
+        expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(hostId);
+        expect(useSettingsHostScopeStore.getState().editing === null).toBe(
+          hostId === null,
+        );
+      });
+      expect(modalProbe.current?.active).toMatchObject({
+        kind: "settings",
+        section: expectedSection,
+      });
+      expect(router.state.location.search).toMatchObject({
+        settingsOverlay: true,
+      });
+    },
+  );
+
+  it("opens Providers with fresh provider navigation", async () => {
     const router = buildModalRouter();
-    useSettingsScopeStore.getState().save("providers", {
-      key: "viewer-a\0env-a\0providers",
-      hostId: "host-a",
-      provider: {
-        providerId: "codex",
-        segment: "env",
-        environmentTab: "env",
-      },
+    useSettingsScopeStore.getState().save("viewer-a", {
+      providerId: "codex",
+      segment: "env",
+      environmentTab: "env",
     });
     const initialOpen = useSettingsScopeStore.getState().opens.providers;
     render(<RouterProvider router={router} />);
@@ -235,7 +279,7 @@ describe("settings section is store-backed, not URL-backed", () => {
     });
 
     await waitFor(() => {
-      expect(useSettingsScopeStore.getState().entries.providers).toBeNull();
+      expect(useSettingsScopeStore.getState().location).toBeNull();
       expect(useSettingsScopeStore.getState().opens.providers).toBe(
         initialOpen + 1,
       );

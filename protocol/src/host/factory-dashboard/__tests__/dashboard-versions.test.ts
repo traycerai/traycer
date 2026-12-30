@@ -48,8 +48,9 @@ import {
   hostStreamRpcRegistry,
 } from "@traycer/protocol/host/registry";
 import {
-  hostSandboxUsageSummaryDowngradeV20ToV10,
+  hostSandboxUsageSummaryDowngradeV21ToV10,
   hostSandboxUsageSummaryUpgradeV10ToV20,
+  hostSandboxUsageSummaryUpgradeV20ToV21,
 } from "@traycer/protocol/host/usage-analytics/contracts";
 import type {
   HostSandboxUsageSummaryRequestV10,
@@ -562,7 +563,7 @@ describe("host.usage.sandboxSummary", () => {
   const { upgradeRequest, upgradeResponse } =
     hostSandboxUsageSummaryUpgradeV10ToV20;
   const { downgradeRequest, downgradeResponse } =
-    hostSandboxUsageSummaryDowngradeV20ToV10;
+    hostSandboxUsageSummaryDowngradeV21ToV10;
 
   it("upgrades a page to a page by charge", () => {
     expect(upgradeRequest(PAGE_V1)).toEqual(PAGE_V2);
@@ -636,7 +637,9 @@ describe("host.usage.sandboxSummary", () => {
     "says the order, daily totals and row labels of %s, and drops them for @1",
     (_name, totals, upgradedTotals, sortedBy) => {
       const answer = { ...ANSWER_V1, totals };
-      const upgraded = upgradeResponse(answer);
+      const upgraded = hostSandboxUsageSummaryUpgradeV20ToV21.upgradeResponse(
+        upgradeResponse(answer),
+      );
       expect(upgraded).toEqual({
         ...answer,
         totals: upgradedTotals,

@@ -67,6 +67,16 @@ export function terminalTabUsesLegacyReads(
   return control === null || control.mode === "legacy";
 }
 
+export function canRenameTerminalTab(
+  control: TerminalTabControl | null,
+): boolean {
+  return (
+    control === null ||
+    control.mode === "legacy" ||
+    (control.mode === "capable" && control.canMutate)
+  );
+}
+
 /** The title to show: the authority's once it is capable or still deciding. */
 export function terminalTabDisplayTitle(
   control: TerminalTabControl | null,

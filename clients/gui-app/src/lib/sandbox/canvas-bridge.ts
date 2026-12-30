@@ -44,7 +44,8 @@ export interface CanvasPageError {
 }
 export type CanvasElementLocator =
   | { readonly marker: number }
-  | { readonly tid: string };
+  | { readonly tid: string }
+  | { readonly selector: string };
 /** What the app asks an element's page for it by, once it was picked. */
 export interface CanvasPick {
   /** The only thing that counts in the document that it was picked in. */

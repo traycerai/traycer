@@ -111,7 +111,7 @@ import {
   useSubagentOpenStore,
 } from "@/stores/chats/subagent-open-store";
 import {
-  tileWithUnsentWords,
+  tileWithDraftToLose,
   useAnchoredDraftStore,
 } from "@/stores/comments/anchored-draft-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
@@ -3247,7 +3247,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               held.instanceId !== next?.instanceId &&
               held.instanceId !== selectMobileTile(canvas)?.ref.instanceId &&
               // A comment half written in it would go too, so it stays open.
-              held.instanceId !== tileWithUnsentWords(epicId)
+              held.instanceId !== tileWithDraftToLose(epicId)
                 ? held.instanceId
                 : null;
             return {
@@ -5709,8 +5709,8 @@ useEpicCanvasStore.subscribe((state) => {
  * in it would go too. So a tab that was written in stays, like one that was
  * double-clicked.
  */
-function keepTileWithUnsentWords(epicId: string): void {
-  const written = tileWithUnsentWords(epicId);
+function keepTileWithDraftToLose(epicId: string): void {
+  const written = tileWithDraftToLose(epicId);
   if (written === null) return;
   const { canvasByTabId, promotePreviewInTab } = useEpicCanvasStore.getState();
   for (const [tabId, canvas] of Object.entries(canvasByTabId)) {
@@ -5721,7 +5721,7 @@ function keepTileWithUnsentWords(epicId: string): void {
   }
 }
 useAnchoredDraftStore.subscribe(({ byEpicId }) =>
-  Object.keys(byEpicId).forEach(keepTileWithUnsentWords),
+  Object.keys(byEpicId).forEach(keepTileWithDraftToLose),
 );
 
 export {

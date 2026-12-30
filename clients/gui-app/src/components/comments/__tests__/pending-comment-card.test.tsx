@@ -319,8 +319,9 @@ describe("the card of a pending comment", () => {
       registerCommentEditor({
         epicId: EPIC_ID,
         artifactId: ARTIFACT_ID,
-        tileId: "tile-now",
+        tileInstanceId: "tile-now",
         isActive: true,
+        isOnScreen: true,
         draftOwner: { tileId: "tile-now" },
         reveal: () => true,
       }),
@@ -330,11 +331,11 @@ describe("the card of a pending comment", () => {
   const openDraft = () => useAnchoredDraftStore.getState().byEpicId[EPIC_ID];
 
   it.each([
-    { code: "E_COMMENT_BOARD_STALE", selectAgain: true },
-    { code: "E_INVALID_ARGUMENT", selectAgain: false },
+    { code: "E_COMMENT_BOARD_STALE", elementLost: "save" },
+    { code: "E_INVALID_ARGUMENT", elementLost: undefined },
   ] as const)(
     "reopens the box with its text in the surface mounted now on Edit after $code",
-    async ({ code, selectAgain }) => {
+    async ({ code, elementLost }) => {
       mountSurface();
       const onActivateAnchor = vi.fn<() => void>();
       const entry = await renderRefused(code, onActivateAnchor);
@@ -346,7 +347,7 @@ describe("the card of a pending comment", () => {
         content: CONTENT,
         anchor: entry.draft.anchor,
         rect: entry.draft.rect,
-        selectAgain,
+        elementLost,
       });
       expect(openDraft()?.draftId).not.toBe(entry.draft.draftId);
       expect(onActivateAnchor).toHaveBeenCalledOnce();

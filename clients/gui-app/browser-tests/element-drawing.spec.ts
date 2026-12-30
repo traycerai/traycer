@@ -51,8 +51,10 @@ interface OpenPage {
     x: number,
     y: number,
   ) => Promise<Readonly<Record<string, unknown>>>;
-  /** Draws an element by what was said of it at its pick, by any page. */
-  readonly drawPicked: (
+  /** Where the app shows a comment on the element that a selector names. */
+  readonly commentPlace: (selector: string) => Promise<unknown>;
+  /** The picture that a Send has of an element, by what was said at its pick. */
+  readonly send: (
     picked: Readonly<Record<string, unknown>>,
   ) => Promise<string | null>;
 }
@@ -132,22 +134,33 @@ async function frameAt(
     ({ url, size }) => (window as FixtureWindow).__drawing?.show(url, size),
     { url, size },
   );
-  const drawPicked: OpenPage["drawPicked"] = (target) =>
-    page.evaluate(
-      async ({ target, behind }) => {
-        const drawing = (window as FixtureWindow).__drawing;
-        if (drawing === undefined) throw new Error("the fixture is not there");
-        return drawing.draw(target, behind);
-      },
-      {
-        target,
-        behind: { backdrop: BACKDROP, colorScheme: "dark" as const },
-      },
-    );
   return {
     frame: page.frameLocator('iframe[title="drawn"]'),
-    draw: (tid, tagName) => drawPicked({ tid, tagName }),
-    drawPicked,
+    draw: (tid, tagName) =>
+      page.evaluate(
+        async ({ target, behind }) => {
+          const drawing = (window as FixtureWindow).__drawing;
+          if (drawing === undefined)
+            throw new Error("the fixture is not there");
+          return drawing.draw(target, behind);
+        },
+        {
+          target: { tid, tagName },
+          behind: { backdrop: BACKDROP, colorScheme: "dark" as const },
+        },
+      ),
+    commentPlace: (selector) =>
+      page.evaluate(async (selector) => {
+        const drawing = (window as FixtureWindow).__drawing;
+        if (drawing === undefined) throw new Error("the fixture is not there");
+        return drawing.commentPlace(selector);
+      }, selector),
+    send: (picked) =>
+      page.evaluate(async (picked) => {
+        const drawing = (window as FixtureWindow).__drawing;
+        if (drawing === undefined) throw new Error("the fixture is not there");
+        return drawing.send(picked);
+      }, picked),
     pick: (x, y) =>
       page.evaluate(
         async (point) => {
@@ -2630,13 +2643,88 @@ test("a line under rows that a picture makes taller gets no picture, and one und
 test("an element that a script made is drawn by the page it was picked in, and by none loaded after it", async ({
   page,
 }) => {
-  const html = `<script>const card=document.createElement("div");card.style="margin:40px;width:200px;height:120px;background:#07c";document.body.append(card)</script>`;
+  // With no id for a drawing and no place in the file, only a selector still
+  // names it in a page loaded anew, and a drawing must not go by that.
+  const html = `<script>const card=document.createElement("div");card.id="made";card.style="margin:40px;width:200px;height:120px;background:#07c";document.body.append(card)</script>`;
   const first = await openBare(page, html, {});
   const picked = await first.pick(100, 100);
-  expect(await first.drawPicked(picked)).not.toBeNull();
+  expect(picked).toMatchObject({ tid: null, marker: null, selector: "#made" });
+  expect(await first.send(picked)).not.toBeNull();
 
   const again = await openBare(page, html, {});
-  expect(await again.drawPicked(picked)).toBeNull();
+  expect(await again.commentPlace("#made")).toEqual({
+    x: 40,
+    y: 40,
+    width: 200,
+    height: 120,
+  });
+  expect(await again.send(picked)).toBeNull();
+});
+
+test("a comment's place follows its selector, and the drawing of a pick stays with the element picked", async ({
+  page,
+}) => {
+  const { frame, pick, commentPlace, send } = await openBare(
+    page,
+    `<div id="card" data-tid="card" style="position:absolute;left:40px;top:40px;width:200px;height:120px;background:#07c"></div><div id="other" style="position:absolute;left:300px;top:40px;width:100px;height:60px;background:#0a7"></div>`,
+    {},
+  );
+  const picked = await pick(100, 100);
+  expect(picked).toMatchObject({ tid: "card", selector: "#card" });
+  const drawingOfCard = async () =>
+    read(page, await send(picked), { middle: [240, 160] });
+  const card = { size: size(240, 160), middle: "#0077cc" };
+  expect(await commentPlace("#card")).toEqual({
+    x: 40,
+    y: 40,
+    width: 200,
+    height: 120,
+  });
+  expect(await drawingOfCard()).toEqual(card);
+
+  // The other element takes over what named the card.
+  await frame.locator("#other").evaluate((other) => {
+    const card = document.getElementById("card");
+    card?.removeAttribute("id");
+    card?.removeAttribute("data-tid");
+    other.id = "card";
+    other.setAttribute("data-tid", "card");
+  });
+  expect(await commentPlace("#card")).toEqual({
+    x: 300,
+    y: 40,
+    width: 100,
+    height: 60,
+  });
+  expect(await drawingOfCard()).toEqual(card);
+});
+
+test("an element that a closed fold or no opacity leaves undrawn is placed as not drawn, and gets no drawing", async ({
+  page,
+}) => {
+  const { frame, pick, commentPlace, send } = await openBare(
+    page,
+    `<details open style="position:absolute;left:40px;top:40px;width:200px"><summary>More</summary><div id="folded" style="height:100px;background:#07c"></div></details><div id="faded" style="position:absolute;left:300px;top:40px;width:200px;height:120px;background:#0a7"></div>`,
+    {},
+  );
+  const folded = await pick(100, 100);
+  const faded = await pick(400, 100);
+  expect(folded).toMatchObject({ selector: "#folded" });
+  expect(faded).toMatchObject({ selector: "#faded" });
+  expect(await send(folded)).not.toBeNull();
+  expect(await send(faded)).not.toBeNull();
+
+  await frame.locator("details").evaluate((fold) => {
+    fold.removeAttribute("open");
+  });
+  await frame.locator("#faded").evaluate((element) => {
+    element.style.opacity = "0";
+  });
+
+  expect(await commentPlace("#folded")).toBe("not-drawn");
+  expect(await send(folded)).toBeNull();
+  expect(await commentPlace("#faded")).toBe("not-drawn");
+  expect(await send(faded)).toBeNull();
 });
 
 test("a page's style for the marks that a drawing puts on its copy does not show in the picture", async ({

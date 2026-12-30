@@ -46,9 +46,14 @@ import { createAppQueryClient } from "@/lib/query-client";
 import {
   EpicSessionContext,
   EpicSessionHostClientContext,
+  getOpenEpicRegistry,
+  handleHostClients,
+  handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
+import { putTileInFront } from "@/lib/comments/__tests__/comment-tile-test-support";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
@@ -388,11 +393,24 @@ class FixtureArtifactBridge implements SandboxArtifactBridge {
   }
 }
 const artifactBridge = new FixtureArtifactBridge();
+/** The tile the surface is drawn in, the one in front. */
+const SURFACE_TILE = {
+  tileInstanceId: "comment-mode-tile",
+  registerAdapter: () => () => undefined,
+};
 probeWindow.__commentModeProbe = {
   serve: (url) => artifactBridge.serve(url),
   revealThread: (threadId) => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
-    requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, threadId);
+    requestCommentThreadAnchorReveal(
+      {
+        epicId: EPIC_ID,
+        artifactId: ARTIFACT_ID,
+        viewTabId: VIEW_TAB_ID,
+        tileInstanceId: SURFACE_TILE.tileInstanceId,
+      },
+      threadId,
+    );
   },
   lastThreadId: () => lastCreatedThreadId,
   changePage: () => {
@@ -599,8 +617,15 @@ epicHandle.store.setState({
   artifacts: { byId: { [ARTIFACT_ID]: artifact }, allIds: [ARTIFACT_ID] },
   commentThreads: { byArtifactId: { [ARTIFACT_ID]: threads } },
 });
+/**
+ * `?savesInBackground` has a computer that takes a first comment with its own
+ * ids, so the box closes at the press and the comment is saved from there on.
+ */
+const SAVES_IN_BACKGROUND = new URLSearchParams(window.location.search).has(
+  "savesInBackground",
+);
 recordNegotiatedHostManifest(HOST_ID, {
-  "epic.createCommentThread": { major: 1, minor: 3 },
+  "epic.createCommentThread": { major: 1, minor: SAVES_IN_BACKGROUND ? 4 : 3 },
 });
 
 const queryClient = createAppQueryClient();
@@ -748,7 +773,9 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
       },
       "epic.createCommentThread": (request: CreateCommentThreadRequest) => {
         createdCount += 1;
-        const threadId = `thread-posted-${String(createdCount)}`;
+        const threadId =
+          request.ids?.threadId ?? `thread-posted-${String(createdCount)}`;
+        const commentId = request.ids?.commentId ?? `${threadId}-c1`;
         const anchor = request.anchor;
         if (anchor !== undefined && anchor.kind === "element") {
           const thread: CommentThreadWire = {
@@ -757,7 +784,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
             createdAt: 10 + createdCount,
             comments: [
               {
-                commentId: `${threadId}-c1`,
+                commentId,
                 content: request.content,
                 createdAt: 10 + createdCount,
                 updatedAt: null,
@@ -779,7 +806,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
           if (pendingStamp?.path === anchor.artboard) publishStamp();
         }
         lastCreatedThreadId = threadId;
-        return { threadId, commentId: `${threadId}-c1` };
+        return { threadId, commentId };
       },
     },
   });
@@ -789,6 +816,15 @@ function RequestContext(props: { readonly children: ReactNode }): ReactNode {
   const binding = useHostBinding();
   const sessionHostClient = useHostClientForHostId(HOST_ID);
   const [ready, setReady] = useState(false);
+  // A comment saved in the background goes out through the task's registered
+  // session, with its own client.
+  useEffect(() => {
+    if (!SAVES_IN_BACKGROUND || !ready || sessionHostClient === null) return;
+    getOpenEpicRegistry().acquireMounted(EPIC_ID, () => epicHandle);
+    handleHostIds.set(epicHandle, HOST_ID);
+    handleHostClients.set(epicHandle, sessionHostClient);
+    epicHandle.store.setState({ hostTransportStatus: "open" });
+  }, [ready, sessionHostClient]);
   useEffect(() => {
     if (ready || binding === null) return;
     const unsubscribe = binding.hostClient.onChange(() => setReady(true));
@@ -861,34 +897,36 @@ export function CommentModeFixture(): ReactNode {
               <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
                 <TabHostContext.Provider value={HOST_ID}>
                   <TooltipProvider>
-                    <Placement>
-                      <HtmlArtifactCommentSurface
-                        draftOwner="comment-mode-tile"
-                        epicId={EPIC_ID}
-                        artifactId={ARTIFACT_ID}
-                        artifactTitle={FRAME_TITLE}
-                        hostId={HOST_ID}
-                        viewTabId={VIEW_TAB_ID}
-                        source={{
-                          kind: "artifact",
-                          artifactId: ARTIFACT_ID,
-                          treePath: "",
-                          entryPath: ENTRY_PATH,
-                          manifest,
-                          readSpan,
-                          resolveOutsideReference: NO_OUTSIDE_REFERENCE,
-                        }}
-                        caption={null}
-                        height={CHAT_ROW ? CARD_HEIGHT_PX : null}
-                        className={CHAT_ROW ? "w-full" : "h-full w-full"}
-                        onSize={() => undefined}
-                        onStatus={() => undefined}
-                        toolbarControls={null}
-                        menuItems={null}
-                        raiseToComment={CHAT_ROW}
-                        commentable
-                      />
-                    </Placement>
+                    <TileFindContext value={SURFACE_TILE}>
+                      <Placement>
+                        <HtmlArtifactCommentSurface
+                          draftOwner="comment-mode-tile"
+                          epicId={EPIC_ID}
+                          artifactId={ARTIFACT_ID}
+                          artifactTitle={FRAME_TITLE}
+                          hostId={HOST_ID}
+                          viewTabId={VIEW_TAB_ID}
+                          source={{
+                            kind: "artifact",
+                            artifactId: ARTIFACT_ID,
+                            treePath: "",
+                            entryPath: ENTRY_PATH,
+                            manifest,
+                            readSpan,
+                            resolveOutsideReference: NO_OUTSIDE_REFERENCE,
+                          }}
+                          caption={null}
+                          height={CHAT_ROW ? CARD_HEIGHT_PX : null}
+                          className={CHAT_ROW ? "w-full" : "h-full w-full"}
+                          onSize={() => undefined}
+                          onStatus={() => undefined}
+                          toolbarControls={null}
+                          menuItems={null}
+                          raiseToComment={CHAT_ROW}
+                          commentable
+                        />
+                      </Placement>
+                    </TileFindContext>
                   </TooltipProvider>
                 </TabHostContext.Provider>
               </EpicViewTabContext.Provider>
@@ -899,6 +937,8 @@ export function CommentModeFixture(): ReactNode {
     </QueryClientProvider>
   );
 }
+
+putTileInFront(VIEW_TAB_ID, SURFACE_TILE.tileInstanceId);
 
 const container = document.getElementById("root");
 if (container === null) throw new Error("fixture root missing");

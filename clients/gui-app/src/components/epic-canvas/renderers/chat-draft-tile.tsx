@@ -3234,6 +3234,7 @@ function DraftAttachments({
       onRemove={removeCapture}
       imageFetcher={fetcher}
       sessionObjectUrl={sessionObjectUrl}
+      opensIn={{ epicId: draft.epicId, onOpen: null }}
     />
   ));
   return (

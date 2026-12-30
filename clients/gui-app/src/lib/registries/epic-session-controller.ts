@@ -11,6 +11,7 @@ import {
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { usePendingThreadChangeStore } from "@/stores/comments/pending-thread-change-store";
+import { clearThreadDrafts } from "@/components/comments/thread-drafts";
 import { clearCommentIds } from "@/lib/comments/board-file-order";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 /**
@@ -179,6 +180,8 @@ import {
 } from "@traycer-clients/shared/host-transport/remote";
 import { opensReleasedWay } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEndedSandboxesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { TITLE_GENERATION_PENDING_TIMEOUT_MS } from "@/stores/epics/canvas/canvas-title-timers";
@@ -2015,6 +2018,7 @@ function createEpicSessionController(): EpicSessionController {
     useAnchoredDraftStore.getState().clearDrafts();
     usePendingCommentStore.getState().clear();
     usePendingThreadChangeStore.getState().clear();
+    clearThreadDrafts();
     clearCommentIds();
     for (const entry of Array.from(entries.values())) {
       cancelRun(entry);
@@ -2650,10 +2654,45 @@ function createEpicSessionController(): EpicSessionController {
     }, ESTABLISHING_DEADLINE_MS);
   }
 
+  // A sandbox can serve a new task while another computer serves the window.
+  // Losing that sandbox need never change the window's serving peer.
+  function retireDestroyedSeed(
+    entry: ControllerEntry,
+    peer: string | null,
+  ): void {
+    const session = entry.session;
+    if (
+      !entry.seededCreateHost ||
+      session === null ||
+      session.hostId !== entry.requestedHostId ||
+      peer === null ||
+      peer === session.hostId ||
+      !surfaceIsSeen(entry.epicId) ||
+      !useEndedSandboxesStore.getState().hostIds.has(session.hostId)
+    )
+      return;
+    const { handle } = session;
+    const auth = useAuthStore.getState();
+    const state = handle.store.getState();
+    if (
+      registry.peek(entry.epicId) !== handle ||
+      auth.status !== "signed-in" ||
+      handle.userId !== signedInUserId() ||
+      handle.userId !== readUserId() ||
+      !state.snapshotFetchError?.hostAccessRevoked ||
+      state.accessLost ||
+      state.epicDeleted !== null
+    )
+      return;
+    entry.seededCreateHost = false;
+    entry.requestedHostId = null;
+  }
+
   /** Everything one reconcile pass reads, taken once so its arms agree. */
   function readReconcileInputs(entry: ControllerEntry): ReconcileInputs {
     const selection = useSelectionAuthorityStore.getState();
     const servingHostId = servingPeerHostIdOf(selection.servingPeer);
+    retireDestroyedSeed(entry, servingHostId);
     observeServingPeerMove(entry, servingHostId);
     const targetHostId = readTargetHostId(entry);
     const sessionOrTargetHostId = entry.session?.hostId ?? targetHostId;
@@ -2968,6 +3007,27 @@ function createEpicSessionController(): EpicSessionController {
       session.hostId === POOL_HOST_ID &&
       readTargetHostId(entry) !== POOL_HOST_ID;
     let stopUnservedLift: (() => void) | null = null;
+    let stopWatchingSeed: (() => void) | null = null;
+    if (entry.seededCreateHost) {
+      const checkEnd = () => {
+        if (
+          entry.seededCreateHost &&
+          session.handle.store.getState().snapshotFetchError
+            ?.hostAccessRevoked &&
+          useEndedSandboxesStore.getState().hostIds.has(session.hostId)
+        )
+          requestReconcile(entry.epicId);
+      };
+      const stopEnds = useEndedSandboxesStore.subscribe(checkEnd);
+      const stopClose = session.handle.store.subscribe((state, previous) => {
+        if (state.snapshotFetchError !== previous.snapshotFetchError)
+          checkEnd();
+      });
+      stopWatchingSeed = () => {
+        stopEnds();
+        stopClose();
+      };
+    }
     const unsubscribe = session.handle.store.subscribe((state, previous) => {
       if (state.poolTaskStatus === previous.poolTaskStatus) return;
       if (state.poolTaskStatus === "unserved" && canLeaveUnservedPool()) {
@@ -3003,6 +3063,7 @@ function createEpicSessionController(): EpicSessionController {
       }
     });
     entry.unsubscribeSessionReplacement = () => {
+      stopWatchingSeed?.();
       unsubscribe();
       stopUnservedLift?.();
     };
@@ -4819,7 +4880,9 @@ function createEpicSessionController(): EpicSessionController {
   function onWindowVisibilityChanged(): void {
     if (!isWindowOnScreen()) return;
     for (const entry of Array.from(entries.values())) {
-      if (!entry.suspended || surfaceCount(entry.epicId) === 0) continue;
+      // A sandbox can end while the pane is still attached, before parking.
+      if (!entry.suspended && !entry.seededCreateHost) continue;
+      if (surfaceCount(entry.epicId) === 0) continue;
       if (isEpicParked(entry.epicId)) continue;
       entry.suspended = false;
       requestReconcile(entry.epicId);

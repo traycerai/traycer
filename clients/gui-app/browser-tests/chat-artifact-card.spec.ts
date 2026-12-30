@@ -13,8 +13,9 @@ import {
   IN_VIEW,
   lineSays,
 } from "./support/comment-line.ts";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import { fixture, nextFrames, type Box } from "./support/fixtures.ts";
 import { atRest, dragFinger } from "./support/phone-artifact.ts";
+import { hoverUntilOutlined } from "./support/selection-outline.ts";
 
 // An artifact card in a task chat is a row of a virtualized list, and its
 // comment surface can be raised over the task. What the reader has typed in a
@@ -43,7 +44,7 @@ interface ChatCardProbe {
   readonly releaseBlocker: () => void;
   readonly failNextCreate: () => void;
   readonly openedArtifacts: () => readonly string[];
-  readonly revealThread: (artifactId: string) => boolean;
+  readonly revealThread: (artifactId: string) => void;
 }
 interface ProbeWindow extends Window {
   __chatCardProbe?: ChatCardProbe;
@@ -201,11 +202,11 @@ async function expandCard(page: Page, title: string): Promise<void> {
   await expect(raisedCard(page, title)).toBeVisible();
 }
 
-async function elementCenter(
+async function elementBox(
   page: Page,
   title: string,
   selector: string,
-): Promise<{ x: number; y: number }> {
+): Promise<Box> {
   const frameBox = await page.locator(`iframe[title="${title}"]`).boundingBox();
   if (frameBox === null) throw new Error("no layout box for the frame");
   const inner = await pageFrame(page, title)
@@ -214,10 +215,16 @@ async function elementCenter(
       const rect = element.getBoundingClientRect();
       return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
     });
-  return {
-    x: Math.round(frameBox.x + inner.x + inner.width / 2),
-    y: Math.round(frameBox.y + inner.y + inner.height / 2),
-  };
+  return { ...inner, x: frameBox.x + inner.x, y: frameBox.y + inner.y };
+}
+
+async function elementCenter(
+  page: Page,
+  title: string,
+  selector: string,
+): Promise<{ x: number; y: number }> {
+  const { x, y, width, height } = await elementBox(page, title, selector);
+  return { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
 }
 
 /** Pick an element of the raised card's page, which opens its comment draft. */
@@ -226,17 +233,8 @@ async function pickElement(
   title: string,
   selector: string,
 ): Promise<void> {
+  await hoverUntilOutlined(page, page, () => elementBox(page, title, selector));
   const center = await elementCenter(page, title, selector);
-  const outline = page
-    .locator("[data-canvas-selection-outline]:not(.ring-1)")
-    .first();
-  // The outline answers a move of the pointer, and a page that is just taking
-  // the frame over hears none yet. A hand keeps moving, so this does too.
-  await expect(async () => {
-    await page.mouse.move(center.x - 1, center.y);
-    await page.mouse.move(center.x, center.y);
-    await expect(outline).toBeVisible({ timeout: 250 });
-  }).toPass();
   await page.mouse.click(center.x, center.y);
 }
 
@@ -1077,13 +1075,11 @@ test.describe("on a phone", () => {
     page,
   }) => {
     await openCutCard(page, 200);
-    await expect
-      .poll(() =>
-        page.evaluate(() =>
-          (window as ProbeWindow).__chatCardProbe?.revealThread("report-a"),
-        ),
-      )
-      .toBe(true);
+    await page.evaluate(() => {
+      const probe = (window as ProbeWindow).__chatCardProbe;
+      if (probe === undefined) throw new Error("no chat card probe");
+      probe.revealThread("report-a");
+    });
     await expect(raisedCard(page, CARD_A)).toBeVisible();
     await pageFrame(page, CARD_A)
       .locator("body")

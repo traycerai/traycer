@@ -3,6 +3,7 @@ import { useLayoutEffect, useState } from "react";
 import { vi, type MockInstance } from "vitest";
 import type { SandboxFrameProps } from "@/components/sandbox/sandbox-frame";
 import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
+import type { CanvasElementCapture } from "@traycer/protocol/persistence/epic/messages";
 import { markMayHaveReachedHost } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
@@ -144,6 +145,36 @@ export function canvasElement(
   };
 }
 
+/** An element as a comment attached to a message keeps it. */
+export function attachedElement(
+  overrides: Partial<CanvasElementCapture>,
+): CanvasElementCapture {
+  return {
+    selector: "p",
+    tagName: "p",
+    elementId: null,
+    classNames: [],
+    textPreview: "Hello",
+    ariaRole: null,
+    accessibleName: null,
+    boundingBox: {
+      x: 40,
+      y: 100,
+      width: 200,
+      height: 24,
+      top: 100,
+      right: 240,
+      bottom: 124,
+      left: 40,
+    },
+    computedStyles: [],
+    sourceRange: null,
+    tid: null,
+    textRange: null,
+    ...overrides,
+  };
+}
+
 /** A canvas view as the editor reports it: comment mode is the armed tool. */
 export function canvasCommentView(
   commenting: boolean,
@@ -156,14 +187,16 @@ export function canvasCommentView(
     playedBoard: null,
     commenting,
     setCommenting,
+    outlinesSelection: true,
     order,
     drawn: { pages: [""], boards: [] },
     sourceForBoard: () => null,
     revealBoard: () => true,
     notePages: new Map(),
     placedBoards: new Map(),
-    placedNotesOn: () => new Map(),
+    placedOn: () => ({ notes: new Map(), boards: new Map() }),
     revealCanvasPin: () => true,
+    page: null,
     clearNodeSelection: () => undefined,
   };
 }

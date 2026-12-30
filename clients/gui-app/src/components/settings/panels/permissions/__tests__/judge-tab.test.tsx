@@ -42,7 +42,6 @@ import {
 } from "@/components/settings/panels/permissions/__tests__/judge-test-support";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 
 // ---- host boundary --------------------------------------------------------
 
@@ -273,7 +272,6 @@ beforeEach(() => {
     provider("codex", [profile("ambient", "ambient")]),
   ];
   openSettingsMock.mockReset();
-  useProvidersFocusStore.setState({ focusHarnessId: null, focusTab: null });
   useComposerHarnessMemoryStore.getState().resetForTests();
 });
 
@@ -1101,9 +1099,8 @@ describe("JudgeTab", () => {
         within(warning).getByRole("button", { name: "Providers" }),
       );
 
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBe("codex");
-      expect(openSettingsMock).toHaveBeenCalledTimes(1);
-      expect(openSettingsMock).toHaveBeenCalledWith({
+      expect(openSettingsMock).toHaveBeenCalledExactlyOnceWith({
+        provider: { harnessId: "codex" },
         section: "providers",
         resetToGeneral: false,
         tab: null,
@@ -1499,10 +1496,10 @@ describe("JudgeTab", () => {
         }),
       );
 
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBe("claude");
-      expect(useProvidersFocusStore.getState().focusTab).toBe("permissions");
-      expect(openSettingsMock).toHaveBeenCalledTimes(1);
-      expect(openSettingsMock).toHaveBeenCalledWith(OPEN_PROVIDERS);
+      expect(openSettingsMock).toHaveBeenCalledExactlyOnceWith({
+        ...OPEN_PROVIDERS,
+        provider: { harnessId: "claude", tab: "permissions" },
+      });
     });
 
     it("opens the second provider's Permissions tab from its own link", () => {
@@ -1528,10 +1525,10 @@ describe("JudgeTab", () => {
         screen.getByRole("button", { name: "Change in Providers ▸ Codex" }),
       );
 
-      expect(useProvidersFocusStore.getState().focusHarnessId).toBe("codex");
-      expect(useProvidersFocusStore.getState().focusTab).toBe("permissions");
-      expect(openSettingsMock).toHaveBeenCalledTimes(1);
-      expect(openSettingsMock).toHaveBeenCalledWith(OPEN_PROVIDERS);
+      expect(openSettingsMock).toHaveBeenCalledExactlyOnceWith({
+        ...OPEN_PROVIDERS,
+        provider: { harnessId: "codex", tab: "permissions" },
+      });
     });
   });
 

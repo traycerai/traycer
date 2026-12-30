@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -12,7 +12,11 @@ import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { EpicMigrationModal } from "@/components/epic-canvas/dialogs/epic-migration-modal";
 import { PENDING_CLOUD_CHATS } from "@/components/migration-lesson/test-support/pending-cloud-chat-answer";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { FirstTaskLandingGuide } from "@/components/onboarding/first-task-guide";
+import { MoveInvitationToastController } from "@/components/onboarding/first-task-guide";
+import {
+  clearModalApi,
+  publishModalApi,
+} from "@/lib/tab-navigation/__tests__/wide-app-window";
 import { Toaster } from "@/components/ui/sonner";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
 import { hostRpcRegistry, useHostBinding } from "@/lib/host";
@@ -173,6 +177,10 @@ declare global {
 
 export function MigrationInvitation() {
   const binding = useHostBinding();
+  useEffect(() => {
+    publishModalApi();
+    return clearModalApi;
+  }, []);
   const [invite, setInvite] = useState(false);
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -191,21 +199,13 @@ export function MigrationInvitation() {
         useOnePlanMoveStore.getState().request?.to?.kind === "personal",
     };
   }, [binding]);
-  const root = useRef<HTMLDivElement>(null);
   const tabOpen = useEpicCanvasStore((state) =>
     state.openTabOrder.includes(tabId),
   );
   return (
-    <div
-      className="relative h-screen w-screen bg-background text-foreground"
-      ref={root}
-    >
+    <div className="relative h-screen w-screen bg-background text-foreground">
       <Toaster />
-      <FirstTaskLandingGuide
-        rootRef={root}
-        workspaceFolders={null}
-        enabled={invite}
-      />
+      {invite ? <MoveInvitationToastController /> : null}
       {open && tabOpen ? (
         <EpicSessionContext value={handle}>
           <EpicSessionHostClientContext value={client}>

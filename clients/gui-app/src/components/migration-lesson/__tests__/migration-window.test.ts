@@ -30,7 +30,7 @@ describe("migrationWindow", () => {
       { migration: "running", waitIsOn: true },
       "wait",
     ],
-    ["running before the wait begins", { migration: "running" }, null],
+    ["running with no word yet", { migration: "running" }, "wait"],
     ["idle before the current status settles", { waitIsOn: true }, "wait"],
     ["settled with no migration word", { settled: true, waitIsOn: true }, null],
     [

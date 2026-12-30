@@ -1892,7 +1892,9 @@ test("The first names start at the first chat after grey shapes were scrolled", 
   expect(first.top).toBeGreaterThanOrEqual(0);
 });
 
-test("The place of the names outlasts an empty answer", async ({ page }) => {
+test("The place of the names outlasts an empty answer and a failed read", async ({
+  page,
+}) => {
   const chats = chatsForCount(48);
   await open(page, chats, 1024, 480);
   const list = await listFor(page);
@@ -1903,15 +1905,18 @@ test("The place of the names outlasts an empty answer", async ({ page }) => {
 
   await answer(page, []);
   await expect(page.locator("[data-old-row]")).toHaveCount(0);
-  const emptyAreas = await emptyWaitAreas(page);
-  await scrollGreyShapes(emptyAreas.list, emptyAreas.outer);
+  await expect(page.getByText("No chats to show for this task.")).toBeVisible();
 
   await answer(page, chats);
   await expect(page.locator("[data-old-row]").first()).toBeVisible();
   await expectSamePlace(list, outer, initial);
 
-  await answer(page, []);
+  await page.evaluate("window.migrationWaitNames.failList()");
   await expect(page.locator("[data-old-row]")).toHaveCount(0);
+  await expect(page.getByText("No chats to show for this task.")).toHaveCount(
+    0,
+  );
+  const emptyAreas = await emptyWaitAreas(page);
   await scrollGreyShapes(emptyAreas.list, emptyAreas.outer);
   await showLesson(page, chats);
   await expect(page.getByRole("heading", { name: "Now" })).toBeVisible();

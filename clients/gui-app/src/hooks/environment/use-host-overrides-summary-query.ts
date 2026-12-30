@@ -1,6 +1,7 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import {
   harnessIdOfOverride,
+  isOwnHostSetting,
   overrideKeyName,
   readHostOverridesSummary,
   type HostOverrideSummaryHostRead,
@@ -11,7 +12,7 @@ import {
 } from "@/hooks/environment/use-host-overrides-query";
 import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 
-/** One difference a host has from its environment, as the Hosts list and Save and next read it. */
+/** One host setting in the Hosts list. */
 export interface HostOverrideSummaryEntry {
   readonly kind: string;
   readonly key: string;
@@ -29,7 +30,7 @@ export function hostOverrideSummaryOf(
 ): readonly HostOverrideSummaryHost[] {
   return hosts.map((host) => ({
     hostId: host.hostId,
-    entries: host.entries.map((entry) => ({
+    entries: host.entries.filter(isOwnHostSetting).map((entry) => ({
       kind: entry.kind,
       key: overrideKeyName(entry.kind, entry.key),
       harnessId: harnessIdOfOverride(entry.kind, entry.key),
@@ -39,7 +40,7 @@ export function hostOverrideSummaryOf(
 
 /**
  * authn's summary as it answered, with each per-OS entry's `effectiveEnvOs`,
- * for the environment pages' `Used by …` labels and `Differs on … ›` links. One read of authn, never a
+ * for the environment pages' `Used by …` labels and host menus. One read of authn, never a
  * host: zero dials and zero sandbox wakes, whatever the number of hosts.
  */
 export function useHostOverridesSummaryReadQuery(args: {

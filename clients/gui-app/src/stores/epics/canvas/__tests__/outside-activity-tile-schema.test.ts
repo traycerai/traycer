@@ -6,7 +6,7 @@ import {
 import { makeOutsideActivityTileRef } from "@/stores/epics/canvas/tile-schema/outside-activity-tile";
 import type { OutsideActivityFilter } from "@/stores/epics/canvas/types";
 
-const FILTER: OutsideActivityFilter = "unanswered";
+const FILTER: OutsideActivityFilter = "failed";
 
 const TILE = {
   epicId: "epic-a",
@@ -54,13 +54,24 @@ describe("outside activity tile schema", () => {
     expect(parseTileRef(saved)).toEqual(ref);
   });
 
+  it.each(["answered", "unanswered"])(
+    "restores a retired %s tab with all messages",
+    (filter) => {
+      const ref = makeOutsideActivityTileRef(TILE);
+      expect(parseTileRef({ ...ref, filter })).toEqual({
+        ...ref,
+        filter: "all",
+      });
+    },
+  );
+
   it("round trips the saved filter and chat view through the registered schema", () => {
     const ref = makeOutsideActivityTileRef(TILE);
 
     expect(parseTileRef(serializeTileRef(ref))).toEqual(ref);
     expect(parseTileRef({ ...ref, id: "foreign-id" })).toMatchObject({
       id: ref.id,
-      filter: "unanswered",
+      filter: "failed",
       ownerUserId: "viewer-a",
       courier: true,
     });
