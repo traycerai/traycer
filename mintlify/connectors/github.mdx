@@ -12,19 +12,27 @@ For a one-off review, start a pull request comment with the bot's GitHub address
 ## Connect repositories
 
 1. Open **Settings › Connectors** and choose **GitHub**. Sign in to the GitHub account you want to use.
-2. Choose the account or organization where the repositories live. Review the access request on GitHub. If the organization requires approval, an owner needs to finish connecting.
+2. Choose the account or organization where the repositories live. Review the access request on GitHub. In a Traycer team, only an owner of a GitHub organization can connect it. In Personal, an owner may still have to approve Traycer on GitHub.
 3. Return to Traycer and check the GitHub account. To review which repositories Traycer can access, click the repository count if it's a link, or choose **Change repositories** from the account's **…** menu.
 
 ## Mention a bot
 
-Open **Edit bot › Channels › GitHub**. Check the account, the repositories where the bot listens, and its name. Copy the address from this panel.
+In **Edit bot › Channels**, click **GitHub**. Check the repositories where the bot listens and its address. To copy the address, open the row's **⋯** menu.
 
 In an issue or pull request, start a comment with the address, including the bot's name. For a bot named Scout, try this comment.
 
 > @traycerai Scout, which tests cover this change?
+
+This also works in a review, a comment on a line, a discussion, and the description of a new issue or pull request. After that, the bot reads people's later replies in the same issue or pull request, so you don't have to repeat the address.
+
+Anyone who can comment on a public repository can write to the bot. To choose who it helps, see [Choose who can message a bot](/connectors/overview#choose-who-can-message-a-bot).
 
 If the bot doesn't answer, check both the repositories connected to Traycer and the ones selected for that bot. Choosing **All repositories** for a bot doesn't give Traycer access to a private repository it can't already see.
 
 ## Start a review automatically
 
 Tell the bot in chat what to review and where to report its findings. In **Edit bot › Triggers › Add by hand**, choose **GitHub**, the repository and **New pull requests**. For another review after each push, also select **New commits on a pull request**. Click **Save**.
+
+**New pull requests** also runs for a draft when it's opened. It doesn't run again when the draft is marked ready for review.
+
+You can also start a bot on merged or closed pull requests, review requests, reviews, new comments, new, assigned or labeled issues, and failed checks on pull requests.

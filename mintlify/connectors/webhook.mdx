@@ -21,8 +21,10 @@ Use a webhook when another service can send an HTTP POST request. For example, a
   </Step>
 </Steps>
 
+If the bot's computer is off, requests wait for up to 7 days and reach the bot when the computer is back. If a request is very long, the bot sees only its start.
+
 ## If a request doesn't arrive
 
 Check that the sender uses POST, that the request fits within 1 MB, and that the key matches. If the webhook uses **The tool’s own secret**, test from the sending service. Under **Recent requests**, look for **Paused** or a reason such as **Wrong key**, **Not a POST** or **Over 1 MB**.
 
-Switch the webhook off to pause it. **Replace address** invalidates the old address, so update the sender before testing again. **Remove** stops requests to that address.
+Switch the webhook off to pause it. Requests that arrive meanwhile are listed under **Recent requests** for 7 days. Choose **Send to bot** to send one of the latest 50 later. **Replace address** invalidates the old address, so update the sender before testing again. **Remove** stops requests to that address.

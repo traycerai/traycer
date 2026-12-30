@@ -1,7 +1,7 @@
 ---
 title: "Tool connectors"
 description: "Connect Notion, Datadog, Stripe, Supabase and other services so a bot can look things up and act in them when you ask."
-keywords: ["buildkite", "cloudflare", "context7 (library docs)", "expo", "hugging face", "netlify", "render", "airtable", "asana", "box", "clickup", "granola", "monday.com", "notion", "plain", "datadog", "grafana cloud", "honeycomb", "jam", "amplitude", "mixpanel", "neon", "planetscale", "posthog", "prisma postgres", "statsig", "supabase", "hubspot", "launchdarkly", "paypal", "square", "stripe", "webflow", "zapier", "mcp"]
+keywords: ["buildkite", "cloudflare", "context7 (library docs)", "expo", "hugging face", "netlify", "render", "vercel", "airtable", "asana", "box", "clickup", "granola", "monday.com", "notion", "plain", "datadog", "grafana cloud", "honeycomb", "jam", "amplitude", "mixpanel", "neon", "planetscale", "posthog", "prisma postgres", "statsig", "supabase", "hubspot", "launchdarkly", "paypal", "square", "stripe", "webflow", "zapier", "mcp"]
 ---
 
 A tool connector gives your bots a service's tools to use when you ask. It doesn't start a bot when something changes in that service. For that, use a connector with [triggers](/connectors/overview#set-up-a-trigger) or a [webhook](/connectors/webhook).
@@ -32,6 +32,8 @@ If your service isn't listed, [add it as a custom connector](/connectors/custom)
 | **HubSpot** | Only eligible accounts can connect. Ask your HubSpot admin whether yours can install Traycer. |
 | **Box** | Browser sign-in isn't available, so you can't add a new connection. One you already have keeps working. |
 
+In a team, a connector with an API key works only in sandboxes, not on computers.
+
 ## What to ask
 
 Name the exact item, such as a link, ID, project or date range. If you only want an answer, say so: "make no changes".
@@ -47,6 +49,7 @@ Name the exact item, such as a link, ID, project or date range. If you only want
 | **Hugging Face** | Compare the model cards for these two public models. What do they say about supported languages and intended use? |
 | **Netlify** | Look at the failed deploy preview for this branch and find the first build error. |
 | **Render** | For this service, compare the failed deploy with the last successful one and summarize the first error. |
+| **Vercel** | Did the latest production deployment of this project succeed? If not, show the first build error. |
 
 ### Productivity
 

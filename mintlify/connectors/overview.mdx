@@ -33,7 +33,7 @@ A connector lets a bot work with another service. For example, you can mention a
 
 <Steps>
   <Step title="Pick the environment">
-    Open **Settings › Connectors** and choose the personal or team environment where the bot works. In a team, you may need an admin to add the connector.
+    Open **Settings › Connectors** and choose the personal or team environment where the bot works. In a team, only owners, admins and editors can add connectors.
   </Step>
   <Step title="Pick the service">
     Under **Add a connector**, search for the service and click it. If a browser opens, check the account before you approve access.
@@ -52,6 +52,8 @@ In **Edit bot › Channels**, choose a service. Check the name to mention and wh
 - **Anyone, the bot decides:** the bot decides whom to help.
 - **Only people you said yes to:** the bot asks you in Traycer before it helps someone new. Linked team members count as approved.
 
+Until you choose, a team's bot helps anyone. Your own bot helps anyone in Slack, and only people you approved in other services. In a private Telegram chat, a bot always asks you about someone new.
+
 To change an earlier answer, remove the person under **People you answered about**.
 
 ## Set up a trigger
@@ -62,13 +64,13 @@ To set it up yourself, choose **Add by hand**, then a service, where to listen, 
 
 ## Read connector events in chat
 
-In **Focused view**, connector activity between your messages is grouped into one line, such as **Sentry · 4 issues**. Click it to see previews, then click a conversation to read the event and any replies.
+In **Focused view**, connector activity between your messages is grouped into one line, such as **#support · 4 messages**. Click it to see previews, then click a conversation to read the event and any replies.
 
-**Show all** opens the full list. Filter it by **Answered**, **Not answered**, or **Not sent** for replies that failed to reach the service.
+**Show all** opens the full list. If a reply failed to reach the service, choose **Not sent** there to see only those conversations.
 
 ## Use tools in a chat
 
-In **Settings › Connectors**, turn the connector on, then open its **…** menu and choose **Tools** to see what it offers. You can turn single tools off where a switch is shown. For GitHub, choose which agents can use the account.
+In **Settings › Connectors**, open the connector's **…** menu and choose **Tools** to see what it offers. If the connector is off, choose **Turn on** first. You can turn single tools off where a switch is shown. For GitHub, choose **Agents** in the account's menu to set which agents can use it.
 
 Then ask for a specific result: "Find the release checklist in Notion and tell me which items are still open." The tools you get depend on the service, your account and the coding agent.
 
@@ -76,6 +78,6 @@ Then ask for a specific result: "Find the release checklist in Notion and tell m
 
 - **One trigger:** switch it off, or remove it, in **Edit bot › Triggers**.
 - **One bot:** open the service's menu in **Edit bot › Channels** and pause or remove the bot.
-- **The whole service:** open its menu in **Settings › Connectors** and choose **Disconnect**, or **Remove** for a custom server. Check which bots stop before you confirm.
+- **The whole service:** open its menu in **Settings › Connectors** and choose **Disconnect**, or **Remove** for a custom server. Check which bots stop before you confirm. Telegram and webhooks have no **Disconnect**: remove them from each bot.
 
 Some services also keep Traycer's app installed until you remove it there.

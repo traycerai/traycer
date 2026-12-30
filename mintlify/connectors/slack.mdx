@@ -21,23 +21,33 @@ Give a bot work by mentioning it in a channel or sending it a direct message. Ea
   </Step>
 </Steps>
 
-For a direct message, choose **Open in Slack** on the bot's Slack row. You don't need to mention it there.
+For a direct message, choose **Open in Slack** on the bot's Slack row. You don't need to mention it there, or in a thread the bot already answers in.
+
+## Choose who it helps and what it reads
+
+In **Edit bot › Channels**, click **Slack**:
+
+- **Who can message** starts as **Anyone, the bot decides**, so anyone who can write to the bot in Slack can give it work. To approve people first, choose **Only people you said yes to**. See [Choose who can message a bot](/connectors/overview#choose-who-can-message-a-bot).
+- For each channel, choose which messages reach the bot: **Everything**, **People's replies** or **Mentions**. **Off** stops the bot in that channel.
 
 ## If something stops you
 
 | What you see | What to do |
 | --- | --- |
-| **Waiting for approval** | Your workspace requires approved apps. Choose **Copy request** and send it to a Slack admin. See [Slack for workspace admins](/connectors/slack-admins). |
+| **Waiting for approval**, or "A Slack admin turned this down." | Your workspace requires approved apps. Choose **Copy request** and send it to a Slack admin. See [Slack for workspace admins](/connectors/slack-admins). |
 | "Slack needs a name in Latin letters." or "Slack doesn't allow this name." | Choose **Rename**. |
 | "This workspace has reached Slack's app limit." | Choose **Manage apps in Slack** and remove an app you no longer use. |
+| **Needs new permissions in Slack** | Choose **Allow new permissions**, or **Request new permissions** if an admin has to approve them. |
+| "This Slack is part of an organisation-wide install, which isn't supported." | Connect a workspace that isn't part of an organization-wide installation. |
+| "A Slack guest can't do this." | Ask a full member of the workspace to add the bot. |
 | `@Traycer scout` as the bot's address | This bot uses the shared Traycer app. Pick **@Traycer** in Slack and type the bot's name after it. It answers in channels, not in direct messages. |
 
 ## Approve a request
 
-When a bot asks for approval in Slack, review the action in your direct messages and choose **Allow** or **Deny**. Only the person asked can answer.
+When a bot working from Slack needs approval, the person who added it to Slack gets a direct message with **Allow** and **Deny**. Only that person can answer. If the request is too long to show in Slack, open it in Traycer from the message. If no message arrives, answer the request in Traycer.
 
 ## Remove a bot or disconnect
 
-To remove one bot, open its **Channels** tab and choose **Remove from Slack**. If you add it again, it starts with no channels.
+To remove one bot, open **Edit bot › Channels** and choose **Remove from Slack** in the **⋯** menu of its Slack row. If you add it again, it starts with no channels.
 
-Disconnecting Slack stops every bot in that workspace. If Traycer lists any under **Still in Slack**, remove those apps in Slack.
+Disconnecting Slack in **Settings › Connectors** removes every bot of that environment from Slack. If Traycer lists any under **Still in Slack**, remove those apps in Slack.
