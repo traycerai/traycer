@@ -8752,6 +8752,25 @@ describe("useRenderedMessages: a subagent's own conversation nests under its car
     },
   );
 
+  it("merges a parent edit and a later child edit in event order across the spawn", () => {
+    const rows = segmentsFor([
+      subagentBlock("agent-1", null),
+      childSubagent("child", "agent-1"),
+      edit("parent-edit", "agent-1", "a", "b"),
+      edit("child-edit", "child", "b", "c"),
+    ]);
+    const group = rows[0].segments.find(
+      (segment) => segment.kind === "file_change_group",
+    );
+    expect(group?.files).toMatchObject([
+      {
+        filePath: "/repo/src/a.ts",
+        beforeHash: "a".repeat(64),
+        afterHash: "c".repeat(64),
+      },
+    ]);
+  });
+
   it("still merges two same-path file changes inside a card into one row", () => {
     const rows = segmentsFor([
       subagentBlock("agent-1", null),

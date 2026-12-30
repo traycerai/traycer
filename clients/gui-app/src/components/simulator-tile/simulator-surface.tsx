@@ -159,6 +159,7 @@ export function SimulatorSurface(props: {
         }}
         onPointerUp={endTouch}
         onPointerCancel={endTouch}
+        onLostPointerCapture={endTouch}
       >
         <canvas
           ref={attachCanvas}

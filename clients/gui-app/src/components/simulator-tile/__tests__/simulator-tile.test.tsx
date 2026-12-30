@@ -775,7 +775,7 @@ describe("SimulatorTile", () => {
     expect(fakes.screenshot).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a simulator drag owned by its first pointer", () => {
+  it("keeps a simulator drag owned by its first pointer until capture is lost", () => {
     fakes.sessions = sessions({
       state: { ...READY_STATE, sessions: [SESSION] },
     });
@@ -803,13 +803,20 @@ describe("SimulatorTile", () => {
     fireEvent.pointerDown(frame, second);
     fireEvent.pointerMove(frame, second);
     fireEvent.pointerUp(frame, second);
+    fireEvent.lostPointerCapture(frame, second);
     fireEvent.pointerMove(frame, moved);
-    fireEvent.pointerUp(frame, moved);
+    fireEvent.lostPointerCapture(frame, moved);
+    const next = { ...second, pointerId: 3, isPrimary: true };
+    fireEvent.pointerDown(frame, next);
+    fireEvent.pointerUp(frame, next);
+    fireEvent.lostPointerCapture(frame, next);
 
     expect(fakes.sendTouch.mock.calls).toEqual([
       ["begin", { x: 0.1, y: 0.1 }],
       ["move", { x: 0.3, y: 0.3 }],
       ["end", { x: 0.3, y: 0.3 }],
+      ["begin", { x: 0.8, y: 0.5 }],
+      ["end", { x: 0.8, y: 0.5 }],
     ]);
   });
 

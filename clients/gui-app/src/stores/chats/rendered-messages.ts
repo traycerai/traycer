@@ -6646,7 +6646,7 @@ function buildAssistantSegments(
       setSegmentSource(segment, sourceMessageId);
     flat.push(withImageContext(segment, block, sourceMessageId));
   }
-  const { rows, folded } = dedupeAndFoldRequestRows(flat);
+  const { rows, eventRows } = dedupeAndFoldRequestRows(flat);
   if (imageProjection.blockOwners !== null) addressRepresentedCalls(rows);
   const nested = suppressRedundantResumeMarkers(
     nestSubagentChildren(rows, imageProjection.parentKey),
@@ -6659,7 +6659,7 @@ function buildAssistantSegments(
   // The card's merged change rides on the `artifact_operation` block itself
   // (set at emit from the turn's checkpoint builder), so no manifest enrichment
   // is needed for the card - it's available the moment the edit completes.
-  return groupFileChangeRuns(visible, folded, checkpointView, turnComplete);
+  return groupFileChangeRuns(visible, eventRows, checkpointView, turnComplete);
 }
 
 // Artifact rows for a turn's "Changes" group, from the manifest's tagged
@@ -7189,15 +7189,14 @@ function isParsedCheckpointManifest(
 }
 
 function groupFileChangeRuns(
-  flat: ReadonlyArray<MessageSegment>,
-  folded: ReadonlyMap<BlockKey, ReadonlyArray<FileChangeSegment>>,
+  visible: ReadonlyArray<MessageSegment>,
+  eventRows: ReadonlyArray<MessageSegment>,
   checkpointView: CheckpointManifestView | null,
   turnComplete: boolean,
 ): ReadonlyArray<MessageSegment> {
-  const files = flat
-    .flatMap(fileChangesFromSegment)
-    .flatMap((file) => [file, ...(folded.get(segmentBlockKey(file)) ?? [])]);
-  if (!turnComplete || files.length === 0) return flat;
+  if (!turnComplete) return visible;
+  // The nested display puts a child's later edits at its spawn point.
+  const files = eventRows.filter((segment) => segment.kind === "file_change");
   // The file_change rows stay inline (as the per-edit activity); the aggregated
   // "Changes" block is appended in addition. Only *actual* changes are grouped
   // - denied/failed edits never changed the file, so they're not counted as
@@ -7205,9 +7204,9 @@ function groupFileChangeRuns(
   // same file are merged into a single row whose diff spans the first edit's
   // pre-state to the last edit's post-state.
   const realChanges = mergeFileChangesByPath(files.filter(isRealFileChange));
-  if (realChanges.length === 0) return flat;
+  if (realChanges.length === 0) return visible;
   return [
-    ...flat,
+    ...visible,
     {
       id: `${realChanges[0].id}:group`,
       kind: "file_change_group",
@@ -7250,14 +7249,6 @@ function withTurnArtifacts(
     });
   }
   return rows.map((item, i) => (i === index ? { ...item, segments } : item));
-}
-
-function fileChangesFromSegment(segment: MessageSegment): FileChangeSegment[] {
-  if (segment.kind === "file_change") return [segment];
-  if (segment.kind === "subagent") {
-    return segment.children.flatMap(fileChangesFromSegment);
-  }
-  return [];
 }
 
 function mergeFileChangesByPath(
@@ -7495,12 +7486,11 @@ function fileEditApprovalPrefix(blockId: string): string | null {
  * request stamps only its first path's row; its other paths' rows share the
  * row id's `${approvalId}:file-change:` prefix. They fold into the stamped
  * row, whose card names every path, for as long as the stamp is there, open
- * or settled. The folded rows are returned apart, by the stamped row's id:
- * each is still an edit the turn's Changes group counts.
+ * or settled. Changes uses the deduplicated events before folding or nesting.
  */
 function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
   readonly rows: ReadonlyArray<MessageSegment>;
-  readonly folded: ReadonlyMap<BlockKey, ReadonlyArray<FileChangeSegment>>;
+  readonly eventRows: ReadonlyArray<MessageSegment>;
 } {
   // A block a request can stamp can reach the list from the saved record and
   // the live turn at once while the turn runs, with the stamp on one copy only;
@@ -7533,8 +7523,7 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
     const key = keyOf(segment);
     return key === null || chosen.get(key) === segment;
   });
-  // The rows folded into each stamped row, by its approval's prefix and, for
-  // the Changes group, by the stamped row's id.
+  // Look up the same group by prefix when folding and by row when rendering.
   const byPrefix = new Map<BlockKey, FileChangeSegment[]>();
   const folded = new Map<BlockKey, ReadonlyArray<FileChangeSegment>>();
   for (const segment of flat) {
@@ -7547,7 +7536,7 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
     byPrefix.set(blockKey(segment.sourceMessageId, prefix), into);
     folded.set(segmentBlockKey(segment), into);
   }
-  if (byPrefix.size === 0) return { rows: flat, folded };
+  if (byPrefix.size === 0) return { rows: flat, eventRows: flat };
   const kept = flat.filter((segment) => {
     if (segment.kind !== "file_change" || segment.request !== undefined) {
       return true;
@@ -7580,7 +7569,7 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
           },
         };
   });
-  return { rows: shown, folded };
+  return { rows: shown, eventRows: flat };
 }
 
 /** The sandbox of the host's block for one, as the segment carries it; nothing for any other call or an older record that omits the field. */

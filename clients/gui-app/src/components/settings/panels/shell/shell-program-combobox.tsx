@@ -58,6 +58,10 @@ function shellProbeQueryOptions(
   });
 }
 
+function canAddShell(probe: ConfigShellProbeResponse | undefined): boolean {
+  return probe !== undefined && probe.exists && probe.executable;
+}
+
 /**
  * The concrete rows below "System default": detected ∪ added, plus a transient
  * row for a `value` that is neither (e.g. set via the CLI by hand) so the picker
@@ -139,7 +143,9 @@ export function ShellProgramCombobox(props: {
 
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState("");
-  const [debounced, setDebounced] = useState("");
+  // Browse owns the immediate fetch. A null debounce key lets the observer
+  // display its answer without starting a second probe.
+  const [debounced, setDebounced] = useState<string | null>("");
   // The Settings modal is a Radix dialog that scroll-locks everything outside
   // its content shard (react-remove-scroll), so a body-portaled popover list is
   // un-scrollable by wheel/touch. Portaling into the dialog content puts the
@@ -150,31 +156,35 @@ export function ShellProgramCombobox(props: {
     null,
   );
 
-  useEffect(() => {
-    const trimmed = input.trim();
-    const handle = setTimeout(() => setDebounced(trimmed), PROBE_DEBOUNCE_MS);
-    return () => clearTimeout(handle);
-  }, [input]);
-
   const trimmedInput = input.trim();
+  useEffect(() => {
+    if (debounced === null || debounced === trimmedInput) return;
+    const handle = setTimeout(
+      () => setDebounced(trimmedInput),
+      PROBE_DEBOUNCE_MS,
+    );
+    return () => clearTimeout(handle);
+  }, [debounced, trimmedInput]);
+
+  const probePath = debounced ?? trimmedInput;
   const inputIsAbsolute = isAbsolutePath(trimmedInput);
   const probeQuery = useQuery(
     shellProbeQueryOptions(
       probeSource,
-      debounced,
-      open && isAbsolutePath(debounced),
+      probePath,
+      open && debounced !== null && isAbsolutePath(probePath),
     ),
   );
   // Only trust the probe result when it describes the value currently typed,
   // so a stale (pre-debounce) result never colours the status line.
   const probe =
-    debounced === trimmedInput &&
+    probePath === trimmedInput &&
     inputIsAbsolute &&
     !probeQuery.isFetching &&
     !probeQuery.isError
       ? probeQuery.data
       : undefined;
-  const canAdd = probe !== undefined && probe.exists && probe.executable;
+  const canAdd = canAddShell(probe);
 
   // The OS default powers the dedicated "System default" row; it still appears
   // as a concrete pickable row below (choosing it explicitly stores that path).
@@ -207,13 +217,13 @@ export function ShellProgramCombobox(props: {
       const picked = await pickProgramFile();
       if (picked === null) return;
       setInput(picked);
-      setDebounced(picked);
+      setDebounced(null);
       // Same gate as a typed path: only an executable file is added outright; a
       // non-executable pick is left in the input so its amber status explains why.
       const result = await queryClient.fetchQuery(
         shellProbeQueryOptions(probeSource, picked, true),
       );
-      if (result.exists && result.executable) commitAdd(picked);
+      if (canAddShell(result)) commitAdd(picked);
     } catch (error) {
       toastFromRunnerError(error, "Failed to browse for a shell");
     }
@@ -335,7 +345,10 @@ export function ShellProgramCombobox(props: {
               autoComplete="off"
               aria-label="Add a shell by path"
               placeholder="Absolute path to any program…"
-              onChange={(event) => setInput(event.target.value)}
+              onChange={(event) => {
+                setInput(event.target.value);
+                setDebounced("");
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
