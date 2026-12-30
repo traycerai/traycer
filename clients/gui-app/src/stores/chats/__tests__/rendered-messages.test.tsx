@@ -1,3 +1,4 @@
+import { waitingInterview } from "./windowed-session-fixtures";
 import { savedToolCall } from "@/__tests__/browser/saved-conversation-messages";
 import { describe, expect, it, vi } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
@@ -5573,6 +5574,334 @@ describe("useRenderedMessages head/tail partition", () => {
     });
   }
 
+  it("draws only published records and announces their completion once", ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["queueMicrotask"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const first = {
+      ...assistantMessage("foreground", 2000),
+      blocks: [turnTextBlock("one", 2001, "Same")],
+    };
+    const second = {
+      ...first,
+      messageId: "second",
+      blocks: [turnTextBlock("two", 2002, "Same")],
+    };
+    const background = {
+      ...assistantMessage("background", 1000),
+      blocks: [turnTextBlock("other", 1001, "Background")],
+    };
+    const driver = renderRenderedMessages({
+      messages: [background, first, second],
+      recordView: "detailed",
+      activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "foreground" },
+      runStatus: "running",
+      liveAssistantMessage: liveTurn(
+        "foreground",
+        [turnTextBlock("old", 2003, "Old copy")],
+        2000,
+      ),
+    });
+    expect(driver.result.current.map((row) => row.runState)).toEqual([
+      null,
+      "running",
+    ]);
+    expect(collectAssistantReplyText(driver.result.current[1].segments)).toBe(
+      "Same\n\nSame",
+    );
+    const announcement = renderHook(
+      ({ messages }) =>
+        useChatAnnouncements({
+          messages,
+          baselineEpoch: 1,
+          hydrationSequence: 0,
+          coldRewrittenMessageIds: new Set(),
+        }),
+      { initialProps: { messages: driver.result.current } },
+    );
+    const listen = () => {
+      announcement.rerender({ messages: driver.result.current });
+      act(() => {
+        vi.runAllTicks();
+      });
+      return announcement.result.current;
+    };
+    driver.patch({
+      activeTurn: null,
+      runStatus: "idle",
+      liveAssistantMessage: null,
+    });
+    expect(listen()).toEqual({ sequence: 1, kind: "turn-completed" });
+    driver.patch({ messages: [background, first, { ...second }] });
+    expect(listen()).toEqual({ sequence: 1, kind: "turn-completed" });
+    driver.patch({
+      recordView: null,
+      liveAssistantMessage: liveTurn(
+        "foreground",
+        [turnTextBlock("two", 2002, "Same and more")],
+        2000,
+      ),
+    });
+    expect(collectAssistantReplyText(driver.result.current[1].segments)).toBe(
+      "Same\n\nSame and more",
+    );
+  });
+
+  it("keeps unindexed turns in publication order across a tied settlement", () => {
+    const driver = renderRenderedMessages({
+      recordView: "detailed",
+      messages: ["first", "second"].map((id) => ({
+        ...assistantMessage(id, 100),
+        blocks: [turnTextBlock(id, 101, id)],
+      })),
+      activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "first" },
+      runStatus: "running",
+    });
+    const order = () => driver.result.current.map((row) => row.id);
+    const running = order();
+    driver.patch({ activeTurn: null, runStatus: "idle" });
+    expect(running).toEqual(["assistant:first", "assistant:second"]);
+    expect(order()).toEqual(running);
+  });
+
+  it.each([
+    ["focused", "current"],
+    ["detailed", "current"],
+    ["focused", "other"],
+    ["detailed", "other"],
+    ["focused", null],
+    ["detailed", null],
+  ] as const)(
+    "keeps the settled head out of %s draft updates with foreground %s",
+    (recordView, foreground) => {
+      let touches = 0;
+      const head = Array.from({ length: 500 }, (_, i) => ({
+        ...assistantMessage("settled-" + i, i),
+        get blocks() {
+          touches++;
+          return [turnTextBlock("past", i, "History")];
+        },
+      }));
+      const base = assistantMessage("current", 1000);
+      const draft = (text: string) => ({
+        ...base,
+        blocks: [
+          {
+            ...turnTextBlock("draft", 1000, text),
+            status: "streaming" as const,
+          },
+        ],
+      });
+      if (foreground === "other")
+        head.push({
+          ...assistantMessage("other", 999),
+          blocks: [turnTextBlock("other", 999, "Working")],
+        });
+      const update = { turnId: "current", rest: {}, indices: [head.length] };
+      const driver = renderRenderedMessages({
+        recordView,
+        activeTurn: foreground
+          ? { ...RUNNING_ACTIVE_TURN, turnId: foreground }
+          : null,
+        runStatus: foreground ? "running" : "idle",
+        messages: [...head, draft("A")],
+        messageUpdate: foreground === "current" ? undefined : update,
+      });
+      const initial = driver.result.current;
+      expect(touches).toBeGreaterThan(0);
+      touches = 0;
+      driver.patch({
+        messages: [...head, draft("A draft")],
+        messageUpdate: update,
+      });
+      let headReads = 0;
+      const messages = [...head, draft("AB")];
+      Object.defineProperty(messages, 0, {
+        get() {
+          headReads++;
+          return head[0];
+        },
+      });
+      driver.patch({ messages });
+      expect(headReads).toBe(0);
+      expect(touches).toBe(0);
+      expect(
+        driver.result.current
+          .filter((row) => row.runState === "running")
+          .map((row) => row.turnId),
+      ).toEqual(foreground ? [foreground] : []);
+      if (recordView === "focused" && foreground === "current")
+        expect(driver.result.current).toBe(initial);
+      else
+        expect(driver.result.current.at(-1)?.segments).toMatchObject([
+          { markdown: "AB" },
+        ]);
+      driver.patch({
+        messages: [
+          ...head,
+          { ...base, blocks: [turnTextBlock("draft", 1002, "Done")] },
+        ],
+      });
+      expect(driver.result.current.at(-1)?.segments).toMatchObject([
+        { markdown: "Done", isStreaming: false },
+      ]);
+    },
+  );
+
+  it.each(["focused", "detailed"] as const)(
+    "leaves unrelated bodies and rows alone on every alternating %s word",
+    (recordView) => {
+      const reads = new Set<string>();
+      const record = (id: string, at: number) => {
+        const base = assistantMessage(id, at);
+        return (text: string, status: "completed" | "streaming") => {
+          const blocks = [{ ...turnTextBlock(id, at, text), status }];
+          return {
+            ...base,
+            get blocks() {
+              reads.add(id);
+              return blocks;
+            },
+          };
+        };
+      };
+      const history = Array.from({ length: 500 }, (_, i) =>
+        record("history-" + i, i)("History", "completed"),
+      );
+      const writers = [record("front", 600), record("back", 700)];
+      const drafts = writers.map((write) => write("start", "streaming"));
+      const driver = renderRenderedMessages({
+        recordView,
+        messages: [...history, ...drafts],
+        activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "front" },
+        runStatus: "running",
+      });
+      expect(reads.size).toBe(502);
+      const counts = [];
+      const words = [];
+      for (const [step, index] of [1, 0, 1, 0].entries()) {
+        const before = driver.result.current;
+        const turnId = index === 0 ? "front" : "back";
+        const slot = history.length + index;
+        drafts[index] = writers[index]("word-" + step, "streaming");
+        reads.clear();
+        driver.patch({
+          messages: [...history, ...drafts],
+          messageUpdate: { turnId, rest: {}, indices: [slot] },
+        });
+        const after = driver.result.current;
+        reads.delete(turnId);
+        counts.push({
+          bodies: reads.size,
+          rows: before.filter((row, i) => i !== slot && row !== after[i])
+            .length,
+        });
+        words.push(after[slot].segments[0]);
+      }
+      expect(counts).toEqual(Array(4).fill({ bodies: 0, rows: 0 }));
+      expect(words).toMatchObject([
+        { markdown: "word-0" },
+        { markdown: recordView === "focused" ? "start" : "word-1" },
+        { markdown: "word-2" },
+        { markdown: recordView === "focused" ? "start" : "word-3" },
+      ]);
+
+      // React skipped a publication. The last delta names only one writer.
+      reads.clear();
+      driver.patch({
+        messages: [
+          ...history,
+          writers[0]("front latest", "streaming"),
+          writers[1]("back latest", "streaming"),
+        ],
+        messageUpdate: { turnId: "back", rest: {}, indices: [501] },
+      });
+      expect(reads).toEqual(new Set(["front", "back"]));
+      expect(driver.result.current.slice(-2)).toMatchObject([
+        {
+          segments: [
+            { markdown: recordView === "focused" ? "start" : "front latest" },
+          ],
+        },
+        { segments: [{ markdown: "back latest" }] },
+      ]);
+      driver.patch({ activeTurn: null, runStatus: "idle" });
+      expect(driver.result.current[500].segments[0]).toMatchObject({
+        markdown: "front latest",
+      });
+    },
+  );
+
+  it("keeps command and approval with a shared id and the published answer", () => {
+    const commands: ContentBlock[] = [
+      {
+        type: "command",
+        blockId: "cmd",
+        command: "pwd",
+        cwd: "/repo",
+        exitCode: 0,
+        status: "completed",
+        timestamp: 2002,
+        backgroundTask: null,
+        stopped: false,
+      },
+      {
+        type: "approval",
+        blockId: "cmd",
+        status: "completed",
+        timestamp: 2001,
+        toolName: "Shell",
+        description: "Run command",
+        ...approvalInputFields("Shell", { command: "pwd" }),
+        decision: null,
+        request: null,
+      },
+    ];
+    const base = assistantMessage("tools", 2000);
+    const answer = (value: string) => ({
+      ...base,
+      blocks: [
+        ...commands,
+        {
+          ...waitingInterview,
+          status: "completed" as const,
+          outcome: "answered" as const,
+          answers: [
+            {
+              questionId: null,
+              question: "Which database?",
+              values: [value],
+              notes: null,
+              selection: null,
+            },
+          ],
+        },
+      ],
+    });
+    const driver = renderRenderedMessages({
+      recordView: "focused",
+      messages: [answer("PostgreSQL")],
+      liveAssistantMessage: liveTurn("tools", [waitingInterview], 2000),
+    });
+    expect(driver.result.current[0]?.segments).toMatchObject([
+      { kind: "command", id: "cmd" },
+      { kind: "approval", id: "cmd" },
+      {
+        kind: "interview",
+        outcome: "answered",
+        answers: [{ values: ["PostgreSQL"] }],
+      },
+    ]);
+    driver.patch({ messages: [answer("SQLite")] });
+    expect(driver.result.current[0]?.segments.at(-1)).toMatchObject({
+      kind: "interview",
+      answers: [{ values: ["SQLite"] }],
+    });
+  });
+
   it("keeps settled rows referentially stable across a streaming delta into a multi-record turn", () => {
     const settledAssistant = {
       ...assistantMessage("turn-1", 2000),
@@ -9222,12 +9551,12 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
     expect(row.turnMessageIds).toEqual(["record-first", "record-second"]);
   });
 
-  it("keeps the image owner separate from a later reaction target with the same id", () => {
+  function pictureAndSend(hash: string) {
     const tool = toolBlock("same", 2001, {});
     if (tool.type !== "tool_call") throw new Error("Missing tool");
     const images = [
       {
-        attachmentHash: "a".repeat(64),
+        attachmentHash: hash,
         mediaType: "image/png" as const,
         byteLength: 150,
         width: 96,
@@ -9243,6 +9572,48 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
     const second = record("send", 2400, [
       toolBlock("same", 2401, { to: COURIER_PERSON_RECIPIENT }),
     ]);
+    return { first, second, images };
+  }
+
+  it("keeps a changed picture on its own record in a published turn", () => {
+    const before = pictureAndSend("a".repeat(64));
+    const next = pictureAndSend("b".repeat(64));
+    const driver = renderRenderedMessages({
+      recordView: "detailed",
+      messages: [before.first, before.second],
+      activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "turn-1" },
+      runStatus: "running",
+    });
+    const row = () => driver.result.current[0];
+    expect(row().imageRecordIds?.get(before.images)).toBe("chart");
+    driver.patch({
+      messages: [next.first, before.second],
+      messageUpdate: { turnId: "turn-1", rest: {}, indices: [0, 1] },
+    });
+    expect(row().imageRecordIds?.get(next.images)).toBe("chart");
+    expect(row().imageRecordIds?.has(before.images)).toBe(false);
+    expect(row().persistentMessageId).toBe("send");
+  });
+
+  it("keeps both picture sources when two records share one result array and tool ID", () => {
+    const { first, images } = pictureAndSend("a".repeat(64));
+    const second = record("second", 2400, first.blocks);
+    const { result } = renderRenderedMessages({
+      recordView: "detailed",
+      messages: [first, second],
+    });
+    const row = result.current[0];
+    expect(row.imageRecordIds?.get(images)).toBe("chart");
+    const tools = row.segments.filter((s) => s.kind === "tool");
+    expect(tools.map((tool) => tool.sourceMessageId)).toEqual([
+      "chart",
+      "second",
+    ]);
+    for (const tool of tools) expect(tool.imageResults).toBe(images);
+  });
+
+  it("keeps the image owner separate from a later reaction target with the same id", () => {
+    const { first, second, images } = pictureAndSend("a".repeat(64));
     const { result } = renderRenderedMessages({ messages: [first, second] });
     const row = result.current[0];
     expect(row.imageRecordIds?.get(images)).toBe("chart");

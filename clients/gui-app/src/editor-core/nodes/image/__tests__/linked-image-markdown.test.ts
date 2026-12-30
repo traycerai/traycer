@@ -8,11 +8,13 @@ import {
   jsonContentToArtifactMarkdown,
   jsonContentToMarkdown,
 } from "@traycer/protocol/common/json-content-serializer";
+import { createIsolatedMarked } from "@/lib/markdown/isolated-marked";
 
 const options = { gfm: true, breaks: true, pedantic: false };
 const lexer = new Marked(options);
 const reader = new MarkdownManager({
   extensions: [StarterKit, TableKit, Image],
+  marked: createIsolatedMarked(),
   markedOptions: options,
 });
 const output = { platform: "POSIX", mentionFormat: "llm" } as const;

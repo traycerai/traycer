@@ -1,3 +1,6 @@
+import { landingOfJumpTarget } from "@/components/epic-canvas/renderers/chat-tile-jump-logic";
+import { emptyTranscriptWindow } from "@/stores/chats/transcript-window";
+import { setSegmentSource } from "@/stores/chats/segment-block-ids";
 import { describe, expect, it } from "vitest";
 import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
 import { buildChatActivityTimeline } from "@/components/chat/chat-activity-groups";
@@ -285,4 +288,45 @@ describe("sandboxes a bot creates over several turns", () => {
       ),
     ).toEqual(new Map([["message-1", 9]]));
   });
+});
+
+it("redirects both the host and local address of a sandbox joined above a reply", () => {
+  const first = sandbox("a", BASE + 1000);
+  const second = sandbox("b", BASE + 2000);
+  const reply = send("reply", COURIER_PERSON_RECIPIENT, BASE + 2001);
+  setSegmentSource(first, "m1");
+  setSegmentSource(second, "m2");
+  setSegmentSource(reply, "m2");
+  const messages = [turn(1, [first]), turn(2, [second, reply])];
+  const shown = projectCourierTranscript({
+    messages,
+    judgingApprovalIds: new Set(),
+    exchangePeers: PEERS,
+  });
+  const { rows, moved } = joinSandboxesAcrossRows(
+    shown,
+    courierRowsAdjacent(messages, null, PEERS),
+  );
+  const target = landingOfJumpTarget({
+    messages,
+    target: { kind: "block", blockId: "b" },
+    transcriptWindow: Object.assign(emptyTranscriptWindow(), { turns: {} }),
+    located: {
+      status: "found",
+      ordinal: 1,
+      row: { rowId: messages[1].id, blockId: "b" },
+    },
+    locateGivenUp: false,
+  });
+  if (!target) throw new Error("missing sandbox");
+  expect(target).toEqual({
+    rowId: "message-2",
+    blockId: 'part:["m2","tool","b"]',
+  });
+  expect(rows[0].segments.map((s) => s.id)).toEqual(["a", "b"]);
+  expect(rowDrawing(moved, rows, target.rowId, target.blockId)).toBe(
+    "message-1",
+  );
+  expect(rowDrawing(moved, rows, target.rowId, "b")).toBe("message-1");
+  expect(rowDrawing(moved, rows, target.rowId, "reply")).toBe("message-2");
 });

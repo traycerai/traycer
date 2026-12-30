@@ -207,12 +207,16 @@ function runningTurnMessageOf(
 ): string | null {
   const turn = state.activeTurn;
   if (turn === null || turn.userMessageId === null) return null;
-  const asked = state.events.find(
-    (event) =>
-      event.type === "approval.requested" &&
-      event.approvalId === approvalId &&
-      event.turnId === turn.turnId,
-  );
+  const live = state.approvalTimes?.get(approvalId);
+  const asked =
+    live?.turnId === turn.turnId
+      ? live
+      : state.events.find(
+          (event) =>
+            event.type === "approval.requested" &&
+            event.approvalId === approvalId &&
+            event.turnId === turn.turnId,
+        );
   if (asked === undefined) return null;
   const at = state.messages.findLastIndex(
     (message) =>
@@ -319,6 +323,7 @@ type CardSessionSlice = Pick<
   | "liveAssistantMessage"
   | "backgroundItems"
   | "events"
+  | "approvalTimes"
 >;
 const noSessionSlice = create<CardSessionSlice>()(() => ({
   pendingRequests: [],

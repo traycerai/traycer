@@ -1,3 +1,24 @@
+import type { ChatActivityTimelineItem } from "./chat-activity-groups";
+import { segmentKey } from "@/stores/chats/segment-block-ids";
+
+/** Keep one record's component mounted when a sibling reuses its id. */
+export function timelineRenderKeys(
+  items: readonly ChatActivityTimelineItem[],
+): string[] {
+  return distinctRenderKeys(
+    items.map((item) => {
+      if (item.kind === "segment")
+        return { kind: item.segment.kind, id: segmentKey(item.segment) };
+      if (
+        item.kind === "promoted_subagent" &&
+        item.segment.sourceMessageId !== undefined
+      )
+        return { kind: item.kind, id: segmentKey(item.segment) };
+      return item;
+    }),
+  );
+}
+
 /**
  * React keys for one list of transcript items, unique even where two blocks of
  * different kinds share a block id.
