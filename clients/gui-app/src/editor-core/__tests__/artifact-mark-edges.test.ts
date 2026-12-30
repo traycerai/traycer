@@ -1,7 +1,8 @@
 import { inflateSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { Lexer } from "marked";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import {
   createArtifactMarkdownSerializer,
@@ -401,4 +402,156 @@ it("preserves opaque neighbours and starts a fresh run after a hard break", () =
   expect(bytes(paragraph(mention, { type: "hardBreak" }, mark))).toBe(
     "@dir/file.md\\\n**!**",
   );
+});
+
+it("checks the actual target, code and angle body before changing a spelling", () => {
+  const target = text("x!", "bold", "italic", "link");
+  const link = target.marks?.find((m) => m.type === "link");
+  if (!link) throw Error("missing link");
+  link.attrs = { href: "https://e.test/a(", title: null };
+  const doc = paragraph(target, text("a", "bold"));
+  for (const reader of READERS) {
+    const stored = reader.stored(bytes(doc));
+    const runs = stored.content?.[0].content;
+    expect(
+      runs?.map((n) => [n.text, n.marks?.map((m) => m.type).sort()]),
+    ).toEqual([
+      ["x!", ["bold", "italic", "link"]],
+      ["a", ["bold"]],
+    ]);
+    expect(runs?.[0].marks?.find((m) => m.type === "link")?.attrs?.href).toBe(
+      "https://e.test/a(",
+    );
+    expect(bytes(stored)).toBe(bytes(doc));
+  }
+  expect(
+    bytes(paragraph(text("x\\", "bold", "code"), text("a", "strike", "code"))),
+  ).toBe("**`x\\`**~~`a`~~");
+  const url = "https://x.test";
+  const self = { type: "link", attrs: { href: url } };
+  expect(
+    bytes(
+      paragraph(
+        { type: "text", text: url, marks: [{ type: "italic" }, self] },
+        {
+          type: "text",
+          text: url,
+          marks: [{ type: "bold" }, { type: "italic" }, self],
+        },
+      ),
+    ),
+  ).toBe("*<https://x.test**https://x.test**>*");
+});
+
+it("leaves a block alone when the readers can disagree about its nodes", () => {
+  const start = [text("a"), text("!", "bold")];
+  for (const tail of [" chat:e/c", "\nz", "\rz", "\u2028z", "\u2029z"])
+    expect(bytes(paragraph(...start, text(tail)))).toBe("a**!**" + tail);
+  expect(bytes(paragraph(...start, text("chat:e/c", "code")))).toBe(
+    "a**!**`chat:e/c`",
+  );
+  expect(
+    bytes(
+      paragraph(...start, { type: "image", attrs: { src: "x", alt: "a" } }),
+    ),
+  ).toBe("a**!**![a](x)");
+});
+
+it("bounds validation before lexing and leaves ordinary words on the streaming path", () => {
+  const lex = vi.spyOn(Lexer.prototype, "inlineTokens");
+  try {
+    bytes(paragraph(text("simple", "bold")));
+    bytes(paragraph(text("A "), text("word", "italic"), text(" here")));
+    expect(lex).not.toHaveBeenCalled();
+    const long = "a".repeat(2044);
+    expect(bytes(paragraph(text(long), text("!", "bold")))).toBe(
+      long + "**!**",
+    );
+    const dense = Array.from({ length: 25 }, () => [
+      text("x "),
+      text("x ", "bold"),
+    ]).flat();
+    expect(bytes(paragraph(...dense))).toBe("x **x **".repeat(25));
+    const cycle = [
+      text("x!", "bold", "italic"),
+      text("x!", "strike"),
+      text(" ", "bold", "italic"),
+      text("a", "bold", "strike"),
+      text("a", "bold", "italic", "strike"),
+      text("a", "bold", "strike"),
+    ];
+    for (const times of [16, 32, 64])
+      bytes(paragraph(...Array.from({ length: times }, () => cycle).flat()));
+    expect(lex).not.toHaveBeenCalled();
+    const join = paragraph(
+      text("a", "bold"),
+      text("!", "italic"),
+      text("b", "bold", "strike"),
+      text("c", "italic"),
+    );
+    write(join, options);
+    const calls = new Set(lex.mock.contexts).size;
+    expect(calls).toBeGreaterThan(0);
+    expect(calls).toBeLessThanOrEqual(8);
+  } finally {
+    lex.mockRestore();
+  }
+});
+
+it("keeps simple repairs independent of prior checks and storage splits", () => {
+  const blocks = Array.from({ length: 40 }, () => ({
+    type: "paragraph",
+    content: [text("word ".repeat(34) + "test", "bold"), text(".")],
+  }));
+  const tail = { type: "paragraph", content: [text("a"), text("!", "bold")] };
+  const doc = { type: "doc", content: [...blocks, tail] };
+  expect(bytes(doc).endsWith("&#97;**!**")).toBe(true);
+  expect(
+    bytes({
+      type: "doc",
+      content: doc.content.map((n) => ({
+        ...n,
+        content: n.content.flatMap((x) =>
+          Array.from(x.text ?? "", (c) => ({ ...x, text: c })),
+        ),
+      })),
+    }),
+  ).toBe(bytes(doc));
+});
+
+it("reserves complex checks by source size without rationing single-span punctuation", () => {
+  const word = "a".repeat(180);
+  const complex = {
+    type: "paragraph",
+    content: [text(word), text("!", "italic", "bold")],
+  };
+  const simple = { type: "paragraph", content: [text("a"), text("!", "bold")] };
+  const doc = {
+    type: "doc",
+    content: [...Array.from({ length: 17 }, () => complex), simple],
+  };
+  const output = bytes(doc).split("\n\n");
+  expect(output[15]).toBe(word.slice(1) + "&#97;***!***");
+  expect(output[16]).toBe(word + "***!***");
+  expect(output[17]).toBe("&#97;**!**");
+});
+
+it("leaves a row alone when a code span can cross its separator", () => {
+  const cell = (...content: JsonContent[]) => ({
+    type: "tableCell",
+    content: [{ type: "paragraph", content }],
+  });
+  const row = {
+    type: "tableRow",
+    content: [
+      cell(text("a"), text("!", "bold")),
+      cell({
+        type: "mention",
+        attrs: { contextType: "spec", id: "s", epicId: "e", relPath: "a`b.md" },
+      }),
+      cell(text("last", "code")),
+    ],
+  };
+  const doc = { type: "doc", content: [{ type: "table", content: [row] }] };
+  expect(bytes(doc)).toBe("| a**!** | @a`b.md | `last` |");
 });

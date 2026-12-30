@@ -35,26 +35,19 @@ function blocked(fence: string, inside: string, outside: string) {
   );
 }
 
-// The streaming path hasn't escaped the source yet. It will double all but
-// the last backslash before a letter or space. The stack path already has.
-function afterText(text: string, end: number, raw: boolean, encoded: string) {
+function afterText(text: string, end: number, encoded: string) {
   let i = end;
   while (text[i - 1] === "\\") i--;
-  return (raw ? i < end : (end - i) % 2 !== 0) ? "\\" + encoded : encoded;
+  return (end - i) % 2 !== 0 ? "\\" + encoded : encoded;
 }
 
-function markedSpaces(
-  open: string,
-  value: string,
-  close: string,
-  raw: boolean,
-) {
+function markedSpaces(open: string, value: string, close: string) {
   const first =
     emphasis.test(open) && space.test(value[0]) ? reference(value[0]) : "";
   const n = value.length - 1;
   const last =
     emphasis.test(close) && space.test(value[n]) && (!first || n > 0)
-      ? afterText(value, n, raw, reference(value[n]))
+      ? afterText(value, n, reference(value[n]))
       : "";
   return { first, last };
 }
@@ -65,298 +58,332 @@ function protect(value: string, atEnd: boolean) {
   if (char === encoded) return value;
   if (!atEnd) return encoded + value.slice(char.length);
   const end = value.length - char.length;
-  return value.slice(0, end) + afterText(value, end, false, encoded);
+  return value.slice(0, end) + afterText(value, end, encoded);
 }
 
-const schemaOrder = ["**", "*", "~~", "["];
-function flag(mark: string) {
-  if (mark === "**" || mark === "__") return 1;
-  if (mark === "*" || mark === "_") return 2;
-  if (mark === "~~") return 4;
-  if (mark === "[") return 8;
-  return 0;
+interface Segment {
+  text: string;
+  marks: { type: string; href: string | null; title: string | null }[];
+  break?: boolean;
 }
 
-// Keep both flanking characters, including escapes, around a word standing
-// for the interior. Neither code contents nor destinations take part in
-// emphasis pairing. The probe stays small even for a file-sized paragraph.
-function sample(text: string) {
-  const first = firstScalar(text),
-    last = lastScalar(text);
-  // A supplementary character must retain both UTF-16 units. Marked
-  // inspects only the last one on the left of an opener.
-  const edge = (c: string) => (c.length === 1 && punctuation.test(c) ? "?" : c);
-  const a = first === "\\" ? "\\?" : edge(first);
-  const b = last === "\\" ? "\\?" : edge(last);
-  return a + "q" + b;
+// A stream of text with the same marks compares equal regardless of
+// storage order or where the tokenizer split off escapes.
+interface Run {
+  text: string;
+  flags: number;
+  href: string | null;
+  title: string | null;
 }
-
-const tokenFlags = new Map([
-  ["strong", 1],
-  ["em", 2],
-  ["del", 4],
-  ["link", 8],
-]);
-
-// Each text segment contributes exactly one word containing q. Any raw
-// delimiter left in a text token means pairing failed, even if the words
-// themselves picked up the expected marks.
-function matchingPrefix(tokens: Token[], expected: number[]) {
-  let index = 0;
-  function visit(nodes: Token[], marks: number): boolean {
-    for (const token of nodes) {
-      if ("tokens" in token && token.tokens) {
-        const bit = tokenFlags.get(token.type);
-        if (!bit || !visit(token.tokens, marks | bit)) return false;
-      } else {
-        if (token.type === "text" && /[*_~]/.test(token.raw)) return false;
-        if (token.raw.includes("q")) {
-          if (expected[index] !== marks) return false;
-          index++;
-        }
+const hardBreak = 32;
+const flags: Record<string, number> = {
+  bold: 1,
+  italic: 2,
+  strike: 4,
+  code: 8,
+  link: 16,
+};
+function decoded(value: string) {
+  return value.replace(/&#(\d{1,7});/g, (s, digits: string) => {
+    const n = Number(digits);
+    if (n > 0x10ffff) return s;
+    const c = String.fromCodePoint(n);
+    return reference(c) === c ? s : c;
+  });
+}
+function matches(source: string, expected: Run[]) {
+  let index = 0,
+    offset = 0;
+  function visit(
+    tokens: Token[] | undefined,
+    bits: number,
+    href: string | null,
+    title: string | null,
+  ): boolean {
+    if (!tokens) return false;
+    for (const token of tokens) {
+      if (token.type === "link") {
+        if (
+          href !== null ||
+          !visit(
+            token.tokens,
+            bits | flags.link,
+            token.href,
+            token.title || null,
+          )
+        )
+          return false;
+        continue;
+      }
+      if (
+        token.type === "strong" ||
+        token.type === "em" ||
+        token.type === "del"
+      ) {
+        const bit =
+          token.type === "strong"
+            ? flags.bold
+            : token.type === "em"
+              ? flags.italic
+              : flags.strike;
+        if (bits & bit || !visit(token.tokens, bits | bit, href, title))
+          return false;
+        continue;
+      }
+      const run = expected[index];
+      const mask =
+        token.type === "codespan"
+          ? bits | flags.code
+          : token.type === "br"
+            ? hardBreak
+            : bits;
+      if (
+        !run ||
+        run.flags !== mask ||
+        run.href !== href ||
+        run.title !== title
+      )
+        return false;
+      let value: string;
+      if (token.type === "text") {
+        if (/&(?:#x|amp;|lt;|gt;|quot;)/i.test(token.text)) return false;
+        value = decoded(token.text);
+      } else if (token.type === "escape" || token.type === "codespan")
+        value = token.text;
+      else if (token.type === "br") value = "\n";
+      else return false;
+      if (!run.text.startsWith(value, offset)) return false;
+      offset += value.length;
+      if (offset === run.text.length) {
+        index++;
+        offset = 0;
       }
     }
     return true;
   }
-  return visit(tokens, 0) ? index : Math.min(index, expected.length - 1);
-}
-
-interface Span {
-  start: number;
-  open: string;
-  close: string;
-  rank: number;
-}
-
-function* permutations(group: Span[]): Generator<Span[]> {
-  if (group.length === 1) {
-    yield group;
-    return;
-  }
-  for (const first of group) {
-    for (const rest of permutations(group.filter((x) => x !== first)))
-      yield [first, ...rest];
-  }
-}
-
-// Try the existing spelling first. For a failed run try equal spans in
-// schema order, then lexicographically by that rank. Only after exhausting
-// working orders do we add references or change delimiter families.
-export function protectMarkEdges(
-  parts: string[],
-  ends: Map<number, number>,
-  streaming: boolean,
-) {
-  const starts = new Map<number, number>();
-  for (const [start, end] of ends) starts.set(end, start);
-  const spaces = decide(parts, ends, starts, streaming);
-  // Reordering a link can put its opening bracket directly after a bang.
-  for (const start of ends.keys()) {
-    if (parts[start] === "[" && parts[start - 1]?.endsWith("!"))
-      parts[start - 1] = parts[start - 1].slice(0, -1) + "\\!";
-  }
-  return spaces;
-}
-function decide(
-  parts: string[],
-  ends: Map<number, number>,
-  starts: Map<number, number>,
-  streaming: boolean,
-) {
-  const empty = { first: "", last: "" };
-  const text = (i: number) => !ends.has(i) && !starts.has(i);
-  const leaves: number[] = [];
-  let hasEmphasis = false;
-  for (let i = 0; i < parts.length; i++) {
-    if (ends.has(i) && emphasis.test(parts[i])) hasEmphasis = true;
-    if (!text(i)) continue;
-    leaves.push(i);
-  }
-  if (!hasEmphasis) return empty;
-  const expected: number[] = [];
-  const groups: Span[][] = [];
-  const switches: number[] = [];
-  let active = 0;
-  for (let i = 0; i < parts.length; i++) {
-    const end = ends.get(i),
-      start = starts.get(i);
-    if (end !== undefined) {
-      active |= flag(parts[i]);
-      if (ends.get(i - 1) === end + 1) continue;
-      const group: Span[] = [];
-      for (let j = i; ends.get(j) === end - (j - i); j++) {
-        const rank = schemaOrder.indexOf(parts[j]);
-        if (rank < 0) break;
-        group.push({
-          start: j,
-          rank,
-          open: parts[j],
-          close: parts[end - (j - i)],
-        });
-      }
-      if (group.length > 1 && group.length <= schemaOrder.length)
-        groups.push(group.sort((a, b) => a.rank - b.rank));
-    } else if (start !== undefined) active &= ~flag(parts[start]);
-    else expected.push(active);
-  }
-  const original = parts.slice();
-  const at = (i: number) => parts[i] ?? "";
-  let prefix = 0;
-  function works() {
-    let source = "";
-    for (let i = 0; i < parts.length; i++) {
-      const part = parts[i];
-      if (text(i)) source += sample(part);
-      else if (part.startsWith("`")) source += "`";
-      else if (part.startsWith("]")) source += "](h)";
-      else if (part === "<" || part === ">") source += "?";
-      else source += part;
-    }
-    prefix = matchingPrefix(
-      new Lexer({ gfm: true }).inlineTokens(source),
-      expected,
-    );
-    return prefix === leaves.length;
-  }
-  if (works()) return empty;
-  // A substituted control would lose data. Keep the entire original run.
-  for (const i of leaves) {
-    for (const c of [firstScalar(at(i)), lastScalar(at(i))])
-      if (c && reference(c) === c) return empty;
-  }
-  function order(group: Span[], choice: Span[]) {
-    const first = Math.min(...group.map((s) => s.start));
-    for (const [i, span] of choice.entries()) {
-      parts[first + i] = span.open;
-      const end = ends.get(first + i);
-      if (end !== undefined) parts[end] = span.close;
-    }
-  }
-  const choices = groups.map((group) => Array.from(permutations(group)));
-  function arrange(n: number) {
-    for (let i = groups.length - 1; i >= 0; i--) {
-      const list = choices[i];
-      order(groups[i], list[n % list.length]);
-      n = Math.floor(n / list.length);
-    }
-  }
-  // Bound permutations across disjoint groups. A single equal span
-  // has at most four movable marks (24 orders).
-  const limit = Math.max(1, Math.floor(1024 / parts.length));
-  const count = choices.reduce(
-    (n, list) => Math.min(limit, n * list.length),
-    1,
+  return (
+    visit(new Lexer({ gfm: true }).inlineTokens(source), 0, null, null) &&
+    index === expected.length
   );
-  if (groups.length)
-    for (let n = 0; n < count; n++) {
-      arrange(n);
-      if (works()) return empty;
-    }
-  let spaces = empty;
-  function repair() {
-    for (const i of leaves) {
-      const value = original[i];
-      spaces = markedSpaces(at(i - 1), value, at(i + 1), streaming);
-      const { first, last } = spaces;
-      parts[i] =
-        first || last
-          ? first + value.slice(first ? 1 : 0, last ? -1 : undefined) + last
-          : value;
-    }
-    for (const [start, end] of ends) {
-      const fence = parts[start];
-      if (!emphasis.test(fence)) continue;
-      let a = start,
-        b = end;
-      while (ends.has(a + 1) && at(a + 1)[0] === fence[0]) a++;
-      while (starts.has(b - 1) && at(b - 1)[0] === fence[0]) b--;
-      if (
-        text(start - 1) &&
-        blocked(fence, firstScalar(at(a + 1)), at(start - 1).slice(-1))
+}
+
+const emphasisMarks = new Set(["bold", "italic", "strike"]);
+export function needsMarkCheck(text: string, marks: Segment["marks"]) {
+  return (
+    marks.length > 0 &&
+    marks.some((m) => emphasisMarks.has(m.type)) &&
+    (marks.length !== 1 ||
+      !(/^[a-zA-Z0-9]/.test(text) && /[a-zA-Z0-9]$/.test(text)) ||
+      /[\r\n\u2028\u2029]/.test(text))
+  );
+}
+
+export class MarkBudget {
+  remaining = 262144;
+  // Rendering a list again with its chosen marker must reuse its decisions.
+  readonly decisions = new Map<string, string>();
+}
+
+export const maxInlineUnits = 2048;
+export const maxDelimiterCharacters = 96;
+// Count the actual syntax, including closers, escaped and ambiguous runs.
+// A length limit alone leaves Marked repeatedly scanning long suffixes.
+function fits(md: string) {
+  return (
+    md.length <= maxInlineUnits &&
+    (md.match(/[*~_`[\]<>]/g)?.length ?? 0) <= maxDelimiterCharacters
+  );
+}
+
+function repair(
+  parts: string[],
+  ends: Map<number, number>,
+  leaves: number[],
+  variant: number,
+) {
+  const starts = new Set(ends.values());
+  const source = parts.slice();
+  for (const [i, j] of ends) {
+    const mark = source[i];
+    if (!mark.startsWith("*")) continue;
+    if (
+      (variant === 1 && starts.has(i - 1) && source[i - 1].startsWith("*")) ||
+      (variant === 2 && mark === "*") ||
+      (variant === 3 && mark === "**") ||
+      (variant === 4 && source[j + 1] === "~~" && ends.has(j + 1))
+    )
+      parts[i] = parts[j] = "_".repeat(mark.length);
+  }
+  const writable = new Set(leaves);
+  for (const i of leaves) {
+    const v = parts[i];
+    const { first, last } = markedSpaces(
+      ends.has(i - 1) ? parts[i - 1] : "",
+      v,
+      starts.has(i + 1) ? parts[i + 1] : "",
+    );
+    if (first || last)
+      parts[i] = first + v.slice(first ? 1 : 0, last ? -1 : undefined) + last;
+  }
+  for (const [start, end] of ends) {
+    const fence = parts[start];
+    if (!emphasis.test(fence)) continue;
+    let a = start,
+      b = end;
+    while (ends.has(a + 1) && parts[a + 1][0] === fence[0]) a++;
+    while (starts.has(b - 1) && parts[b - 1][0] === fence[0]) b--;
+    if (
+      writable.has(start - 1) &&
+      blocked(fence, firstScalar(parts[a + 1]), parts[start - 1].slice(-1))
+    )
+      parts[start - 1] = protect(parts[start - 1], true);
+    if (
+      writable.has(end + 1) &&
+      blocked(fence, lastScalar(parts[b - 1]), firstScalar(parts[end + 1]))
+    )
+      parts[end + 1] = protect(parts[end + 1], false);
+  }
+}
+
+// Try the original, then the two schema orders on equal spans. Only then
+// try references and four whole-run delimiter choices, always from scratch.
+export function protectMarkEdges(
+  segments: Segment[],
+  parts: string[],
+  ends: Map<number, number>,
+  budget: MarkBudget,
+  inline: (source: string) => string,
+) {
+  function join(values: string[]) {
+    const copy = values.slice();
+    for (const i of ends.keys())
+      if (copy[i] === "[" && copy[i - 1]?.endsWith("!"))
+        copy[i - 1] = copy[i - 1].slice(0, -1) + "\\!";
+    return copy.join("");
+  }
+  const original = join(parts);
+  if (!fits(original)) return original;
+  // With a single ASCII punctuation mark following ordinary words,
+  // the opener cannot flank. Only the last letter needs protection.
+  if (
+    parts.length === 4 &&
+    ends.get(1) === 3 &&
+    emphasis.test(parts[1]) &&
+    /^[a-zA-Z0-9][a-zA-Z0-9 ]*$/.test(parts[0]) &&
+    /[a-zA-Z0-9]$/.test(parts[0]) &&
+    /^[!?.,:]$/.test(parts[2]) &&
+    original.length + 5 <= maxInlineUnits
+  )
+    return protect(parts[0], true) + original.slice(parts[0].length);
+  const expected: Run[] = [];
+  let units = 0;
+  for (const s of segments) {
+    // The host resolves raw references even inside inline code. Angle
+    // autolinks can enclose multiple segments and have no editable body.
+    if (
+      /(?:spec|ticket|story|review|epic|chat|terminal-agent|execution|file|workflow):|@|[\r\u2028\u2029]/.test(
+        s.text,
+      ) ||
+      s.marks.some(
+        (m) =>
+          m.type === "autolink" ||
+          /[\n\r\u2028\u2029]/.test((m.href ?? "") + (m.title ?? "")),
+      ) ||
+      [firstScalar(s.text), lastScalar(s.text)].some(
+        (c) => c && reference(c) === c,
       )
-        parts[start - 1] = protect(at(start - 1), true);
-      if (
-        text(end + 1) &&
-        blocked(fence, lastScalar(at(b - 1)), firstScalar(at(end + 1)))
-      )
-        parts[end + 1] = protect(at(end + 1), false);
-    }
-    return works();
+    )
+      return original;
+    const link = s.marks.find((m) => m.type === "link");
+    const bits = s.break
+      ? hardBreak
+      : s.marks.reduce((n, m) => n | flags[m.type], 0);
+    expected.push({
+      text: s.text,
+      flags: bits,
+      href: link?.href ?? null,
+      title: link?.title || null,
+    });
+    units +=
+      s.text.length +
+      1 +
+      s.marks.length +
+      (link?.href?.length ?? 0) +
+      (link?.title?.length ?? 0);
   }
-  for (let n = 0; n < count; n++) {
-    arrange(n);
-    if (repair()) return spaces;
+  const starts = new Set(ends.values());
+  const leaves: number[] = [];
+  let n = 0;
+  for (let i = 0; i < parts.length; i++) {
+    if (ends.has(i) || starts.has(i)) continue;
+    const s = segments[n++];
+    if (!s.break && !s.marks.some((m) => m.type === "code")) leaves.push(i);
   }
-  arrange(0);
-  for (const start of ends.keys())
-    if (parts[start].startsWith("*")) switches.push(start);
-  switches.sort((a, b) => b - a);
-  function alternate(i: number, alternate: boolean) {
-    const end = ends.get(i);
-    if (end !== undefined)
-      parts[i] = parts[end] = (alternate ? "_" : "*").repeat(parts[i].length);
+  const limit = Math.min(maxInlineUnits, units * 12);
+  const simple = ends.size === 1 && leaves.length === segments.length;
+  // A single isolated span gets its own allowance. Earlier paragraphs
+  // cannot consume it. Charge complex runs by coalesced source, not retries.
+  const key = JSON.stringify([inline(original), original, expected]);
+  const prior = budget.decisions.get(key);
+  if (prior !== undefined) return prior;
+  if (!simple) {
+    if (budget.remaining < limit * 8) return original;
+    budget.remaining -= limit * 8;
   }
-  // Separate close/reopen runs along the entire chain. Each delimiter
-  // pair can meet at most one succeeding pair at its closing edge.
-  function color(first: boolean, avoidStrike: boolean) {
-    for (const i of switches) {
-      const end = ends.get(i);
-      if (end === undefined) continue;
-      const next = at(end + 1);
-      const mirror = ends.has(end + 1) && emphasis.test(next) && next !== "~~";
-      const besideStrike = next === "~~" || at(i - 1) === "~~";
-      alternate(
-        i,
-        mirror ? !next.startsWith("_") : (besideStrike && avoidStrike) || first,
-      );
-    }
+  // Each spelling is checked once, including when both schemas choose the same order.
+  const seen = new Set<string>();
+  function check(md: string) {
+    if (seen.has(md) || !fits(md)) return false;
+    seen.add(md);
+    const body = inline(md);
+    return (
+      body.length <= limit &&
+      fits(body) &&
+      !/(^|[^\\])\n/.test(body) &&
+      matches(body, expected)
+    );
   }
-  // Use a whole-chain assignment on longer runs instead of enumerating
-  // 2^n possible spellings. Validate it with the same lexer as short runs.
-  if (repair()) return spaces;
-  let best = prefix;
-  let saved = parts.slice();
-  if (switches.length > 8) {
-    for (const first of [true, false])
-      for (const avoidStrike of [true, false]) {
-        color(first, avoidStrike);
-        if (repair()) return spaces;
-        if (prefix > best) {
-          best = prefix;
-          saved = parts.slice();
+  function attempt() {
+    if (check(original)) return original;
+    let canonical = parts;
+    for (const order of [
+      ["**", "*", "~~", "["],
+      ["[", "**", "*", "~~"],
+    ]) {
+      const sorted = parts.slice();
+      for (const [i, j] of ends) {
+        if (ends.get(i - 1) === j + 1) continue;
+        const group: number[] = [];
+        for (
+          let k = i;
+          ends.get(k) === j - (k - i) && order.includes(parts[k]);
+          k++
+        )
+          group.push(k);
+        group.sort((a, b) => order.indexOf(parts[a]) - order.indexOf(parts[b]));
+        for (const [k, from] of group.entries()) {
+          sorted[i + k] = parts[from];
+          sorted[j - k] = parts[j - (from - i)];
         }
       }
-  }
-  for (const i of switches) alternate(i, saved[i].startsWith("_"));
-
-  // At a bad join there can be an enclosing span and a pair on either
-  // side. Only keep changes that extend the correctly read prefix.
-  function improve(near: number[], from: number, left: number): boolean {
-    if (left === 0) {
-      repair();
-      if (prefix <= best) return false;
-      saved = parts.slice();
-      best = prefix;
-      return true;
+      const md = join(sorted);
+      if (check(md)) return md;
+      if (order[0] === "**") canonical = sorted;
     }
-    for (let j = from; j <= near.length - left; j++) {
-      const i = near[j];
-      alternate(i, saved[i].startsWith("*"));
-      if (improve(near, j + 1, left - 1)) return true;
-      alternate(i, saved[i].startsWith("_"));
+    for (let v = 0; v < 5; v++) {
+      const next = canonical.slice();
+      repair(next, ends, leaves, v);
+      const md = join(next);
+      if (check(md)) return md;
     }
-    return false;
+    return original;
   }
-  while (best < leaves.length) {
-    const a = leaves[Math.max(best - 3, 0)];
-    const b = leaves[Math.min(best + 3, leaves.length - 1)];
-    const near = switches.filter((i) => i <= b && (ends.get(i) ?? -1) >= a);
-    const prev = best;
-    for (let size = 1; size <= 3 && prev === best; size++)
-      improve(near, 0, size);
-    if (best === leaves.length) return spaces;
-    if (best === prev) break;
+  let result: string;
+  try {
+    result = attempt();
+  } catch {
+    return original;
   }
-  for (const [i, piece] of original.entries()) parts[i] = piece;
-  return empty;
+  budget.decisions.set(key, result);
+  return result;
 }

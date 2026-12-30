@@ -1,4 +1,10 @@
-import { protectMarkEdges } from "./mark-edges";
+import {
+  maxDelimiterCharacters,
+  maxInlineUnits,
+  MarkBudget,
+  needsMarkCheck,
+  protectMarkEdges,
+} from "./mark-edges";
 import type { JsonContent } from "./registry";
 import { fileAttachmentAttrsSchema } from "./file-attachment";
 import { isDefaultGithubMentionHost } from "./github-mention-host";
@@ -128,6 +134,7 @@ interface SerializerContext {
   // How many empty items' marker spaces the rendering wrote, shared by every
   // context derived from this one.
   keptMarkerSpaceUses: { count: number };
+  checks: MarkBudget | null;
 }
 
 function createContext(
@@ -152,6 +159,7 @@ function createContext(
     inHeading: false,
     keptMarkerSpace,
     keptMarkerSpaceUses: { count: 0 },
+    checks: escapeText ? new MarkBudget() : null,
   };
 }
 
@@ -736,10 +744,11 @@ const TABLE_CELL_CONTAINER_TYPES: ReadonlySet<string> = new Set([
  * after "b" would force italic closed and reopened, doubling delimiters.
  */
 export function serializeTextRun(nodes: JsonContent[]): string {
-  return serializeTextRunWith(nodes, noEscaping);
+  return serializeTextRunWith(nodes, noEscaping, null);
 }
 
 interface TextSegment {
+  break?: boolean;
   text: string;
   marks: RenderableMark[];
 }
@@ -762,10 +771,14 @@ function sameMarkKeys(a: RenderableMark[], b: RenderableMark[]): boolean {
 function coalesceTextSegments(nodes: JsonContent[]): TextSegment[] {
   const segments: TextSegment[] = [];
   for (const node of nodes) {
+    if (node.type === "hardBreak") {
+      segments.push({ text: "\n", marks: [], break: true });
+      continue;
+    }
     if (!node.text) continue;
     const marks = renderableMarks(node.marks);
     const last = segments[segments.length - 1];
-    if (last !== undefined && sameMarkKeys(last.marks, marks)) {
+    if (last !== undefined && !last.break && sameMarkKeys(last.marks, marks)) {
       last.text += node.text;
     } else {
       segments.push({ text: node.text, marks });
@@ -780,6 +793,7 @@ function coalesceTextSegments(nodes: JsonContent[]): TextSegment[] {
 function serializeTextRunWith(
   nodes: JsonContent[],
   escaping: TextRunEscaping,
+  ctx: SerializerContext | null,
 ): string {
   const segments = coalesceTextSegments(nodes);
   const nodeMarks = segments.map((segment) => segment.marks);
@@ -798,13 +812,33 @@ function serializeTextRunWith(
   const parts: string[] = [];
   const artifact =
     escaping === artifactTextEscaping || escaping === artifactTableCellEscaping;
-  let open: RenderableMark[] = [];
+  const checks = ctx?.checks;
+  const risky =
+    checks &&
+    segments.length <= maxDelimiterCharacters + 1 &&
+    segments.some(({ text, marks }, i) => {
+      if (needsMarkCheck(text, marks)) return true;
+      if (
+        !marks.length ||
+        !["bold", "italic", "strike"].includes(marks[0].type)
+      )
+        return false;
+      return (
+        (i > 0 &&
+          (segments[i - 1].marks.length > 0 ||
+            !/\s$/.test(segments[i - 1].text))) ||
+        (i + 1 < segments.length &&
+          (segments[i + 1].marks.length > 0 ||
+            !/^\s/.test(segments[i + 1].text)))
+      );
+    });
+  const ends = risky ? new Map<number, number>() : null;
   const indices: number[] = [];
-  const ends = new Map<number, number>();
+  let open: RenderableMark[] = [];
 
   const closeDownTo = (depth: number): void => {
     for (let i = open.length - 1; i >= depth; i--) {
-      if (artifact) ends.set(indices[i], parts.length);
+      ends?.set(indices[i], parts.length);
       parts.push(escaping.delimiter(open[i].close));
     }
     open = open.slice(0, depth);
@@ -839,15 +873,27 @@ function serializeTextRunWith(
     ];
     for (const ordinary of ordered) {
       const mark = delimitedFor(ordinary, segment.text, escaping);
-      if (artifact) indices[open.length] = parts.length;
+      // A literal bang immediately before an opening link would make an image.
+      if (!ends && artifact && mark.type === "link") {
+        const previous = parts.at(-1);
+        if (previous?.endsWith("!"))
+          parts[parts.length - 1] = previous.slice(0, -1) + "\\!";
+      }
+      if (ends) indices[open.length] = parts.length;
       parts.push(escaping.delimiter(mark.open));
       open.push(mark);
     }
-    parts.push(escaping.text(segment.text, marks));
+    parts.push(segment.break ? "\\\n" : escaping.text(segment.text, marks));
   });
 
   closeDownTo(0);
-  if (ends.size) protectMarkEdges(parts, ends, false);
+  if (ends && ctx && checks)
+    return protectMarkEdges(segments, parts, ends, checks, (md) => {
+      if (ctx.inTableCell) return md.trim().replace(/\\\|/g, "|");
+      return ctx.inHeading
+        ? withoutClosingSequence(md)
+        : escapeParagraphLineStarts(md, ctx.inListItem);
+    });
   return parts.join("");
 }
 
@@ -2070,6 +2116,26 @@ function tableCellLine(rendered: string, keptMarkerSpace: string): string {
   return spaced.replace(/\n/g, "<br>");
 }
 
+function closedCell(cell: string) {
+  let fence = 0;
+  for (let i = 0; i < cell.length;) {
+    if (cell[i] === "\\" && !fence) {
+      i += 2;
+      continue;
+    }
+    if (cell[i] === "|") return false;
+    if (cell[i] !== "`") {
+      i++;
+      continue;
+    }
+    const start = i++;
+    while (cell[i] === "`") i++;
+    if (!fence) fence = i - start;
+    else if (i - start === fence) fence = 0;
+  }
+  return fence === 0;
+}
+
 // A later header renders first. Locate it by identity of its position
 // before emitting any row. A replay never keeps the other rows in memory.
 function* tableLines(node: JsonContent, ctx: SerializerContext) {
@@ -2080,10 +2146,23 @@ function* tableLines(node: JsonContent, ctx: SerializerContext) {
       row.content?.some((cell) => cell.type === "tableHeader"),
   );
   function line(row: JsonContent) {
-    const cells = (row.content ?? []).map((cell) => {
+    const source = row.content ?? [];
+    const check =
+      ctx.checks &&
+      source.every(
+        (cell) =>
+          cell.content?.length === 1 && cell.content[0].type === "paragraph",
+      )
+        ? ctx.checks
+        : null;
+    function renderCell(cell: JsonContent, checks: MarkBudget | null) {
       const render = (context: SerializerContext) =>
         tableCellLine(
-          serializeChildren(cell.content, { ...context, inTableCell: true }),
+          serializeChildren(cell.content, {
+            ...context,
+            inTableCell: true,
+            checks,
+          }),
           context.keptMarkerSpace,
         );
       const previous = ctx.keptMarkerSpaceUses.count;
@@ -2091,7 +2170,12 @@ function* tableLines(node: JsonContent, ctx: SerializerContext) {
       if (ctx.keptMarkerSpace || previous === ctx.keptMarkerSpaceUses.count)
         return raw;
       return render({ ...ctx, keptMarkerSpace: keptMarkerSpaceFor(raw) });
-    });
+    }
+    let cells = source.map((cell) => renderCell(cell, check));
+    // Tiptap scans code spans across a row before splitting it. Only trust
+    // cell-local validation if every span and escaped pipe stays in its cell.
+    if (check && cells.some((cell) => !closedCell(cell)))
+      cells = source.map((cell) => renderCell(cell, null));
     return "| " + cells.join(" | ") + " |";
   }
   if (header >= 0) {
@@ -2122,15 +2206,24 @@ function serializeChildren(
     : ctx.escapeText
       ? artifactTextEscaping
       : noEscaping;
+  const complete =
+    ctx.checks &&
+    content.every(
+      (node) =>
+        node.type === "text" ||
+        (!ctx.inHeading && !ctx.inTableCell && node.type === "hardBreak"),
+    );
   const flushTextRun = (): void => {
     if (textRun.length > 0) {
-      parts.push(serializeTextRunWith(textRun, escaping));
+      parts.push(
+        serializeTextRunWith(textRun, escaping, complete ? ctx : null),
+      );
       textRun = [];
     }
   };
 
   for (const child of content) {
-    if (child.type === "text") {
+    if (child.type === "text" || (complete && child.type === "hardBreak")) {
       textRun.push(ctx.escapeText ? asAutolink(child, ctx.inTableCell) : child);
     } else {
       flushTextRun();
@@ -2537,33 +2630,28 @@ function markdownSerializer(
     const delimiters = marks.map((mark) =>
       delimitedFor(mark, text, artifactTextEscaping),
     );
-    const parts = delimiters.map((mark) => mark.open);
-    const middle = parts.length;
-    parts.push(text);
-    const ends = new Map<number, number>();
-    for (let i = middle - 1; i >= 0; i--) {
-      ends.set(i, parts.length);
-      parts.push(delimiters[i].close);
-    }
-    const spaces = protectMarkEdges(parts, ends, true);
-    const open = parts.slice(0, middle).join("");
-    const close = parts.slice(middle + 1).join("");
+    const open = delimiters.map((mark) => mark.open).join("");
+    const close = delimiters
+      .reverse()
+      .map((mark) => mark.close)
+      .join("");
     if (marks.some((mark) => mark.type === "code")) {
       if (started) pending += 2;
+      const parts = [open, text, close];
       literalParts(parts.length, (i) => parts[i]);
       return;
     }
     const link = marks.some((mark) => mark.type === "link");
-    let at = spaces.first ? 1 : 0;
+    let at = 0;
     if (!open && INDENTED_CODE_START.test(text))
       while (isSpaceOrTab(text[at])) at++;
     const first = at;
     if (!open) while (text[at] === "\n") at++;
-    let last = text.length - (spaces.last ? 1 : 0);
+    let last = text.length;
     if (!close) while (last > at && text[last - 1] === "\n") last--;
-    if (at >= last && !spaces.first && !spaces.last) return;
+    if (at >= last) return;
     if (started) pending += 2;
-    append(open + spaces.first);
+    append(open);
     while (at < last) {
       const newline = text.indexOf("\n", at);
       const end = newline < 0 ? last : Math.min(last, newline);
@@ -2603,7 +2691,7 @@ function markdownSerializer(
       while (at < last && text[at] === "\n") at++;
       if (started) pending += Math.min(at - end, 2);
     }
-    append(spaces.last + close);
+    append(close);
   }
 
   // Keep only offsets for a pending span of whitespace. The next non-space
@@ -2668,6 +2756,7 @@ function markdownSerializer(
   }
 
   function block(node: JsonContent) {
+    if (draft.checks?.decisions.size) draft.checks.decisions.clear();
     if (node.type === "table") {
       let first = true;
       for (const line of tableLines(node, draft)) {
@@ -2696,6 +2785,8 @@ function markdownSerializer(
       if (rendersAsParagraphEnd(only)) return;
       const marks = renderableMarks(asAutolink(only, false).marks);
       if (
+        (only.text.length > maxInlineUnits ||
+          !needsMarkCheck(only.text, marks)) &&
         !marks.some(
           (mark) =>
             mark.type === "autolink" ||
@@ -2715,7 +2806,7 @@ function markdownSerializer(
       // A marker is consumed within its own line. It only needs to be
       // absent from this block, since no other block can share that line.
       marker = keptMarkerSpaceFor(raw);
-      raw = serializeNode(node, createContext(options, escapeText, marker));
+      raw = serializeNode(node, { ...draft, keptMarkerSpace: marker });
     }
     let first = 0;
     let last = raw.length;
