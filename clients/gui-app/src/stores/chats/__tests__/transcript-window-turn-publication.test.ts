@@ -1,3 +1,8 @@
+import {
+  addOpeningPart,
+  openingRows,
+  type OpeningPart,
+} from "../opening-positions";
 import { describe, expect, it, vi } from "vitest";
 import { recordByteLength } from "@traycer/protocol/persistence/chat-transcript/record-bytes";
 import type { RecordRef } from "@traycer/protocol/host/agent/gui/subscribe-records";
@@ -73,7 +78,6 @@ function publish(...groups: TurnSelection[]): TurnPublication {
     linked: new Map(),
     frozen: new Set(),
     staged: [],
-    transferBytes: 0,
   };
 }
 const visible = { fromOrdinal: 0, toOrdinal: 1 };
@@ -121,6 +125,86 @@ describe("manifest window", () => {
     group.manifest.placement.indexRevision = revision;
     return group;
   }
+  it("projects overlapping opening parts in every order with mixed cuts and late bodies", () => {
+    let seed = 254;
+    const pick = (n: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed % n;
+    };
+    const old = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    const tail = { from: 6, ids: ["g", "h"], revision: 40 };
+    const runs = [
+      { from: 0, ids: ["new-a", "new-b", "b"], revision: 41 },
+      { from: 2, ids: ["new-c", "a", "d"], revision: 42 },
+      { from: 5, ids: ["new-f", "c", "new-h"], revision: 43 },
+    ];
+    const orders = [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ];
+    for (const order of orders.flatMap((permutation) =>
+      Array.from({ length: 12 }, () => permutation),
+    )) {
+      const indexes = [tail, ...order.map((i) => runs[i])];
+      const frozen = new Set<string>();
+      const bodies = old.map((id, ordinal) => {
+        const taggedBefore = pick(4) !== 0;
+        if (taggedBefore) frozen.add("t/" + id);
+        return selection(
+          id,
+          ordinal,
+          tagged(turnMessage(id, id), taggedBefore ? "previous-" + id : ""),
+        );
+      });
+      const fallback = old.map((rowId, at) => ({
+        rowId,
+        at,
+        turnId: "t/" + rowId,
+        ordinal: null,
+        hidden: false,
+      }));
+      const available = new Set(old);
+      const late: { id: string; at: number }[] = [];
+      const index = new Map<number, { revision: number; id: string }>();
+      let parts: readonly OpeningPart[] = [];
+      function check() {
+        const placed = new Set([...index.values()].map(({ id }) => id));
+        const expected = old.flatMap((id, at) => {
+          const current = index.get(at);
+          if (current && available.has(current.id)) return [[at, current.id]];
+          return placed.has(id) ? [] : [[at, id]];
+        });
+        const actual = openingRows(
+          { parts, fallback },
+          { ...publish(...bodies), frozen },
+        );
+        expect(actual.map((row) => [row.at, row.rowId])).toEqual(expected);
+      }
+      function deliver() {
+        const [{ id, at }] = late.splice(pick(late.length), 1);
+        available.add(id);
+        bodies.push(placed(id, at, 43));
+        check();
+      }
+      for (const { from, ids, revision } of indexes) {
+        const entries = ids.map((rowId) => ({ rowId }));
+        parts = addOpeningPart(parts, { fromOrdinal: from, entries }, revision);
+        for (const [offset, id] of ids.entries()) {
+          const at = offset + from;
+          if ((index.get(at)?.revision ?? 0) <= revision)
+            index.set(at, { id, revision });
+          if (!old.includes(id)) late.push({ id, at });
+        }
+        check();
+        if (late.length && pick(3) !== 0) deliver();
+      }
+      while (late.length) deliver();
+    }
+  });
   function order(window: TranscriptWindow) {
     return window.turnLayout?.rows.map((row) => row.rowId) ?? [];
   }
@@ -635,7 +719,6 @@ describe("manifest window", () => {
         ...before,
         frozen: new Set(["t/a"]),
         staged: [old, next, next],
-        transferBytes: 500,
       });
       window = evictTranscriptWindowToBudget(
         window,
@@ -643,9 +726,7 @@ describe("manifest window", () => {
         visible,
         [],
       );
-      expect(window.hydratedBytes).toBe(
-        old.bytes + next.bytes + tail.bytes + 500,
-      );
+      expect(window.hydratedBytes).toBe(old.bytes + next.bytes + tail.bytes);
       expect(planTranscriptHydration(window, visible, [])).toEqual(visible);
       expect(hydratedRecords(window).messages[0]).toBe(old.record);
     }

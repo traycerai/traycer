@@ -264,12 +264,7 @@ interface RecordProjection {
 }
 
 export function recordProjection(
-  window:
-    | (TranscriptWindow & {
-        readonly turns?: unknown;
-        readonly messageUpdate?: TurnMessageUpdate;
-      })
-    | null,
+  window: TranscriptWindow | null,
   focused: boolean,
 ): RecordProjection {
   if (window?.turns === undefined) return {};

@@ -1563,6 +1563,109 @@ it.each([
   },
 );
 
+it.each(
+  [82, 83].flatMap((minor) =>
+    ["ok", "missing", ...(minor === 83 ? ["stale", "repeat"] : [])].map(
+      (mode) => ({ minor, mode }),
+    ),
+  ),
+)(
+  "continues after a short checking-post page on 1.$minor ($mode)",
+  ({ minor, mode }) => {
+    const { chat, emit, answer } = postSearch(minor);
+    const watch = () => chat.state().watchCheckingPosts(0, ["u-0", "u-1"]);
+    let stop = watch();
+    vi.advanceTimersByTime(100);
+    const req = askAt(chat.stream, -1);
+    const { range, ...base } = hostAnswer(chat.chat, req, req.epoch);
+    const { turns } = taggedReplyPage(
+      range.messages,
+      chat.chat.entries,
+      range.fromOrdinal,
+    );
+    const messagesById = new Map(chat.chat.lookup.messagesById);
+    if (mode === "missing") messagesById.delete(range.messages[0].messageId);
+    const host = {
+      ...chat.chat,
+      lookup: { ...chat.chat.lookup, messagesById },
+    };
+    const first = hostAnswer(host, { ...req, maxBytes: 1 }, req.epoch);
+    expect(first.range.truncatedAtOrdinal).toBe(3);
+    expect(first.range.incompleteRowIds).toEqual(
+      mode === "missing" ? [range.rowIds[0]] : [],
+    );
+    const tags = taggedReplyPage(
+      first.range.messages,
+      chat.chat.entries,
+      2,
+    ).recordTags;
+    const t = turns[0];
+    const change =
+      mode === "stale"
+        ? { ...t, order: t.order.map((m) => ({ ...m, tag: "new" })) }
+        : t;
+    const announce = { ...base, kind: "turn", answer: null, turns: [change] };
+    if (minor === 83) {
+      emit({
+        ...announce,
+        bodies: {
+          messages: [],
+          events: [],
+          recordTags: { messages: {}, events: {} },
+        },
+      });
+      emit({ ...first, range: { ...first.range, recordTags: tags } });
+      if (mode === "stale")
+        emit({
+          ...announce,
+          bodies: {
+            messages: [range.messages[0]],
+            events: [],
+            recordTags: {
+              messages: { [range.messages[0].messageId]: "new" },
+              events: {},
+            },
+          },
+        });
+    } else chat.stream.callbacks.onRange(first);
+    vi.advanceTimersByTime(100);
+    const asked = () => chat.asked().filter(([i]) => i < 4);
+    expect(asked()).toEqual([
+      [2, 3],
+      [3, 3],
+    ]);
+    if (mode === "repeat") {
+      const next = askAt(chat.stream, -1);
+      // A second cut at the same place served no part of this request.
+      // It cannot release the same continuation indefinitely.
+      emit({
+        ...first,
+        range: {
+          ...first.range,
+          requestId: next.requestId,
+          fromOrdinal: 3,
+          rowIds: [],
+          messages: [],
+          events: [],
+          recordTags: { messages: {}, events: {} },
+          incompleteRowIds: [],
+          truncatedAtOrdinal: 3,
+        },
+      });
+    } else answer(false, false);
+    stop();
+    stop = watch();
+    vi.advanceTimersByTime(120001);
+    const active = activePosts(chat.state().transcriptWindow);
+    stop();
+    expect(asked()).toEqual([
+      [2, 3],
+      [3, 3],
+    ]);
+    expect(active).toEqual(mode === "ok" ? 2 : 1);
+  },
+);
+
 const checkingCases = [false, true].flatMap((raised) =>
   ["complete", "cut", "lost", "refused", "unavailable"].flatMap((outcome) =>
     ["mounted", "unmounted", "evicted", "kept"].flatMap((mount) =>

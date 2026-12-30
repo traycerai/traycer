@@ -4,7 +4,6 @@ import {
   type TurnBodies,
   type TurnFrame,
   type ReadTurnFrame,
-  type RecordKey,
   type RecordRef,
 } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import type { TaggedLedgerEntry } from "./turn-records";
@@ -18,6 +17,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import {
   heldRecordKey,
+  recordKey,
   type RangeDeclaration,
 } from "@/stores/chats/range-record-cache";
 
@@ -152,18 +152,17 @@ export function validateTurnRange(
   return entries && { bodies, entries, complete };
 }
 
-function key({ kind, id }: RecordKey): string {
-  return heldRecordKey(kind, id);
-}
-
 function requestedTags(
   request: ReadTurnFrame["request"],
   order: RecordRef[],
 ): Map<string, string> {
-  const wanted = request.want === "all" ? null : new Set(request.want.map(key));
+  const wanted =
+    request.want === "all" ? null : new Set(request.want.map(recordKey));
   const pending = new Map<string, string>();
-  for (const ref of order)
-    if (!wanted || wanted.has(key(ref))) pending.set(key(ref), ref.tag);
+  for (const ref of order) {
+    const key = recordKey(ref);
+    if (!wanted || wanted.has(key)) pending.set(key, ref.tag);
+  }
   return pending;
 }
 
@@ -186,11 +185,12 @@ export function validateTurnAnswer(
   if (!target) return null;
   const pending = requestedTags(request, target.order);
   for (const ref of answer.unchanged) {
-    if (pending.get(key(ref)) !== ref.tag) return null;
-    pending.delete(key(ref));
+    const key = recordKey(ref);
+    if (pending.get(key) !== ref.tag) return null;
+    pending.delete(key);
   }
   for (const unavailable of answer.unavailable)
-    if (!pending.delete(key(unavailable))) return null;
+    if (!pending.delete(recordKey(unavailable))) return null;
   // A cold offer may be behind the manifest. The slot stays missing and
   // the planner asks for a serialized current base.
   for (const message of bodies.messages)

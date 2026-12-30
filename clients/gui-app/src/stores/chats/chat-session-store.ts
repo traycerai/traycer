@@ -8165,24 +8165,35 @@ function buildChatSessionStore(
       if (frozen) publishWindowedTranscript(frozen, null);
     };
     // A malformed answer needs a new baseline before any more reads.
-    let recordRecheckEpoch: number | null = null;
+    let recordRecheck: { epoch: number; reason: "answer" | "conflict" } | null =
+      null;
     function recheckRecords() {
       resetTurnReads(false);
-      recordRecheckEpoch = get().transcriptWindow.epoch;
-      requestResnapshotOnceForEpoch(recordRecheckEpoch);
+      recordRecheck = { epoch: get().transcriptWindow.epoch, reason: "answer" };
+      requestResnapshotOnceForEpoch(recordRecheck.epoch);
     }
-    function rejectConflictingOwners() {
-      if (recordRecheckEpoch !== null) return;
+    function rejectConflictingOwners(kind: "turn" | "snapshot") {
+      if (recordRecheck) {
+        // A conflicting snapshot still answers the request. Keep its dedup
+        // entry until valid membership arrives, but stop the lost-reply timer.
+        if (kind === "snapshot") clearResnapshotRequestTimer();
+        return;
+      }
       appLogger.warn(
         "[transcript] conflicting turn owners in one delivery",
         {},
       );
-      recheckRecords();
+      // Rejection precedes the fold, so the next valid turn can still apply.
+      recordRecheck = {
+        epoch: get().transcriptWindow.epoch,
+        reason: "conflict",
+      };
+      requestResnapshotOnceForEpoch(recordRecheck.epoch);
     }
     function endRecordRecheck() {
-      if (recordRecheckEpoch === null) return;
-      recovery.releaseResnapshot(recordRecheckEpoch);
-      recordRecheckEpoch = null;
+      if (!recordRecheck) return;
+      recovery.releaseResnapshot(recordRecheck.epoch);
+      recordRecheck = null;
     }
     const applyBufferedDeltas = (): void => {
       if (session && recordBatch.length) {
@@ -10559,7 +10570,8 @@ function buildChatSessionStore(
         resnapshotRequestTimer = null;
         if (disposed || !recovery.hasOpenResnapshot(epoch)) return;
         recovery.releaseResnapshot(epoch);
-        if (recordRecheckEpoch === epoch) return recheckRecords();
+        if (recordRecheck?.epoch === epoch)
+          return requestResnapshotOnceForEpoch(epoch);
         requestPlannedHydration();
         // `requestPlannedHydration` retries only what it can SEE, and it looks
         // at the transcript: an invalidated window re-asks here, and a planned
@@ -15242,6 +15254,19 @@ function buildChatSessionStore(
       records: TurnSession,
     ) {
       const { transcriptEpoch: epoch, rowCount, indexRevision } = snapshot;
+      // An opening is a picture, never proof. Seed the same frozen state
+      // as reconnect without publishing a provisional session in between.
+      const preview =
+        openingAhead()?.transcriptWindow ?? get().transcriptWindow;
+      if (
+        !before.turns &&
+        !preview.turns &&
+        (preview.spans.length > 0 || preview.staleSpans.length > 0) &&
+        preview.focused?.ruleVersion === snapshot.focusedIndex?.ruleVersion &&
+        !isStaleSnapshotEpoch(preview.epoch, epoch, indexRevision)
+      ) {
+        before = records.opening(preview);
+      }
       // The index still owns coordinates. Only the tagged reducer may
       // install bodies, even when this snapshot also carries a full tail.
       const indexed = applyWindowedSnapshot(
@@ -17644,12 +17669,25 @@ function buildChatSessionStore(
       });
     }
 
+    function receiveTurn(frame: Extract<RecordStreamFrame, { kind: "turn" }>) {
+      if (!session) return;
+      flushBlockDeltasOnRecords();
+      if (conflictingTurnOwners(frame.turns))
+        return rejectConflictingOwners("turn");
+      const next = session.frame(get().transcriptWindow, frame);
+      if (!next) return recheckRecords();
+      if (recordRecheck?.reason === "conflict" && frame.turns.length)
+        endRecordRecheck();
+      publishSeatedRange(evictAroundReader(next));
+      requestPlannedHydration();
+    }
+
     function beginWindowedSnapshot(frame: ChatWindowedSnapshotFrame) {
       const { snapshot } = frame;
       const { focusedIndex } = snapshot;
       const tagged = taggedSnapshot(snapshot);
       if (tagged && conflictingTurnOwners(snapshot.turns)) {
-        rejectConflictingOwners();
+        rejectConflictingOwners("snapshot");
         return null;
       }
       if (!tagged) adoptOpeningRows(frame.snapshot);
@@ -17705,14 +17743,13 @@ function buildChatSessionStore(
       };
     }
 
-    function acceptedRecordRange(
+    function observeAcceptedRows(
       window: TranscriptWindow,
       current: OpenChatRangeResponse,
       answered: RecoveryRangeEntry,
       mark: HydrationRequestMark | undefined,
-    ): TranscriptWindow {
-      const checked = acceptPostSearch(window, mark, current);
-      if (mark?.backgroundPostCheck) return checked;
+    ): void {
+      if (mark?.backgroundPostCheck) return;
       waitingTriggers.observe(current.messages, false);
       setObservedInterviewEpoch(window.epoch);
       // The record reducer's clock is independent of the window clock.
@@ -17724,7 +17761,7 @@ function buildChatSessionStore(
         missing.has(current.rowIds[0])
       ) {
         reconsiderPassiveRead(answered);
-        return checked;
+        return;
       }
       settlePassiveFollowReply({
         request: answered,
@@ -17737,7 +17774,6 @@ function buildChatSessionStore(
           ),
         ),
       });
-      return checked;
     }
 
     function offerTurnRange(
@@ -17770,14 +17806,13 @@ function buildChatSessionStore(
         answered.declaration ?? null,
       );
       if (!result) return recheckRecords();
-      let next = result.window;
-      if (result.accepted.size) {
-        next = acceptedRecordRange(
-          next,
-          result.response,
-          answered,
-          sentUnderMark,
-        );
+      // A cut releases only the unserved suffix. The page marks each
+      // unmatched row incomplete so it cannot settle a checking post.
+      const next = result.response
+        ? acceptPostSearch(result.window, sentUnderMark, result.response)
+        : result.window;
+      if (result.response && result.accepted.size) {
+        observeAcceptedRows(next, result.response, answered, sentUnderMark);
         rememberRangePrefix(result.response, next);
         retireObservedTurnWrites();
       } else {
@@ -18085,12 +18120,6 @@ function buildChatSessionStore(
             )?.estimate ?? held.thinkingTokensEstimate,
         }));
       },
-      // ─── The windowed line (`chat.subscribe@1.8`) ────────────────────────
-      //
-      // Live: `chatSubscribeV18` is registered, so two `1.8`-capable peers
-      // negotiate onto this handler. Against an older peer negotiation still
-      // settles on that peer's minor and the legacy handlers above serve the
-      // session instead.
       onRecordFrame: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId))
           return;
@@ -18121,18 +18150,16 @@ function buildChatSessionStore(
               });
             lease.requestFlush();
             return;
-          case "turn": {
-            if (!session) return;
-            flushBlockDeltasOnRecords();
-            if (conflictingTurnOwners(frame.turns))
-              return rejectConflictingOwners();
-            const next = session.frame(get().transcriptWindow, frame);
-            if (!next) return recheckRecords();
-            publishSeatedRange(evictAroundReader(next));
-            requestPlannedHydration();
-          }
+          case "turn":
+            return receiveTurn(frame);
         }
       },
+      // ─── The windowed line (`chat.subscribe@1.8`) ────────────────────────
+      //
+      // Live: `chatSubscribeV18` is registered, so two `1.8`-capable peers
+      // negotiate onto this handler. Against an older peer negotiation still
+      // settles on that peer's minor and the legacy handlers above serve the
+      // session instead.
       onWindowedSnapshot: (frame) => {
         const snapshotConnectionEpoch = connectionEpoch;
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {

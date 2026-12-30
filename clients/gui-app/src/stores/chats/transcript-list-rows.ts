@@ -1870,8 +1870,8 @@ function foldedTurnKey(
 
 // A tile remembers only the IDs which already take space: its opening
 // history, published rows (even if evicted later), and explicit denials.
-// A replacement index borrows the old positions until its prefix reaches
-// them. Completing it drops obsolete IDs. A new view starts from scratch.
+// Keep the last complete index unchanged while its replacement arrives.
+// Two IDs can temporarily share an ordinal when a chunk splits a swap.
 export interface PublishedGaps {
   readonly rowCount: number;
   readonly scope: object | undefined;
@@ -1882,13 +1882,27 @@ export interface PublishedGaps {
   readonly before: ReadonlyMap<string | null, readonly Placeholder[]>;
   readonly waiting: ReadonlySet<number>;
   readonly history: ReadonlyMap<string, number>;
+  /** A null entry suppresses a retired slice still in the carried index. */
+  readonly working: ReadonlyMap<string, number | null> | null;
+  readonly stream: TranscriptWindow["screenStream"];
+  readonly epoch: number;
   readonly openingCount: number;
+}
+
+function sameIndexStream(
+  last: PublishedGaps,
+  window: TranscriptWindow,
+): boolean {
+  return last.stream === window.screenStream && last.epoch === window.epoch;
 }
 
 // On a body-only change the published seats are shared. Reuse all gaps
 // without traversing the index or comparing the content of any row.
 function sameGapInputs(last: PublishedGaps, window: TranscriptWindow): boolean {
   return (
+    sameIndexStream(last, window) &&
+    (last.working === null) === window.skeletonComplete &&
+    last.rowCount === window.rowCount &&
     last.seats === window.turnLayout?.rows &&
     last.skeleton === window.skeleton &&
     last.unavailableRowOrdinals === window.unavailableRowOrdinals &&
@@ -1898,22 +1912,62 @@ function sameGapInputs(last: PublishedGaps, window: TranscriptWindow): boolean {
 
 // A new publication can retire an old slice before the replacement
 // index reaches it. Only eviction restores its placeholder.
+function retiredSlices(
+  window: TranscriptWindow,
+  previous: PublishedGaps | null,
+  owners: ReadonlyMap<string, string>,
+): ReadonlySet<string> {
+  const retired = new Set<string>();
+  for (const { rowId, turnId } of previous?.seats ?? []) {
+    if (!owners.has(rowId) && window.turns?.published.has(turnId)) {
+      retired.add(rowId);
+    }
+  }
+  return retired;
+}
+
 function indexHistory(
   window: TranscriptWindow,
   previous: PublishedGaps | null,
   owners: ReadonlyMap<string, string>,
 ) {
-  const history = new Map<string, number>(
-    window.skeletonComplete ? undefined : previous?.history,
-  );
-  const retired = new Set<string>();
-  for (const { rowId, turnId } of previous?.seats ?? []) {
-    if (!owners.has(rowId) && window.turns?.published.has(turnId)) {
-      retired.add(rowId);
-      history.delete(rowId);
-    }
+  const retired = retiredSlices(window, previous, owners);
+  const history = previous?.history ?? new Map<string, number>();
+  const working =
+    previous && sameIndexStream(previous, window) ? previous.working : null;
+  // Record only additions and moves during this rebuild. The last chunk
+  // records every known row and becomes the next complete history.
+  const completed = window.skeletonComplete ? new Map<string, number>() : null;
+  const changes = window.skeletonComplete
+    ? null
+    : new Map<string, number | null>();
+  function remember(id: string, ordinal: number): void {
+    if (completed) completed.set(id, ordinal);
+    else if (history.get(id) !== ordinal) changes?.set(id, ordinal);
   }
-  return { history, retired };
+  return {
+    history: completed ?? history,
+    working: changes,
+    remember,
+    known(id: string) {
+      return working?.has(id) || history.has(id);
+    },
+    // The stream can restart before the last chunk. Only a row still
+    // drawn can bring its position from that interrupted rebuild.
+    drawnPosition(id: string) {
+      if (
+        previous?.working &&
+        (working || publishedRowOwners(previous.seats).has(id))
+      )
+        return previous.working.get(id) ?? history.get(id);
+      return history.get(id);
+    },
+    retired(id: string) {
+      if (!retired.has(id) && working?.get(id) !== null) return false;
+      changes?.set(id, null);
+      return true;
+    },
+  };
 }
 
 export function publishedRowGaps(
@@ -1936,7 +1990,7 @@ export function publishedRowGaps(
   const greetingEnd = courierGreetingEndRowId(window);
   const before = new Map<string | null, Placeholder[]>();
   const openingCount = previous?.openingCount ?? window.rowCount;
-  const { history, retired } = indexHistory(window, previous, owners);
+  const index = indexHistory(window, previous, owners);
   const waiting = new Set<number>();
   let next = 0;
   const fill = (id: string | null, end: number) => {
@@ -1946,16 +2000,12 @@ export function publishedRowGaps(
       if (indexed && owners.has(indexed.rowId)) continue;
       if (omitsReactionPlaceholder(window, next, greetingEnd)) continue;
       const gap = placeholderAt(next);
-      if (retired.has(gap.key)) continue;
-      if (
-        next >= openingCount &&
-        !previous?.history.has(gap.key) &&
-        !gap.unavailable
-      ) {
+      if (index.retired(gap.key)) continue;
+      if (next >= openingCount && !index.known(gap.key) && !gap.unavailable) {
         waiting.add(next);
         continue;
       }
-      history.set(gap.key, next);
+      index.remember(gap.key, next);
       run.push(gap);
     }
     if (run.length) before.set(id, run);
@@ -1963,10 +2013,10 @@ export function publishedRowGaps(
   for (const { rowId, ordinal } of seats) {
     // Unconfirmed rows preserve history in front of them without
     // consuming an ordinal of the new index.
-    const position = ordinal ?? previous?.history.get(rowId);
+    const position = ordinal ?? index.drawnPosition(rowId);
     if (position !== undefined) {
       fill(rowId, position);
-      history.set(rowId, position);
+      index.remember(rowId, position);
     }
     if (ordinal !== null) next = Math.max(next, ordinal + 1);
   }
@@ -1980,7 +2030,10 @@ export function publishedRowGaps(
     unavailableRowIds,
     before,
     waiting,
-    history,
+    history: index.history,
+    working: index.working,
+    stream: window.screenStream,
+    epoch: window.epoch,
     openingCount: window.skeletonComplete ? 0 : openingCount,
   };
 }
