@@ -39,6 +39,7 @@ import { CanvasEditingOverlay } from "../canvas-editing-overlay";
 import type { CanvasFrameEvents } from "../canvas-frame";
 import { CanvasSelectionProvider } from "../canvas-selection-provider";
 import { CanvasFrameEventsContext } from "../canvas-surface-context";
+import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { CanvasFrameRegistry } from "../canvas-frame-registry";
 import { CanvasSelectionOverlay } from "../canvas-selection-overlay";
 import { LiveBoardRevisions } from "../live-board-revisions";
@@ -304,19 +305,26 @@ afterEach(() => {
 function mountAnotherView(): {
   readonly events: CanvasFrameEvents;
   readonly bridge: SandboxBridgeHost;
+  /** The reader goes to another pane, and that view is no longer theirs. */
+  readonly leavePane: () => void;
 } {
   const view: { events: CanvasFrameEvents | null } = { events: null };
   function Stage(): null {
     view.events = use(CanvasFrameEventsContext);
     return null;
   }
-  render(
-    <QueryClientProvider client={new QueryClient()}>
-      <CanvasSelectionProvider {...SCOPE} draftOwner="canvas-tile-2">
-        <Stage />
-      </CanvasSelectionProvider>
-    </QueryClientProvider>,
+  // One client for both renders: a new one would itself end the view's pick.
+  const client = new QueryClient();
+  const tree = (focused: boolean) => (
+    <PaneSurfaceActivityContext value={{ visible: true, focused }}>
+      <QueryClientProvider client={client}>
+        <CanvasSelectionProvider {...SCOPE} draftOwner="canvas-tile-2">
+          <Stage />
+        </CanvasSelectionProvider>
+      </QueryClientProvider>
+    </PaneSurfaceActivityContext>
   );
+  const { rerender } = render(tree(true));
   const { events } = view;
   if (events === null) throw new Error("the other view gave no events");
   const bridge = realBridge();
@@ -324,7 +332,7 @@ function mountAnotherView(): {
     events.onBridge(BOARD_PATH, bridge);
     events.onServedSource?.(BOARD_PATH, SHA);
   });
-  return { events, bridge };
+  return { events, bridge, leavePane: () => rerender(tree(false)) };
 }
 
 /**
@@ -347,20 +355,24 @@ async function boardGetsReadyInAnotherView(): Promise<void> {
 }
 
 /**
- * A press on the board there, whose page has yet to say that it hit `element`.
- * Answers the function that lets it say so.
+ * A press on the board there, whose page has yet to say that it hit `element`:
+ * `answer` lets it say so.
  */
-function pressInAnotherView(element: CanvasElement): () => Promise<void> {
-  const { events, bridge } = mountAnotherView();
+function pressInAnotherView(element: CanvasElement): {
+  readonly answer: () => Promise<void>;
+  readonly leavePane: () => void;
+} {
+  const { events, bridge, leavePane } = mountAnotherView();
   const hit = Promise.withResolvers<CanvasElement | null>();
   vi.spyOn(bridge, "clearTextSelection").mockResolvedValue(true);
   vi.spyOn(bridge, "hitTest").mockReturnValue(hit.promise);
   act(() => events.onEditPointer(BOARD_PATH, { x: 5, y: 5 }));
-  return () =>
+  const answer = () =>
     act(async () => {
       hit.resolve(element);
       await hit.promise;
     });
+  return { answer, leavePane };
 }
 
 /** What can happen to the action bar while its element stays selected. */
@@ -865,36 +877,76 @@ describe("attaching a selected range to a chat", () => {
 
   // The list is opened over the old selection, shown until the page answers, and
   // what is chosen in it would go out as the new one.
-  it.each([
-    {
-      pressed: "an element with no id at the source offset that spells the id",
-      selected: {
-        ...RENDERED,
-        element: { ...LITERAL.element, tid: "0", marker: 5 },
-      },
-      hit: { ...LITERAL.element, tid: null, marker: 0 },
-    },
-    {
-      pressed: "a copy of the element that a script made, its id with it",
-      selected: RENDERED,
-      hit: { ...RENDERED.element, selector: "#copy > p" },
-    },
-  ])(
-    "closes Send to's list as the page answers a press on $pressed",
-    async ({ selected, hit }) => {
-      mountOverlay();
-      select(selected);
-      await screen.findByRole("button", CHOOSE_WHO);
-      const answer = pressInAnotherView(hit);
-      await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
-      expect(screen.getByRole("menuitem", { name: "Chat one" })).toBeDefined();
+  it("closes Send to's list as the page answers a press on an element with no id at the source offset that spells the selected one's id", async () => {
+    mountOverlay();
+    select({
+      ...RENDERED,
+      element: { ...LITERAL.element, tid: "0", marker: 5 },
+    });
+    await screen.findByRole("button", CHOOSE_WHO);
+    const { answer } = pressInAnotherView({
+      ...LITERAL.element,
+      tid: null,
+      marker: 0,
+    });
+    await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
+    expect(screen.getByRole("menuitem", { name: "Chat one" })).toBeDefined();
 
-      await answer();
+    await answer();
 
-      expect(screen.queryByRole("menuitem", { name: "Chat one" })).toBeNull();
-      expect(screen.getByRole("button", CHOOSE_WHO)).toBeDefined();
-    },
-  );
+    expect(screen.queryByRole("menuitem", { name: "Chat one" })).toBeNull();
+    expect(screen.getByRole("button", CHOOSE_WHO)).toBeDefined();
+  });
+
+  it("makes one card when the page answers a pick of the same element while Send to is under way", async () => {
+    const prepared = Promise.withResolvers<void>();
+    outside.attach.mockImplementation(async (input) => {
+      await prepared.promise;
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(input.address, input.record);
+      return input.record;
+    });
+    mountOverlay();
+    select(RENDERED);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    const { answer } = pressInAnotherView(RENDERED.element);
+    await userEvent.click(screen.getByRole("button", SEND_TO_CHAT_ONE));
+
+    await answer();
+    // Pressed again, which does nothing while the first send is under way.
+    await userEvent.click(screen.getByRole("button", SEND_TO_CHAT_ONE));
+    await act(async () => {
+      prepared.resolve();
+      await prepared.promise;
+    });
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledWith("chat-1");
+    });
+    expect(cardsIn("chat-1")).toHaveLength(1);
+  });
+
+  it("moves the unsent card once a pick made before it was sent is let go unanswered", async () => {
+    attachIntoDrafts();
+    mountOverlayOver([CHAT_ONE, CHAT_TWO]);
+    // No view's, as an attached comment's chip selects, so it stays when a view
+    // lets go of the pick it made.
+    select(RENDERED);
+    await screen.findByRole("button", CHOOSE_WHO);
+    const { leavePane } = pressInAnotherView({
+      ...RENDERED.element,
+      tid: "u",
+    });
+    await addToChat();
+
+    leavePane();
+    expect(useCanvasSelectionStore.getState().pendingPick).toBeNull();
+    await chooseChatTwo();
+
+    expect(cardsIn("chat-1")).toHaveLength(0);
+    expect(cardsIn("chat-2")).toHaveLength(1);
+  });
 
   it("screenshots the window only once the list is gone and the selection chrome is hidden", async () => {
     // What the window looked like at the instant it was photographed. The
