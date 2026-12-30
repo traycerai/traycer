@@ -38,11 +38,6 @@ export function followMovedComputer(input: {
     confirmedPlacement:
       configuration === null ? undefined : { configuration, hostName },
     tab: "overview",
-    providerId: null,
-    segment: null,
-    focusKey: null,
     returnTo: null,
-    hostFilter: null,
-    hostFilterLabel: null,
   });
 }

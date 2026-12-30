@@ -1,14 +1,19 @@
+import { useSettingsVisit } from "@/stores/settings/settings-scope-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { jsonEnvironmentAnswer } from "../../../../../__tests__/create-fake-runner-host";
+import { useSettingsSectionStore } from "@/stores/tabs/settings-section-store";
 // Import this fixture first so Vitest registers the host boundary mocks
 // before loading the Settings shell and its stores. The real scope hooks,
 // open intent and persistence bridge follow the window's computer through
 // SettingsModalContent. Only the host list inputs and clients are fixtures.
 // Each computer answers its own status and binding while Settings is open.
 
-vi.mock("@/lib/analytics", async () =>
-  (
+vi.mock("@/lib/analytics", async () => ({
+  AnalyticsEvent: { SettingsOpened: "SettingsOpened" },
+  ...(
     await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks")
   ).analyticsModule(),
-);
+}));
 vi.mock(
   "@/components/settings/environment/use-hosts-running-configuration",
   async (importOriginal) =>
@@ -19,15 +24,6 @@ vi.mock(
         typeof import("@/components/settings/environment/use-hosts-running-configuration")
       >(),
     ),
-);
-vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) =>
-  (
-    await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks")
-  ).cloudChatQueriesModule(
-    await importOriginal<
-      typeof import("@/hooks/chats/use-cloud-chat-queries")
-    >(),
-  ),
 );
 vi.mock(
   "@traycer-clients/shared/host-client/minimum-host-version",
@@ -103,6 +99,7 @@ import {
   PERSONAL_ENV,
   PERSONAL_ENVIRONMENT,
   personalStatusHandler,
+  AWAY_HOST_ID,
   recordNameOf,
   recordRegionManifests,
   resetAwayFixture,
@@ -124,8 +121,16 @@ import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dial
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
-import { setSystemModalsAvailable } from "@/stores/tabs/system-tab-modal-bridge";
+import type { ProviderDestination } from "@/stores/settings/settings-host-scope-store";
+import {
+  getSystemTabModalApi,
+  setSystemModalsAvailable,
+} from "@/stores/tabs/system-tab-modal-bridge";
 import { resetSettingsOpenIntentForTests } from "@/stores/tabs/settings-open-intent-store";
+import {
+  mountSignedInTeamPage,
+  type TeamPageHarness,
+} from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { MovedComputerShell } from "./hosts-moved-computer-shell";
 import { installListLayout } from "./hosts-list-layout";
 
@@ -169,6 +174,10 @@ let restoreListLayout: (() => void) | null = null;
 
 beforeEach(() => {
   restoreListLayout = installListLayout();
+  useAuthStore.setState({
+    contextMetadata: { userId: "user-me", username: "user-me" },
+  });
+  useSettingsSectionStore.getState().setSection("host");
   setSystemModalsAvailable(true);
 });
 
@@ -259,7 +268,12 @@ type ReviewRoute = "personal_to_team" | "team_to_team" | "team_to_personal";
  * The account's computers (the Mac, which serves the app, and D) and its
  * configurations: Team T runs the Mac, Team U and Personal run D.
  */
-export function mountShell(generation: (() => number) | undefined): {
+export function mountShell(
+  input:
+    | (() => number)
+    | { readonly providers: Parameters<typeof mountWindowHost>[0] }
+    | undefined,
+): {
   readonly reviewMove: (route: ReviewRoute) => void;
   readonly holdReturningBinding: () => {
     requested: () => boolean;
@@ -270,6 +284,8 @@ export function mountShell(generation: (() => number) | undefined): {
   readonly retryVerdict: () => Promise<void>;
   readonly holdBinding: () => Deferred;
   readonly freshCache: () => void;
+  readonly harness: TeamPageHarness;
+  readonly tabTree: () => ReactNode;
   readonly tree: () => ReactNode;
 } {
   recordRegionManifests();
@@ -286,6 +302,14 @@ export function mountShell(generation: (() => number) | undefined): {
         "environment.setup.retry",
       ].map((method) => [method, { major: 1, minor: 3 }]),
     ),
+    ...(typeof input === "object"
+      ? {
+          "providers.list": { major: 10, minor: 20 },
+          "providers.startLogin": { major: 1, minor: 5 },
+          "providers.awaitLogin": { major: 2, minor: 5 },
+          "providers.cancelLogin": { major: 1, minor: 0 },
+        }
+      : {}),
     "host.effectiveSettings.read": { major: 1, minor: 0 },
     "environment.move.execute": { major: 1, minor: 0 },
     // The progress dialog needs the sharing generation added in 1.4.
@@ -327,7 +351,13 @@ export function mountShell(generation: (() => number) | undefined): {
       detectedPathVersions: {},
       declarative: { variables: { SOURCE: stale ? "first" : "current" } },
     });
-  const harness = mountWindowHost({
+  const mount =
+    typeof input === "object"
+      ? (handlers: Parameters<typeof mountWindowHost>[0]) =>
+          mountSignedInTeamPage({ kind: "host" }, handlers)
+      : mountWindowHost;
+  const harness = mount({
+    ...(typeof input === "object" ? input.providers : {}),
     "host.effectiveSettings.read": snapshot,
     "environment.move.execute": () => {
       if (stale) {
@@ -360,7 +390,7 @@ export function mountShell(generation: (() => number) | undefined): {
       if (machine.failStatus()) {
         throw new Error("status read refused");
       }
-      return macStatus(generation?.() ?? null);
+      return macStatus(typeof input === "function" ? input() : null);
     },
     "environment.host.read": async () => {
       const later = returningBinding;
@@ -372,7 +402,7 @@ export function mountShell(generation: (() => number) | undefined): {
     "environment.list": () => ({
       environments: [
         PERSONAL_ENVIRONMENT,
-        teamRow(TEAM_ID, "Team T"),
+        ...(members.has(TEAM_ID) ? [teamRow(TEAM_ID, "Team T")] : []),
         teamRow(OTHER_TEAM_ID, "Team U"),
         teamRow("env-team-v", "Team V"),
       ],
@@ -393,6 +423,14 @@ export function mountShell(generation: (() => number) | undefined): {
       };
     },
   });
+  harness.cloudResponses.set(
+    `GET /api/v3/environments/${PERSONAL_ENV}/host-overrides`,
+    () => jsonEnvironmentAnswer({ overrides: [] }),
+  );
+  harness.cloudResponses.set(
+    `GET /api/v3/environments/${PERSONAL_ENV}/items`,
+    () => jsonEnvironmentAnswer({ items: [] }),
+  );
   return {
     retryVerdict: () =>
       harness.queryClient.refetchQueries({
@@ -549,6 +587,14 @@ export function mountShell(generation: (() => number) | undefined): {
     freshCache: () => {
       harness.queryClient.clear();
     },
+    harness,
+    tabTree: () =>
+      createElement(MovedComputerShell, {
+        harness,
+        tab: true,
+        probePersonal: false,
+        children: null,
+      }),
     tree: () =>
       createElement(MovedComputerShell, {
         harness,
@@ -620,4 +666,45 @@ export function reload(tree: () => ReactNode, freshCache: () => void): void {
   resetSettingsOpenIntentForTests();
   useHostsPageStore.getState().reset();
   render(tree());
+}
+
+export function preparePersonalHosts(): void {
+  useAuthStore.setState({ status: "signed-in" });
+  setAccountComputers({ awayListed: true, awayConnectivity: "connectable" });
+  members.set(TEAM_ID, []);
+  members.set(PERSONAL_ENV, [WINDOW_HOST_ID, OTHER_HOST_ID, AWAY_HOST_ID]);
+  machine.place = { kind: "personal" };
+  window.localStorage.setItem(
+    recordNameOf(browserTabId()),
+    JSON.stringify({
+      state: { pick: { kind: "personal" }, host: null },
+      version: 1,
+    }),
+  );
+}
+
+export function openProviderLink(
+  hostId: string | null,
+  provider: ProviderDestination,
+): void {
+  const api = getSystemTabModalApi();
+  if (!api) throw new Error("Settings has no opener");
+  act(() =>
+    api.openSettings({
+      section: "providers",
+      hostId,
+      provider,
+      tab: null,
+      draft: null,
+      resetToGeneral: false,
+    }),
+  );
+}
+
+export function PersistentVisit(props: {
+  readonly surface: "modal" | "tab" | null;
+  readonly children: ReactNode;
+}): ReactNode {
+  useSettingsVisit(props.surface);
+  return props.children;
 }

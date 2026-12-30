@@ -299,6 +299,7 @@ export interface OnePlanMoveConfirm {
   readonly isCurrent: () => boolean;
   readonly onDispatch: (acceptanceId: string) => boolean;
   readonly reading: OnePlanMoveReading;
+  readonly keptRowIds: readonly string[];
   readonly sourceEnvironmentId: string | null;
   readonly profileMode: EnvironmentMoveExecuteProfileMode | null;
   readonly profileSignIns: readonly EnvironmentMoveProfileSignInChoice[];
@@ -421,6 +422,7 @@ export function useOnePlanMoveConfirmMutation(args: {
             {
               target,
               plan,
+              keptRowIds: confirm.keptRowIds,
               attemptId: pressed.attemptId,
               hostVersion,
               profileMode: confirm.profileMode,

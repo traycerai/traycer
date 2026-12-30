@@ -60,6 +60,7 @@ export const onePlanMovePlanSchema = lazySchema(() =>
         Array.isArray(rows) ? rows.filter((row) => !isUnknownRow(row)) : rows,
       z.array(moveRowSchema),
     ),
+    choosableRowIds: z.array(z.string().min(1)).optional(),
     summary: movePlanSummarySchema,
     destRevision: revisionSchema.nullable(),
     overrideRevision: revisionSchema,
@@ -113,6 +114,7 @@ export interface OnePlanMoveTarget {
 export interface OnePlanMoveAcceptanceRequest {
   readonly target: OnePlanMoveTarget;
   readonly plan: OnePlanMovePlan;
+  readonly keptRowIds?: readonly string[];
   /** One per Confirm press: authn's idempotency key with the plan hash. */
   readonly attemptId: string;
   readonly hostVersion: string;
@@ -280,6 +282,14 @@ export async function recordOnePlanMoveAcceptance(
     hostMovePath(hostId, "move-acceptances"),
     {
       ...targetBody(request.target),
+      ...(request.keptRowIds?.length
+        ? {
+            keyChoices: request.keptRowIds.map((id) => ({
+              key: `keep:${id}`,
+              choice: "stays",
+            })),
+          }
+        : {}),
       expectedPlanHash: plan.planHash,
       expectedDestRevision: plan.destRevision,
       expectedOverrideRevision: plan.overrideRevision,

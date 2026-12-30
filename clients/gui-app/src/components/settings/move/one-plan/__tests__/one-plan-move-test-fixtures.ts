@@ -99,6 +99,7 @@ export function makeEffectiveSnapshot(input: {
   readonly environmentId: string | null;
   readonly teamId: string | null;
   readonly declarative: Partial<HostEffectiveDeclarativeSettings>;
+  readonly nativeMcpServers?: HostEffectiveSettingsSnapshot["telemetry"]["nativeMcpServers"];
   readonly detectedPathVersions: Readonly<Record<string, string | null>>;
 }): HostEffectiveSettingsSnapshot {
   const declarative = makeDeclarative(input.declarative);
@@ -114,6 +115,7 @@ export function makeEffectiveSnapshot(input: {
     snapshotHash: computeEffectiveSettingsSnapshotHash(declarative),
     declarative,
     telemetry: {
+      nativeMcpServers: input.nativeMcpServers,
       detectedVersions: {},
       detectedPathVersions: input.detectedPathVersions,
       accountLabels: {},
@@ -216,6 +218,7 @@ export function buildServerMovePlanResponse(input: {
   readonly storedSourceTeamSnapshot: MoveStoredTeamSource | null;
   readonly isThisHost: boolean;
   readonly sourceOnline: boolean;
+  readonly providerConnectorKeys?: ReadonlySet<string>;
   readonly skills: MoveSkills;
 }): {
   readonly response: OnePlanMovePlan;
@@ -232,6 +235,7 @@ export function buildServerMovePlanResponse(input: {
     isThisHost: input.isThisHost,
     sourceOnline: input.sourceOnline,
     storedSourceTeamSnapshot: input.storedSourceTeamSnapshot,
+    providerConnectorKeys: input.providerConnectorKeys,
     skills: input.skills,
   });
   return {
@@ -243,6 +247,7 @@ export function buildServerMovePlanResponse(input: {
       targetTeamId: computed.targetTeamId,
       firstMoveToPersonal: computed.firstMoveToPersonal,
       rows: computed.rows,
+      choosableRowIds: computed.choosableRowIds,
       summary: computed.summary,
       destRevision: input.destSnapshot?.revision ?? null,
       overrideRevision: input.sourceSnapshot?.overrideRevision ?? "1",

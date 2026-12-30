@@ -71,7 +71,7 @@ import type { HostRpcRegistry } from "@/lib/host";
 import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 
@@ -665,9 +665,8 @@ beforeEach(() => {
   panelMocks.hosts = undefined;
   panelMocks.unsupportedMethods.clear();
   panelMocks.hostRunsEnvironments = false;
-  useProvidersFocusStore.setState({
-    focusHarnessId: "antigravity",
-    focusTab: null,
+  useSettingsHostScopeStore.setState({
+    providerRequest: { hostId: null, harnessId: "antigravity" },
   });
 });
 
@@ -676,7 +675,7 @@ afterEach(() => {
   resetNegotiatedManifests();
   useSettingsEnvironmentPickStore.setState({ pick: null });
   useSettingsHostScopeStore.getState().reset();
-  useProvidersFocusStore.setState({ focusHarnessId: null, focusTab: null });
+  useSettingsHostScopeStore.setState({ providerRequest: null });
   panelMocks.client = null;
 });
 

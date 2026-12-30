@@ -1,6 +1,4 @@
-import { carryViewedHostIntoSettingsScope } from "@/components/settings/host-scope/carry-viewed-host-into-settings";
 import { providerIdToGuiHarnessId } from "@/lib/provider-ordering";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 import {
   profileCommitId,
@@ -129,21 +127,18 @@ export function useProfileUsagePresentation({
           ...(canSignIn
             ? {
                 onSignIn: () => {
-                  const focus = useProvidersFocusStore.getState();
-                  focus.setProfileFocus({
-                    harnessId: providerIdToGuiHarnessId(providerId),
-                    hostId,
-                    profileId: profileId ?? "ambient",
-                    startSignIn: true,
-                  });
-                  focus.setFocusTab("usage");
-                  carryViewedHostIntoSettingsScope(hostId);
                   openSettings({
                     section: "providers",
                     resetToGeneral: false,
                     tab: null,
                     draft: null,
-                    hostId: null,
+                    hostId,
+                    provider: {
+                      harnessId: providerIdToGuiHarnessId(providerId),
+                      profileId: profileId ?? "ambient",
+                      startSignIn: true,
+                      tab: "usage",
+                    },
                   });
                 },
               }
