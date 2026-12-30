@@ -1,3 +1,4 @@
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
@@ -210,7 +211,7 @@ export function useSandboxCreate(
     onSettled: (_data, error, _variables, context) => {
       if (!settledForStartingAccount(context)) return;
       void context.directory?.refresh();
-      void queryClient.invalidateQueries({
+      void invalidateListAfterMutation(queryClient, {
         queryKey: authQueryKeys.registeredHostsAll(),
       });
       // The server says the person is no longer in the team: the team's

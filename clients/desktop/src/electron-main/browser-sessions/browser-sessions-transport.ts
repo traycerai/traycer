@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
   acceptHostPqKeyForDial,
   admittedHostKeyIdentity,
@@ -242,6 +243,7 @@ export function createBrowserSessionsHostDirectory(
     cachedRemote = next;
     listed = new Set(result.response.hosts.map((host) => host.hostId));
     readsAdopted += 1;
+    listVolume.note("hosts", "accepted");
     for (const listener of Array.from(listeners)) listener();
   };
 
