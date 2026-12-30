@@ -3694,6 +3694,49 @@ describe("released managed plans and CLI edge cases", () => {
 });
 
 describe("choice hashing, toggled providers, and unmanaged CLI telemetry", () => {
+  it("shows one managed replacement for Antigravity on PATH when an older host reports no managed build", () => {
+    const source = makeHostSnapshot(
+      {
+        providerEnabled: { antigravity: true },
+        cliSelections: {
+          antigravity: { selection: "path", path: null, pinnedVersion: null },
+        },
+      },
+      { unmanagedHarnessIds: ["antigravity"] },
+      {
+        hostId: "host-1",
+        hostOs: "linux",
+        bindingKind: "local",
+        environmentId: null,
+        teamId: null,
+        sharingGeneration: 0,
+      },
+    );
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        makeCloudSnapshot({ kind: "team", label: "Team", teamId: "team-a" }),
+        makeContext({ direction: "local_to_team", sourceHostOs: "linux" }),
+      ),
+    );
+    const cliRows = plan.rows.filter((row) => row.key === "cli:antigravity");
+    expect(cliRows).toEqual([
+      expect.objectContaining({
+        category: "replaced",
+        before: "PATH",
+        after: "Managed",
+      }),
+    ]);
+    expect(
+      plan.operations.some(
+        (operation) =>
+          operation.op === "put_host_override" &&
+          operation.kind === "cli_path" &&
+          operation.key === "antigravity",
+      ),
+    ).toBe(false);
+  });
+
   it("hashes offered choices while leaving an empty choice list hash-stable", () => {
     const source = makeDeclarative({ variables: { SHARED: "local" } });
     const destination = makeCloudSnapshot({

@@ -2500,9 +2500,11 @@ function planToCloudEnvironment(
     const isToggled = toggledHarnesses.has(id);
     const hName = harnessName(id);
     const sCli = sourceDeclarative.cliSelections[id];
-    const packId = unmanagedHarnessIds.includes(id)
-      ? null
-      : resolvePackId(id, destSnapshot.kind);
+    const managedOnly = isToTeam && id === "antigravity";
+    const packId =
+      !managedOnly && unmanagedHarnessIds.includes(id)
+        ? null
+        : resolvePackId(id, destSnapshot.kind);
     const dPolicy = packId !== null ? dest.packPolicies.get(packId) : undefined;
     const dPin = dPolicy?.pinnedVersion ?? null;
     const cliKey = `cli:${id}`;
@@ -2514,7 +2516,6 @@ function planToCloudEnvironment(
     const installed =
       sCli?.selection === "path" || sCli?.selection === "custom";
     const customPaths = sCli?.customPaths ?? [];
-    const managedOnly = isToTeam && id === "antigravity";
     const keepInstalled =
       installed &&
       !managedOnly &&
