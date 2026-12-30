@@ -125,6 +125,12 @@ const MIGRATION_DEADLINE_MS = 15_000;
 // Bounded re-entry for superseded / mid-flight state changes (§6).
 const MIGRATION_MAX_ATTEMPTS = 3;
 
+function announcedIdentity(
+  file: StoredCredentials | null,
+): { readonly token: string; readonly accountId: string } | null {
+  return file === null ? null : { token: file.token, accountId: file.user.id };
+}
+
 export class FileTokenStore {
   private readonly store: ObservableCredentialsMutationStore;
   private readonly authnBaseUrl: string;
@@ -148,6 +154,11 @@ export class FileTokenStore {
   private nextObservation = 0;
   private latestObservation = 0;
   private fileIdentity: RemovedAccountCredentials | null = null;
+  private announced:
+    | { readonly token: string; readonly accountId: string }
+    | null
+    | undefined = undefined;
+  private initialGetSeeded = false;
   // Another save can supersede the rollback pair while the original window
   // still has an outstanding cancellation for its own saved bearer. Keyed by
   // the bearer's fingerprint, so no superseded bearer is held.
@@ -168,7 +179,7 @@ export class FileTokenStore {
   private watchReadFailures = 0;
   private watchReadRetryTimer: NodeJS.Timeout | null = null;
   private watchReadRetryDelayMs: number = WATCH_READ_RETRY_INITIAL_MS;
-  private watchReconcileTimer: NodeJS.Timeout | null = null;
+  private readonly watchReconcileTimer: NodeJS.Timeout;
   // §6 single-flight: every window reads the same shared localStorage pair, so
   // the first migration call drives it and all concurrent/later calls adopt the
   // same result (retained for the process lifetime; a `retryable` outcome
@@ -212,7 +223,6 @@ export class FileTokenStore {
     this.watchReconcileTimer = setInterval(() => {
       this.reconcileFromDisk();
     }, WATCH_RECONCILE_INTERVAL_MS);
-    this.watchReconcileTimer.unref?.();
   }
 
   private async runRecoveryGate(paths: {
@@ -476,19 +486,8 @@ export class FileTokenStore {
   }
 
   private reconcileFromDisk(): void {
-    if (
-      this.disposed ||
-      this.watchReadPending ||
-      this.watchReadRetryTimer !== null
-    )
-      return;
     void this.enqueue(async () => {
-      if (
-        this.disposed ||
-        this.watchReadPending ||
-        this.watchReadRetryTimer !== null
-      )
-        return;
+      if (this.disposed || this.watchReadPending) return;
       const revision = ++this.nextObservation;
       let observation: CredentialsStoreObservation;
       try {
@@ -503,14 +502,18 @@ export class FileTokenStore {
         this.scheduleWatchReadRetry();
         return;
       }
-      if (
-        observation.file?.token === this.fileIdentity?.token &&
-        observation.file?.user.id === this.fileIdentity?.accountId
-      ) {
-        return;
-      }
+      if (this.sameAnnounced(observation.file)) return;
       this.applyObservedCredentials(observation, revision);
     });
+  }
+
+  private sameAnnounced(file: StoredCredentials | null): boolean {
+    if (this.announced === undefined) return false;
+    return file === null
+      ? this.announced === null
+      : this.announced !== null &&
+          file.token === this.announced.token &&
+          file.user.id === this.announced.accountId;
   }
 
   private applyObservedCredentials(
@@ -541,6 +544,10 @@ export class FileTokenStore {
       }
     }
     if (superseded) return;
+    this.announced =
+      observation.kind === "unavailable"
+        ? undefined
+        : announcedIdentity(observation.file);
     const file = observation.served;
     this.revision += 1;
     const change: TokenStoreChange = {
@@ -578,6 +585,12 @@ export class FileTokenStore {
         observation.kind === "unresolved-absence"
       ) {
         throw new Error("credentials file is unavailable");
+      }
+      if (!this.initialGetSeeded) {
+        this.initialGetSeeded = true;
+        if (this.announced === undefined && this.latestObservation === 0) {
+          this.announced = announcedIdentity(observation.file);
+        }
       }
       if (observation.kind === "present") {
         this.rememberFile(observation.file, revision);
@@ -1025,10 +1038,7 @@ export class FileTokenStore {
       clearTimeout(this.watchReadRetryTimer);
       this.watchReadRetryTimer = null;
     }
-    if (this.watchReconcileTimer !== null) {
-      clearInterval(this.watchReconcileTimer);
-      this.watchReconcileTimer = null;
-    }
+    clearInterval(this.watchReconcileTimer);
     if (this.watcher !== null) {
       this.watcher.close();
       this.watcher = null;

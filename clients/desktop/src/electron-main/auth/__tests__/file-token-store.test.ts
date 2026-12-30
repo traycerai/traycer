@@ -29,7 +29,15 @@ import {
   setTimeout as setRealTimeout,
 } from "node:timers";
 import type { IpcMainInvokeEvent } from "electron";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   advanceCredentialWatchRetry,
   trackCredentialWatchRetries,
@@ -3243,28 +3251,7 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       WATCHER_DELIVERY_TIMEOUT_MS + TEST_TIMEOUT_BUFFER_MS,
     );
 
-    it("publishes removal and present:false on the slow re-read when the watcher misses an outside sign-out", async () => {
-      const writer = makeStoreWithoutWatchDelivery();
-      const token = "missed-signout-token";
-      await writer.signIn(
-        { token, refreshToken: "missed-signout-refresh" },
-        IDENTITY,
-      );
-      const path = credentialsPath();
-      await waitForCredentialReserve(path);
-
-      vi.useFakeTimers({
-        toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"],
-      });
-      const store = makeStoreWithoutWatchDelivery();
-      const changes: TokenStoreChange[] = [];
-      const removals: RemovedAccountCredentials[] = [];
-      const stopChange = store.subscribe((change) => {
-        changes.push(change);
-      });
-      const stopRemoval = store.onCredentialRemoved((removed) => {
-        removals.push(removed);
-      });
+    async function signOutFromCli(path: string): Promise<void> {
       const { createCredentialsMutationStore } =
         await import("@traycer/protocol/config/credentials-mutation");
       const cli = createCredentialsMutationStore({
@@ -3280,76 +3267,16 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
         continuationRetryMs: 1_000,
       });
       try {
-        expect((await store.get())?.token).toBe(token);
         expect((await cli.signOut(null, undefined)).outcome).toBe("deleted");
-
-        await vi.advanceTimersByTimeAsync(14_900);
-        expect(await store.getSettledSignIn()).toBeNull();
-        expect(changes).toEqual([]);
-        expect(removals).toEqual([]);
-
-        await vi.advanceTimersByTimeAsync(200);
-        expect(await store.getSettledSignIn()).toBeNull();
-        expect(changes).toEqual([
-          {
-            present: false,
-            userId: null,
-            revision: 1,
-          },
-        ]);
-        expect(removals).toEqual([
-          {
-            accountId: IDENTITY.id,
-            token,
-            legacyEmail: IDENTITY.email,
-          },
-        ]);
       } finally {
-        stopChange();
-        stopRemoval();
         cli.dispose();
-        store.dispose();
-        vi.useRealTimers();
       }
-    });
+    }
 
-    it("notifies nobody on the slow re-read when credentials on disk have not changed", async () => {
-      const writer = makeStoreWithoutWatchDelivery();
-      const token = "steady-token";
-      await writer.signIn({ token, refreshToken: "steady-refresh" }, IDENTITY);
-      await waitForCredentialReserve(credentialsPath());
-
-      vi.useFakeTimers({
-        toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"],
-      });
-      const store = makeStoreWithoutWatchDelivery();
-      const changes: TokenStoreChange[] = [];
-      const removals: RemovedAccountCredentials[] = [];
-      const stopChange = store.subscribe((change) => {
-        changes.push(change);
-      });
-      const stopRemoval = store.onCredentialRemoved((removed) => {
-        removals.push(removed);
-      });
-      try {
-        expect((await store.get())?.token).toBe(token);
-
-        await vi.advanceTimersByTimeAsync(30_000);
-        expect((await store.getSettledSignIn())?.token).toBe(token);
-        expect(changes).toEqual([]);
-        expect(removals).toEqual([]);
-      } finally {
-        stopChange();
-        stopRemoval();
-        store.dispose();
-        vi.useRealTimers();
-      }
-    });
-
-    it("announces an outside token rotation on the slow re-read when the watcher misses the write", async () => {
+    async function openSilentWatchStore(initialToken: string) {
       const writer = makeStoreWithoutWatchDelivery();
       await writer.signIn(
-        { token: "before-rotate", refreshToken: "before-refresh" },
+        { token: initialToken, refreshToken: `${initialToken}-refresh` },
         IDENTITY,
       );
       const path = credentialsPath();
@@ -3367,46 +3294,156 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       const stopRemoval = store.onCredentialRemoved((removed) => {
         removals.push(removed);
       });
-      try {
-        expect((await store.get())?.token).toBe("before-rotate");
-        await writeCredentialsFile(
-          path,
-          { ...EXTERNAL, token: "after-rotate" },
-          0,
-        );
-
-        await vi.advanceTimersByTimeAsync(15_000);
-        expect((await store.getSettledSignIn())?.token).toBe("after-rotate");
-        expect(changes).toEqual([
-          {
-            present: true,
-            userId: IDENTITY.id,
-            revision: 1,
-          },
-        ]);
-        expect(removals).toEqual([]);
-
-        await vi.advanceTimersByTimeAsync(15_000);
-        expect((await store.getSettledSignIn())?.token).toBe("after-rotate");
-        expect(changes).toHaveLength(1);
-
-        await writeCredentialsFile(
-          path,
-          { ...EXTERNAL, token: "second-rotate" },
-          0,
-        );
-        await vi.advanceTimersByTimeAsync(15_000);
-        expect((await store.getSettledSignIn())?.token).toBe("second-rotate");
-        expect(changes).toEqual([
-          { present: true, userId: IDENTITY.id, revision: 1 },
-          { present: true, userId: IDENTITY.id, revision: 2 },
-        ]);
-      } finally {
+      onTestFinished(() => {
         stopChange();
         stopRemoval();
         store.dispose();
         vi.useRealTimers();
-      }
+      });
+      expect((await store.get())?.token).toBe(initialToken);
+      const tick = async (ms: number) => {
+        await vi.advanceTimersByTimeAsync(ms);
+        await store.getSettledSignIn();
+        return store.get();
+      };
+      return { store, path, changes, removals, tick };
+    }
+
+    it("publishes removal and present:false on the slow re-read when the watcher misses an outside sign-out", async () => {
+      const token = "missed-signout-token";
+      const { path, changes, removals, tick } =
+        await openSilentWatchStore(token);
+      await signOutFromCli(path);
+
+      expect(await tick(14_900)).toBeNull();
+      expect(changes).toEqual([]);
+      expect(removals).toEqual([]);
+
+      expect(await tick(200)).toBeNull();
+      expect(changes).toEqual([{ present: false, userId: null, revision: 1 }]);
+      expect(removals).toEqual([
+        {
+          accountId: IDENTITY.id,
+          token,
+          legacyEmail: IDENTITY.email,
+        },
+      ]);
+    });
+
+    it("notifies nobody on the slow re-read when credentials on disk have not changed", async () => {
+      const token = "steady-token";
+      const { changes, removals, tick } = await openSilentWatchStore(token);
+
+      expect((await tick(30_000))?.token).toBe(token);
+      expect(changes).toEqual([]);
+      expect(removals).toEqual([]);
+    });
+
+    it("announces an outside token rotation on the slow re-read when the watcher misses the write", async () => {
+      const { path, changes, removals, tick } =
+        await openSilentWatchStore("before-rotate");
+      await writeCredentialsFile(
+        path,
+        { ...EXTERNAL, token: "after-rotate" },
+        0,
+      );
+
+      expect((await tick(15_000))?.token).toBe("after-rotate");
+      expect(changes).toEqual([
+        { present: true, userId: IDENTITY.id, revision: 1 },
+      ]);
+      expect(removals).toEqual([]);
+
+      expect((await tick(15_000))?.token).toBe("after-rotate");
+      expect(changes).toHaveLength(1);
+
+      await writeCredentialsFile(
+        path,
+        { ...EXTERNAL, token: "second-rotate" },
+        0,
+      );
+      expect((await tick(15_000))?.token).toBe("second-rotate");
+      expect(changes).toEqual([
+        { present: true, userId: IDENTITY.id, revision: 1 },
+        { present: true, userId: IDENTITY.id, revision: 2 },
+      ]);
+    });
+
+    it.each(["signIn", "rotate"] as const)(
+      "announces an in-app %s once on the slow re-read when its watch event is lost",
+      async (mutation) => {
+        const { store, changes, removals, tick } =
+          await openSilentWatchStore("before-in-app");
+        if (mutation === "signIn") {
+          await expect(
+            store.signIn(
+              { token: "in-app-next", refreshToken: "in-app-next-refresh" },
+              IDENTITY,
+            ),
+          ).resolves.toBe("saved");
+        } else {
+          restoreFetch();
+          restoreFetch = installFetch((input) =>
+            String(input) === REFRESH_URL
+              ? okRefresh("in-app-next")
+              : status(500),
+          );
+          await expect(
+            store.rotate({ userId: IDENTITY.id, token: "before-in-app" }),
+          ).resolves.toMatchObject({ outcome: "applied" });
+        }
+        expect(changes).toEqual([]);
+
+        expect((await tick(15_000))?.token).toBe("in-app-next");
+        expect(changes).toEqual([
+          { present: true, userId: IDENTITY.id, revision: 1 },
+        ]);
+        expect(removals).toEqual([]);
+
+        expect((await tick(15_000))?.token).toBe("in-app-next");
+        expect(changes).toHaveLength(1);
+      },
+    );
+
+    it("announces an outside rotation on the slow re-read even after get() already read it", async () => {
+      const { store, path, changes, removals, tick } =
+        await openSilentWatchStore("before-get-race");
+      await writeCredentialsFile(
+        path,
+        { ...EXTERNAL, token: "seen-by-get" },
+        0,
+      );
+      expect((await store.get())?.token).toBe("seen-by-get");
+      expect(changes).toEqual([]);
+
+      expect((await tick(15_000))?.token).toBe("seen-by-get");
+      expect(changes).toEqual([
+        { present: true, userId: IDENTITY.id, revision: 1 },
+      ]);
+      expect(removals).toEqual([]);
+    });
+
+    it("announces present:false once without a second removal when an in-app sign-out loses its watch event", async () => {
+      const token = "in-app-signout";
+      const { store, changes, removals, tick } =
+        await openSilentWatchStore(token);
+      await store.delete(undefined);
+      expect(changes).toEqual([]);
+      expect(removals).toEqual([
+        {
+          accountId: IDENTITY.id,
+          token,
+          legacyEmail: IDENTITY.email,
+        },
+      ]);
+
+      expect(await tick(15_000)).toBeNull();
+      expect(changes).toEqual([{ present: false, userId: null, revision: 1 }]);
+      expect(removals).toHaveLength(1);
+
+      expect(await tick(15_000)).toBeNull();
+      expect(changes).toHaveLength(1);
+      expect(removals).toHaveLength(1);
     });
   });
 });
