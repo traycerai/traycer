@@ -38,6 +38,7 @@ const KEY_SEPARATOR = "\u0000";
 
 /** A computer to watch, with the identity its session is built for. */
 interface WantedWatch {
+  readonly mayStart: boolean;
   readonly key: string;
   readonly row: RemoteHostDirectoryEntry;
 }
@@ -179,16 +180,12 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       [remoteAwareOwnerIdentity(row, context.identity.userId), authEpoch].join(
         KEY_SEPARATOR,
       );
-    sends.addWanted(context.identity.userId, watched, (id) => {
-      const watch = held.get(id);
-      if (!watch || watch.session.isClosed()) return false;
-      const row = options.directory.findById(id);
-      return (
-        row !== null &&
-        isRemoteHostDirectoryEntry(row) &&
-        watch.key === watchKey(row)
-      );
-    });
+    const retainOnly = new Set<string>();
+    sends.addWanted(context.identity.userId, watched, retainOnly);
+    for (const id of retainOnly) {
+      if (watched.has(id)) retainOnly.delete(id);
+      else if (held.has(id)) watched.add(id);
+    }
     observeSandboxSetup(options.directory.snapshot(), offline);
     // The selection already names the account's whole fleet while the rows may
     // still be those of the last launch, which cannot say who is gone since.
@@ -203,10 +200,24 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
         continue;
       wanted.set(hostId, {
         key: watchKey(row),
+        mayStart: !retainOnly.has(hostId),
         row,
       });
     }
     return wanted;
+  };
+
+  const startMissing = (
+    wanted: ReadonlyMap<string, WantedWatch>,
+    userId: string,
+  ): void => {
+    for (const [hostId, { key, row, mayStart }] of wanted) {
+      if (!mayStart || held.has(hostId)) continue;
+      const session = build(row, userId);
+      if (session === null) continue;
+      held.set(hostId, { key, session });
+      session.start();
+    }
   };
 
   let owner: string | undefined;
@@ -229,14 +240,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       held.delete(hostId);
       watch.session.close();
     }
-    if (context === null) return;
-    for (const [hostId, { key, row }] of wanted) {
-      if (held.has(hostId)) continue;
-      const session = build(row, context.identity.userId);
-      if (session === null) continue;
-      held.set(hostId, { key, session });
-      session.start();
-    }
+    if (context !== null) startMissing(wanted, context.identity.userId);
   };
 
   // Starting a session reports evidence into the kernel, whose change can call

@@ -1,3 +1,4 @@
+import { waitingSends } from "@/lib/host/send-interest";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { SandboxListFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import { QueryObserver } from "@tanstack/react-query";
@@ -619,3 +620,64 @@ it("shares one pace between two starts waiting on the same directory", async () 
   const together = listing.startReads().filter((at) => at > joinedAt);
   expect(Math.min(...gaps(together))).toBeGreaterThanOrEqual(PACE_MS);
 });
+
+it.each(["missing", "dialable"])(
+  "preserves the Awake refresh across an attaching listing that answers %s",
+  async (answer) => {
+    setup.observeHostRegistration(NEW_HOST_ID, null);
+    onTestFinished(() => {
+      setup.observeHostRegistration(NEW_HOST_ID, null);
+    });
+    const held = Promise.withResolvers<RemoteHostDirectoryEntry>();
+    const started = Promise.withResolvers<void>();
+    const missing = sandboxHostEntry("other-host", null);
+    const dialable = sandboxHostEntry(NEW_HOST_ID, null);
+    let reads = 0;
+    const listing = listingDirectory(() => {
+      reads += 1;
+      if (reads <= 2) return missing;
+      if (reads === 3) {
+        started.resolve();
+        return held.promise;
+      }
+      return dialable;
+    });
+    const { directory } = listing;
+    directory.onChange(() =>
+      observeSandboxSetup(directory.snapshot(), new Set()),
+    );
+    await directory.start();
+    const hold = waitingSends(directory).hold(directory, {
+      userId: "user-1",
+      hostId: NEW_HOST_ID,
+      current: () => true,
+    });
+    onTestFinished(hold.release);
+    const list = vi
+      .fn(awake)
+      .mockResolvedValueOnce(
+        listOf(row({ state: "creating", phase: "attaching" })),
+      );
+    const settings = vi.fn(() => Promise.resolve(LEGACY_READY_SETTINGS));
+    const run = start(listing, {
+      surfaceKey: composerSurfaceKey("discovery-across-awake"),
+      target: PERSONAL_NEW,
+      userId: null,
+      list,
+      readSettings: settings,
+    });
+    await run.paused;
+    expect(reads).toBe(2);
+    hold.observe("arriving");
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(PACE_MS);
+    expect(run.stage()?.step).toBe("applying");
+    expect(settings).not.toHaveBeenCalled();
+    expect(reads).toBe(3);
+    held.resolve(answer === "missing" ? missing : dialable);
+    await run.completed;
+    expect(reads).toBe(answer === "missing" ? 4 : 3);
+    expect(settings).toHaveBeenCalledOnce();
+    expect(run.stage()?.phase).toBe("handoff");
+  },
+);

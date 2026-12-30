@@ -25,18 +25,20 @@ class WaitingSends {
   addWanted(
     userId: string,
     wanted: Set<string>,
-    retained: (hostId: string) => boolean,
+    retainOnly: Set<string>,
   ): void {
     if (!isDocumentVisible()) return;
     for (const [send, observation] of this.sends) {
-      // A transient read failure is not evidence for a new dial. Keep an
-      // existing park under its usual route, credentials and transport gate.
       if (
         observation === "blocked" ||
-        (observation === "unknown" && !retained(send.hostId))
+        send.userId !== userId ||
+        !send.current()
       )
         continue;
-      if (send.userId === userId && send.current()) wanted.add(send.hostId);
+      // A missing observation can preserve an existing park or a refusal,
+      // but never authorize a new dial. Any other live demand takes priority.
+      if (observation === "unknown") retainOnly.add(send.hostId);
+      else wanted.add(send.hostId);
     }
   }
 

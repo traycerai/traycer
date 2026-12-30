@@ -644,6 +644,10 @@ describe("the active task on a phone", () => {
       await vi.waitFor(() =>
         expect(hasOpenRemoteSession(REMOTE_ID, USER_ID)).toBe(false),
       );
+      hold.observe("unknown");
+      hold.observe("eligible");
+      expect(hasOpenRemoteSession(REMOTE_ID, USER_ID)).toBe(false);
+      expect(grantFetches()).toBe(0);
       act(() => useEpicCanvasStore.getState().setActiveTab(tab));
       await vi.waitFor(() =>
         expect(hasReadyRemoteSession(REMOTE_ID)).toBe(true),
