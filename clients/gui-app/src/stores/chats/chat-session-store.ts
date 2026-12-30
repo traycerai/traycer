@@ -87,6 +87,7 @@ import {
   type OpenStreamMark,
 } from "@traycer-clients/shared/host-transport/open-timing";
 import type { RecordStreamFrame } from "@traycer-clients/shared/host-transport/chat-record-transfer";
+import { conflictingTurnOwners } from "./turn-manifests";
 import { createTurnSession, type TurnSession } from "./turn-session";
 import { PoolChatHandshakeChanged } from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
@@ -8172,6 +8173,14 @@ function buildChatSessionStore(
       resetTurnReads(false);
       recordRecheckEpoch = get().transcriptWindow.epoch;
       requestResnapshotOnceForEpoch(recordRecheckEpoch);
+    }
+    function rejectConflictingOwners() {
+      if (recordRecheckEpoch !== null) return;
+      appLogger.warn(
+        "[transcript] conflicting turn owners in one delivery",
+        {},
+      );
+      recheckRecords();
     }
     function endRecordRecheck() {
       if (recordRecheckEpoch === null) return;
@@ -17629,8 +17638,13 @@ function buildChatSessionStore(
     }
 
     function beginWindowedSnapshot(frame: ChatWindowedSnapshotFrame) {
-      const { focusedIndex } = frame.snapshot;
-      const tagged = taggedSnapshot(frame.snapshot);
+      const { snapshot } = frame;
+      const { focusedIndex } = snapshot;
+      const tagged = taggedSnapshot(snapshot);
+      if (tagged && conflictingTurnOwners(snapshot.turns)) {
+        rejectConflictingOwners();
+        return null;
+      }
       if (!tagged) adoptOpeningRows(frame.snapshot);
       const heldEpoch =
         tagged === Boolean(session)
@@ -18053,6 +18067,8 @@ function buildChatSessionStore(
           case "turn": {
             if (!session) return;
             flushBlockDeltasOnRecords();
+            if (conflictingTurnOwners(frame.turns))
+              return rejectConflictingOwners();
             const next = session.frame(get().transcriptWindow, frame);
             if (!next) return recheckRecords();
             publishSeatedRange(evictAroundReader(next));

@@ -242,6 +242,21 @@ function* owners({ order, placement }: TurnManifest): Iterable<string> {
   for (const row of placement.rows) yield "row:" + row.rowId;
 }
 
+// A key can change hands between deliveries, including at the same index
+// revision. Check exclusivity within each delivery before changing the store.
+export function conflictingTurnOwners(turns: readonly TurnManifest[]): boolean {
+  const seen = new Set<string>();
+  for (const turn of turns) {
+    if (seen.has("turn:" + turn.turnId)) return true;
+    seen.add("turn:" + turn.turnId);
+    for (const key of owners(turn)) {
+      if (seen.has(key)) return true;
+      seen.add(key);
+    }
+  }
+  return false;
+}
+
 function* blockKeys({ record }: TaggedLedgerEntry): Iterable<string> {
   if ("role" in record && record.role === "assistant")
     for (const block of record.blocks) yield block.type + ":" + block.blockId;
@@ -261,6 +276,7 @@ export function precedesIndex(a: IndexPosition, b: IndexPosition): boolean {
 export function createTurnReducer(): TurnReducer {
   let clock = 0;
   let position: IndexPosition | undefined;
+  const live = new Set<string>();
   const targets = new Map<string, Target>();
   const published = new Map<string, Target>();
   const frozen = new Set<string>();
@@ -359,6 +375,7 @@ export function createTurnReducer(): TurnReducer {
               (row) => row.hidden && row.ordinal !== null,
             ))
         ) {
+          live.delete(member);
           targets.delete(member);
           for (const key of owners(t.manifest)) targetOwners.delete(key);
           continue;
@@ -391,28 +408,13 @@ export function createTurnReducer(): TurnReducer {
     return take(ref);
   }
 
-  function validateOwners(
-    turns: TurnManifest[],
-    ids: ReadonlySet<string>,
-  ): Map<string, string> {
-    const incoming = new Map<string, string>();
-    for (const t of turns) {
-      for (const key of owners(t)) {
-        const owner = targetOwners.get(key);
-        if (incoming.has(key) || (owner !== undefined && !ids.has(owner)))
-          throw new Error("Overlapping turn owners");
-        incoming.set(key, t.turnId);
-      }
-    }
-    return incoming;
-  }
-
   // All owners in a move are captured at the same point in one FIFO.
   // Keep only its coordinates, even after the last owner disappears.
-  function admit(turns: TurnManifest[]) {
-    if (!turns.length) return true;
-    const { epoch, indexRevision } = turns[0].placement;
-    if (position && precedesIndex(turns[0].placement, position)) return false;
+  function admit(turns: TurnManifest[], baseline: IndexPosition | undefined) {
+    const incoming = turns.at(0)?.placement ?? baseline;
+    if (!incoming) return true;
+    if (position && precedesIndex(incoming, position)) return false;
+    const { epoch, indexRevision } = incoming;
     if (
       turns.some(
         ({ placement: p }) =>
@@ -424,28 +426,84 @@ export function createTurnReducer(): TurnReducer {
     return true;
   }
 
-  function install(
-    turns: TurnManifest[],
-    batch: boolean,
-    touched: Set<string>,
+  // A rename can arrive without the old manifest. Stage its remainder
+  // alongside the new owner, just like an explicit two-owner move.
+  function displaced(
+    old: Target,
+    claimed: ReadonlySet<string>,
+    retiring: boolean,
+  ): Target {
+    const { order, placement, ...manifest } = old.manifest;
+    const kept = retiring
+      ? []
+      : order.filter((ref) => !claimed.has(keyOf(ref)));
+    const rows = kept.length
+      ? placement.rows.filter((row) => !claimed.has("row:" + row.rowId))
+      : [];
+    return Target.from(
+      {
+        ...manifest,
+        state: kept.length ? "present" : "removed",
+        order: kept,
+        placement: { ...placement, rows },
+      },
+      (ref) => old.get(ref),
+    );
+  }
+
+  function claim(
+    turn: TurnManifest,
+    ids: ReadonlySet<string>,
+    moved: Map<string, Set<string>>,
   ) {
-    if (!admit(turns)) return;
-    const ids = new Set(turns.map((t) => t.turnId));
-    const incoming = validateOwners(turns, ids);
-    if (batch) link(ids);
-    const next = new Map<string, Target>();
-    for (const t of turns) {
-      const id = t.turnId;
-      if (t.dependsOn) link([id, ...t.dependsOn]);
-      for (const key of owners(t)) {
-        const owner = drawnOwners.get(key);
-        if (owner !== undefined && owner !== id) link([owner, id]);
-      }
-      const target = Target.from(t, lookup);
-      next.set(id, target);
-      if (retainedBlocks.size)
-        for (const entry of target.entries()) linkBlocks(id, entry);
+    const id = turn.turnId;
+    for (const key of owners(turn)) {
+      const drawn = drawnOwners.get(key);
+      if (drawn !== undefined && drawn !== id && !linked.get(id)?.has(drawn))
+        link([drawn, id]);
+      const owner = targetOwners.get(key);
+      if (owner === undefined || ids.has(owner)) continue;
+      if (!linked.get(id)?.has(owner)) link([owner, id]);
+      const claimed = moved.get(owner) ?? new Set<string>();
+      claimed.add(key);
+      moved.set(owner, claimed);
     }
+  }
+
+  function stageMoves(
+    next: Map<string, Target>,
+    moved: Map<string, Set<string>>,
+    snapshot: boolean,
+  ) {
+    if (snapshot) {
+      for (const id of live)
+        if (!next.has(id) && !moved.has(id)) moved.set(id, new Set());
+    }
+    for (const [id, keys] of moved) {
+      const old = targets.get(id);
+      if (old) next.set(id, displaced(old, keys, snapshot && live.has(id)));
+    }
+  }
+
+  function updateLive(
+    turns: TurnManifest[],
+    roster: readonly string[] | undefined,
+  ) {
+    // A snapshot names every live owner, including an explicit manifest
+    // for a turn that just settled. Omitted settled history stays proven
+    // across epoch changes on this subscription. Reconnect clears the roster.
+    if (roster) {
+      live.clear();
+      for (const id of roster) live.add(id);
+    } else {
+      for (const t of turns) {
+        if (t.terminal || t.state === "removed") live.delete(t.turnId);
+        else if (t.turnId.startsWith("t/")) live.add(t.turnId);
+      }
+    }
+  }
+
+  function replaceTargets(next: Map<string, Target>, touched: Set<string>) {
     for (const [id, t] of next) {
       const old = targets.get(id);
       if (old) for (const key of owners(old.manifest)) targetOwners.delete(key);
@@ -453,7 +511,34 @@ export function createTurnReducer(): TurnReducer {
       check.delete(id);
       touched.add(id);
     }
-    for (const [key, id] of incoming) targetOwners.set(key, id);
+    for (const [id, t] of next)
+      for (const key of owners(t.manifest)) targetOwners.set(key, id);
+  }
+
+  function install(
+    input: Extract<TurnInput, { kind: "snapshot" | "turn" }>,
+    touched: Set<string>,
+  ) {
+    const { turns } = input;
+    const opening = input.kind === "snapshot" ? input : undefined;
+    if (!admit(turns, opening?.position)) return;
+    const roster = opening?.liveTurnIds;
+    const ids = new Set(turns.map((t) => t.turnId));
+    if (!roster) link(ids);
+    const next = new Map<string, Target>();
+    const moved = new Map<string, Set<string>>();
+    for (const t of turns) {
+      const id = t.turnId;
+      if (t.dependsOn) link([id, ...t.dependsOn]);
+      claim(t, ids, moved);
+      const target = Target.from(t, lookup);
+      next.set(id, target);
+      if (retainedBlocks.size)
+        for (const entry of target.entries()) linkBlocks(id, entry);
+    }
+    stageMoves(next, moved, input.kind === "snapshot");
+    updateLive(turns, roster);
+    replaceTargets(next, touched);
   }
 
   function offer(entry: TaggedLedgerEntry, touched: Set<string>) {
@@ -556,6 +641,7 @@ export function createTurnReducer(): TurnReducer {
 
   function reconnect() {
     position = undefined;
+    live.clear();
     frozen.clear();
     check.clear();
     targets.clear();
@@ -591,6 +677,7 @@ export function createTurnReducer(): TurnReducer {
           targetOwners.delete(key);
           forget(key);
         }
+      live.delete(id);
       targets.delete(id);
       retire(id);
       frozen.delete(id);
@@ -684,8 +771,7 @@ export function createTurnReducer(): TurnReducer {
         // on the same FIFO replace just the groups they actually name.
         if (input.kind === "snapshot" && input.revalidate !== false)
           reconnect();
-        if (input.kind !== "offer")
-          install(input.turns, input.kind === "turn", touched);
+        if (input.kind !== "offer") install(input, touched);
         for (const entry of supplied(input.bodies, clock))
           offer(entry, touched);
         break;

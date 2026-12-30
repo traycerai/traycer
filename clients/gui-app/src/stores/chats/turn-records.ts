@@ -60,6 +60,8 @@ export type TurnInput =
       kind: "snapshot";
       turns: TurnManifest[];
       liveTurnIds: string[];
+      /** Even an empty roster advances the manifest position. */
+      position?: Pick<TurnManifest["placement"], "epoch" | "indexRevision">;
       /** False for a rebroadcast on the same subscription. */
       revalidate?: boolean;
       bodies: TurnBodies;
@@ -93,7 +95,10 @@ export interface TurnReadPlanner {
     demand: ReadonlySet<string>,
   ): readonly (ReadTurnFrame | ReleaseTurnFrame)[];
   answered(frame: TurnFrame): readonly TaggedLedgerEntry[] | null;
-  release(turnIds: readonly string[]): readonly ReleaseTurnFrame[];
+  release(
+    state: TurnReduction,
+    turnIds: readonly string[],
+  ): readonly ReleaseTurnFrame[];
   readonly retryDelayMs: number | null;
   sendFailed(frame: ReadTurnFrame | ReleaseTurnFrame): void;
   reset(): void;

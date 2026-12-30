@@ -196,7 +196,14 @@ it("checks a dropped last change outside the reconnect tail with the actual held
         },
       },
     };
-    deliver(snapshot);
+    // The same-stream handoff names the formerly live owner as settled.
+    deliver({
+      ...snapshot,
+      snapshot: {
+        ...snapshot.snapshot,
+        turns: [{ ...group("a"), terminal: true }, second],
+      },
+    });
     expect(turnRequests).toEqual([]);
     callbacks.onSubscribeAttempt?.();
     deliver(snapshot);
@@ -991,3 +998,185 @@ it.each(["range", "turn"])(
     }
   },
 );
+
+it.each(["turn", "snapshot"])(
+  "keeps the picture and asks once for a baseline after conflicting rows in a %s",
+  (kind) => {
+    const { deliver, handle, resnapshotCount } = store();
+    try {
+      const before = handle.store.getState().messages[0];
+      const turns = [
+        group("a"),
+        {
+          ...group("b"),
+          turnId: "t/other",
+          order: [{ kind: "message" as const, id: "other", tag: "b" }],
+        },
+      ];
+      const first = opening();
+      const invalid =
+        kind === "turn"
+          ? manifest(...turns)
+          : { ...first, snapshot: { ...first.snapshot, turns } };
+      deliver(invalid);
+      deliver(invalid);
+      expect(handle.store.getState().messages).toEqual([before]);
+      expect(resnapshotCount()).toBe(1);
+      deliver(first);
+      deliver(delta);
+      expect(handle.store.getState().messages).toMatchObject([
+        { blocks: [{ text: "hello" }] },
+      ]);
+    } finally {
+      handle.dispose();
+    }
+  },
+);
+
+it("keeps the predecessor until a delayed renamed owner takes its seat even across a later index change", () => {
+  const { deliver, handle, callbacks, turnRequests } = store();
+  try {
+    const first = opening();
+    const next = {
+      ...group("b"),
+      turnId: "t/real",
+      placement: {
+        epoch: 1,
+        indexRevision: 2,
+        rows: [
+          { rowId: "assistant:real", ordinal: 0, hidden: false, context: {} },
+        ],
+      },
+    };
+    const before = handle.store.getState().messages[0];
+    const picture = () => handle.store.getState().transcriptWindow;
+    deliver({
+      ...first,
+      snapshot: {
+        ...first.snapshot,
+        turns: [next],
+        liveTurnIds: [next.turnId],
+        recordIndexRevision: 2,
+        activeTurn: runningTurn("real"),
+        tail: { ...empty, fromOrdinal: 1 },
+      },
+    });
+    callbacks.onSkeletonChunk(indexPart(2, ["real"]));
+    callbacks.onIndexChanged({
+      ...base,
+      kind: "indexChanged",
+      epoch: 1,
+      rowCount: 2,
+      indexRevision: 3,
+      changes: [
+        { type: "appended", entries: indexPart(3, ["other"]).chunk.entries },
+      ],
+    });
+    expect(handle.store.getState().messages[0]).toBe(before);
+    expect(picture().turns?.frozen.has(turnId)).toBe(true);
+    expect(turnRequests.some((f) => f.kind === "releaseTurn")).toBe(false);
+    deliver({
+      ...manifest({
+        ...next,
+        placement: { ...next.placement, indexRevision: 3 },
+      }),
+      bodies: {
+        ...empty,
+        messages: [assistantWithBlocks("x", 2, "real", [])],
+        recordTags: { messages: { x: "b" }, events: {} },
+      },
+    });
+    expect([...(picture().turns?.published.keys() ?? [])]).toEqual([
+      next.turnId,
+    ]);
+    expect(handle.store.getState().messages).toMatchObject([
+      { messageId: "x", turnId: "real" },
+    ]);
+  } finally {
+    handle.dispose();
+  }
+});
+
+it("keeps 500 omitted settled owners proven across an epoch change and repositions them by row ID", () => {
+  const harness = createWindowedHarness();
+  const callbacks = harness.callbacks();
+  const deliver = callbacks.onRecordFrame;
+  if (!deliver) throw new Error("Missing record stream");
+  try {
+    const first = opening();
+    const ids = Array.from({ length: 500 }, (_, i) => "old-" + i);
+    const history = ids.map((id, ordinal) => ({
+      ...group("a"),
+      turnId: "t/" + id,
+      terminal: true,
+      order: [{ kind: "message" as const, id, tag: "a" }],
+      placement: {
+        epoch: 1,
+        indexRevision: 1,
+        rows: [
+          { rowId: "assistant:" + id, ordinal, hidden: false, context: {} },
+        ],
+      },
+    }));
+    const current = group("a");
+    current.placement.rows[0].ordinal = ids.length;
+    const rowCount = ids.length + 1;
+    const messages = [
+      ...ids.map((id) => assistantWithBlocks(id, 1, id, [])),
+      assistantMessage("x", 1),
+    ];
+    deliver({
+      ...first,
+      snapshot: {
+        ...first.snapshot,
+        rowCount,
+        turns: [...history, current],
+        tail: {
+          ...empty,
+          fromOrdinal: 0,
+          messages,
+          recordTags: {
+            messages: Object.fromEntries(
+              messages.map((m) => [m.messageId, "a"]),
+            ),
+            events: {},
+          },
+        },
+      },
+    });
+    callbacks.onSkeletonChunk(indexPart(1, [...ids, "turn-1"]));
+    const w = () => harness.handle.store.getState().transcriptWindow;
+    const previous = w().turns?.published;
+    const running = {
+      ...current,
+      placement: { ...current.placement, epoch: 2, indexRevision: 0 },
+    };
+    deliver({
+      ...first,
+      snapshot: {
+        ...first.snapshot,
+        transcriptEpoch: 2,
+        recordIndexRevision: 0,
+        rowCount,
+        turns: [running],
+        tail: { ...first.snapshot.tail, fromOrdinal: ids.length },
+      },
+    });
+    const reversed = [...ids].reverse();
+    const part = indexPart(0, [...reversed, "turn-1"]);
+    callbacks.onSkeletonChunk({ ...part, chunk: { ...part.chunk, epoch: 2 } });
+    harness.handle.store
+      .getState()
+      .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: rowCount });
+    expect(w().turns?.frozen.size).toBe(0);
+    expect(w().turnLayout?.rows.map((r) => r.turnId)).toEqual([
+      ...reversed.map((id) => "t/" + id),
+      turnId,
+    ]);
+    for (const t of history)
+      expect(w().turns?.published.get(t.turnId)).toBe(previous?.get(t.turnId));
+    expect(harness.turnRequests).toEqual([]);
+  } finally {
+    harness.handle.dispose();
+  }
+});

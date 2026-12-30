@@ -71,11 +71,29 @@ function missingRows(
 ) {
   const index = skeletonOrdinalByRowId(window.skeleton);
   const absent = new Map<string, Set<string>>();
+  function linkedReplacement(id: string) {
+    // A rename can also change the owner ID. Keep the predecessor
+    // until the replacement named by this index can be published.
+    if (publication.published.has(id) && publication.frozen.has(id)) {
+      for (const peer of publication.linked.get(id) ?? []) {
+        if (peer === id) continue;
+        const replacement = targets.get(peer)?.manifest.placement;
+        if (
+          replacement &&
+          (!precedesIndex(replacement, window) ||
+            replacement.rows.some((row) => index.has(row.rowId)))
+        )
+          return true;
+      }
+    }
+    return false;
+  }
   function check(id: string) {
     const held = publication.published.get(id);
     const target = targets.get(id);
     const current = target?.manifest.placement;
     if (current && !precedesIndex(current, window)) return;
+    if (linkedReplacement(id)) return;
     const rows = (held ?? target)?.manifest.placement.rows;
     if (!rows) return;
     // A steer can rename every row in the group. The old picture stays
@@ -125,6 +143,7 @@ export function createTurnSession(
       kind: "snapshot",
       turns: snapshot.turns,
       liveTurnIds: snapshot.liveTurnIds,
+      position: { epoch: window.epoch, indexRevision: window.indexRevision },
       bodies: snapshot.tail,
       // disconnect() already froze the previous picture, before any new reads.
       revalidate: false,
@@ -265,14 +284,7 @@ export function createTurnSession(
     const absent = missingRows(window, state);
     if (!absent.size) return window;
     const next = apply(window, { kind: "prune", epoch, indexRevision, absent });
-    sendReads(
-      reads.release(
-        [...absent.keys()].filter(
-          (id) =>
-            !next.turns?.published.has(id) && !next.turns?.targets?.has(id),
-        ),
-      ),
-    );
+    sendReads(reads.release(state, [...absent.keys()]));
     return next;
   }
   function evicted(window: TranscriptWindow): TranscriptWindow {
@@ -293,7 +305,7 @@ export function createTurnSession(
     );
     if (!ids.length) return window;
     const next = apply(window, { kind: "evict", turnIds: ids });
-    sendReads(reads.release(ids));
+    sendReads(reads.release(state, ids));
     return next;
   }
   function disconnect(window: TranscriptWindow) {
