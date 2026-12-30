@@ -1,6 +1,8 @@
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import type { EpicReadArtifactObjectResponse } from "@traycer/protocol/host/epic/artifact-objects";
+import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import {
   captureDraftOwnerLifetime,
   draftOwnerLifetimeCurrent,
@@ -10,13 +12,11 @@ import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import {
   attachCanvasAnnotation,
   canvasAnnotationElement,
-  pictureFileName,
+  canvasWindowCaptureBridge,
+  captureCanvasRegionWithoutChrome,
+  pictureLimit,
 } from "./canvas-annotation-attach";
-import {
-  pictureDeadline,
-  takeElementPicture,
-  type CanvasAnnotationCapture,
-} from "./canvas-element-picture";
+import type { CanvasElementPicture } from "./canvas-element-picture";
 import type { CanvasSelection } from "./canvas-selection-store";
 
 /**
@@ -61,6 +61,64 @@ export function canvasSelectionAnnotationRecord(
   };
 }
 
+/** How a send photographs its element: where, and when the picker is gone. */
+export interface CanvasAnnotationCapture {
+  /** Measured right before the capture, since the board can move while the picker closes. */
+  readonly captureRect: () => CanvasBox | null;
+  /** Resolves once the caller's picker has left the screen. */
+  readonly awaitPickerClosed: () => Promise<void>;
+}
+
+/**
+ * The crop of the selected region, cut from the app window as composited, or
+ * `null` where there is nothing to capture (no region, or no window bridge).
+ * The picture is taken only once the caller's picker has left the screen and
+ * with the selection chrome hidden, so neither ends up in the card.
+ */
+export async function captureCanvasAnnotationCrop(
+  capture: CanvasAnnotationCapture,
+): Promise<ImageBytes | null> {
+  const bridge = canvasWindowCaptureBridge();
+  // Whether there is anything on screen to photograph is decided now; the
+  // rectangle itself is measured again right before the capture.
+  if (bridge === null || capture.captureRect() === null) return null;
+  await capture.awaitPickerClosed();
+  const crop = await captureCanvasRegionWithoutChrome(
+    bridge,
+    capture.captureRect,
+  );
+  return crop === null ? null : new Uint8Array(crop);
+}
+
+/** How a send pictures its element, once the caller's picker is gone. */
+export type CanvasPictureCapture = CanvasElementPicture &
+  Pick<CanvasAnnotationCapture, "awaitPickerClosed">;
+
+/**
+ * The picture of a send's element. An element that shows well in the window is
+ * photographed: nothing is truer. One that does not, as where it is panned away,
+ * under a side panel, zoomed far out, or on a phone, is drawn by its page. Where
+ * the page cannot, as with a video, a photograph of what does show has to do.
+ */
+export async function takeElementPicture(
+  capture: CanvasPictureCapture,
+): Promise<ImageBytes | null> {
+  if (canvasWindowCaptureBridge() === null) return capture.draw();
+  const place = await capture.askPlace();
+  // It can still have a box, where something else shows.
+  if (place === "not-drawn") return null;
+  // One that is gone, or whose page says nothing, is where it was picked.
+  const box = place === "not-there" ? null : place;
+  if (box !== null && !capture.showsWell(box)) {
+    const drawing = await capture.draw();
+    if (drawing !== null) return drawing;
+  }
+  return captureCanvasAnnotationCrop({
+    captureRect: () => capture.captureRect(box),
+    awaitPickerClosed: capture.awaitPickerClosed,
+  });
+}
+
 /**
  * Pictures the selected element and attaches the record to a chat's composer
  * draft. The picture is taken here, on the explicit send, before anything else
@@ -68,25 +126,21 @@ export function canvasSelectionAnnotationRecord(
  * through this one path so their cards match.
  */
 export async function captureAndAttachCanvasAnnotation(
-  input: CanvasAnnotationCapture & {
+  input: CanvasPictureCapture & {
     readonly address: ChatDraftAddress;
     readonly record: CanvasAnnotationRecord;
   },
 ): Promise<CanvasAnnotationRecord | null> {
   const lifetime = captureDraftOwnerLifetime();
   if (lifetime === null) return null;
-  const signal = pictureDeadline();
-  const picture = await takeElementPicture(
-    input,
-    pictureFileName(input.record),
-    signal,
-  );
+  const limit = pictureLimit();
+  const crop = await takeElementPicture(input);
   if (!draftOwnerLifetimeCurrent(lifetime)) return null;
   return attachCanvasAnnotation({
     address: input.address,
     record: input.record,
-    picture,
-    signal,
+    crop,
+    limit,
     lifetime,
   });
 }

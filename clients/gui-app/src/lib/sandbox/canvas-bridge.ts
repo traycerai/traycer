@@ -6,6 +6,8 @@ export interface CanvasBox {
   readonly height: number;
 }
 export interface CanvasElement {
+  /** The node itself, by a name that only its document knows. */
+  readonly node: string;
   readonly marker: number | null;
   readonly tid: string | null;
   readonly tagName: string;
@@ -43,26 +45,18 @@ export interface CanvasPageError {
 export type CanvasElementLocator =
   | { readonly marker: number }
   | { readonly tid: string };
-/** What a script made has neither an id nor a place in the page's file. */
-export interface CanvasMadeElementLocator {
-  readonly selector: string;
-  readonly textPreview: string;
-  /** Where it was picked. */
-  readonly box: CanvasBox;
+/** What the app asks an element's page for it by, once it was picked. */
+export interface CanvasPick {
+  /** The only thing that counts in the document that it was picked in. */
+  readonly node: string;
+  /**
+   * What names it in its page's file, for the page loaded anew. `null` where
+   * that can be another element by now.
+   */
+  readonly inFile: CanvasElementLocator | null;
+  readonly tagName: string;
 }
 export type CanvasMode = "edit" | "play";
-
-export function canvasElementLocator({
-  tid,
-  marker,
-  selector,
-  textPreview,
-  box,
-}: CanvasElement): CanvasElementLocator | CanvasMadeElementLocator {
-  if (tid !== null) return { tid };
-  if (marker !== null) return { marker };
-  return { selector, textPreview, box };
-}
 
 /**
  * What an html page reports while its reader comments on it. Nothing covers
@@ -292,6 +286,7 @@ function parseCanvasMarkup(
 export function parseCanvasElement(value: unknown): CanvasElement | null {
   if (!canvasRecord(value)) return null;
   const {
+    node,
     marker,
     tid,
     tagName,
@@ -307,6 +302,7 @@ export function parseCanvasElement(value: unknown): CanvasElement | null {
   const box = parseCanvasBox(value.box);
   const styles = parseStyles(computedStyles);
   if (
+    !text(node, 100) ||
     (marker !== null && !offset(marker)) ||
     !nullableText(tid, 300) ||
     !text(tagName, 40) ||
@@ -322,6 +318,7 @@ export function parseCanvasElement(value: unknown): CanvasElement | null {
   )
     return null;
   return {
+    node,
     marker,
     tid,
     tagName,

@@ -136,6 +136,7 @@ export function canvasElement(
     accessibleName: null,
     box: { x: 40, y: 100, width: 200, height: 24 },
     computedStyles: [],
+    node: "1",
     generated: false,
     ...overrides,
   };

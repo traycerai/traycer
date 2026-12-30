@@ -63,6 +63,7 @@ interface ProbeWindow extends Window {
       readonly base64: string;
     }>;
     readonly raiseToast: () => void;
+    readonly saveByAnother: () => void;
     readonly captures: () => readonly {
       readonly rect: Box;
       readonly base64: string;
@@ -96,6 +97,9 @@ type Query =
   | "?stacked"
   | "?circled"
   | "?alike"
+  | "?alike&heavy"
+  | "?heavy"
+  | "?tagged"
   | `?backed=${string}`
   | "?photos"
   | "?chart"
@@ -165,8 +169,11 @@ const PROFILES: Box = { x: 238, y: 256, width: 583, height: 200 };
 /** With `?stacked`, the first board's elements under another board and a note. */
 const UNDER_BOARD: Box = { x: 600, y: 600, width: 300, height: 100 };
 const UNDER_NOTE: Box = { x: 238, y: 600, width: 300, height: 100 };
-/** With `?alike`, the card of the two at the left. */
+/** With `?alike`, the two cards: blue at the left, brown at the right. */
 const LEFT_CARD: Box = { x: 238, y: 600, width: 280, height: 200 };
+const RIGHT_CARD: Box = { x: 538, y: 600, width: 280, height: 200 };
+const LEFT_COLOUR = "#225588";
+const RIGHT_COLOUR = "#885522";
 
 /** A part of a board's page on screen: the board is drawn scaled. */
 async function onScreen(page: Page, board: string, part: Box): Promise<Box> {
@@ -214,14 +221,128 @@ async function commentOn(page: Page, part: Box): Promise<void> {
 }
 
 /**
- * Picks the left card with the Select tool: a comment would go to an element of
- * the page's own around it, and it has none.
+ * Picks a card with the Select tool: a comment would go to an element of the
+ * page's own around it, and it has none.
  */
-async function pickLeftCard(page: Page): Promise<void> {
+async function pickCard(page: Page, card: Box): Promise<void> {
   await expect(async () => {
-    await press(page, "first", LEFT_CARD);
+    await press(page, "first", card);
     await expect(selected(page, "first")).toBeVisible({ timeout: 3000 });
   }).toPass();
+}
+
+const sendPicked = (page: Page): Promise<void> =>
+  page.getByRole("button", { name: /^Send to/ }).click();
+
+/** The first board's page, to be read or changed as its own script could. */
+const firstPage = (page: Page) =>
+  page.frameLocator('iframe[title="first"]').locator("body");
+
+interface AskedWindow extends Window {
+  /** Run once, as the page is next asked about the picked element. */
+  __whenAsked?: () => void;
+  /** Set to have the page leave such questions unanswered. */
+  __deaf?: boolean;
+  __beforeUnload?: boolean;
+}
+
+/**
+ * Lets a test step in at the moment a board's page is asked where the picked
+ * element is, or for its drawing. Before `open`: it has to hear first.
+ */
+async function stepInAtQuestions(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.addEventListener(
+      "message",
+      (event: MessageEvent<{ readonly method?: unknown } | null>) => {
+        const method = event.data?.method;
+        if (
+          method !== "traycer/canvas/element-box" &&
+          method !== "traycer/canvas/picked-place" &&
+          method !== "traycer/canvas/draw-element"
+        )
+          return;
+        const asked: AskedWindow = window;
+        if (asked.__deaf === true) event.stopImmediatePropagation();
+        asked.__whenAsked?.();
+        delete asked.__whenAsked;
+      },
+    );
+  });
+}
+
+/** Has the app unload the first board's page, and load it again unchanged. */
+async function unloadAndLoadAgain(page: Page): Promise<void> {
+  await firstPage(page).evaluate(() => {
+    (window as AskedWindow).__beforeUnload = true;
+  });
+  await panBy(page, TO_LOOKALIKE, 0);
+  await expect(boardFrame(page, "first")).toHaveCount(0);
+  await panBy(page, -TO_LOOKALIKE, 0);
+  await expect(
+    page.frameLocator('iframe[title="first"]').locator("section"),
+  ).toBeVisible();
+  expect(
+    await firstPage(page).evaluate(
+      () => (window as AskedWindow).__beforeUnload ?? false,
+    ),
+  ).toBe(false);
+}
+
+/** Someone else saves the first board, and its new version is shown. */
+async function saveByAnother(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    (window as ProbeWindow).__sendProbe?.saveByAnother(),
+  );
+  await expect(async () => {
+    await expect(
+      page.frameLocator('iframe[title="first"]').locator("section"),
+    ).toHaveCSS("background-color", "rgb(170, 119, 0)", { timeout: 1000 });
+  }).toPass();
+}
+
+/** Has the desktop's window give no photograph, or refuse to take one. */
+async function failPhotographs(
+  page: Page,
+  how: "gives none" | "refuses",
+): Promise<void> {
+  await page.evaluate((rejects) => {
+    const desktop = window as Window & {
+      readonly runnerHost?: {
+        readonly platform: {
+          readonly window: { captureRegion: () => Promise<null> };
+        };
+      };
+    };
+    if (desktop.runnerHost === undefined) throw new Error("no bridge");
+    desktop.runnerHost.platform.window.captureRegion = () =>
+      rejects ? Promise.reject(new Error("no capture")) : Promise.resolve(null);
+  }, how === "refuses");
+}
+
+/** The box says why, keeps what was typed, and nothing reached the bot. */
+async function expectNotSent(page: Page, why: string): Promise<void> {
+  await expect(commentBox(page).getByRole("alert")).toHaveText(why);
+  await expect(commentBox(page).getByRole("textbox")).toHaveText(COMMENT);
+  expect(await sent(page)).toEqual({ captures: [], cards: [] });
+}
+
+const NOT_CAPTURED = "The selected region could not be captured. Try again.";
+
+/**
+ * Makes each `?alike` card shallow enough that a selector tells the two apart,
+ * by their place among their siblings alone.
+ */
+async function flattenCards(page: Page): Promise<void> {
+  await page
+    .frameLocator('iframe[title="first"]')
+    .locator("[data-card]")
+    .evaluateAll((cards) => {
+      for (const card of cards)
+        card.replaceChildren(
+          ...Array.from(card.querySelectorAll("div:not(:has(*))")),
+        );
+    });
 }
 
 /** Moves the canvas's content right and down by these many pixels. */
@@ -889,40 +1010,22 @@ test.describe("on a screen of two pixels for one", () => {
         await expectSentWithoutPicture(page);
       });
 
-  for (const answer of ["gives no photograph", "refuses to photograph"])
-    test(`an element in full view is drawn when the window ${answer}`, async ({
+  for (const [how, why] of [
+    ["gives none", NOT_CAPTURED],
+    ["refuses", "no capture"],
+  ] as const)
+    test(`an element in full view is not sent when the window ${how}: the box says why and keeps its text`, async ({
       page,
     }) => {
       await countDrawings(page);
       await open(page, "");
-      await page.evaluate((rejects) => {
-        const desktop = window as Window & {
-          readonly runnerHost?: {
-            readonly platform: {
-              readonly window: { captureRegion: () => Promise<null> };
-            };
-          };
-          __refused?: number;
-        };
-        if (desktop.runnerHost === undefined) throw new Error("no bridge");
-        desktop.runnerHost.platform.window.captureRegion = () => {
-          desktop.__refused = (desktop.__refused ?? 0) + 1;
-          return rejects
-            ? Promise.reject(new Error("no capture"))
-            : Promise.resolve(null);
-        };
-      }, answer === "refuses to photograph");
+      await failPhotographs(page, how);
       await commentOnElement(page);
 
       await send(page);
 
-      await expectSentDrawn(page);
-      expect({
-        photographsRefused: await page.evaluate(
-          () => (window as Window & { __refused?: number }).__refused,
-        ),
-        drawingsAsked: await drawingsAsked(page),
-      }).toEqual({ photographsRefused: 1, drawingsAsked: 1 });
+      await expectNotSent(page, why);
+      expect(await drawingsAsked(page)).toBe(0);
     });
 
   /** Checks that an item of the canvas lies over part of an element. */
@@ -1028,28 +1131,167 @@ test.describe("on a screen of two pixels for one", () => {
     page,
   }) => {
     await open(page, "?alike");
-    await pickLeftCard(page);
+    await pickCard(page, LEFT_CARD);
 
-    await page.getByRole("button", { name: /^Send to/ }).click();
+    await sendPicked(page);
 
     await expectSentPhotographed(page);
-    expect(await cardPicture(page)).toMatchObject({ middle: "#225588" });
+    expect(await cardPicture(page)).toMatchObject({ middle: LEFT_COLOUR });
   });
 
-  test("two alike cards swapped before Send to give no picture, and never the other's", async ({
+  test("two cards that a script made, of one text, swap places before Send to: the picked one is photographed", async ({
     page,
   }) => {
     await open(page, "?alike");
-    await pickLeftCard(page);
-    await page
-      .frameLocator('iframe[title="first"]')
+    const cards = page.frameLocator('iframe[title="first"]');
+    await cards.locator("[data-card] div:not(:has(*))").evaluateAll((faces) => {
+      for (const face of faces) face.textContent = "Card";
+    });
+    await pickCard(page, LEFT_CARD);
+    await cards
       .locator("[data-card]")
       .evaluateAll(([one, other]: HTMLElement[]) => {
         [one.style.left, other.style.left] = [other.style.left, one.style.left];
       });
 
-    await page.getByRole("button", { name: /^Send to/ }).click();
+    await sendPicked(page);
+
+    await expectSentPhotographed(page);
+    expect(await cardPicture(page)).toMatchObject({ middle: LEFT_COLOUR });
+  });
+
+  test("a hidden sibling is put before two cards that a script made: the picked card's picture", async ({
+    page,
+  }) => {
+    await stepInAtQuestions(page);
+    await open(page, "?alike");
+    await flattenCards(page);
+    await pickCard(page, RIGHT_CARD);
+    // Put there as Send to asks, or the selection would follow the change first.
+    await firstPage(page).evaluate((body) => {
+      (window as AskedWindow).__whenAsked = () => {
+        const hidden = document.createElement("div");
+        hidden.hidden = true;
+        body.prepend(hidden);
+      };
+    });
+
+    await sendPicked(page);
+
+    await expectSentPhotographed(page);
+    expect(await cardPicture(page)).toMatchObject({ middle: RIGHT_COLOUR });
+  });
+
+  test("a picked card that is taken out of the page is not drawn as the other one", async ({
+    page,
+  }) => {
+    await stepInAtQuestions(page);
+    await open(page, "?alike");
+    await page.evaluate(() => Reflect.deleteProperty(window, "runnerHost"));
+    await flattenCards(page);
+    await pickCard(page, LEFT_CARD);
+    await firstPage(page).evaluate(() => {
+      (window as AskedWindow).__whenAsked = () =>
+        document.querySelector('[data-card="Ana"]')?.remove();
+    });
+
+    await sendPicked(page);
 
     await expectSentWithoutPicture(page);
   });
+});
+
+test("an element that cannot be drawn, and whose photograph fails, is not sent: the box says why and keeps its text", async ({
+  page,
+}) => {
+  await countDrawings(page);
+  await open(page, "?undrawable");
+  await failPhotographs(page, "gives none");
+  await commentOnElement(page);
+
+  await send(page);
+
+  await expectNotSent(page, NOT_CAPTURED);
+  expect(await drawingsAsked(page)).toBe(1);
+});
+
+test("a page that does not answer is photographed where the element was picked", async ({
+  page,
+}) => {
+  await stepInAtQuestions(page);
+  await open(page, "");
+  await commentOnElement(page);
+  // With the 20px of page around it that a photograph takes in.
+  const picked = await onScreen(page, "first", {
+    x: PROFILES.x - 20,
+    y: PROFILES.y - 20,
+    width: PROFILES.width + 40,
+    height: PROFILES.height + 40,
+  });
+  await firstPage(page)
+    .locator("section")
+    .evaluate((element) => {
+      (window as AskedWindow).__deaf = true;
+      element.style.top = "356px";
+    });
+
+  await send(page);
+
+  await expectSentPhotographed(page);
+  const [{ rect }] = (await sent(page)).captures;
+  for (const side of ["x", "y", "width", "height"] as const)
+    expect(Math.abs(rect[side] - picked[side]), side).toBeLessThan(1);
+});
+
+test("a board saved by someone else: an element with an id is drawn, as it is now", async ({
+  page,
+}) => {
+  await open(page, "?tagged");
+  await commentOnElement(page);
+  await saveByAnother(page);
+
+  await send(page);
+
+  await expectSent(page);
+  expect(await cardPicture(page)).toEqual({
+    ...DRAWN,
+    inside: "#aa7700",
+    middle: "#aa7700",
+  });
+  expect((await sent(page)).captures).toEqual([]);
+});
+
+test("a board saved by someone else: an element with only a place in the old file is photographed where it was picked, and not drawn", async ({
+  page,
+}) => {
+  await countDrawings(page);
+  await open(page, "");
+  await commentOnElement(page);
+  const picked = await onScreen(page, "first", {
+    x: PROFILES.x - 20,
+    y: PROFILES.y - 20,
+    width: PROFILES.width + 40,
+    height: PROFILES.height + 40,
+  });
+  await saveByAnother(page);
+
+  await send(page);
+
+  await expectSentPhotographed(page);
+  const [{ rect }] = (await sent(page)).captures;
+  for (const side of ["x", "y", "width", "height"] as const)
+    expect(Math.abs(rect[side] - picked[side]), side).toBeLessThan(1);
+  expect(await drawingsAsked(page)).toBe(0);
+});
+
+test("a board unloaded and loaded again unchanged: the element is drawn", async ({
+  page,
+}) => {
+  await open(page, "?heavy");
+  await commentOnElement(page);
+  await unloadAndLoadAgain(page);
+
+  await send(page);
+
+  await expectSentDrawn(page);
 });

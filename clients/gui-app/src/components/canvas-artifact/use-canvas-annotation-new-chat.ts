@@ -17,14 +17,13 @@ import {
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
 import type { CanvasAnnotationScope } from "./canvas-annotation-action";
 import {
-  pictureFileName,
-  placeCanvasAnnotation,
+  pictureLimit,
+  placeCanvasAnnotationPicture,
 } from "./canvas-annotation-attach";
 import {
-  pictureDeadline,
   takeElementPicture,
-  type CanvasAnnotationCapture,
-} from "./canvas-element-picture";
+  type CanvasPictureCapture,
+} from "./canvas-annotation-send";
 
 export interface CanvasAnnotationNewChat {
   /**
@@ -39,7 +38,7 @@ export interface CanvasAnnotationNewChat {
    * created until the user sends.
    */
   readonly send: (
-    input: CanvasAnnotationCapture & {
+    input: CanvasPictureCapture & {
       readonly record: CanvasAnnotationRecord;
     },
   ) => Promise<boolean>;
@@ -61,7 +60,7 @@ export function useCanvasAnnotationNewChat(
   const { epicId, viewTabId } = scope;
   const send = useCallback(
     async (
-      input: CanvasAnnotationCapture & {
+      input: CanvasPictureCapture & {
         readonly record: CanvasAnnotationRecord;
       },
     ): Promise<boolean> => {
@@ -71,27 +70,24 @@ export function useCanvasAnnotationNewChat(
       const stillCurrent = () =>
         signedInUserId() === userId && accountWriteLifetimeCurrent(lifetime);
       // Capture first, before the modal opens over the element.
-      const signal = pictureDeadline();
-      const picture = await takeElementPicture(
-        input,
-        pictureFileName(input.record),
-        signal,
-      );
+      const limit = pictureLimit();
+      const crop = await takeElementPicture(input);
       if (!stillCurrent()) return false;
-      const placed = await placeCanvasAnnotation(
-        input.record,
-        picture,
-        signal,
-        (record) => {
-          if (!stillCurrent()) return null;
+      const placed = await placeCanvasAnnotationPicture({
+        record: input.record,
+        crop,
+        limit,
+        place: (record) => {
+          if (!stillCurrent()) return false;
           setNewConversationAnnotations(epicId, userId, [
             ...readNewConversationAnnotations(epicId),
             record,
           ]);
           return true;
         },
-      );
-      if (placed === null) return false;
+        isCurrent: stillCurrent,
+      });
+      if (placed !== true) return false;
       openModal({
         epicId,
         tabId: viewTabId,

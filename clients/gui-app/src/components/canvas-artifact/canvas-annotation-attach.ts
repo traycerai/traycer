@@ -5,12 +5,13 @@ import type {
   CanvasElementCapture,
 } from "@traycer/protocol/persistence/epic/messages";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
-import type { PreparedImage } from "@/lib/composer/composer-image-preparation-session";
-import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import {
-  startImageWrite,
-  type LandingImageWrite,
-} from "@/lib/composer/landing-image-store";
+  createComposerImagePreparationSession,
+  prepareComposerImageBytesOrRefuse,
+} from "@/lib/composer/composer-image-preparation";
+import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
+import { startImageWrite } from "@/lib/composer/landing-image-store";
 import { untilAborted } from "@/lib/until-aborted";
 import {
   draftOwnerLifetimeCurrent,
@@ -123,26 +124,23 @@ export function nextPresentedFrame(): Promise<void> {
  * The rectangle is measured after those frames: the board can be
  * dragged while the picker closes, and a rectangle measured at the pick
  * would then crop the old place. `null` when there is nothing left to
- * photograph by then, less than one whole pixel of it, or no photograph.
- * Rejects once `signal` ends the wait, with the chrome back.
+ * photograph by then, or less than one whole pixel of it.
  */
 export async function captureCanvasRegionWithoutChrome(
   bridge: WindowCaptureBridge,
-  captureRect: () => Promise<CanvasBox | null>,
-  signal: AbortSignal,
+  captureRect: () => CanvasBox | null,
 ): Promise<ArrayBuffer | null> {
   useCanvasSelectionStore.getState().setCapturing(true);
   try {
-    await untilAborted(nextPresentedFrame(), signal);
-    const rect = await untilAborted(captureRect(), signal);
+    await nextPresentedFrame();
+    const rect = captureRect();
     if (rect === null) return null;
     // The rectangle ends at the pane, and what is past it can be another
     // person's: not even a part of a pixel of that may be in the picture.
-    const crop = await untilAborted(
-      bridge.captureRegion({ ...rect, edges: "inside" }),
-      signal,
-    );
-    return crop === null || crop.byteLength === 0 ? null : crop;
+    const crop = await bridge.captureRegion({ ...rect, edges: "inside" });
+    if (crop === null)
+      throw new Error("The selected region could not be captured. Try again.");
+    return crop.byteLength === 0 ? null : crop;
   } finally {
     useCanvasSelectionStore.getState().setCapturing(false);
   }
@@ -171,70 +169,112 @@ export function canvasWindowCaptureBridge(): WindowCaptureBridge | null {
 export async function attachCanvasAnnotation(input: {
   readonly address: ChatDraftAddress;
   readonly record: CanvasAnnotationRecord;
-  readonly picture: PreparedImage | null;
-  readonly signal: AbortSignal;
+  readonly crop: ImageBytes | null;
+  readonly limit: AbortSignal | null;
   readonly lifetime: DraftOwnerLifetime | null;
 }): Promise<CanvasAnnotationRecord | null> {
   const { lifetime } = input;
   if (lifetime === null || !draftOwnerLifetimeCurrent(lifetime)) return null;
-  return placeCanvasAnnotation(
-    input.record,
-    input.picture,
-    input.signal,
-    (record) => {
-      if (!draftOwnerLifetimeCurrent(lifetime)) return null;
+  const { record, crop, limit } = input;
+  return placeCanvasAnnotationPicture({
+    record,
+    crop,
+    limit,
+    place: (placed) => {
       useComposerDraftStore
         .getState()
-        .addBrowserAnnotation(input.address, record);
-      return record;
+        .addBrowserAnnotation(input.address, placed);
+      return placed;
     },
-  );
+    isCurrent: () => draftOwnerLifetimeCurrent(lifetime),
+  });
 }
 
-export function pictureFileName(record: CanvasAnnotationRecord): string {
-  return `canvas-selection-${record.annotationId}.png`;
+/** How long a card waits for a picture where it could go without one before. */
+const PICTURE_LIMIT_MS = 1_000;
+
+/**
+ * Begun at the press, where the window cannot be photographed, as on a phone:
+ * there a card had no picture until its page could draw one, and must not wait
+ * long for it. `null` where it can: a photograph takes as long as it takes.
+ */
+export function pictureLimit(): AbortSignal | null {
+  if (canvasWindowCaptureBridge() !== null) return null;
+  const limit = new AbortController();
+  window.setTimeout(() => limit.abort(), PICTURE_LIMIT_MS);
+  return limit.signal;
 }
 
-/** The hash `picture` is stored under: `null` if it fails or `signal` ends it. */
-async function storedPicture(
-  write: LandingImageWrite,
-  picture: PreparedImage,
-  signal: AbortSignal,
-): Promise<string | null> {
-  const storing = write.put(picture.bytes);
+/**
+ * Places the card with its picture. With a `limit`, a picture that cannot be
+ * kept, or not by then, is left out and the card goes without.
+ */
+export async function placeCanvasAnnotationPicture<Placed>({
+  record,
+  crop,
+  limit,
+  place,
+  isCurrent,
+}: {
+  readonly record: CanvasAnnotationRecord;
+  readonly crop: ImageBytes | null;
+  readonly limit: AbortSignal | null;
+  readonly place: (record: CanvasAnnotationRecord) => Placed;
+  readonly isCurrent: () => boolean;
+}): Promise<Placed | null> {
+  if (limit === null)
+    return placeCanvasAnnotationCrop(record, crop, place, isCurrent);
   try {
-    return await untilAborted(storing, signal);
+    return await untilAborted(
+      placeCanvasAnnotationCrop(
+        record,
+        crop,
+        place,
+        // One that is done later places no second card.
+        () => isCurrent() && !limit.aborted,
+      ),
+      limit,
+    );
   } catch {
-    // No card has it, should it be stored after all.
-    void storing.then(scheduleLandingImageReconcile, () => undefined);
-    return null;
+    return isCurrent() ? place(record) : null;
   }
 }
 
 /**
- * Puts the picture into this window's image store, points the record at it and
- * answers what `place` answers for it. A picture that is not stored by the time
- * `signal` ends is left out. `place` puts the record into a composer, an
- * existing chat's sidecar or the new-conversation modal's, or gives it up with
- * `null`; the picture is held until it returns.
+ * Puts the crop into this window's image store, points the record at it and
+ * answers what `place` answers for it. `place` puts the record into a
+ * composer, an existing chat's sidecar or the new-conversation modal's, or
+ * gives it up; the crop is held until it returns.
  */
-export async function placeCanvasAnnotation<Placed>(
+export async function placeCanvasAnnotationCrop<Placed>(
   record: CanvasAnnotationRecord,
-  picture: PreparedImage | null,
-  signal: AbortSignal,
-  place: (record: CanvasAnnotationRecord) => Placed | null,
+  crop: ImageBytes | null,
+  place: (record: CanvasAnnotationRecord) => Placed,
+  isCurrent: () => boolean,
 ): Promise<Placed | null> {
-  if (picture === null) return place(record);
+  if (!isCurrent()) return null;
+  if (crop === null) return place(record);
   const write = startImageWrite();
   try {
-    const imageHash = await storedPicture(write, picture, signal);
-    const placed = place(
-      imageHash === null
-        ? record
-        : { ...record, imageHash, imageFileName: picture.fileName },
+    const prepared = await prepareComposerImageBytesOrRefuse(
+      createComposerImagePreparationSession(),
+      crop,
+      `canvas-selection-${record.annotationId}.png`,
+      "image/png",
     );
-    if (placed === null) scheduleLandingImageReconcile();
-    return placed;
+    if (!isCurrent()) return null;
+    if (prepared.kind === "refused")
+      throw new Error("The selected region could not be attached.");
+    const imageHash = await write.put(prepared.image.bytes);
+    if (!isCurrent()) {
+      scheduleLandingImageReconcile();
+      return null;
+    }
+    return place({
+      ...record,
+      imageHash,
+      imageFileName: prepared.image.fileName,
+    });
   } finally {
     write.end();
   }

@@ -90,7 +90,7 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
         commentDraftText(props.readDraft()),
       );
       const capture = {
-        ...canvasElementPicture(mountedBoard, props.selection.element),
+        ...canvasElementPicture(mountedBoard, props.selection),
         awaitPickerClosed: menuClosed.awaitClosed,
       };
       if (chatId === null) {

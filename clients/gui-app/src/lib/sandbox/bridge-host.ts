@@ -7,7 +7,6 @@ import {
 } from "./canvas-bridge";
 import {
   CANVAS_PICTURE,
-  canvasElementLocator,
   canvasRecord,
   parseCanvasBox,
   parseCanvasElement,
@@ -21,10 +20,10 @@ import {
   type CanvasElement,
   type CanvasElementLocator,
   type CanvasImageState,
-  type CanvasMadeElementLocator,
   type CanvasMode,
   type CanvasPageActivity,
   type CanvasPageError,
+  type CanvasPick,
   type CanvasScroll,
   type CanvasTextSelection,
 } from "./canvas-bridge";
@@ -553,6 +552,15 @@ function changedContext(
   return changed;
 }
 
+/** What a page answers of where an element is. */
+function placeIn(
+  answer: Record<string, unknown> | null,
+): CanvasElementPlace | null {
+  if (answer === null) return null;
+  if (answer.box === null) return "not-there";
+  return answer.drawn === true ? parseCanvasBox(answer.box) : "not-drawn";
+}
+
 export class SandboxBridgeHost {
   private readonly options: SandboxBridgeHostOptions;
   private phase: Phase = "awaiting-proxy";
@@ -730,12 +738,27 @@ export class SandboxBridgeHost {
 
   /** `null` where the page gives no answer, which says nothing of the element. */
   async elementPlace(
-    locator: CanvasElementLocator | CanvasMadeElementLocator,
+    locator: CanvasElementLocator,
   ): Promise<CanvasElementPlace | null> {
-    const result = await this.canvasRequest("element-box", locator);
-    if (result === null) return null;
-    if (result.box === null) return "not-there";
-    return result.drawn === true ? parseCanvasBox(result.box) : "not-drawn";
+    return placeIn(await this.canvasRequest("element-box", locator));
+  }
+
+  /**
+   * Where a picked element is now. `null` where the page does not say so within
+   * the time that it has to draw one.
+   */
+  async pickedPlace({
+    node,
+    inFile,
+  }: CanvasPick): Promise<CanvasElementPlace | null> {
+    return placeIn(
+      await this.canvasRequestWithin(
+        "picked-place",
+        { node, ...inFile },
+        CANVAS_PICTURE.timeoutMs,
+        "json",
+      ),
+    );
   }
 
   /**
@@ -743,7 +766,7 @@ export class SandboxBridgeHost {
    * on the screen. `null` where a drawing cannot show all of it, or not in time.
    */
   drawElement(
-    element: CanvasElement,
+    { node, inFile, tagName }: CanvasPick,
     behind: {
       readonly backdrop: string;
       readonly colorScheme: "light" | "dark";
@@ -752,8 +775,9 @@ export class SandboxBridgeHost {
     return this.canvasRequestWithin(
       "draw-element",
       {
-        ...canvasElementLocator(element),
-        tagName: element.tagName,
+        node,
+        ...inFile,
+        tagName,
         ...behind,
       },
       CANVAS_PICTURE.timeoutMs,

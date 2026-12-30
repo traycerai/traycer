@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { useStore } from "zustand";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
@@ -84,6 +85,13 @@ const backed = query.get("backed");
  * selector takes in, told apart by their text and colour.
  */
 const isAlike = query.has("alike");
+/** With `?tagged`, the first board's element has an id of its own. */
+const isTagged = query.has("tagged");
+/**
+ * With `?heavy`, the second board weighs more than all the pages the app keeps
+ * loaded: while it is in view the first board's page is unloaded.
+ */
+const isHeavy = query.has("heavy");
 
 /**
  * Two boards alike in layout, told apart by their element's colour, far enough
@@ -139,7 +147,12 @@ function boardHtml(board: (typeof BOARDS)[number]): string {
     isStacked && name === "first"
       ? `<aside style="position:absolute;left:600px;top:600px;width:300px;height:100px;margin:0;background:#884400">Under a board</aside><article style="position:absolute;left:238px;top:600px;width:300px;height:100px;background:#440088">Under a note</article>`
       : "";
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #fff;background:${colour}}video{position:absolute;right:16px;bottom:16px;width:40px;height:30px}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles${video}</section>${covered}${extrasOf(board)}<footer>${name}</footer></body></html>`;
+  const id = isTagged && name === "first" ? ' data-tid="profiles"' : "";
+  const weight =
+    isHeavy && name === "lookalike"
+      ? `<!--${"x".repeat(3 * 1024 * 1024)}-->`
+      : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #fff;background:${colour}}video{position:absolute;right:16px;bottom:16px;width:40px;height:30px}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section${id} aria-label="Profiles">Profiles${video}</section>${covered}${extrasOf(board)}<footer>${name}</footer>${weight}</body></html>`;
 }
 
 interface ServedFile {
@@ -156,6 +169,11 @@ interface SendProbe {
   readonly serve: (url: string) => Promise<ServedFile>;
   /** Raises a toast at the top of the window, which stays. */
   readonly raiseToast: () => void;
+  /**
+   * Someone else saves the first board: its element is 100px lower, and
+   * orange. What names it in the file stays.
+   */
+  readonly saveByAnother: () => void;
   /** Every picture the app has asked the window for. */
   readonly captures: () => readonly Capture[];
   /** The cards in the bot's message box, and the board each is about. */
@@ -452,8 +470,37 @@ Object.assign(window, {
     },
   },
 });
+function saveByAnother(): void {
+  const first = BOARDS.find((board) => board.name === "first");
+  if (first === undefined) throw new Error("no first board");
+  const sha = "e".repeat(64);
+  const html = boardHtml(first)
+    .replace("top:256px", "top:356px")
+    .replace(first.colour, "#aa7700");
+  htmlBySha.set(sha, html);
+  const saved: ArtifactProjection = {
+    ...artifact,
+    head: {
+      files: {
+        ...files,
+        [pathOf("first")]: {
+          sha256: sha,
+          byteLength: new TextEncoder().encode(html).length,
+          mediaType: "text/html",
+          status: "local-only",
+        },
+      },
+      capturedAt: 1,
+    },
+  };
+  epicHandle.store.setState({
+    artifacts: { byId: { [ARTIFACT_ID]: saved }, allIds: [ARTIFACT_ID] },
+  });
+}
+
 probeWindow.__sendProbe = {
   serve: (url) => artifactBridge.serve(url),
+  saveByAnother,
   raiseToast: () => {
     toast("Copied", { position: "top-center", duration: Infinity });
   },
@@ -509,6 +556,10 @@ function ComposerCards(): ReactNode {
 }
 
 export function CanvasSendPictureFixture(): ReactNode {
+  const shown = useStore(
+    epicHandle.store,
+    (state) => state.artifacts.byId[ARTIFACT_ID],
+  );
   return (
     // A desktop window: tabs at the left, the canvas pane, the task panel.
     <div className="relative h-screen w-screen bg-background">
@@ -534,7 +585,7 @@ export function CanvasSendPictureFixture(): ReactNode {
           draftOwner="selection-tile"
           epicId={EPIC_ID}
           artifactId={ARTIFACT_ID}
-          artifactTitle={artifact.title}
+          artifactTitle={shown.title}
           artifactType="canvas"
           hostId={HOST_ID}
           viewTabId={VIEW_TAB_ID}
@@ -542,7 +593,7 @@ export function CanvasSendPictureFixture(): ReactNode {
           <CanvasArtifactSurface
             epicId={EPIC_ID}
             artifactId={ARTIFACT_ID}
-            artifact={artifact}
+            artifact={shown}
           />
         </CanvasSelectionProvider>
       </div>

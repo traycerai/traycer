@@ -145,6 +145,7 @@ function element(selector: string): CanvasElement {
     accessibleName: null,
     box: { x: 0, y: 0, width: 10, height: 10 },
     computedStyles: [],
+    node: "1",
     generated: false,
   };
 }

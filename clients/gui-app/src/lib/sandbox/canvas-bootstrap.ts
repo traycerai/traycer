@@ -112,10 +112,14 @@ export function canvasBootstrap(
       })
     );
   };
+  const placeOf = (
+    element: Element | null,
+  ): { box: CanvasBox | null; drawn: boolean } => ({
+    box: element === null ? null : boxOf(rectOf(element)),
+    drawn: element !== null && isDrawn(element),
+  });
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
-  const textPreviewOf = (element: Element): string =>
-    normalize(element.textContent).slice(0, 200);
   const pathOf = (element: Element, maxDepth: number): string => {
     const parts: string[] = [];
     let node: Element | null = element;
@@ -164,6 +168,18 @@ export function canvasBootstrap(
     }
     return null;
   };
+  // An element by a name of its own, which starts with that of this document.
+  const documentName = `${crypto.getRandomValues(new Uint32Array(4)).join("-")}:`;
+  const nodeNames = new WeakMap<Element, string>();
+  const namedNodes = new Map<string, WeakRef<Element>>();
+  const nameOf = (element: Element): string => {
+    const known = nodeNames.get(element);
+    if (known !== undefined) return known;
+    const name = `${documentName}${String(namedNodes.size)}`;
+    nodeNames.set(element, name);
+    namedNodes.set(name, new WeakRef(element));
+    return name;
+  };
   const capture = (element: Element): CanvasElement => {
     const rawMarker = element.getAttribute("data-traycer-pos");
     const number =
@@ -181,6 +197,7 @@ export function canvasBootstrap(
       element.getAttribute("alt") ||
       element.getAttribute("title");
     return {
+      node: nameOf(element),
       marker,
       tid: element.getAttribute("data-tid")?.slice(0, 300) ?? null,
       tagName: element.tagName.toLowerCase().slice(0, 40),
@@ -189,7 +206,7 @@ export function canvasBootstrap(
       classNames: Array.from(element.classList)
         .slice(0, 30)
         .map((name) => name.slice(0, 120)),
-      textPreview: textPreviewOf(element),
+      textPreview: normalize(element.textContent).slice(0, 200),
       ariaRole: roleOf(element),
       accessibleName: name ? normalize(name).slice(0, 300) : null,
       box: boxOf(rectOf(element)),
@@ -213,6 +230,18 @@ export function canvasBootstrap(
     } else return null;
     const elements = document.querySelectorAll(selector);
     return elements.length === 1 ? elements.item(0) : null;
+  };
+  /**
+   * An element that was picked. In the document of the pick only the node itself
+   * counts: whatever names or describes it can fit another by now. In one loaded
+   * anew it goes by what names it in the file.
+   */
+  const locatePicked = (params: Record<string, unknown>): Element | null => {
+    const { node } = params;
+    if (typeof node !== "string" || !node.startsWith(documentName))
+      return locate(params);
+    const picked = namedNodes.get(node)?.deref();
+    return picked?.isConnected === true ? picked : null;
   };
   const textSnapshot = (element: Element): CanvasTextSnapshot | null => {
     const content = element.textContent;
@@ -246,42 +275,23 @@ export function canvasBootstrap(
     const element = document.elementFromPoint(params.x, params.y);
     return { element: element === null ? null : capture(element) };
   };
-  /**
-   * Also finds an element the page made, which has only a selector. Where that
-   * fits several, it is the one with its text and its box: the innermost, as what
-   * is around it can be of its size.
-   */
-  const locateAny = (params: Record<string, unknown>): Element | null => {
-    const located = locate(params);
-    const { selector, textPreview, box } = params;
-    if (
-      located !== null ||
-      typeof selector !== "string" ||
-      selector.length > 1000
-    )
-      return located;
-    const isAsPicked = (element: Element): boolean => {
-      const { x, y, width, height } = rectOf(element);
-      return (
-        record(box) &&
-        Object.entries({ x, y, width, height }).every(
-          ([name, value]) => Math.abs(value - Number(box[name])) < 1,
-        ) &&
-        textPreviewOf(element) === textPreview
-      );
-    };
-    try {
-      const fitting = Array.from(document.querySelectorAll(selector));
-      const found = fitting.length > 1 ? fitting.filter(isAsPicked) : fitting;
-      return found.at(-1) ?? null;
-    } catch {
-      return null;
-    }
-  };
   const literalAncestor = (
     params: Record<string, unknown>,
   ): { element: CanvasElement | null } => {
-    let element = locateAny(params)?.parentElement ?? null;
+    let element = locate(params);
+    if (
+      element === null &&
+      typeof params.selector === "string" &&
+      params.selector.length <= 1000
+    ) {
+      try {
+        const matches = document.querySelectorAll(params.selector);
+        if (matches.length === 1) element = matches.item(0);
+      } catch {
+        return { element: null };
+      }
+    }
+    element = element?.parentElement ?? null;
     while (element !== null) {
       const captured = capture(element);
       if (captured.marker !== null || captured.tid !== null)
@@ -1218,7 +1228,7 @@ export function canvasBootstrap(
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> => {
     const { tagName, backdrop, colorScheme } = params;
-    const element = locateAny(params);
+    const element = locatePicked(params);
     if (
       element === null ||
       element.tagName.toLowerCase() !== tagName ||
@@ -1285,13 +1295,8 @@ export function canvasBootstrap(
     "traycer/canvas/literal-ancestor": literalAncestor,
     "traycer/canvas/text-range-rect": textRangeRect,
     "traycer/canvas/passage-box": passageBox,
-    "traycer/canvas/element-box": (params) => {
-      const element = locateAny(params);
-      return {
-        box: element === null ? null : boxOf(rectOf(element)),
-        drawn: element !== null && isDrawn(element),
-      };
-    },
+    "traycer/canvas/element-box": (params) => placeOf(locate(params)),
+    "traycer/canvas/picked-place": (params) => placeOf(locatePicked(params)),
     "traycer/canvas/draw-element": drawPicture,
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/keep-element-in-view": keepElementInView,

@@ -46,6 +46,15 @@ interface Served {
 interface OpenPage {
   readonly frame: FrameLocator;
   readonly draw: (tid: string, tagName: string) => Promise<string | null>;
+  /** What the page says of the element at a point. */
+  readonly pick: (
+    x: number,
+    y: number,
+  ) => Promise<Readonly<Record<string, unknown>>>;
+  /** Draws an element by what was said of it at its pick, by any page. */
+  readonly drawPicked: (
+    picked: Readonly<Record<string, unknown>>,
+  ) => Promise<string | null>;
 }
 
 /** A plain picture file of one colour. */
@@ -123,20 +132,31 @@ async function frameAt(
     ({ url, size }) => (window as FixtureWindow).__drawing?.show(url, size),
     { url, size },
   );
+  const drawPicked: OpenPage["drawPicked"] = (target) =>
+    page.evaluate(
+      async ({ target, behind }) => {
+        const drawing = (window as FixtureWindow).__drawing;
+        if (drawing === undefined) throw new Error("the fixture is not there");
+        return drawing.draw(target, behind);
+      },
+      {
+        target,
+        behind: { backdrop: BACKDROP, colorScheme: "dark" as const },
+      },
+    );
   return {
     frame: page.frameLocator('iframe[title="drawn"]'),
-    draw: (tid, tagName) =>
+    draw: (tid, tagName) => drawPicked({ tid, tagName }),
+    drawPicked,
+    pick: (x, y) =>
       page.evaluate(
-        async ({ target, behind }) => {
+        async (point) => {
           const drawing = (window as FixtureWindow).__drawing;
           if (drawing === undefined)
             throw new Error("the fixture is not there");
-          return drawing.draw(target, behind);
+          return drawing.pick(point);
         },
-        {
-          target: { tid, tagName },
-          behind: { backdrop: BACKDROP, colorScheme: "dark" as const },
-        },
+        { x, y },
       ),
   };
 }
@@ -2607,24 +2627,40 @@ test("a line under rows that a picture makes taller gets no picture, and one und
   expect(await short.draw("t", "div")).not.toBeNull();
 });
 
-test("an element that a script made is found by its selector, whatever is at its middle", async ({
+test("an element that a script made is drawn by the page it was picked in, and by none loaded after it", async ({
   page,
 }) => {
-  const { frame } = await openBare(
+  const html = `<script>const card=document.createElement("div");card.style="margin:40px;width:200px;height:120px;background:#07c";document.body.append(card)</script>`;
+  const first = await openBare(page, html, {});
+  const picked = await first.pick(100, 100);
+  expect(await first.drawPicked(picked)).not.toBeNull();
+
+  const again = await openBare(page, html, {});
+  expect(await again.drawPicked(picked)).toBeNull();
+});
+
+test("a page's style for the marks that a drawing puts on its copy does not show in the picture", async ({
+  page,
+}) => {
+  // The rule names a small part too: one that chooses nothing is not copied.
+  const { draw } = await openBare(
     page,
-    `<script>const made=document.createElement("nav");made.style="margin:40px;width:200px;height:120px";const child=document.createElement("div");child.style="margin:auto;width:100px;height:60px";made.append(child);document.body.append(made)</script>`,
+    `<style>.card{background:#07c}.name{margin:0;padding:20px;background:#0a7}.dot,[data-traycer-innermost],[data-traycer-placed]{background:#f00}</style><div class="card" data-tid="t" style="position:absolute;left:40px;top:40px;width:200px;height:120px"><p class="name">Profiles</p><b class="dot" style="position:absolute;right:0;bottom:0;width:4px;height:4px"></b></div>`,
     {},
   );
-  await expect(frame.locator("nav > div")).toBeAttached();
 
-  expect(
-    await page.evaluate(() =>
-      (window as FixtureWindow).__drawing?.place("body > nav"),
-    ),
-  ).toMatchObject({
-    box: { x: 40, y: 40, width: 200, height: 120 },
-    drawn: true,
+  const found = await screenAndPicture(
+    page,
+    await draw("t", "div"),
+    { x: 20, y: 20, width: 240, height: 160 },
+    { onThePart: [30, 30], onTheElement: [30, 130] },
+  );
+
+  expect(found.screen).toEqual({
+    onThePart: "#00aa77",
+    onTheElement: "#0077cc",
   });
+  expect(found.picture).toMatchObject(found.screen);
 });
 
 test("forty round parts over one another, with lines of text, are drawn", async ({

@@ -53,7 +53,7 @@ import {
 } from "./canvas-edit-test-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { pngBytesWithHeader } from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
-import type { PreparedImage } from "@/lib/composer/composer-image-preparation-session";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
 import { warmSendToTask } from "@/components/task-bots/__tests__/send-to-task";
 import {
   chatProjection,
@@ -90,7 +90,7 @@ vi.mock("@/hooks/comments/use-frame-comments-enabled", () => ({
 interface AttachInput {
   readonly address: ChatDraftAddress;
   readonly record: CanvasAnnotationRecord;
-  readonly picture: PreparedImage | null;
+  readonly crop: ImageBytes | null;
 }
 interface Outside {
   readonly attach: Mock<
@@ -170,8 +170,8 @@ function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
   const bridge = realBridge();
   const place = { x: 40, y: 100, width: 200, height: 24 };
   vi.spyOn(bridge, "elementBox").mockResolvedValue(place);
-  // Asked at a send, for the photograph.
-  vi.spyOn(bridge, "elementPlace").mockResolvedValue(place);
+  // Asked at a send, for the picture.
+  vi.spyOn(bridge, "pickedPlace").mockResolvedValue(place);
   vi.spyOn(bridge, "describeElement").mockResolvedValue(null);
   // An element with neither a tid nor a marker (one a script generated) is
   // found again by what is at its centre, so the page must answer that with
@@ -325,6 +325,7 @@ const LITERAL = quotedSelection("Hello big world", 6, 9, {
   marker: 0,
 });
 const GENERATED = quotedSelection("Hello big world", 6, 9, {
+  node: "1",
   generated: true,
   marker: null,
   tid: null,
@@ -540,7 +541,7 @@ describe("attaching a selected range to a chat", () => {
 
     expect(outside.attach.mock.calls[0][0]).toMatchObject({
       address: epic1Chat("chat-1"),
-      picture: null,
+      crop: null,
     });
     const record = attachedRecord();
     expect(record).toMatchObject({
@@ -653,7 +654,7 @@ describe("attaching a selected range to a chat", () => {
     frame.style.colorScheme = "dark";
     zoomOut();
     // Where the element is now is asked of the page before its drawing is.
-    vi.spyOn(bridge, "elementPlace").mockResolvedValue(LITERAL.element.box);
+    vi.spyOn(bridge, "pickedPlace").mockResolvedValue(LITERAL.element.box);
     select(LITERAL);
     await screen.findByRole("button", SEND_TO_CHAT_ONE);
     await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
@@ -670,11 +671,11 @@ describe("attaching a selected range to a chat", () => {
     });
 
     expect(screen.getByRole("menu").getAttribute("data-state")).toBe("closed");
-    expect(outside.attach.mock.calls[0][0].picture?.bytes).toEqual(drawing);
-    expect(draw).toHaveBeenCalledExactlyOnceWith(LITERAL.element, {
-      backdrop: "rgb(1, 2, 3)",
-      colorScheme: "dark",
-    });
+    expect(outside.attach.mock.calls[0][0].crop).toEqual(drawing);
+    expect(draw).toHaveBeenCalledExactlyOnceWith(
+      { node: "1", tagName: "p", inFile: { tid: "t" } },
+      { backdrop: "rgb(1, 2, 3)", colorScheme: "dark" },
+    );
     expect(captureRegion).not.toHaveBeenCalled();
     expect(selectionHidden).not.toHaveBeenCalled();
   });
@@ -727,7 +728,7 @@ describe("attaching a selected range to a chat", () => {
       outline: false,
       actionBarVisible: false,
     });
-    expect(outside.attach.mock.calls[0][0].picture?.bytes).toEqual(png);
+    expect(outside.attach.mock.calls[0][0].crop).toEqual(png);
     // The chrome is back once the picture is taken: the selection is still
     // the user's, and the action bar is where the next send starts.
     expect(
@@ -762,7 +763,7 @@ describe("attaching a selected range to a chat", () => {
     );
     expect(outside.attach.mock.calls[0][0]).toMatchObject({
       address: epic1Chat("chat-1"),
-      picture: { bytes: png },
+      crop: png,
     });
   });
 
@@ -786,30 +787,39 @@ describe("attaching a selected range to a chat", () => {
       expect(outside.reveal).toHaveBeenCalledWith("chat-1");
     });
     expect(captureRegion).not.toHaveBeenCalled();
-    expect(outside.attach.mock.calls[0][0]).toMatchObject({ picture: null });
+    expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(useCanvasSelectionStore.getState().capturing).toBe(false);
+  });
+
+  it("sends the card without a picture when there is no drawing and the window holds no whole pixel of it", async () => {
+    const captureRegion = vi.fn(() => Promise.resolve(new ArrayBuffer(0)));
+    outside.capture.current = { captureRegion };
+    mountOverlay();
+    zoomOut();
+    select(LITERAL);
+    await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledWith("chat-1");
+    });
+    expect(captureRegion).toHaveBeenCalledOnce();
+    expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
     expect(screen.queryByRole("alert")).toBeNull();
     expect(useCanvasSelectionStore.getState().capturing).toBe(false);
   });
 
   it.each([
-    ["fails", () => Promise.resolve(null)],
-    ["holds no whole pixel of it", () => Promise.resolve(new ArrayBuffer(0))],
-    ["rejects", () => Promise.reject(new Error("no capture"))],
     [
-      "cannot be prepared",
-      () => {
-        // Bytes with no header, so preparation has to decode them.
-        vi.spyOn(globalThis, "createImageBitmap").mockRejectedValue(
-          new Error("undecodable"),
-        );
-        return Promise.resolve(new ArrayBuffer(8));
-      },
+      "fails",
+      () => Promise.resolve(null),
+      "The selected region could not be captured. Try again.",
     ],
+    ["rejects", () => Promise.reject(new Error("no capture")), "no capture"],
   ])(
-    "sends the card without a picture, and says nothing, when there is no drawing and the photograph %s",
-    async (_name, photograph) => {
-      const captureRegion = vi.fn(photograph);
-      outside.capture.current = { captureRegion };
+    "says why, and sends no card, when there is no drawing and the photograph %s",
+    async (_name, photograph, message) => {
+      outside.capture.current = { captureRegion: vi.fn(photograph) };
       mountOverlay();
       zoomOut();
       select(LITERAL);
@@ -817,12 +827,8 @@ describe("attaching a selected range to a chat", () => {
         await screen.findByRole("button", SEND_TO_CHAT_ONE),
       );
 
-      await waitFor(() => {
-        expect(outside.reveal).toHaveBeenCalledWith("chat-1");
-      });
-      expect(captureRegion).toHaveBeenCalledOnce();
-      expect(outside.attach.mock.calls[0][0]).toMatchObject({ picture: null });
-      expect(screen.queryByRole("alert")).toBeNull();
+      expect((await screen.findByRole("alert")).textContent).toBe(message);
+      expect(outside.attach).not.toHaveBeenCalled();
       expect(useCanvasSelectionStore.getState().capturing).toBe(false);
     },
   );
@@ -837,7 +843,7 @@ describe("attaching a selected range to a chat", () => {
       expect(outside.reveal).toHaveBeenCalledWith("chat-1");
     });
     expect(draw).toHaveBeenCalledOnce();
-    expect(outside.attach.mock.calls[0][0]).toMatchObject({ picture: null });
+    expect(outside.attach.mock.calls[0][0]).toMatchObject({ crop: null });
     expect(screen.queryByRole("alert")).toBeNull();
   });
 

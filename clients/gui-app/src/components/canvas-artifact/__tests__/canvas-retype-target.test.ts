@@ -163,6 +163,7 @@ describe("canvasRetypeEdit", () => {
     expect(change?.selection.element).toMatchObject({
       tagName: "b",
       tid: null,
+      node: "1",
       generated: false,
       marker: elementOf(MIXED, "b").startTag?.start,
     });

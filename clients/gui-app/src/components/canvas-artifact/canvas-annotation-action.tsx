@@ -57,9 +57,7 @@ export function CanvasSelectionAction(props: {
           "",
         )
       }
-      picture={() =>
-        canvasElementPicture(props.mountedBoard, props.selection.element)
-      }
+      picture={() => canvasElementPicture(props.mountedBoard, props.selection)}
     />
   );
 }

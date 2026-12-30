@@ -27,6 +27,7 @@ function element(overrides: Record<string, unknown>): Record<string, unknown> {
     accessibleName: "Card",
     box: BOX,
     computedStyles: [{ property: "display", value: "block" }],
+    node: "1",
     generated: false,
     ...overrides,
   };

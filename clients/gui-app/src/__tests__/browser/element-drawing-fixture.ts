@@ -21,11 +21,14 @@ export interface DrawingFixture {
     url: string,
     size: { readonly width: number; readonly height: number },
   ) => Promise<void>;
-  /** What the framed page says of where the one element of a selector is. */
-  readonly place: (selector: string) => Promise<unknown>;
-  /** The PNG the framed page draws of the element with this tid, or `null`. */
+  /** What the framed page says of the element at a point, as a pick hears it. */
+  readonly pick: (point: {
+    readonly x: number;
+    readonly y: number;
+  }) => Promise<Readonly<Record<string, unknown>>>;
+  /** The PNG the framed page draws of the element so described, or `null`. */
   readonly draw: (
-    target: { readonly tid: string; readonly tagName: string },
+    target: Readonly<Record<string, unknown>>,
     behind: {
       readonly backdrop: string;
       readonly colorScheme: "light" | "dark";

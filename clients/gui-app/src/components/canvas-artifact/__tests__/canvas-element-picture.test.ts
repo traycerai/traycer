@@ -10,22 +10,24 @@ import {
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
-import { pngBytesWithHeader } from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
+import {
+  IMAGE_MAX,
+  pngBytesOfSize,
+  pngBytesWithHeader,
+} from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import type { ImageBytes } from "@/lib/attachments/image-bytes";
+import type { ImagePreparationSession } from "@/lib/composer/composer-image-preparation";
 import {
   canvasSelectionAnnotationRecord,
   captureAndAttachCanvasAnnotation,
-} from "../canvas-annotation-send";
-import {
-  canvasElementPicture,
-  pictureDeadline,
   takeElementPicture,
-  type CanvasAnnotationCapture,
-} from "../canvas-element-picture";
+  type CanvasPictureCapture,
+} from "../canvas-annotation-send";
+import { canvasElementPicture } from "../canvas-element-picture";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
 import {
-  canvasElement,
   disposeBridges,
   drawingOf,
   quotedSelection,
@@ -37,12 +39,44 @@ const { idb, idbStringKey, idbKeyvalMock } = await vi.hoisted(
 );
 vi.mock("idb-keyval", () => idbKeyvalMock);
 
+/** What a test makes the picture's preparation wait for. */
+const preparation = vi.hoisted(() => ({ held: Promise.resolve() }));
+vi.mock("@/lib/composer/composer-image-preparation", async (importOriginal) => {
+  const original =
+    await importOriginal<
+      typeof import("@/lib/composer/composer-image-preparation")
+    >();
+  return {
+    ...original,
+    prepareComposerImageBytesOrRefuse: async (
+      session: ImagePreparationSession,
+      bytes: ImageBytes,
+      fileName: string,
+      mimeType: string,
+    ) => {
+      await preparation.held;
+      return original.prepareComposerImageBytesOrRefuse(
+        session,
+        bytes,
+        fileName,
+        mimeType,
+      );
+    },
+  };
+});
+
 // The picture of a sent element, from the press to the card. The drawing and
 // the photograph, the picture's preparation, its storing and the card run for
 // real; the page's answers and the window's screenshot are what each test
 // gives, and the image database is in memory.
 
-const ELEMENT = canvasElement({});
+// A script made it: nothing in the file names it.
+const SELECTION = quotedSelection("Hello", 0, 5, {
+  node: "1",
+  generated: true,
+  marker: null,
+  tid: null,
+});
 const PHOTOGRAPH = pngBytesWithHeader(20, 20, 64);
 const ADDRESS = epic1Chat("chat-1");
 
@@ -52,8 +86,10 @@ const captureRegion = vi.fn<() => Promise<ArrayBuffer | null>>();
 interface Board {
   readonly frame: HTMLIFrameElement;
   readonly bridge: SandboxBridgeHost;
+  /** The version of the file it shows: the one the element was picked in. */
+  readonly sha256: string;
   readonly draw: MockInstance<SandboxBridgeHost["drawElement"]>;
-  readonly elementPlace: MockInstance<SandboxBridgeHost["elementPlace"]>;
+  readonly pickedPlace: MockInstance<SandboxBridgeHost["pickedPlace"]>;
 }
 
 /** A mounted board, whose page answers as the test says. */
@@ -67,10 +103,11 @@ function board(): Board {
   return {
     frame,
     bridge,
+    sha256: SELECTION.servedSha256,
     draw: vi.spyOn(bridge, "drawElement").mockResolvedValue(null),
-    elementPlace: vi
-      .spyOn(bridge, "elementPlace")
-      .mockResolvedValue(ELEMENT.box),
+    pickedPlace: vi
+      .spyOn(bridge, "pickedPlace")
+      .mockResolvedValue(SELECTION.element.box),
   };
 }
 
@@ -81,14 +118,19 @@ function zoomedOut(mounted: Board): Board {
 }
 
 /** What a press on Send to holds, over the board mounted then. */
-function press(mounted: () => Board): CanvasAnnotationCapture {
+function press(mounted: () => Board): CanvasPictureCapture {
   return {
-    ...canvasElementPicture(mounted, ELEMENT),
+    ...canvasElementPicture(mounted, SELECTION),
     awaitPickerClosed: () => Promise.resolve(),
   };
 }
 
-function send(capture: CanvasAnnotationCapture): Promise<unknown> {
+/** As on a phone: there is no window to photograph. */
+function withoutWindow(): void {
+  vi.stubGlobal("runnerHost", undefined);
+}
+
+function send(capture: CanvasPictureCapture): Promise<unknown> {
   return captureAndAttachCanvasAnnotation({
     ...capture,
     address: ADDRESS,
@@ -101,11 +143,7 @@ function send(capture: CanvasAnnotationCapture): Promise<unknown> {
         hostId: "host-1",
         viewTabId: "tab-1",
       },
-      quotedSelection("Hello", 0, 5, {
-        generated: true,
-        marker: null,
-        tid: null,
-      }),
+      SELECTION,
       { source: undefined, authority: null },
       "",
     ),
@@ -177,6 +215,7 @@ function nextDurableWrite(
 beforeEach(() => {
   idb.clear();
   idbKeyvalMock.set.mockReset();
+  preparation.held = Promise.resolve();
   useAuthStore
     .getState()
     .setSignedIn(
@@ -206,13 +245,9 @@ describe("a drawing its page gives", () => {
     const drawing = pngBytesWithHeader(2000, 1500, 64);
     mounted.draw.mockResolvedValue(drawingOf(drawing));
 
-    const picture = await takeElementPicture(
-      press(() => mounted),
-      "element.png",
-      pictureDeadline(),
+    await expect(takeElementPicture(press(() => mounted))).resolves.toEqual(
+      drawing,
     );
-
-    expect(picture?.bytes).toEqual(drawing);
     expect(captureRegion).not.toHaveBeenCalled();
   });
 
@@ -232,13 +267,9 @@ describe("a drawing its page gives", () => {
       const decode = vi.spyOn(globalThis, "createImageBitmap");
       if (decodes > 0) decode.mockRejectedValue(new Error("undecodable"));
 
-      const picture = await takeElementPicture(
-        press(() => mounted),
-        "element.png",
-        pictureDeadline(),
+      await expect(takeElementPicture(press(() => mounted))).resolves.toEqual(
+        PHOTOGRAPH,
       );
-
-      expect(picture?.bytes).toEqual(PHOTOGRAPH);
       // A small file can say that it is a huge one: its header is read first.
       expect(decode).toHaveBeenCalledTimes(decodes);
     },
@@ -248,18 +279,14 @@ describe("a drawing its page gives", () => {
 describe("the photograph", () => {
   it("is of the element where its page has it now, not where it was at the press", async () => {
     const mounted = board();
-    mounted.elementPlace.mockResolvedValue({
+    mounted.pickedPlace.mockResolvedValue({
       x: 300,
       y: 200,
       width: 100,
       height: 50,
     });
 
-    await takeElementPicture(
-      press(() => mounted),
-      "element.png",
-      pictureDeadline(),
-    );
+    await takeElementPicture(press(() => mounted));
 
     expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
       x: 280,
@@ -270,92 +297,129 @@ describe("the photograph", () => {
     });
   });
 
-  it("is taken of an element that a script made, asked for by its selector, text and box, though a child of its own is at its middle", async () => {
-    const mounted = board();
-    const made = { tid: null, marker: null, generated: true };
-    // What the page answers to a hit at the middle of the element.
-    vi.spyOn(mounted.bridge, "hitTest").mockResolvedValue(
-      canvasElement({ ...made, selector: "body > nav > div" }),
-    );
-    const element = canvasElement({ ...made, selector: "body > nav" });
+  it.each([
+    ["does not answer", null],
+    ["no longer has the element", "not-there" as const],
+  ])(
+    "is of the box of the pick, with no drawing, where the page %s",
+    async (_name, answer) => {
+      // At this size a box that the page reports would be drawn first.
+      const mounted = zoomedOut(board());
+      mounted.pickedPlace.mockResolvedValue(answer);
 
-    await takeElementPicture(
-      {
-        ...canvasElementPicture(() => mounted, element),
-        awaitPickerClosed: () => Promise.resolve(),
-      },
-      "element.png",
-      pictureDeadline(),
-    );
+      await takeElementPicture(press(() => mounted));
 
-    expect(captureRegion).toHaveBeenCalledOnce();
-    expect(mounted.elementPlace).toHaveBeenCalledWith({
-      selector: "body > nav",
-      textPreview: "Hello",
-      box: element.box,
-    });
-  });
-
-  it.each(REPLACEMENTS)(
-    "is not taken once %s took the page's place while its drawing was waited for",
-    async (replacement) => {
-      const shown = pane();
-      zoomedOut(shown.first);
-      const drawing = Promise.withResolvers<string | null>();
-      shown.first.draw.mockReturnValue(drawing.promise);
-      const sending = send(press(shown.mounted));
-
-      shown.replaceBy(replacement);
-      drawing.resolve(null);
-      await sending;
-
-      expect(sentPictures()).toEqual([null]);
-      expect(captureRegion).not.toHaveBeenCalled();
-      expect(shown.second.draw).not.toHaveBeenCalled();
-      expect(shown.second.elementPlace).not.toHaveBeenCalled();
+      expect(captureRegion).toHaveBeenCalledExactlyOnceWith({
+        x: 10,
+        y: 40,
+        width: 120,
+        height: 32,
+        edges: "inside",
+      });
+      expect(mounted.draw).not.toHaveBeenCalled();
     },
   );
-});
 
-describe("a page replaced after its picture was asked for", () => {
-  it("is not so while it stays: the card has the picture that was stored", async () => {
+  it("is not taken of an element that is not drawn, nor is a drawing", async () => {
+    const mounted = zoomedOut(board());
+    mounted.pickedPlace.mockResolvedValue("not-drawn");
+
+    await expect(takeElementPicture(press(() => mounted))).resolves.toBeNull();
+    expect(captureRegion).not.toHaveBeenCalled();
+    expect(mounted.draw).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["its preparation", "preparation"],
+    ["its write", "write"],
+  ])("arrives though %s takes longer than a second", async (_name, slow) => {
     vi.useFakeTimers();
     const mounted = board();
-    const sending = send(press(() => mounted));
+    const released = Promise.withResolvers<void>();
+    if (slow === "preparation") preparation.held = released.promise;
+    else
+      void nextDurableWrite(async (key, value, store) => {
+        await released.promise;
+        idb.dataFor(store).set(idbStringKey(key), value);
+      });
+    const done = vi.fn();
+    const sending = send(press(() => mounted)).then(done);
 
-    // The photograph waits for two presented frames.
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(done).not.toHaveBeenCalled();
+    released.resolve();
     await sending;
 
     expect([...idb.images().values()]).toEqual([PHOTOGRAPH]);
     expect(sentPictures()).toEqual([...idb.images().keys()]);
   });
 
+  it.each([
+    {
+      fails: "cannot be stored",
+      message: "Full",
+      arrange: () => {
+        void nextDurableWrite(() =>
+          Promise.reject(new DOMException("Full", "QuotaExceededError")),
+        );
+      },
+    },
+    {
+      fails: "cannot be prepared",
+      message: "The selected region could not be attached.",
+      arrange: () => {
+        // Too large to be kept as they are, and with no size in their header,
+        // so preparation has to decode them.
+        captureRegion.mockResolvedValue(pngBytesOfSize(IMAGE_MAX + 1).buffer);
+        vi.spyOn(globalThis, "createImageBitmap").mockRejectedValue(
+          new Error("undecodable"),
+        );
+      },
+    },
+  ])(
+    "fails the send, with no card, where it $fails",
+    async ({ arrange, message }) => {
+      arrange();
+      const mounted = board();
+
+      await expect(send(press(() => mounted))).rejects.toThrow(message);
+      expect(sentPictures()).toBeUndefined();
+    },
+  );
+});
+
+describe("a page replaced after its picture was asked for", () => {
+  it("is not so while it stays: the card has the drawing", async () => {
+    withoutWindow();
+    const mounted = board();
+    const drawing = pngBytesWithHeader(10, 10, 64);
+    mounted.draw.mockResolvedValue(drawingOf(drawing));
+
+    await send(press(() => mounted));
+
+    expect([...idb.images().values()]).toEqual([drawing]);
+    expect(sentPictures()).toEqual([...idb.images().keys()]);
+  });
+
   it.each(REPLACEMENTS)(
-    "drops the photograph when %s took its place while it was taken",
+    "drops a drawing that arrives after %s took the page's place",
     async (replacement) => {
-      vi.useFakeTimers();
+      withoutWindow();
       const shown = pane();
-      const asked = Promise.withResolvers<void>();
-      const photograph = Promise.withResolvers<ArrayBuffer>();
-      captureRegion.mockImplementation(() => {
-        asked.resolve();
-        return photograph.promise;
-      });
+      const drawing = Promise.withResolvers<string | null>();
+      shown.first.draw.mockReturnValue(drawing.promise);
       const sending = send(press(shown.mounted));
-      await vi.advanceTimersByTimeAsync(100);
-      await asked.promise;
 
       shown.replaceBy(replacement);
-      photograph.resolve(PHOTOGRAPH.buffer.slice(0));
+      drawing.resolve(drawingOf(pngBytesWithHeader(10, 10, 64)));
       await sending;
 
       expect(sentPictures()).toEqual([null]);
+      expect(shown.second.draw).not.toHaveBeenCalled();
     },
   );
 
-  it("drops a drawing that was still being decoded when the page was replaced", async () => {
-    vi.useFakeTimers();
+  it("photographs the window in place of a drawing that was still being decoded then", async () => {
     const shown = pane();
     zoomedOut(shown.first);
     shown.first.draw.mockResolvedValue(
@@ -374,18 +438,18 @@ describe("a page replaced after its picture was asked for", () => {
     decoded.resolve({ width: 10, height: 10, close: () => undefined });
     await sending;
 
-    expect(sentPictures()).toEqual([null]);
-    expect(captureRegion).not.toHaveBeenCalled();
+    expect([...idb.images().values()]).toEqual([PHOTOGRAPH]);
   });
 });
 
-describe("storing the picture", () => {
+describe("where no window can be photographed", () => {
   /**
    * A board whose page draws a picture `across` pixels wide. Each test draws
    * its own: a write still under way is joined by any write of the same bytes.
    */
   function drawingBoard(across: number): Board {
-    const mounted = zoomedOut(board());
+    withoutWindow();
+    const mounted = board();
     mounted.draw.mockResolvedValue(
       drawingOf(pngBytesWithHeader(across, 10, 64)),
     );
@@ -394,7 +458,7 @@ describe("storing the picture", () => {
 
   it("does not hold the card past the second that began at the press", async () => {
     vi.useFakeTimers();
-    const mounted = zoomedOut(board());
+    const mounted = drawingBoard(11);
     mounted.draw.mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -412,6 +476,21 @@ describe("storing the picture", () => {
 
     // 999 ms from the press, of which the drawing took 400.
     await vi.advanceTimersByTimeAsync(599);
+    expect(done).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toHaveBeenCalledOnce();
+    expect(sentPictures()).toEqual([null]);
+  });
+
+  it("leaves the card without the picture after a second whose preparation never ends", async () => {
+    vi.useFakeTimers();
+    const mounted = drawingBoard(14);
+    preparation.held = never();
+    const done = vi.fn();
+    void send(press(() => mounted)).then(done);
+
+    await vi.advanceTimersByTimeAsync(999);
     expect(done).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(1);
@@ -458,59 +537,4 @@ describe("storing the picture", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(idb.images().size).toBe(0);
   });
-});
-
-describe("a picture that is not done in a second", () => {
-  it.each([
-    {
-      waitsFor: "a drawing that never comes",
-      chromeHidden: false,
-      arrange: (mounted: Board) => {
-        zoomedOut(mounted).draw.mockReturnValue(never());
-      },
-    },
-    {
-      // The drawing and the photograph share the one deadline.
-      waitsFor: "a photograph that never settles, after a late refusal",
-      chromeHidden: true,
-      arrange: (mounted: Board) => {
-        zoomedOut(mounted).draw.mockImplementation(
-          () =>
-            new Promise((resolve) => {
-              window.setTimeout(() => resolve(null), 400);
-            }),
-        );
-        captureRegion.mockReturnValue(never());
-      },
-    },
-    {
-      waitsFor: "a preparation that never ends",
-      chromeHidden: false,
-      arrange: () => {
-        // Too large to be sent as it is, so it has to be decoded.
-        captureRegion.mockResolvedValue(
-          pngBytesWithHeader(2001, 10, 64).buffer,
-        );
-        vi.spyOn(globalThis, "createImageBitmap").mockReturnValue(never());
-      },
-    },
-  ])(
-    "leaves the card without one, and the selection shown: $waitsFor",
-    async ({ arrange, chromeHidden }) => {
-      vi.useFakeTimers();
-      const mounted = board();
-      arrange(mounted);
-      const done = vi.fn();
-      void send(press(() => mounted)).then(done);
-
-      await vi.advanceTimersByTimeAsync(999);
-      expect(done).not.toHaveBeenCalled();
-      expect(useCanvasSelectionStore.getState().capturing).toBe(chromeHidden);
-
-      await vi.advanceTimersByTimeAsync(1);
-      expect(done).toHaveBeenCalledOnce();
-      expect(sentPictures()).toEqual([null]);
-      expect(useCanvasSelectionStore.getState().capturing).toBe(false);
-    },
-  );
 });

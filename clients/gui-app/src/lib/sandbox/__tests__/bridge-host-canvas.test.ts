@@ -23,6 +23,7 @@ import {
   type CanvasElement,
   type CanvasPageActivity,
   type CanvasPageError,
+  type CanvasPick,
   type CanvasTextSelection,
 } from "../canvas-bridge";
 
@@ -56,8 +57,12 @@ const PARAGRAPH: CanvasElement = {
   accessibleName: null,
   box: BOX,
   computedStyles: [],
+  node: "1",
   generated: false,
 };
+
+/** What a send holds of the paragraph. */
+const PICK: CanvasPick = { node: "1", inFile: { marker: 7 }, tagName: "p" };
 
 function element(overrides: Record<string, unknown>): Record<string, unknown> {
   return { ...PARAGRAPH, ...overrides };
@@ -642,30 +647,25 @@ describe("an element's drawing", () => {
   const BEHIND = { backdrop: "rgb(1, 2, 3)", colorScheme: "dark" } as const;
 
   /** A drawing asked for, and the question the page got. */
-  function askToDraw(target: CanvasElement) {
+  function askToDraw(target: CanvasPick) {
     const harness = createHarness({ canvas: true, ready: true });
     const drawing = harness.host.drawElement(target, BEHIND);
     const question = harness.requestOf("traycer/canvas/draw-element");
     return { harness, drawing, question };
   }
 
-  it("names the element by its tid, or else its marker, and what a script made by its selector, text and box", () => {
-    expect(askToDraw({ ...PARAGRAPH, tid: "hero" }).question.params).toEqual({
+  it("asks for the picked element by its node, and by what names it in the file where something does", () => {
+    expect(
+      askToDraw({ ...PICK, inFile: { tid: "hero" } }).question.params,
+    ).toEqual({
+      node: "1",
       tid: "hero",
       tagName: "p",
       ...BEHIND,
       nonce: NONCE,
     });
-    expect(askToDraw(PARAGRAPH).question.params).toEqual({
-      marker: 7,
-      tagName: "p",
-      ...BEHIND,
-      nonce: NONCE,
-    });
-    expect(askToDraw({ ...PARAGRAPH, marker: null }).question.params).toEqual({
-      selector: "p",
-      textPreview: "hi",
-      box: BOX,
+    expect(askToDraw({ ...PICK, inFile: null }).question.params).toEqual({
+      node: "1",
       tagName: "p",
       ...BEHIND,
       nonce: NONCE,
@@ -680,7 +680,7 @@ describe("an element's drawing", () => {
 
   it("takes a picture up to its own limit, which is past what a page may otherwise say", async () => {
     const picture = "A".repeat(CANVAS_PICTURE.maxChars);
-    const { harness, drawing, question } = askToDraw(PARAGRAPH);
+    const { harness, drawing, question } = askToDraw(PICK);
     harness.host.receive(respond(question, { picture, nonce: NONCE }));
     await expect(drawing).resolves.toBe(picture);
 
@@ -699,7 +699,7 @@ describe("an element's drawing", () => {
 
   it("gives none at once for a picture past its limit", async () => {
     const picture = "A".repeat(CANVAS_PICTURE.maxChars + 1);
-    const { harness, drawing, question } = askToDraw(PARAGRAPH);
+    const { harness, drawing, question } = askToDraw(PICK);
 
     harness.host.receive(respond(question, { picture, nonce: NONCE }));
 
@@ -707,7 +707,7 @@ describe("an element's drawing", () => {
   });
 
   it("never writes a picture's answer out as text, as it does every other answer", async () => {
-    const { harness, drawing, question } = askToDraw(PARAGRAPH);
+    const { harness, drawing, question } = askToDraw(PICK);
     const picture = counted({ picture: "AAAA", nonce: NONCE });
     harness.host.receive(respond(question, picture.result));
     await expect(drawing).resolves.toBe("AAAA");
@@ -724,7 +724,7 @@ describe("an element's drawing", () => {
   });
 
   it("leaves its question open for an answer under another nonce", async () => {
-    const { harness, drawing, question } = askToDraw(PARAGRAPH);
+    const { harness, drawing, question } = askToDraw(PICK);
 
     harness.host.receive(
       respond(question, { picture: "forged", nonce: "not-the-nonce" }),
@@ -735,7 +735,7 @@ describe("an element's drawing", () => {
   });
 
   it("drops a second answer and a late one unread, and answers the next question", async () => {
-    const first = askToDraw(PARAGRAPH);
+    const first = askToDraw(PICK);
     const { harness } = first;
     harness.host.receive(
       respond(first.question, { picture: "AAAA", nonce: NONCE }),
@@ -744,14 +744,14 @@ describe("an element's drawing", () => {
     harness.host.receive(respond(first.question, second.result));
     await expect(first.drawing).resolves.toBe("AAAA");
 
-    const unanswered = harness.host.drawElement(PARAGRAPH, BEHIND);
+    const unanswered = harness.host.drawElement(PICK, BEHIND);
     const unansweredQuestion = harness.requestOf("traycer/canvas/draw-element");
     await vi.advanceTimersByTimeAsync(CANVAS_PICTURE.timeoutMs);
     await expect(unanswered).resolves.toBeNull();
     const late = counted({ picture: "CCCC", nonce: NONCE });
     harness.host.receive(respond(unansweredQuestion, late.result));
 
-    const next = harness.host.drawElement(PARAGRAPH, BEHIND);
+    const next = harness.host.drawElement(PICK, BEHIND);
     harness.host.receive(
       respond(harness.requestOf("traycer/canvas/draw-element"), {
         picture: "DDDD",
@@ -764,7 +764,7 @@ describe("an element's drawing", () => {
   });
 
   it("is given up on when it has not come in half a second", async () => {
-    const { drawing } = askToDraw(PARAGRAPH);
+    const { drawing } = askToDraw(PICK);
     const settled = vi.fn<(picture: string | null) => void>();
     void drawing.then(settled);
 

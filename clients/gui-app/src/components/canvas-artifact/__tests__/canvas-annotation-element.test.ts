@@ -26,6 +26,7 @@ function element(overrides: Partial<CanvasElement>): CanvasElement {
     accessibleName: null,
     box: { x: 10, y: 20, width: 30, height: 40 },
     computedStyles: [{ property: "display", value: "block" }],
+    node: "1",
     generated: false,
     ...overrides,
   };
@@ -85,6 +86,7 @@ describe("canvasAnnotationElement", () => {
     const generated = element({
       marker: null,
       tid: "synthetic",
+      node: "1",
       generated: true,
     });
 

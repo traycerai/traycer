@@ -907,6 +907,7 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
    * comes after it would be cut off, or the picture be of what is beside.
    */
   const checkPlaces = async (): Promise<void> => {
+    copyOf.get(placed)?.setAttribute(PLACED, "");
     for (const { node, colour } of innermost)
       copyOf.get(node)?.setAttribute(INNERMOST, colour);
     const filledWith = (colour: string): string =>
@@ -915,6 +916,10 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
       `[${ROOT}],[${ROOT}] *,::before,::after{visibility:hidden!important}[${PLACED}],[${PLACED}] :is(td,th){${filledWith("#000")}}[${PLACED}] [${INNERMOST}]{${filledWith("var(--traycer-colour)")}}[${PLACED}]::marker{color:transparent!important}${innermost.map(({ colour }) => `[${INNERMOST}="${colour}"]{--traycer-colour:${colour}}`).join("")}`,
       1,
     );
+    // A style of the page could tell a part by it in the picture.
+    for (const { node } of innermost)
+      copyOf.get(node)?.removeAttribute(INNERMOST);
+    copyOf.get(placed)?.removeAttribute(PLACED);
     const areas = areasByColour(filled);
     const offBy = (drawn: Area, there: Area): readonly number[] =>
       [
@@ -954,7 +959,6 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
   writeStyles();
   // From here on the page is not looked at any more.
   await writeFiles();
-  copyOf.get(placed)?.setAttribute(PLACED, "");
   await checkPlaces();
   const background =
     colorScheme === drawing.colorScheme ? drawing.backdrop : "Canvas";

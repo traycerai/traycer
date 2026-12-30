@@ -75,7 +75,12 @@ const fixture: DrawingFixture = {
     await loaded;
     framed = frame;
   },
-  place: (selector) => ask("traycer/canvas/element-box", { selector }),
+  pick: async (point) => {
+    const result = await ask("traycer/canvas/hit-test", point);
+    if (!canvasRecord(result) || !canvasRecord(result.element))
+      throw new Error("nothing is there");
+    return result.element;
+  },
   draw: async (target, behind) => {
     const result = await ask("traycer/canvas/draw-element", {
       ...target,

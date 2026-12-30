@@ -14,7 +14,6 @@ import { createStubBrowserAnnotationPayloadFor } from "@/lib/browser-view/annota
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { COMPOSER_DRAFTS_KEY } from "@traycer-clients/shared/draft-entry-operations";
 import type { ImageAttachmentRewrite } from "@/components/chat/composer/editor/extensions/image-attachment-extension";
-import { pngBytesWithHeader } from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
 
 const { idb, idbStringKey, idbKeyvalMock } = await vi.hoisted(
   async () => import("@/lib/composer/__tests__/fake-idb-keyval"),
@@ -539,6 +538,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       sendMod,
       attachMod,
       draftOwnerMod,
+      pictureMod,
     ] = await Promise.all([
       import("@/stores/auth/auth-store"),
       import("@/stores/composer/composer-draft-store"),
@@ -546,10 +546,16 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
       import("@/components/canvas-artifact/canvas-annotation-send"),
       import("@/components/canvas-artifact/canvas-annotation-attach"),
       import("@/lib/persist/draft-owner"),
+      import("@/components/canvas-artifact/canvas-element-picture"),
     ]);
 
-    // The window's screenshot is prepared before it is stored: it needs a size.
-    const captureBytes = pngBytesWithHeader(10, 10, 77);
+    // A page that says nothing of the element: the window is photographed where
+    // it was picked.
+    const onScreen = {
+      ...pictureMod.NO_ELEMENT_PICTURE,
+      captureRect: () => ({ x: 0, y: 0, width: 10, height: 10 }),
+    };
+    const captureBytes = pngBytes(77);
     const captureRegion = vi.fn(() =>
       Promise.resolve(captureBytes.buffer.slice(0)),
     );
@@ -574,9 +580,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
     const capturePromise = sendMod.captureAndAttachCanvasAnnotation({
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-a-capture", "Stale capture A", null),
-      isOfShownPage: () => true,
-      draw: () => Promise.resolve(null),
-      captureRect: () => Promise.resolve({ x: 0, y: 0, width: 10, height: 10 }),
+      ...onScreen,
       awaitPickerClosed: () => pickerGate.promise,
     });
 
@@ -608,14 +612,8 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
     const attachPromise = attachMod.attachCanvasAnnotation({
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-a-put", "Stale put A", null),
-      picture: {
-        bytes: captureBytes,
-        fileName: "element.png",
-        mimeType: "image/png",
-        byteLength: captureBytes.byteLength,
-        step: "verbatim",
-      },
-      signal: new AbortController().signal,
+      crop: captureBytes,
+      limit: null,
       lifetime: draftOwnerMod.captureDraftOwnerLifetime(),
     });
 
@@ -638,23 +636,15 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
     const signedOutCapture = await sendMod.captureAndAttachCanvasAnnotation({
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-signed-out", "No owner", null),
-      isOfShownPage: () => true,
-      draw: () => Promise.resolve(null),
-      captureRect: () => Promise.resolve({ x: 0, y: 0, width: 10, height: 10 }),
+      ...onScreen,
       awaitPickerClosed: () => Promise.resolve(),
     });
     expect(signedOutCapture).toBeNull();
     const signedOutDirect = await attachMod.attachCanvasAnnotation({
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-signed-out-2", "No owner", null),
-      picture: {
-        bytes: captureBytes,
-        fileName: "element.png",
-        mimeType: "image/png",
-        byteLength: captureBytes.byteLength,
-        step: "verbatim",
-      },
-      signal: new AbortController().signal,
+      crop: captureBytes,
+      limit: null,
       lifetime: draftOwnerMod.captureDraftOwnerLifetime(),
     });
     expect(signedOutDirect).toBeNull();
@@ -665,9 +655,7 @@ describe("per-account task drafts: phone image GC roots and async annotation/ima
     const attachedA = await sendMod.captureAndAttachCanvasAnnotation({
       address: ADDRESS,
       record: makeCanvasAnnotation("canvas-a-ok", "Same-account A", null),
-      isOfShownPage: () => true,
-      draw: () => Promise.resolve(null),
-      captureRect: () => Promise.resolve({ x: 0, y: 0, width: 10, height: 10 }),
+      ...onScreen,
       awaitPickerClosed: () => Promise.resolve(),
     });
     expect(attachedA).not.toBeNull();
