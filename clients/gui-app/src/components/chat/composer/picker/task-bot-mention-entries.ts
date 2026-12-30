@@ -122,7 +122,7 @@ export function taskBotMentionEntries(input: {
     return chatMentionEntry(
       {
         id: chatId,
-        parentId: chat.parentChatId,
+        parentId: chat.threadOf ?? chat.parentChatId,
         updatedAt: chat.metadataUpdatedAt,
         archivedAt: null,
       },
