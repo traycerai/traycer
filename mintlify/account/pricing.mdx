@@ -1,61 +1,48 @@
 ---
 title: "Pricing"
-description: "Understand Traycer plans: Free for individuals, Sync for teams, and credits for models and sandboxes."
+description: "Compare the Free and Sync plans, and see what uses credits: Traycer models and sandboxes."
 keywords: ['pricing', 'billing', 'plans', 'free', 'sync', 'credits', 'credit usage', 'credit bundles', 'subscription', 'cloud sync', 'team billing', 'team sharing', 'auto mode', 'judge', 'referrals']
 ---
 
-This page covers **Traycer Desktop** pricing. Using the IDE extension? See [Extension Pricing](/extension/pricing).
-
-Your plan covers access to Traycer. Credits pay for Traycer inference and, in Traycer 2.0, [sandboxes](/sandboxes-and-cloud/sandboxes).
+Traycer is free for individuals and works with the coding agents you already pay for. You pay for a team plan, and for credits if you use [sandboxes](/sandboxes-and-cloud/sandboxes) or models through Traycer.
 
 ## Plans
 
 | Plan | Price | Best for | Includes |
 |---|---:|---|---|
-| **Free** | $0 | Individuals | Traycer with your own coding agents (Claude Code, Codex, OpenCode, Cursor, and more), AI planning and task tracking, unlimited agent sessions, [cloud sync](/concepts/sync-and-offline) across your devices, sharing Tasks with the people you invite, remote hosts, the [mobile app](/account/mobile-app), agent-to-agent communication. No token metering, no inference credits required. |
-| **Sync** | \$20/user/month, or \$16/user/month billed yearly | Teams | Everything in Free for your whole team, plus sharing a Task with the whole team at once. |
+| **Free** | \$0 | Individuals | Unlimited use of your own coding agents, [cloud sync](/concepts/sync-and-offline) across your devices, sharing Tasks with people you invite, remote hosts and the [mobile app](/account/mobile-app). |
+| **Sync** | \$20/user/month, or \$16/user/month billed yearly | Teams | Everything in Free, plus sharing a Task with the whole team at once. |
 
-Yearly billing saves 20%.
+Neither plan includes credits. To share a Task with a team, that team must be on Sync. See [Share Tasks with a team](/account/teams#share-tasks-with-a-team).
 
-Cloud sync is included on every plan. The one thing that needs Sync is sharing a Task with a team: the team you share with must be on Sync. Sharing a Task with individual people works on every plan. See [Sharing](/panels/sharing) and [Share Tasks With a Team](/account/teams#share-tasks-with-a-team).
+<Accordion title="If you're on an earlier plan (Lite, Pro, Ultra or Ultra+)">
+  You keep it, on its original terms, for as long as you stay subscribed. You can't buy it again or switch to it later. Its credits renew every monthly billing cycle and don't roll over.
 
-If you subscribed to an earlier plan (Lite, Pro, Ultra or Ultra+), you keep it for as long as you stay subscribed, on its original terms: the credits it includes renew every monthly billing cycle and do not roll over. Those plans can no longer be bought or switched to; you can cancel at any time. Plans from before those, which limit how often you can create artifacts instead of using credits, move to monthly credits on 1 November 2026: 1.5× the plan price, renewed every billing cycle, not rolled over.
+  Plans that limited how often you could create artifacts moved to monthly credits on 1 November 2026: 1.5× the plan's monthly price.
+</Accordion>
 
-## Inference Credits
+## Inference credits
 
-You can use the same credits for models accessed through the **Traycer** provider and for sandboxes. Neither Free nor Sync includes monthly credits.
+One credit is worth \$1. To buy credits, open **Billing** in the [web dashboard](https://traycer.ai/billing) and click **Purchase Credits**. Credits you buy never expire.
 
-One credit is worth $1. To buy a bundle, open **Billing** in the [web dashboard](https://traycer.ai/billing) and click **Purchase Credits**. Bundle credits never expire.
+A team shares one pool. See [Team credits](/account/teams#team-credits).
 
-A team buys credits into one pool that its members share. See [Team credits](/account/teams#team-credits).
-
-## What Costs Credits
+## What costs credits
 
 ### Sandboxes
 
-A [sandbox](/sandboxes-and-cloud/sandboxes#what-costs-credits) uses credits while awake, even when you use your own provider account. Suspended and stopped sandboxes use credits for storage. Check **Awake**, **Asleep** and **Paid from** before starting one. [Building a setup image](/sandboxes-and-cloud/setup) also uses credits.
+A sandbox uses credits by the hour while awake, and less for storage while suspended or stopped. This applies even if you use your own provider account in it. The rate depends on the size and region; check **Awake**, **Asleep** and **Paid from** before you start one. [Building a setup image](/sandboxes-and-cloud/setup) also uses credits. See [Sandboxes](/sandboxes-and-cloud/sandboxes#what-costs-credits).
 
 ### Models
 
-Models available through the **Traycer** provider can consume inference credits. Credit usage is based on the upstream API pricing for the selected supported model, plus a **20% Traycer markup**.
+Models you use through **Traycer Inference** cost the model provider's API price plus **20%**. There is no fee per request.
 
-There are no fixed per-request fees. Cost can still vary by operation, selected model, reasoning effort, and provider-side pricing.
+When you use your own Claude Code, Codex, Cursor or other account, that provider bills you and Traycer adds nothing.
 
-When you use your own Claude Code, Codex, OpenCode or Cursor account, the provider bills model usage directly. Traycer adds no markup to that usage. Sandbox charges still apply when you run there. Use [Agents & Models](/agents-and-models/coding-agents) for coding-agent setup.
+### Command reviews
 
-<Note>
-  **Auto mode can also use credits.** With **Automatic**, Traycer uses its hosted judge when Traycer inference is available. Choosing a Traycer model explicitly also uses credits. If the provider's built-in reviewer is active, it reviews commands instead of the selected judge.
+In [Auto mode](/settings/permissions#judge), a model called the judge reviews commands. With **Automatic**, that can be Traycer's hosted judge, which uses credits. To avoid this, open **Settings › Permissions › Judge** and choose a model billed to your own provider account.
 
-  To avoid Traycer credits for command reviews on a computer, open **Settings → Permissions → Judge** on that computer, choose a model billed to your own provider account and check the billing line. This choice won't change the judge on another computer or sandbox. See [Judge](/settings/permissions#judge).
-</Note>
+## Refer & earn
 
-## Refer & Earn
-
-Open **Billing → Referrals** in the [web dashboard](https://traycer.ai/referrals) to get your invite link. When someone signs in through your link and then makes their first payment, such as buying a credit bundle, you each get 10 credits.
-
-- The link works only for people who have never paid for Traycer.
-- You can refer up to 100 people.
-
-## Team Billing
-
-A team on Sync is billed per seat, with one subscription for the whole team and one credit pool that its members share. See [Teams](/account/teams).
+Open **Referrals** in the [web dashboard](https://traycer.ai/referrals) to get your invite link. When someone signs in through it and makes their first payment, you each get 10 credits. You can refer up to 100 people, and each must be new to paying for Traycer.

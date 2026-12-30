@@ -21,6 +21,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { MessageSquarePlus } from "lucide-react";
+import { toast } from "sonner";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import { boardSpot } from "@traycer/protocol/comments/canvas-comment-places";
 import { useActivateCommentThread } from "@/hooks/comments/use-activate-comment-thread";
@@ -36,7 +37,10 @@ import {
   isStillAt,
   registerCommentEditor,
   revealedThread,
-  subscribeToRevealedThreads,
+  selectOpened,
+  subscribeToReveals,
+  type AttachedBoardReveal,
+  type AttachedCommentPlace,
   type RevealedThread,
 } from "@/lib/comments/comment-editor-registry";
 import {
@@ -92,6 +96,7 @@ import type {
   PlacedCanvasItems,
   PlacedNote,
 } from "./canvas-model";
+import { useAttachedCommentElement } from "./use-attached-comment-element";
 import { useCanvasBoardDocument } from "./use-canvas-board-document";
 import { readCanvasBoardDocument } from "./canvas-board-document";
 import {
@@ -251,7 +256,7 @@ export function CanvasCommentPins(props: {
   );
   const isOpenHere = activeThread !== undefined;
   const targetId = activeThread?.data.elementId;
-  const revealed = useSyncExternalStore(subscribeToRevealedThreads, () =>
+  const revealed = useSyncExternalStore(subscribeToReveals, () =>
     revealedThread(props.scope.epicId),
   );
   // Depend on the board fields the reveal reads, not the registry's whole
@@ -377,7 +382,8 @@ export function CanvasCommentPins(props: {
       const inView = await bringIntoView();
       if (inView === null ? !isCurrent() : !isPageOnShow()) return;
       if (!finishRevealedThread(revealed)) return;
-      if (inView !== null && inView !== "quote") await select(inView);
+      if (inView !== null && inView !== "quote")
+        await selectOpened(revealed, () => select(inView));
     };
     void showOpened().catch(() => undefined);
     return () => {
@@ -400,6 +406,14 @@ export function CanvasCommentPins(props: {
     epicId,
     props.scope.artifactId,
   ]);
+  useAttachedCommentElement({
+    epicId,
+    artifactId: props.scope.artifactId,
+    boardPath,
+    registry,
+    tileInstanceId,
+    shown,
+  });
   if (!shown) return null;
   return (
     <FrameCommentPins
@@ -640,6 +654,28 @@ function revealCanvasPoint(
   return pin !== undefined && view.revealCanvasPin(page, pin, board ?? null);
 }
 
+/** Brings the board or page an attached comment is on into view. */
+function revealAttachedBoard(
+  { boardPath, element }: AttachedCommentPlace,
+  artifactType: CanvasAnnotationScope["artifactType"],
+  view: CanvasCommentView,
+): AttachedBoardReveal {
+  if (!view.drawn.boards.includes(boardPath)) {
+    toast.error(
+      `This ${artifactType === "canvas" ? "board" : "page"} is no longer in the artifact`,
+    );
+    return "gone";
+  }
+  if (!view.revealBoard(boardPath)) return "waits";
+  // Where nothing outlines the element otherwise, comment mode does.
+  if (
+    element !== null &&
+    (view.play || view.playedBoard === boardPath || !view.outlinesSelection)
+  )
+    view.setCommenting(true);
+  return "shown";
+}
+
 /** Includes unloaded boards: virtualization must not make their anchors missing. */
 export function CanvasCommentIndex(props: {
   readonly scope: CanvasAnnotationScope;
@@ -758,12 +794,15 @@ export function CanvasCommentIndex(props: {
         // Its page selects the thread's element there once it is ready.
         if (turnsOn || view.commenting)
           useCanvasSelectionStore.getState().clear();
-        return true;
+        return "in-page";
       },
+      revealAttached: (place) =>
+        revealAttachedBoard(place, scope.artifactType, view),
     });
   }, [
     scope.epicId,
     scope.artifactId,
+    scope.artifactType,
     tileInstanceId,
     draftOwner,
     focused,

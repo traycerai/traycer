@@ -6,9 +6,14 @@ rss: true
 ---
 
 <Update label="v2.0.0">
-Terminal agents are now chats, so the CLI no longer starts or follows them.
+Start Tasks and workers on other computers and sandboxes.
 
-* **Removed** — `traycer agent create --surface` and `traycer agent inbox`. `traycer monitor` no longer prints inbox messages. See [Agent commands](/cli/commands#agent-commands).
+* **Sandboxes** — see sandboxes waiting for room with `traycer sandbox waits`, and cancel a wait with `traycer sandbox cancel-wake`. See [Sandbox commands](/cli/commands#sandbox-commands).
+* **Other computers** — start a Task, or a worker with `traycer agent create --host`, on another computer.
+* **Team computers** — make a team's computer your own with `traycer host claim`. The team loses access to it.
+* **Removed** — `traycer agent create --surface` and `traycer agent inbox`, because terminal agents are now chats. `traycer monitor` is retired. See [Agent commands](/cli/commands#agent-commands).
+
+See the [GitHub release](https://github.com/traycerai/traycer/releases/tag/cli-v2.0.0).
 </Update>
 
 <Update label="v1.5.4">

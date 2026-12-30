@@ -167,6 +167,13 @@ class FallbackStreamSession implements IStreamSession {
     if (!this.closed) this.current?.requestReconnect();
   }
 
+  requestFreshSubscription(): void {
+    if (this.closed) return;
+    if (this.current?.requestFreshSubscription)
+      this.current.requestFreshSubscription();
+    else this.requestReconnect();
+  }
+
   captureFirstSubscribeDial(capture: StreamDialCapture): void {
     if (this.sent) return;
     this.firstDial = capture;

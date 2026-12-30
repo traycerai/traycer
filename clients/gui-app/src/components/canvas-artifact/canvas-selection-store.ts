@@ -58,6 +58,8 @@ interface CanvasSelectionState {
   ) => void;
   readonly retire: (owner: symbol, boardPath: string | null) => void;
   readonly select: (selection: CanvasSelection) => void;
+  /** Selects what the comment open in `owner`'s view is on, as no person's pick. */
+  readonly selectCommented: (owner: symbol, selection: CanvasSelection) => void;
   /** Selects what a person picked without a press the page has to answer. */
   readonly pick: (selection: CanvasSelection) => void;
   /** The same pick, on a newer revision. Does nothing once it has changed. */
@@ -140,6 +142,13 @@ export const useCanvasSelectionStore = create<CanvasSelectionState>(
           state.selection.boardPath === selection.boardPath
             ? state.selectionOwner
             : null,
+        generation: state.generation + 1,
+        pendingPick: null,
+      })),
+    selectCommented: (selectionOwner, selection) =>
+      set((state) => ({
+        selection,
+        selectionOwner,
         generation: state.generation + 1,
         pendingPick: null,
       })),

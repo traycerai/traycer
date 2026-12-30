@@ -368,6 +368,7 @@ export function openStreamInTurn(
     readonly managedCommands: readonly ManagedCommand[] | undefined;
     readonly ownerUserId: string;
     readonly turn: "streaming" | "settled";
+    readonly hostId?: string;
   },
 ): void {
   const { managedCommands, ownerUserId, turn } = options;
@@ -394,7 +395,7 @@ export function openStreamInTurn(
           id: CHAT_ARTIFACT.id,
           parentId: null,
           userId: ownerUserId,
-          hostId: HOST_ID,
+          hostId: options.hostId ?? HOST_ID,
           title: CHAT_ARTIFACT.name,
           createdAt: 0,
           updatedAt: 0,
@@ -615,7 +616,7 @@ export interface Mounted {
   readonly authority: SelectionAuthorityFixture;
 }
 
-function mountListedTile(input: {
+export function mountListedTile(input: {
   readonly source: ChatSourceFixture;
   readonly tabHostId: string;
   readonly evicted: boolean;

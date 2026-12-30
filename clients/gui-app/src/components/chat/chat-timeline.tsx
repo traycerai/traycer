@@ -1,3 +1,5 @@
+import { useTileBodyVisibleWhile } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { useSetActivityGroupOpen } from "@/stores/chats/activity-group-open-store-context";
 import { useHoldChatPaint } from "./chat-first-paint";
 import { courierExchangeOf } from "@/components/courier/courier-bot-exchanges";
@@ -579,33 +581,42 @@ export const ChatTimeline = memo(function ChatTimeline({
   const setupTranscript = use(SandboxSetupTranscriptContext);
   const shownListener = use(TranscriptShownContext);
   const drawsList = rows.length > 0;
-  useLayoutEffect(() => {
-    if (drawsList) shownListener?.mounted();
-  }, [drawsList, shownListener]);
+  const rowsHeld = useRowsHeldUnseen(shownListener);
+  const waitingForRows = drawsList && rowsHeld;
+  const visible = useTileBodyVisibleWhile(waitingForRows);
   // Shown once the list holds the rows it shows at the heights they are drawn
   // at: it can become ready on a first measure its rows have since left, and
   // move them a frame later when it takes their new size.
   const loadedRef = useRef(false);
-  const shownReportedRef = useRef(false);
   const reportShownOnceMeasured = useCallback((): void => {
     const list = listRef.current;
     if (
       shownListener === null ||
       !loadedRef.current ||
-      shownReportedRef.current ||
+      !visible ||
+      shownListener.isShown() ||
       list === null ||
       !listHoldsDrawnSizes(list, rows.length)
     )
       return;
-    shownReportedRef.current = true;
     shownListener.shown();
-  }, [listRef, rows.length, shownListener]);
+  }, [listRef, rows.length, shownListener, visible]);
   const handleLoad = useCallback((): void => {
     loadedRef.current = true;
     reportShownOnceMeasured();
   }, [reportShownOnceMeasured]);
-  const rowsHeld = useRowsHeldUnseen(shownListener);
-  useHoldChatPaint(drawsList && rowsHeld);
+  useLayoutEffect(() => {
+    // An empty timeline unmounts the list. The next one needs its own load.
+    if (!drawsList) {
+      loadedRef.current = false;
+      return;
+    }
+    shownListener?.mounted();
+    // A move can finish after the list loaded. Check its current measurements
+    // when the listener attaches and when a retained tab becomes visible.
+    reportShownOnceMeasured();
+  }, [drawsList, shownListener, reportShownOnceMeasured]);
+  useHoldChatPaint(waitingForRows);
   const [lastSetupWorktreeKey, setLastSetupWorktreeKey] = useState<
     string | null
   >(null);
@@ -1113,9 +1124,11 @@ function useRowsHeldUnseen(listener: TranscriptShownListener | null): boolean {
 /** Whether the list holds each row it draws at the height it is drawn at. */
 function listHoldsDrawnSizes(list: LegendListRef, rowCount: number): boolean {
   const state = list.getState();
+  let drawn = false;
   for (let index = 0; index < rowCount; index += 1) {
     const element: unknown = state.elementAtIndex(index);
     if (!(element instanceof HTMLElement)) continue;
+    drawn = true;
     const size = state.sizeAtIndex(index);
     if (
       size === undefined ||
@@ -1123,7 +1136,7 @@ function listHoldsDrawnSizes(list: LegendListRef, rowCount: number): boolean {
     )
       return false;
   }
-  return true;
+  return drawn;
 }
 
 /** The list's content box and item box, as Legend List lays them out. */
@@ -1655,7 +1668,7 @@ function CourierRowContent(props: {
   return (
     <>
       {leading.map((segment) => (
-        <CourierLine key={segment.id} item={segment} />
+        <CourierLine key={segmentKey(segment)} item={segment} />
       ))}
       {received === null ? null : (
         <CourierBotExchangeLine

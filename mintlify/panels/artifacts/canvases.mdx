@@ -1,52 +1,46 @@
 ---
 title: "Canvases"
-description: "Explore and edit screens, mockups, and flows on visual canvas boards."
+description: "Compare and edit screens, mockups, and flows side by side on a zoomable board."
 ---
 
-A canvas artifact brings related screens together on a zoomable visual board. Use it to compare layouts, review a flow, and give feedback on the exact part of a screen that needs to change. This is an artifact inside a Task, not the Task tab's arrangement of open panels.
+A canvas shows several screens, called boards, in one zoomable space. Use it to compare layouts, walk through a flow, and comment on the exact part that needs to change.
 
-## Create a Canvas
+## Create a canvas
 
-Choose **Add artifact** → **New canvas** in the [Artifacts](/panels/artifacts) panel, or ask an agent:
+Ask an agent, or choose **Add artifact** › **New canvas** in the [Artifacts](/panels/artifacts) panel for an empty one:
 
 > Create a canvas of the checkout flow, with cart, payment, success, and payment failure screens. Match the existing app.
 
-Open it from **Artifacts**. Type **@** and choose the canvas under **Artifacts** to refer to it in a message.
+## Look around
 
-## Move Around and Try a Flow
+- Pan with **Hand (H)**, or hold Space and drag.
+- Open the zoom percentage menu to zoom, or choose **Fit to screen**.
+- Use the page picker to switch pages or add a **New page**.
+- Click **Play** on a board to use its buttons and links. Press Esc to stop.
+- Click **Open board** to see one board full screen.
 
-- Pan with **Hand (H)**, or hold Space while dragging.
-- Use the zoom percentage menu to zoom in or out, choose a preset, or **Fit to screen**.
-- Use the page picker when the canvas has more than one page of boards.
-- Play a board to interact with its buttons and links. A link to another board can take you through the flow. Stop play or press Esc to return to editing.
-- Open a board fullscreen for a closer look.
+## Edit
 
-Play applies to one board at a time. Other boards and notes stay available for editing.
+Changes save with the Task.
 
-## Edit the Boards
-
-In the desktop app, use **Select (V)** to select and reposition boards and notes. Resize boards to try different screen sizes. Edits are saved with the Task.
-
-Double-click text on a board to change it. Text that the page's scripts generate can't be edited this way, so ask the agent to change it instead.
-
-To change anything else on a board, such as its layout or colours, select the element and [send it to a bot](#comment-and-send-to-a-bot) with your request.
-
-Use **Note (N)** or **Text (T)** to add notes and labels beside the screens. **Pen (P)** and **More shapes** add freehand marks, rectangles, ovals, lines, and arrows. Select a mark or shape by its line; what it surrounds stays selectable. Use **Undo** and **Redo** in the zoom menu for changes to boards, notes, and drawings.
+| To                            | Do this                                                                                     |
+| ----------------------------- | ------------------------------------------------------------------------------------------- |
+| Move or resize a board or note | Use **Select (V)**.                                                                        |
+| Change text on a board        | Double-click it. If a script made the text, ask an agent to change it.                      |
+| Add notes and labels          | Use **Note (N)** or **Text (T)**.                                                           |
+| Draw                          | Use **Pen (P)**, or **More shapes** for a rectangle, oval, line, or arrow.                  |
+| Undo or redo                  | ⌘Z / Ctrl+Z and ⌘⇧Z / Ctrl+Shift+Z, or the zoom menu.                                       |
+| Change anything else on a board | Select the element and [send it to a bot](#comment-and-send-to-a-bot).                    |
 
 <a id="comment-and-send-to-chat" />
 <a id="comment-and-send-to-agent" />
 
-## Comment and Send to a Bot
+## Comment and send to a bot
 
-Turn on **Comments** to leave feedback on an element, selected text, a board, a note or drawing, or a point on the canvas. Numbered pins mark threads; select one to reopen the discussion. See [Comments](/panels/comments).
+Turn on **Comments** and click an element, a board, a note, or a point on the canvas to leave a [comment](/panels/comments). Numbered pins mark the threads.
 
-Select an element and use **Send to** to add a reference and visual context to a bot's draft; its arrow lets you pick another bot or thread. For example, ask the bot to simplify a crowded form or add the missing error state. Nothing is sent until you send the message.
-
-## Files Behind a Canvas
-
-A canvas is a folder with `canvas.json`, board HTML files, and supporting assets. Agents can update those files while you review the boards in Traycer. Your layout, notes, and other canvas changes are saved alongside them.
+To ask for a change instead, select an element and use **Send to**. The element is attached to the bot's draft. Its arrow lets you pick another bot or thread. Add what you want, such as the missing error state, and send.
 
 ## Related
 
-- [HTML artifacts](/panels/artifacts/html) for a single interactive page or report.
-- [Comments](/panels/comments) for reviewing and resolving feedback.
+- [HTML artifacts](/panels/artifacts/html) for a single page or report.

@@ -667,6 +667,28 @@ describe("the canvas bootstrap in a running page", () => {
     expect(scrolled).toHaveLength(1);
   });
 
+  it("brings into view what is in an element with no box of its own, asked to keep it there", () => {
+    const page = runCanvasPage(
+      `<div data-tid="hero" style="display: contents"><p>hello</p></div>`,
+    );
+    loaded(page);
+    const held = page.window.document.querySelector("p");
+    if (held === null) throw new Error("the page has no paragraph");
+    // jsdom lays nothing out: only this has a box, and nothing is over it.
+    Object.defineProperty(held, "getClientRects", {
+      value: () => [new DOMRect()],
+    });
+    page.window.document.elementFromPoint = () => null;
+    const scrolled = new Set<Element>();
+    page.window.Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.add(this);
+    };
+
+    page.deliver(request(8, "keep-element-in-view", { tid: "hero" }));
+
+    expect([...scrolled]).toEqual([held]);
+  });
+
   describe("a comment's id on a live element", () => {
     const TWO = `<p>one</p><p data-tid="kept">two</p>`;
     const stamp = (id: number) =>
@@ -903,6 +925,42 @@ describe("the canvas bootstrap in a running page", () => {
         generated: false,
       });
     });
+
+    it("finds an element by a selector that matches it alone", () => {
+      const page = runCanvasPage(TAGGED);
+      loaded(page);
+      const element = parseCanvasElement(
+        describeElement(page, 1, { selector: "p:nth-of-type(2)" })?.result
+          ?.element,
+      );
+      expect(element).toMatchObject({ tagName: "p", textPreview: "other" });
+    });
+
+    // Valid and matching one element, so only its length can refuse it.
+    const TOO_LONG = `[data-tid="hero"]${":not(.a)".repeat(130)}`;
+
+    it.each([
+      ["matches nothing", "article"],
+      ["matches two elements", "p"],
+      ["is not a selector", "#("],
+      ["is over the length limit", TOO_LONG],
+    ])(
+      "answers no element for a selector that %s, and goes on answering",
+      (_label, selector) => {
+        const page = runCanvasPage(TAGGED);
+        loaded(page);
+
+        expect(describeElement(page, 1, { selector })?.result).toEqual({
+          element: null,
+          nonce: NONCE,
+        });
+        expect(
+          parseCanvasElement(
+            describeElement(page, 2, { tid: "hero" })?.result?.element,
+          ),
+        ).toMatchObject({ tid: "hero" });
+      },
+    );
 
     it.each([
       ["an unknown tid", { tid: "missing" }],

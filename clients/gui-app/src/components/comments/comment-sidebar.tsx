@@ -39,6 +39,7 @@ import {
 } from "@/stores/comments/pending-comment-store";
 import { CommentThreadSendToChat } from "./comment-thread-send-to-chat";
 import { CommentThreadCard } from "./comment-thread-card";
+import { DeletedCommentEdits } from "./deleted-comment-edits";
 import { orderFrameThreads } from "./use-ordered-frame-threads";
 
 export interface CommentSidebarProps {
@@ -239,6 +240,15 @@ export function CommentSidebar(props: CommentSidebarProps) {
       </Tabs>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-2 pb-3">
+        {resolved === null || commentsUnavailable ? null : (
+          <div className="flex flex-col gap-2 not-empty:pb-3">
+            <DeletedCommentEdits
+              epicId={epicId}
+              artifactId={artifactId}
+              threads={resolved}
+            />
+          </div>
+        )}
         <SidebarBody
           isLoading={isLoading}
           isUnavailable={isUnavailable}

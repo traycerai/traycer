@@ -1,4 +1,4 @@
-import type { SharedCommentComposerDraft } from "./canvas-comment-drafts";
+import type { SharedCommentComposerDraft } from "./thread-drafts";
 import {
   useCallback,
   useEffectEvent,
@@ -22,6 +22,7 @@ import { mountedEditorView } from "@/editor-core/observe-mounted-editor-view";
 import {
   editorOverlayAttachment,
   onEditorOverlayDetach,
+  readEditorOverlayAnchor,
 } from "@/editor-core/editor-overlay-scope";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -96,8 +97,8 @@ export interface CommentComposerProps {
    *  `sharedDraft` is pending for anything else, the button is only off. */
   readonly isPending: boolean;
   /** Called with the parsed JSONContent on submit. The composer leaves
-   *  network state to the caller - it does not clear itself, so the caller
-   *  should `reset()` via the imperative handle on success. */
+   *  network state to the caller, and does not clear itself: the caller
+   *  empties `sharedDraft`. */
   readonly onSubmit: (content: JsonContent) => Promise<void>;
   /** Optional cancel hook. Receives `isDirty` so callers can decide whether
    *  to confirm before discarding. */
@@ -112,8 +113,6 @@ export interface CommentComposerProps {
 }
 
 export interface CommentComposerHandle {
-  /** Empty the editor doc back to a single empty paragraph. */
-  reset(): void;
   isDirty(): boolean;
   /** The document as typed so far, for a destination other than Submit. */
   getContent(): JsonContent;
@@ -121,6 +120,8 @@ export interface CommentComposerHandle {
    *  Submit so the user can keep typing in the next reply slot without
    *  click-fishing, and after a press that leaves the box open). */
   focus(): void;
+  /** The same at once, where `focus` does it a frame later. */
+  focusNow(): void;
   /** Focus the editor with the caret behind the text, to go on writing it. */
   focusEnd(): void;
 }
@@ -503,23 +504,17 @@ export function CommentComposer(props: CommentComposerProps) {
       getContent() {
         return editor?.getJSON() ?? { type: "doc", content: [] };
       },
-      reset() {
-        if (editor === null || sharedDraftRef.current !== undefined) return;
-        editor.commands.clearContent();
-        // AFTER the command: whether `clearContent` emits an update is
-        // Tiptap's business, and if it does,
-        // its `onUpdate` has already latched `hasUserEdits` by the time this
-        // line runs. Stating the post-reset answer here is what makes the
-        // caller's success path withdraw the park veto rather than hold it
-        // over an editor that is now empty.
-        setHasUserEdits(false);
-      },
       focus() {
         // A composer that is opening is about to take the keyboard by itself.
         // Asked as well, it would take it twice, the second time from whatever
         // was given it in between.
         if (editor === null || (focusOnMount && !editor.isInitialized)) return;
         editor.commands.focus();
+      },
+      focusNow() {
+        if (editor === null || !editor.isInitialized) return;
+        readEditorOverlayAnchor(editor, (view) => view.focus());
+        editor.commands.scrollIntoView();
       },
       focusEnd() {
         editor?.commands.focus("end");

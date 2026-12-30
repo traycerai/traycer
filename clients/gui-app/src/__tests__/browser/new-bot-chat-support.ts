@@ -33,7 +33,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
-import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
+import { openStoreForTestAtHost } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 
 /**
  * What a fixture of a NEW BOT's first send, in real Chrome, shares: a task
@@ -152,12 +152,15 @@ __setChatStreamClientFactoryForTests((_epicId, _chatId, callbacks) => {
   return stubChatStreamClient;
 });
 
-export const OPEN_SESSION = openStoreForTest({
-  epicId: EPIC_ID,
-  userId: OWNER_ID,
-  factories: silentLaneFactories(),
-  writeCommand: null,
-});
+export const OPEN_SESSION = openStoreForTestAtHost(
+  {
+    epicId: EPIC_ID,
+    userId: OWNER_ID,
+    factories: silentLaneFactories(),
+    writeCommand: null,
+  },
+  HOST_ID,
+);
 handleHostIds.set(OPEN_SESSION, HOST_ID);
 OPEN_SESSION.store.setState({
   permissionRole: "owner",

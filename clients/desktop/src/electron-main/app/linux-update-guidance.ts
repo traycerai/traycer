@@ -90,12 +90,14 @@ export function buildLinuxUpdateGuidance(
 ): DesktopAppUpdateGuidance {
   const versionLabel =
     latestVersion === null ? "the update" : `v${latestVersion}`;
+  // A copied command must name the same file as the literal installer argv.
+  const path = downloadedFile?.replace(/["$`\\]/g, "\\$&");
   const command =
-    downloadedFile === null
+    path === undefined
       ? null
       : packageType === "deb"
-        ? `sudo dpkg -i "${downloadedFile}"`
-        : `sudo rpm -U "${downloadedFile}"`;
+        ? `sudo dpkg -i "${path}"`
+        : `sudo rpm -U "${path}"`;
   return {
     summary: `Traycer downloaded ${versionLabel}, but this install can't apply it automatically - one manual step finishes it.`,
     steps: [

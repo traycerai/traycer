@@ -4,86 +4,67 @@ description: "Create a team, invite members, manage seats and credits, and share
 keywords: ['teams', 'team management', 'seat management', 'members', 'invite members', 'roles', 'admin', 'billing', 'team billing', 'seats', 'credits', 'bundle limits', 'sharing', 'leave team', 'remove member', 'delete team', 'organization']
 ---
 
-A team has one subscription and one credit pool. You manage teams in the [web dashboard](https://traycer.ai/settings). Once you belong to a team, use the team switcher at the top of the dashboard's sidebar to move between your personal account and each team.
+A team shares Tasks, a pool of credits, and an [environment](/sandboxes-and-cloud/environments) with its own settings and sandboxes. You manage its members and billing in the [web dashboard](https://traycer.ai/settings), where the team switcher at the top of the sidebar moves between your personal account and each team.
 
-With a team selected, the sidebar's **Team** group shows **Members**, **Billing** and **Settings**.
+## Create a team
 
-## Create a Team
-
-<Steps>
-  <Step title="Open the team switcher">
-    In the [web dashboard](https://traycer.ai/settings), open the team switcher and click **Create team**.
-  </Step>
-  <Step title="Name the team">
-    Enter a team name. You can also add the email addresses of the people you want to invite now, or invite them later.
-  </Step>
-  <Step title="Create the team">
-    Click **Create Team**. The dashboard opens the team's **Billing** page, where a team admin can subscribe to Sync. See [Seats and Billing](#seats-and-billing).
-  </Step>
-</Steps>
+In the [web dashboard](https://traycer.ai/settings), open the team switcher and click **Create team**. Enter a name, add the email addresses of people to invite if you like, and click **Create Team**. The team's **Billing** page opens, where you can subscribe to Sync.
 
 ## Members
 
-The **Members** page lists everyone on the team, with each member's activity, role and monthly bundle allocation.
+Invite people from **Members** in the dashboard with **Invite Members**, or in Traycer Desktop: pick the team in **Settings**, then choose **Members › Invite**. They show as **Pending** until they accept.
 
-Managing team members in Traycer Desktop and using team sandboxes require Traycer 2.0.
-
-- **Roles.** A **Viewer** can see team settings. An **Editor** can also change them. An **Admin** can change settings, invite or remove people and change roles. People who had the former Member role now have Editor access.
-- **Invites.** Only admins can invite people. Click **Invite Members** on the web dashboard. In Traycer Desktop, select the team in **Settings** and choose **Members → Invite**. The dashboard shows **Pending** until the person accepts.
-- **Removing members.** An admin removes one member from their row, or selects several and removes them together.
+| Role | Can do |
+|---|---|
+| **Viewer** | See the team's settings. |
+| **Editor** | Also change them. |
+| **Admin** | Also invite and remove people, change roles, subscribe and buy credits. |
 
 <Warning>
-  Even Viewers can use team credits and connected services, interrupt work and permanently delete team sandboxes. Check [who can use a team sandbox](/sandboxes-and-cloud/environments#who-can-use-a-team-sandbox) before inviting someone.
+  Everyone on the team, including Viewers, can use team credits and connected services, and can interrupt or permanently delete team sandboxes. See [who can use a team sandbox](/sandboxes-and-cloud/environments#who-can-use-a-team-sandbox) before you invite someone.
 </Warning>
 
-## Leave a Team
+## Leave a team
 
-To leave a team, ask an admin to remove you on the **Members** page. If you're an admin using Traycer Desktop 2.0 and another accepted admin remains, you can select the team in **Settings**, open **Members**, choose **Remove** on your own row and confirm. The last admin must promote another member before leaving or changing roles.
+Ask an admin to remove you on the **Members** page. Admins can use **Remove** on their own row in Traycer Desktop, as long as another admin remains.
 
-## Seats and Billing
+## Seats and billing
 
-Open **Billing** with the team selected to subscribe, change plan or manage the subscription. Only admins can subscribe.
+To subscribe or change the plan, open **Billing** with the team selected. You pay per seat, and the number of seats is the number of members, including pending invites.
 
-Sync is billed per seat for the whole team: the seat count is the number of team members, including pending invites. There is no separate seat counter to set.
+- A seat is billed as soon as you send the invite, prorated for the current period.
+- A removed seat drops off at the end of the billing cycle.
 
-<Info>
-**Billing timing.** A seat is billed as soon as the invite is sent, not when it is accepted. Added seats are billed immediately and prorated. A removed seat drops off at the end of the current billing cycle.
-</Info>
+## Team credits
 
-## Team Credits
+The team's pool pays for its sandboxes and for models used through Traycer Inference. An admin can buy credits with **Purchase Credits** on the team's **Billing** page. See [Pricing](/account/pricing#inference-credits).
 
-The team's credit pool pays for team sandboxes and models accessed through the Traycer provider. [Sandbox charges](/sandboxes-and-cloud/sandboxes#what-costs-credits) come directly from the pool and don't count toward any member's monthly bundle limit.
+To limit what one member can spend each month, open **Members** in the dashboard on a computer, edit the member's **Bundle Allocation** and click **Save Changes**. [Sandbox charges](/sandboxes-and-cloud/sandboxes#what-costs-credits) come straight from the pool and don't count toward this limit.
 
-Only admins can buy team credits. On the team's **Billing** page, click **Purchase Credits**. After the first purchase, **Configure Bundle Limits** opens so you can set monthly limits for usage billed to individual members.
+## Share Tasks with a team
 
-To change a limit later, open the web dashboard on a computer. Go to **Members**, edit **Bundle Allocation** for a member who has accepted the invitation, then click **Save Changes**.
+In the [Sharing](/panels/sharing) panel, find the team under **Teams** and click **Share**. Everyone on the team becomes an Editor on the Task. Only the Task's owner can do this, and the team must be on Sync.
 
-See [Pricing](/account/pricing#inference-credits) for how credits are bought and spent.
+Sharing with individual people works on every plan. Tasks already shared with a team stay shared if it later moves to Free.
 
-## Share Tasks With a Team
+## Delete a team
 
-Share a Task with a whole team from the **Teams** section of the [Sharing](/panels/sharing) panel: find the team and click **Share**. Everyone on the team becomes an Editor on the Task. Only the Task's owner can do this.
+Open **Settings** with the team selected and click **Delete team**. This deletes the team's data and cancels its subscription immediately, with no refund. It can't be undone.
 
-The team must be on Sync. Otherwise sharing fails with "This team needs the Sync plan before it can share tasks." Tasks already shared with a team stay shared if the team later moves back to Free.
-
-Inviting individual people to a Task works on every plan. See [Sharing](/panels/sharing).
-
-## Delete a Team
-
-Open **Settings** with the team selected and click **Delete team**. Deleting a team removes its data and cancels its subscription immediately, with no refund. It cannot be undone.
-
-## Frequently Asked Questions
+## Frequently asked questions
 
 <AccordionGroup>
   <Accordion title="Does Traycer support SSO or SAML?">
-    No. Everyone signs in with GitHub, Google, Apple, or a one-time code sent by email. See [Sign In](/account/sign-in).
+    No. Everyone signs in with GitHub, Google, Apple, or a one-time code sent by email. See [Sign in](/account/sign-in).
   </Accordion>
 
   <Accordion title="Is there a paid plan for individuals?">
-    Individuals don't need one. Free includes cloud sync, remote hosts and the mobile app, and credit bundles pay for Traycer inference and sandboxes. Sync is the team plan, priced per seat; see [Pricing](/account/pricing).
+    No. Free covers individuals, and you can buy credits for Traycer models and sandboxes. See [Pricing](/account/pricing).
   </Accordion>
 
   <Accordion title="How is my team's privacy protected?">
-    Prompt text is always hidden in usage logs for usage billed to a team, so nothing needs to be turned on. For personal usage, each member controls this with their own **Privacy Mode** setting under **Settings → Privacy Settings** in the [web dashboard](https://platform.traycer.ai).
+    Traycer saves your Tasks, conversations and artifacts in the cloud, so they reach your devices and the people you share them with. A conversation can include code an agent read or wrote. Files in your checkout and uncommitted changes [aren't synced](/concepts/sync-and-offline).
+
+    To keep a bot and its threads to yourself, [make it private](/concepts/sync-and-offline#private-and-shared-agents). Usage records don't keep the text of your prompts. See the [Privacy Policy](https://traycer.ai/legal/privacy-policy).
   </Accordion>
 </AccordionGroup>

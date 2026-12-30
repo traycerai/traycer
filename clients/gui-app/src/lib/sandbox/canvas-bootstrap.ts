@@ -77,28 +77,42 @@ export function canvasBootstrap(
     contents.selectNodeContents(element);
     return contents.getBoundingClientRect();
   };
-  // An element with no box of its own is where what it contains is.
-  const rectOf = (element: Element): DOMRect =>
-    hasOwnBox(element)
-      ? element.getBoundingClientRect()
-      : contentsRect(element);
-  const hasSize = ({ width, height }: DOMRect): boolean =>
-    width > 0 || height > 0;
-  const isDrawn = (element: Element): boolean => {
-    // One of no size can hold what is drawn outside it.
-    if (!hasSize(rectOf(element)) && !hasSize(contentsRect(element)))
-      return false;
-    // Inherited, so what an element with no box contains goes by its own.
-    if (getComputedStyle(element).visibility !== "visible") return false;
-    // What a closed fold holds keeps a rectangle, with nothing drawn there.
+  // One with no box of its own goes by the nearest around it that has one.
+  const isVisible = (
+    element: Element,
+    options: CheckVisibilityOptions,
+  ): boolean => {
     let boxed: Element | null = element;
     while (boxed !== null && !hasOwnBox(boxed)) boxed = boxed.parentElement;
     return (
       boxed === null ||
       !("checkVisibility" in boxed) ||
-      boxed.checkVisibility({ opacityProperty: true })
+      boxed.checkVisibility(options)
     );
   };
+  const rectOf = (element: Element): DOMRect => {
+    // What a closed fold holds keeps a rectangle, with nothing drawn there.
+    if (!isVisible(element, {})) return new DOMRect();
+    // An element with no box of its own is where what it contains is.
+    return hasOwnBox(element)
+      ? element.getBoundingClientRect()
+      : contentsRect(element);
+  };
+  const rectOfWords = (words: Range): DOMRect => {
+    const { startContainer: start } = words;
+    const holder = start instanceof Element ? start : start.parentElement;
+    return holder === null || isVisible(holder, {})
+      ? words.getBoundingClientRect()
+      : new DOMRect();
+  };
+  const hasSize = ({ width, height }: DOMRect): boolean =>
+    width > 0 || height > 0;
+  const isDrawn = (element: Element): boolean =>
+    // One of no size can hold what is drawn outside it.
+    (hasSize(rectOf(element)) || hasSize(contentsRect(element))) &&
+    // Inherited, so what an element with no box contains goes by its own.
+    getComputedStyle(element).visibility === "visible" &&
+    isVisible(element, { opacityProperty: true });
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
   const pathOf = (element: Element, maxDepth: number): string => {
@@ -195,9 +209,19 @@ export function canvasBootstrap(
       selector = `[data-traycer-pos="${params.marker}"]`;
     } else if (typeof params.tid === "string" && params.tid.length <= 300) {
       selector = `[data-tid="${CSS.escape(params.tid)}"]`;
+    } else if (
+      typeof params.selector === "string" &&
+      params.selector.length <= 1000
+    ) {
+      selector = params.selector;
     } else return null;
-    const elements = document.querySelectorAll(selector);
-    return elements.length === 1 ? elements.item(0) : null;
+    try {
+      const elements = document.querySelectorAll(selector);
+      return elements.length === 1 ? elements.item(0) : null;
+    } catch {
+      // A selector cut at its longest length can be no selector any more.
+      return null;
+    }
   };
   const textSnapshot = (element: Element): CanvasTextSnapshot | null => {
     const content = element.textContent;
@@ -234,20 +258,7 @@ export function canvasBootstrap(
   const literalAncestor = (
     params: Record<string, unknown>,
   ): { element: CanvasElement | null } => {
-    let element = locate(params);
-    if (
-      element === null &&
-      typeof params.selector === "string" &&
-      params.selector.length <= 1000
-    ) {
-      try {
-        const matches = document.querySelectorAll(params.selector);
-        if (matches.length === 1) element = matches.item(0);
-      } catch {
-        return { element: null };
-      }
-    }
-    element = element?.parentElement ?? null;
+    let element = locate(params)?.parentElement ?? null;
     while (element !== null) {
       const captured = capture(element);
       if (captured.marker !== null || captured.tid !== null)
@@ -329,9 +340,7 @@ export function canvasBootstrap(
         ? null
         : commentTextRange(element, offsets.start, offsets.end);
     return {
-      box: boxOf(
-        range?.getBoundingClientRect() ?? element.getBoundingClientRect(),
-      ),
+      box: boxOf(range === null ? rectOf(element) : rectOfWords(range)),
     };
   };
   // The page's text and where in it the text of each node and of each element
@@ -498,7 +507,7 @@ export function canvasBootstrap(
     const range = passageRange(params);
     if (range === null) return { box: null };
     if (params.reveal === true) scrollToRange(range);
-    return { box: boxOf(range.getBoundingClientRect()) };
+    return { box: boxOf(rectOfWords(range)) };
   };
   const describeElement = (
     params: Record<string, unknown>,
@@ -598,10 +607,18 @@ export function canvasBootstrap(
       beginRetype(document.elementFromPoint(params.x, params.y));
     return {};
   };
+  // What a page scrolls to for an element: only what has a box.
+  const boxedIn = (element: Element): Element | undefined =>
+    hasOwnBox(element)
+      ? element
+      : Array.from(element.querySelectorAll("*")).find(
+          (inside) => inside.getClientRects().length > 0,
+        );
   const revealElement = (params: Record<string, unknown>) => {
     const element = locate(params);
-    element?.scrollIntoView({ block: "center", inline: "nearest" });
-    return { revealed: element !== null };
+    if (element === null) return { revealed: false };
+    boxedIn(element)?.scrollIntoView({ block: "center", inline: "nearest" });
+    return { revealed: true };
   };
   // Where what scrolls the element starts: a panel around it, or the page.
   const scrollportTop = (element: Element): number => {
@@ -649,14 +666,23 @@ export function canvasBootstrap(
     element.style.scrollMarginTop = scrollMarginTop;
     element.style.scrollMarginBottom = scrollMarginBottom;
   };
-  const keepElementInView = (params: Record<string, unknown>) => {
+  const placeOf = (params: Record<string, unknown>) => {
     const element = locate(params);
-    if (!(element instanceof HTMLElement || element instanceof SVGElement))
-      return {};
-    scrollIntoClearView(element);
-    // That scroll can itself bring a sticky bar to the top.
-    scrollIntoClearView(element);
-    return {};
+    return {
+      box: element === null ? null : boxOf(rectOf(element)),
+      drawn: element !== null && isDrawn(element),
+    };
+  };
+  /** Answers with the element's place as that has left it. */
+  const keepElementInView = (params: Record<string, unknown>) => {
+    const commented = locate(params);
+    const element = commented === null ? undefined : boxedIn(commented);
+    if (element instanceof HTMLElement || element instanceof SVGElement) {
+      scrollIntoClearView(element);
+      // That scroll can itself bring a sticky bar to the top.
+      scrollIntoClearView(element);
+    }
+    return placeOf(params);
   };
   // Adopts a source-side tid insertion into the live document, so a first
   // comment resolves its pin here without reloading the board.
@@ -1181,13 +1207,7 @@ export function canvasBootstrap(
     "traycer/canvas/literal-ancestor": literalAncestor,
     "traycer/canvas/text-range-rect": textRangeRect,
     "traycer/canvas/passage-box": passageBox,
-    "traycer/canvas/element-box": (params) => {
-      const element = locate(params);
-      return {
-        box: element === null ? null : boxOf(rectOf(element)),
-        drawn: element !== null && isDrawn(element),
-      };
-    },
+    "traycer/canvas/element-box": placeOf,
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/keep-element-in-view": keepElementInView,
     "traycer/canvas/stamp-tid": stampTid,

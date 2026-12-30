@@ -1,12 +1,12 @@
 import { useCallback } from "react";
 
-export interface DraftAuthorityControl {
+export interface DraftAuthorityControl<T> {
   /**
    * Called from every edit handler, before the edit is written to a
    * host-bound row. On a foreign draft it forks synchronously; on an own
    * draft it is a no-op. Nothing is ever shown for either.
    */
-  readonly noteEdit: () => void;
+  readonly noteEdit: () => T | undefined;
 }
 
 /**
@@ -25,14 +25,14 @@ export interface DraftAuthorityControl {
  * proceed on the row as it is, and the fork rule alone keeps this device's
  * edits off rows it does not own. The editor is never disabled or held.
  */
-export function useDraftAuthorityControl(args: {
+export function useDraftAuthorityControl<T>(args: {
   readonly isForeign: () => boolean;
-  readonly fork: () => void;
-}): DraftAuthorityControl {
+  readonly fork: () => T;
+}): DraftAuthorityControl<T> {
   const { isForeign, fork } = args;
-  const noteEdit = useCallback((): void => {
+  const noteEdit = useCallback((): T | undefined => {
     if (!isForeign()) return;
-    fork();
+    return fork();
   }, [fork, isForeign]);
   return { noteEdit };
 }
