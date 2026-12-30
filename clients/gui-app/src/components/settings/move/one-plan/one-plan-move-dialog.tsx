@@ -1,3 +1,5 @@
+import { githubKeyInPlan } from "@/components/settings/move/connector-labels";
+import { useMoveGithubLogins } from "@/components/settings/move/use-move-github-logins";
 import {
   useCallback,
   useEffect,
@@ -862,6 +864,9 @@ function usePlannedRouteEnvironments(
     envList,
     confirmationSource,
     currentEnvironmentId,
+    personalId:
+      environments.find((env) => env.kind === "personal")?.environmentId ??
+      null,
     targetTeamEnvId: targetTeamEnv?.environmentId ?? null,
     reviewDestination,
   };
@@ -921,6 +926,26 @@ function useKeptRows(reading: OnePlanMoveReading | undefined) {
   };
 }
 
+function useReviewGithubLogins(
+  preview: OnePlanMoveReading | undefined,
+  from: MoveDialogRequest["from"],
+  currentEnvironmentId: string | null,
+  personalId: string | null,
+) {
+  const enabled =
+    preview !== undefined &&
+    preview.plan.rows.some((row) => githubKeyInPlan(row) !== undefined);
+  const sourceId =
+    from === "local"
+      ? personalId
+      : ((preview && reportedEnvironmentId(preview, from)) ??
+        currentEnvironmentId);
+  return useMoveGithubLogins(
+    enabled ? sourceId : null,
+    enabled ? preview.plan.targetEnvironmentId : null,
+  );
+}
+
 function PlannedRouteSession(props: {
   readonly request: MoveDialogRequest;
   readonly hostName: string;
@@ -970,6 +995,7 @@ function PlannedRouteSession(props: {
     envList,
     confirmationSource,
     currentEnvironmentId,
+    personalId,
     targetTeamEnvId,
     reviewDestination,
   } = usePlannedRouteEnvironments(currentTeamId, destination, request.from);
@@ -1100,6 +1126,12 @@ function PlannedRouteSession(props: {
     void planQuery.refetch();
   }, [planQuery]);
 
+  const githubLogins = useReviewGithubLogins(
+    planQuery.data,
+    request.from,
+    currentEnvironmentId,
+    personalId,
+  );
   const reviewed = useMemo(() => {
     // A failed refetch retains the rejected plan in data. Only a settled
     // successful read can supply the review and its Confirm handler.
@@ -1111,6 +1143,7 @@ function PlannedRouteSession(props: {
       reading: planQuery.data,
       review: buildMoveReview({
         plan: planQuery.data.plan,
+        githubLogins,
         snapshot: planQuery.data.target.sourceSnapshot,
         keptRowIds: choices.ids,
         hostName,
@@ -1126,6 +1159,7 @@ function PlannedRouteSession(props: {
     };
   }, [
     choices.ids,
+    githubLogins,
     currentEnvironmentId,
     envList.data,
     hostName,
