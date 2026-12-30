@@ -18,12 +18,12 @@ import { useThreadsWithPending } from "@/hooks/comments/use-threads-with-pending
 import {
   useActiveThreadId,
   useCommentThreadsStore,
-  useFlashThread,
+  useOpenedThread,
 } from "@/stores/comments/comment-threads-store";
 import {
   filterThreadsByStatus,
   sortThreadsByDocumentOrder,
-  type AnchorPositionMap,
+  type ReportedAnchors,
   type CommentThreadStatusFilter,
   type SortedThread,
 } from "@/lib/comments/comment-filter-utils";
@@ -73,7 +73,10 @@ export interface CommentSidebarProps {
   /** Threads-anchored-in-document positions, derived from the active tile's
    *  Tiptap editor by the parent. Used both for sort order and orphan
    *  detection (no entry → orphan). */
-  readonly anchorPositions: AnchorPositionMap;
+  readonly anchorPositions: ReportedAnchors;
+  /** Whether the whole artifact has been read for them. Until then a thread
+   *  with no position may still have one on its way. */
+  readonly anchorsRead: boolean;
   /** Logged-in user id. Resolved upstream from the auth profile against the
    *  collaborators query. `null` while resolving. */
   readonly currentUserId: string | null;
@@ -101,15 +104,16 @@ export function CommentSidebar(props: CommentSidebarProps) {
     laneDroppedAt,
     commentRoomAvailability,
     anchorPositions,
+    anchorsRead,
     currentUserId,
     canModerate,
     onActivateThread,
   } = props;
 
   const [filter, setFilter] = useState<CommentThreadStatusFilter>("open");
-  // Every way of opening a comment, a pin or a toast say, files a new flash.
-  const opened = useFlashThread(epicId);
-  const [seenOpened, setSeenOpened] = useState(opened);
+  // What a pin, a toast or a notification opened, maybe before this panel was.
+  const opened = useOpenedThread(epicId);
+  const [seenOpened, setSeenOpened] = useState<typeof opened>(undefined);
   const activeThreadId = useActiveThreadId(epicId);
   const setActiveThread = useCommentThreadsStore((s) => s.setActiveThread);
   const setDraft = useCommentThreadsStore((s) => s.setDraft);
@@ -141,16 +145,14 @@ export function CommentSidebar(props: CommentSidebarProps) {
   );
   const threads = useThreadsWithPending(epicId, artifactId, resolved);
 
-  // An unresolved comment that is opened behind the Resolved filter gets its
-  // card on screen, once: a filter picked after that stays.
-  if (opened !== seenOpened) {
-    const thread = threads?.find(
-      ({ threadId }) => threadId === opened?.threadId,
-    );
-    if (opened === null || thread !== undefined) {
+  // A comment opened behind the filter gets its card on screen, once: a filter
+  // picked after that stays.
+  if (opened !== seenOpened && opened?.threadId === activeThreadId) {
+    const thread = threads?.find(({ threadId }) => threadId === activeThreadId);
+    if (thread !== undefined) {
       setSeenOpened(opened);
-      if (filter === "resolved" && thread?.resolved === false)
-        setFilter("open");
+      if (filterThreadsByStatus([thread], filter).length === 0)
+        setFilter(thread.resolved ? "resolved" : "open");
     }
   }
 
@@ -243,6 +245,8 @@ export function CommentSidebar(props: CommentSidebarProps) {
           commentsUnavailable={commentsUnavailable}
           commentRoomAvailability={commentRoomAvailability}
           sorted={sorted}
+          anchorsRead={anchorsRead}
+          unreadAnchors={anchorPositions.unread}
           pinNumbers={pinNumbers}
           filter={filter}
           epicId={epicId}
@@ -270,6 +274,8 @@ interface SidebarBodyProps {
   readonly commentsUnavailable: boolean;
   readonly commentRoomAvailability: EpicCommentRoomAvailability;
   readonly sorted: ReadonlyArray<SortedThread>;
+  readonly anchorsRead: boolean;
+  readonly unreadAnchors: ReportedAnchors["unread"];
   readonly pinNumbers: ReadonlyMap<string, number> | null;
   readonly filter: CommentThreadStatusFilter;
   readonly epicId: string;
@@ -302,17 +308,17 @@ function groupThreadsByLocation(
     return [{ key: "all", heading: null, threads: [...sorted] }];
   const groups = new Map<string, SidebarLocationGroup>();
   for (const entry of sorted) {
-    const data = entry.thread.data;
+    const { anchorKind, artboard, board } = entry.thread.data;
+    const boardPath = anchorKind === "canvas-point" ? board : artboard;
     let location: { key: string; heading: string };
-    if (data.anchorKind === "canvas-point")
-      location = { key: "points", heading: "Pinned on canvas" };
-    else if (data.artboard === undefined)
-      location = { key: "canvas", heading: "Whole canvas" };
-    else
+    if (boardPath !== undefined)
       location = {
-        key: `board:${data.artboard}`,
-        heading: data.artboard.split("/").at(-1) ?? data.artboard,
+        key: `board:${boardPath}`,
+        heading: boardPath.split("/").at(-1) ?? boardPath,
       };
+    else if (anchorKind === "canvas-point")
+      location = { key: "points", heading: "Pinned on canvas" };
+    else location = { key: "canvas", heading: "Whole canvas" };
     const group = groups.get(location.key);
     if (group === undefined)
       groups.set(location.key, { ...location, threads: [entry] });
@@ -484,6 +490,8 @@ function ThreadList(
                     isExpanded={props.activeThreadId === thread.threadId}
                     hasAnchor={
                       anchorPosition !== null ||
+                      !props.anchorsRead ||
+                      props.unreadAnchors?.has(thread.threadId) === true ||
                       isUnplacedThread(props.artifactType, thread) ||
                       props.pendingStatuses.has(thread.threadId)
                     }

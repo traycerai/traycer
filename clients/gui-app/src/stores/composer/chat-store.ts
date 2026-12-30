@@ -133,6 +133,7 @@ export interface AssistantMarkdownImageTarget {
 }
 
 export interface AssistantMarkdownImageContext {
+  readonly sourceBlockId?: string;
   readonly epicId: string;
   readonly chatId: string;
   readonly resolutions: ReadonlyArray<AssistantMarkdownImageResolution>;
@@ -965,6 +966,8 @@ export interface ChatMessage {
   };
   joiningOutside?: boolean;
   excludedOutside?: true;
+  /** Drawn from the projected queue, including a waiting service message. */
+  queuedPrompt?: true;
   /** A service message waiting for this bot's paused queue to resume. */
   heldOutside?: true;
   /** Attributed vendor sender, present only on an external message. */
@@ -1197,6 +1200,7 @@ export interface ChatMessage {
    * turn, where every send is in `persistentMessageId`, and on every other row.
    */
   sendRecordIds?: ReadonlyMap<string, string>;
+  imageRecordIds?: ReadonlyMap<readonly ImageGenerationResult[], string>;
   /**
    * The bot's reactions of the row's whole turn, in the order they were
    * saved, on every assistant row of a turn that made one inside a card, whose

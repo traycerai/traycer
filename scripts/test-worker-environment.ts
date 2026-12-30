@@ -39,6 +39,7 @@ const allowed = new Set([
   "TRAYCER_RUN_REAL_SUPERVISOR_MACOS", // real-supervisor workflow's explicit launchd integration switch.
   "TRAYCER_SEND_TIMING_REPRO", // opt in to the GUI send-timing reproduction.
   "TRAYCER_REQUIRE_LAYER0", // explicit internal runner's requirement for a packaged host fixture.
+  "TRAYCER_REACT_COMPILER_CACHE_DIR", // compiled renderer module cache directory for the desktop packaging test.
   "PROTOCOL_BASELINE_SURFACES_DIR", // protocol-compat's released surfaces for the released-baseline handshake suite.
   "PROTOCOL_BASELINE_EPOCHS_PATH", // protocol-compat's client epoch per released surface, for the same suite.
 ]);

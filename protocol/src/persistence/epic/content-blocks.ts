@@ -1382,6 +1382,8 @@ export const chatRequestSettlementSchema = lazySchema(() =>
     byName: outsideTextSchema.optional().catch(undefined),
     /** Their account id, which tells a reader's own answer from another's. */
     byUserId: outsideIdSchema.optional().catch(undefined),
+    /** The person answered through their assistant. */
+    via: z.literal("assistant").optional().catch(undefined),
   }),
 );
 export type ChatRequestSettlement = z.infer<typeof chatRequestSettlementSchema>;

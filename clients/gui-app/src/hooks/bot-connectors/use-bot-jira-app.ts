@@ -105,7 +105,8 @@ export interface BotJiraApp {
   readonly dismiss: () => void;
 }
 
-function waits(state: JiraAppState | undefined): boolean {
+/** Whether the bot is on its way into Jira. */
+export function jiraAppWaits(state: JiraAppState | undefined): boolean {
   return (
     state?.state === "creating" ||
     state?.state === "install" ||
@@ -151,6 +152,25 @@ async function refreshBesideJiraApp(
   });
 }
 
+/** Tells what else shows the bot of a change that only this answer brought. */
+function refreshAfterMove(
+  queryClient: QueryClient,
+  viewer: BotConnectorViewer,
+  bot: ConnectorBotKey,
+  move: {
+    readonly before: JiraAppState | undefined;
+    readonly after: JiraAppState;
+  },
+): void {
+  const { before, after } = move;
+  if (movedInOrOut(before, after))
+    void refreshBesideJiraApp(queryClient, viewer, bot);
+  else if (before !== undefined && jiraAppWaits(before) !== jiraAppWaits(after))
+    void queryClient.invalidateQueries({
+      queryKey: botConnectorQueryKeys.jiraAppBotsPrefix,
+    });
+}
+
 function movedInOrOut(
   before: JiraAppState | undefined,
   after: JiraAppState,
@@ -174,13 +194,16 @@ function botJiraAppQueryOptions(
         bot,
       });
       // An admin installs or removes the bot in Jira: only this read tells.
-      if (movedInOrOut(client.getQueryData<JiraAppState>(queryKey), jiraApp))
-        void refreshBesideJiraApp(client, viewer, bot);
+      refreshAfterMove(client, viewer, bot, {
+        before: client.getQueryData<JiraAppState>(queryKey),
+        after: jiraApp,
+      });
       return jiraApp;
     },
     enabled: viewer.ready,
     retry: retryBotConnectorRead,
-    staleTime: ({ state }) => (waits(state.data) ? 0 : JIRA_APP_STALE_MS),
+    staleTime: ({ state }) =>
+      jiraAppWaits(state.data) ? 0 : JIRA_APP_STALE_MS,
   });
 }
 
@@ -200,7 +223,8 @@ export function useJiraAppInstallKey(bot: ConnectorBotKey): string | null {
  */
 export function useJiraAppWatch({ bot, query, writing }: BotJiraApp): void {
   const viewer = useBotConnectorViewer();
-  const watching = writing === null ? waits(query.data) : writing === "connect";
+  const watching =
+    writing === null ? jiraAppWaits(query.data) : writing === "connect";
   const since = useRef<number | null>(null);
   const { refetch } = useQuery({
     ...botJiraAppQueryOptions(viewer, bot),
@@ -288,8 +312,7 @@ function useBotJiraAppMutation(
         await queryClient.cancelQueries({ queryKey, exact: true });
         const before = queryClient.getQueryData<JiraAppState>(queryKey);
         queryClient.setQueryData<JiraAppState>(queryKey, jiraApp);
-        if (movedInOrOut(before, jiraApp))
-          void refreshBesideJiraApp(queryClient, viewer, bot);
+        refreshAfterMove(queryClient, viewer, bot, { before, after: jiraApp });
         return jiraApp;
       } catch (error: unknown) {
         // A request can fail here and still have landed: the read decides.

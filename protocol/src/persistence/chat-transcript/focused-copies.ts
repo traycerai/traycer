@@ -1187,6 +1187,7 @@ function requestSettlementCopy(
     note: settlement.note,
     byName: settlement.byName,
     byUserId: settlement.byUserId,
+    via: settlement.via,
   };
   return copy;
 }
@@ -1373,6 +1374,7 @@ function permissionStampCopy(stamp: ChatRequestStamp): ChatRequestStamp {
       note: settlement.outcome === "denied" ? settlement.note : null,
       byName: settlement.byName,
       byUserId: settlement.byUserId,
+      via: settlement.via,
     };
     settled = settledCopy;
   }

@@ -76,6 +76,7 @@ function renderSidebar(
         laneDroppedAt={null}
         commentRoomAvailability={{ kind: "available" }}
         anchorPositions={{ positions: anchorPositions }}
+        anchorsRead
         currentUserId="user-1"
         canModerate={false}
         onActivateThread={() => undefined}
@@ -214,6 +215,57 @@ describe("pin numbers in the canvas comment list", () => {
       openCard("Save changes", pin("text-settings")),
       openCard("Whole canvas", null),
     ]);
+  });
+});
+
+describe("comments on a spot of a board in the canvas comment list", () => {
+  it("lists them under their board, and says one with its board gone lost its place", () => {
+    const spot = (label: string) => ({
+      anchorKind: "canvas-point" as const,
+      page: "page-1",
+      x: 10,
+      y: 20,
+      label,
+    });
+    const onBoard = (label: string) => ({
+      ...spot(label),
+      board: "boards/home.html",
+      boardX: 4,
+      boardY: 8,
+    });
+    const threads = [
+      thread("placed", 1, onBoard("still there")),
+      thread("gone", 2, onBoard("moved away")),
+      thread("point", 3, spot("bare spot")),
+    ];
+    const pin = pageNumbers("canvas", threads);
+
+    renderSidebar(
+      "canvas",
+      threads,
+      new Map([
+        ["placed", 1],
+        ["point", 2],
+      ]),
+    );
+
+    expect(
+      screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent),
+    ).toEqual(["home.html", "Pinned on canvas"]);
+    expect(
+      screen
+        .getAllByRole("list")
+        .map((group) => within(group).getAllByRole("button").length),
+    ).toEqual([2, 1]);
+    expectListed([
+      openCard("still there", pin("placed")),
+      openCard("moved away", pin("gone")),
+      openCard("bare spot", pin("point")),
+    ]);
+    expect(screen.getAllByText("Anchor missing")).toHaveLength(1);
+    expect(
+      within(screen.getAllByRole("listitem")[1]).queryByText("Anchor missing"),
+    ).not.toBeNull();
   });
 });
 

@@ -204,6 +204,7 @@ describe("the bots view and conversations outside Traycer", () => {
       "GitLab issue",
       { event: { ...EXTERNAL_MESSAGE.event, facts: ["Issue opened"] } },
       "unknown",
+      false,
     ],
     [
       "webhook",
@@ -219,13 +220,15 @@ describe("the bots view and conversations outside Traycer", () => {
         },
       },
       "unknown",
+      false,
     ],
-    ["delivery without a place", { place: undefined }, "unknown"],
-    ["place comment", {}, "active"],
-    ["finished place comment", { ended: true }, "ended"],
+    ["delivery without a place", { place: undefined }, "unknown", false],
+    ["reaction", { note: EXTERNAL_MESSAGE.note }, "unknown", false],
+    ["place comment", {}, "active", true],
+    ["finished place comment", { ended: true }, "ended", true],
   ] as const)(
     "projects the tracked activity of a %s",
-    (_, fields, activity) => {
+    (_, fields, activity, replyable) => {
       const row = userMessageWith(
         "m-ext",
         PERSON_SENDER,
@@ -234,6 +237,7 @@ describe("the bots view and conversations outside Traycer", () => {
           message: {
             ...EXTERNAL_MESSAGE,
             sender: { provider: "gitlab", displayName: "Priya" },
+            replyable: false,
             note: undefined,
             event: undefined,
             ended: undefined,
@@ -243,7 +247,7 @@ describe("the bots view and conversations outside Traycer", () => {
       );
       expect(
         buildRowSkeleton(chat([row], []), () => "", null)[0].outside,
-      ).toMatchObject({ kind: "arrival", activity });
+      ).toMatchObject({ kind: "arrival", activity, replyable });
     },
   );
 

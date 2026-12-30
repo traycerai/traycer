@@ -8,6 +8,10 @@ import {
   type ReactNode,
 } from "react";
 import { DetailedViewMenuItem } from "@/components/epic-canvas/canvas/tab-strip";
+import {
+  selectMobileSecondaryTile,
+  selectMobileTile,
+} from "@/components/epic-canvas/mobile/mobile-tile-selection";
 import { useTabPresented } from "@/components/epic-canvas/mobile/use-tab-presented";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 import { ColumnEdgeContext } from "@/components/layout/column-edge-context";
@@ -35,9 +39,14 @@ import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-
 import type { EdgeSide } from "@/lib/layout/layout-arrangement";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { useKeyboardFocusLayoutWithin } from "@/hooks/ui/use-keyboard-focus-layout";
+import { readMobileTwoTilesFit } from "@/hooks/ui/use-mobile-layout-form";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useNewTaskHandoff } from "@/stores/epics/use-new-task-handoff";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMobileTaskPanelStore } from "@/stores/layout/mobile-task-panel-store";
+import { selectHostFocusedRef } from "@/stores/tabs/selectors";
+import { useTabsStore } from "@/stores/tabs/store";
+import { usesModalTaskPanel } from "@/stores/tabs/tab-split-mode";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
   drawerPanelForTaskPanelView,
@@ -54,13 +63,13 @@ interface MobileTaskPanelDrawerProps {
   readonly tabId: string;
   /**
    * The tile this drawer belongs to. Where two show, each has its own: the
-   * second's opens only from that tile's header, and a pick in it lands there;
-   * the first's opens for everything else.
+   * second's opens from that tile's header and for the comments of its artifact,
+   * and a pick in it lands there; the first's opens for everything else.
    */
   readonly slot: MobileTileSlot;
   /**
-   * The tile on screen in that slot, `null` while none is; the drawer gives way when it
-   * changes.
+   * The tile on screen in that slot, `null` while none is; the drawer gives way
+   * when it changes, but not to the artifact it was opened for.
    */
   readonly frontInstanceId: string | null;
   /**
@@ -134,9 +143,20 @@ function PresentedTaskPanelDrawer(
   );
   // Drawn only while its task is on screen, so leaving the task closes it
   // rather than leaving it to open over the next visit; so does its tile
-  // leaving the screen.
-  useEffect(() => close, [close]);
-  useCloseOnFrontTileChange(props.frontInstanceId, close);
+  // leaving the screen. Another drawer of the first tile can follow at once, as
+  // when a tile replaces an empty pane, and takes over one opened for its tile.
+  useEffect(
+    () => () => {
+      if (
+        !usesModalTaskPanel(tabId) ||
+        !isTaskInFront(tabId) ||
+        !isOpenedFor(artifactOnScreen(tabId, slot))
+      )
+        close();
+    },
+    [close, slot, tabId],
+  );
+  useCloseOnFrontTileChange(props, close);
   useApplyPendingView(epicId, tabId);
   const sessionReady = useMaybeOpenEpicHandle() !== null;
   const handoff = useNewTaskHandoff(epicId);
@@ -254,17 +274,62 @@ function PresentedTaskPanelDrawer(
   );
 }
 
-/** Closes the drawer once a different tile is on screen. */
+/**
+ * The artifact the tile in that slot shows now, whatever has been drawn. A
+ * phone with room for one tile has nothing in the second.
+ */
+function artifactOnScreen(tabId: string, slot: MobileTileSlot): string | null {
+  if (slot === "secondary" && !readMobileTwoTilesFit()) return null;
+  const { canvasByTabId, mobileSecondaryTileByTabId } =
+    useEpicCanvasStore.getState();
+  const canvas = canvasByTabId[tabId];
+  if (canvas === undefined) return null;
+  const primary = selectMobileTile(canvas);
+  const tile =
+    slot === "primary"
+      ? primary
+      : selectMobileSecondaryTile(
+          canvas,
+          mobileSecondaryTileByTabId[tabId],
+          primary,
+        );
+  return tile?.ref.id ?? null;
+}
+
+function isOpenedFor(artifactId: string | null): boolean {
+  const { openedForArtifactId } = useMobileTaskPanelStore.getState();
+  return artifactId !== null && artifactId === openedForArtifactId;
+}
+
+function isTaskInFront(tabId: string): boolean {
+  const focused = selectHostFocusedRef(useTabsStore.getState());
+  return focused?.kind === "epic" && focused.id === tabId;
+}
+
+/**
+ * Closes the drawer once a different tile is on screen, unless that tile brings
+ * the artifact the drawer was opened for.
+ */
 function useCloseOnFrontTileChange(
-  frontInstanceId: string | null,
+  {
+    tabId,
+    slot,
+    frontInstanceId,
+  }: Pick<MobileTaskPanelDrawerProps, "tabId" | "slot" | "frontInstanceId">,
   close: () => void,
 ): void {
-  const previous = useRef(frontInstanceId);
+  const shown = useRef<{
+    readonly frontInstanceId: string | null;
+    readonly artifactId: string | null;
+  } | null>(null);
   useEffect(() => {
-    if (previous.current === frontInstanceId) return;
-    previous.current = frontInstanceId;
-    close();
-  }, [close, frontInstanceId]);
+    const before = shown.current;
+    if (before?.frontInstanceId === frontInstanceId) return;
+    const artifactId = artifactOnScreen(tabId, slot);
+    shown.current = { frontInstanceId, artifactId };
+    if (before === null) return;
+    if (artifactId === before.artifactId || !isOpenedFor(artifactId)) close();
+  }, [close, frontInstanceId, slot, tabId]);
 }
 
 /**

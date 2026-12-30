@@ -651,6 +651,8 @@ export const HOST_UNARY_RPC_ROUTES = {
   "chat.mcpApp.updateModelContext": "target-host",
   "chat.readAccumulatedFileChange": "target-host",
   "chat.find": "target-host-live-pool-at-rest",
+  "chat.listWaitingRequests": "target-host",
+  "chat.settleWaitingRequest": "target-host",
   "chat.search": "target-host",
   "comments.listThreads": "target-host",
   "comments.setThreadStatus": "target-host",

@@ -49,6 +49,8 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { requestCommentThreadAnchorReveal } from "@/lib/comments/comment-editor-registry";
+import { putTileInFront } from "@/lib/comments/__tests__/comment-tile-test-support";
+import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import type { ArtifactProjection } from "@/stores/epics/open-epic/types";
@@ -144,11 +146,15 @@ function pageDocument(body: string): string {
   return `<!doctype html><html><head><meta charset="utf-8">${PAGE_STYLE}</head><body>${body}${PAGE_BEHAVIOR}</body></html>`;
 }
 
-const PAGE_HTML = pageDocument(
-  `<p id="top" data-tid="top">On the entry page.</p>${PAGE_CONTROLS}${sections}<div id="tall"></div>`,
-);
+function entryPage(above: string): string {
+  return pageDocument(
+    `${above}<p id="top" data-tid="top">On the entry page.</p>${PAGE_CONTROLS}${sections}<div id="tall"></div>`,
+  );
+}
+
+const PAGE_HTML = entryPage("");
 const DETAIL_HTML = pageDocument(
-  `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p>`,
+  `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p><div id="tall"></div><p id="far" data-tid="far">Far down the detail page.</p><div style="height:900px"></div>`,
 );
 
 /** What is beside each quote on its line, which no other line has. */
@@ -197,6 +203,11 @@ interface CommentModeProbe {
   /** What the comments panel calls: select the thread, then ask its editor to reveal it. */
   readonly revealThread: (threadId: string) => void;
   readonly lastThreadId: () => string | null;
+  /**
+   * Writes the entry page anew, as somebody else does: it loads again, with a
+   * paragraph added at its top, so that all below it has moved.
+   */
+  readonly changePage: () => void;
 }
 interface ProbeWindow extends Window {
   __commentModeProbe?: CommentModeProbe;
@@ -379,13 +390,39 @@ class FixtureArtifactBridge implements SandboxArtifactBridge {
   }
 }
 const artifactBridge = new FixtureArtifactBridge();
+/** The tile the surface is drawn in, the one in front. */
+const SURFACE_TILE = {
+  tileInstanceId: "comment-mode-tile",
+  registerAdapter: () => () => undefined,
+};
 probeWindow.__commentModeProbe = {
   serve: (url) => artifactBridge.serve(url),
   revealThread: (threadId) => {
     useCommentThreadsStore.getState().setActiveThread(EPIC_ID, threadId);
-    requestCommentThreadAnchorReveal(EPIC_ID, ARTIFACT_ID, threadId);
+    requestCommentThreadAnchorReveal(
+      {
+        epicId: EPIC_ID,
+        artifactId: ARTIFACT_ID,
+        viewTabId: VIEW_TAB_ID,
+        tileInstanceId: SURFACE_TILE.tileInstanceId,
+      },
+      threadId,
+    );
   },
   lastThreadId: () => lastCreatedThreadId,
+  changePage: () => {
+    const sha256 = "f".repeat(64);
+    const bytes = new TextEncoder().encode(
+      entryPage("<p>Added by somebody else.</p>"),
+    );
+    bytesBySha.set(sha256, bytes);
+    publishManifest({
+      files: {
+        ...currentManifest.files,
+        [ENTRY_PATH]: manifestFile(sha256, bytes),
+      },
+    });
+  },
 };
 
 const files: Record<string, ArtifactObjectRef> = {
@@ -839,34 +876,36 @@ export function CommentModeFixture(): ReactNode {
               <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
                 <TabHostContext.Provider value={HOST_ID}>
                   <TooltipProvider>
-                    <Placement>
-                      <HtmlArtifactCommentSurface
-                        draftOwner="comment-mode-tile"
-                        epicId={EPIC_ID}
-                        artifactId={ARTIFACT_ID}
-                        artifactTitle={FRAME_TITLE}
-                        hostId={HOST_ID}
-                        viewTabId={VIEW_TAB_ID}
-                        source={{
-                          kind: "artifact",
-                          artifactId: ARTIFACT_ID,
-                          treePath: "",
-                          entryPath: ENTRY_PATH,
-                          manifest,
-                          readSpan,
-                          resolveOutsideReference: NO_OUTSIDE_REFERENCE,
-                        }}
-                        caption={null}
-                        height={CHAT_ROW ? CARD_HEIGHT_PX : null}
-                        className={CHAT_ROW ? "w-full" : "h-full w-full"}
-                        onSize={() => undefined}
-                        onStatus={() => undefined}
-                        toolbarControls={null}
-                        menuItems={null}
-                        raiseToComment={CHAT_ROW}
-                        commentable
-                      />
-                    </Placement>
+                    <TileFindContext value={SURFACE_TILE}>
+                      <Placement>
+                        <HtmlArtifactCommentSurface
+                          draftOwner="comment-mode-tile"
+                          epicId={EPIC_ID}
+                          artifactId={ARTIFACT_ID}
+                          artifactTitle={FRAME_TITLE}
+                          hostId={HOST_ID}
+                          viewTabId={VIEW_TAB_ID}
+                          source={{
+                            kind: "artifact",
+                            artifactId: ARTIFACT_ID,
+                            treePath: "",
+                            entryPath: ENTRY_PATH,
+                            manifest,
+                            readSpan,
+                            resolveOutsideReference: NO_OUTSIDE_REFERENCE,
+                          }}
+                          caption={null}
+                          height={CHAT_ROW ? CARD_HEIGHT_PX : null}
+                          className={CHAT_ROW ? "w-full" : "h-full w-full"}
+                          onSize={() => undefined}
+                          onStatus={() => undefined}
+                          toolbarControls={null}
+                          menuItems={null}
+                          raiseToComment={CHAT_ROW}
+                          commentable
+                        />
+                      </Placement>
+                    </TileFindContext>
                   </TooltipProvider>
                 </TabHostContext.Provider>
               </EpicViewTabContext.Provider>
@@ -877,6 +916,8 @@ export function CommentModeFixture(): ReactNode {
     </QueryClientProvider>
   );
 }
+
+putTileInFront(VIEW_TAB_ID, SURFACE_TILE.tileInstanceId);
 
 const container = document.getElementById("root");
 if (container === null) throw new Error("fixture root missing");

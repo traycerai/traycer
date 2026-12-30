@@ -61,6 +61,18 @@ function checkbox(name: string): HTMLElement {
 }
 
 describe("adding a trigger", () => {
+  it("leaves a disconnected PagerDuty out of Add by hand", async () => {
+    mount(pagerDutyServer({}), {
+      ...BASE,
+      services: [
+        ...BASE.services,
+        { ...PAGERDUTY, connected: false, installKey: null, accountName: null },
+      ],
+    });
+    const list = within(await showServices());
+    expect(list.queryByText("PagerDuty")).toBeNull();
+  });
+
   it("asks which service and adds one incident trigger for the chosen service", async () => {
     const server = pagerDutyServer({});
     mountPagerDuty(server);

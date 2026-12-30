@@ -1,3 +1,11 @@
+import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
+import {
+  appendBlocks,
+  buildQuoteBlockquote,
+  type QuoteTextSnapshot,
+} from "@/components/chat/quote/append-quote-to-draft";
+import { registerQuestionQuote } from "@/components/chat/quote/question-quote";
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { useChatAttachmentScope } from "@/components/chat/chat-attachment-scope-context";
 import {
   use,
@@ -64,6 +72,7 @@ import {
   type RequestSettler,
 } from "@/components/chat/segments/request-answer-links";
 import {
+  docFromText,
   hasAnswer,
   NOT_ANSWERED,
   requestTitle,
@@ -301,13 +310,18 @@ function OpenQuestionCard(props: {
   );
 }
 
+type RequestOwner = Pick<
+  RequestSession<ChatRequest["kind"]>,
+  "isOwner" | "ownerName"
+>;
+
 /**
  * The person who settled a request. An owner on a team's computer can be any
  * member, so the role names the owner only to a reader who isn't one.
  */
 function settlerName(
   settlement: ChatRequestSettlement,
-  session: Pick<RequestSession<ChatRequest["kind"]>, "isOwner" | "ownerName">,
+  session: RequestOwner,
   settler: RequestSettler,
 ): string {
   if (settler === "viewer") return "You";
@@ -415,7 +429,8 @@ function SettledQuestionCard(props: {
                 settlement={settlement}
                 answerOnly={delivery !== null}
               />
-              {settlement.byName === undefined ||
+              {settlement.via === "assistant" ||
+              settlement.byName === undefined ||
               settlement.outcome !== "answered"
                 ? null
                 : ` · ${look.verdict === ANSWERED ? "by" : "answered by"} ${settlement.byName}`}
@@ -426,6 +441,10 @@ function SettledQuestionCard(props: {
           answerLink,
           notice: (
             <>
+              <RequestSettlementAttribution
+                settlement={settlement}
+                session={session}
+              />
               {preempted ? (
                 <RequestWhy>
                   {`${settlerName(settlement, session, settler)} answered this a moment ago. Your answer was not sent.`}
@@ -549,6 +568,31 @@ export function AnswerChoice(props: {
       {props.chosen ? <span className="sr-only">Chosen: </span> : null}
       <span className="min-w-0 break-words">{props.label}</span>
     </li>
+  );
+}
+
+export function RequestSettlementAttribution(props: {
+  readonly settlement: ChatRequestSettlement | null;
+  readonly session: RequestOwner;
+}): ReactNode {
+  const { settlement, session } = props;
+  return settlement?.via === "assistant" ? (
+    <AssistantSettlementAttribution settlement={settlement} session={session} />
+  ) : null;
+}
+
+function AssistantSettlementAttribution(props: {
+  readonly settlement: ChatRequestSettlement;
+  readonly session: RequestOwner;
+}): ReactNode {
+  const { settlement, session } = props;
+  const settler = useSettler(settlement);
+  return (
+    <RequestWhy>
+      {settlement.byName ?? settlerName(settlement, session, settler)}
+      {" · "}
+      <span>Answered through Tracy</span>
+    </RequestWhy>
   );
 }
 
@@ -761,13 +805,15 @@ function QuestionCardBody(props: {
         )
       }
     >
-      <QuestionTitle
-        requestId={requestId}
-        input={input}
-        field={titleIsLabel ? field : null}
-      />
       <FieldControl
         key={field.fieldId}
+        title={
+          <QuestionTitle
+            requestId={requestId}
+            input={input}
+            field={titleIsLabel ? field : null}
+          />
+        }
         openAt={openQuestionTime(settled === null, props.askedAt)}
         highlight={highlight}
         sending={actions.pending === "send"}
@@ -854,6 +900,7 @@ function QuestionTitle(props: {
   if (title === null) return null;
   return (
     <div
+      data-quotable="true"
       data-chat-find-unit={
         field === null
           ? questionTitleFindUnitId(requestId)
@@ -1040,8 +1087,58 @@ function openQuestionTime(open: boolean, askedAt: number | null) {
   return open ? (askedAt ?? 0) : null;
 }
 
+function useAnswerEditor(props: {
+  readonly field: RequestField;
+  readonly draft: FieldDraft;
+  readonly disabled: boolean;
+  readonly autoFocusField: boolean;
+  readonly onChange: (next: FieldDraft) => void;
+}) {
+  const { field, draft, onChange } = props;
+  // A restored answer starts static. Picking or quoting into it mounts a
+  // focused editor, while subsequent quotes edit the live document in place.
+  const [editorKey, setEditorKey] = useState(0);
+  const editorRef = useRef<ComposerPromptEditorHandle | null>(null);
+  const openEditor = (next: FieldDraft) => {
+    setEditorKey((key) => key + 1);
+    onChange({
+      ...next,
+      otherSelected: field.type !== "text",
+      optionIds: field.type === "multiChoice" ? next.optionIds : [],
+    });
+  };
+  const quoteAnswer = (quote: QuoteTextSnapshot): void => {
+    const editor = editorRef.current?.isReady() ? editorRef.current : null;
+    const content = appendBlocks(
+      editor?.getJSON() ?? draft.content ?? docFromText(draft.text),
+      [buildQuoteBlockquote(quote), { type: "paragraph" }],
+    );
+    if (editor) {
+      editor.setContent(content, null);
+      editor.focusAtEnd("reveal-caret");
+      return;
+    }
+    openEditor({
+      ...draft,
+      content,
+      text: extractPlainTextFromComposerJSONContent(content),
+    });
+  };
+  const canQuoteAnswer =
+    !props.disabled && (field.type === "text" || field.allowsCustomAnswer);
+  return {
+    editorKey,
+    editorRef,
+    startLive: editorKey > 0 || props.autoFocusField,
+    registerPage: (page: HTMLElement | null) =>
+      registerQuestionQuote(page, canQuoteAnswer ? quoteAnswer : null),
+    selectOther: () => openEditor(draft),
+  };
+}
+
 /** One field's control, with the agent's recommendation tagged beside it. */
 function FieldControl(props: {
+  readonly title: ReactNode;
   readonly openAt: number | null;
   readonly highlight: string | null;
   readonly sending: boolean;
@@ -1068,9 +1165,8 @@ function FieldControl(props: {
     if (!open || !page) return;
     return () => announceQuestionPageLeaving(page);
   }, [open, pageRef]);
-  // The custom-answer field opens for typing only when the person picks it,
-  // never because a card with a typed answer scrolled into view.
-  const [otherPicked, setOtherPicked] = useState(false);
+  const { editorKey, editorRef, startLive, registerPage, selectOther } =
+    useAnswerEditor(props);
   const editText = (content: JsonContent, text: string): void =>
     onChange({ ...draft, content, text });
   const recommended = field.pick;
@@ -1078,13 +1174,17 @@ function FieldControl(props: {
   // squeezes the field it answers.
   const recommendedText =
     recommended === null || recommended.text === null ? null : (
-      <span className="min-w-0 text-ui-xs break-words text-muted-foreground">
+      <span
+        data-quotable="true"
+        className="min-w-0 text-ui-xs break-words text-muted-foreground"
+      >
         <span data-find-skip="">Recommended: </span>
         {recommended.text}
       </span>
     );
   const label = props.showLabel ? (
     <span
+      data-quotable="true"
       data-chat-find-unit={findUnits.label}
       className="wrap-anywhere text-foreground/90"
     >
@@ -1099,19 +1199,22 @@ function FieldControl(props: {
       />
     );
   const inBody = (body: ReactNode): ReactNode => (
-    <div
-      ref={pageRef}
-      data-open-question={props.openAt ?? undefined}
-      className="flex flex-col gap-1.5"
-    >
-      {label}
+    <div className="contents" data-question-quote="" ref={registerPage}>
+      {props.title}
       <div
-        data-chat-find-unit={findUnits.body}
+        ref={pageRef}
+        data-open-question={props.openAt ?? undefined}
         className="flex flex-col gap-1.5"
       >
-        {details}
-        {body}
-        {recommendedText}
+        {label}
+        <div
+          data-chat-find-unit={findUnits.body}
+          className="flex flex-col gap-1.5"
+        >
+          {details}
+          {body}
+          {recommendedText}
+        </div>
       </div>
     </div>
   );
@@ -1126,12 +1229,14 @@ function FieldControl(props: {
         )}
       >
         <RequestAnswerEditor
+          key={editorKey}
+          editorRef={editorRef}
           content={draft.content}
           text={draft.text}
           accessibleName={field.label}
           placeholder={OTHER_PLACEHOLDER}
           disabled={props.disabled}
-          startLive={props.autoFocusField}
+          startLive={startLive}
           mentionRoots={props.mentionRoots}
           onChange={editText}
           onEnter={props.onEnter}
@@ -1202,10 +1307,12 @@ function FieldControl(props: {
       </ul>
       {field.allowsCustomAnswer ? (
         <OtherAnswer
+          key={editorKey}
+          editorRef={editorRef}
           number={props.openAt === null ? null : field.options.length + 1}
           draft={draft}
           disabled={props.disabled}
-          startLive={otherPicked || props.autoFocusField}
+          startLive={startLive}
           recommendedTag={
             recommended === null || recommended.text === null ? null : (
               <RecommendedTag />
@@ -1214,14 +1321,7 @@ function FieldControl(props: {
           mentionRoots={props.mentionRoots}
           onEnter={props.onEnter}
           sendArrow={props.sendArrow}
-          onSelect={() => {
-            setOtherPicked(true);
-            onChange(
-              multi
-                ? { ...draft, otherSelected: true }
-                : { ...draft, optionIds: [], otherSelected: true },
-            );
-          }}
+          onSelect={selectOther}
           onEdit={editText}
         />
       ) : null}
@@ -1231,6 +1331,7 @@ function FieldControl(props: {
 
 /** The typed-answer row: a pickable row, then the field in its frame. */
 function OtherAnswer(props: {
+  readonly editorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly number: number | null;
   readonly draft: FieldDraft;
   readonly disabled: boolean;
@@ -1261,6 +1362,7 @@ function OtherAnswer(props: {
       action={props.sendArrow}
     >
       <RequestAnswerEditor
+        editorRef={props.editorRef}
         content={draft.content}
         text={draft.text}
         accessibleName={OTHER_ANSWER_LABEL}

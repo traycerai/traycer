@@ -1676,6 +1676,18 @@ export function hasBorrowableRemoteSession(hostId: string): boolean {
   return findBorrowableEntry(hostId) !== null;
 }
 
+/** Check the same owned durable connection later, without taking a lease or dialing. */
+export function captureReadyRemoteSession(
+  hostId: string,
+  userId: string | null,
+) {
+  const entry = findBorrowableEntry(hostId);
+  return () =>
+    entry !== null &&
+    entry.identity.userId === userId &&
+    findBorrowableEntry(hostId) === entry;
+}
+
 /** The single admission test, shared so the predicate cannot drift from the borrow. */
 function findBorrowableEntry(hostId: string): CacheEntry | null {
   for (const entry of entriesByKey.values()) {

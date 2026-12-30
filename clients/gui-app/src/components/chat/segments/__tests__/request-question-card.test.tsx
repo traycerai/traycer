@@ -13,7 +13,17 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
+import { useRef, type ReactNode } from "react";
+import { QuoteArea } from "@/components/chat/quote/quote-area";
+import { NATIVE_QUOTE_REQUEST_EVENT } from "@/components/chat/quote/use-native-quote-request";
+import {
+  selectForQuote,
+  selectToQuote,
+} from "@/components/chat/quote/__tests__/quote-gesture";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
 import { Editor } from "@tiptap/core";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
@@ -1585,5 +1595,128 @@ describe("a choice belongs to the request even when the transcript recycles its 
     });
     finishHighlight();
     expect(answersSent()).toEqual([]);
+  });
+});
+
+function QuotableCard(props: { readonly stamp: ChatRequestStamp }) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  return (
+    <>
+      <div ref={containerRef} data-testid="transcript">
+        <RequestQuestionCard askedAt={null} stamp={props.stamp} />
+      </div>
+      <QuoteArea
+        epicId={REQUEST_IDS.epicId}
+        chatId={REQUEST_IDS.chatId}
+        containerRef={containerRef}
+        active
+        bottomOverlayInsetPx={0}
+        onQuoted={() => undefined}
+      />
+    </>
+  );
+}
+
+describe("quoting from an open question", () => {
+  const TITLE = "Which color wins?";
+  const chat = { epicId: REQUEST_IDS.epicId, chatId: REQUEST_IDS.chatId };
+  const chatDraft = () =>
+    JSON.stringify(readComposerDraftSnapshot(chat).content);
+
+  beforeEach(() => {
+    useComposerDraftStore.setState({ drafts: {} });
+  });
+
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges();
+    vi.restoreAllMocks();
+  });
+
+  function renderQuotable(id: string, allowsCustomAnswer: boolean): void {
+    const input = questionInput(TITLE, [
+      choiceField("colors", { label: "Colors", allowsCustomAnswer }),
+    ]);
+    const request = inputRequest(id, input, {});
+    seatRequests(session, OWNER_ACCESS, [request]);
+    render(
+      withScope(<QuotableCard stamp={stampOf(request.id, input, null)} />),
+    );
+  }
+
+  function selectTitle(): void {
+    selectToQuote(
+      screen.getByText(TITLE, { selector: "[data-quotable] p" }),
+      screen.getByTestId("transcript"),
+    );
+  }
+
+  const quotesInAnswer = () =>
+    theLiveEditor().dom.querySelectorAll("blockquote");
+
+  it("opens Something else with focus, keeps the answer across quotes and sends nothing", () => {
+    renderQuotable("quote-answer", true);
+
+    selectTitle();
+    fireEvent.click(press("Quote in answer"));
+
+    expect(document.activeElement).toBe(theLiveEditor().dom);
+    expect(quotesInAnswer()).toHaveLength(1);
+    act(() => {
+      theLiveEditor().editor.commands.insertContent("my own note");
+    });
+
+    selectTitle();
+    fireEvent.click(press("Quote in answer"));
+
+    expect(quotesInAnswer()).toHaveLength(2);
+    expect(theLiveEditor().editor.getText()).toContain("my own note");
+    expect(document.activeElement).toBe(theLiveEditor().dom);
+    expect(chatDraft()).not.toContain(TITLE);
+    expect(answersSent()).toEqual([]);
+  });
+
+  it("keeps Quote in answer after Android drops the selection behind its own Quote item", () => {
+    renderQuotable("quote-native", true);
+
+    selectForQuote(
+      screen.getByText(TITLE, { selector: "[data-quotable] p" }),
+      screen.getByTestId("transcript"),
+    );
+    act(() => {
+      window.dispatchEvent(new Event(NATIVE_QUOTE_REQUEST_EVENT));
+    });
+    // Finishing the action mode collapses the selection.
+    act(() => {
+      window.getSelection()?.removeAllRanges();
+      document.dispatchEvent(new Event("selectionchange"));
+    });
+    fireEvent.click(press("Quote in answer"));
+
+    expect(quotesInAnswer()).toHaveLength(1);
+    expect(quotesInAnswer()[0].textContent).toContain(TITLE);
+    expect(answersSent()).toEqual([]);
+  });
+
+  it("edits only the chat draft from Quote in chat", () => {
+    renderQuotable("quote-chat", true);
+
+    selectTitle();
+    fireEvent.click(press("Quote in chat"));
+
+    expect(chatDraft()).toContain(TITLE);
+    expect(liveEditor()).toBeNull();
+    expect(hasUnsentRequestAnswer(SCOPE)).toBe(false);
+    expect(answersSent()).toEqual([]);
+  });
+
+  it("offers no answer quote when only the listed choices are allowed", () => {
+    renderQuotable("quote-restricted", false);
+
+    selectTitle();
+
+    expect(press("Quote in chat")).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Quote in answer" }),
+    ).toBeNull();
   });
 });

@@ -1,9 +1,11 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
+import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 
 const NOT_SAVED =
   "Couldn't save that you've seen \"What changed in this task\". It will show once more.";
@@ -24,6 +26,7 @@ export interface MigrationLessonClose {
 
 /** Tells the task's computer that the person has seen the migration lesson. */
 export function useEpicCloseMigrationLessonMutation() {
+  const queryClient = useQueryClient();
   return useHostMutation<
     HostRpcRegistry,
     "epic.closeMigrationLesson",
@@ -42,6 +45,16 @@ export function useEpicCloseMigrationLessonMutation() {
       mutationKey: epicMutationKeys.closeMigrationLesson(),
       onSuccess: (answer, { onSettled }) => {
         const saved = answer.outcome === "saved";
+        if (saved) {
+          // The tick is the person's, so Settings reads it again of any computer.
+          void queryClient.invalidateQueries({
+            predicate: ({ queryKey }) =>
+              hostQueryKeys.matchesMethodOnAnyHost(
+                queryKey,
+                "epic.migrationLessonSettings",
+              ),
+          });
+        }
         if (onSettled !== undefined) onSettled(saved);
         else if (!saved) toast.error(NOT_SAVED);
       },
