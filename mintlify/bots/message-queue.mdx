@@ -4,12 +4,14 @@ description: "Send a message while a bot is working: steer the running turn, or 
 keywords: ["queue", "steer", "follow-up", "interrupt"]
 ---
 
-You can send messages while a bot works. A message either **steers** the running turn, so the bot sees it before it finishes, or waits for the next turn.
+You can send messages while a bot works. To **steer** is to ask the bot to take your message now. To **queue** is to send it when the running turn ends.
 
 | Where you are | **Enter** | **⌘Enter / Ctrl+Enter** |
 | --- | --- | --- |
 | [Focused view](/bots/chat#focused-and-detailed-view) of a bot or thread | Steers | Steers |
 | Detailed view | Queues | Steers |
+
+The send button does the same as **Enter**. If the turn can't take a message you steer, [the turn can end early](#when-a-message-cant-join-the-turn) and your message starts the next one.
 
 You can't write in a [worker's](/bots/threads-and-workers) chat. Message the bot or thread that started it.
 
@@ -17,7 +19,7 @@ To make ⌘Enter / Ctrl+Enter queue in Detailed view too, turn off **Steer with 
 
 ## In Focused view
 
-Your message goes into the running turn. If the bot can't take it yet, it waits in the **Message queue** above the message box and is sent when the turn ends.
+Your message steers the running turn. Until the bot takes it, it can show in the **Message queue** above the message box.
 
 The queue lists only messages from people. Switch to Detailed view to see waiting messages from other agents.
 
@@ -25,7 +27,7 @@ The queue lists only messages from people. Switch to Detailed view to see waitin
 
 Waiting messages are kept in the **Message queue** above the message box. Click its chip to open the list. The number turns amber when the queue is paused or a message isn't confirmed.
 
-The next message is sent when the turn ends, also when you stop the turn yourself. To keep one from being sent, delete it before you stop. If you choose **Stop all** to stop the workers too, the messages wait until you send another one.
+The next message is sent when the turn ends, also when you stop the turn yourself. To keep one from being sent, delete it before you stop. If you choose **Stop all** to stop the workers too, the messages wait until a new one arrives, from you or from another agent. Delete any you no longer want.
 
 - **Reorder:** drag a row by its grip.
 - **Edit:** click the pencil. Press **Enter** to save the message back to its place, or **Cancel** to leave it unchanged. On a message marked **Steer**, the pencil takes it out of the queue and puts it in the message box.
@@ -36,7 +38,7 @@ In Detailed view, messages from other agents can appear here too. You can't edit
 
 | Label | Meaning |
 | --- | --- |
-| **Steer** | Goes into the running turn. **Cancel steer** returns it to the queue while it waits. |
+| **Steer** | The bot takes it as soon as it can. **Cancel steer**, when it shows, returns it to the queue. |
 | **Queued** | Sent when the running turn ends. |
 | **Paused** | On hold, for example after **Stop all** or a failed turn. Hover the label for the reason, when there is one. |
 
@@ -50,6 +52,8 @@ If the last turn failed, waiting messages continue when the problem clears. See 
 - **Couldn't check whether this was sent.** The bot may already have the message. **Send again** can make it act twice, so check the conversation first. You can also choose **Edit** or **Remove**.
 - **Not sent.** Choose **Retry**, **Edit**, or **Delete**.
 
+<a id="when-a-message-cant-join-the-turn" />
+
 ## When a message can't join the turn
 
 A running turn can't take:
@@ -60,7 +64,7 @@ A running turn can't take:
 
 Steering one of these ends the turn after its current step, then starts a new turn with your message. **Enter** in Focused view and ⌘Enter / Ctrl+Enter in Detailed view do this without asking. To let the turn finish, press **Enter** in Detailed view, which queues the message.
 
-If you click the steer button on a queued message, Traycer asks before it ends the turn. A queued slash command or skill stays in the queue.
+If you click the steer button on a queued message, Traycer asks before it ends the turn, in both views. A queued slash command or skill stays in the queue.
 
 <a id="steering-devin" />
 <a id="steering-antigravity" />
@@ -79,8 +83,8 @@ In Detailed view, Traycer asks first:
 - **End turn and send** ends the turn and sends your message.
 - **Wait** keeps the message for the next turn.
 
-To stop being asked, turn off **Ask before ending a turn to send a message** in [General settings](/settings/general). Traycer then ends the turn without asking.
+To stop being asked, turn off **Ask before ending a turn to send a message** in [General settings](/settings/general). Traycer then ends the turn without asking, also for a queued message you steer.
 
-In Focused view, Traycer never asks. The turn ends after its current step and your message starts the next one.
+Traycer doesn't ask when you send from the message box in Focused view, or when the coding agent can't be steered at all. The turn ends after its current step and your message starts the next one. With Antigravity, the message waits for the next turn instead.
 
 Some coding agents, including Claude Code and Codex, can take a new thinking effort without ending the turn. Changing only the [permission mode](/bots/chat#permissions) doesn't end it either.
