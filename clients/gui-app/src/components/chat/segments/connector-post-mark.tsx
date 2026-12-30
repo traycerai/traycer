@@ -11,6 +11,7 @@ import {
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { firstLineOf } from "./tool-row-display";
+import { markdownToPlainTextBlocks } from "@/lib/markdown/markdown-to-plain-text";
 import { useCourierDisclosure } from "@/components/courier/use-courier-disclosure";
 import {
   useCardFind,
@@ -51,6 +52,15 @@ function deliveryLabel(post: ConnectorPostStamp): string {
   }
 }
 
+function firstWords(post: ConnectorPostStamp): string {
+  const text = post.text ?? "";
+  // Text with no words of its own, such as an image alone, shows as written.
+  return (
+    firstLineOf(markdownToPlainTextBlocks(text).join("\n"))?.slice(0, 160) ??
+    (post.files.join(", ") || text.slice(0, 160))
+  );
+}
+
 export function ConnectorPostDisclosure(props: {
   readonly blockId: string;
   readonly post: ConnectorPostStamp;
@@ -66,8 +76,7 @@ export function ConnectorPostDisclosure(props: {
   const posted = post.status === "posted";
   const url = posted ? post.url : null;
   const Chevron = open ? ChevronDown : ChevronRight;
-  const preview =
-    firstLineOf(post.text)?.slice(0, 160) ?? post.files.join(", ");
+  const preview = firstWords(post);
   return (
     <div className="flex min-w-0 flex-col items-start gap-1">
       <Button
