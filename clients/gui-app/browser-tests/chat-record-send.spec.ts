@@ -110,7 +110,7 @@ async function subscribe(
   );
   await nextFrames(page, 5);
 }
-function visible(frame: Paint, queued: boolean) {
+function visible(frame: Paint, queued: boolean, detailedPublished: boolean) {
   return ["focused", "detailed"].every((pane) => {
     const rows = frame.rows.filter(
       (r) => r.pane === pane && r.id !== "assistant:live",
@@ -119,7 +119,7 @@ function visible(frame: Paint, queued: boolean) {
     if (
       queued &&
       pane === "detailed" &&
-      frame.phase !== "both" &&
+      !detailedPublished &&
       rows.length === 1
     )
       return rows[0].text.includes("Start here");
@@ -188,7 +188,17 @@ for (const first of ["focused", "detailed"] as const)
               window.__recordPaint.phase = "both";
               window.__beside.deliver(frame);
             }, turn);
-            const valid = (frame: Paint) => visible(frame, queued);
+            const published = new Set(["both"]);
+            if (first === "detailed") {
+              published.add("second");
+              published.add("drained");
+              if (!acceptedFirst) {
+                published.add("first");
+                published.add("disconnect");
+              }
+            }
+            const valid = (frame: Paint) =>
+              visible(frame, queued, published.has(frame.phase));
             const frames = await read(page, info, valid, "Next prompt");
             const from = frames.findIndex((f) => f.phase === "press");
             expect(from).toBeGreaterThanOrEqual(0);

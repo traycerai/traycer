@@ -48,6 +48,7 @@ import { currentWindowCanProveRow } from "@/components/chat/chat-follow-window-p
 import { renderedRowStamp } from "@/components/chat/chat-rendered-tail-proof";
 import {
   useLayoutEffect,
+  useCallback,
   useMemo,
   useRef,
   useState,
@@ -2394,15 +2395,6 @@ function sendFromComposer(text: string): string {
   return sent.messageId;
 }
 
-/** The tile's viewport and find bridges (`ChatTileSessionViewBody`). */
-function reportVisibleRange(range: OrdinalRange | null): void {
-  handle.store.getState().reportVisibleTranscriptRange(range);
-}
-
-function reportFindReadOrdinal(ordinal: number | null): void {
-  handle.store.getState().requestFindReadOrdinal(ordinal);
-}
-
 function noMessageActions(): null {
   return null;
 }
@@ -2468,12 +2460,6 @@ function ordinalOf(rowId: string): number | null {
     .getState()
     .transcriptWindow.skeleton.findIndex((entry) => entry?.rowId === rowId);
   return ordinal === -1 ? null : ordinal;
-}
-
-function rowIdAt(ordinal: number): string | null {
-  return (
-    handle.store.getState().transcriptWindow.skeleton[ordinal]?.rowId ?? null
-  );
 }
 
 const PLACEHOLDER = '[data-testid="chat-transcript-placeholder-row"]';
@@ -3030,6 +3016,16 @@ function WindowedFixtureBody({
   reader: StoreApi<ChatSessionState>;
 }): ReactElement {
   const state = useStore(reader);
+  const reportVisibleRange = useCallback(
+    (range: OrdinalRange | null) =>
+      reader.getState().reportVisibleTranscriptRange(range),
+    [reader],
+  );
+  const reportFindReadOrdinal = useCallback(
+    (ordinal: number | null) =>
+      reader.getState().requestFindReadOrdinal(ordinal),
+    [reader],
+  );
   const [hideKind, setHideKind] = useState<HideKind>("none");
   const [editLast, setEditLast] = useState<"active" | "inactive" | null>(
     EDIT_LAST ? "inactive" : null,
@@ -3092,7 +3088,7 @@ function WindowedFixtureBody({
   useLayoutEffect(() => {
     if (!params.has("passiveFollow") && !params.has("proofSession")) return;
     Reflect.set(window, "__passiveFixtureWitness", (key: string) => {
-      const current = handle.store.getState();
+      const current = reader.getState();
       const windowState = current.transcriptWindow;
       const ordinal = windowState.skeleton.findIndex(
         (entry) =>
@@ -3130,7 +3126,7 @@ function WindowedFixtureBody({
         stamp: node?.getAttribute("data-follow-stamp") ?? null,
       };
     });
-  }, [state]);
+  }, [reader, state]);
   const unfolded = useMemo(() => withholdUnpaintedRows(rendered), [rendered]);
   const painted = useMemo(
     () =>
@@ -3181,8 +3177,10 @@ function WindowedFixtureBody({
         intervalMs,
       );
     };
+    const rowIdAt = (ordinal: number) =>
+      reader.getState().transcriptWindow.skeleton[ordinal]?.rowId ?? null;
     const windowSummary = () => {
-      const current = handle.store.getState().transcriptWindow;
+      const current = reader.getState().transcriptWindow;
       const spanRange = (span: {
         readonly fromOrdinal: number;
         readonly rowIds: readonly string[];
@@ -3220,7 +3218,7 @@ function WindowedFixtureBody({
       requestOrdinal: (ordinal: number): string => {
         const key = rowIdAt(ordinal);
         if (key === null) throw new Error("Jump ordinal was not indexed");
-        moveJumpHold(handle.store.getState(), ordinal);
+        moveJumpHold(reader.getState(), ordinal);
         setReviewConsumed(true);
         setReviewRequest({
           kind: "message",
@@ -3231,7 +3229,7 @@ function WindowedFixtureBody({
         return key;
       },
       canIssue: (messageId: string) =>
-        handle.store
+        reader
           .getState()
           .messages.some((record) => record.messageId === messageId),
       issue: (messageId: string): void => {
@@ -3296,7 +3294,7 @@ function WindowedFixtureBody({
           (reviewPlacement.current?.resumeSettlement ?? null) !== null,
         indexCommitted: reviewIndexCommitted.current,
         reports: reviewResults.current.slice(),
-        heldOrdinal: handle.store.getState().heldJumpOrdinals[0] ?? null,
+        heldOrdinal: reader.getState().heldJumpOrdinals[0] ?? null,
         readerMoves: readerMovedReports,
         geometry: readGeometry(),
       }),
@@ -3404,7 +3402,7 @@ function WindowedFixtureBody({
       },
       windowState: () => {
         const summary = windowSummary();
-        const store = handle.store.getState();
+        const store = reader.getState();
         return {
           rowCount: summary.rowCount,
           spans: summary.spans,
@@ -3505,7 +3503,7 @@ function WindowedFixtureBody({
         setBlank(true);
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
-            const { rowCount } = handle.store.getState().transcriptWindow;
+            const { rowCount } = reader.getState().transcriptWindow;
             reportVisibleRange({
               fromOrdinal: keepFromOrdinal,
               toOrdinal: rowCount,
@@ -3583,7 +3581,7 @@ function WindowedFixtureBody({
       // What a surface holding a pending jump does: name the ordinal it
       // waits on, so the store plans its hydration, and clear it with `null`.
       holdOrdinal: (ordinal: number | null): void =>
-        moveJumpHold(handle.store.getState(), ordinal),
+        moveJumpHold(reader.getState(), ordinal),
       readerMovedReports: (): number => readerMovedReports,
       reindex: (): void => host.reindex(),
       dropTurn: (turn: number): void => host.dropTurn(turn),
@@ -3606,7 +3604,7 @@ function WindowedFixtureBody({
         };
       },
     });
-  }, [instance.id, view]);
+  }, [instance.id, reader, reportVisibleRange, view]);
 
   const hidden = hideKind !== "none";
   return (
@@ -3664,13 +3662,13 @@ function WindowedFixtureBody({
                     systemOverlayActive={false}
                     scrollRequest={reviewRequest}
                     onScrollRequestSettled={(requestId, outcome) => {
-                      const reader = handle.store.getState();
+                      const current = reader.getState();
                       reviewResults.current.push({
                         requestId,
                         outcome,
-                        heldOrdinal: reader.heldJumpOrdinals[0] ?? null,
+                        heldOrdinal: current.heldJumpOrdinals[0] ?? null,
                       });
-                      moveJumpHold(reader, null);
+                      moveJumpHold(current, null);
                       setReviewRequest((request) =>
                         request?.requestId === requestId ? null : request,
                       );

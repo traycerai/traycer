@@ -120,7 +120,10 @@ export function subagentOwnedBackgroundItemCount(
     while (parentTaskId !== null && !visited.has(parentTaskId)) {
       const parent = itemByTaskId.get(parentTaskId);
       if (parent === undefined) return false;
-      if (parent.blockId === card.id || ownedByBlock(parent)) {
+      const isCard =
+        parent.blockId === card.id &&
+        (card.sourceMessageId === undefined || parent.kind === "subagent");
+      if (isCard || ownedByBlock(parent)) {
         return true;
       }
       visited.add(parentTaskId);
@@ -168,7 +171,9 @@ function needsBlockOwner(
     if (parent.kind === "subagent") return false;
     id = parent.parentTaskId;
   }
-  return false;
+  // A chain of commands can reach a root without naming a worker.
+  // A non-null id here means the chain looped instead.
+  return id === null;
 }
 
 /** A listed parent decides ownership. Without one the bare child id

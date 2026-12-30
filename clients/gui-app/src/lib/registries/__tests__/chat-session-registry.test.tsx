@@ -1,3 +1,4 @@
+import { openingScreenOrdinals } from "@/stores/chats/opening-screen";
 import { turnEvent } from "@/stores/chats/__tests__/range-record-fixtures";
 import { steer } from "@/components/courier/__tests__/courier-webhook-folds-support";
 import { useFirstScreenLoaded } from "@/stores/chats/use-first-screen-loaded";
@@ -1676,8 +1677,8 @@ describe("the production chat stream client factory forwards every probe", () =>
     });
   });
 
-  it.each([1, 9])(
-    "loads %i steer-only owners through the registry before the Focused screen is ready",
+  it.each([1, 9, 60])(
+    "loads %i steer-only owners through the registry with visible Focused rows first",
     async (count) => {
       const fake = new FakeStreamClient(false);
       const switching = count === 1;
@@ -1685,6 +1686,8 @@ describe("the production chat stream client factory forwards every probe", () =>
       const session = await openChat(IDS.chatId, fake);
       const view = session.transcripts;
       if (!view) throw new Error("Expected transcript windows");
+      // In the saved 501-row chat, row 475 was just above the first screen.
+      const start = count === 60 ? 440 : 0;
       const ids = Array.from({ length: count }, (_, i) => "id" + i);
       const base = { ...IDS, hasBinaryPayload: false };
       const empty = {
@@ -1735,7 +1738,14 @@ describe("the production chat stream client factory forwards every probe", () =>
         placement: {
           epoch: 1,
           indexRevision: 2,
-          rows: [{ rowId: "u" + id, ordinal, hidden: false, context: {} }],
+          rows: [
+            {
+              rowId: "u" + id,
+              ordinal: start + ordinal,
+              hidden: false,
+              context: {},
+            },
+          ],
         },
       }));
       const messages = ids.flatMap((id, i) => [
@@ -1758,6 +1768,16 @@ describe("the production chat stream client factory forwards every probe", () =>
         bodyDigest: "trail",
         focusedClass: "none",
       });
+      entries.unshift(
+        ...Array.from({ length: start }, (_, i) => ({
+          rowId: "older-" + i,
+          role: "assistant",
+          createdAt: 0,
+          byteLength: 0,
+          bodyDigest: "older-" + i,
+          focusedClass: "none",
+        })),
+      );
       const store = () => view.storeOf("focused");
       const reads = () =>
         client
@@ -1773,7 +1793,7 @@ describe("the production chat stream client factory forwards every probe", () =>
               ...common,
               rowCount: entries.length,
               tail: {
-                fromOrdinal: 0,
+                fromOrdinal: start,
                 messages,
                 events: [],
                 recordTags: {
@@ -1803,15 +1823,74 @@ describe("the production chat stream client factory forwards every probe", () =>
           },
           null,
         );
-        if (count > 1)
+        if (count === 9)
           store()
             .getState()
             .reportVisibleTranscriptRange({ fromOrdinal: 0, toOrdinal: count });
       });
+      const opening = { savedPlace: null, oldHistory: null };
+      const screen = renderHook(() =>
+        useFirstScreenLoaded(store(), {
+          index: "focused",
+          opening,
+          standing: "current",
+          replaces: false,
+          firstPresentation: true,
+        }),
+      );
+      const windowBefore = store().getState().transcriptWindow;
+      const first =
+        openingScreenOrdinals({
+          window: windowBefore,
+          opening,
+          index: "focused",
+          screenHeightPx: window.innerHeight,
+          exchangePeers: windowBefore.exchangePeers,
+        }) ?? [];
+      const visible = new Set(first.map((at) => "t/" + ids[at - start]));
+      if (count === 60) {
+        expect(screen.result.current).toBe(false);
+        expect(first.length).toBeGreaterThan(8);
+        expect(first).not.toContain(475);
+        vi.useFakeTimers();
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
+      }
       expect(reads()).toHaveLength(Math.min(count, 8));
+      function checkReadAhead(n: number) {
+        if (n + 1 === visible.size) {
+          // No extra round trip for the initial page of held rows.
+          expect(screen.result.current).toBe(true);
+          act(() =>
+            store().getState().reportVisibleTranscriptRange({
+              fromOrdinal: 482,
+              toOrdinal: 500,
+            }),
+          );
+        }
+        if (n === 31) {
+          const window = store().getState().transcriptWindow;
+          expect(window.turnLayout?.rows.some((r) => r.ordinal === 475)).toBe(
+            true,
+          );
+          act(() =>
+            store().getState().reportVisibleTranscriptRange({
+              fromOrdinal: 475,
+              toOrdinal: 493,
+            }),
+          );
+        }
+      }
       const before = client.framesOfKind("loadRange").length;
       for (let n = 0; n < count; n++) {
+        if (count === 60 && n % 8 === 0)
+          act(() => {
+            vi.advanceTimersByTime(100);
+          });
         const req = reads()[n];
+        if (count === 60 && n < visible.size)
+          expect(visible.has(req.turnId)).toBe(true);
         const id = req.turnId.slice(2);
         expect(req.want).toEqual([{ kind: "event", id: "e" + id }]);
         const event = { ...turnEvent("e" + id, id), type: "turn.completed" };
@@ -1837,24 +1916,15 @@ describe("the production chat stream client factory forwards every probe", () =>
             null,
           ),
         );
+        if (count === 60) checkReadAhead(n);
         expect(reads()).toHaveLength(Math.min(count, 9 + n));
       }
       expect(new Set(reads().map((r) => r.turnId))).toEqual(
         new Set(groups.map((g) => g.turnId)),
       );
       expect(view.ready("focused")).toBe(true);
-      const opening = { savedPlace: null, oldHistory: null };
-      expect(
-        renderHook(() =>
-          useFirstScreenLoaded(store(), {
-            index: "focused",
-            opening,
-            standing: "current",
-            replaces: false,
-            firstPresentation: true,
-          }),
-        ).result.current,
-      ).toBe(true);
+      expect(screen.result.current).toBe(true);
+      screen.unmount();
       expect(store().getState().transcriptWindow.turns?.frozen.size).toBe(0);
       expect(client.framesOfKind("loadRange")).toHaveLength(before);
     },

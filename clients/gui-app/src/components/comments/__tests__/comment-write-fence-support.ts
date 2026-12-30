@@ -9,6 +9,7 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import type { EpicEditArtboardResponse } from "@traycer/protocol/host/epic/artboard-edit";
 import type {
+  CommentThreadWire,
   CreateCommentThreadResponse,
   EditCommentResponse,
   ReplyToCommentThreadResponse,
@@ -25,6 +26,8 @@ export interface SentWrite {
 export interface CommentHost {
   readonly client: HostClient<HostRpcRegistry>;
   readonly sent: SentWrite[];
+  /** What it answers when asked for an artifact's threads. */
+  threads: CommentThreadWire[];
   /** While set, replies stay unanswered; answer them through `replies`. */
   holdReplies: boolean;
   readonly replyKeys: readonly (string | null)[];
@@ -98,7 +101,7 @@ export function createCommentHost(): CommentHost {
         edits.push(answer);
         return answer.promise;
       },
-      "epic.listCommentThreads": () => ({ threads: [] }),
+      "epic.listCommentThreads": () => ({ threads: host.threads }),
       "epic.listCollaborators": () => ({
         collaborators: [],
         collaboratorsAvailable: true,
@@ -120,6 +123,7 @@ export function createCommentHost(): CommentHost {
   const host: CommentHost = {
     client,
     sent,
+    threads: [],
     replies,
     holdReplies: false,
     get replyKeys() {

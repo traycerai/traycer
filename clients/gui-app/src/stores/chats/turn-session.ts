@@ -29,6 +29,10 @@ type Opening = Pick<
   "turns" | "liveTurnIds" | "tail" | "openingRows"
 >;
 type Request = ReadTurnFrame | ReleaseTurnFrame;
+type TurnViewport = OrdinalRange & {
+  readonly readAheadFrom?: number | undefined;
+};
+
 interface RangeResult {
   readonly window: TranscriptWindow;
   readonly accepted: ReadonlySet<string>;
@@ -107,7 +111,7 @@ export interface TurnSession {
   ): RangeDeclaration | null;
   plan(
     window: TranscriptWindow,
-    visible: OrdinalRange | null,
+    visible: TurnViewport | null,
     activeTurnId: string | null,
     required: readonly number[],
   ): number | null;
@@ -124,6 +128,67 @@ function intersects(range: OrdinalRange, ordinal: number): boolean {
       (run) => ordinal >= run.fromOrdinal && ordinal < run.toOrdinal,
     );
   return ordinal >= range.fromOrdinal && ordinal < range.toOrdinal;
+}
+
+// A steer-only page carries every message but no decorating events. Once the
+// opening hook has named its screen, finish such owners in the background,
+// nearest first. Earlier planning would fill the eight slots before that hook
+// could name the rows the reader is waiting for.
+function addReadAhead(
+  window: TranscriptWindow,
+  state: TurnReduction,
+  visible: TurnViewport | null,
+  demand: Set<string>,
+) {
+  const ahead: [string, number][] = [];
+  const steers: [string, number][] = [];
+  const start = visible?.fromOrdinal ?? window.rowCount;
+  const from = visible?.readAheadFrom ?? start;
+  for (const id of state.publication.frozen) {
+    if (demand.has(id)) continue;
+    const target = state.targets.get(id);
+    if (!target || target.manifest.state !== "present") continue;
+    const missing = target.missing;
+    if (!missing.length) continue;
+    const { distance, steerOnly, inPage } = readAheadPosition(
+      window,
+      target,
+      from,
+      start,
+    );
+    if (inPage) ahead.push([id, distance]);
+    else if (
+      distance !== Infinity &&
+      steerOnly &&
+      missing.every((ref) => ref.kind === "event")
+    )
+      steers.push([id, distance]);
+  }
+  for (const group of [ahead, steers]) {
+    group.sort((a, b) => a[1] - b[1]);
+    for (const [id] of group) demand.add(id);
+  }
+}
+
+function readAheadPosition(
+  window: TranscriptWindow,
+  selection: TurnSelection,
+  from: number,
+  start: number,
+) {
+  let distance = Infinity;
+  let steerOnly = true;
+  let inPage = false;
+  for (const row of selection.manifest.placement.rows) {
+    if (row.hidden || row.ordinal === null) continue;
+    const at = row.ordinal;
+    const entry = window.skeleton[at];
+    if (entry && entry.rowId !== row.rowId) continue;
+    if (entry?.role !== "user") steerOnly = false;
+    distance = Math.min(distance, Math.abs(start - at));
+    if (at >= from && at < start) inPage = true;
+  }
+  return { distance, steerOnly, inPage };
 }
 
 // Only targets come from this subscription. A held picture can have a
@@ -321,7 +386,7 @@ export function createTurnSession(
   }
   function plan(
     window: TranscriptWindow,
-    visible: OrdinalRange | null,
+    visible: TurnViewport | null,
     activeTurnId: string | null,
     required: readonly number[],
   ): number | null {
@@ -334,6 +399,8 @@ export function createTurnSession(
     const interest = readInterest(window, screen, required, state.targets);
     if (activeTurnId !== null && state.targets.has("t/" + activeTurnId))
       interest.all.add("t/" + activeTurnId);
+    if (visible || required.length)
+      addReadAhead(window, state, visible, interest.all);
     sendReads(reads.plan(state, interest));
     return reads.retryDelayMs;
   }

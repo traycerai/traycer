@@ -12548,15 +12548,17 @@ function buildChatSessionStore(
       return rows === EAGER_TAIL_ROW_COUNT ? EAGER_TAIL_ROW_COUNT / 2 : rows;
     };
 
+    const olderPageRows = (transcript: TranscriptWindow) =>
+      olderReadRows === 0 && owesPageAhead(transcript)
+        ? EAGER_TAIL_ROW_COUNT
+        : olderReadRows;
+
     // The host can truncate at a byte boundary. Keep a speculative page
     // separate so that a long earlier row cannot delay a visible one.
     const planOlderHistory = (
       transcript: TranscriptWindow,
     ): OrdinalRange | null => {
-      const rows =
-        olderReadRows === 0 && owesPageAhead(transcript)
-          ? EAGER_TAIL_ROW_COUNT
-          : olderReadRows;
+      const rows = olderPageRows(transcript);
       if (
         rows === 0 ||
         visibleTranscriptRange === null ||
@@ -12996,9 +12998,27 @@ function buildChatSessionStore(
       required: RequiredOrdinals,
     ) {
       if (!session) return;
+      const transcript = state.transcriptWindow;
+      const visible = visibleTranscriptRange;
+      const rows = olderPageRows(transcript);
       const delay = session.plan(
-        state.transcriptWindow,
-        visibleTranscriptRange,
+        transcript,
+        visible &&
+          !visible.runs &&
+          visible.readAheadFrom === undefined &&
+          rows &&
+          transcript.skeletonComplete &&
+          transcript.turns?.frozen.size
+          ? {
+              ...visible,
+              readAheadFrom: historyPageStart(
+                transcript,
+                visible.fromOrdinal,
+                rows,
+                TRANSCRIPT_RANGE_MAX_BYTES,
+              ),
+            }
+          : visible,
         state.activeTurn?.turnId ?? null,
         required.all,
       );

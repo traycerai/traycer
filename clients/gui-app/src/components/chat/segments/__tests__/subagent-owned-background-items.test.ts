@@ -116,7 +116,14 @@ describe("subagentOwnedBackgroundItemCount", () => {
     }));
     const messages = [{ ...makeMessage(1, "assistant"), segments: cards }];
     const child = command("run", "same", "parent");
-    const parent = command("parent", "b", null);
+    const parent: BackgroundItem = {
+      kind: "subagent",
+      taskId: "parent",
+      blockId: "b",
+      title: "Worker B",
+      parentTaskId: null,
+      scheduledFor: null,
+    };
     const jobs = unambiguousBackgroundItems(messages, [
       parent,
       child,
@@ -135,6 +142,44 @@ describe("subagentOwnedBackgroundItemCount", () => {
       ),
     ).toHaveLength(1);
   });
+
+  it("does not count a command as a second worker sharing its block id", () => {
+    const cards = ["a", "b"].map((id) => ({
+      ...card(id, [textChild("work-" + id, id)]),
+      sourceMessageId: id,
+    }));
+    const jobs = unambiguousBackgroundItems(
+      cards.map((worker, i) => ({
+        ...makeMessage(i, "assistant"),
+        segments: [worker],
+      })),
+      [command("parent", "b", null), command("run", "work-a", "parent")],
+    );
+    expect(
+      cards.map((worker) => subagentOwnedBackgroundItemCount(worker, jobs)),
+    ).toEqual([1, 0]);
+  });
+
+  it("falls back to a sourced child through commands ending at a root but not a cycle", () => {
+    const worker = { ...nestedCard(), sourceMessageId: "record" };
+    const jobs = [
+      command("job", "child-text", "mid"),
+      command("mid", "other", "root"),
+    ];
+    expect(
+      subagentOwnedBackgroundItemCount(worker, [
+        ...jobs,
+        command("root", "outside", null),
+      ]),
+    ).toBe(1);
+    expect(
+      subagentOwnedBackgroundItemCount(worker, [
+        ...jobs,
+        command("root", "outside", "mid"),
+      ]),
+    ).toBe(0);
+  });
+
   it("is zero when there are no items", () => {
     expect(subagentOwnedBackgroundItemCount(nestedCard(), [])).toBe(0);
   });
