@@ -62,7 +62,9 @@ const BUBBLES: ReadonlyArray<Bubble> = [
 ];
 
 async function openSide(page: Page, query: string): Promise<void> {
-  await page.goto(`${fixture("courier-bubble-line-room")}?scene=side${query}`);
+  await page.goto(
+    `${fixture("courier-bubble-line-room")}?scene=side${query}&messageButtons=beside`,
+  );
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
@@ -297,7 +299,7 @@ test.describe("desktop 1280x900", () => {
     page,
   }) => {
     await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=capsule&width=1200`,
+      `${fixture("courier-bubble-line-room")}?scene=capsule&width=1200&messageButtons=beside`,
     );
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
@@ -706,7 +708,9 @@ test.describe("row hover handover, desktop 1280x900", () => {
   test("moving down the empty side across a two-bubble bot turn hands over from Yes to Hi with no gap or overlap", async ({
     page,
   }) => {
-    await page.goto(fixture("courier-bubble-line-room"));
+    await page.goto(
+      `${fixture("courier-bubble-line-room")}?messageButtons=beside`,
+    );
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
     );

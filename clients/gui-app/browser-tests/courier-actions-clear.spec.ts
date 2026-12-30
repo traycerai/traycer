@@ -14,7 +14,7 @@ const FIND_BAR = '[data-testid="tile-find-bar"]';
 async function openRoom(page: Page, height: number): Promise<void> {
   await page.setViewportSize({ width: 1440, height });
   await page.goto(
-    `${fixture("courier-bubble-line-room")}?scene=widths&width=506&font=16`,
+    `${fixture("courier-bubble-line-room")}?scene=widths&width=506&font=16&messageButtons=beside`,
   );
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
@@ -48,7 +48,7 @@ async function openEye(
 ): Promise<Locator> {
   await page.setViewportSize({ width: 1440, height: options.height });
   await page.goto(
-    `${fixture("courier-old-chat-eye")}?history=new&find=1&uneven=120&w=760`,
+    `${fixture("courier-old-chat-eye")}?history=new&find=1&uneven=120&w=760&messageButtons=beside`,
   );
   await page.waitForFunction(() => window.__eyeProbe?.ready === true);
   // The probe is there before the page has drawn the chat.
@@ -491,7 +491,7 @@ test.describe("message actions clear of overlays", () => {
   }) => {
     await page.setViewportSize({ width: 1440, height: 700 });
     await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=capsule&width=506&font=16&react=1`,
+      `${fixture("courier-bubble-line-room")}?scene=capsule&width=506&font=16&react=1&messageButtons=beside`,
     );
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
@@ -532,7 +532,7 @@ test.describe("message actions clear of overlays", () => {
   }) => {
     await page.setViewportSize({ width: 1440, height: 700 });
     await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=widths&width=506&font=20&react=1`,
+      `${fixture("courier-bubble-line-room")}?scene=widths&width=506&font=20&react=1&messageButtons=beside`,
     );
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
@@ -577,7 +577,7 @@ test.describe("message actions clear of overlays", () => {
   }) => {
     await page.setViewportSize({ width: 1440, height: 700 });
     await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=widths&width=506&font=16`,
+      `${fixture("courier-bubble-line-room")}?scene=widths&width=506&font=16&messageButtons=beside`,
     );
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,

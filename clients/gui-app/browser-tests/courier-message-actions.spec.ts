@@ -4,7 +4,7 @@ import { boxOf, groupOf } from "./support/courier-bubble-line.ts";
 
 async function open(page: Page, width: number): Promise<void> {
   await page.goto(
-    `${fixture("courier-bubble-line-room")}?scene=widths&width=${String(width)}`,
+    `${fixture("courier-bubble-line-room")}?scene=widths&width=${String(width)}&messageButtons=beside`,
   );
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
@@ -81,7 +81,7 @@ test.describe("message actions at the right", () => {
     page,
   }) => {
     await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=widths&group=1&width=390`,
+      `${fixture("courier-bubble-line-room")}?scene=widths&group=1&width=390&messageButtons=beside`,
     );
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
@@ -111,7 +111,7 @@ test.describe("message actions at the right", () => {
     page,
   }) => {
     await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=reply&width=390`,
+      `${fixture("courier-bubble-line-room")}?scene=reply&width=390&messageButtons=beside`,
     );
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
@@ -370,7 +370,7 @@ test.describe("message actions at the right", () => {
   }) => {
     await page.setViewportSize({ width: 820, height: 800 });
     await page.goto(
-      `${fixture("courier-old-chat-eye")}?history=new&long=1&w=760`,
+      `${fixture("courier-old-chat-eye")}?history=new&long=1&w=760&messageButtons=beside`,
     );
     await expect(page.getByTestId("chat-tile")).toBeVisible();
     await page.waitForFunction(() => window.__eyeProbe?.ready === true);
@@ -405,7 +405,7 @@ test.describe("message actions at the right", () => {
   }) => {
     await page.setViewportSize({ width: 820, height: 800 });
     await page.goto(
-      `${fixture("courier-old-chat-eye")}?history=new&long=1&w=760`,
+      `${fixture("courier-old-chat-eye")}?history=new&long=1&w=760&messageButtons=beside`,
     );
     await expect(page.getByTestId("chat-tile")).toBeVisible();
     await page.waitForFunction(() => window.__eyeProbe?.ready === true);
@@ -433,7 +433,7 @@ test.describe("message actions at the right", () => {
   }) => {
     await page.setViewportSize({ width: 820, height: 800 });
     await page.goto(
-      `${fixture("courier-old-chat-eye")}?history=new&long=1&thread=1&start=person&w=760`,
+      `${fixture("courier-old-chat-eye")}?history=new&long=1&thread=1&start=person&w=760&messageButtons=beside`,
     );
     await expect(page.getByTestId("chat-tile")).toBeVisible();
     await page.waitForFunction(() => window.__eyeProbe?.ready === true);
@@ -672,7 +672,7 @@ test.describe("message actions at the right", () => {
     }) => {
       await page.setViewportSize({ width: Math.max(width, 820), height: 300 });
       await page.goto(
-        `${fixture("courier-old-chat-eye")}?history=new&uneven=120&w=${String(width)}`,
+        `${fixture("courier-old-chat-eye")}?history=new&uneven=120&w=${String(width)}&messageButtons=beside`,
       );
       await expect(page.getByTestId("chat-tile")).toBeVisible();
       await page.waitForFunction(() => window.__eyeProbe?.ready === true);
@@ -804,7 +804,7 @@ test.describe("message actions at the right", () => {
     for (const width of [1200, 800]) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(
-        `${fixture("courier-old-chat-eye")}?history=new&long=1&ahead=20&activity=restored&distance=40&w=${String(width)}`,
+        `${fixture("courier-old-chat-eye")}?history=new&long=1&ahead=20&activity=restored&distance=40&w=${String(width)}&messageButtons=beside`,
       );
       await page.waitForFunction(() => window.__eyeProbe?.ready === true);
       const person = page.getByText("Priya Shah");
@@ -934,7 +934,7 @@ test.describe("message actions at the right", () => {
     }) => {
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.goto(
-        `${fixture("courier-bubble-line-room")}?scene=widths&width=1400&font=16`,
+        `${fixture("courier-bubble-line-room")}?scene=widths&width=1400&font=16&messageButtons=beside`,
       );
       await page.waitForFunction(
         () => window.__courierBubbleLineRoom?.ready === true,
@@ -1173,7 +1173,9 @@ test.describe("message actions at the right", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1000, height: 800 });
-    await page.goto(`${fixture("courier-turn-minimap")}?long=1&side=left`);
+    await page.goto(
+      `${fixture("courier-turn-minimap")}?long=1&side=left&messageButtons=beside`,
+    );
     await expect(page.getByTestId("chat-turn-minimap")).toBeVisible();
     const bubble = page.locator("[data-courier-bubble-box]").last();
     await bubble.hover();
@@ -1205,7 +1207,7 @@ test.describe("message actions at the right", () => {
   }) => {
     await page.setViewportSize({ width: 1280, height: 220 });
     await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=side&group=1&width=239&react=1`,
+      `${fixture("courier-bubble-line-room")}?scene=side&group=1&width=239&react=1&messageButtons=beside`,
     );
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,
@@ -1355,7 +1357,7 @@ test.describe("message actions at the right", () => {
     page,
   }) => {
     await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=widths&group=1&width=390`,
+      `${fixture("courier-bubble-line-room")}?scene=widths&group=1&width=390&messageButtons=beside`,
     );
     await page.waitForFunction(
       () => window.__courierBubbleLineRoom?.ready === true,

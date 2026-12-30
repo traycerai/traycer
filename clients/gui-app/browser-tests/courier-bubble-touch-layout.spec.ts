@@ -4,7 +4,7 @@ import { capsuleOf, groupOf } from "./support/courier-bubble-line.ts";
 
 async function openWidths(page: Page, width: number): Promise<void> {
   await page.goto(
-    `${fixture("courier-bubble-line-room")}?scene=widths&width=${String(width)}`,
+    `${fixture("courier-bubble-line-room")}?scene=widths&width=${String(width)}&messageButtons=beside`,
   );
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,

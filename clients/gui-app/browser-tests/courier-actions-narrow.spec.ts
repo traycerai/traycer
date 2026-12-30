@@ -11,7 +11,7 @@ async function open(
 ): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(
-    `${fixture("courier-bubble-line-room")}?scene=${scene}&width=${String(width)}&font=16`,
+    `${fixture("courier-bubble-line-room")}?scene=${scene}&width=${String(width)}&font=16&messageButtons=beside`,
     { waitUntil: "commit" },
   );
   await page.waitForFunction(
@@ -266,7 +266,7 @@ test("a short own message's date lies inside its bubble in a very narrow split a
   await page.setViewportSize({ width: 1440, height: 900 });
   for (const width of [240, 250]) {
     await page.goto(
-      `${fixture("courier-bubble-line-room")}?scene=side&width=${String(width)}&font=20`,
+      `${fixture("courier-bubble-line-room")}?scene=side&width=${String(width)}&font=20&messageButtons=beside`,
       { waitUntil: "commit" },
     );
     await page.waitForFunction(
