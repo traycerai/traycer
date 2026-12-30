@@ -1274,6 +1274,55 @@ test.describe("the box's label", () => {
     await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
   });
 
+  interface SubjectWindow extends Window {
+    __subjects?: (string | null)[];
+  }
+
+  // The press scrolls to the element, which takes what the page saw of it. Its
+  // list still shuts it in, and it is to be said cut off again.
+  test("says again that an element is cut off, which the press on its line could not bring back", async ({
+    page,
+  }) => {
+    await installPollHold(page);
+    await commentOnName(page, "");
+    await listName(page, 100);
+    await board(page, "A")
+      .locator("[data-list]")
+      .evaluate((list: HTMLElement) => {
+        list.style.height = "0px";
+      });
+    await expect.poll(() => lineSays(commentBox(page))).toEqual(NOT_SHOWN);
+    const answers = await recordPlaceAnswers(page, board(page, "A"));
+    const reports = await recordPageReports(page);
+    await holdPolls(page, true);
+    // Every change of what the box says became of its element, painted or not.
+    await commentBox(page).evaluate((box) => {
+      const said = [box.getAttribute("data-subject")];
+      new MutationObserver(() => {
+        const now = box.getAttribute("data-subject");
+        if (now !== said.at(-1)) said.push(now);
+      }).observe(box, { attributeFilter: ["data-subject"] });
+      Object.assign(window, { __subjects: said });
+    });
+
+    await label(page).click();
+
+    // Off at the press's answer, and on again at the page's next word.
+    await expect
+      .poll(() =>
+        page.evaluate(() => (window as SubjectWindow).__subjects ?? []),
+      )
+      .toEqual(["not-shown", null, "not-shown"]);
+    expect(
+      (await answers())
+        .filter(
+          ({ method }) => method === "traycer/canvas/keep-element-in-view",
+        )
+        .map(({ cutOff }) => cutOff),
+    ).toEqual([false]);
+    expect((await reports()).map(({ kind }) => kind)).toEqual(["sight"]);
+  });
+
   test("keeps its board's page watching as the board goes off show and back", async ({
     page,
   }) => {

@@ -18,6 +18,7 @@ import {
   type CanvasElementPlace,
   type CanvasElement,
   type CanvasElementLocator,
+  type CanvasElementName,
   type CanvasImageState,
   type CanvasMode,
   type CanvasPageActivity,
@@ -723,23 +724,35 @@ export class SandboxBridgeHost {
     );
   }
 
-  /**
-   * `null` where the page gives no answer, which says nothing of the element.
-   * With `watchesSight` the page also watches, of the one element last asked
-   * about that way, whether any of it is to be seen, and reports a change of that
-   * as `sight`.
-   */
+  /** `null` where the page gives no answer, which says nothing of the element. */
   elementPlace(
     locator: CanvasElementLocator,
-    { watchesSight }: { readonly watchesSight: boolean },
   ): Promise<CanvasElementPlace | null> {
-    return this.canvasRequest("element-box", { ...locator, watchesSight }).then(
-      parseElementPlace,
-    );
+    return this.canvasRequest("element-box", locator).then(parseElementPlace);
   }
 
-  stopWatchingSight(): Promise<void> {
-    return this.canvasRequest("stop-watching-sight", {}).then(() => undefined);
+  /**
+   * As `elementPlace`, and the page watches from then on whether any of the
+   * element is to be seen, and reports a change of that as `sight`. It does so of
+   * one element, the last asked for, until `stopWatchingSight`.
+   */
+  watchElementPlace(
+    name: CanvasElementName,
+  ): Promise<CanvasElementPlace | null> {
+    return this.canvasRequest("element-box", {
+      ...name,
+      watchesSight: true,
+    }).then(parseElementPlace);
+  }
+
+  /** Wants no answer, so it goes out also while the page owes every one it may. */
+  stopWatchingSight(): void {
+    if (!this.canvasEnabled()) return;
+    this.post({
+      jsonrpc: "2.0",
+      method: "traycer/canvas/stop-watching-sight",
+      params: { nonce: this.options.document.nonce },
+    });
   }
 
   revealElement(locator: CanvasElementLocator): Promise<boolean> {

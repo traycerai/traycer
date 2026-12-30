@@ -115,7 +115,7 @@ function element(marker: number): CanvasElement {
 
 interface LoadedPage {
   readonly bridge: SandboxBridgeHost;
-  readonly elementPlace: MockInstance<SandboxBridgeHost["elementPlace"]>;
+  readonly elementPlace: MockInstance<SandboxBridgeHost["watchElementPlace"]>;
 }
 
 /** A real bridge whose page answers what these cases ask of it. */
@@ -127,7 +127,7 @@ function page(picked: CanvasElement): LoadedPage {
   vi.spyOn(bridge, "stampTid").mockResolvedValue(false);
   vi.spyOn(bridge, "status", "get").mockReturnValue("ready");
   const elementPlace = vi
-    .spyOn(bridge, "elementPlace")
+    .spyOn(bridge, "watchElementPlace")
     .mockResolvedValue(placeInView(picked.box));
   return { bridge, elementPlace };
 }
@@ -346,12 +346,7 @@ describe("a canvas comment whose page is told of as it is saved", () => {
     });
     const asked = () => shown[0].elementPlace.mock.calls;
 
-    await waitFor(() =>
-      expect(asked().at(-1)).toEqual([
-        { tid: "written-1" },
-        { watchesSight: true },
-      ]),
-    );
+    await waitFor(() => expect(asked().at(-1)).toEqual([{ tid: "written-1" }]));
     expect(box().dataset.subject).toBeUndefined();
   });
 

@@ -1394,14 +1394,22 @@ interface RewriteWindow extends Window {
 
 /**
  * Has a script write the element with `tid` anew `times` over, under the same id
- * and as it was, and the app measure each new one. Answers how often the page
- * said its layout had changed meanwhile, and how often the comment's line asked
- * after the element.
+ * and as it was, and the app measure each new one. Each is left to be drawn
+ * after `waitsFor` has asked after it, the comment's line where one is open.
+ * Answers how often the page said its layout had changed meanwhile, and how
+ * often the line asked after the element.
  */
 async function rewriteElement(
   page: Page,
-  tid: string,
-  times: number,
+  {
+    tid,
+    times,
+    waitsFor,
+  }: {
+    readonly tid: string;
+    readonly times: number;
+    readonly waitsFor: "line" | "any";
+  },
 ): Promise<{ readonly layouts: number; readonly askedByLine: number }> {
   await page.evaluate(() => {
     const rewrites = { layouts: 0, isDone: false };
@@ -1426,7 +1434,7 @@ async function rewriteElement(
   const askedByLine = await pageFrame(page)
     .locator("html")
     .evaluate(
-      async (_, [id, count]) => {
+      async (_, [id, count, asker]) => {
         let byLine = 0;
         let heard = (): void => undefined;
         window.addEventListener(
@@ -1443,8 +1451,9 @@ async function rewriteElement(
             const { method, params } = event.data ?? {};
             if (method !== "traycer/canvas/element-box" || params?.tid !== id)
               return;
-            if (params.watchesSight === true) byLine += 1;
-            heard();
+            const isLine = params.watchesSight === true;
+            if (isLine) byLine += 1;
+            if (isLine || asker === "any") heard();
           },
         );
         // Long enough for what the browser sees of an element to be said.
@@ -1467,7 +1476,7 @@ async function rewriteElement(
         window.parent.postMessage({ rewrite: "done" }, "*");
         return byLine;
       },
-      [tid, times] as const,
+      [tid, times, waitsFor] as const,
     );
   await page.waitForFunction(
     () => (window as RewriteWindow).__rewrites?.isDone === true,
@@ -1490,7 +1499,11 @@ test("has a page say nothing of its layout as an element with a saved comment is
   await pressComments(page, true);
   await expect(page.locator("[data-comment-pin]").first()).toBeVisible();
 
-  const { layouts } = await rewriteElement(page, "top", REWRITES);
+  const { layouts } = await rewriteElement(page, {
+    tid: "top",
+    times: REWRITES,
+    waitsFor: "any",
+  });
 
   expect(layouts).toBe(0);
 });
@@ -1500,7 +1513,11 @@ test("has a page say nothing of its layout as the element of an open comment is 
 }) => {
   await commentOn(page, "#top");
 
-  const { layouts, askedByLine } = await rewriteElement(page, "top", REWRITES);
+  const { layouts, askedByLine } = await rewriteElement(page, {
+    tid: "top",
+    times: REWRITES,
+    waitsFor: "line",
+  });
 
   expect(layouts).toBe(0);
   expect(askedByLine).toBeGreaterThanOrEqual(REWRITES);
@@ -1535,7 +1552,7 @@ test("goes on saying out of view of a row written anew where it was, and its pag
   const answers = await recordPlaceAnswers(page, pageFrame(page));
   const notices = await recordNotices(page);
 
-  await rewriteElement(page, "top", 12);
+  await rewriteElement(page, { tid: "top", times: 12, waitsFor: "line" });
 
   expect(await reports()).toEqual([]);
   const answered = await answersToLine(answers);
@@ -1544,29 +1561,127 @@ test("goes on saying out of view of a row written anew where it was, and its pag
   expect([...new Set(await notices())]).toEqual(["Out of view"]);
 });
 
-test("drops the notice of a row written anew where it is seen, told so once by its page", async ({
-  page,
-}) => {
-  await commentOutOfList(page);
-  const reports = await recordPageReports(page);
-
+/**
+ * Has the script of a page write the row in the list anew, where it is seen, and
+ * then again at every picture if `everyPicture`.
+ */
+async function writeInView(
+  page: Page,
+  { everyPicture }: { readonly everyPicture: boolean },
+): Promise<void> {
   await pageFrame(page)
     .locator("[data-list]")
-    .evaluate((list: HTMLElement) => {
+    .evaluate((list: HTMLElement, isRedrawn) => {
       // Or the list would scroll to keep what it shows where it is.
       list.style.overflowAnchor = "none";
-      const row = list.querySelector("#top");
-      row?.replaceWith(row.cloneNode(true));
+      const write = (): void => {
+        const row = list.querySelector("#top");
+        row?.replaceWith(row.cloneNode(true));
+      };
+      write();
       const seen = list.querySelector<HTMLElement>("#top");
       if (seen !== null) seen.style.marginTop = "60px";
+      window.parent.postMessage({ mark: true }, "*");
+      if (!isRedrawn) return;
+      const drawAgain = (): void => {
+        write();
+        requestAnimationFrame(drawAgain);
+      };
+      requestAnimationFrame(drawAgain);
+    }, everyPicture);
+}
+
+// The page sees the new row once the line has asked after it, so until then the
+// line goes on saying what it said of the old one.
+// A second question can reach the page before its browser has drawn the new row,
+// as while the window's edge is dragged.
+test("goes on saying out of view of a row written anew, asked about twice before the page has drawn it", async ({
+  page,
+}) => {
+  await installPollHold(page);
+  await commentOutOfList(page);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  await holdPolls(page, true);
+  const reports = await recordPageReports(page);
+  const notices = await recordNotices(page);
+  await pageFrame(page)
+    .locator("#top")
+    .evaluate((row) => {
+      row.replaceWith(row.cloneNode(true));
     });
 
-  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
-  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  // Two moves of the app within one picture.
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("resize"));
+    window.dispatchEvent(new Event("resize"));
+  });
+
   await expect
     .poll(async () => (await answersToLine(answers)).length)
     .toBeGreaterThanOrEqual(2);
-  expect((await reports()).map(({ kind }) => kind)).toEqual(["sight"]);
+  await painted(page);
+  await painted(page);
+  expect(await reports()).toEqual([]);
+  expect(
+    (await answersToLine(answers)).filter(({ cutOff }) => !cutOff),
+  ).toEqual([]);
+  expect([...new Set(await notices())]).toEqual(["Out of view"]);
+});
+
+test("drops the notice of a row written anew where it is seen, once its page has been asked and has seen it", async ({
+  page,
+}) => {
+  await installPollHold(page);
+  await commentOutOfList(page);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  await holdPolls(page, true);
+  const reports = await recordPageReports(page);
+  const kinds = async () => (await reports()).map(({ kind }) => kind);
+  await writeInView(page, { everyPicture: false });
+  await painted(page);
+  await painted(page);
+  expect(await kinds()).toEqual(["mark"]);
+
+  // One question, as a resize of the app brings.
+  await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+  expect(await kinds()).toEqual(["mark", "sight"]);
+  const [mark, sight] = await reports();
+  expect(
+    (await answersToLine(answers))
+      .filter(({ at }) => at > mark.at && at < sight.at)
+      .map(({ cutOff }) => cutOff),
+  ).toEqual([true]);
+});
+
+// A list can draw its rows anew at every picture, so that the browser never gets
+// to see one of them.
+test("stops saying out of view of a row in view that its list draws anew at every picture", async ({
+  page,
+}) => {
+  await commentOutOfList(page);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  const reports = await recordPageReports(page);
+
+  await writeInView(page, { everyPicture: true });
+
+  const since = async (): Promise<readonly PlaceAnswer[]> => {
+    const [mark] = await reports();
+    return (await answersToLine(answers)).filter(({ at }) => at > mark.at);
+  };
+  await expect
+    .poll(async () => (await since()).length)
+    .toBeGreaterThanOrEqual(4);
+  // The first can still have the old row's answer.
+  expect((await since()).slice(1).filter(({ cutOff }) => cutOff)).toEqual([]);
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+  const notices = await recordNotices(page);
+  const asked = (await since()).length;
+  await expect
+    .poll(async () => (await since()).length)
+    .toBeGreaterThanOrEqual(asked + 2);
+  expect((await notices()).filter((notice) => notice !== "")).toEqual([]);
 });
 
 /** A comment on `#top`, then made the second row of a list that shows both. */

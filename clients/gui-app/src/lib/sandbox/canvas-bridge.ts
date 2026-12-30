@@ -40,9 +40,12 @@ export interface CanvasPageError {
   readonly message: string;
   readonly stack: string | null;
 }
-export type CanvasElementLocator =
+/** What names one element, wherever the page's own scripts put it. */
+export type CanvasElementName =
   | { readonly marker: number }
-  | { readonly tid: string }
+  | { readonly tid: string };
+export type CanvasElementLocator =
+  | CanvasElementName
   | { readonly selector: string };
 export type CanvasMode = "edit" | "play";
 

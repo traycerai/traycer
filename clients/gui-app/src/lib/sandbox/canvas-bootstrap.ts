@@ -146,9 +146,19 @@ export function canvasBootstrap(
     readonly element: Element;
     /** What the browser looks at. */
     readonly boxed: Element;
+    /** The answer the app has. */
     readonly isCutOff: boolean;
+    /**
+     * What speaks for it: that the browser has seen `boxed`, or had seen the
+     * element whose place that took, or nothing.
+     */
+    readonly basis: "seen" | "carried" | "none";
   }
   let sight: WatchedSight | null = null;
+  // The answer stands until the browser has seen the next element, but only for
+  // one: a list drawn anew at each picture never lets it see any.
+  const carriedFrom = (before: WatchedSight | null): "carried" | "none" =>
+    before?.basis === "seen" ? "carried" : "none";
   const watchSight = (next: WatchedSight | null): WatchedSight | null => {
     // What was seen before can still be on its way.
     sightObserver.disconnect();
@@ -160,15 +170,25 @@ export function canvasBootstrap(
   const sightObserver = new IntersectionObserver(
     (entries) => {
       if (sight === null) return;
-      // A script can have put another element there since, also by giving this
-      // one another id. What was seen is not of that one, which is watched now.
-      const { boxed, locator } = sight;
-      const named = watchNamed(locate(locator), locator);
-      if (named?.boxed !== boxed) return;
+      const element = locate(sight.locator);
+      const boxed = element === null ? null : sightBoxOf(element);
+      if (element === null || boxed === null) {
+        watchSight(null);
+        return;
+      }
+      if (boxed !== sight.boxed) {
+        // A script has put another element there since, or has given this one
+        // another id. What was seen is not of that one, which is watched now. But
+        // not on and on in a list drawn anew at each picture: there the app's
+        // next question starts it again.
+        if (sight.basis !== "none")
+          watchSight({ ...sight, element, boxed, basis: carriedFrom(sight) });
+        return;
+      }
       const isCutOff = entries.at(-1)?.intersectionRatio === 0;
-      if (isCutOff === named.isCutOff) return;
-      sight = { ...named, isCutOff };
-      notify("traycer/canvas/sight", {});
+      const isNews = isCutOff !== sight.isCutOff;
+      sight = { ...sight, isCutOff, basis: "seen" };
+      if (isNews) notify("traycer/canvas/sight", {});
     },
     // The second threshold tells an element that only touches the edge from one
     // with some of it in view.
@@ -191,15 +211,13 @@ export function canvasBootstrap(
   ): WatchedSight | null => {
     const boxed = element === null ? null : sightBoxOf(element);
     if (element === null || boxed === null) return watchSight(null);
+    const locator = { tid: params.tid, marker: params.marker };
     const before = watchedSightOf(element, params);
-    const now = {
-      locator: { tid: params.tid, marker: params.marker },
-      element,
-      boxed,
-      // The answer stands until the browser has seen a new one.
-      isCutOff: before?.isCutOff === true,
-    };
-    if (before?.boxed !== boxed) return watchSight(now);
+    const isSame = before?.boxed === boxed;
+    const basis = isSame ? before.basis : carriedFrom(before);
+    const isCutOff = basis !== "none" && before?.isCutOff === true;
+    const now = { locator, element, boxed, isCutOff, basis };
+    if (!isSame) return watchSight(now);
     sight = now;
     return now;
   };
@@ -710,7 +728,8 @@ export function canvasBootstrap(
     params: Record<string, unknown>,
   ): void => {
     const watched = watchedSightOf(element, params);
-    if (watched !== null) watchSight({ ...watched, isCutOff: false });
+    if (watched !== null)
+      watchSight({ ...watched, isCutOff: false, basis: "none" });
   };
   const revealElement = (params: Record<string, unknown>) => {
     const element = locate(params);
@@ -1311,10 +1330,6 @@ export function canvasBootstrap(
     "traycer/canvas/text-range-rect": textRangeRect,
     "traycer/canvas/passage-box": passageBox,
     "traycer/canvas/element-box": placeOf,
-    "traycer/canvas/stop-watching-sight": () => {
-      watchSight(null);
-      return {};
-    },
     "traycer/canvas/reveal-element": revealElement,
     "traycer/canvas/keep-element-in-view": keepElementInView,
     "traycer/canvas/stamp-tid": stampTid,
@@ -1356,10 +1371,12 @@ export function canvasBootstrap(
       !record(data) ||
       data.jsonrpc !== "2.0" ||
       !record(data.params) ||
-      data.params.nonce !== config.nonce ||
-      (typeof data.id !== "string" && typeof data.id !== "number")
+      data.params.nonce !== config.nonce
     )
       return;
+    // It wants no answer, and comes without an id for one.
+    if (data.method === "traycer/canvas/stop-watching-sight") watchSight(null);
+    if (typeof data.id !== "string" && typeof data.id !== "number") return;
     const result = answer(data.method, data.params);
     if (result !== null)
       host.postMessage(

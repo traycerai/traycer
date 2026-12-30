@@ -392,9 +392,9 @@ describe("the outline of a comment being written, with a thread or an attached c
     const surface = await mountSurface();
     const { host, events, source, shaBefore } = surface;
     vi.spyOn(host, "status", "get").mockReturnValue("ready");
-    vi.spyOn(host, "elementPlace").mockResolvedValue(
-      placeInView(canvasElement({}).box),
-    );
+    const place = placeInView(canvasElement({}).box);
+    vi.spyOn(host, "elementPlace").mockResolvedValue(place);
+    vi.spyOn(host, "watchElementPlace").mockResolvedValue(place);
     vi.spyOn(host, "revealElement").mockResolvedValue(true);
     act(() => {
       events().onStatus(BOARD, "ready");

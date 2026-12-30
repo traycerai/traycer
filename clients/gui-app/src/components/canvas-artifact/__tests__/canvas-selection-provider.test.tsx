@@ -1809,7 +1809,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
     ): Promise<void> {
       vi.spyOn(provider.host, "status", "get").mockReturnValue("ready");
       const measure = vi
-        .spyOn(provider.host, "elementPlace")
+        .spyOn(provider.host, "watchElementPlace")
         .mockResolvedValue(place);
       act(() => {
         provider.events().onBridge(BOARD, null);
@@ -1883,7 +1883,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
       vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
       const measure = vi
-        .spyOn(first.host, "elementPlace")
+        .spyOn(first.host, "watchElementPlace")
         .mockResolvedValue(placeInView(commented.box));
       // No outline is on, as after Escape, as the reader picks.
       act(() => useCanvasSelectionStore.getState().clear());
@@ -1951,7 +1951,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       const { first } = await writingOnElement(element("div.a"));
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
-      vi.spyOn(first.host, "elementPlace").mockResolvedValue(
+      vi.spyOn(first.host, "watchElementPlace").mockResolvedValue(
         placeInView(element("div.a").box),
       );
       serveChangedPage(first);
@@ -2003,7 +2003,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       async ({ by, after }) => {
         const { first, draftId } = await writingOnElement(element("div.a"));
         vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
-        vi.spyOn(first.host, "elementPlace").mockResolvedValue(
+        vi.spyOn(first.host, "watchElementPlace").mockResolvedValue(
           placeInView(element("div.a").box),
         );
         act(() =>
@@ -2033,7 +2033,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       first.unmount();
       const again = mountProviderInTile("tile-first");
       vi.spyOn(again.host, "status", "get").mockReturnValue("ready");
-      vi.spyOn(again.host, "elementPlace").mockResolvedValue(
+      vi.spyOn(again.host, "watchElementPlace").mockResolvedValue(
         placeInView(element("div.a").box),
       );
       readyToComment(again);
@@ -2075,7 +2075,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       );
       vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
       const answers: ((place: CanvasElementPlace) => void)[] = [];
-      vi.spyOn(first.host, "elementPlace").mockImplementation(
+      vi.spyOn(first.host, "watchElementPlace").mockImplementation(
         () => new Promise((resolve) => answers.push(resolve)),
       );
       await pickIn(first, element("div.a"));

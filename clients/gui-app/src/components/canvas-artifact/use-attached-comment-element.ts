@@ -176,7 +176,7 @@ export function useAttachedCommentElement({
       );
       if (locator === null) return CHANGED;
       const [box, element] = await Promise.all([
-        bridge.elementPlace(locator, { watchesSight: false }),
+        bridge.elementPlace(locator),
         bridge.describeElement(locator),
       ]);
       if (
@@ -224,7 +224,7 @@ export function useAttachedCommentElement({
       useCanvasSelectionStore.getState().select(found.selection);
       selected.current = useCanvasSelectionStore.getState().generation;
     };
-    return measureOnLayout(bridge, async (isWanted) => {
+    return measureOnLayout(bridge, ["layout"], async (isWanted) => {
       const found = await find();
       if (!isWanted() || !isPageOnShow()) return;
       if (typeof found === "string") {

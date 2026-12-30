@@ -143,7 +143,7 @@ export function useCommentedInPage({
     // Asked again, the same page goes on from the answer it gave last. So this is
     // only for a page that is asked no more.
     const releasePage = (): void => {
-      void watching?.stopWatchingSight();
+      watching?.stopWatchingSight();
       watching = null;
     };
     const askPage = (): void => {
@@ -202,19 +202,9 @@ export function useCommentedInPage({
         if (!hasActed()) shown();
       };
       watching = bridge;
-      const askPlace = (isWanted: () => boolean): Promise<void> =>
-        measure(
-          () => bridge.elementPlace(locator, { watchesSight: true }),
-          isWanted,
-        );
-      const stopMeasuring = measureOnLayout(bridge, askPlace);
-      const stopHearing = bridge.onPageActivity((activity) => {
-        if (activity.kind === "sight") void askPlace(() => asked === now);
-      });
-      stopAsking = () => {
-        stopMeasuring();
-        stopHearing();
-      };
+      stopAsking = measureOnLayout(bridge, ["layout", "sight"], (isWanted) =>
+        measure(() => bridge.watchElementPlace(locator), isWanted),
+      );
       revealing.current = async () => {
         await measure(
           () => bridge.keepElementInView(locator),

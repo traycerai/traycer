@@ -690,6 +690,13 @@ describe("the canvas bootstrap in a running page", () => {
 
     const watched = { tid: "hero", watchesSight: true };
 
+    /** As a list that draws its rows anew does. */
+    function writeAnew(row: Element): Element {
+      const anew = row.cloneNode(true) as Element;
+      row.replaceWith(anew);
+      return anew;
+    }
+
     function sights(page: Page): number {
       return page
         .canvasPosts()
@@ -759,6 +766,23 @@ describe("the canvas bootstrap in a running page", () => {
       },
     );
 
+    it("stops watching, and forgets its answer, at a word that wants no answer", () => {
+      const { page, first } = twoParagraphs();
+      answer(page, watched);
+      page.see(first, 0);
+      const posted = page.canvasPosts().length;
+
+      page.deliver({
+        jsonrpc: "2.0",
+        method: "traycer/canvas/stop-watching-sight",
+        params: { nonce: NONCE },
+      });
+
+      expect(page.watched()).toEqual([]);
+      expect(page.canvasPosts()).toHaveLength(posted);
+      expect(answer(page, watched)).toBe(false);
+    });
+
     it("keeps its answer for the same element asked after by its id once it has one", () => {
       const page = runCanvasPage(`<p>one</p>`);
       loaded(page);
@@ -782,13 +806,103 @@ describe("the canvas bootstrap in a running page", () => {
       const { page, first } = twoParagraphs();
       answer(page, watched);
       page.see(first, 0);
-      const anew = first.cloneNode(true) as Element;
-      first.replaceWith(anew);
+      const anew = writeAnew(first);
 
       expect(answer(page, watched)).toBe(true);
       page.see(anew, 0);
       expect(sights(page)).toBe(1);
     });
+
+    // A question can come before the browser has drawn the new element.
+    it("keeps its answer while asked again about a new element the browser has not seen", () => {
+      const { page, first } = twoParagraphs();
+      answer(page, watched);
+      page.see(first, 0);
+      const anew = writeAnew(first);
+      expect(answer(page, watched)).toBe(true);
+
+      expect(answer(page, watched)).toBe(true);
+
+      page.see(anew, 0);
+      expect(sights(page)).toBe(1);
+    });
+
+    it("carries its answer on once only, to rows written anew with none of them seen", () => {
+      const { page, first } = twoParagraphs();
+      answer(page, watched);
+      page.see(first, 0);
+      const second = writeAnew(first);
+      expect(answer(page, watched)).toBe(true);
+      const third = writeAnew(second);
+
+      expect(answer(page, watched)).toBe(false);
+
+      const fourth = writeAnew(third);
+      expect(answer(page, watched)).toBe(false);
+      // Until the browser sees one, and says it is cut off.
+      page.see(fourth, 0);
+      expect(sights(page)).toBe(2);
+      expect(answer(page, watched)).toBe(true);
+    });
+
+    /** Rows written anew look alike, so the one watched is told by identity. */
+    function expectWatched(page: Page, row: Element): void {
+      expect(page.watched()).toHaveLength(1);
+      expect(page.watched()[0]).toBe(row);
+    }
+
+    /**
+     * The line has been told that `first` is cut off, and the page has taken up
+     * two elements written in its place since, each at a sample of the one
+     * before, which it refused.
+     */
+    function takenUpTwice() {
+      const { page, first } = twoParagraphs();
+      answer(page, watched);
+      page.see(first, 0);
+      const second = writeAnew(first);
+      page.see(first, 1);
+      expectWatched(page, second);
+      const third = writeAnew(second);
+      page.see(second, 0);
+      expectWatched(page, third);
+      return { page, third };
+    }
+
+    // In a list drawn anew at each picture, taking up the new element at each
+    // sample would have the browser at it for as long as the list draws.
+    it("takes up no further element unasked once nothing speaks for its answer", () => {
+      const { page, third } = takenUpTwice();
+      const fourth = writeAnew(third);
+
+      page.see(third, 0);
+      expectWatched(page, third);
+
+      answer(page, watched);
+      expectWatched(page, fourth);
+    });
+
+    it("says nothing is cut off of the second element it took up unasked", () => {
+      const { page } = takenUpTwice();
+
+      expect(answer(page, watched)).toBe(false);
+    });
+
+    // The app's answer is still "cut off", which the browser can yet deny.
+    it.each([
+      { seen: "in view", ratio: 1, told: 1, says: "one sight" },
+      { seen: "cut off", ratio: 0, told: 0, says: "no sight" },
+    ])(
+      "tells $says of the second element it took up unasked, seen $seen",
+      ({ ratio, told }) => {
+        const { page, third } = takenUpTwice();
+        const before = sights(page);
+
+        page.see(third, ratio);
+
+        expect(sights(page)).toBe(before + told);
+      },
+    );
   });
 
   // What a drawing shows beyond its own box can be in view while the box is not.

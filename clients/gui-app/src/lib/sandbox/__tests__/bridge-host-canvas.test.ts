@@ -552,6 +552,28 @@ describe("canvas requests", () => {
     expect(canvasRequests(harness)).toHaveLength(32);
   });
 
+  it("tells a page to stop watching while it owes every answer it may", () => {
+    const harness = createHarness({ canvas: true, ready: true });
+    for (let index = 0; index < 32; index += 1) {
+      void harness.host.elementBox({ marker: index });
+    }
+
+    harness.host.stopWatchingSight();
+
+    expect(canvasRequests(harness).slice(32)).toEqual([
+      notification("traycer/canvas/stop-watching-sight", { nonce: NONCE }),
+    ]);
+    // A watch asked for once there is room reaches the page after the stop.
+    harness.host.receive(
+      respond(canvasRequests(harness)[0], { box: BOX, nonce: NONCE }),
+    );
+    void harness.host.watchElementPlace({ tid: "row" });
+    expect(canvasRequests(harness).slice(32)).toMatchObject([
+      { method: "traycer/canvas/stop-watching-sight" },
+      { method: "traycer/canvas/element-box" },
+    ]);
+  });
+
   it("settles every request in flight when the host is disposed", async () => {
     const harness = createHarness({ canvas: true, ready: true });
     const box = harness.host.elementBox({ marker: 1 });

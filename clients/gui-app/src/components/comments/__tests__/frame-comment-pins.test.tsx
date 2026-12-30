@@ -468,13 +468,14 @@ describe("<FrameCommentPins />", () => {
     const heard: string[] = [];
     bridge.onPageActivity(({ kind }) => heard.push(kind));
 
-    act(() => {
+    await act(async () => {
       bridge.receive({
         jsonrpc: "2.0",
         method: "traycer/canvas/sight",
         params: { nonce: "n" },
       });
-      vi.advanceTimersToNextFrame();
+      // Past the frame the report is told in, and short of the next poll.
+      await vi.advanceTimersByTimeAsync(20);
     });
 
     expect(heard).toEqual(["sight"]);
