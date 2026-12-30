@@ -1,3 +1,4 @@
+import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import type { SandboxStartObservation } from "./sandbox-start-observation";
 import { directoryStep } from "@/lib/host/directory-timing";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -45,6 +46,7 @@ export class NewSandboxStart {
   private readonly createdAt: number;
   private readyAt: number | undefined;
   private checkedDirectory = false;
+  private early: "unused" | "pending" | "settled" = "unused";
   private lastGate: DialGate | "none" = "none";
   readonly timing: StartTiming = { settingsChecks: [] };
   private readonly now: () => number;
@@ -53,6 +55,7 @@ export class NewSandboxStart {
     now: () => number,
     createdAt: number,
     readonly observation: SandboxStartObservation,
+    private readonly earlyAllowed: () => boolean,
   ) {
     this.timing.observation = observation.data;
     this.timing.directory = observation.directory;
@@ -64,6 +67,7 @@ export class NewSandboxStart {
     row: SandboxSummary,
     trigger: RowTrigger,
     source: SandboxSingleRowAnswer["kind"],
+    directory: HostDirectoryService,
   ): void {
     const now = this.now();
     this.observation.mark("awakeMs");
@@ -73,7 +77,30 @@ export class NewSandboxStart {
     if (row.phase === "ready" && row.guestConfigured === true) {
       this.observation.mark("configuredMs");
       this.readyAt ??= now;
-    }
+    } else this.readWhileConfiguring(row, directory);
+  }
+
+  /** Reading an already authorized directory confers no setup proof. Join a
+   * listing in progress without moving the normal refresh clock. */
+  private readWhileConfiguring(
+    row: SandboxSummary,
+    directory: HostDirectoryService,
+  ): void {
+    if (
+      this.early !== "unused" ||
+      this.readyAt !== undefined ||
+      row.guestConfigured === false ||
+      !this.earlyAllowed()
+    )
+      return;
+    this.early = "settled";
+    if (dialableHostEndpoint(directory.findById(row.hostId)) !== null) return;
+    this.early = "pending";
+    directoryStep(directory, "awake");
+    const settled = () => {
+      this.early = "settled";
+    };
+    void directory.refresh().then(settled, settled);
   }
 
   /** The normal paced read counts. An exception never moves the shared clock. */
@@ -84,7 +111,10 @@ export class NewSandboxStart {
   ): void {
     if (this.readyAt === undefined) return;
     this.lastGate = gate;
-    if (this.checkedDirectory) return;
+    // This promise includes both the directory and Auth reads. While either
+    // is pending a paced call would only join it. Let the next normal round
+    // recheck proof and registration before spending the ready exception.
+    if (this.checkedDirectory || this.early === "pending") return;
     this.checkedDirectory = true;
     if (!refreshed) {
       directoryStep(directory, gate);

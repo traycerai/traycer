@@ -185,10 +185,6 @@ it.each([
     label: "not configured",
     overrides: { frozen: false, guestConfigured: false, phase: "enrolling" },
   },
-  {
-    label: "setup still applying",
-    overrides: { frozen: false, guestConfigured: null, phase: "attaching" },
-  },
 ])("does not refresh the directory for a $label row", async ({ overrides }) => {
   const { base } = startRun({
     answers: [row({ state: "awake", ...overrides })],

@@ -2,6 +2,7 @@ import type { DirectoryGetTiming } from "@traycer-clients/shared/host-client/rem
 
 type Step =
   | "create"
+  | "awake"
   | "registration"
   | "proof"
   | "paced"

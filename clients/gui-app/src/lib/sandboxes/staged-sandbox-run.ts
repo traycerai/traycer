@@ -1325,7 +1325,12 @@ async function startTarget(
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
   const pendingId = pendingSendIdOfSurfaceKey(surfaceKey);
   markSandboxCreate(pendingId, "boundary");
-  const { result, missingRowAfter } = await createSandbox(run, request, deps);
+  const owner = readStagedSandbox(surfaceKey)?.ownerId;
+  const { result, missingRowAfter, joinedDraft } = await createSandbox(
+    run,
+    request,
+    deps,
+  );
   const createAnsweredAt = deps.now();
   markSandboxCreate(pendingId, "answered");
   finishSandboxCreateTiming(pendingId);
@@ -1362,9 +1367,36 @@ async function startTarget(
           deps.now,
           createAnsweredAt,
           run.observation,
+          () =>
+            !joinedDraft &&
+            target.configuration.kind === "personal" &&
+            owner !== undefined &&
+            canReadWhileConfiguring(run, deps, owner, started),
         ),
       }
     : started;
+}
+
+function canReadWhileConfiguring(
+  run: StagedRun,
+  deps: StagedSandboxRunDeps,
+  owner: string | null,
+  { sandboxId, hostId }: StartedSandbox,
+): boolean {
+  const { surfaceKey, clientRequestId, session } = run;
+  const stage = readStagedSandbox(surfaceKey);
+  return (
+    stage !== null &&
+    stage.createdSandboxId === sandboxId &&
+    stage.createdHostId === hostId &&
+    stage.target.kind === "new" &&
+    stage.target.configuration.kind === "personal" &&
+    stage.ownerId === owner &&
+    handoffOwnerLive(surfaceKey, owner) &&
+    isNewSend(run) &&
+    stillCurrent(surfaceKey, clientRequestId) &&
+    sandboxSessionCurrent(session, deps.auth)
+  );
 }
 
 function isNewSend(run: StagedRun): boolean {
@@ -1459,8 +1491,13 @@ function createSandbox(
   run: StagedRun,
   request: SandboxCreateRequest,
   deps: StagedSandboxRunDeps,
-): Promise<{ result: SandboxCreateFetchResult; missingRowAfter: number }> {
+): Promise<{
+  result: SandboxCreateFetchResult;
+  missingRowAfter: number;
+  joinedDraft: boolean;
+}> {
   const { auth, directory, queryClient } = deps;
+  let joinedDraft = false;
   let missingRowAfter = 0;
   const observer = new QueryMutationObserver<SandboxCreateFetchResult>(
     queryClient,
@@ -1490,6 +1527,7 @@ function createSandbox(
             !jsonValuesEqual(draft.request, request)
           )
             return { kind: "network-error", detail: "draft start changed" };
+          joinedDraft = true;
           markSandboxCreate(pendingId, "joinedEarly");
           result = await draft.answer;
         } else if (isComposerPickSurface(run.surfaceKey)) {
@@ -1542,7 +1580,7 @@ function createSandbox(
       kind: "network-error",
       detail: error instanceof Error ? error.message : String(error),
     }))
-    .then((result) => ({ result, missingRowAfter }))
+    .then((result) => ({ result, missingRowAfter, joinedDraft }))
     .finally(unsubscribe);
 }
 
@@ -2142,8 +2180,12 @@ async function readRow(
   );
   if (selected === null) return undefined;
   const { row, sentAt, sequence } = selected;
-  if (row?.hostId === started.hostId && setup.needsSetup(row))
-    started.newSend?.awake(row, trigger, selected.kind);
+  if (
+    row?.hostId === started.hostId &&
+    row.id === started.sandboxId &&
+    setup.needsSetup(row)
+  )
+    started.newSend?.awake(row, trigger, selected.kind, deps.directory);
   if (!rowAnswerIsCurrent(selected.kind, sequence, started, row)) {
     driveBeforeAdmission(input, before, row);
     return undefined;
