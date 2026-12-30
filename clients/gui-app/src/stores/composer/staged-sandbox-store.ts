@@ -1142,11 +1142,22 @@ installCrossWindowRehydrate(
   persistKey(STORE_KEYS.stagedSandboxSend),
 );
 
+// A pending landing send can rehydrate its stage during the grant. Its
+// unconfirmed create belongs to the send across those object replacements.
+const pendingSignOuts = new Set<() => void>();
+export function onStagedCreateSignOut(release: () => void): () => void {
+  pendingSignOuts.add(release);
+  return () => {
+    pendingSignOuts.delete(release);
+  };
+}
+
 /**
  * Called while the outgoing bearer is still live. A known awake sandbox can
  * be stopped in this call stack without delaying the identity change.
  */
 export function retireStagedCreatesBeforeSignOut(): void {
+  for (const release of pendingSignOuts) release();
   for (const stage of Object.values(
     useStagedSandboxStore.getState().bySurface,
   )) {
@@ -1286,8 +1297,13 @@ export function handOverStagedSandbox(input: {
   readonly current: () => boolean;
   readonly patch: Pick<
     StagedSandbox,
-    "clientRequestId" | "ownerId" | "sendTaken" | "openTerminal"
-  >;
+    | "clientRequestId"
+    | "ownerId"
+    | "sendTaken"
+    | "openTerminal"
+    | "createTaskId"
+  > &
+    Partial<Pick<StagedSandbox, "target">>;
   readonly restoreCurrent: (() => boolean) | null;
 }): {
   readonly restore: () => boolean;

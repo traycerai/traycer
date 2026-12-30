@@ -49,6 +49,7 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { CURRENT_EPIC_VERSION } from "@traycer-clients/shared/epic/epic-version";
 
+import { startLandingSandboxCreate } from "@/lib/sandboxes/staged-sandbox-run";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import { useSetupFixFilePreparation } from "@/hooks/sandbox-setup/use-setup-fix-file-preparation";
 import { useSupplyMessageFiles } from "@/hooks/composer/use-supply-message-files";
@@ -3711,7 +3712,9 @@ export function useLandingComposerActions(
       };
       // A create the host never took or refused left no task to hold the
       // message: it goes back to the composer or Drafts.
+      let releaseUnused: (() => void) | null = null;
       const returnUnissued = async (): Promise<void> => {
+        releaseUnused?.();
         if (
           desktop === undefined ||
           args.stagedRecoveryCurrent?.() !== true ||
@@ -3720,11 +3723,16 @@ export function useLandingComposerActions(
           skipSettle("return-unissued");
           return;
         }
+        await recoverHeld(desktop);
+      };
+      const recoverHeld = async (
+        handoff: DesktopLandingHandoff,
+      ): Promise<void> => {
         let draftId: string | null = null;
         try {
-          draftId = await desktop.recoverUnissued();
+          draftId = await handoff.recoverUnissued();
         } finally {
-          if (args.stagedRecoveryCurrent()) {
+          if (args.stagedRecoveryCurrent?.()) {
             if (draftId !== null) presentReturn(draftId);
             else reportHeld("recover-unissued-held");
           }
@@ -3794,6 +3802,17 @@ export function useLandingComposerActions(
         };
         await attempt();
       };
+      const failBeforeIssue = (
+        handoff: DesktopLandingHandoff,
+        step: string,
+      ): Promise<void> | null => {
+        releaseUnused?.();
+        logLandingSendStop("launch-gate", launchChecks(step));
+        if (releaseUnused !== null && args.stagedRecoveryCurrent?.() === true)
+          return recoverHeld(handoff);
+        reportHeld("launch-not-ready");
+        return null;
+      };
       const launch = async (): Promise<void> => {
         if (desktop !== undefined) {
           let ready = false;
@@ -3806,6 +3825,12 @@ export function useLandingComposerActions(
             )
               return;
             step = "flush";
+            if (auth !== null)
+              releaseUnused = startLandingSandboxCreate(
+                handed.sendId,
+                auth,
+                queryClient,
+              );
             await flushLandingDraftProjection();
             markSandboxCreate(handed.sendId, "draftFlushed");
             step = "remove-source";
@@ -3821,12 +3846,15 @@ export function useLandingComposerActions(
             step = "issue";
             ready = currentDesktopIssue();
             if (!ready) return;
+          } catch (error) {
+            if (releaseUnused === null) throw error;
+            return;
           } finally {
-            // A missing receipt can follow a successful save. Leave the
-            // pending operation and its tab in place for reconciliation.
+            // The task has not left. Main can return the copy only if it
+            // still holds the source evidence, otherwise reconcile as usual.
             if (!ready) {
-              logLandingSendStop("launch-gate", launchChecks(step));
-              reportHeld("launch-not-ready");
+              const recovery = failBeforeIssue(desktop, step);
+              if (recovery !== null) await recovery;
             }
           }
         }
@@ -3890,6 +3918,8 @@ export function useLandingComposerActions(
       return null;
     },
     [
+      auth,
+      queryClient,
       createLandingEpic,
       taskEnvironmentForCreate,
       navigate,

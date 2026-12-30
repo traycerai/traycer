@@ -70,6 +70,7 @@ import { SANDBOX_RATE_LIMIT_FIXTURE } from "@traycer/protocol/host/__tests__/san
 import {
   createFailure,
   runStagedSandbox,
+  startLandingSandboxCreate,
   settleVerdict,
   STAGED_CREATE_BUDGET_MS,
   type StagedSandboxRunDeps,
@@ -2495,6 +2496,63 @@ describe("runStagedSandbox for a pending send that holds a durable Stop", () => 
     const ownership = holdPendingSandboxSendOwnership(SEND);
     onTestFinished(ownership.release);
     await ownership.ready;
+  }
+
+  for (const order of ["before", "after", "lost"] as const) {
+    it(`joins a taskless team POST with the driver's epic when the answer is ${order} confirmation`, async () => {
+      await pendingOwnerWith(false);
+      onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+      const store = useStagedSandboxStore.getState();
+      store.stage(surfaceKey, TEAM_NEW);
+      store.report(surfaceKey, {
+        clientRequestId: SEND,
+        sendTaken: true,
+        createTaskId: null,
+      });
+      const send = pendingSend({ id: SEND, epicConfirmed: false });
+      usePendingSandboxSendStore.setState({ sends: { [SEND]: send } });
+      const response = Promise.withResolvers<SandboxCreateFetchResult>();
+      const posted = Promise.withResolvers<void>();
+      onTestFinished(() => response.resolve(created));
+      const { auth, deps } = harness(
+        {
+          createSandbox: () => {
+            posted.resolve();
+            return response.promise;
+          },
+        },
+        true,
+      );
+      const destroy = vi.spyOn(auth, "destroySandbox");
+      const release = startLandingSandboxCreate(SEND, auth, deps.queryClient);
+      expect(release).not.toBeNull();
+      await posted.promise;
+      expect(auth.requests).toEqual([
+        expect.objectContaining({
+          clientRequestId: SEND,
+          createdByTaskId: null,
+          environmentId: "env-acme",
+          displayName: TEAM_NEW.name,
+        }),
+      ]);
+      if (order === "before") response.resolve(created);
+      usePendingSandboxSendStore.getState().confirmEpic(SEND);
+      const driving = runStagedSandbox(
+        surfaceKey,
+        false,
+        { taskId: send.epicId, resume: false },
+        { ...deps, userId: "user-1" },
+      );
+      if (order === "lost")
+        response.resolve({ kind: "network-error", detail: "lost reply" });
+      else response.resolve(created);
+      await driving;
+      release?.();
+      expect(auth.requests).toHaveLength(1);
+      expect(destroy).not.toHaveBeenCalled();
+      if (order === "lost") expect(stageOf().failure).not.toBeNull();
+      else expect(stageOf().createdSandboxId).toBe(SANDBOX_ID);
+    });
   }
 
   it.each(["another account", "a new session of the same account"])(

@@ -41,6 +41,14 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import * as drafts from "@/stores/home/landing-draft-store";
+import { pendingSendSurfaceKey } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
+import {
+  created as accepted,
+  PERSONAL_NEW,
+} from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
+
 const SOURCE_DRAFT_ID = "draft-source";
 const RETURNED_DRAFT_ID = "draft-returned";
 const SEND_ID = "send-1";
@@ -63,7 +71,7 @@ function desktopHandoff() {
     consumptionState: () => state,
     postConsumeCurrent: () => true,
     removeSource: () => Promise.resolve(true),
-    issueCurrent: () => true,
+    issueCurrent: (): boolean => true,
     unwindBeforeConsume: () => true,
     recoverUnissued: vi.fn(() => {
       usePendingSandboxSendStore.setState({ sends: {} });
@@ -161,7 +169,7 @@ function taskCanvas() {
   };
 }
 
-async function sendWhileCreating(
+async function pressSend(
   signal: AbortSignal,
   around: {
     readonly before: ReadonlyArray<string>;
@@ -175,6 +183,13 @@ async function sendWhileCreating(
     teamEnvironments: [],
   });
   onTestFinished(() => attachment.dispose());
+  const sandbox = deferred<typeof accepted>();
+  const createSandbox = vi
+    .spyOn(attachment.auth, "createSandbox")
+    .mockReturnValue(sandbox.promise);
+  const destroySandbox = vi
+    .spyOn(attachment.auth, "destroySandbox")
+    .mockResolvedValue({ kind: "ok", settled: true });
   landingMocks.writePressBinding = { auth: attachment.auth };
   await openBoundLandingWindow(signal, {
     accountId: "user-landing",
@@ -256,8 +271,54 @@ async function sendWhileCreating(
       }),
     );
   });
-  await createAsked.promise;
-  return { desktop, refuse: created, pressed };
+
+  return {
+    desktop,
+    refuse: created,
+    pressed,
+    createAsked,
+    createSandbox,
+    destroySandbox,
+    sandbox,
+  };
+}
+
+async function sendWhileCreating(
+  signal: AbortSignal,
+  around: {
+    readonly before: ReadonlyArray<string>;
+    readonly after: ReadonlyArray<string>;
+  },
+) {
+  const run = await pressSend(signal, around);
+  await run.createAsked.promise;
+  expect(run.createSandbox).not.toHaveBeenCalled();
+  return run;
+}
+
+async function blockedPress(signal: AbortSignal, key: string) {
+  const flush = deferred<void>();
+  const blocked = vi
+    .spyOn(drafts, "flushLandingDraftProjection")
+    .mockReturnValue(flush.promise);
+  onTestFinished(() => blocked.mockRestore());
+  const surface = pendingSendSurfaceKey(SEND_ID);
+  const stages = useStagedSandboxStore.getState();
+  stages.stage(surface, { ...PERSONAL_NEW, name: "new" });
+  stages.report(surface, {
+    clientRequestId: key,
+    sendTaken: true,
+    createTaskId: null,
+  });
+  onTestFinished(() => {
+    useStagedSandboxStore.setState({ bySurface: {} });
+  });
+  const run = await pressSend(signal, { before: [], after: [] });
+  await act(async () => {
+    await vi.waitFor(() => expect(blocked).toHaveBeenCalled());
+  });
+  expect(blocked).toHaveBeenCalledTimes(1);
+  return { ...run, flush };
 }
 
 describe("a desktop Send opens the new task on its first message", () => {
@@ -273,6 +334,89 @@ describe("a desktop Send opens the new task on its first message", () => {
       mostRecentTabIdByEpicId: {},
       canvasByTabId: {},
     });
+  });
+
+  for (const order of ["before", "after"] as const)
+    it(`issues a taskless Create during flush and destroys a row answered ${order} task refusal`, async ({
+      signal,
+    }) => {
+      const run = await blockedPress(signal, SEND_ID);
+      const { flush } = run;
+      expect(run.createSandbox).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          clientRequestId: SEND_ID,
+          createdByTaskId: null,
+          environmentId: null,
+        }),
+      );
+      expect(
+        landingMocks.request.mock.calls.map(([name]) => name),
+      ).not.toContain("epic.create");
+      expect(
+        landingMocks.request.mock.calls.map(([name]) => name),
+      ).not.toContain("epic.createChat");
+      if (order === "before") run.sandbox.resolve(accepted);
+      flush.resolve();
+      await run.createAsked.promise;
+      await refuseCreate(run.refuse, run.pressed);
+      if (order === "after")
+        await act(async () => {
+          run.sandbox.resolve(accepted);
+          await run.sandbox.promise;
+        });
+      expect(run.desktop.recoverUnissued).toHaveBeenCalledTimes(1);
+      expect(run.destroySandbox).toHaveBeenCalledExactlyOnceWith(
+        accepted.accepted.sandboxId,
+        false,
+        true,
+      );
+    });
+
+  for (const failure of ["flush", "remove", "grant", "authority"] as const) {
+    it(`releases the row and returns one copy when ${failure} fails before task creation`, async ({
+      signal,
+    }) => {
+      const run = await blockedPress(signal, SEND_ID);
+      expect(run.createSandbox).toHaveBeenCalledTimes(1);
+      run.sandbox.resolve(accepted);
+      if (failure === "remove")
+        vi.spyOn(run.desktop, "removeSource").mockResolvedValue(false);
+      if (failure === "grant")
+        vi.spyOn(run.desktop, "removeSource").mockRejectedValue(
+          new Error("grant lost"),
+        );
+      if (failure === "authority")
+        vi.spyOn(run.desktop, "issueCurrent").mockReturnValue(false);
+      await act(async () => {
+        if (failure === "flush") run.flush.reject(new Error("flush failed"));
+        else run.flush.resolve();
+        await run.pressed.done;
+      });
+      expect(
+        landingMocks.request.mock.calls.map(([name]) => name),
+      ).not.toContain("epic.create");
+      expect(run.desktop.recoverUnissued).toHaveBeenCalledTimes(1);
+      expect(run.destroySandbox).toHaveBeenCalledExactlyOnceWith(
+        accepted.accepted.sandboxId,
+        false,
+        true,
+      );
+    });
+  }
+
+  it("leaves the earlier Start once key alone through flush and refusal", async ({
+    signal,
+  }) => {
+    const run = await blockedPress(signal, "already-started");
+    expect(run.createSandbox).not.toHaveBeenCalled();
+    expect(landingMocks.request.mock.calls.map(([name]) => name)).not.toContain(
+      "epic.create",
+    );
+    run.flush.resolve();
+    await run.createAsked.promise;
+    await refuseCreate(run.refuse, run.pressed);
+    expect(run.createSandbox).not.toHaveBeenCalled();
+    expect(run.destroySandbox).not.toHaveBeenCalled();
   });
 
   it("shows the opening tile with its record before the create answers, and takes both away when the host refuses the task", async ({

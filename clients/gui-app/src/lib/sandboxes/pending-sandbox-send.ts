@@ -1,3 +1,4 @@
+import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   appendPromptQualification,
@@ -773,6 +774,25 @@ function handedSendRecord(context: HandContext): PendingSandboxSend {
   };
 }
 
+// Keep the POST body stable across grant hydration and driver replay.
+function landingCreatePatch({ guarded, input, stage }: HandContext) {
+  if (
+    !guarded ||
+    input.request.kind !== "chat" ||
+    stage.target.kind !== "new" ||
+    stage.phase !== "staged" ||
+    stage.clientRequestId !== null ||
+    stage.failure !== null ||
+    stage.openTerminal ||
+    stage.draftStart
+  )
+    return {};
+  return {
+    createTaskId: null,
+    target: { ...stage.target, name: stagedSandboxName(stage.target.name) },
+  };
+}
+
 function publishHandedSendUnchecked(
   context: HandContext,
 ): HandPublication | null {
@@ -791,6 +811,7 @@ function publishHandedSendUnchecked(
       !Object.hasOwn(usePendingSandboxSendStore.getState().sends, id),
     patch: {
       clientRequestId: context.clientRequestId,
+      ...landingCreatePatch(context),
       ownerId: null,
       sendTaken: true,
       openTerminal: input.request.kind === "terminal",
@@ -2085,6 +2106,15 @@ function unissuedReturnIntent(
     stage === null ? null : stagedSandboxDestination(stage);
   if (marked !== null && marked.destination !== undefined)
     named = marked.destination;
+  // Only a fresh press owns the send id as its create key. A Start once
+  // pick retains its own key and its existing cleanup policy.
+  if (
+    !send.epicConfirmed &&
+    stage?.createTaskId === null &&
+    named?.clientRequestId === send.id &&
+    Object.hasOwn(send, "landingSource")
+  )
+    named = { target: named.target, clientRequestId: null };
   const destinations =
     Object.hasOwn(send, "landingSource") && named !== null
       ? [named, null]

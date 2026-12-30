@@ -6,6 +6,11 @@ import {
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
 import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
+import {
+  pendingSendSurfaceKey,
+  readPendingSandboxSend,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { stageProviderForShape } from "@/lib/sandboxes/sandbox-stage-model";
 import {
@@ -130,6 +135,7 @@ import {
   terminalRequestAnchor,
   terminalRequestRetireAnchor,
   trackStagedCreate,
+  onStagedCreateSignOut,
   type TerminalPress,
   stagedSandboxLineage,
   stagedSandboxMoveInFlight,
@@ -1370,7 +1376,7 @@ function isNewSend(run: StagedRun): boolean {
  */
 async function environmentIdFor(
   target: Extract<StagedSandboxTarget, { kind: "new" }>,
-  deps: StagedSandboxRunDeps,
+  deps: Pick<StagedSandboxRunDeps, "queryClient" | "auth" | "userId">,
 ): Promise<string | null | undefined> {
   if (target.configuration.kind === "personal") return null;
   const answer = await deps.queryClient
@@ -1401,7 +1407,7 @@ const draftCreates = new Map<
 >();
 
 function rememberDraftCreate(
-  run: StagedRun,
+  run: Pick<StagedRun, "clientRequestId" | "session" | "surfaceKey">,
   request: SandboxCreateRequest,
   answer: Promise<SandboxCreateFetchResult>,
 ): void {
@@ -1423,7 +1429,9 @@ function rememberDraftCreate(
       live?.clientRequestId === clientRequestId &&
       live.createdSandboxId === null &&
       live.failure === null &&
-      live.phase === "creating" &&
+      (live.phase === "creating" ||
+        (live.phase === "staged" &&
+          pendingSendIdOfSurfaceKey(owner) === clientRequestId)) &&
       draftCreates.get(clientRequestId) === entry
     )
       return;
@@ -1431,6 +1439,136 @@ function rememberDraftCreate(
     if (draftCreates.get(clientRequestId) === entry)
       draftCreates.delete(clientRequestId);
   });
+}
+
+/**
+ * After the desktop landing draft is consumed, the send owns the pick. Only
+ * its fresh key can be started here. Leave the stored stage untouched until
+ * the grant and the task are durable. The normal driver joins this answer.
+ */
+export function startLandingSandboxCreate(
+  id: string,
+  auth: AuthService,
+  queryClient: QueryClient,
+): (() => void) | null {
+  const surfaceKey = pendingSendSurfaceKey(id);
+  const stage = readStagedSandbox(surfaceKey);
+  if (
+    stage?.target.kind !== "new" ||
+    stage.clientRequestId !== id ||
+    stage.createTaskId !== null ||
+    stage.phase !== "staged" ||
+    !stage.sendTaken ||
+    stage.failure !== null ||
+    draftCreates.has(id)
+  )
+    return null;
+  const { target } = stage;
+  const userId = signedInUserId();
+  const currentSend = () => readPendingSandboxSend(id);
+  const send = currentSend();
+  if (
+    userId === null ||
+    send?.userId !== userId ||
+    send.epicConfirmed ||
+    send.returnRequested !== undefined
+  )
+    return null;
+  const session = {
+    userId,
+    lifetime: captureAccountWriteLifetime(),
+    sessionGeneration: auth.getAccountGeneration(),
+  };
+  let released = false;
+  const wasReleased = () => released;
+  let committed = false;
+  let created: { sandboxId: string; hostId: string } | undefined;
+  const destroy = () => {
+    if (created === undefined || !sandboxSessionCurrent(session, auth)) return;
+    const { sandboxId, hostId } = created;
+    created = undefined;
+    if (sandboxPickedForUse(sandboxId, hostId)) return;
+    // Capture the outgoing bearer in this turn, even during sign-out.
+    const outgoing = auth.destroySandbox(sandboxId, false, true);
+    const mutation = new QueryMutationObserver(queryClient, {
+      mutationKey: sandboxMutationKeys.destroy(sandboxId),
+      networkMode: "always",
+      retry: false,
+      mutationFn: () => outgoing,
+      onSettled: () => {
+        if (sandboxSessionCurrent(session, auth))
+          void queryClient.invalidateQueries({
+            queryKey: sandboxListQueryOptions(auth, userId, true).queryKey,
+          });
+      },
+    });
+    void mutation.mutate().catch(() => undefined);
+  };
+  const release = () => {
+    if (committed || released) return;
+    released = true;
+    unsubscribe();
+    forgetSignOut();
+    draftCreates.delete(id);
+    destroy();
+  };
+  const forgetSignOut = onStagedCreateSignOut(release);
+  const unsubscribe = usePendingSandboxSendStore.subscribe(() => {
+    const live = currentSend();
+    if (live?.epicConfirmed) {
+      committed = true;
+      unsubscribe();
+      forgetSignOut();
+    } else if (
+      live === null ||
+      live.returnRequested !== undefined ||
+      live.stopRequested === true
+    )
+      release();
+  });
+  const observer = new QueryMutationObserver(queryClient, {
+    mutationKey: sandboxMutationKeys.create(userId),
+    retry: false,
+    networkMode: "always",
+    mutationFn: async () => {
+      const environmentId =
+        target.configuration.kind === "personal"
+          ? null
+          : await environmentIdFor(target, { auth, queryClient, userId });
+      const live = readStagedSandbox(surfaceKey);
+      // A slow team lookup can lose to confirmation and the ordinary driver.
+      if (
+        environmentId === undefined ||
+        committed ||
+        released ||
+        !sandboxSessionCurrent(session, auth) ||
+        live?.phase !== "staged" ||
+        live.clientRequestId !== id ||
+        !jsonValuesEqual(live.target, target) ||
+        currentSend()?.epicId !== send.epicId ||
+        draftCreates.has(id)
+      )
+        return;
+      const request = stagedSandboxCreateRequest(
+        target.shape,
+        target.name,
+        environmentId,
+        null,
+        id,
+      );
+      const answer = auth.createSandbox(request);
+      rememberDraftCreate(
+        { surfaceKey, session, clientRequestId: id },
+        request,
+        answer,
+      );
+      const result = await answer;
+      created = result.kind === "ok" ? result.accepted : result.createdSandbox;
+      if (wasReleased()) destroy();
+    },
+  });
+  void observer.mutate().catch(() => undefined);
+  return release;
 }
 
 /**
