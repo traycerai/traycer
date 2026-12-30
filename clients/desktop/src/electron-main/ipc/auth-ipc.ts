@@ -1461,6 +1461,9 @@ export function registerAuthIpc(
         session.profile
           ? {
               reader: windowChecks,
+              // A newer window can publish the shared base without answering
+              // this renderer's request. Its recovery still needs its own GET.
+              deliverSuperseded: true,
               authority: ["bearer", session.profile.userId, generation],
               current: isCurrent,
               fallback: (reason) => {
