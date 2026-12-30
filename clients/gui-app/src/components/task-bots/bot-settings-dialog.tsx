@@ -1797,17 +1797,19 @@ function useProfileSave(input: {
             .then((answer) => answer.updated),
       });
     }
-    if (canWriteOwn && describes && changed.description) {
+    if (changed.description) {
       const { description } = sent;
       writes.push({
         field: DESCRIPTION_FIELD,
-        write: () =>
-          setDescription
+        write: () => {
+          if (!canWriteOwn || !describes) return Promise.resolve(false);
+          return setDescription
             .mutateAsync({
               ...target,
               description: description.length === 0 ? null : description,
             })
-            .then((answer) => answer.updated),
+            .then((answer) => answer.updated);
+        },
       });
     }
     const { isPrivate } = sent;

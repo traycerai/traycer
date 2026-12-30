@@ -213,15 +213,25 @@ export async function readChatDraft(
 /** Compare and write inside one transaction, including between windows. */
 export async function changeChatDraft(
   address: Pick<ChatDraft, "userId" | "id">,
-  change: (current: ChatDraft) => ChatDraft | null,
+  change:
+    | ((current: ChatDraft) => ChatDraft | null)
+    | {
+        includingMissing: (current: ChatDraft | undefined) => ChatDraft | null;
+      },
 ): Promise<ChatDraft | undefined> {
   const key = [address.userId, address.id];
   const result = await storage()("readwrite", async (store) => {
     const current = await promisifyRequest<ChatDraft | undefined>(
       store.get(key),
     );
-    if (current === undefined) return undefined;
-    const next = change(current);
+    let next: ChatDraft | null;
+    if (typeof change === "function") {
+      if (current === undefined) return undefined;
+      next = change(current);
+    } else {
+      next = change.includingMissing(current);
+      if (current === undefined && next === null) return undefined;
+    }
     if (next === current) return current;
     if (next === null) store.delete(key);
     else store.put(next, key);

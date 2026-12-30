@@ -1022,6 +1022,39 @@ describe("ChatDraftTile after Send", () => {
     expect(atRemoval).toEqual(["chat"]);
   });
 
+  it("keeps later text unsent when another window removed the draft and the chat box is occupied", async () => {
+    const { draft, tabId, creates } = await sendWords();
+    await answerCreated(creates.answers[0], draft.chatId);
+    await inAnotherWindow(draft.id, (row) => changeChatDraft(row, () => null));
+    useComposerDraftStore
+      .getState()
+      .replaceDraft(
+        { epicId: EPIC, chatId: draft.chatId },
+        doc("in the box"),
+        null,
+      );
+
+    type(doc("typed after"));
+    chatArrives(draft.chatId);
+    await act(async () => {
+      await untilClockless(
+        () =>
+          useChatDrafts.getState().get(draft.id)?.issue?.code === "unsent" ||
+          tilesOf(tabId)[0]?.type === "chat",
+      );
+    });
+
+    expect(await readChatDraft(USER, draft.id)).toMatchObject({
+      content: doc("typed after"),
+      later: null,
+      issue: { code: "unsent" },
+    });
+    expect(tilesOf(tabId)).toEqual([
+      expect.objectContaining({ type: "chat-draft", id: draft.id }),
+    ]);
+    expect(composerContent(draft.chatId)).toEqual(doc("in the box"));
+  });
+
   it("becomes its chat, with the later text, when another window removed the draft first", async () => {
     const { draft, tabId, creates } = await sendWords();
     await answerCreated(creates.answers[0], draft.chatId);

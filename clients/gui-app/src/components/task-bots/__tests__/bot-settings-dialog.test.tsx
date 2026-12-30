@@ -31,7 +31,10 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
@@ -543,6 +546,7 @@ beforeEach(() => {
 afterEach(() => {
   taskHosts.view = null;
   cleanup();
+  resetNegotiatedManifests();
   closeBotSettings();
   act(() => useEpicCanvasStore.getState().closeTabsForEpics([TASK_ID]));
   __setAgentActivityStateForTests({}, "local", null);
@@ -870,6 +874,32 @@ describe("a bot's Description field", () => {
     await screen.findByRole("dialog");
 
     expect(field().disabled).toBe(true);
+  });
+
+  it("keeps an edited description when the bot moves to an older computer before Save", async () => {
+    const hostId = "newer-computer";
+    recordNegotiatedHostManifest(hostId, MANIFEST);
+    const mounted = mountWith(
+      { description: STORED, hostId },
+      { descriptionSupported: false },
+    );
+    await screen.findByRole("dialog");
+    expect(field().disabled).toBe(false);
+    fireEvent.change(field(), { target: { value: "Triages issues" } });
+    act(() => seedTask(mounted.store, [botChat({ description: STORED })], []));
+    expect(field().disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "Release captain" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Couldn't save Description. Save again to retry.");
+
+    expect(mounted.renames).toEqual(["Release captain"]);
+    expect(mounted.descriptions).toEqual([]);
+    expect(field().value).toBe("Triages issues");
+    expect(
+      screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+    ).toBe(false);
   });
 
   it("stays open and says the description was not saved when the host does not apply it", async () => {

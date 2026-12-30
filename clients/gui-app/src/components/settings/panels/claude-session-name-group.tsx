@@ -185,8 +185,10 @@ function ClaudeSessionNameField(props: {
   // queued, a read-back is of an earlier save and the queued draft stands.
   useEffect(() => {
     if (savingRef.current || refusedDraft.current) return;
+    const previous = lastSent.current;
+    const focused = document.activeElement === inputRef.current;
     lastSent.current = saved;
-    if (document.activeElement !== inputRef.current) setDraft(saved);
+    setDraft((current) => (focused && current !== previous ? current : saved));
   }, [saved]);
 
   const problem = templateProblem(draft.trim(), state.placeholders);

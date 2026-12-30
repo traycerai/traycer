@@ -706,44 +706,40 @@ interface AdoptChatInput {
 async function adoptChat(input: AdoptChatInput): Promise<void> {
   const { draft, chatId } = input;
   if (!hasDraftTile(draft)) return;
-  const remaining = await changeChatDraft(draft, (current) => {
-    if (
-      !input.stillMounted() ||
-      current.destination !== chatId ||
-      useAuthStore.getState().profile?.userId !== draft.userId
-    )
-      return current;
-    const later = textToHandOver(current);
-    if (
-      current.issue === null &&
-      current.revision === draft.revision &&
-      (later === null || handOverLaterText(draft, chatId, later))
-    ) {
-      openChatInDraftTabs(input);
-      return null;
-    }
-    // The text stays the draft's unsent edit, for the person to send.
-    forgetSentText(draft.id);
-    closeSentDraft(draft.id);
-    return later === null
-      ? current
-      : editedDraft(current, {
-          ...withUnsentLaterText(draft, current, later),
-          later: null,
-          selection: null,
-        });
+  const adoption = { handled: false };
+  await changeChatDraft(draft, {
+    includingMissing(saved) {
+      const current = saved ?? draft;
+      if (
+        !input.stillMounted() ||
+        !hasDraftTile(draft) ||
+        current.destination !== chatId ||
+        useAuthStore.getState().profile?.userId !== draft.userId
+      )
+        return saved ?? null;
+      // Another window may already have moved the saved text into the chat.
+      const later =
+        saved === undefined ? laterText(draft.id) : textToHandOver(saved);
+      adoption.handled = true;
+      if (
+        current.issue === null &&
+        current.revision === draft.revision &&
+        (later === null || handOverLaterText(draft, chatId, later))
+      ) {
+        openChatInDraftTabs(input);
+        return null;
+      }
+      closeSentDraft(draft.id);
+      return later === null
+        ? current
+        : editedDraft(current, {
+            ...withUnsentLaterText(draft, current, later),
+            later: null,
+            selection: null,
+          });
+    },
   });
-  if (remaining !== undefined) return;
-  // Another window removed the draft first, so the step above never ran here.
-  if (
-    hasDraftTile(draft) &&
-    useAuthStore.getState().profile?.userId === draft.userId
-  ) {
-    const later = laterText(draft.id);
-    if (later !== null) handOverLaterText(draft, chatId, later);
-    openChatInDraftTabs(input);
-  }
-  forgetSentText(draft.id);
+  if (adoption.handled) forgetSentText(draft.id);
 }
 
 /** Puts the chat in place of every tab that shows the draft. */
