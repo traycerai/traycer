@@ -35,12 +35,12 @@ describe("connector catalogue provider mapping", () => {
     }
   });
 
-  it("does not offer Canva while its sign-in rejects the return address", () => {
-    const ids = [
-      ...CONNECTOR_CATALOGUE,
-      ...CONNECTOR_SERVICE_ONLY_CATALOGUE,
-    ].map((entry) => entry.id);
-    expect(ids).not.toContain("canva");
+  it("offers Canva at its registered app's MCP address", () => {
+    expect(CONNECTOR_CATALOGUE.find(({ id }) => id === "canva")).toMatchObject({
+      url: "https://api.canva.com/connect/v1/mcp",
+      signIn: "browser_fixed_client",
+    });
+    expect(connectorOffered("canva")).toBe(true);
   });
 
   it("keeps closed services in the catalogue for existing connections", () => {

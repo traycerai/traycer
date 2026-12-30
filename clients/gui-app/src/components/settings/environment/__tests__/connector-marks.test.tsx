@@ -31,6 +31,7 @@ stripe stripe.svg stripe.svg 36 tint
 figma figma.svg figma.svg 36 white-or-black+
 context7 context7.png context7.png 38 tint
 hugging-face hugging-face.svg hugging-face.svg 26 tint
+canva canva.svg canva.svg 30 tint
 asana asana.ico asana.ico 24 tint
 monday monday.png monday.png 36 tint+
 clickup clickup.svg clickup.svg 24 tint

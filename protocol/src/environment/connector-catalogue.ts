@@ -150,6 +150,13 @@ export const CONNECTOR_CATALOGUE: readonly ConnectorCatalogueEntry[] = [
     category: "Development",
   },
   {
+    id: "canva",
+    name: "Canva",
+    url: "https://api.canva.com/connect/v1/mcp",
+    signIn: "browser_fixed_client",
+    category: "Productivity",
+  },
+  {
     id: "asana",
     name: "Asana",
     url: "https://mcp.asana.com/v2/mcp",
