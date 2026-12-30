@@ -1293,11 +1293,31 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
             command: "deleted",
             enabled: true,
           },
+          {
+            scope: "environment",
+            name: "shared-imported",
+            transport: "stdio",
+            command: "shared",
+            enabledByHarness: { codex: true },
+          },
+          {
+            scope: "machine_only",
+            harnessId: "codex",
+            name: "shared-imported",
+            sourceLabel: "host_override",
+            transport: "stdio",
+            command: "native-backed",
+            enabled: true,
+          },
         ],
       },
       {
         nativeMcpServers: {
-          codex: { "edited-native": false, "native-on": true },
+          codex: {
+            "edited-native": false,
+            "native-on": true,
+            "shared-imported": false,
+          },
         },
       },
       {
@@ -1312,7 +1332,10 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
     const context = makeContext({
       direction: "personal_to_local",
       sourceEnvironmentId: "env-personal",
-      providerConnectorKeys: new Set(["codex:deleted-import"]),
+      providerConnectorKeys: new Set([
+        "codex:deleted-import",
+        "codex:shared-imported",
+      ]),
     });
     const plan = parsePlan(computeMovePlan(snapshot, null, context));
     expect(plan.rows.map(({ id, label, after }) => [id, label, after])).toEqual(
@@ -1320,6 +1343,7 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
         ["depart:xconn:codex::deleted-import", "deleted-import", null],
         ["keep:xconn:codex::edited-native", "edited-native · Off", "Off"],
         ["keep:xconn:codex::native-on", "native-on", "On"],
+        ["keep:xconn:codex::shared-imported", "shared-imported · Off", "Off"],
       ],
     );
     const empty = computeMovePlan(
@@ -1330,8 +1354,13 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       null,
       context,
     );
-    expect(empty.rows.map((row) => row.category)).toEqual(["depart", "depart"]);
-    for (const missing of [{}, { nativeMcpServers: {} }]) {
+    expect(empty.rows.map((row) => row.id)).toEqual([
+      "depart:xconn:codex::deleted-import",
+      "depart:xconn:codex::edited-native",
+      "depart:conn:shared-imported",
+      "depart:xconn:codex::shared-imported",
+    ]);
+    for (const missing of [{}, { nativeMcpServers: { claude: {} } }]) {
       const fallback = computeMovePlan(
         { ...snapshot, telemetry: makeTelemetry(missing) },
         null,
@@ -1344,6 +1373,15 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
         before: null,
         after: null,
       });
+      expect(
+        fallback.rows.filter((row) => row.key.endsWith("shared-imported")),
+      ).toEqual([
+        expect.objectContaining({
+          id: "keep:xconn:codex::shared-imported",
+          before: null,
+          after: null,
+        }),
+      ]);
     }
   });
 

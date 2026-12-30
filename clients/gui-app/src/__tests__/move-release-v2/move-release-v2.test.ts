@@ -7,6 +7,7 @@ import {
 import { buildMoveReview } from "./frozen-model";
 import {
   personalLocalReleasePlan,
+  releaseCloudPlan,
   releasePlan,
   teamReleasePlan,
 } from "./move-plan.fixture";
@@ -74,19 +75,23 @@ describe("desktop v2.0.0 move review compatibility", () => {
     });
   });
 
-  it("accepts unmanagedHarnessIds in the new RPC telemetry schema that the released v2 schema strips", () => {
+  it("keeps cloud operations and hash when the released parser drops native connector telemetry", () => {
     const telemetry = {
       detectedVersions: {},
       accountLabels: {},
       probedAt: null,
       unmanagedHarnessIds: ["amp"],
+      nativeMcpServers: { codex: { "local-mcp": true } },
     };
-    expect(frozenV2TelemetrySchema.parse(telemetry)).not.toHaveProperty(
-      "unmanagedHarnessIds",
-    );
-    expect(
-      hostEffectiveTelemetrySchema.parse(telemetry).unmanagedHarnessIds,
-    ).toEqual(["amp"]);
+    const legacy = frozenV2TelemetrySchema.parse(telemetry);
+    expect(legacy).not.toHaveProperty("unmanagedHarnessIds");
+    expect(legacy).not.toHaveProperty("nativeMcpServers");
+    const current = hostEffectiveTelemetrySchema.parse(telemetry);
+    expect(current).toEqual(telemetry);
+    const expected = releaseCloudPlan(current);
+    const relayed = releaseCloudPlan(legacy);
+    expect(relayed.operations).toEqual(expected.operations);
+    expect(relayed.planHash).toBe(expected.planHash);
   });
 
   it("renders only the native retained connector in the released Personal→Local keep review", () => {

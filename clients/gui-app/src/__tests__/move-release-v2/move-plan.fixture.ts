@@ -2,7 +2,11 @@ import {
   computeMovePlan,
   type MovePlan,
 } from "@traycer/protocol/environment/move-plan";
-import type { HostEffectiveDeclarativeSettings } from "@traycer/protocol/host/environment/effective-settings-contracts";
+import {
+  computeEffectiveSettingsSnapshotHash,
+  type HostEffectiveTelemetry,
+  type HostEffectiveDeclarativeSettings,
+} from "@traycer/protocol/host/environment/effective-settings-contracts";
 
 const declarative: HostEffectiveDeclarativeSettings = {
   providerAccounts: [],
@@ -25,28 +29,41 @@ const declarative: HostEffectiveDeclarativeSettings = {
   modelProviders: [],
 };
 
-const computed = computeMovePlan(
-  declarative,
-  {
-    kind: "personal",
-    environmentId: "22222222-2222-4222-8222-222222222222",
-    label: "Personal",
-    teamId: null,
-    revision: "3",
-    hostCount: 1,
-    items: [],
-  },
-  {
-    direction: "local_to_personal",
-    hostId: "host-release-fixture",
-    hostName: "Workstation",
-    sourceHostOs: "macos",
-    sourceEnvironmentId: null,
-    sourceEnvironmentLabel: null,
-    sourceTeamId: null,
-    skills: { before: [], after: [] },
-  },
-);
+export function releaseCloudPlan(telemetry: HostEffectiveTelemetry): MovePlan {
+  return computeMovePlan(
+    {
+      hostId: "host-release-fixture",
+      hostOs: "macos",
+      bindingKind: "local",
+      environmentId: null,
+      sharingGeneration: 0,
+      environmentRevision: null,
+      overrideRevision: null,
+      snapshotHash: computeEffectiveSettingsSnapshotHash(declarative),
+      declarative,
+      telemetry,
+    },
+    {
+      kind: "personal",
+      environmentId: "22222222-2222-4222-8222-222222222222",
+      label: "Personal",
+      teamId: null,
+      revision: "3",
+      hostCount: 1,
+      items: [],
+    },
+    {
+      direction: "local_to_personal",
+      hostId: "host-release-fixture",
+      hostName: "Workstation",
+      sourceHostOs: "macos",
+      sourceEnvironmentId: null,
+      sourceEnvironmentLabel: null,
+      sourceTeamId: null,
+      skills: { before: [], after: [] },
+    },
+  );
+}
 
 const teamSource: HostEffectiveDeclarativeSettings = {
   ...declarative,
@@ -168,6 +185,8 @@ function asResponse(computed: MovePlan) {
   };
 }
 
-export const releasePlan = asResponse(computed);
+export const releasePlan = asResponse(
+  releaseCloudPlan({ detectedVersions: {}, accountLabels: {}, probedAt: null }),
+);
 export const teamReleasePlan = asResponse(teamComputed);
 export const personalLocalReleasePlan = asResponse(personalLocalComputed);

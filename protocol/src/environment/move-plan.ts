@@ -1744,6 +1744,13 @@ function collectSourceSnapshotRows(
 
   const telemetryPathVersions = telemetry?.detectedPathVersions ?? {};
   const native = telemetry?.nativeMcpServers;
+  // An empty map proves absence. Only a missing read needs the stored origin.
+  const remains = (id: string, name: string): boolean => {
+    const bag = native?.[id];
+    return bag === undefined
+      ? providerConnectorKeys?.has(`${id}:${name}`) === true
+      : Object.hasOwn(bag, name);
+  };
   const keepConnector = (
     id: string,
     name: string,
@@ -1762,9 +1769,7 @@ function collectSourceSnapshotRows(
     if (s.scope === "environment") {
       if (
         activeHarnesses.some(
-          (id) =>
-            s.enabledByHarness[id] === true &&
-            Object.hasOwn(native?.[id] ?? {}, s.name),
+          (id) => s.enabledByHarness[id] === true && remains(id, s.name),
         )
       )
         continue;
@@ -1777,14 +1782,7 @@ function collectSourceSnapshotRows(
       continue;
     }
     const { harnessId: id, name } = s;
-    const bag = native?.[id];
-    // A successful read supersedes the import origin, including after a
-    // deletion. Only an older or unreadable snapshot needs the fallback.
-    const remains =
-      bag === undefined
-        ? providerConnectorKeys?.has(`${id}:${name}`)
-        : Object.hasOwn(bag, name);
-    if (s.sourceLabel === "host_override" && !remains) {
+    if (s.sourceLabel === "host_override" && !remains(id, name)) {
       emit(
         "depart",
         "machine_connector",
@@ -1797,7 +1795,11 @@ function collectSourceSnapshotRows(
             : `${name} · Off`,
         onOff(s.enabled),
       );
-    } else if (bag === undefined && mode === "keep" && activeSet.has(id)) {
+    } else if (
+      native?.[id] === undefined &&
+      mode === "keep" &&
+      activeSet.has(id)
+    ) {
       keepConnector(
         id,
         name,
