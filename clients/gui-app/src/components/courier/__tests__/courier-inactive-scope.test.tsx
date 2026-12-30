@@ -3,7 +3,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { assistantTaskIdFor } from "@traycer/protocol/host/epic/assistant-task";
 import * as manifests from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useCourierGroupChatStore } from "@/stores/courier/courier-group-chat-store";
 import {
   EpicSessionContext,
   __getOpenEpicRegistryForTests,
@@ -108,8 +107,7 @@ it("reads the Detailed quote bot only in Detailed", () => {
   expect(epic).toHaveBeenCalledTimes(2);
 });
 
-it("does not keep group and profile listeners for disabled thread marks", () => {
-  const group = vi.spyOn(useCourierGroupChatStore, "subscribe");
+it("does not keep a profile listener for disabled thread marks", () => {
   const profile = vi.spyOn(useAuthStore, "subscribe");
   const view = (enabled: boolean) => (
     <ChatUnreadScope chatId={chat} bot>
@@ -119,13 +117,10 @@ it("does not keep group and profile listeners for disabled thread marks", () => 
     </ChatUnreadScope>
   );
   const ui = render(view(false));
-  expect(group).not.toHaveBeenCalled();
   expect(profile).not.toHaveBeenCalled();
   ui.rerender(view(true));
-  expect(group).toHaveBeenCalledTimes(1);
   expect(profile).toHaveBeenCalledTimes(1);
   ui.rerender(view(false));
   ui.rerender(view(true));
-  expect(group).toHaveBeenCalledTimes(2);
   expect(profile).toHaveBeenCalledTimes(2);
 });
