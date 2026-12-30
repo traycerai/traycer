@@ -1494,7 +1494,7 @@ function PendingSendDelivery(
     surfaceKey,
     send,
   );
-  const { rowState } = sandbox;
+  const { rowState, opening, confirmedStart } = sandbox;
   const { client, requested, model, environment } = usePendingDeliveryReadiness(
     send,
     stage,
@@ -1528,16 +1528,31 @@ function PendingSendDelivery(
   ]);
   const waitingForEarlierRequest = usePreparingDeliveries((running) => {
     const earlier = running.get(send.id);
-    return earlier !== undefined && !sameHandoffTarget(earlier, stage);
+    return (
+      earlier !== undefined &&
+      (!sameHandoffTarget(earlier.stage, stage) ||
+        earlier.openingId !== opening?.identity)
+    );
   });
-  // Preparation can outlive the settings read, the connection or this row.
-  const liveSettings = useRef<(() => ConfirmedClaim | null) | null>(null);
+  // A new settings receipt cannot confirm an account chosen before the
+  // sign-in or admission changed while this send was preparing its files.
+  const liveSettings = useRef<
+    ((captured: PendingOpeningScope | null) => ConfirmedClaim | null) | null
+  >(null);
   useLayoutEffect(() => {
-    liveSettings.current = client === null ? null : sandbox.confirmedStart;
+    liveSettings.current = (captured) => {
+      if (
+        client === null ||
+        captured?.identity !== opening?.identity ||
+        (captured && !captured.current())
+      )
+        return null;
+      return confirmedStart();
+    };
     return () => {
       liveSettings.current = null;
     };
-  }, [client, sandbox.confirmedStart]);
+  }, [client, opening, confirmedStart]);
   const event = sandboxObservation(stageBlocker(stage), environment);
   const plan = transitionPendingSend(
     pendingSendState(send, stageBlocker(stage)),
@@ -1581,10 +1596,11 @@ function PendingSendDelivery(
       return;
     function settingsCurrent(latest: StagedSandbox) {
       return sameHandoffTarget(latest, stage)
-        ? (liveSettings.current?.() ?? null)
+        ? (liveSettings.current?.(opening) ?? null)
         : null;
     }
     executePendingReadiness({
+      opening,
       settingsCurrent,
       decision: resolved.decision,
       send: resolved.send,
@@ -1619,6 +1635,7 @@ function PendingSendDelivery(
     requested.readiness,
     requested.removedProfiles,
     waitingForEarlierRequest,
+    opening,
     prepareFixFile,
     rowState,
     send,
@@ -1768,6 +1785,7 @@ type SupplyHeldFiles = (
 /** Executes the query and preparation effects after the owner checked identity and mailbox. */
 function executePendingReadiness(input: {
   readonly decision: PendingSendTransition;
+  readonly opening: PendingOpeningScope | null;
   readonly settingsCurrent: SettingsCurrent;
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
@@ -1798,6 +1816,7 @@ function executePendingReadiness(input: {
     return;
   clearPendingSandboxFailure(surfaceKey);
   preparePendingReadySend({
+    opening: input.opening,
     send,
     settingsCurrent: input.settingsCurrent,
     stage: current,
@@ -1815,6 +1834,7 @@ function executePendingReadiness(input: {
 /** Executes preparation against the same destination observation the kernel authorized. */
 function preparePendingReadySend(input: {
   readonly send: PendingSandboxSend;
+  readonly opening: PendingOpeningScope | null;
   readonly settingsCurrent: SettingsCurrent;
   readonly stage: StagedSandbox;
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -1854,6 +1874,7 @@ function preparePendingReadySend(input: {
     });
   else if (client !== null)
     prepareAndDeliverSend({
+      opening: input.opening,
       send,
       stage,
       settingsCurrent: input.settingsCurrent,
@@ -2900,6 +2921,7 @@ function heldContentToDeliver(
 function prepareAndDeliverSend(input: {
   readonly send: PendingSandboxSend;
   readonly stage: StagedSandbox;
+  readonly opening: PendingOpeningScope | null;
   readonly settingsCurrent: SettingsCurrent;
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry>;
@@ -2936,10 +2958,14 @@ function prepareAndDeliverSend(input: {
     return;
   }
   usePreparingDeliveries.setState(
-    new Map(running).set(send.id, input.stage),
+    new Map(running).set(send.id, {
+      stage: input.stage,
+      openingId: input.opening?.identity,
+    }),
     true,
   );
   const stillPreparing = () =>
+    input.opening?.current() !== false &&
     isCurrentHandoff(surfaceKey, input.stage) &&
     preparingSendCurrent(send) &&
     sendsAsQueueOwner(input.client, send.userId);
@@ -3118,9 +3144,14 @@ function preparingSendCurrent(send: PendingSandboxSend): boolean {
   ).effects.includes("persist-claim");
 }
 
-/** Only a replacement waits for release. Same-request rerenders must not
- * schedule another preparation when their own work finishes. */
-const usePreparingDeliveries = create<ReadonlyMap<string, StagedSandbox>>(
+interface PreparingDelivery {
+  readonly stage: StagedSandbox;
+  readonly openingId: string | undefined;
+}
+
+/** Only a replacement target or account opening waits for release. Ordinary
+ * rerenders must not schedule another preparation when their own work finishes. */
+const usePreparingDeliveries = create<ReadonlyMap<string, PreparingDelivery>>(
   () => new Map(),
 );
 

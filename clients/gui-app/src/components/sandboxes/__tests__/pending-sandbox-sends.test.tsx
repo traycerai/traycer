@@ -321,13 +321,24 @@ import { NO_FILES } from "@/lib/composer/message-files";
 import { useFirstMessageDefaultProfileId } from "@/hooks/providers/use-first-message-default-profile-id";
 import { DEFAULT_ACCOUNT_SETTLE_WAIT_MS } from "@/hooks/providers/use-signed-out-terminal-default-account";
 
+async function waitForAccountDelivery() {
+  await waitFor(() =>
+    expect(
+      usePendingSandboxSendStore.getState().sends[SEND_ID]?.delivery?.chatId,
+    ).toEqual(expect.any(String)),
+  );
+}
+
+type ListHarnesses = () =>
+  | Promise<ListGuiHarnessesResponse>
+  | ListGuiHarnessesResponse;
+type ListProviders = (
+  params: RequestOfMethod<HostRpcRegistry, "providers.list">,
+) => Promise<ProvidersListResponse> | ProvidersListResponse;
+
 function codexCatalogClient(
-  listHarnesses: () =>
-    | Promise<ListGuiHarnessesResponse>
-    | ListGuiHarnessesResponse,
-  listProviders: (
-    params: RequestOfMethod<HostRpcRegistry, "providers.list">,
-  ) => Promise<ProvidersListResponse> | ProvidersListResponse,
+  listHarnesses: ListHarnesses,
+  listProviders: ListProviders,
 ) {
   const invalidationClient = new QueryClient();
   onTestFinished(() => invalidationClient.clear());
@@ -365,16 +376,19 @@ function codexCatalogClient(
 async function mountWithCodexCatalog(
   phase: "creating" | "handoff",
   send: Partial<PendingSandboxSend>,
-  listHarnesses: () =>
-    | Promise<ListGuiHarnessesResponse>
-    | ListGuiHarnessesResponse,
-  listProviders: (
-    params: RequestOfMethod<HostRpcRegistry, "providers.list">,
-  ) => Promise<ProvidersListResponse> | ProvidersListResponse,
+  listHarnesses: ListHarnesses,
+  listProviders: ListProviders,
 ): Promise<MockHostMessenger<HostRpcRegistry>> {
   seed({ ...SEEDED, phase, send });
   if (phase === "creating")
     useStagedSandboxStore.getState().report(SURFACE, { step: "applying" });
+  return mountSeededCodexCatalog(listHarnesses, listProviders);
+}
+
+async function mountSeededCodexCatalog(
+  listHarnesses: ListHarnesses,
+  listProviders: ListProviders,
+) {
   answerHost(SANDBOX_HOST, CODEX_READY);
   const { client, messenger } = codexCatalogClient(
     listHarnesses,
@@ -2062,14 +2076,6 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       vi.useRealTimers();
     }
   });
-
-  async function waitForAccountDelivery() {
-    await waitFor(() =>
-      expect(
-        usePendingSandboxSendStore.getState().sends[SEND_ID]?.delivery?.chatId,
-      ).toEqual(expect.any(String)),
-    );
-  }
 
   it("starts the selected account lookup while applying, scoped to the current environment, without dispatching early", async () => {
     recordNegotiatedHostManifest(SANDBOX_HOST, {
@@ -8821,6 +8827,109 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     expect(mocks.wire).toEqual([]);
   });
 
+  it.each([
+    ["stable", "unchanged"],
+    ["session family", "before image"],
+    ["setup admission", "before image"],
+    ["session family", "after image"],
+    ["setup admission", "after image"],
+  ] as const)(
+    "claims the current profile after image preparation (%s, %s)",
+    async (change, answerOrder) => {
+      const { content, held, read } = await holdImageRead();
+      recordNegotiatedHostManifest(SANDBOX_HOST, {
+        "epic.createChat": { major: 1, minor: 2 },
+        "agent.gui.listHarnesses": { major: 1, minor: 0 },
+        "providers.list": { major: 10, minor: 23 },
+      });
+      // Team uploads begin at handoff, after the first filtered read.
+      seed({
+        ...SEEDED,
+        target: TEAM_TARGET,
+        phase: "creating",
+        send: {
+          ...FOLLOWING_DEFAULT_WITH_CARRIED_PROFILE,
+          content,
+          dispatch: null,
+        },
+      });
+      useStagedSandboxStore.getState().report(SURFACE, { step: "applying" });
+      const full = deferred<ProvidersListResponse>();
+      const fresh = deferred<ProvidersListResponse>();
+      const firstAsked = Promise.withResolvers<void>();
+      let freshAsked = false;
+      const prior = codexOnlyAccounts(false, false);
+      const replacement = {
+        ...prior,
+        providers: prior.providers.map((provider) => ({
+          ...provider,
+          profiles: [{ ...WORK_PROFILE, profileId: "replacement" }],
+        })),
+      };
+      let changed = false;
+      await mountSeededCodexCatalog(
+        () => ({
+          harnesses: [
+            ...CODEX_READY.harnesses,
+            harnessRow("traycer", { enabled: true, available: true }),
+          ],
+        }),
+        (params) => {
+          if (!("onlyProvider" in params)) return full.promise;
+          if (!changed) {
+            firstAsked.resolve();
+            return prior;
+          }
+          freshAsked = true;
+          return fresh.promise;
+        },
+      );
+      await firstAsked.promise;
+      expect(read).not.toHaveBeenCalled();
+      handOff();
+      await waitFor(() =>
+        expect(read.mock.results[0]?.value).toBe(held.promise),
+      );
+      expect(createChatCalls()).toEqual([]);
+
+      changed = change !== "stable";
+      if (change === "session family") {
+        replaceSameUserSessionFamily(
+          `next-${chosenSignInForTests().sessionFamily}`,
+        );
+      } else if (change === "setup admission") {
+        const same = setupFor(SANDBOX_HOST)?.report;
+        if (!same) throw new Error("Missing setup admission");
+        act(() => {
+          recordSetupRead([], nextListRead());
+          recordSetupRead([same], nextListRead());
+        });
+      }
+      if (changed) await waitFor(() => expect(freshAsked).toBe(true));
+      if (answerOrder === "before image")
+        await act(async () => {
+          fresh.resolve(replacement);
+          await fresh.promise;
+        });
+      await act(async () => {
+        held.resolve(IMAGE_BYTES);
+        await held.promise;
+      });
+      if (answerOrder === "after image") fresh.resolve(replacement);
+      await waitForAccountDelivery();
+      const profileId = changed ? "replacement" : "work";
+      expect(createChatCalls()).toMatchObject([
+        {
+          input: {
+            settings: { profileId },
+            initialMessage: { settings: { profileId } },
+          },
+        },
+      ]);
+      full.resolve(prior);
+    },
+  );
+
   it("does not claim a message when settings become stale during attachment preparation, and Cancel returns its text", () =>
     heldAttachment("settings"));
 
@@ -8832,9 +8941,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
   it("returns the message on Cancel when the guest never reports a phase", () =>
     heldAttachment("phase"));
 
-  async function heldAttachment(
-    change: "settings" | "wake" | "guest" | "phase",
-  ) {
+  async function holdImageRead() {
     const hash = await putAndEnd(
       landingImageStore.startImageWrite(),
       IMAGE_BYTES,
@@ -8853,6 +8960,13 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
       read.mockRestore();
       restoreLocks();
     });
+    return { hash, content, started: started.promise, held, read };
+  }
+
+  async function heldAttachment(
+    change: "settings" | "wake" | "guest" | "phase",
+  ) {
+    const { hash, content, started, held } = await holdImageRead();
     seed({
       ...SEEDED,
       elapsedSeconds: 90,
@@ -8864,7 +8978,7 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     answerHost(SANDBOX_HOST, CODEX_READY);
     mount();
 
-    await started.promise;
+    await started;
     expect(
       usePendingSandboxSendStore.getState().sends[SEND_ID]?.dispatch,
     ).toBeNull();
