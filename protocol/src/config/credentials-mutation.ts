@@ -1148,7 +1148,7 @@ export function createCredentialsMutationStore(
   // again. The migration override may differ from the live file's refresh.
   const reauthPath = `${paths.credentialsPath}.reauth.json`;
   type Refusal = { digest: string; revocation: "user-epoch" | null };
-  let unsavedRefusal: Refusal | null = null;
+  const unsavedRefusals = new Map<string, Refusal>();
 
   async function readRefusals(): Promise<Refusal[]> {
     let raw: string;
@@ -1182,7 +1182,6 @@ export function createCredentialsMutationStore(
   async function refreshUnlessRefused(
     token: string,
     refreshToken: string,
-    file: StoredCredentials | null,
     marker: SpentBaseMarker | null,
     signal: AbortSignal | null,
     markRefreshStarted: () => void,
@@ -1190,9 +1189,7 @@ export function createCredentialsMutationStore(
     const digest = digestToken(refreshToken);
     const prior = await readRefusals();
     const known =
-      unsavedRefusal?.digest === digest
-        ? unsavedRefusal
-        : prior.find((row) => row.digest === digest);
+      unsavedRefusals.get(digest) ?? prior.find((row) => row.digest === digest);
     if (known) {
       return {
         kind: "rejected",
@@ -1211,23 +1208,19 @@ export function createCredentialsMutationStore(
       result.needsReauth &&
       result.rejection.kind === "credential"
     ) {
-      const refused = { digest, revocation: result.rejection.revocation };
-      const current = file === null ? null : digestToken(file.refreshToken);
-      // Keep at most the file and the legacy candidate. A refusal of one
-      // must not make the other eligible again.
-      const retained = prior.find(
-        (row) => current === digest || row.digest === current,
-      );
+      // Different windows can hold different legacy credentials, even when
+      // no file exists. Keep their verdicts together under the shared lock.
+      unsavedRefusals.set(digest, {
+        digest,
+        revocation: result.rejection.revocation,
+      });
+      const rows = new Map(prior.map((row) => [row.digest, row]));
+      for (const [key, row] of unsavedRefusals) rows.set(key, row);
       try {
-        await writeJsonFileAtomic(
-          reauthPath,
-          retained ? [refused, retained] : [refused],
-          0o600,
-        );
-        unsavedRefusal = null;
+        await writeJsonFileAtomic(reauthPath, [...rows.values()], 0o600);
+        unsavedRefusals.clear();
       } catch {
-        // A disk fault cannot turn a terminal verdict into a network retry.
-        unsavedRefusal = refused;
+        // Keep every unsaved verdict for this process and the next write.
       }
     }
     if (result.kind === "rejected")
@@ -1313,7 +1306,6 @@ export function createCredentialsMutationStore(
         const refreshed = await refreshUnlessRefused(
           file.token,
           args.refreshTokenOverride ?? file.refreshToken,
-          file,
           marker,
           args.signal,
           markRefreshStarted,
@@ -1863,7 +1855,6 @@ export function createCredentialsMutationStore(
         const refreshed = await refreshUnlessRefused(
           args.candidate.token,
           args.candidate.refreshToken,
-          file,
           marker,
           args.signal,
           markRefreshStarted,

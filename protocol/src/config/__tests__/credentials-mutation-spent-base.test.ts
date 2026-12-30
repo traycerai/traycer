@@ -452,6 +452,60 @@ describe("credentials mutation store", () => {
       expect(next.calls()).toBe(1);
     });
 
+    it.each(["override", "first write"])(
+      "retains two legacy refusals across a restart during %s",
+      async (path) => {
+        const server = refreshStub(() => ({
+          kind: "rejected",
+          needsReauth: true,
+          rejection: { kind: "credential", revocation: null },
+        }));
+        const reject = (store: CredentialsMutationStore, candidate: string) =>
+          path === "override"
+            ? store.rotate({
+                expectedUserId: CREDS.user.id,
+                expectedToken: CREDS.token,
+                refreshTokenOverride: candidate,
+                signal: null,
+              })
+            : store.migrateFirstWrite({
+                candidate: {
+                  token: "legacy-" + candidate,
+                  refreshToken: candidate,
+                },
+                identity: CREDS.user,
+                expectedFile: null,
+                signal: null,
+              });
+        const store = makeStore(server.fn);
+        if (path === "override") await seedSignedIn(store);
+        await reject(store, "legacy-one");
+        await reject(store, "legacy-two");
+        expect(server.calls()).toBe(2);
+        store.dispose();
+        const next = refreshStub(rotateOk);
+        const restarted = makeStore(next.fn);
+        for (const candidate of ["legacy-one", "legacy-two"]) {
+          expect((await reject(restarted, candidate)).outcome).toBe(
+            "refresh-rejected-credential",
+          );
+        }
+        expect(next.calls()).toBe(0);
+        if (path === "first write") await seedSignedIn(restarted);
+        expect(
+          (
+            await restarted.rotate({
+              expectedUserId: CREDS.user.id,
+              expectedToken: CREDS.token,
+              refreshTokenOverride: null,
+              signal: null,
+            })
+          ).outcome,
+        ).toBe("applied");
+        expect(next.calls()).toBe(1);
+      },
+    );
+
     it("a landed interactive sign-in clears any marker", async () => {
       const stub = refreshStub(rotateOk);
       const store = makeStore(stub.fn);
