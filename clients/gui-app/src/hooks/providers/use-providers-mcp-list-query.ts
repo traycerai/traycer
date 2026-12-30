@@ -79,10 +79,10 @@ export function useProvidersMcpList(args: {
   });
 
   const { refetch } = query;
-  const scope = typeof args.polls === "object" ? args.polls : null;
+  const scope = typeof args.polls === "object" ? new Set(args.polls) : null;
   const pending = query.data?.servers.some(
     (server) =>
-      (!scope || scope.includes(server.name)) &&
+      (!scope || scope.has(server.name)) &&
       (server.discoveryPending || server.status === "connecting"),
   );
   const polling = args.enabled && args.polls !== false && pending;
