@@ -395,3 +395,43 @@ describe("the verifyHostKey handler", () => {
     },
   );
 });
+
+it("shares a speculative listing across windows only within one credential era", async () => {
+  const { bridge, rotate } = verifiedBridge();
+  vi.spyOn(
+    bridge.windowRegistry,
+    "getRecordByWebContentsId",
+  ).mockImplementation((id) => ({
+    windowId: String(id),
+    webContentsId: id,
+    window: { ...window },
+    initialRoute: null,
+  }));
+  const handler = electronState.handlers.get(
+    RunnerHostInvoke.listRegisteredHosts,
+  );
+  if (!handler) throw new Error("handler not registered");
+  const held = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockImplementationOnce(() => {
+      started.resolve();
+      return held.promise;
+    })
+    .mockImplementation(async () => Response.json({ hosts: [] }));
+  vi.stubGlobal("fetch", fetcher);
+  const read = (id: number, token: string) =>
+    handler({ ...RENDERER, sender: { id } }, token, "arrival");
+  const first = read(0, "token-1");
+  await started.promise;
+  const second = read(1, "token-1");
+  rotate("token-2");
+  expect(await read(1, "token-2")).toMatchObject({ kind: "ok" });
+  held.resolve(Response.json({ hosts: [PINNED] }));
+  expect(await Promise.all([first, second])).toEqual([
+    { kind: "network-error" },
+    { kind: "network-error" },
+  ]);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});

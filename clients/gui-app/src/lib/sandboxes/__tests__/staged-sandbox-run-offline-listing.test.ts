@@ -686,3 +686,34 @@ it.each(["missing", "dialable"])(
     expect(run.stage()?.phase).toBe("handoff");
   },
 );
+
+it.each(["active", "released", "found"])(
+  "rechecks a listing older than attaching only on a live miss (%s)",
+  async (mode) => {
+    const held = Promise.withResolvers<RemoteHostDirectoryEntry>();
+    const missing = sandboxHostEntry("elsewhere", null);
+    const target = sandboxHostEntry(NEW_HOST_ID, null);
+    let reads = 0;
+    const { directory } = listingDirectory(() => {
+      reads++;
+      if (reads === 2) return held.promise;
+      return missing;
+    });
+    await directory.start();
+    const old = directory.refresh();
+    const hold = waitingSends(directory).hold(directory, {
+      userId: "user-1",
+      hostId: NEW_HOST_ID,
+      current: () => true,
+    });
+    onTestFinished(hold.release);
+    hold.observe("arriving");
+    hold.observe("unknown");
+    hold.observe("arriving");
+    if (mode === "released") hold.release();
+    held.resolve(mode === "found" ? target : missing);
+    await old;
+    if (mode === "active") await vi.waitFor(() => expect(reads).toBe(3));
+    expect(reads).toBe(mode === "active" ? 3 : 2);
+  },
+);

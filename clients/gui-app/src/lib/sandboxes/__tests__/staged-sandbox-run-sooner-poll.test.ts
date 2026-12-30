@@ -1,3 +1,4 @@
+import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import { QueryObserver } from "@tanstack/react-query";
 import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { authQueryKeys } from "@/lib/query-keys";
@@ -112,29 +113,102 @@ function startRun(options: {
   return { base, getSandbox, readSettings, run, asleep: asleep.promise };
 }
 
-it("keeps the 2 s row cadence while creating moves through attaching and proxy reachable", async () => {
-  const startedAt = Date.now();
-  const readAt: number[] = [];
-  const answers = [
-    row({ state: "creating", phase: "attaching" }),
-    row({ state: "creating", phase: "proxy-reachable" }),
-    row({ state: "creating", phase: "proxy-reachable" }),
-  ];
-  const { getSandbox } = startRun({ answers });
-  getSandbox.mockImplementation(() => {
-    readAt.push(Date.now() - startedAt);
-    const answer = answers.shift() ?? row({ state: "creating" });
-    return Promise.resolve({ kind: "ok", sandbox: answer });
+it.each(["proving", "attaching", "proxy-reachable"])(
+  "polls just the visible target for ten seconds from %s",
+  async (phase) => {
+    const start = Date.now();
+    const times: number[] = [];
+    const { base, getSandbox } = startRun({ answers: [] });
+    const list = vi.spyOn(base.auth, "listSandboxes");
+    getSandbox.mockImplementation(() => {
+      times.push(Date.now() - start);
+      return Promise.resolve({
+        kind: "ok",
+        sandbox: row({
+          state: "creating",
+          phase: times.length === 1 ? null : phase,
+        }),
+      });
+    });
+    await vi.advanceTimersByTimeAsync(14000);
+    expect(times).toEqual([
+      0,
+      2000,
+      ...Array.from({ length: 25 }, (_, n) => 2400 + 400 * n),
+      14000,
+    ]);
+    expect(list).not.toHaveBeenCalled();
+    expect(base.directory.refreshes).toBe(1);
+  },
+);
+
+it("waits for a slow mounted single and never falls back to a list on a short tick", async () => {
+  const { base, getSandbox, asleep } = startRun({
+    answers: [row({ state: "creating", phase: "attaching" })],
   });
-
-  await vi.advanceTimersByTimeAsync(0);
-  await vi.advanceTimersByTimeAsync(2_000);
-  await vi.advanceTimersByTimeAsync(2_000);
-
+  await asleep;
+  const list = vi.spyOn(base.auth, "listSandboxes");
+  const opts = sandboxRowQueryOptions(base.auth, null, SANDBOX_ID, true);
+  const observer = new QueryObserver(base.deps.queryClient, {
+    ...opts,
+    refetchOnMount: false,
+  });
+  onTestFinished(observer.subscribe(() => {}));
+  const held = Promise.withResolvers<void>();
+  getSandbox
+    .mockImplementationOnce(async () => {
+      await held.promise;
+      return {
+        kind: "ok",
+        sandbox: row({ state: "creating", phase: "proxy-reachable" }),
+      };
+    })
+    .mockRejectedValueOnce(new Error("offline"));
+  const mounted = observer.refetch({ cancelRefetch: false });
+  await vi.advanceTimersByTimeAsync(900);
+  expect(getSandbox).toHaveBeenCalledTimes(2);
+  held.resolve();
+  await mounted;
+  await vi.advanceTimersByTimeAsync(400);
   expect(getSandbox).toHaveBeenCalledTimes(3);
-  expect(readAt).toEqual([0, 2_000, 4_000]);
-  expect(stageOf().phase).toBe("creating");
+  expect(list).not.toHaveBeenCalled();
 });
+
+it.each(["hidden", "cancel", "failed", "ready", "no proof", "warm"])(
+  "stops or skips the short poll on %s",
+  async (end) => {
+    const initial = row({
+      state: "creating",
+      phase: end === "no proof" ? null : "attaching",
+    });
+    let next = initial;
+    if (end === "failed") next = row({ state: "failed" });
+    if (end === "ready") next = confirmedRow();
+    const { base, getSandbox, asleep } = startRun({
+      answers: [initial, next],
+      resume: end === "warm",
+      retainedRequest: end === "warm",
+    });
+    onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+    vi.spyOn(base.directory, "findById").mockReturnValue(DIALABLE);
+    await asleep;
+    if (end === "hidden") {
+      setDesktopWindowOnScreen(false);
+      onTestFinished(() => setDesktopWindowOnScreen(true));
+    }
+    if (end === "cancel") useStagedSandboxStore.getState().clear(surfaceKey);
+    await vi.advanceTimersByTimeAsync(1200);
+    if (end === "failed" || end === "ready") {
+      expect(getSandbox).toHaveBeenCalledTimes(2);
+      if (end === "ready") expect(stageOf().phase).toBe("handoff");
+      else expect(stageOf().failure?.kind).toBe("failed");
+    } else {
+      expect(getSandbox).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(800);
+      expect(getSandbox).toHaveBeenCalledTimes(end === "cancel" ? 1 : 2);
+    }
+  },
+);
 
 it.each([
   {
@@ -293,12 +367,12 @@ it("writes the actual start readiness timing on the delivery line after handoff"
     ([message]) => message === "[sandbox-delivery]",
   );
   expect(line?.[1]).toMatchObject({
-    awakeWokenBy: "sleep",
+    awakeWokenBy: "probe",
     awakeRowSource: "row",
-    awakeAfterCreateMs: 2_031,
+    awakeAfterCreateMs: 431,
     readyToDialMs: 0,
     dialWaitFor: "none",
-    settingsChecks: [{ afterCreateMs: 2_031, durationMs: 0, verdict: "ready" }],
+    settingsChecks: [{ afterCreateMs: 431, durationMs: 0, verdict: "ready" }],
   });
 });
 
@@ -376,7 +450,8 @@ it("keeps only the first six settings checks on the delivery line", async () => 
   });
 });
 
-const waitingRow = () => row({ state: "creating", phase: "attaching" });
+// Exercise ordinary pacing without opening the proof window.
+const waitingRow = () => row({ state: "creating", phase: null });
 const confirmedRow = () =>
   row({
     state: "awake",
@@ -385,7 +460,7 @@ const confirmedRow = () =>
     phase: "ready",
   });
 
-it("owes one fresh read when the destination rings during an old answer", async () => {
+it("owes one fresh read when the destination rings during stale Awake", async () => {
   const firstRead = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const freshRead = Promise.withResolvers<number>();
@@ -398,7 +473,14 @@ it("owes one fresh read when the destination rings during an old answer", async 
     .mockImplementationOnce(async () => {
       firstRead.resolve();
       await release.promise;
-      return { kind: "ok", sandbox: waitingRow() };
+      return {
+        kind: "ok",
+        sandbox: row({
+          state: "awake",
+          phase: "attaching",
+          guestConfigured: true,
+        }),
+      };
     })
     .mockImplementationOnce(async () => {
       freshRead.resolve(Date.now() - started);
@@ -873,3 +955,25 @@ it.each([
     ]);
   },
 );
+
+it("opens one proof window from a mounted answer and spaces requests from completion", async () => {
+  const { base, getSandbox, asleep } = startRun({ answers: [waitingRow()] });
+  await asleep;
+  const start = Date.now();
+  const times: number[] = [];
+  getSandbox.mockImplementation(async () => {
+    times.push(Date.now() - start);
+    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    return {
+      kind: "ok",
+      sandbox: row({ state: "creating", phase: "proving" }),
+    };
+  });
+  const mounted = base.deps.queryClient.fetchQuery(
+    sandboxRowQueryOptions(base.auth, null, SANDBOX_ID, true),
+  );
+  await vi.advanceTimersByTimeAsync(100);
+  await mounted;
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(times).toEqual(Array.from({ length: 21 }, (_, i) => 500 * i));
+});

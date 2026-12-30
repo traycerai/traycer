@@ -4,6 +4,7 @@ import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 
 export type RowTrigger =
   | "initial"
+  | "probe"
   | "sleep"
   | "registration"
   | "recovered"

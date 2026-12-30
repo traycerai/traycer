@@ -2216,6 +2216,7 @@ interface PendingSandboxRowFacts {
   readonly readSequence: number | null;
   readonly row: SandboxSummary | null;
   readonly issuingRow: SandboxSummary | null;
+  readonly waitingRow: SandboxSummary | null;
   readonly observation: PendingSandboxObservation;
   readonly known: boolean;
   readonly ready: boolean;
@@ -2362,6 +2363,9 @@ function usePendingSandboxRowFacts(
   const known = identityMatches && !(row && stale && setup.needsSetup(row));
   return {
     ...pendingSandboxRowProjection(send, row, observation, known),
+    // A stale Awake can keep a verified connection, but can never admit
+    // setup, start another dial, or supply account or delivery evidence.
+    waitingRow: identityMatches ? row : null,
     readSequence: sequence,
     refetch,
     readNow,
@@ -2389,7 +2393,10 @@ function pendingSandboxRowProjection(
   row: SandboxSummary | null,
   observation: PendingSandboxObservation,
   identityMatches: boolean,
-): Omit<PendingSandboxRowFacts, "refetch" | "readNow" | "readSequence"> {
+): Omit<
+  PendingSandboxRowFacts,
+  "refetch" | "readNow" | "readSequence" | "waitingRow"
+> {
   const host = identityMatches ? pendingRowHost(row) : "unknown";
   const observedHost =
     send === null
@@ -2619,8 +2626,11 @@ function awaitingDestination(send: PendingSandboxSend | null): boolean {
 
 function destinationObservation(
   hostId: string | null,
-  target: SandboxSummary | null,
+  facts: PendingSandboxRowFacts,
 ) {
+  if (facts.waitingRow && !canWatchDestination(facts.waitingRow))
+    return "blocked";
+  const target = facts.row;
   if (!target) return "unknown";
   if (target.hostId !== hostId || !canWatchDestination(target))
     return "blocked";
@@ -2631,7 +2641,7 @@ function useWaitingDestination(
   send: PendingSandboxSend | null,
   stage: StagedSandbox | null,
   sandboxId: string | null,
-  target: SandboxSummary | null,
+  facts: PendingSandboxRowFacts,
 ): void {
   const hostId =
     awaitingDestination(send) &&
@@ -2642,11 +2652,13 @@ function useWaitingDestination(
       ? stage.createdHostId
       : null;
   const userId = send?.userId ?? null;
-  const observation = destinationObservation(hostId, target);
+  const observation = destinationObservation(hostId, facts);
   useSendInterest({ hostId, userId, sendId: send?.id ?? null, observation });
   useWaitingRowDoorbell(
-    (observation === "eligible" || observation === "arriving") &&
-      target?.state !== "awake"
+    observation !== "blocked" &&
+      !facts.terminal &&
+      !facts.failure &&
+      !facts.ready
       ? hostId
       : null,
     userId,
@@ -2685,7 +2697,7 @@ function useWatchedSandboxRow(
     stage?.createdHostId ?? null,
     send === null ? null : send.id,
   );
-  useWaitingDestination(send, stage, sandboxId, row.row);
+  useWaitingDestination(send, stage, sandboxId, row);
   const settings = useSandboxSettingsStatus(row.row, true);
   const rowState = row.row?.state ?? null;
   const { stamp, proof } = useAdmission(row.row);

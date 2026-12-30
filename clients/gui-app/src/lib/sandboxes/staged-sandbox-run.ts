@@ -71,6 +71,7 @@ import {
   sandboxListReadSequence,
   sandboxListReadSentAt,
   sandboxRowQueryOptions,
+  type SandboxSingleRowAnswer,
   selectNewestSandboxRowAnswer,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
@@ -159,6 +160,7 @@ const STAGED_CREATE_FALLBACK_MS = {
 /** Past this the line reads "taking longer than usual". */
 export const STAGED_TAKING_LONGER_MS = 90_000;
 const POLL_INTERVAL_MS = 2_000;
+const PROOF_POLL = { interval: 400, window: 10_000 };
 /**
  * An awake sandbox usually reports its setup within a few seconds, so the wait
  * looks again sooner at first. Each round can read the list and ask the host,
@@ -1871,7 +1873,10 @@ async function settle(
       if (settled === "finished") return;
       trigger = returned(settled)
         ? "registration"
-        : await waitForProgress(input, arrival.race(row, pause(settled)));
+        : await waitForProgress(
+            input,
+            arrival.race(row, () => pause(settled)),
+          );
     }
   } finally {
     arrival.stop();
@@ -1888,7 +1893,7 @@ interface ArrivalWatch {
   readonly dispatched: (sequence: number) => void;
   race(
     row: SandboxSummary | null | undefined,
-    poll: Promise<void>,
+    poll: () => Promise<void>,
   ): Promise<void | RowTrigger>;
   stop(): void;
 }
@@ -1911,6 +1916,7 @@ function watchArrival({
         wake?.();
       })
     : null;
+  const proof = started.newSend ? watchProof(started, deps) : null;
   return {
     beginRead() {
       wake = null;
@@ -1925,16 +1931,103 @@ function watchArrival({
     },
     race(
       row: SandboxSummary | null | undefined,
-      poll: Promise<void>,
+      poll: () => Promise<void>,
     ): Promise<void | RowTrigger> {
-      if (!stop || row?.state === "awake") return poll;
-      if (immediate) return Promise.resolve("recovered");
+      if (!stop || (row?.state === "awake" && setup.admitted(row)))
+        return poll();
+      if (immediate && isDocumentVisible()) return Promise.resolve("recovered");
       const ring = Promise.withResolvers<RowTrigger>();
       wake = () => ring.resolve("recovered");
-      return Promise.race([poll, ring.promise]);
+      return Promise.race([proof?.pause(poll) ?? poll(), ring.promise]);
     },
-    stop: () => stop?.(),
+    stop() {
+      stop?.();
+      proof?.stop();
+    },
   };
+}
+
+function proofRow(
+  answer: SandboxSingleRowAnswer | null | undefined,
+  started: StartedSandbox,
+) {
+  if (
+    !answer ||
+    answer.kind !== "row" ||
+    answer.sequence === null ||
+    answer.sequence <= (started.missingRowAfter ?? -1)
+  )
+    return null;
+  const row = answer.row;
+  return row && row.id === started.sandboxId && row.hostId === started.hostId
+    ? row
+    : null;
+}
+
+/** Only new Sends own this timer. A mounted reader can open the same
+ * window, but never starts a second cadence. A list-only host keeps its
+ * ordinary fallback. Nothing here authorizes using the observed row. */
+function watchProof(started: StartedSandbox, deps: StagedSandboxRunDeps) {
+  const options = sandboxRowQueryOptions(
+    deps.auth,
+    deps.userId,
+    started.sandboxId,
+    true,
+  );
+  let until: number | null = null;
+  let waiting: (() => void) | null = null;
+  const stop = deps.queryClient.getQueryCache().subscribe((event) => {
+    if (
+      event.type !== "updated" ||
+      event.action.type !== "success" ||
+      !matchQuery({ queryKey: options.queryKey, exact: true }, event.query)
+    )
+      return;
+    const answer = deps.queryClient.getQueryData(options.queryKey);
+    const row = proofRow(answer, started);
+    if (!row) return;
+    if (
+      row.phase === "ready" ||
+      row.frozen ||
+      row.capacityWait ||
+      row.rateLimit ||
+      row.guestConfigured === false ||
+      settleVerdict(row)?.kind === "failure"
+    ) {
+      until = 0;
+    } else if (
+      until === null &&
+      row.phase !== null &&
+      ["proving", "attaching", "proxy-reachable"].includes(row.phase)
+    ) {
+      until = deps.now() + PROOF_POLL.window;
+      waiting?.();
+    }
+  });
+  function pause(poll: () => Promise<void>): Promise<RowTrigger | void> {
+    waiting = null;
+    if (until === 0) return poll();
+    const due = Promise.withResolvers<RowTrigger | void>();
+    const schedule = () => {
+      if (
+        until === null ||
+        !isDocumentVisible() ||
+        deps.now() + PROOF_POLL.interval > until
+      )
+        return;
+      void deps.sleep(PROOF_POLL.interval).then(() => {
+        if (until !== null && isDocumentVisible() && deps.now() <= until)
+          due.resolve("probe");
+      });
+    };
+    if (until === null) {
+      waiting = schedule;
+      return Promise.race([poll(), due.promise]);
+    }
+    schedule();
+    return Promise.race([deps.sleep(POLL_INTERVAL_MS), due.promise]);
+  }
+  return { pause, stop };
 }
 
 /** A retained sandbox can be in a wake even when its original pick was New. */
@@ -2165,7 +2258,11 @@ async function readRow(
     true,
   );
   arrival.beginRead();
-  const pending = deps.queryClient.fetchQuery({ ...options, staleTime: 0 });
+  const pending = deps.queryClient.fetchQuery({
+    ...options,
+    staleTime: 0,
+    meta: { ...options.meta, singleOnly: trigger === "probe" },
+  });
   const stop = followSandboxDispatch(
     deps.queryClient,
     options.queryKey,

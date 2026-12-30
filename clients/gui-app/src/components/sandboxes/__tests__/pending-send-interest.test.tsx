@@ -5,17 +5,23 @@ import {
   SEEDED,
   answerSandboxRows,
   mocks,
-  mountWithoutTask,
+  RUNNER_HOST,
   notifyAnswerListeners,
   sandboxListState,
   seed,
 } from "./pending-sandbox-send-fixture";
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useHostBinding } from "@/lib/host";
 import { waitingSends } from "@/lib/host/send-interest";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { PendingSandboxSendsDriver } from "../pending-sandbox-sends";
+import { ringHoldsFor } from "@/hooks/host/use-cloud-recovery-ring";
+import * as remote from "@traycer-clients/shared/host-transport/remote/index";
 
 async function mountWaitingSend() {
   const { result } = renderHook(useHostBinding);
@@ -55,12 +61,21 @@ async function mountWaitingSend() {
     return hosts.has(SANDBOX_HOST);
   };
   answer();
-  mountWithoutTask();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, gcTime: 0 } },
+  });
+  render(
+    <RunnerHostContext.Provider value={RUNNER_HOST}>
+      <QueryClientProvider client={client}>
+        <PendingSandboxSendsDriver />
+      </QueryClientProvider>
+    </RunnerHostContext.Provider>,
+  );
   await waitFor(() => expect(refresh).toHaveBeenCalled());
   expect(wanted()).toBe(true);
   expect(refresh).toHaveBeenCalledOnce();
   await refresh.mock.results[0]?.value;
-  return { waiting, refresh, wanted, answer, fail };
+  return { client, waiting, refresh, wanted, answer, fail };
 }
 
 it("keeps the spent read and deadline when a waiting send loses and regains its row", async () => {
@@ -96,4 +111,33 @@ it("drops demand on a freeze and leaves the credits decision to the send after t
   expect(readStagedSandbox(SURFACE)?.failure?.kind).toBe("credits");
   expect(wanted()).toBe(false);
   expect(refresh).toHaveBeenCalledOnce();
+});
+
+it("keeps the established doorbell when Awake is stale without demanding another dial", async () => {
+  const session = vi
+    .spyOn(remote, "hasReadyRemoteSession")
+    .mockImplementation((id) => id === SANDBOX_HOST);
+  onTestFinished(() => session.mockRestore());
+  const { client, waiting, wanted, fail } = await mountWaitingSend();
+  const holds = ringHoldsFor(client);
+  expect(holds.getSnapshot()).toContain(SANDBOX_HOST);
+  const change = vi.fn();
+  onTestFinished(holds.subscribe(change));
+  act(() =>
+    answerSandboxRows(
+      [
+        {
+          ...waiting,
+          state: "awake",
+          phase: "attaching",
+          guestConfigured: true,
+        },
+      ],
+      Date.now() + 60_001,
+    ),
+  );
+  fail();
+  expect(wanted()).toBe(false);
+  expect(holds.getSnapshot()).toContain(SANDBOX_HOST);
+  expect(change).not.toHaveBeenCalled();
 });

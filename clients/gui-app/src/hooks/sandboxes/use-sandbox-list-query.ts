@@ -872,6 +872,7 @@ export function selectNewestSandboxRowAnswer(
 }
 
 interface SingleSandboxRowFetchInput {
+  readonly singleOnly: boolean;
   readonly request: Promise<unknown> | undefined;
   readonly client: QueryClient;
   readonly auth: SandboxRowReadAuth;
@@ -907,6 +908,7 @@ function applySingleSandboxRowAnswer(
   }
   recordSandboxWakes([row]);
   recordListedSandboxState(row);
+  if (input.singleOnly) return;
   scheduleSandboxListCatchUp({
     client,
     auth,
@@ -1040,6 +1042,7 @@ export function sandboxRowQueryOptions(
       const sameLifetime = setup.captureSandboxSetupLifetime();
       const listBoundaryBefore = sandboxListReadBoundary();
       const fetchInput: SingleSandboxRowFetchInput = {
+        singleOnly: context.meta?.singleOnly === true,
         request: cachedSandboxQuery(context.client, context.queryKey)?.promise,
         client: context.client,
         auth,
@@ -1049,6 +1052,7 @@ export function sandboxRowQueryOptions(
       };
       const direct = await tryReadSingleSandboxRow(fetchInput, sameLifetime);
       if (direct !== "fallback") return direct;
+      if (fetchInput.singleOnly) return null;
       return fallbackSandboxRowFromList(
         fetchInput,
         listBoundaryBefore,

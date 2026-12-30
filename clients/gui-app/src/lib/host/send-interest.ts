@@ -60,7 +60,16 @@ class WaitingSends {
       )
         return;
       this.asked = true;
-      void directory.refresh();
+      void directory.refresh({
+        missing: () =>
+          isDocumentVisible() &&
+          [...this.sends].some(
+            ([interest, state]) =>
+              state === "arriving" &&
+              interest.current() &&
+              directory.findById(interest.hostId) === null,
+          ),
+      });
     };
     const unsubscribe = subscribeDocumentVisibility(() => {
       this.changed();
