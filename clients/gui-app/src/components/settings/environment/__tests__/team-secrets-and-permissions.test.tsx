@@ -25,6 +25,7 @@ import {
   invalidateEnvironmentReads,
 } from "@/hooks/environment/use-environment-cloud";
 import { hostQueryKeys } from "@/lib/query-keys";
+import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import { EnvironmentPolicy } from "@/components/settings/environment/team-permissions";
 import { SecretsSettingsPanel } from "@/components/settings/panels/secrets-settings-panel";
 import { SecretsPage } from "@/components/settings/secrets/secrets-page";
@@ -558,7 +559,7 @@ describe("EnvironmentPolicy", () => {
         name: "Approval policy",
       });
       const currentView = EditorView.findFromDOM(currentEditor);
-      expect(currentView).not.toBe(remountedView);
+      expect(currentView?.state.doc.toString()).toBe("Ask first");
       expect(currentView?.state.readOnly).toBe(false);
     });
     expect(harness.paramsOf("environment.configuration.policy.put")).toEqual([
@@ -771,6 +772,176 @@ describe("EnvironmentPolicy", () => {
     expect(
       screen.getByRole("textbox", { name: "Approval policy" }).textContent,
     ).toContain("Allow reads");
+  });
+
+  const changed = "Changed by another member a moment ago";
+  const editor = () => screen.getByRole("textbox", { name: "Approval policy" });
+  async function editPolicy(text: string) {
+    const view = EditorView.findFromDOM(
+      await screen.findByRole("textbox", { name: "Approval policy" }),
+    );
+    if (!view) throw new Error("no approval policy editor");
+    act(() =>
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: text },
+      }),
+    );
+  }
+
+  function conflictingPolicy() {
+    const source = poolSource("admin");
+    if (source.kind !== "pool") throw new Error("no environment");
+    let current = policy(3, "First");
+    const harness = mountTeamPage(source, {
+      "environment.configuration.items": ({ environmentId }) => ({
+        items: [environmentId === "env-a" ? current : policy(5, "Other team")],
+      }),
+      "environment.members": () => members,
+    });
+    const writes: unknown[] = [];
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/policy",
+      ({ body }) => {
+        writes.push(body);
+        if (writes.length <= 2) {
+          current = policy(5, "Third");
+          return authnAnswer(409, {
+            code: "policy_stale",
+            current:
+              writes.length === 1
+                ? { policyVersion: "4", body: "Second" }
+                : { policyVersion: "5", body: "Third" },
+          });
+        }
+        current = policy(6, "Mine");
+        return authnAnswer(200, { policyVersion: "6" });
+      },
+    );
+    const page = render(
+      <ConfigurationSourceContext.Provider value={source}>
+        <EnvironmentPolicy />
+      </ConfigurationSourceContext.Provider>,
+      { wrapper: harness.Wrapper },
+    );
+    return { harness, source, page, writes };
+  }
+
+  async function savePolicy(harness: TeamPageHarness) {
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    await userEvent.click(save);
+    await waitFor(() => {
+      expect(harness.queryClient.isMutating()).toBe(0);
+      expect(harness.queryClient.isFetching()).toBe(0);
+    });
+  }
+
+  it("keeps the edit and retries against each refused revision even when the first read is ahead", async () => {
+    const { harness, writes } = conflictingPolicy();
+    await editPolicy("Mine");
+    await savePolicy(harness);
+    await screen.findByText(changed);
+    expect(editor().textContent).toContain("Mine");
+    await savePolicy(harness);
+    expect(writes).toEqual([
+      { body: "Mine", policyVersion: "3" },
+      { body: "Mine", policyVersion: "4" },
+    ]);
+    expect(screen.getByText(changed)).toBeTruthy();
+    expect(editor().textContent).toContain("Mine");
+    await savePolicy(harness);
+    expect(writes[2]).toEqual({ body: "Mine", policyVersion: "5" });
+    await waitFor(() => expect(screen.queryByText(changed)).toBeNull());
+    expect(editor().textContent).toContain("Mine");
+  });
+
+  it("keeps the edit and the warning after another save fails", async () => {
+    const { harness } = conflictingPolicy();
+    await editPolicy("Mine");
+    await savePolicy(harness);
+    await screen.findByText(changed);
+    harness.cloudResponses.set("PUT /api/v3/environments/env-a/policy", () =>
+      authnAnswer(400, { code: "policy_invalid" }),
+    );
+    await savePolicy(harness);
+    await screen.findByText("This policy could not be saved.");
+    expect(editor().textContent).toContain("Mine");
+    expect(screen.getByText(changed)).toBeTruthy();
+  });
+
+  it("adopts the latest read only when Use their version is pressed", async () => {
+    const { harness, writes } = conflictingPolicy();
+    await editPolicy("Mine");
+    await savePolicy(harness);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Use their version" }),
+    );
+    await waitFor(() => expect(editor().textContent).toContain("Third"));
+    expect(screen.queryByText(changed)).toBeNull();
+    expect(writes).toHaveLength(1);
+  });
+
+  it("dismisses just the warning and leaves the edit behind when changing teams", async () => {
+    const { harness, writes, source, page } = conflictingPolicy();
+    await editPolicy("Mine");
+    await savePolicy(harness);
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Dismiss conflict" }),
+    );
+    expect(screen.queryByText(changed)).toBeNull();
+    expect(editor().textContent).toContain("Mine");
+    await savePolicy(harness);
+    expect(writes[1]).toEqual({ body: "Mine", policyVersion: "4" });
+    await screen.findByText(changed);
+    page.rerender(
+      <ConfigurationSourceContext.Provider
+        value={{ ...source, environmentId: "env-b" }}
+      >
+        <EnvironmentPolicy />
+      </ConfigurationSourceContext.Provider>,
+    );
+    await waitFor(() => expect(editor().textContent).toContain("Other team"));
+    expect(screen.queryByText(changed)).toBeNull();
+  });
+
+  it("resets against the revision seen at confirmation and clears the warning on success", async () => {
+    let current = policy(3, "First");
+    const harness = mountTeamPage(poolSource("admin"), {
+      "environment.configuration.items": () => ({ items: [current] }),
+      "environment.members": () => members,
+    });
+    const writes: unknown[] = [];
+    harness.cloudResponses.set(
+      "PUT /api/v3/environments/env-a/policy",
+      ({ body }) => {
+        writes.push(body);
+        if (writes.length === 1)
+          return authnAnswer(409, {
+            code: "policy_stale",
+            current: { policyVersion: "4", body: "Second" },
+          });
+        current = policy(5, "");
+        return authnAnswer(200, { policyVersion: "5" });
+      },
+    );
+    render(<EnvironmentPolicy />, { wrapper: harness.Wrapper });
+    const reset = { name: "Reset to default" };
+    await userEvent.click(await screen.findByRole("button", reset));
+    const dialog = await screen.findByRole("dialog");
+    current = policy(4, "Second");
+    await act(async () => {
+      await harness.queryClient.invalidateQueries();
+    });
+    await userEvent.click(within(dialog).getByRole("button", reset));
+    await screen.findByText(changed);
+    expect(writes).toEqual([{ body: "", policyVersion: "3" }]);
+    await userEvent.click(screen.getByRole("button", reset));
+    await userEvent.click(
+      within(await screen.findByRole("dialog")).getByRole("button", reset),
+    );
+    await waitFor(() => expect(screen.queryByText(changed)).toBeNull());
+    expect(writes[1]).toEqual({ body: "", policyVersion: "4" });
+    await waitFor(() => expect(editor().textContent).not.toContain("Second"));
   });
 
   it("quotes the displayed policy version, and a stale refusal rereads the current policy", async () => {

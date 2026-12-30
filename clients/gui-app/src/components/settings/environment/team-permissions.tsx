@@ -1,3 +1,7 @@
+import { X } from "lucide-react";
+import type { PolicyPutAnswer } from "@traycer-clients/shared/environment/configuration-settings";
+import { useSignInLifetime } from "@/hooks/auth/use-verified-session";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { environmentMutationKeys } from "@/lib/query-keys";
 import { useConfigurationSaving } from "@/hooks/environment/team/use-configuration-saving";
 import { useState, type ReactNode } from "react";
@@ -27,39 +31,91 @@ import { useConfigurationName } from "./team-pick-label";
 export function EnvironmentPolicy(): ReactNode {
   const query = useConfigurationPolicyQuery();
   const read = useBoundedRead(query);
-  const [conflict, setConflict] = useState(false);
+  const source = useConfigurationSource();
+  const viewer = useCloudChatViewerId();
+  const lifetime = useSignInLifetime();
   return (
     <div className="flex flex-col gap-3">
-      {conflict ? <ConfigurationConflict changedBy={null} /> : null}
       {read.pending ? <MutedAgentSpinner /> : null}
       {read.failed ? (
         <ConfigurationReadFailed page="permissions" onRetry={read.retry} />
       ) : null}
       {query.data === undefined ? null : (
         <TeamPolicyEditor
-          key={query.data.revision}
+          key={JSON.stringify([
+            source.kind === "pool" ? source.environmentId : null,
+            viewer,
+            lifetime,
+          ])}
           body={query.data.body}
           refreshing={query.isFetching}
           revision={query.data.revision}
-          onConflict={() => setConflict(true)}
+          readFailed={read.failed}
         />
       )}
     </div>
   );
 }
 
-function TeamPolicyEditor(props: {
+interface Policy {
   readonly body: string;
-  readonly refreshing: boolean;
   readonly revision: number | null;
-  readonly onConflict: () => void;
+}
+
+// A successful write can arrive before the query catches up. Keep its
+// body and revision together until the read reaches that save or a later one.
+function currentPolicy(
+  read: Policy,
+  result: PolicyPutAnswer | undefined,
+  submittedBody: string | undefined,
+): Policy {
+  if (
+    result?.outcome !== "saved" ||
+    result.policyRevision === null ||
+    submittedBody === undefined ||
+    (read.revision !== null && read.revision >= result.policyRevision)
+  )
+    return read;
+  return { body: submittedBody, revision: result.policyRevision };
+}
+
+function PolicySaveError({
+  result,
+}: {
+  readonly result: PolicyPutAnswer | undefined;
 }): ReactNode {
+  if (result?.outcome === "forbidden")
+    return (
+      <p role="status" className="text-ui-sm text-muted-foreground">
+        You no longer have access to change this policy.
+      </p>
+    );
+  if (result?.outcome === "refused" && result.reason !== "policy_stale")
+    return (
+      <p role="status" className="text-ui-sm text-muted-foreground">
+        This policy could not be saved.
+      </p>
+    );
+  return null;
+}
+
+function TeamPolicyEditor(
+  props: Policy & {
+    readonly refreshing: boolean;
+    readonly readFailed: boolean;
+  },
+): ReactNode {
   const personal = useConfigurationIsPersonal();
   const teamName = useConfigurationName();
   const source = useConfigurationSource();
   const canEdit = useCanEditConfiguration();
   const namesThatCanChange = useConfigurationCanChangeNames();
-  const { saving, mutationKey } = useConfigurationSaving(
+  const [edit, setEdit] = useState<Policy | null>(null);
+  const [confirm, setConfirm] = useState<{ revision: number | null } | null>(
+    null,
+  );
+  const [conflict, setConflict] = useState(false);
+  const { saving: locked, mutationKey } = useConfigurationSaving(
     environmentMutationKeys.configurationPolicyPut(),
     {
       environmentId: source.kind === "pool" ? source.environmentId : null,
@@ -69,24 +125,35 @@ function TeamPolicyEditor(props: {
     props.refreshing,
   );
   const mutation = useConfigurationPolicyMutation(mutationKey);
-  const [body, setBody] = useState(props.body);
-  const [confirm, setConfirm] = useState(false);
-  const save = (text: string): void => {
-    if (source.kind !== "pool") return;
+  const saving = locked || mutation.isPending;
+  const current = currentPolicy(props, mutation.data, mutation.variables?.body);
+  const { body, revision } = edit ?? current;
+  const save = (text: string, base: number | null): void => {
+    if (source.kind !== "pool" || !canEdit) return;
     mutation.mutate(
       {
         environmentId: source.environmentId,
         body: text,
-        policyVersion: props.revision?.toString() ?? null,
+        policyVersion: base?.toString() ?? null,
       },
       {
         onSuccess: (result) => {
-          if (result.outcome === "saved") setConfirm(false);
-          else if (
+          if (result.outcome === "saved") {
+            setEdit(null);
+            setConflict(false);
+            setConfirm(null);
+          } else if (
             result.outcome === "refused" &&
             result.reason === "policy_stale"
-          )
-            props.onConflict();
+          ) {
+            setConfirm(null);
+            setConflict(true);
+            // A third member can save before our reread. Only a refusal
+            // naming that revision lets the next Save replace it.
+            if (result.conflictRevision !== null && edit !== null) {
+              setEdit({ body: edit.body, revision: result.conflictRevision });
+            }
+          }
         },
       },
     );
@@ -94,9 +161,39 @@ function TeamPolicyEditor(props: {
   return (
     <section className="flex flex-col gap-3">
       <h2 className="text-ui-sm font-medium">Approval policy</h2>
+      {conflict ? (
+        <div className="flex items-center gap-2">
+          <ConfigurationConflict changedBy={null} />
+          {edit !== null ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={saving || props.refreshing || props.readFailed}
+              onClick={() => {
+                setEdit(null);
+                setConflict(false);
+              }}
+            >
+              Use their version
+            </Button>
+          ) : null}
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label="Dismiss conflict"
+            onClick={() => setConflict(false)}
+          >
+            <X />
+          </Button>
+        </div>
+      ) : null}
       <MarkdownEditPreview
         value={body}
-        onChange={setBody}
+        onChange={(text) =>
+          setEdit(text === current.body ? null : { body: text, revision })
+        }
         language="markdown"
         readOnly={!canEdit || saving}
         placeholder={undefined}
@@ -111,15 +208,15 @@ function TeamPolicyEditor(props: {
             size="sm"
             variant="ghost"
             disabled={saving}
-            onClick={() => setConfirm(true)}
+            onClick={() => setConfirm({ revision })}
           >
             Reset to default
           </Button>
           <Button
             type="button"
             size="sm"
-            disabled={body === props.body || saving}
-            onClick={() => save(body)}
+            disabled={body === current.body || saving}
+            onClick={() => save(body, revision)}
           >
             Save{saving ? <MutedAgentSpinner /> : null}
           </Button>
@@ -129,20 +226,12 @@ function TeamPolicyEditor(props: {
           {canChangeSentence(namesThatCanChange, "this")}
         </p>
       )}
-      {mutation.data?.outcome === "forbidden" ? (
-        <p role="status" className="text-ui-sm text-muted-foreground">
-          You no longer have access to change this policy.
-        </p>
-      ) : null}
-      {mutation.data?.outcome === "refused" &&
-      mutation.data.reason !== "policy_stale" ? (
-        <p role="status" className="text-ui-sm text-muted-foreground">
-          This policy could not be saved.
-        </p>
-      ) : null}
+      <PolicySaveError result={mutation.data} />
       <ConfirmDestructiveDialog
-        open={confirm}
-        onOpenChange={setConfirm}
+        open={confirm !== null}
+        onOpenChange={(open) => {
+          if (!open) setConfirm(null);
+        }}
         title="Reset the approval policy?"
         description={
           personal
@@ -153,7 +242,9 @@ function TeamPolicyEditor(props: {
         actionLabel="Reset to default"
         isPending={saving}
         blockedReason={null}
-        onConfirm={() => save("")}
+        onConfirm={() => {
+          if (confirm) save("", confirm.revision);
+        }}
       />
     </section>
   );
