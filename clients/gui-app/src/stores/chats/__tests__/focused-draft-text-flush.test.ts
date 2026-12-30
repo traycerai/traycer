@@ -29,6 +29,7 @@ import {
   userMessage,
 } from "./held-records-host-fixture";
 import { assistantWithBlocks, runningTurn } from "./windowed-session-fixtures";
+import { parseRecordFixture } from "./parse-record-fixture";
 
 const handles: ChatSessionStoreHandle[] = [];
 let ts = 10;
@@ -78,7 +79,10 @@ function openSeatedFocused() {
       },
     },
   });
-  return created;
+  return {
+    ...created,
+    send: (event: OpenRuntimeEvent) => emit(created.callbacks, event),
+  };
 }
 
 const emit = (cb: ChatStreamCallbacks, event: OpenRuntimeEvent): void =>
@@ -152,6 +156,72 @@ const BROWSER = {
   profile: "primary",
 } as const;
 
+function openRecordFocused() {
+  const created = openStore(true);
+  const deliver = created.callbacks.onRecordFrame;
+  if (!deliver) throw new Error("Expected record stream");
+  const turnId = "t/turn-1";
+  const base = focusedFrame(oneRow("u-1", 1));
+  const opening = parseRecordFixture({
+    ...base,
+    snapshot: {
+      ...base.snapshot,
+      recordIndexRevision: 1,
+      chatRole: { kind: "bot" },
+      accessVerdict: { kind: "allowed" },
+      publication: { kind: "published" },
+      runStatus: "running",
+      activeTurn: runningTurn("turn-1"),
+      turns: [
+        {
+          turnId,
+          state: "present",
+          order: [{ kind: "message", id: "a-live", tag: "0" }],
+          placement: {
+            epoch: 1,
+            indexRevision: 1,
+            rows: [
+              {
+                rowId: "assistant:turn-1",
+                ordinal: 0,
+                hidden: false,
+                context: {},
+              },
+            ],
+          },
+          terminal: false,
+        },
+      ],
+      liveTurnIds: [turnId],
+      tail: {
+        ...base.snapshot.tail,
+        fromOrdinal: 0,
+        messages: [assistantWithBlocks("a-live", 5, "turn-1", [])],
+        recordTags: { messages: { "a-live": "0" }, events: {} },
+      },
+    },
+  });
+  deliver(opening);
+  let tag = 0;
+  const send = (event: OpenRuntimeEvent) => {
+    const from = String(tag);
+    tag += 1;
+    deliver({
+      kind: "record",
+      hasBinaryPayload: false,
+      epicId: EPIC_ID,
+      chatId: CHAT_ID,
+      turnId,
+      recordKind: "message",
+      id: "a-live",
+      from,
+      to: String(tag),
+      change: { op: "delta", event },
+    });
+  };
+  return { ...created, send };
+}
+
 describe("focused chat draft-text flush", () => {
   beforeEach(() => {
     ts = 10;
@@ -162,54 +232,73 @@ describe("focused chat draft-text flush", () => {
     vi.useRealTimers();
   });
 
-  it("flushes first reasoning/text delta on next frame and batches continuing deltas on a seated Focused row to 500ms", () => {
-    const { handle, callbacks, state } = openSeatedFocused();
-    expect(state().transcriptWindow.focused).not.toBeNull();
-    expect(state().liveAssistantMessage).toBeNull();
-    const tracker = trackRedraws(handle.store, "transcript");
+  it.each(["records", "block deltas"])(
+    "draws stamped text on the next frame and batches only continuing Focused drafts with %s",
+    (path) => {
+      const { handle, state, send } =
+        path === "records" ? openRecordFocused() : openSeatedFocused();
+      expect(state().transcriptWindow.focused).not.toBeNull();
+      expect(state().liveAssistantMessage).toBeNull();
+      const tracker = trackRedraws(handle.store, "transcript");
 
-    for (const kind of ["reasoning", "text"] as const) {
-      const id = kind === "reasoning" ? "r-1" : "t-1";
-      vi.advanceTimersByTime(VISIBLE_FLUSH_MIN_INTERVAL_MS);
-      tracker.reset();
-      emit(callbacks, {
-        type: `${kind}.delta`,
-        blockId: id,
-        timestamp: ts++,
-        delta: "0",
-      });
-      expect(tracker.count()).toBe(0);
-      frame();
-      expect(tracker.count()).toBe(1);
-      expect(blockText(state(), id, kind)).toBe("0");
-
-      tracker.reset();
-      const start = tracker.lastAt();
-      let expected = "0";
-      for (const chunk of ["-1", "-2", "-3"]) {
-        expected += chunk;
+      let shown = "";
+      for (const delta of ["first", "-next", "-last"]) {
         step(() =>
-          emit(callbacks, {
-            type: `${kind}.delta`,
-            blockId: id,
+          send({
+            type: "text.delta",
+            blockId: "shown",
             timestamp: ts++,
-            delta: chunk,
+            delta,
+            ...(shown === "" ? { browserSession: BROWSER } : {}),
           }),
         );
-        expect(tracker.count()).toBe(0);
+        shown += delta;
+        expect(blockText(state(), "shown", "text")).toBe(shown);
       }
-      vi.advanceTimersByTime(
-        start + HIDDEN_FLUSH_INTERVAL_MS - performance.now() - 1,
-      );
-      expect(tracker.count()).toBe(0);
-      vi.advanceTimersByTime(1);
-      expect(tracker.count()).toBe(1);
-      expect(blockText(state(), id, kind)).toBe(expected);
-    }
-    expect(
-      state().transcriptWindow.records.messages.get("a-live")?.record,
-    ).toEqual(state().messages.find((m) => m.messageId === "a-live"));
-  });
+
+      for (const kind of ["reasoning", "text"] as const) {
+        const id = kind === "reasoning" ? "r-1" : "t-1";
+        vi.advanceTimersByTime(VISIBLE_FLUSH_MIN_INTERVAL_MS);
+        tracker.reset();
+        send({
+          type: `${kind}.delta`,
+          blockId: id,
+          timestamp: ts++,
+          delta: "0",
+        });
+        expect(tracker.count()).toBe(0);
+        frame();
+        expect(tracker.count()).toBe(1);
+        expect(blockText(state(), id, kind)).toBe("0");
+
+        tracker.reset();
+        const start = tracker.lastAt();
+        let expected = "0";
+        for (const chunk of ["-1", "-2", "-3"]) {
+          expected += chunk;
+          step(() =>
+            send({
+              type: `${kind}.delta`,
+              blockId: id,
+              timestamp: ts++,
+              delta: chunk,
+            }),
+          );
+          expect(tracker.count()).toBe(0);
+        }
+        vi.advanceTimersByTime(
+          start + HIDDEN_FLUSH_INTERVAL_MS - performance.now() - 1,
+        );
+        expect(tracker.count()).toBe(0);
+        vi.advanceTimersByTime(1);
+        expect(tracker.count()).toBe(1);
+        expect(blockText(state(), id, kind)).toBe(expected);
+      }
+      expect(
+        state().transcriptWindow.records.messages.get("a-live")?.record,
+      ).toEqual(state().messages.find((m) => m.messageId === "a-live"));
+    },
+  );
 
   it("drains waiting draft text immediately in order on tool_call.started and text.completed", () => {
     const { callbacks, state } = openSeatedFocused();

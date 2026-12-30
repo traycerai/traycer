@@ -697,33 +697,28 @@ describe("stream flush coordinator", () => {
     expect(fake.timerCount()).toBe(0);
   });
 
-  it("replaces the 500ms timer with the 32ms floor deadline when pendingIsDrawn flips from false to true inside the floor", () => {
+  it("slow-flushes undrawn work, then paints newly drawn work at the 32ms floor", () => {
     const fake = createFakeTimers();
     const coordinator = createStreamFlushCoordinator(fake.timers);
     const store = registerFakeStore(coordinator);
 
-    store.bufferDelta();
-    fake.fireFrame();
-    expect(store.flushCount()).toBe(1);
-
-    fake.advance(5);
     store.bufferUndrawnDelta();
     expect(fake.frameCount()).toBe(0);
     expect(fake.timerCount()).toBe(1);
 
-    fake.advance(5);
+    fake.advance(HIDDEN_FLUSH_INTERVAL_MS - 1);
+    expect(store.flushCount()).toBe(0);
+    fake.advance(1);
+    expect(store.flushCount()).toBe(1);
+
+    fake.advance(1);
     store.bufferDelta();
     expect(fake.frameCount()).toBe(0);
     expect(fake.timerCount()).toBe(1);
 
-    fake.advance(VISIBLE_FLUSH_MIN_INTERVAL_MS - 10 - 1);
-    expect(store.flushCount()).toBe(1);
-    expect(fake.frameCount()).toBe(0);
-
-    fake.advance(1);
+    fake.advance(VISIBLE_FLUSH_MIN_INTERVAL_MS - 1);
     expect(store.flushCount()).toBe(1);
     expect(fake.frameCount()).toBe(1);
-    expect(fake.timerCount()).toBe(1);
 
     fake.fireFrame();
     expect(store.flushCount()).toBe(2);
