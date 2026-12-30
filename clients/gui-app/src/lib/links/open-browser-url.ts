@@ -212,7 +212,7 @@ function openFreshBrowserTab(args: {
   const key =
     input.modifiers.middle || pageKey === null
       ? null
-      : `${hostId}\u0000${pageKey}\u0000${hashOf(input.url)}`;
+      : `${hostId}\u0000${pageKey}`;
   const joined = key === null ? undefined : openTabsInFlight.get(key);
   if (joined !== undefined) {
     joinInFlightBrowserOpen({ joined, input, openTile, open });
@@ -278,7 +278,7 @@ interface InFlightBrowserOpen {
 }
 
 /**
- * `openTab` requests that have not settled yet, keyed by host, page and fragment.
+ * `openTab` requests that have not settled yet, keyed by host + page (B4).
  *
  * The snapshot only learns about a new tab when the session frame lands, so
  * two clicks on the same link inside that window would each see no match and
@@ -311,7 +311,7 @@ function openTabOnce(
   if (input.modifiers.middle || pageKey === null) {
     return send();
   }
-  const key = `${hostId}\u0000${pageKey}\u0000${hashOf(input.url)}`;
+  const key = `${hostId}\u0000${pageKey}`;
   const joined = openTabsInFlight.get(key);
   if (joined !== undefined) return joined.promise;
   const promise = send();

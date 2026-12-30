@@ -657,39 +657,6 @@ describe("useOpenLink", () => {
     expect(harness.navigated).toEqual([]);
   });
 
-  it.each(["tile", "pip"])(
-    "opens distinct fragments while joining repeat clicks in flight (%s)",
-    async (placement) => {
-      if (placement === "pip") {
-        useSettingsStore.setState((state) => ({
-          tilePlacement: {
-            ...state.tilePlacement,
-            default: "per-category",
-            browser: "pip",
-          },
-        }));
-      }
-      const first = Promise.withResolvers<BrowserOpenedTab>();
-      openTab.mockReturnValueOnce(first.promise);
-      const { current: openLink } = renderOpenLink();
-
-      void openLink(`${DOCS_URL}#a`, "markdown", null);
-      void openLink(`${DOCS_URL}#b`, "markdown", null);
-      void openLink(`${DOCS_URL}#b`, "markdown", null);
-
-      first.resolve({
-        sessionId: "session-a",
-        tabId: "tab-a",
-        handoffToken: null,
-      });
-      await first.promise;
-      expect(openTab.mock.calls).toEqual([
-        [null, `${DOCS_URL}#a`],
-        [null, `${DOCS_URL}#b`],
-      ]);
-    },
-  );
-
   it("joins an openTab already in flight for the same page", async () => {
     const pending: {
       settle: (tab: BrowserOpenedTab) => void;
