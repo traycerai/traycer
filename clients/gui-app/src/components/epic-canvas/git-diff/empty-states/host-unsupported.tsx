@@ -1,14 +1,40 @@
 import { AlertCircle } from "lucide-react";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { useHostEntryResolution } from "@/components/settings/host-scope/use-settings-host-entry";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
+
+function UpdateHostButton({ hostId }: { readonly hostId: string }) {
+  const { openSettings } = useSystemTabModalActions();
+  const { outcome } = useHostEntryResolution(hostId);
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      className="w-fit"
+      onClick={() => {
+        // An unplaced host would send Updates to the previous selection.
+        const target =
+          outcome?.kind === "complete" ? outcome.host.hostId : null;
+        openSettings({
+          section: "host",
+          resetToGeneral: false,
+          tab: target === null ? null : "updates",
+          draft: null,
+          hostId: target,
+        });
+      }}
+    >
+      Update Traycer Host
+    </Button>
+  );
+}
 
 export function HostUnsupported(props: {
   readonly reason: string;
   readonly hostId: string | null;
 }) {
-  const { openSettings } = useSystemTabModalActions();
   return (
     <div className="flex min-h-0 flex-1 flex-col items-stretch bg-background p-4">
       <div
@@ -24,22 +50,7 @@ export function HostUnsupported(props: {
         </div>
         <div className="flex flex-wrap gap-2">
           {props.hostId === null ? null : (
-            <Button
-              variant="outline"
-              size="sm"
-              className="w-fit"
-              onClick={() =>
-                openSettings({
-                  section: "host",
-                  resetToGeneral: false,
-                  tab: "updates",
-                  draft: null,
-                  hostId: props.hostId,
-                })
-              }
-            >
-              Update Traycer Host
-            </Button>
+            <UpdateHostButton hostId={props.hostId} />
           )}
           <ReportIssueAction
             context={createReportIssueContext({

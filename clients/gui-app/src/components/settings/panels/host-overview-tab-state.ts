@@ -18,8 +18,6 @@ import {
 } from "@/components/settings/panels/host-overview.definitions";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
-import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import {
   acknowledgeSettingsOpenIntent,
@@ -68,38 +66,6 @@ export interface HostOverviewTabSelection {
    * against the machine it is about to leave.
    */
   readonly scopePending: boolean;
-  /** A named Updates request could not be placed. Only a row choice can open detail. */
-  readonly unplacedUpdate: number | null;
-}
-
-function useHostTabIntent(scope: HostScope) {
-  const intent = useSettingsOpenIntent("host");
-  const pendingHostId = useSettingsHostScopeStore(
-    (state) => state.pendingHostId,
-  );
-  const acts = useSettingsEnvironmentPickStore((state) => state.acts);
-  // The scope may still be showing its previous computer when placement fails.
-  const namedUpdate = intent?.tab === "updates" && intent.hostId !== null;
-  const differentHost =
-    intent !== null && intent.hostId !== null && intent.hostId !== scope.hostId;
-  const superseded = namedUpdate && intent.act !== acts;
-  const held =
-    namedUpdate && !superseded && (pendingHostId !== null || differentHost);
-  const unplacedUpdate =
-    held && pendingHostId === null && !scope.isLoading ? intent.id : null;
-
-  useLayoutEffect(() => {
-    if (intent === null || held) return;
-    acknowledgeSettingsOpenIntent(intent.id);
-  }, [intent, held]);
-
-  // Keep the scope's loading and retry states available while it has no host.
-  const scopePending = differentHost && (!held || scope.hostId !== null);
-  return {
-    intent: held || superseded ? null : intent,
-    scopePending,
-    unplacedUpdate,
-  };
 }
 
 function useSyncHostTabSelection(
@@ -107,7 +73,7 @@ function useSyncHostTabSelection(
   tab: HostOverviewTab,
   setTab: HostOverviewSelectTab,
 ): HostOverviewTabSelection {
-  const { intent, scopePending, unplacedUpdate } = useHostTabIntent(scope);
+  const intent = useSettingsOpenIntent("host");
   const retiredTab = useContext(SettingsRetiredHostTabContext);
   const pendingReveal = useSettingsSearchStore((state) => state.pendingReveal);
   const [appliedIntentId, setAppliedIntentId] = useState<number | null>(null);
@@ -136,11 +102,20 @@ function useSyncHostTabSelection(
   }
   if (requested !== null) setTab(requested);
 
+  useLayoutEffect(() => {
+    if (intent === null) return;
+    acknowledgeSettingsOpenIntent(intent.id);
+  }, [intent]);
+
+  // Compared with the machine the scope RESOLVES to, not the pin: an intent
+  // naming the machine Settings already shows moves nothing, and holding
+  // would unmount the page for a frame.
+  const scopePending =
+    intent !== null && intent.hostId !== null && intent.hostId !== scope.hostId;
   return {
     tab: requested ?? tab,
     selectTab: setTab,
     scopePending,
-    unplacedUpdate,
   };
 }
 

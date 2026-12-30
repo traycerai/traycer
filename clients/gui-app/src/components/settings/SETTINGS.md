@@ -1096,9 +1096,7 @@ Account; the rest is the app itself.
   **Hosts**, or **Host** on a Local row. The page is the collection and the
   detail: a Local row, or a configuration with one host and no still-local
   computers, opens that host full width; otherwise a virtualized list sits
-  beside the selected host (on a phone, list then detail). A link to a
-  computer’s Updates tab waits for Settings to locate that computer. If it
-  is missing, the list opens with no detail selected. Selecting a row
+  beside the selected host (on a phone, list then detail). Selecting a row
   does not wake a suspended sandbox and does not dial a host. `diagnostics`
   stays in `SETTINGS_SECTIONS` so a remembered path resolves, and is in
   `RETIRED_SETTINGS_SECTION_IDS`: `/settings/diagnostics` opens Hosts on its

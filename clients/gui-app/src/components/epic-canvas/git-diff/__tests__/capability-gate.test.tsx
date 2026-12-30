@@ -7,6 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import type { GitGetCapabilitiesResponse } from "@traycer/protocol/host";
 import { withRouter } from "@/__tests__/connector-router";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import {
   resetSettingsOpenIntentForTests,
   useSettingsOpenIntentStore,
@@ -18,6 +19,19 @@ const mockHostClient = {
   request,
   requestWithSignal: request,
 };
+
+vi.mock("@/components/settings/host-scope/use-settings-host-entry", () => ({
+  useHostEntryResolution: (hostId: string) => ({
+    outcome:
+      hostId === "remote-host"
+        ? {
+            kind: "complete",
+            host: { hostId, name: "Remote" },
+            pick: { kind: "personal" },
+          }
+        : null,
+  }),
+}));
 
 vi.mock("@/lib/host", () => ({
   useHostClient: () => mockHostClient,
@@ -63,6 +77,7 @@ describe("CapabilityGate", () => {
 
   afterEach(() => {
     cleanup();
+    useSettingsHostScopeStore.getState().reset();
     resetSettingsOpenIntentForTests();
   });
 

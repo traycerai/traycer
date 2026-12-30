@@ -1,4 +1,3 @@
-import { acknowledgeSettingsOpenIntent } from "@/stores/tabs/settings-open-intent-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import {
@@ -583,7 +582,6 @@ function useStillLocalSelectionState(input: {
 }
 
 function useHostsSelectionAndDetailScope(input: {
-  readonly listOnly: boolean;
   readonly mobileDetailVisible: boolean;
   readonly scope: SettingsHostScope;
   readonly inventory: HostsPageInventoryData;
@@ -645,17 +643,15 @@ function useHostsSelectionAndDetailScope(input: {
   // Search can preview a Local result without saving it as the person's
   // choice or writing a Local ID into the Personal scope.
   const candidateRows = presentation.filteredRows ?? inventory.envHosts;
-  const selectedHostId = input.listOnly
-    ? null
-    : resolveSelectedHostId({
-        activeStillLocalRow: savedLocalRow,
-        scopeHostId: scope.hostId,
-        selectionVanished: scope.vanishedSelection !== null,
-        waitingPersonalHost: scope.waitingPersonalHost,
-        rowById,
-        candidateRows,
-        filtered: !inventory.isLocalPick && presentation.isFiltered,
-      });
+  const selectedHostId = resolveSelectedHostId({
+    activeStillLocalRow: savedLocalRow,
+    scopeHostId: scope.hostId,
+    selectionVanished: scope.vanishedSelection !== null,
+    waitingPersonalHost: scope.waitingPersonalHost,
+    rowById,
+    candidateRows,
+    filtered: !inventory.isLocalPick && presentation.isFiltered,
+  });
   const selectedRow =
     selectedHostId === null ? null : (rowById.get(selectedHostId) ?? null);
   // A Local row the scope already shows from its account row keeps that
@@ -682,7 +678,6 @@ function useHostsSelectionAndDetailScope(input: {
 
   useEffect(() => {
     if (
-      input.listOnly ||
       presentation.isFiltered ||
       inventory.isLocalPick ||
       activeStillLocalRow !== null ||
@@ -711,7 +706,6 @@ function useHostsSelectionAndDetailScope(input: {
   }, [
     activeStillLocalRow,
     candidateRows,
-    input.listOnly,
     inventory.isLocalPick,
     scope,
     presentation.isFiltered,
@@ -989,26 +983,19 @@ function useOpenedFromSandboxRow(): void {
  */
 export function HostsPage(): ReactNode {
   const scope = useHostScope();
-  const { tab, selectTab, scopePending, unplacedUpdate } =
-    useHostsPageTabSelection(scope);
+  const { tab, selectTab, scopePending } = useHostsPageTabSelection(scope);
   useOpenedFromSandboxRow();
 
   return (
     <HostOverviewOpening>
-      {scopePending && unplacedUpdate === null ? null : (
-        <HostsPageBody
-          unplacedUpdate={unplacedUpdate}
-          scope={scope}
-          tab={tab}
-          onSelectTab={selectTab}
-        />
+      {scopePending ? null : (
+        <HostsPageBody scope={scope} tab={tab} onSelectTab={selectTab} />
       )}
     </HostOverviewOpening>
   );
 }
 
 function HostsPageBody(props: {
-  readonly unplacedUpdate: number | null;
   readonly scope: SettingsHostScope;
   readonly tab: HostOverviewTab;
   readonly onSelectTab: HostOverviewSelectTab;
@@ -1071,10 +1058,8 @@ function HostsPageBody(props: {
     ],
   );
 
-  const listOnly = props.unplacedUpdate !== null;
   const { selectedHostId, selectedRow, detailScope, selectHostById } =
     useHostsSelectionAndDetailScope({
-      listOnly,
       mobileDetailVisible: isMobile && mobileDetailOpen,
       scope: props.scope,
       inventory,
@@ -1089,28 +1074,26 @@ function HostsPageBody(props: {
 
   const totalRows =
     inventory.envHosts.length + inventory.stillLocalHosts.length;
-  const showListPane =
-    listOnly ||
-    shouldShowHostsListPane(inventory, totalRows, presentation.isFiltered);
+  const showListPane = shouldShowHostsListPane(
+    inventory,
+    totalRows,
+    presentation.isFiltered,
+  );
   // Keep the saved selection on an empty search, but never display controls
   // for a previous host while the matching scope is changing.
-  const hideDetail =
-    listOnly ||
-    shouldHideHostsDetail({
-      showListPane,
-      filteredRows: presentation.filteredRows,
-      scope: props.scope,
-      selectedHostId,
-      detailHostId: detailScope.hostId,
-    });
+  const hideDetail = shouldHideHostsDetail({
+    showListPane,
+    filteredRows: presentation.filteredRows,
+    scope: props.scope,
+    selectedHostId,
+    detailHostId: detailScope.hostId,
+  });
   const handleSelectListRow = useCallback(
     (row: HostListRowItem): void => {
-      if (props.unplacedUpdate !== null)
-        acknowledgeSettingsOpenIntent(props.unplacedUpdate);
       selectHostById(row.hostId);
       openMobileDetail();
     },
-    [openMobileDetail, selectHostById, props.unplacedUpdate],
+    [openMobileDetail, selectHostById],
   );
 
   const viewerId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
@@ -1253,7 +1236,7 @@ function HostsPageBody(props: {
         showListPane={showListPane}
         isLocalPick={inventory.isLocalPick}
         isMobile={isMobile}
-        mobileDetailOpen={!listOnly && mobileDetailOpen}
+        mobileDetailOpen={mobileDetailOpen}
         unresolved={
           detailScope.host === null || detailScope.status === "vanished"
         }
