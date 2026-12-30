@@ -1270,10 +1270,12 @@ function LandingCallScope(props: {
   readonly children: ReactNode;
 }) {
   const { draftId, supported, enabled, press, children } = props;
+  const call = useMemo(
+    () => (draftId !== null && supported ? { draftId, enabled, press } : null),
+    [draftId, supported, enabled, press],
+  );
   return (
-    <LandingComposerCallContext
-      value={draftId !== null && supported ? { draftId, enabled, press } : null}
-    >
+    <LandingComposerCallContext value={call}>
       {children}
     </LandingComposerCallContext>
   );
@@ -3741,7 +3743,7 @@ function ComputerLandingComposer(
     reportLandingCallFailure(dispatched, press.call);
   });
 
-  const handleCall = (): void => {
+  const handleCall = useCallback((): void => {
     const editor = editorRef.current;
     const driver = useVoiceSessionStore.getState().driver;
     if (stagedOwnerId === null || editor === null || !callAvailable) return;
@@ -3759,7 +3761,25 @@ function ComputerLandingComposer(
       }
       reportLandingCallFailure(handleSubmit(call, authority), call);
     });
-  };
+  }, [
+    callAvailable,
+    captureManualAuthority,
+    handleSubmit,
+    stagedOwnerId,
+    toolbarStore,
+  ]);
+
+  // The toolbar and Call context keep the same handlers through unrelated
+  // renders. A press still uses the values from the latest committed box.
+  const toolbarActions = useRef({ call: handleCall });
+  useLayoutEffect(() => {
+    toolbarActions.current = { call: handleCall };
+  }, [handleCall]);
+  const pressCall = useCallback(() => toolbarActions.current.call(), []);
+  const pressSend = useCallback(
+    () => handleSubmit(undefined, undefined),
+    [handleSubmit],
+  );
 
   useSendOnceReady({
     draftId,
@@ -3971,7 +3991,7 @@ function ComputerLandingComposer(
             // A staged sandbox can take the send before its host exists.
             hostId={resolvedHostId}
             terminalLoginSurface={terminalLoginSurface}
-            onSubmit={() => handleSubmit(undefined, undefined)}
+            onSubmit={pressSend}
             onDocumentChange={handleDocumentChange}
             onAuthoredDocumentChange={handleAuthoredDocumentChange}
             onSelectionChange={handleSelectionChange}
@@ -3986,7 +4006,7 @@ function ComputerLandingComposer(
       draftId={stagedOwnerId}
       supported={callSupport !== "unsupported"}
       enabled={callAvailable}
-      press={handleCall}
+      press={pressCall}
     >
       <CancelAccountWaitContext value={cancel}>{page}</CancelAccountWaitContext>
     </LandingCallScope>
