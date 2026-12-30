@@ -687,9 +687,7 @@ function lineStartEscapeOffset(line: string, firstLine: boolean): number {
 
 // Node types whose serializer renders its inline content through
 // `serializeChildren` and therefore escapes it per text node while
-// `inTableCell` is set. Anything else that lands in a cell (mention, image,
-// hard break, unknown nodes) is escaped as a rendered whole, exactly as the
-// entire cell used to be.
+// `inTableCell` is set. Images handle their own escaping in serializeImage.
 const TABLE_CELL_CONTAINER_TYPES: ReadonlySet<string> = new Set([
   "paragraph",
   "heading",
@@ -2111,9 +2109,7 @@ function serializeChildren(
       const escapesItsOwnText =
         (child.type !== undefined &&
           TABLE_CELL_CONTAINER_TYPES.has(child.type)) ||
-        (child.type === "image" &&
-          (typeof child.attrs?.href === "string" ||
-            typeof child.attrs?.title === "string"));
+        child.type === "image";
       parts.push(
         ctx.inTableCell && !escapesItsOwnText
           ? escapeTableCellText(rendered)
@@ -2156,6 +2152,7 @@ function asAutolink(node: JsonContent): JsonContent {
   };
 }
 
+// Like code, image alt text keeps every backslash left after the table strips one.
 function serializeImage(node: JsonContent, ctx: SerializerContext): string {
   const src = readStringAttr(node.attrs, "src");
   const alt = readStringAttr(node.attrs, "alt");
@@ -2163,11 +2160,15 @@ function serializeImage(node: JsonContent, ctx: SerializerContext): string {
   const title = node.attrs?.title;
   if (typeof href !== "string" && typeof title !== "string") {
     if (src.length === 0) return "";
-    if (ctx.escapeText) return artifactImageMarkdown(alt, src);
+    if (ctx.escapeText) {
+      const image = artifactImageMarkdown(alt, src);
+      return ctx.inTableCell ? escapeTableCellCode(image) : image;
+    }
     const destination = /[\s()<>]/.test(src)
       ? `<${src.replace(/[<>\\]/g, "\\$&")}>`
       : src;
-    return `![${alt.replace(/[\\[\]]/g, "\\$&")}](${destination})`;
+    const image = `![${alt.replace(/[\\[\]]/g, "\\$&")}](${destination})`;
+    return ctx.inTableCell ? escapeTableCellText(image) : image;
   }
 
   const linked = typeof href === "string";
@@ -2183,7 +2184,7 @@ function serializeImage(node: JsonContent, ctx: SerializerContext): string {
     const outer = markdownDestination(href).replace(/[\[\]]/g, "\\$&");
     image = `[${image}](${withTitle(outer, node.attrs?.linkTitle, false)})`;
   }
-  return ctx.inTableCell ? image.replace(/\|/g, "\\|") : image;
+  return ctx.inTableCell ? escapeTableCellCode(image) : image;
 }
 
 function linkedImageLabel(alt: string): string {

@@ -19,25 +19,31 @@ const reader = new MarkdownManager({
 });
 const output = { platform: "POSIX", mentionFormat: "llm" } as const;
 
-function read(markdown: string, cell: boolean) {
-  const links: Tokens.Link[] = [];
+function readPictureAttrs(markdown: string) {
+  const tokens: (Tokens.Link | Tokens.Image)[] = [];
   void lexer.walkTokens(lexer.lexer(markdown), (token) => {
-    if (token.type === "link") links.push(token as Tokens.Link);
+    if (token.type === "link" || token.type === "image") {
+      tokens.push(token as Tokens.Link | Tokens.Image);
+    }
   });
   // The outermost comes first. An alt can hold what looks like another link.
-  const link = links.at(0);
-  if (link === undefined) throw new Error("Lost the link in " + markdown);
-  expect(link.tokens, markdown).toHaveLength(1);
-  const image = link.tokens[0] as Tokens.Image;
+  const outer = tokens.at(0);
+  if (!outer) throw new Error("Lost the picture in " + markdown);
+  const link = outer.type === "link" ? outer : undefined;
+  if (link) expect(link.tokens, markdown).toHaveLength(1);
+  const image = (link ? link.tokens[0] : outer) as Tokens.Image;
   expect(image.type, markdown).toBe("image");
-  const attrs = {
+  return {
     alt: image.text,
     src: image.href,
-    href: link.href,
+    href: link?.href,
     title: image.title,
-    linkTitle: link.title,
+    linkTitle: link?.title,
   };
+}
 
+function read(markdown: string, cell: boolean) {
+  const attrs = readPictureAttrs(markdown);
   const document = reader.parse(markdown);
   const table = document.content?.[0];
   const holder = cell
@@ -134,3 +140,52 @@ it.each([false, true])(
     expect(jsonContentToArtifactMarkdown(next.document, output)).toBe(saved);
   },
 );
+
+it.each([
+  {
+    attrs: { alt: "a\\|b", src: "x.png", title: 't\\|"x"' },
+    expectedAlt: "a\\\\|b",
+  },
+  {
+    attrs: {
+      alt: "a\\|b",
+      src: "x.png",
+      title: null,
+      href: "https://e.test/a|b",
+      linkTitle: null,
+    },
+    expectedAlt: "a\\\\|b",
+  },
+  { attrs: { alt: "a", src: "p\\|q r.png", title: null }, expectedAlt: "a" },
+  // The table strips one backslash and image text keeps the rest, so odd alt runs round up.
+  ...[
+    [0, 0],
+    [1, 2],
+    [2, 2],
+    [3, 4],
+  ].map(([run, kept]) => {
+    const pipe = "\\".repeat(run) + "|";
+    return {
+      attrs: {
+        alt: `a${pipe}b`,
+        src: `p${pipe}q r.png`,
+        title: `t${pipe}u`,
+        href: `https://e.test/a${pipe}b`,
+        linkTitle: `l${pipe}m`,
+      },
+      expectedAlt: "a" + "\\".repeat(kept) + "|b",
+    };
+  }),
+])("keeps the picture in its own cell for $attrs", ({ attrs, expectedAlt }) => {
+  const { document, picture } = read(
+    "| h | h |\n| --- | --- |\n| ![x](s) | LAST |",
+    true,
+  );
+  picture.attrs = attrs;
+  const saved = jsonContentToArtifactMarkdown(document, output);
+  const next = read(saved, true);
+  expect(next.attrs).toEqual({ ...attrs, alt: expectedAlt });
+  const last = next.document.content?.[0].content?.[1].content?.[1];
+  expect(last?.content?.[0].content).toEqual([{ type: "text", text: "LAST" }]);
+  expect(jsonContentToArtifactMarkdown(next.document, output)).toBe(saved);
+});
