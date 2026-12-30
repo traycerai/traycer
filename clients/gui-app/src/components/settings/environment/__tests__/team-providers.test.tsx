@@ -1,3 +1,4 @@
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import "../../../../../__tests__/test-browser-apis";
 import {
   act,
@@ -19,7 +20,7 @@ import {
 } from "@/lib/settings-details-entry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
+
 import type { ConfigurationSource } from "@/components/settings/environment/configuration-source";
 import {
   negotiateMethods,
@@ -177,8 +178,8 @@ afterEach(() => {
   resetNegotiatedManifests();
   apiKeyPageHost.hostId = null;
   useSettingsEnvironmentPickStore.setState({ pick: null });
-  useProvidersFocusStore.getState().clearFocusHarnessId();
-  useProvidersFocusStore.getState().clearFocusTab();
+  useSettingsHostScopeStore.setState({ providerRequest: null });
+
   setSystemTabModalApi(null);
   vi.restoreAllMocks();
 });
@@ -1319,17 +1320,19 @@ describe("Provider settings for an environment", () => {
       ...handlers(() => []),
       "environment.host.list": () => hosts.promise,
     });
-    useProvidersFocusStore.getState().setProfileFocus({
-      harnessId: "codex",
-      hostId: "host-b",
-      profileId: "work",
-      startSignIn: true,
+    useSettingsHostScopeStore.setState({
+      providerRequest: {
+        harnessId: "codex",
+        hostId: "host-b",
+        profileId: "work",
+        startSignIn: true,
+      },
     });
     render(<EnvironmentProviderSource />, { wrapper: harness.Wrapper });
     await screen.findByRole("navigation", { name: "Providers" });
     await userEvent.click(railButton("Cursor"));
     expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
-    expect(useProvidersFocusStore.getState().focusHarnessId).toBeNull();
+    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
     await act(async () => {
       hosts.resolve({ hosts: [] });
       await hosts.promise;
@@ -1342,13 +1345,14 @@ describe("Provider settings for an environment", () => {
     // serves the team, or could not be entered): the computer is spent, the
     // provider, account, sign-in and tab are not. This target cannot be
     // selected here, so a later visit must find nothing left.
-    useProvidersFocusStore.setState({
-      focusHarnessId: "cursor",
-      focusHostId: null,
-      focusTargetHostId: "host-chat",
-      focusProfileId: "profile-work",
-      startSignIn: true,
-      focusTab: "env",
+    useSettingsHostScopeStore.setState({
+      providerRequest: {
+        harnessId: "cursor",
+        hostId: "host-chat",
+        profileId: "profile-work",
+        startSignIn: true,
+        tab: "env",
+      },
     });
     const harness = mountTeamPage(
       poolSource("editor"),
@@ -1358,14 +1362,7 @@ describe("Provider settings for an environment", () => {
 
     await screen.findByRole("navigation", { name: "Providers" });
     expect(railButton("Cursor").getAttribute("aria-current")).toBe("true");
-    expect(useProvidersFocusStore.getState()).toMatchObject({
-      focusHarnessId: null,
-      focusHostId: null,
-      focusTargetHostId: null,
-      focusProfileId: null,
-      startSignIn: false,
-      focusTab: null,
-    });
+    expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
   });
 
   it("draws from its own kinds what it draws from every kind", async () => {

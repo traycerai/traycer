@@ -1,4 +1,4 @@
-import { useHostsListNavigation } from "@/components/settings/hosts/hosts-list-navigation";
+import { HostsListNavigationContext } from "@/components/settings/hosts/hosts-list-navigation";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import {
   queryOptions,
@@ -131,9 +131,9 @@ export function HostSettingsDetailPane(props: {
   const localRecoveryZone = useEmptyAccountLocalRecoveryZone(scope, management);
   const unresolved = scope.host === null || scope.status === "vanished";
 
-  const listNavigation = useHostsListNavigation();
+  const listNavigation = use(HostsListNavigationContext);
   const body = renderOverviewBody({
-    hasList: listNavigation !== null,
+    hasList: listNavigation,
     scope,
     unresolved,
     compact,

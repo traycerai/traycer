@@ -252,8 +252,9 @@ export function useHostScope(): SettingsHostScope {
     defaultHostId !== environmentHostId
       ? UNRESOLVED_PICK
       : rawPick;
+  const editing = useSettingsHostScopeStore((s) => s.editing);
   const selection = useSettingsHostScopeStore(
-    (s) => s.hostByEnvironment[environmentPickValue(pick)] ?? null,
+    (s) => s.hostByEnvironment[s.editing ?? environmentPickValue(pick)] ?? null,
   );
   const viewerGeneration = useSyncExternalStore(
     subscribeViewerGeneration,
@@ -282,7 +283,7 @@ export function useHostScope(): SettingsHostScope {
     membership.unreadListedHostId,
   );
   const held = heldForConfirmation({
-    selection,
+    selection: editing === null ? selection : null,
     pick,
     membershipReady: ready,
     memberIds: membership.hosts.map((host) => host.hostId),
@@ -339,7 +340,7 @@ export function useHostScope(): SettingsHostScope {
       : null;
   const liveHost = offeredHostReader(
     options,
-    unreadListed === null ? hosts : [...hosts, unreadListed],
+    unreadListed === null ? members : [...members, unreadListed],
     viewerGeneration,
   );
   const renderedConfiguration = formatSettingsPickerConfiguration(
@@ -358,8 +359,8 @@ export function useHostScope(): SettingsHostScope {
       renderedConfiguration !== settingsPickerConfiguration() ||
       store.pendingHostId !== pendingHostId ||
       store.pendingAct !== pendingAct ||
-      store.hostByEnvironment[environmentPickValue(pick)]?.hostId !==
-        selection?.hostId
+      store.hostByEnvironment[store.editing ?? environmentPickValue(pick)]
+        ?.hostId !== selection?.hostId
     )
       return null;
     const unreachableListed =
@@ -381,7 +382,7 @@ export function useHostScope(): SettingsHostScope {
         // Forget only the pending entry this callback was drawn for.
         const store = useSettingsHostScopeStore.getState();
         if (pendingHostId !== null && store.pendingAct === pendingAct)
-          store.abandonHostEntry(pendingHostId);
+          store.forget(environmentPickValue(pick), pendingHostId);
       }
       return false;
     }
@@ -414,7 +415,18 @@ export function useHostScope(): SettingsHostScope {
     activeHost: findHostOption(options.hosts, servingHostId),
     vanishedSelection:
       scope.vanishedHostId !== null && selection !== null
-        ? { name: selection.name, forget: () => chooseHost(pick, null) }
+        ? {
+            name: selection.name,
+            forget: () => {
+              useSettingsEnvironmentPickStore.getState().endFollows();
+              useSettingsHostScopeStore
+                .getState()
+                .forget(
+                  editing ?? environmentPickValue(pick),
+                  selection.hostId,
+                );
+            },
+          }
         : null,
     shownFromRow: fromRow !== null,
     waitingPersonalHost: waitingPersonalHost !== null,
@@ -637,8 +649,9 @@ function chooseHost(
   pick: EnvironmentPick,
   host: SettingsHostSelection | null,
 ): void {
-  useSettingsEnvironmentPickStore.getState().endFollows();
+  // Use the pending editor's scope before endFollows retires the named entry.
   useSettingsHostScopeStore.getState().selectHost(pick, host);
+  useSettingsEnvironmentPickStore.getState().endFollows();
 }
 
 // A failed read leaves the directory row visible, but it must not create a

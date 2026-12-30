@@ -272,9 +272,6 @@ const KEYBOARD_KEY_READS: Readonly<Record<string, number>> = {
   "gui-app/src/components/settings/host-scope/host-choice-list.tsx": 9,
   // Escape dismisses the sandbox card after any open select gets first use.
   "gui-app/src/components/settings/host-scope/host-switcher-new-sandbox.tsx": 1,
-  // Save and next on the Hosts page is Alt+ArrowDown: a named non-printable
-  // key, not registered shortcut identity.
-  "gui-app/src/components/settings/hosts/save-and-next.tsx": 1,
   // Alt with an arrow moves a tier or model in its list, and Enter saves a
   // tier's name: named non-printable keys, not registered shortcut identity.
   "gui-app/src/components/settings/model-routing/routing-sort-row.ts": 3,
