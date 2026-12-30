@@ -39,6 +39,7 @@ import {
 import type { ComponentProps, ReactNode } from "react";
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { AuthService } from "@/lib/auth/auth-service";
+import type { SignInEras } from "@/lib/auth/sign-in-moves";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type {
   SandboxCatalogue,
@@ -373,10 +374,11 @@ const hoisted_poolComposerActionsTestState = vi.hoisted(() => {
         Promise.resolve({ kind: "valid" as const }),
       // Nobody for the connector settings, which then read nothing.
       currentAuthEra: () => ({ identity: null, credentialGeneration: 1 }),
-      getRequestContextProvider: () => ({
+      getRequestContextProvider: (() => ({
         onChange: () => () => undefined,
         onBearerRotated: () => () => undefined,
-      }),
+        onSessionVerified: () => () => undefined,
+      })) satisfies SignInEras["getRequestContextProvider"],
       createSandbox:
         vi.fn<
           (input: SandboxCreateRequest) => Promise<SandboxCreateFetchResult>
