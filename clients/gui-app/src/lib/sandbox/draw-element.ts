@@ -11,6 +11,8 @@ export interface ElementDrawing {
   readonly mostBytes: number;
   /** How many pixels its canvases hold: each has to be read and made a file. */
   readonly mostCanvasPixels: number;
+  /** Whether the page draws an element: one that is hidden can keep its box. */
+  readonly isDrawn: (element: Element) => boolean;
   /** The bytes of a file that came with the page. Any other can have changed. */
   readonly sizeOfOwnFile: (address: string) => number | null;
   /** `null` for one that is known to be too heavy. */
@@ -179,7 +181,8 @@ export async function drawElement(
     return shown;
   };
   // The drawing that a part belongs to can show where the part does not.
-  if (isEmpty(partShown(element))) refuse("an element with nothing to see");
+  if (!drawing.isDrawn(element) || isEmpty(partShown(element)))
+    refuse("an element with nothing to see");
   const shown = partShown(placed);
 
   const nodes = Array.from(document.querySelectorAll("*"));
@@ -845,40 +848,102 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
     return canvas;
   };
   const PLACED = "data-traycer-placed";
-  /** Where on the canvas something is drawn. */
-  const areaDrawn = (canvas: HTMLCanvasElement): Area => {
+  const INNERMOST = "data-traycer-innermost";
+  /** Where on a canvas each of its colours is. */
+  const areasByColour = (canvas: HTMLCanvasElement): Map<number, Area> => {
     const { width, height } = canvas;
-    const pixels =
-      canvas.getContext("2d")?.getImageData(0, 0, width, height).data ?? [];
-    const area = { left: width, top: height, right: 0, bottom: 0 };
+    const context = canvas.getContext("2d");
+    const pixels = new Uint32Array(
+      context?.getImageData(0, 0, width, height).data.buffer ?? [],
+    );
+    const areas = new Map<number, Area>();
     for (let y = 0; y < height; y += 1)
-      for (let x = 0; x < width; x += 1) {
-        if (pixels[(y * width + x) * 4 + 3] < 128) continue;
-        area.left = Math.min(area.left, x);
-        area.right = Math.max(area.right, x + 1);
-        area.top = Math.min(area.top, y);
-        area.bottom = y + 1;
+      for (let left = 0, right = 0; left < width; left = right) {
+        const colour = pixels[y * width + left];
+        while (right < width && pixels[y * width + right] === colour)
+          right += 1;
+        const known = areas.get(colour) ?? { left, top: y, right, bottom: y };
+        areas.set(colour, {
+          left: Math.min(known.left, left),
+          top: known.top,
+          right: Math.max(known.right, right),
+          bottom: y + 1,
+        });
       }
-    return area;
+    return areas;
   };
+  /** What holds no other element and is whole in the picture. */
+  const innermost = Array.from(placed.querySelectorAll("*"))
+    .filter(
+      (node) =>
+        node instanceof HTMLElement &&
+        node.childElementCount === 0 &&
+        inPicture.has(node),
+    )
+    .map((node) => ({ node, place: node.getBoundingClientRect() }))
+    .filter(
+      ({ place }) =>
+        !isEmpty(place) &&
+        place.left >= shown.left &&
+        place.top >= shown.top &&
+        place.right <= shown.right &&
+        place.bottom <= shown.bottom,
+    )
+    // As many as there are colours that a soft edge does not make of others. The
+    // last, as what is off by a little in each row is so most at the end.
+    .slice(-32 * 32)
+    .map((part, index) => {
+      const [red, green] = [(index % 32) * 8, Math.floor(index / 32) * 8];
+      return {
+        ...part,
+        colour: `rgb(${red},${green},255)`,
+        pixel: 0xffff0000 + green * 256 + red,
+      };
+    });
   /**
-   * Whether the element's box is where the page has it. An image can lay a long
-   * page out a little differently, and the picture would be of what is beside
-   * it. This says nothing of what is inside the box.
+   * The element, and the innermost parts of it, stand in the copy within 5 px of
+   * where they stand on the page. An image can lay a page out a little
+   * differently, by a pixel for each row of a table on a sharp screen, and what
+   * comes after it would be cut off, or the picture be of what is beside.
    */
-  const checkBox = async (): Promise<void> => {
-    const alone = await paint(
-      `[${ROOT}],[${ROOT}] *,::before,::after{visibility:hidden!important}[${PLACED}],[${PLACED}] :is(td,th){visibility:visible!important;opacity:1!important;background:#000!important;color:transparent!important;box-shadow:inset 0 0 0 9999px #000!important;outline:2px solid #000!important;outline-offset:-2px!important;border-color:#000!important;border-radius:0!important;clip-path:none!important;-webkit-mask:none!important;filter:none!important}[${PLACED}]::marker{color:transparent!important}`,
+  const checkPlaces = async (): Promise<void> => {
+    for (const { node, colour } of innermost)
+      copyOf.get(node)?.setAttribute(INNERMOST, colour);
+    const filledWith = (colour: string): string =>
+      `visibility:visible!important;opacity:1!important;background:${colour}!important;color:transparent!important;box-shadow:inset 0 0 0 9999px ${colour}!important;outline:2px solid ${colour}!important;outline-offset:-2px!important;border-color:${colour}!important;border-radius:0!important;clip-path:none!important;-webkit-mask:none!important;filter:none!important`;
+    const filled = await paint(
+      `[${ROOT}],[${ROOT}] *,::before,::after{visibility:hidden!important}[${PLACED}],[${PLACED}] :is(td,th){${filledWith("#000")}}[${PLACED}] [${INNERMOST}]{${filledWith("var(--traycer-colour)")}}[${PLACED}]::marker{color:transparent!important}${innermost.map(({ colour }) => `[${INNERMOST}="${colour}"]{--traycer-colour:${colour}}`).join("")}`,
       1,
     );
-    const drawn = areaDrawn(alone);
-    const isInPlace = [
-      drawn.left - (shown.left - picture.left),
-      drawn.right - (shown.right - picture.left),
-      drawn.top - (shown.top - picture.top),
-      drawn.bottom - (shown.bottom - picture.top),
-    ].every((difference) => Math.abs(difference) <= 5);
-    if (!isInPlace) refuse("a box out of its place");
+    const areas = areasByColour(filled);
+    const offBy = (drawn: Area, there: Area): readonly number[] =>
+      [
+        drawn.left - (there.left - picture.left),
+        drawn.right - (there.right - picture.left),
+        drawn.top - (there.top - picture.top),
+        drawn.bottom - (there.bottom - picture.top),
+      ].map(Math.abs);
+    const whole = Array.from(areas)
+      .filter(([colour]) => colour >>> 24 > 127)
+      .map(([, area]) => area)
+      .reduce(
+        (all, area) => ({
+          left: Math.min(all.left, area.left),
+          top: Math.min(all.top, area.top),
+          right: Math.max(all.right, area.right),
+          bottom: Math.max(all.bottom, area.bottom),
+        }),
+        { left: filled.width, top: filled.height, right: 0, bottom: 0 },
+      );
+    if (Math.max(...offBy(whole, shown)) > 5) refuse("a box out of its place");
+    for (const { place, pixel } of innermost) {
+      const drawn = areas.get(pixel);
+      // Another can lie over all of it, or over one side.
+      if (drawn === undefined) continue;
+      const [left, right, top, bottom] = offBy(drawn, place);
+      if (Math.min(left, right) > 5 || Math.min(top, bottom) > 5)
+        refuse("a part out of its place");
+    }
   };
 
   for (const [node, copy] of copyOf) writeElement(node, copy);
@@ -890,7 +955,7 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
   // From here on the page is not looked at any more.
   await writeFiles();
   copyOf.get(placed)?.setAttribute(PLACED, "");
-  await checkBox();
+  await checkPlaces();
   const background =
     colorScheme === drawing.colorScheme ? drawing.backdrop : "Canvas";
   const longest = Math.max(size.width, size.height);

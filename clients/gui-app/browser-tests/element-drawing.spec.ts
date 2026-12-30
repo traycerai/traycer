@@ -2578,3 +2578,64 @@ test("the glow that a wide blur casts into the picture is in it", async ({
       apartBy(found.picture[place], found.screen[place]),
     ).toBeLessThanOrEqual(3);
 });
+
+test("a line under rows that a picture makes taller gets no picture, and one under a few is drawn", async ({
+  page,
+}) => {
+  // A screen of two pixels to one keeps a border of half a pixel, and a picture
+  // makes it a whole one: its rows are half a pixel taller, whatever the font.
+  const card = (rows: number): Promise<OpenPage> =>
+    openPage(page, {
+      html: `<!doctype html><html><head><meta charset="utf-8"><style>table{border-collapse:collapse}td{padding:4px 6px;border-bottom:0.5px solid #999}i{display:block;width:40px;height:22px;border-radius:9px;background:#07c}</style></head><body style="margin:0"><div data-tid="t" style="height:665px;overflow:hidden;padding:32px 12px 0;width:300px"><table>${"<tr><td><i></i></td></tr>".repeat(rows)}</table><div>Total: ${String(rows)} rows</div></div></body></html>`,
+      kind: "page",
+      limit: "unhurried",
+      size: { width: 600, height: 720 },
+      files: {},
+    });
+
+  const long = await card(20);
+  expect(
+    await long.frame
+      .locator("td")
+      .first()
+      .evaluate((cell) => getComputedStyle(cell).borderBottomWidth),
+    "this screen does not keep a border of half a pixel, so no row can drift here",
+  ).toBe("0.5px");
+  // 20 rows put the total 10px too low, and 3 rows 1.5px.
+  expect(await long.draw("t", "div")).toBeNull();
+  const short = await card(3);
+  expect(await short.draw("t", "div")).not.toBeNull();
+});
+
+test("an element that a script made is found by its selector, whatever is at its middle", async ({
+  page,
+}) => {
+  const { frame } = await openBare(
+    page,
+    `<script>const made=document.createElement("nav");made.style="margin:40px;width:200px;height:120px";const child=document.createElement("div");child.style="margin:auto;width:100px;height:60px";made.append(child);document.body.append(made)</script>`,
+    {},
+  );
+  await expect(frame.locator("nav > div")).toBeAttached();
+
+  expect(
+    await page.evaluate(() =>
+      (window as FixtureWindow).__drawing?.place("body > nav"),
+    ),
+  ).toMatchObject({
+    box: { x: 40, y: 40, width: 200, height: 120 },
+    drawn: true,
+  });
+});
+
+test("forty round parts over one another, with lines of text, are drawn", async ({
+  page,
+}) => {
+  // The drawing tells its parts apart by colour, and their soft edges mix them.
+  const { draw } = await openBare(
+    page,
+    `<style>.dot{display:inline-block;overflow:hidden;border-radius:99px;margin-left:-10px}.dot>i{display:block;width:24px;height:24px;background:#07c}</style><div data-tid="t" style="width:300px;padding-left:10px">${'<span class="dot"><i></i></span>'.repeat(40)}<div>Forty people</div><div>are on this task</div></div>`,
+    {},
+  );
+
+  expect(await draw("t", "div")).not.toBeNull();
+});

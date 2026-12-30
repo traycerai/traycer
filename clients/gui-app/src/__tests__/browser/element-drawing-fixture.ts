@@ -21,6 +21,8 @@ export interface DrawingFixture {
     url: string,
     size: { readonly width: number; readonly height: number },
   ) => Promise<void>;
+  /** What the framed page says of where the one element of a selector is. */
+  readonly place: (selector: string) => Promise<unknown>;
   /** The PNG the framed page draws of the element with this tid, or `null`. */
   readonly draw: (
     target: { readonly tid: string; readonly tagName: string },

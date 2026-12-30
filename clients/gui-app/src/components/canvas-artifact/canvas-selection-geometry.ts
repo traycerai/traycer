@@ -65,14 +65,6 @@ function boardOnCanvas(frame: HTMLIFrameElement): HTMLElement | null {
 }
 
 /**
- * What the pane shows of a board, or of a page. A board's own round corners take
- * nothing off: they are its shape, with nothing but its canvas behind them.
- */
-function shownInPane(frame: HTMLIFrameElement): CanvasBox | null {
-  return shownArea(boardOnCanvas(frame) ?? frame);
-}
-
-/**
  * An element can have no width or height of its own, as one that only holds
  * placed boxes. It counts as one pixel there, and would never show otherwise.
  */
@@ -95,7 +87,7 @@ export function canvasSelectionCaptureRect(
   frame: HTMLIFrameElement,
   box: CanvasBox,
 ): CanvasBox | null {
-  const shown = shownInPane(frame);
+  const shown = shownArea(frame);
   if (shown === null) return null;
   const shownPart = (part: CanvasBox): CanvasBox | null => {
     const inWindow = boxInWindow(frame, part);
@@ -146,7 +138,7 @@ export function canvasSelectionShowsWell(
   box: CanvasBox,
 ): boolean {
   const inWindow = boxInWindow(frame, atLeastOnePixel(box));
-  const shown = shownInPane(frame);
+  const shown = shownArea(frame);
   if (inWindow === null || shown === null) return false;
   const zoom = frame.getBoundingClientRect().width / frame.clientWidth;
   const covers = [

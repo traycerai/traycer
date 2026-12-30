@@ -9,6 +9,7 @@ import { base64ToBytes } from "@/lib/composer/image-base64";
 import { decodeBitmap } from "@/lib/images/bitmap-codec";
 import {
   CANVAS_PICTURE,
+  canvasElementLocator,
   type CanvasBox,
   type CanvasElement,
 } from "@/lib/sandbox/canvas-bridge";
@@ -22,7 +23,6 @@ import {
   canvasSelectionCaptureRect,
   canvasSelectionShowsWell,
 } from "./canvas-selection-geometry";
-import { selectedCanvasBox } from "./canvas-selection-refresh";
 
 /**
  * What a photograph has to show of an element: `well`, all of it that its page
@@ -111,10 +111,12 @@ export function canvasElementPicture(
       return drawing === null ? null : drawnPicture(drawing);
     },
     captureRect: async (showing) => {
-      const box = await selectedCanvasBox(bridge, element);
-      if (box === null || !isOfShownPage()) return null;
-      return showing === "some" || canvasSelectionShowsWell(frame, box)
-        ? canvasSelectionCaptureRect(frame, box)
+      const place = await bridge.elementPlace(canvasElementLocator(element));
+      // A page can say where one is that it does not draw: something else shows there.
+      if (place === null || typeof place === "string" || !isOfShownPage())
+        return null;
+      return showing === "some" || canvasSelectionShowsWell(frame, place)
+        ? canvasSelectionCaptureRect(frame, place)
         : null;
     },
   };

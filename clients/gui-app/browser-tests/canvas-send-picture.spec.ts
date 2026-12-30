@@ -95,6 +95,8 @@ type Query =
   | "?undrawable"
   | "?stacked"
   | "?circled"
+  | "?alike"
+  | `?backed=${string}`
   | "?photos"
   | "?chart"
   | "?whole"
@@ -163,6 +165,8 @@ const PROFILES: Box = { x: 238, y: 256, width: 583, height: 200 };
 /** With `?stacked`, the first board's elements under another board and a note. */
 const UNDER_BOARD: Box = { x: 600, y: 600, width: 300, height: 100 };
 const UNDER_NOTE: Box = { x: 238, y: 600, width: 300, height: 100 };
+/** With `?alike`, the card of the two at the left. */
+const LEFT_CARD: Box = { x: 238, y: 600, width: 280, height: 200 };
 
 /** A part of a board's page on screen: the board is drawn scaled. */
 async function onScreen(page: Page, board: string, part: Box): Promise<Box> {
@@ -207,6 +211,17 @@ async function commentOn(page: Page, part: Box): Promise<void> {
   await expect(field).toBeFocused();
   await page.keyboard.insertText(COMMENT);
   await expect(field).toHaveText(COMMENT);
+}
+
+/**
+ * Picks the left card with the Select tool: a comment would go to an element of
+ * the page's own around it, and it has none.
+ */
+async function pickLeftCard(page: Page): Promise<void> {
+  await expect(async () => {
+    await press(page, "first", LEFT_CARD);
+    await expect(selected(page, "first")).toBeVisible({ timeout: 3000 });
+  }).toPass();
 }
 
 /** Moves the canvas's content right and down by these many pixels. */
@@ -407,6 +422,26 @@ async function zoomFarOut(page: Page): Promise<void> {
   await zoom.click();
   await page.getByRole("menuitem", { name: "25%", exact: true }).click();
   await expect(zoom).toHaveText("25%");
+}
+
+/** The size of the card's picture, and a digest of its pixels. */
+function cardPixels(page: Page): Promise<string> {
+  return page
+    .getByTestId("browser-annotation-card")
+    .locator("img")
+    .evaluate(async (image: HTMLImageElement) => {
+      await image.decode();
+      const { naturalWidth: width, naturalHeight: height } = image;
+      const context = new OffscreenCanvas(width, height).getContext("2d");
+      if (context === null) throw new Error("no 2d context");
+      context.drawImage(image, 0, 0);
+      const { data } = context.getImageData(0, 0, width, height);
+      const digest = await crypto.subtle.digest("SHA-256", data);
+      const hex = Array.from(new Uint8Array(digest), (byte) =>
+        byte.toString(16).padStart(2, "0"),
+      ).join("");
+      return `${String(width)}x${String(height)} ${hex}`;
+    });
 }
 
 /** The colour of one pixel of a picture, as `#rrggbb`. */
@@ -791,7 +826,7 @@ test.describe("on a screen of two pixels for one", () => {
     await expectSentPhotographed(page);
   });
 
-  test("an element that reaches its board's round corners is photographed", async ({
+  test("an element that reaches its board's round corners is drawn", async ({
     page,
   }) => {
     await open(page, "?whole");
@@ -799,8 +834,60 @@ test.describe("on a screen of two pixels for one", () => {
 
     await send(page);
 
-    await expectSentPhotographed(page);
+    await expectSent(page);
+    expect(await cardPicture(page)).toMatchObject({ middle: DRAWN.middle });
+    expect((await sent(page)).captures).toEqual([]);
   });
+
+  test("nothing of a board behind gets into the picture through a board's round corners", async ({
+    page,
+  }) => {
+    /** What shows at the first board's corner, and the picture then sent. */
+    const sentOver = async (colour: string) => {
+      const over = await page.context().newPage();
+      await open(over, `?backed=${colour}`);
+      const board = await boxOf(boardFrame(over, "first"));
+      const corner = await over.screenshot({
+        clip: { x: board.x, y: board.y, width: 1, height: 1 },
+      });
+      await commentOnElement(over);
+      await send(over);
+      await expectSent(over);
+      const picture = await cardPixels(over);
+      await over.close();
+      return { corner: corner.toString("base64"), picture };
+    };
+
+    const red = await sentOver("ff0000");
+    const blue = await sentOver("0000ff");
+
+    expect(blue.corner).not.toBe(red.corner);
+    expect(blue.picture).toBe(red.picture);
+  });
+
+  for (const style of ["display: none", "visibility: hidden", "opacity: 0"])
+    for (const window of ["a window to photograph", "no window to photograph"])
+      test(`an element given ${style} before Send to goes without a picture, with ${window}`, async ({
+        page,
+      }) => {
+        await open(page, "");
+        if (window === "no window to photograph")
+          await page.evaluate(() =>
+            Reflect.deleteProperty(globalThis, "runnerHost"),
+          );
+        await commentOnElement(page);
+        await page
+          .frameLocator('iframe[title="first"]')
+          .locator("section")
+          .evaluate(
+            (element, css) => element.setAttribute("style", css),
+            style,
+          );
+
+        await send(page);
+
+        await expectSentWithoutPicture(page);
+      });
 
   for (const answer of ["gives no photograph", "refuses to photograph"])
     test(`an element in full view is drawn when the window ${answer}`, async ({
@@ -935,5 +1022,34 @@ test.describe("on a screen of two pixels for one", () => {
     await send(page);
 
     await expectSentDrawn(page);
+  });
+
+  test("of two alike cards that a script made, the picked one is photographed", async ({
+    page,
+  }) => {
+    await open(page, "?alike");
+    await pickLeftCard(page);
+
+    await page.getByRole("button", { name: /^Send to/ }).click();
+
+    await expectSentPhotographed(page);
+    expect(await cardPicture(page)).toMatchObject({ middle: "#225588" });
+  });
+
+  test("two alike cards swapped before Send to give no picture, and never the other's", async ({
+    page,
+  }) => {
+    await open(page, "?alike");
+    await pickLeftCard(page);
+    await page
+      .frameLocator('iframe[title="first"]')
+      .locator("[data-card]")
+      .evaluateAll(([one, other]: HTMLElement[]) => {
+        [one.style.left, other.style.left] = [other.style.left, one.style.left];
+      });
+
+    await page.getByRole("button", { name: /^Send to/ }).click();
+
+    await expectSentWithoutPicture(page);
   });
 });

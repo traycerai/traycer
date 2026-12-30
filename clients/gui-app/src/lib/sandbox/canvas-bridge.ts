@@ -43,7 +43,26 @@ export interface CanvasPageError {
 export type CanvasElementLocator =
   | { readonly marker: number }
   | { readonly tid: string };
+/** What a script made has neither an id nor a place in the page's file. */
+export interface CanvasMadeElementLocator {
+  readonly selector: string;
+  readonly textPreview: string;
+  /** Where it was picked. */
+  readonly box: CanvasBox;
+}
 export type CanvasMode = "edit" | "play";
+
+export function canvasElementLocator({
+  tid,
+  marker,
+  selector,
+  textPreview,
+  box,
+}: CanvasElement): CanvasElementLocator | CanvasMadeElementLocator {
+  if (tid !== null) return { tid };
+  if (marker !== null) return { marker };
+  return { selector, textPreview, box };
+}
 
 /**
  * What an html page reports while its reader comments on it. Nothing covers

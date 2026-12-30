@@ -649,7 +649,7 @@ describe("an element's drawing", () => {
     return { harness, drawing, question };
   }
 
-  it("names the element by its tid, or else by its marker and selector", () => {
+  it("names the element by its tid, or else its marker, and what a script made by its selector, text and box", () => {
     expect(askToDraw({ ...PARAGRAPH, tid: "hero" }).question.params).toEqual({
       tid: "hero",
       tagName: "p",
@@ -658,7 +658,14 @@ describe("an element's drawing", () => {
     });
     expect(askToDraw(PARAGRAPH).question.params).toEqual({
       marker: 7,
+      tagName: "p",
+      ...BEHIND,
+      nonce: NONCE,
+    });
+    expect(askToDraw({ ...PARAGRAPH, marker: null }).question.params).toEqual({
       selector: "p",
+      textPreview: "hi",
+      box: BOX,
       tagName: "p",
       ...BEHIND,
       nonce: NONCE,

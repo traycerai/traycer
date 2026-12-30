@@ -17,6 +17,33 @@ const APP_LIMIT_MS = CANVAS_PICTURE.timeoutMs;
 let framed: HTMLIFrameElement | null = null;
 let asked = 0;
 
+/** Asks the framed page one of the app's questions, and gives its answer. */
+function ask(method: string, params: object): Promise<unknown> {
+  const page = framed?.contentWindow;
+  if (!page) throw new Error("no page is framed");
+  asked += 1;
+  const id = `question-${String(asked)}`;
+  return new Promise((resolve) => {
+    const hear = (event: MessageEvent<unknown>): void => {
+      const { data } = event;
+      if (event.source !== page || !canvasRecord(data) || data.id !== id)
+        return;
+      window.removeEventListener("message", hear);
+      resolve(data.result);
+    };
+    window.addEventListener("message", hear);
+    page.postMessage(
+      {
+        jsonrpc: "2.0",
+        id,
+        method,
+        params: { ...params, nonce: NONCE },
+      },
+      "*",
+    );
+  });
+}
+
 const fixture: DrawingFixture = {
   documentOf: (html, kind, limit, { files, scheme }) => {
     // The page reads its limit from the document it is served in.
@@ -48,31 +75,14 @@ const fixture: DrawingFixture = {
     await loaded;
     framed = frame;
   },
-  draw: (target, behind) => {
-    const page = framed?.contentWindow;
-    if (!page) throw new Error("no page is framed");
-    asked += 1;
-    const id = `drawing-${String(asked)}`;
-    return new Promise((resolve) => {
-      const hear = (event: MessageEvent<unknown>): void => {
-        const { data } = event;
-        if (event.source !== page || !canvasRecord(data) || data.id !== id)
-          return;
-        window.removeEventListener("message", hear);
-        const picture = canvasRecord(data.result) ? data.result.picture : null;
-        resolve(typeof picture === "string" ? picture : null);
-      };
-      window.addEventListener("message", hear);
-      page.postMessage(
-        {
-          jsonrpc: "2.0",
-          id,
-          method: "traycer/canvas/draw-element",
-          params: { ...target, ...behind, nonce: NONCE },
-        },
-        "*",
-      );
+  place: (selector) => ask("traycer/canvas/element-box", { selector }),
+  draw: async (target, behind) => {
+    const result = await ask("traycer/canvas/draw-element", {
+      ...target,
+      ...behind,
     });
+    const picture = canvasRecord(result) ? result.picture : null;
+    return typeof picture === "string" ? picture : null;
   },
 };
 

@@ -74,12 +74,33 @@ const query = new URLSearchParams(window.location.search);
 const isStacked = query.has("stacked");
 /** With `?circled`, a circle is drawn round the first board's element. */
 const isCircled = query.has("circled");
+/**
+ * With `?backed=<hex>`, the boards' corners are round, and the first board's
+ * element is all of it, over an earlier board of that colour.
+ */
+const backed = query.get("backed");
+/**
+ * With `?alike`, a script adds two cards that are alike for more levels than a
+ * selector takes in, told apart by their text and colour.
+ */
+const isAlike = query.has("alike");
 
 /**
  * Two boards alike in layout, told apart by their element's colour, far enough
  * apart that the pane shows one.
  */
 const BOARDS = [
+  ...(backed === null
+    ? []
+    : [
+        {
+          name: "behind",
+          x: -100,
+          y: -100,
+          sha: "d".repeat(64),
+          colour: `#${backed}`,
+        },
+      ]),
   { name: "first", x: 0, y: 0, sha: "a".repeat(64), colour: "#00aa77" },
   { name: "lookalike", x: 2000, y: 0, sha: "b".repeat(64), colour: "#cc2222" },
   ...(isStacked
@@ -94,15 +115,31 @@ const pathOf = (name: string): string => `boards/${name}.html`;
  */
 const isUndrawable = query.has("undrawable");
 /** With `?whole`, the boards have round corners, as some devices' do. */
-const boardRadius = query.has("whole") ? 24 : 0;
+function roundness(): number {
+  if (query.has("whole")) return 24;
+  return backed === null ? 0 : 12;
+}
+const boardRadius = roundness();
 
-function boardHtml({ name, colour }: (typeof BOARDS)[number]): string {
+/** What a board's page has beside its element, as the query says. */
+function extrasOf({ name, colour }: (typeof BOARDS)[number]): string {
+  if (name === "behind") return `<style>body{background:${colour}}</style>`;
+  if (name !== "first") return "";
+  if (isAlike)
+    return `<script>for(const [left,colour,text] of [[238,"#225588","Ana"],[538,"#885522","Bo"]]){let box=document.createElement("div");box.dataset.card=text;box.style="position:absolute;top:600px;left:"+left+"px";document.body.append(box);for(let level=0;level<9;level++){const next=document.createElement("div");box.append(next);box=next}box.style="width:280px;height:200px;background:"+colour;box.textContent=text}</script>`;
+  return backed === null
+    ? ""
+    : "<style>section{left:0;top:0;width:100%;height:100%}</style>";
+}
+
+function boardHtml(board: (typeof BOARDS)[number]): string {
+  const { name, colour } = board;
   const video = isUndrawable && name === "first" ? "<video></video>" : "";
   const covered =
     isStacked && name === "first"
       ? `<aside style="position:absolute;left:600px;top:600px;width:300px;height:100px;margin:0;background:#884400">Under a board</aside><article style="position:absolute;left:238px;top:600px;width:300px;height:100px;background:#440088">Under a note</article>`
       : "";
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #fff;background:${colour}}video{position:absolute;right:16px;bottom:16px;width:40px;height:30px}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles${video}</section>${covered}<footer>${name}</footer></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #fff;background:${colour}}video{position:absolute;right:16px;bottom:16px;width:40px;height:30px}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles${video}</section>${covered}${extrasOf(board)}<footer>${name}</footer></body></html>`;
 }
 
 interface ServedFile {

@@ -55,29 +55,29 @@ function frameAt(parent: Element, rect: CanvasBox): HTMLIFrameElement {
 }
 
 /**
- * A clipping box, `own` pixels in size and drawn in `drawn`, with a frame that
- * fills it. The caller rounds its corners.
+ * A clipping board, `own` pixels in size and drawn in `drawn`, with its frame.
+ * The caller rounds its corners.
  */
-function framedBoxAt(
+function boardAt(
   parent: Element,
   drawn: CanvasBox,
   own: { readonly width: number; readonly height: number },
-): { readonly box: HTMLElement; readonly frame: HTMLIFrameElement } {
-  const box = clippingBoxAt(parent, drawn);
-  Object.defineProperty(box, "offsetWidth", { value: own.width });
-  const frame = boxAt(box, "iframe", drawn);
+): { readonly board: HTMLElement; readonly frame: HTMLIFrameElement } {
+  const board = clippingBoxAt(parent, drawn);
+  Object.defineProperty(board, "offsetWidth", { value: own.width });
+  const frame = boxAt(board, "iframe", drawn);
   Object.defineProperty(frame, "clientWidth", { value: own.width });
   Object.defineProperty(frame, "clientHeight", { value: own.height });
-  return { box, frame };
+  return { board, frame };
 }
 
-/** A board as its canvas holds it: a framed box in a node stacked at `z`. */
+/** A board as its canvas holds it, in a node stacked at `z`. */
 function boardOnCanvasAt(
   canvas: Element,
   drawn: CanvasBox,
   z: number,
-): { readonly box: HTMLElement; readonly frame: HTMLIFrameElement } {
-  return framedBoxAt(nodeAt(canvas, drawn, "board", z), drawn, drawn);
+): { readonly board: HTMLElement; readonly frame: HTMLIFrameElement } {
+  return boardAt(nodeAt(canvas, drawn, "board", z), drawn, drawn);
 }
 
 /** One item of a canvas, stacked at `z`. */
@@ -262,7 +262,7 @@ describe("canvasSelectionCaptureRect", () => {
     // A pill says far more than half the box, and is drawn as half.
     ["a pill's", ["9999px", "9999px", "9999px", "9999px"], 95.07],
   ])(
-    "ends the picture inside the corners of a box drawn at twice its size: %s",
+    "ends the picture inside the corners of a board drawn at twice its size: %s",
     (_name, [topLeft, topRight, bottomRight, bottomLeft], side) => {
       const pane = clippingBoxAt(document.body, {
         x: 0,
@@ -270,16 +270,16 @@ describe("canvasSelectionCaptureRect", () => {
         width: 800,
         height: 600,
       });
-      // Around a page that is no board: what lies behind shows at its corners.
-      const { box, frame } = framedBoxAt(
+      // Over another board, which shows behind its corners.
+      const { board, frame } = boardAt(
         pane,
         { x: 0, y: 0, width: 400, height: 300 },
         { width: 200, height: 150 },
       );
-      box.style.borderTopLeftRadius = topLeft;
-      box.style.borderTopRightRadius = topRight;
-      box.style.borderBottomRightRadius = bottomRight;
-      box.style.borderBottomLeftRadius = bottomLeft;
+      board.style.borderTopLeftRadius = topLeft;
+      board.style.borderTopRightRadius = topRight;
+      board.style.borderBottomRightRadius = bottomRight;
+      board.style.borderBottomLeftRadius = bottomLeft;
 
       const rect = canvasSelectionCaptureRect(frame, {
         x: 150,
@@ -296,7 +296,7 @@ describe("canvasSelectionCaptureRect", () => {
     },
   );
 
-  it("gives nothing for a rounded box too small to hold a pixel inside its corners", () => {
+  it("gives nothing for a rounded board too small to hold a pixel inside its corners", () => {
     const pane = clippingBoxAt(document.body, {
       x: 0,
       y: 0,
@@ -304,12 +304,12 @@ describe("canvasSelectionCaptureRect", () => {
       height: 600,
     });
     // Zoomed far out: 960 of its own pixels in 1.5 on the screen.
-    const { box, frame } = framedBoxAt(
+    const { board, frame } = boardAt(
       pane,
       { x: 100, y: 100, width: 1.5, height: 1.5 },
       { width: 960, height: 960 },
     );
-    box.style.borderTopLeftRadius = "12px";
+    board.style.borderTopLeftRadius = "12px";
 
     expect(
       canvasSelectionCaptureRect(frame, {
@@ -492,7 +492,7 @@ describe("canvasSelectionShowsWell", () => {
     ({ zoom, pixelsToOne, well }) => {
       vi.stubGlobal("devicePixelRatio", pixelsToOne);
       const pane = clippingBoxAt(document.body, PANE);
-      const { frame } = framedBoxAt(
+      const { frame } = boardAt(
         pane,
         { x: 100, y: 100, width: 400 * zoom, height: 300 * zoom },
         { width: 400, height: 300 },
@@ -544,45 +544,26 @@ describe("canvasSelectionShowsWell", () => {
     ).toBe(true);
   });
 
-  it.each([12, 40])(
-    "is well in a board's own round corner of %i pixels, and keeps it in the picture",
-    (radius) => {
-      const pane = clippingBoxAt(document.body, PANE);
-      const { box, frame } = boardOnCanvasAt(
-        pane,
-        { x: 200, y: 200, width: 300, height: 200 },
-        0,
-      );
-      box.style.borderTopLeftRadius = `${radius}px`;
-      const element = { x: 0, y: 0, width: 100, height: 50 };
-
-      expect(canvasSelectionShowsWell(frame, element)).toBe(true);
-      expect(canvasSelectionCaptureRect(frame, element)).toEqual({
-        x: 200,
-        y: 200,
-        width: 120,
-        height: 70,
-      });
-    },
-  );
-
-  it("is not well where the round corner of a panel cuts a page that is no board", () => {
+  it.each([
+    { where: "in the corner of", at: 0, well: false },
+    { where: "clear of the corners of", at: 20, well: true },
+  ])("is $well with an element $where a rounded board", ({ at, well }) => {
     const pane = clippingBoxAt(document.body, PANE);
-    const { box, frame } = framedBoxAt(
+    const { board, frame } = boardOnCanvasAt(
       pane,
       { x: 200, y: 200, width: 300, height: 200 },
-      { width: 300, height: 200 },
+      0,
     );
-    box.style.borderTopLeftRadius = "12px";
+    board.style.borderTopLeftRadius = "12px";
 
     expect(
       canvasSelectionShowsWell(frame, {
-        x: 0,
-        y: 0,
+        x: at,
+        y: at,
         width: 100,
         height: 50,
       }),
-    ).toBe(false);
+    ).toBe(well);
   });
 
   // A board at 1 on its canvas, its element 200 to 300 across and 220 to 270

@@ -7,6 +7,7 @@ import {
 } from "./canvas-bridge";
 import {
   CANVAS_PICTURE,
+  canvasElementLocator,
   canvasRecord,
   parseCanvasBox,
   parseCanvasElement,
@@ -20,6 +21,7 @@ import {
   type CanvasElement,
   type CanvasElementLocator,
   type CanvasImageState,
+  type CanvasMadeElementLocator,
   type CanvasMode,
   type CanvasPageActivity,
   type CanvasPageError,
@@ -728,7 +730,7 @@ export class SandboxBridgeHost {
 
   /** `null` where the page gives no answer, which says nothing of the element. */
   async elementPlace(
-    locator: CanvasElementLocator,
+    locator: CanvasElementLocator | CanvasMadeElementLocator,
   ): Promise<CanvasElementPlace | null> {
     const result = await this.canvasRequest("element-box", locator);
     if (result === null) return null;
@@ -741,7 +743,7 @@ export class SandboxBridgeHost {
    * on the screen. `null` where a drawing cannot show all of it, or not in time.
    */
   drawElement(
-    { tid, marker, selector, tagName }: CanvasElement,
+    element: CanvasElement,
     behind: {
       readonly backdrop: string;
       readonly colorScheme: "light" | "dark";
@@ -750,8 +752,8 @@ export class SandboxBridgeHost {
     return this.canvasRequestWithin(
       "draw-element",
       {
-        ...(tid === null ? { marker, selector } : { tid }),
-        tagName,
+        ...canvasElementLocator(element),
+        tagName: element.tagName,
         ...behind,
       },
       CANVAS_PICTURE.timeoutMs,

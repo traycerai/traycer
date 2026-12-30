@@ -53,7 +53,7 @@ interface Board {
   readonly frame: HTMLIFrameElement;
   readonly bridge: SandboxBridgeHost;
   readonly draw: MockInstance<SandboxBridgeHost["drawElement"]>;
-  readonly elementBox: MockInstance<SandboxBridgeHost["elementBox"]>;
+  readonly elementPlace: MockInstance<SandboxBridgeHost["elementPlace"]>;
 }
 
 /** A mounted board, whose page answers as the test says. */
@@ -68,7 +68,9 @@ function board(): Board {
     frame,
     bridge,
     draw: vi.spyOn(bridge, "drawElement").mockResolvedValue(null),
-    elementBox: vi.spyOn(bridge, "elementBox").mockResolvedValue(ELEMENT.box),
+    elementPlace: vi
+      .spyOn(bridge, "elementPlace")
+      .mockResolvedValue(ELEMENT.box),
   };
 }
 
@@ -246,7 +248,7 @@ describe("a drawing its page gives", () => {
 describe("the photograph", () => {
   it("is of the element where its page has it now, not where it was at the press", async () => {
     const mounted = board();
-    mounted.elementBox.mockResolvedValue({
+    mounted.elementPlace.mockResolvedValue({
       x: 300,
       y: 200,
       width: 100,
@@ -268,6 +270,32 @@ describe("the photograph", () => {
     });
   });
 
+  it("is taken of an element that a script made, asked for by its selector, text and box, though a child of its own is at its middle", async () => {
+    const mounted = board();
+    const made = { tid: null, marker: null, generated: true };
+    // What the page answers to a hit at the middle of the element.
+    vi.spyOn(mounted.bridge, "hitTest").mockResolvedValue(
+      canvasElement({ ...made, selector: "body > nav > div" }),
+    );
+    const element = canvasElement({ ...made, selector: "body > nav" });
+
+    await takeElementPicture(
+      {
+        ...canvasElementPicture(() => mounted, element),
+        awaitPickerClosed: () => Promise.resolve(),
+      },
+      "element.png",
+      pictureDeadline(),
+    );
+
+    expect(captureRegion).toHaveBeenCalledOnce();
+    expect(mounted.elementPlace).toHaveBeenCalledWith({
+      selector: "body > nav",
+      textPreview: "Hello",
+      box: element.box,
+    });
+  });
+
   it.each(REPLACEMENTS)(
     "is not taken once %s took the page's place while its drawing was waited for",
     async (replacement) => {
@@ -284,7 +312,7 @@ describe("the photograph", () => {
       expect(sentPictures()).toEqual([null]);
       expect(captureRegion).not.toHaveBeenCalled();
       expect(shown.second.draw).not.toHaveBeenCalled();
-      expect(shown.second.elementBox).not.toHaveBeenCalled();
+      expect(shown.second.elementPlace).not.toHaveBeenCalled();
     },
   );
 });

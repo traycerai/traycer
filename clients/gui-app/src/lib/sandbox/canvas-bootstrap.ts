@@ -105,11 +105,17 @@ export function canvasBootstrap(
     return (
       boxed === null ||
       !("checkVisibility" in boxed) ||
-      boxed.checkVisibility({ opacityProperty: true })
+      boxed.checkVisibility({
+        opacityProperty: true,
+        // Its name before Chrome 121.
+        checkOpacity: true,
+      })
     );
   };
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
+  const textPreviewOf = (element: Element): string =>
+    normalize(element.textContent).slice(0, 200);
   const pathOf = (element: Element, maxDepth: number): string => {
     const parts: string[] = [];
     let node: Element | null = element;
@@ -183,7 +189,7 @@ export function canvasBootstrap(
       classNames: Array.from(element.classList)
         .slice(0, 30)
         .map((name) => name.slice(0, 120)),
-      textPreview: normalize(element.textContent).slice(0, 200),
+      textPreview: textPreviewOf(element),
       ariaRole: roleOf(element),
       accessibleName: name ? normalize(name).slice(0, 300) : null,
       box: boxOf(rectOf(element)),
@@ -240,19 +246,34 @@ export function canvasBootstrap(
     const element = document.elementFromPoint(params.x, params.y);
     return { element: element === null ? null : capture(element) };
   };
-  /** Also finds an element the page made, which has only a selector. */
+  /**
+   * Also finds an element the page made, which has only a selector. Where that
+   * fits several, it is the one with its text and its box: the innermost, as what
+   * is around it can be of its size.
+   */
   const locateAny = (params: Record<string, unknown>): Element | null => {
     const located = locate(params);
-    const { selector } = params;
+    const { selector, textPreview, box } = params;
     if (
       located !== null ||
       typeof selector !== "string" ||
       selector.length > 1000
     )
       return located;
+    const isAsPicked = (element: Element): boolean => {
+      const { x, y, width, height } = rectOf(element);
+      return (
+        record(box) &&
+        Object.entries({ x, y, width, height }).every(
+          ([name, value]) => Math.abs(value - Number(box[name])) < 1,
+        ) &&
+        textPreviewOf(element) === textPreview
+      );
+    };
     try {
-      const matches = document.querySelectorAll(selector);
-      return matches.length === 1 ? matches.item(0) : null;
+      const fitting = Array.from(document.querySelectorAll(selector));
+      const found = fitting.length > 1 ? fitting.filter(isAsPicked) : fitting;
+      return found.at(-1) ?? null;
     } catch {
       return null;
     }
@@ -1222,6 +1243,7 @@ export function canvasBootstrap(
       try {
         return await given.drawElement(element, {
           ...size,
+          isDrawn,
           sizeOfOwnFile,
           fileOfCanvas,
           backdrop,
@@ -1264,7 +1286,7 @@ export function canvasBootstrap(
     "traycer/canvas/text-range-rect": textRangeRect,
     "traycer/canvas/passage-box": passageBox,
     "traycer/canvas/element-box": (params) => {
-      const element = locate(params);
+      const element = locateAny(params);
       return {
         box: element === null ? null : boxOf(rectOf(element)),
         drawn: element !== null && isDrawn(element),
