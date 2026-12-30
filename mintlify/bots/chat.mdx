@@ -4,7 +4,7 @@ description: "Read and reply to a bot, switch views, choose its permissions, for
 keywords: ["Focused view", "Detailed view", "permissions", "Auto mode", "fork", "voice input", "read aloud"]
 ---
 
-Click a bot in **Bots** to open its chat, type in the message box, and press **Enter**. Threads work the same way. To write a good message, attach files, or mention code, see [Composer](/bots/composer).
+Click a bot in **Bots** to open its chat, type in the message box, and press **Enter**. On a phone, tap the send button. Threads work the same way. To write a good message, attach files, or mention code, see [Composer](/bots/composer).
 
 You can keep typing while the bot works. What happens to the message depends on the view you're in; see [Message queue](/bots/message-queue).
 
@@ -17,7 +17,7 @@ A bot's or thread's chat has two views. The eye at the top right of the conversa
 | **Focused view** | The conversation: your messages, what the bot says to you, and anything it needs from you. |
 | **Detailed view** | The full transcript, including the bot's steps, commands, and file changes. |
 
-Focused view is the default. Switching a chat affects only that chat on this device. To start in the other view, change **Default chat view** in [General settings](/settings/general), under **Messages & composer**. A worker's chat always shows the full transcript.
+Focused view is the default. Switching a chat affects only that chat on this device. If you switch before the first message, new chats on this device start in that view too. To start in the other view, change **Default chat view** in [General settings](/settings/general), under **Messages & composer**. A worker's chat always shows the full transcript.
 
 If a bot came from an older version of Traycer, send it a message before switching to Focused view.
 
@@ -25,19 +25,21 @@ In Focused view, activity from connected services is grouped into one line betwe
 
 ## Message actions
 
-Hover a message to see its actions. In Focused view on a touch screen, tap the message.
+Hover a message to see its actions. On a touch screen, tap the message in Focused view, or the **…** beside your own message in Detailed view. Actions on a finished reply always show in Detailed view.
 
 | Action | View | What it does |
 | --- | --- | --- |
 | **Reply** | Focused | Quotes the message in your next one. |
 | React | Focused | Adds an emoji reaction to one of the bot's messages. |
-| **Create thread** | Focused | Starts a [thread](/bots/threads-and-workers) from the message. It reads **Open thread** if you already started one there. |
+| **Create thread** | Focused | Starts a [thread](/bots/threads-and-workers) from the message. In a bot's chat, it reads **Open thread** if you already started one there. |
 | **Message details** | Focused | Shows when the message was sent. For a bot's message, **Open in Detailed view** goes to the steps behind it. |
 | Edit | Both | Changes your message and sends it again. |
-| Copy | Both | Copies the text. In Focused view it is under **More**, or its own button. |
-| **Delete message** | Detailed | Removes your message and everything after it. Files are not reverted. |
+| Copy | Both | Copies the text. |
+| **Delete message** | Detailed | After you confirm, removes your message and everything after it. Files are not reverted. |
 | **Read reply aloud** | Detailed | Reads a finished reply. See [below](#read-replies-aloud). |
 | **Fork conversation** | Detailed | Starts a new conversation from a finished reply. See [Forking](#forking). |
+
+You can edit or delete only your own messages, when no turn is running and nobody else has written after them. Messages waiting in the [queue](/bots/message-queue) stay there and are still sent, so delete the ones you no longer want.
 
 When a reply ends with suggested next steps, click one to send it as your next message.
 
@@ -45,7 +47,7 @@ When a reply ends with suggested next steps, click one to send it as your next m
 
 Editing a message clears everything after it. If files changed since then, Traycer asks **Submit from a previous message?**
 
-- **Revert** puts files back as they were before that message. Clear the **Also revert** checkbox to keep artifact changes.
+- **Revert** puts files back as they were before that message. Later edits to those files are lost, including your own. Clear **Also revert N artifacts** to keep artifact changes.
 - **Don't revert** keeps the files as they are.
 
 To restore files without changing the conversation, see [Undo a turn](/bots/undo-a-turn).
@@ -62,16 +64,27 @@ The permission picker in the message box sets how much the bot can do before ask
 
 | Mode | Meaning |
 | --- | --- |
-| **Full access** | Runs everything. Nothing asks. |
-| **Auto** (Experimental) | A judge approves routine commands and asks you about risky ones. |
+| **Full access** | Runs commands and edits files without asking. [A few actions](#what-full-access-still-asks) still ask. |
+| **Auto** (Experimental) | Edits files without asking, except ones that decide what runs later, such as git hooks. A judge approves routine commands and asks you about risky ones. |
 
-New conversations start in **Full access**. Choose **Permission settings…** in the picker to change that default. Cursor, Amp and Hermes Agent run only in **Full access**.
+A new bot starts in the mode you last used in this Task on that computer, or else the one you last used there in any Task. A thread starts in its bot's mode. If there is no earlier mode to use, **New conversations start in** in [Settings › Permissions](/settings/permissions#modes) decides. That is **Full access** unless you change it. Cursor, Amp and Hermes Agent run only in **Full access**.
 
-A change applies to the running turn. Switching to **Full access** also approves requests that are already waiting.
+A change applies to the running turn. Switching to **Full access** also approves most requests that are already waiting. A few that need your own decision stay.
+
+### What Full access still asks
+
+Even in **Full access**, a bot needs your approval to:
+
+- make some changes in a connected service
+- archive a bot that has channels or triggers
+- turn on mobile simulators
+- create a worktree, if [Agent worktrees](/settings/worktrees#agent-worktrees) is set to **Ask first**. With **Never**, it is refused.
+
+The coding agent can also insist on asking. GitHub Copilot does this before it works outside its own sandbox.
 
 <a id="auto-mode" />
 
-In **Auto**, anything the judge doesn't approve comes to you as a card, and the bot waits for your answer. See [Approvals and questions](/bots/approvals-and-questions) to answer one, and [Permissions](/settings/permissions) for the judge, its cost, and your rules.
+In **Auto**, anything the judge doesn't approve comes to you as a card. The bot usually carries on with work that doesn't need your answer. See [Approvals and questions](/bots/approvals-and-questions) to answer one, and [Permissions](/settings/permissions) for the judge, its cost, and your rules.
 
 <a id="ultracode" />
 <a id="attachments-and-voice" />
@@ -82,7 +95,7 @@ Voice input is off until you turn on **Voice input** in [General settings](/sett
 
 Click the microphone in the message box, or press ⌃⇧M / Ctrl+Shift+M, and speak. Tap the shortcut to start and stop, or hold it while you talk. Click **Stop** to finish.
 
-The [host](/concepts/hosts) the app is using turns speech into text. That is normally the computer you're on, so the audio stays there. If the app is using a remote computer or a sandbox, your audio is sent to it. The mobile app transcribes on the phone.
+In the desktop app, your audio is transcribed on the [host](/concepts/hosts) the app is using: normally this computer, sometimes another of your own computers, never a sandbox. In the mobile app, it is transcribed on the phone.
 
 For files, see [Attach files](/bots/composer#attach-files). For thinking effort, fast mode, and Ultracode, see [Model and thinking effort](/bots/composer#model-and-thinking-effort).
 
@@ -94,7 +107,7 @@ A fork starts with a copy of the conversation up to a point you choose. The orig
 2. Check the **Title**, the coding agent and model under **Harness**, and the host and folder. The fork can use a different coding agent.
 3. Click **Fork**.
 
-A fork on another host gets the conversation, not your uncommitted changes. Choose that host's folder for it.
+A fork on another host gets the conversation, not your uncommitted changes. Choose that host's folder for it. A fork in a new sandbox starts with no files.
 
 For a quick side question, type `/btw` instead. See [Side conversations](/bots/composer#side-conversations).
 
@@ -104,21 +117,28 @@ For a quick side question, type `/btw` instead. See [Side conversations](/bots/c
 
 Claude Code and other coding agents can start subagents of their own, which show as cards in Detailed view. Click **Open as an agent** on a card to read the subagent's conversation.
 
-For a finished **Claude Code** or **Codex** subagent, click **Continue as an agent** to carry on its work yourself. It opens as a separate conversation in the same folders. Messages you send there don't reach the original subagent or the bot.
+For a finished **Claude Code**, **Codex**, or **Antigravity** subagent, click **Continue as an agent** to carry on its work yourself. It opens as a separate conversation in the same folders. Messages you send there don't reach the original subagent or the bot.
 
 ## Check and stop work
 
-Chips above the message box show what is going on. Click one to open its panel.
+Chips above the message box show what is going on. Many show only an icon and a number; hover one for its name, and click it to open its panel.
 
 | Panel | What it shows |
 | --- | --- |
-| **Files changed** | Every file the bot changed. See [Undo a turn](/bots/undo-a-turn#undo-all-of-a-bots-changes). |
-| **Workers** | Workers that are running or failed. See [Threads and workers](/bots/threads-and-workers#ask-for-a-worker). |
-| **Background** | Commands, monitors, scheduled wakes, and other background work, with a way to stop it. |
+| **Message queue** | Messages waiting to be sent. See [Message queue](/bots/message-queue). |
+| **Files changed** | Files the bot edited in this conversation. See [Undo a turn](/bots/undo-a-turn#undo-all-of-a-bots-changes). |
+| **Workers** | Workers that are running, each with a way to stop it. Failed ones have a count of their own. See [Threads and workers](/bots/threads-and-workers#ask-for-a-worker). |
+| **Background** | Commands, monitors, scheduled wakes, and other background work. You can stop most of it here. |
+| **Pull requests** | The conversation's pull requests and their checks. Click one to open it. |
+| **Sandboxes** | Sandboxes the bot created. |
+| **Todo** | The bot's own task list. |
+| **Goal** | The goal a Codex conversation is working toward. You can pause, edit, or clear it. |
 
-Click the stop button in the message box to end the current turn. If workers are running, Traycer asks whether to stop them too: choose **Stop all**, or **Only this bot** to leave them working.
+To hide a panel or show it as a full row, use [Layout settings](/settings/appearance#layout).
 
-A job that Claude Code schedules lasts only as long as its session. Ask Claude to cancel it. For work that should keep running on a schedule, use [Triggers and schedules](/bots/triggers-and-schedules).
+Click the stop button in the message box to end the current turn. On a phone, confirm with **Stop**. If workers are running, Traycer asks whether to stop them too: choose **Stop all**, or **Only this bot** (**Only this thread** in a thread) to leave them working. After a plain stop, the next message in the [queue](/bots/message-queue#manage-queued-messages) is sent.
+
+A job that Claude Code schedules lasts only as long as its session, which ends about ten minutes after the last activity. Ask Claude to cancel it. For work that should keep running on a schedule, use [Triggers and schedules](/bots/triggers-and-schedules).
 
 To pause, archive, or delete a bot, see [Pause, archive, or delete](/bots/manage).
 
