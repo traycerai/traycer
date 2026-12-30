@@ -142,6 +142,24 @@ describe("subagentOwnedBackgroundItemCount", () => {
       ),
     ).toHaveLength(1);
   });
+
+  it("does not count a command as a second worker sharing its block id", () => {
+    const cards = ["a", "b"].map((id) => ({
+      ...card(id, [textChild("work-" + id, id)]),
+      sourceMessageId: id,
+    }));
+    const jobs = unambiguousBackgroundItems(
+      cards.map((worker, i) => ({
+        ...makeMessage(i, "assistant"),
+        segments: [worker],
+      })),
+      [command("parent", "b", null), command("run", "work-a", "parent")],
+    );
+    expect(
+      cards.map((worker) => subagentOwnedBackgroundItemCount(worker, jobs)),
+    ).toEqual([1, 0]);
+  });
+
   it("falls back to a sourced child through commands ending at a root but not a cycle", () => {
     const worker = { ...nestedCard(), sourceMessageId: "record" };
     const jobs = [

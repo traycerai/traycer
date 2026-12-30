@@ -120,7 +120,10 @@ export function subagentOwnedBackgroundItemCount(
     while (parentTaskId !== null && !visited.has(parentTaskId)) {
       const parent = itemByTaskId.get(parentTaskId);
       if (parent === undefined) return false;
-      if (parent.blockId === card.id || ownedByBlock(parent)) {
+      const isCard =
+        parent.blockId === card.id &&
+        (card.sourceMessageId === undefined || parent.kind === "subagent");
+      if (isCard || ownedByBlock(parent)) {
         return true;
       }
       visited.add(parentTaskId);
