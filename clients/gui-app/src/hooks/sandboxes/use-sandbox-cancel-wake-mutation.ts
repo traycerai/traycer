@@ -1,3 +1,4 @@
+import { invalidateListAfterMutation, noteListJoin } from "@/lib/list-reads";
 import {
   sandboxCapacityWait,
   type SandboxControlFailure,
@@ -82,8 +83,14 @@ export function useSandboxCancelWake(
       const reread = async (): Promise<boolean> => {
         await client.cancelQueries({ queryKey, exact: true });
         if (!current()) return false;
+        noteListJoin(client, queryKey, "capacity-wake:mutation");
         await client.fetchQuery({
-          ...sandboxListQueryOptions(auth, userId, true),
+          ...sandboxListQueryOptions(
+            auth,
+            userId,
+            true,
+            "capacity-wake:mutation",
+          ),
           staleTime: 0,
           retry: false,
         });
@@ -111,7 +118,10 @@ export function useSandboxCancelWake(
           await client.cancelQueries({ queryKey, exact: true });
           if (stillQueued()) {
             void binding.directory.refresh();
-            await client.invalidateQueries({ queryKey, exact: true });
+            await invalidateListAfterMutation(client, {
+              queryKey,
+              exact: true,
+            });
           }
         }
       }

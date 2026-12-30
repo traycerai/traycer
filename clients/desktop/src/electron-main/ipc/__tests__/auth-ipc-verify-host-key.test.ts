@@ -1,5 +1,5 @@
 /**
- * The verifyHostKey handler over the real durable pin store: whose changed key
+ * The registry and verifyHostKey handlers over the real durable pin store: whose changed key
  * it will take to the confirmation prompt. Only Electron and the registry read
  * are faked.
  */
@@ -8,6 +8,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  LIST_CHECK_HEADER,
+  listAnswerDigest,
+} from "@traycer/protocol/common/list-check";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import {
   applyHostKeyPins,
@@ -130,6 +134,70 @@ afterEach(() => {
   rmSync(electronState.userDataPath, { recursive: true, force: true });
 });
 
+function verifiedBridge() {
+  const bridge = new RunnerIpcBridge({
+    host: new IdleHost(),
+    hostController: new FakeHostController(),
+    authnBaseUrl: "http://localhost:5005",
+    authRedirectUri: null,
+    tray: null,
+    zoomController: undefined,
+    authTokenStore: undefined,
+    window,
+  });
+  registerAuthIpc(bridge);
+  const verify = (token: string) =>
+    bridge.authSession.setVerified(
+      {
+        status: "signed-in",
+        token,
+        profile: {
+          userId: "user-a",
+          userName: "user-a",
+          email: "user-a@example.com",
+        },
+        credentialVersion: 0,
+      },
+      bridge.authSession.beginSet(),
+    );
+
+  verify("token-1");
+  return verify;
+}
+
+it("checks a window registry independently, returning only the pinned IPC result and dropping its base on rotation", async () => {
+  const rotate = verifiedBridge();
+  const handler = electronState.handlers.get(
+    RunnerHostInvoke.listRegisteredHosts,
+  );
+  if (!handler) throw new Error("handler not registered");
+  const data = { hosts: [PINNED] };
+  const digest = listAnswerDigest(
+    "hosts",
+    { include: "sandboxState,owner,pqKey" },
+    data,
+  );
+  const fetcher = vi.fn<typeof fetch>(async (_input, init) =>
+    init?.method === "POST"
+      ? Response.json({ rev: 1, kind: "unchanged", base: digest, digest })
+      : Response.json(data, { headers: { [LIST_CHECK_HEADER]: "hosts/1" } }),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  const read = (token: string) =>
+    handler(RENDERER, token, "registry-query:timer");
+  const first = await read("token-1");
+  expect(first).toMatchObject({ kind: "ok", response: data });
+  expect(await read("token-1")).toStrictEqual(first);
+  rotate("token-2");
+  expect(await read("token-2")).toStrictEqual(first);
+  expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual([
+    "GET",
+    "POST",
+    "GET",
+  ]);
+  expect(first).not.toHaveProperty("candidate");
+});
+
 describe("the verifyHostKey handler", () => {
   it.each([
     {
@@ -151,30 +219,7 @@ describe("the verifyHostKey handler", () => {
   ])(
     "answers $verified for a changed key on $owned sandbox",
     async ({ owner, verified }) => {
-      const bridge = new RunnerIpcBridge({
-        host: new IdleHost(),
-        hostController: new FakeHostController(),
-        authnBaseUrl: "http://localhost:5005",
-        authRedirectUri: null,
-        tray: null,
-        zoomController: undefined,
-        authTokenStore: undefined,
-        window,
-      });
-      registerAuthIpc(bridge);
-      bridge.authSession.setVerified(
-        {
-          status: "signed-in",
-          token: "token-1",
-          profile: {
-            userId: "user-a",
-            userName: "user-a",
-            email: "user-a@example.com",
-          },
-          credentialVersion: 0,
-        },
-        bridge.authSession.beginSet(),
-      );
+      verifiedBridge();
       await applyHostKeyPins([{ ...PINNED, owner }]);
       const changed = {
         ...PINNED,

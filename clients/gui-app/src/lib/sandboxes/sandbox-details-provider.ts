@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import { SANDBOX_CAPACITY_WAIT_CANCELLED } from "@traycer/protocol/host/sandbox-control";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { sandboxCostQueryOptions } from "@/hooks/sandboxes/use-sandbox-cost-query";
@@ -706,7 +707,11 @@ async function freshAnswers<T>(
       query.queryKey.at(-1) === userId,
   };
   try {
-    await context.queryClient.refetchQueries(filters, { throwOnError: true });
+    await withListTrigger(
+      context.queryClient,
+      "sandbox-query:user-action",
+      () => context.queryClient.refetchQueries(filters, { throwOnError: true }),
+    );
   } catch {
     return null;
   }

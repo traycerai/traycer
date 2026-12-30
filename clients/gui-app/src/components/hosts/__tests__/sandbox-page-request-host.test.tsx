@@ -642,9 +642,11 @@ describe("a sandbox's page, asked for by its id", () => {
     expect(openSettings).not.toHaveBeenCalled();
 
     account.sandboxes = [row({})];
+    const reads = vi.spyOn(harness.auth, "listSandboxes");
     fireEvent.click(within(shown).getByRole("button", { name: "Try again" }));
 
     await opensSandboxOverview();
+    expect(reads).toHaveBeenCalledWith("sandbox-page:user-action");
   });
 
   it("gives up on the first list that cannot be read, without asking for another", async () => {

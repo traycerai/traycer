@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { toCanonicalJsonSchema } from "@traycer/protocol/framework/json-schema-fingerprint";
+import { providerMcpServerSchema } from "@traycer/protocol/host/provider-native-schemas";
 import {
   isRpcErrorCode,
   validateVersionedRpcRegistry,
@@ -703,7 +705,7 @@ describe("environment.move.execute@1.0 and legacy move RPCs", () => {
 describe("providers.list@10.21 provenance", () => {
   it("parses scalar and per-option provenance on @10.21 while preserving enabled, autoJudge, and hiddenModelProviders types", () => {
     const line = hostRpcRegistry["providers.list"][10];
-    expect(line.latestMinor).toBe(24);
+    expect(line.latestMinor).toBe(25);
     expect(line.versions[21].contract).toBe(providersListV1021);
     expect(line.versions[21].upgradeFromPreviousVersion?.from).toEqual({
       major: 10,
@@ -814,10 +816,54 @@ describe("providers.list@10.21 provenance", () => {
   });
 });
 
+it("preserves the 10.24 selectors and responses across the arrival bridge", () => {
+  const line = hostRpcRegistry["providers.list"][10];
+  const { contract, upgradeFromPreviousVersion: bridge } = line.versions[25];
+  expect(contract.requestSchema).toBe(providersListV1024.requestSchema);
+  const request = providersListV1024.requestSchema.parse({
+    native: {
+      kind: "mcp",
+      providerId: "antigravity",
+      scope: "global",
+      workspaceRoot: null,
+      account: null,
+    },
+  });
+  expect(bridge.upgradeRequest(request)).toEqual(request);
+  const response = providersListV1024.responseSchema.parse({
+    providers: [],
+    native: null,
+  });
+  const upgraded = bridge.upgradeResponse(response);
+  expect(upgraded).toEqual(response);
+  expect(contract.responseSchema.parse(upgraded)).toEqual(response);
+});
+
+it("adds only the optional discovery ID to the frozen MCP server rows", () => {
+  const options = { io: "input", unrepresentable: "any" } as const;
+  // 10.24 added a selector and retained the exact 10.23 response.
+  expect(
+    toCanonicalJsonSchema(providersListV1024.responseSchema, options),
+  ).toEqual(toCanonicalJsonSchema(providersListV1023.responseSchema, options));
+  const expected = toCanonicalJsonSchema(providersListV1024.responseSchema, {
+    ...options,
+    override: ({ zodSchema, jsonSchema }) => {
+      if (zodSchema._zod !== providerMcpServerSchema._zod) return;
+      jsonSchema.properties = {
+        ...jsonSchema.properties,
+        discoveryId: { anyOf: [{ type: "string" }, { type: "null" }] },
+      };
+    },
+  });
+  expect(toCanonicalJsonSchema(providersListResponseSchema, options)).toEqual(
+    expected,
+  );
+});
+
 describe("providers.list@10.24 waiting profile request", () => {
-  it("accepts a nonempty waitingProfileId beside onlyProvider only on 10.24", () => {
+  it("accepts a nonempty waitingProfileId beside onlyProvider from 10.24", () => {
     const line = hostRpcRegistry["providers.list"][10];
-    expect(line.latestMinor).toBe(24);
+    expect(line.latestMinor).toBe(25);
     expect(line.versions[23].contract).toBe(providersListV1023);
     expect(line.versions[24].contract).toBe(providersListV1024);
     expect(providersListV1024.requestSchema).toBe(
