@@ -1838,6 +1838,14 @@ Only a row the list drew can be selected, so a key is never taken for removed by
 a list that never named it. Focus goes from the bar to the header's Select or
 Select all, else to the first row left.
 
+**Environment ▸ Moving a computer.** The review names GitHub connections
+using the account shown on Connectors, for example `GitHub (orbit-user)`.
+It shows `GitHub` while the account name is unavailable. Each provider's
+account list takes one line and counts repeated names, as in
+`Accounts: Acorn (5), Birch`. The sign-in rows under **Accounts that stay on
+this computer** follow the same provider order, then account name. Each
+folder still has its own actions.
+
 **Environment ▸ Retrospective sheet and Stop using Personal.** On a 1.1
 host, Overview shows `Shared by an earlier version` / `This computer stopped
 using Personal on …` / `This computer went back to your own settings.`
