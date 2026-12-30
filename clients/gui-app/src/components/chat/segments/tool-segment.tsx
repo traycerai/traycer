@@ -99,6 +99,8 @@ import {
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 
 interface ToolSegmentProps {
+  sourceMessageId?: string;
+  imageCardId?: string;
   id: string;
   toolName: string;
   // The shell a `traycer_run_shell` call created, stamped on the block at
@@ -399,7 +401,8 @@ export function ToolSegment(props: ToolSegmentProps) {
   if (props.toolName === "image_generation" && props.variant === "card") {
     return (
       <ImageGenerationCard
-        id={props.id}
+        id={props.imageCardId ?? props.id}
+        sourceMessageId={props.sourceMessageId}
         inputSummary={props.inputSummary}
         inputDetail={props.inputDetail}
         error={props.error}
@@ -567,11 +570,7 @@ function GenericToolSegment(props: ToolSegmentProps) {
     progress,
     stackedHeader,
   });
-  const imageGallery = genericToolImageGallery(
-    props.id,
-    toolName,
-    props.imageResults,
-  );
+  const imageGallery = genericToolImageGallery(props);
 
   const header = (
     <GenericToolHeader
@@ -645,13 +644,20 @@ function GenericToolSegment(props: ToolSegmentProps) {
   );
 }
 
-function genericToolImageGallery(
-  id: string,
-  toolName: string,
-  imageResults: ReadonlyArray<ImageGenerationResult>,
-): ReactNode {
+function genericToolImageGallery({
+  id,
+  toolName,
+  imageResults,
+  sourceMessageId,
+}: ToolSegmentProps): ReactNode {
   if (toolName === "image_generation" || imageResults.length === 0) return null;
-  return <ToolImageGallery id={id} imageResults={imageResults} />;
+  return (
+    <ToolImageGallery
+      id={id}
+      sourceMessageId={sourceMessageId}
+      imageResults={imageResults}
+    />
+  );
 }
 
 function renderToolFooter(
@@ -1164,7 +1170,11 @@ function PersonMessageSegment(
     props.externalReply,
   );
   const settled = badgeState === "end-state" && endState === null;
-  const reactions = useCourierSendReactions(id);
+  const reactions = useCourierSendReactions(
+    props.sourceMessageId === undefined
+      ? id
+      : { blockId: id, sourceMessageId: props.sourceMessageId },
+  );
   return (
     <PersonMessageText
       message={send.message}

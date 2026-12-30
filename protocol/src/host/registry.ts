@@ -26,6 +26,7 @@ import {
   CHAT_SUBSCRIBE_SEND_CHECK_MINOR,
   CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
   CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR,
+  CHAT_SUBSCRIBE_RECORDS_MINOR,
 } from "./agent/gui/chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./agent/gui/chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_ACCESS_PUBLICATION_MINOR } from "./agent/gui/chat-subscribe-access-publication";
@@ -105,6 +106,7 @@ import {
   chatSubscribeV180,
   chatSubscribeV181,
   chatSubscribeV182,
+  chatSubscribeV183,
 } from "./agent/gui/subscribe";
 import type { RequiredHostMethodVersion } from "../host-transport/remote/rpc-types";
 import { chatPrestartRuntimeV10 } from "./agent/gui/prestart-runtime";
@@ -852,7 +854,9 @@ import {
   a2aReviewScreeningStatusV10,
 } from "@traycer/protocol/host/a2a-review/contracts";
 import {
+  chatContinueHereUpgradeV12ToV13,
   chatContinueHereV12,
+  chatContinueHereV13,
   chatGiveV10,
   chatServingSubscribeV10,
 } from "@traycer/protocol/host/chat-serving/contracts";
@@ -9443,9 +9447,13 @@ const HOST_RPC_REGISTRY_BASE_DEFINITION = {
   "chat.continueHere": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 2,
+      latestMinor: 3,
       versions: {
         2: { contract: chatContinueHereV12, upgradeFromPreviousVersion: null },
+        3: {
+          contract: chatContinueHereV13,
+          upgradeFromPreviousVersion: chatContinueHereUpgradeV12ToV13,
+        },
       },
       downgradePathsFromLatest: {},
     },
@@ -19132,7 +19140,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
   ...HOST_STREAM_RPC_REGISTRY_OTHER_DEFINITION,
   "chat.subscribe": {
     1: {
-      latestMinor: CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR,
+      latestMinor: CHAT_SUBSCRIBE_RECORDS_MINOR,
       versions: {
         0: {
           contract: chatSubscribeV10,
@@ -19472,6 +19480,7 @@ const HOST_STREAM_RPC_REGISTRY_DEFINITION = {
         [CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR]: {
           contract: chatSubscribeV182,
         },
+        [CHAT_SUBSCRIBE_RECORDS_MINOR]: { contract: chatSubscribeV183 },
       },
     },
   },

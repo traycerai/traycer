@@ -614,16 +614,6 @@ describe("picking a level", () => {
       }),
       off: false,
     },
-    {
-      name: "Ari",
-      row: placeRow({
-        place: "D1",
-        name: "Ari",
-        kind: "direct",
-        level: "mentions",
-      }),
-      off: false,
-    },
   ])(
     "offers Off only for a listed channel, not $name",
     async ({ name, row, off }) => {
@@ -652,6 +642,31 @@ describe("picking a level", () => {
       expect(opsOf(server, "places.update")).toEqual([]);
     },
   );
+
+  it("shows a direct chat and a thread in it without a level", async () => {
+    const chat = placeRow({
+      place: "D1",
+      name: "Ari",
+      kind: "direct",
+      level: "mentions",
+    });
+    const server = slackServer([
+      ENG,
+      chat,
+      { ...chat, thread: "T1", name: "Release date", inPlace: "Ari" },
+    ]);
+    const user = setupConnectorUser();
+    mount(server, EDITABLE);
+    const panel = await loadedPanel(user);
+
+    expect(within(panel).getByText("Ari")).toBeTruthy();
+    expect(within(panel).getByText("“Release date”")).toBeTruthy();
+    expect(
+      within(panel)
+        .getAllByRole("combobox", { name: /^What it hears in / })
+        .map((level) => level.getAttribute("aria-label")),
+    ).toEqual(["What it hears in #eng"]);
+  });
 
   it("saves Off for a channel and restores its prior level after a refused save", async () => {
     const row = placeRow({ place: "C1", name: "#eng", level: "everything" });
@@ -865,7 +880,6 @@ describe("every channel and thread", () => {
       "a channel",
       "a private channel",
       "a group message",
-      "a direct message",
     ]);
     expect(
       rowsOf(within(panel).getByRole("list", { name: "Channels" })),
@@ -873,7 +887,7 @@ describe("every channel and thread", () => {
       "A channelMentions",
       "A private channelMentions",
       "A group messageMentions",
-      "A direct messageMentions",
+      "A direct message",
     ]);
 
     fireEvent.change(

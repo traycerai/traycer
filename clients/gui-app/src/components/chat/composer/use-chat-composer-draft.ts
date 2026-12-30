@@ -7,6 +7,8 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
+import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-draft-authority";
+import type { ComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -15,6 +17,7 @@ import {
   COMPOSER_HOST_REFRESH_EPOCH,
   admittedComposerDraftId,
   EMPTY_COMPOSER_DRAFT,
+  type ComposerDraftFork,
   type DraftState,
   EMPTY_COMPOSER_SELECTION,
   readComposerDraftSnapshot,
@@ -160,6 +163,10 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
 
   // The chat's draft as the box last showed it, which an edit starts from.
   const shownContentRef = useRef(initialDraft.content);
+  const { noteEdit } = useChatComposerDraftAuthority({
+    address: args.address,
+    tabHostId: hostId,
+  });
   const handleDocumentChange = useCallback(
     (content: JsonContent, selection: { from: number; to: number }) => {
       if (!draftOwnerLifetimeCurrent(ownerLifetime)) return;
@@ -172,6 +179,16 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
         return;
       }
       if (awaitingRestoredChat === true) return;
+      const incarnation =
+        readyEditor(args.editorRef)?.getEditorIncarnation() ?? null;
+      const fork = noteEdit();
+      if (fork && storedAddress && incarnation) {
+        if (!draftOwnerLifetimeCurrent(ownerLifetime)) return;
+        followEditedFork(fork, incarnation, {
+          address: storedAddress,
+          editorRef: args.editorRef,
+        });
+      }
       const priorId =
         selectComposerDraft(
           useComposerDraftStore.getState().drafts,
@@ -181,8 +198,6 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
         .getState()
         .setSnapshot(args.address, content, selection);
       if (priorId === null) {
-        const incarnation =
-          readyEditor(args.editorRef)?.getEditorIncarnation() ?? null;
         if (readDisplayedComposerDraftId(incarnation) === null) {
           const mintedId =
             selectComposerDraft(
@@ -196,6 +211,8 @@ export function useChatComposerDraft(args: UseChatComposerDraftArgs) {
     [
       args.address,
       args.editorRef,
+      noteEdit,
+      storedAddress,
       awaitingRestoredChat,
       awaitsAccess,
       ownerLifetime,
@@ -477,6 +494,34 @@ function useDraftContentFact(
     ),
   );
   return held ?? saved;
+}
+
+// Submit can run before the next render. Only the editor that forked the
+// displayed draft can follow its new id without applying a new document.
+function followEditedFork(
+  fork: ComposerDraftFork,
+  incarnation: ComposerEditorIncarnation,
+  input: Pick<UseChatComposerDraftArgs, "address" | "editorRef">,
+): void {
+  const { address, editorRef } = input;
+  if (
+    readyEditor(editorRef)?.getEditorIncarnation() !== incarnation ||
+    readDisplayedComposerDraftId(incarnation) !== fork.previousId ||
+    heldComposerDraft(address) !== null
+  )
+    return;
+  const row = selectComposerDraft(
+    useComposerDraftStore.getState().drafts,
+    address,
+  );
+  if (
+    row?.draftId === fork.draftId &&
+    row.supersedes === fork.previousId &&
+    row.ownerHostId === null &&
+    row.origin === null
+  ) {
+    recordDisplayedComposerDraftId(incarnation, fork.draftId);
+  }
 }
 
 function readyEditor(

@@ -65,6 +65,8 @@ import { toast } from "sonner";
 export const COMMENT_WRITE_UNAUTHORIZED_MESSAGE =
   "comment write refused: the session holds no cloud verdict";
 
+export const COMMENT_EDIT_FAILED = "Couldn't update comment.";
+
 const UNVERIFIED_COMMENT_TOAST =
   "Your sign-in couldn't be confirmed, so comment changes are paused.";
 
@@ -405,7 +407,7 @@ export function useEditCommentForClient(
   client: HostClient<HostRpcRegistry> | null,
 ) {
   const { invalidate, dispatchSignalFor, ...lifecycle } =
-    useCommentWriteLifecycle(client, "Couldn't update comment.");
+    useCommentWriteLifecycle(client, COMMENT_EDIT_FAILED);
   return useHostMutation({
     client,
     method: "epic.editComment",

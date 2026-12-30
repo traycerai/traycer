@@ -1,3 +1,4 @@
+import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { createContext } from "react";
 import {
   pastEventsOf,
@@ -69,7 +70,7 @@ export function usedReplyNextSteps(
         const sentAt = lastSentAt.get(asCompared(step));
         return sentAt !== undefined && sentAt > replyAt;
       });
-      if (sent.length > 0) used.set(segment.id, new Set(sent));
+      if (sent.length > 0) used.set(segmentKey(segment), new Set(sent));
     }
   }
   return used;

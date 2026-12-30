@@ -56,6 +56,7 @@ import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-
 import { QUEUE_EDIT_FOLDERS_FIXED_NOTE } from "@/components/home/host-workspace-selector/workspace-run-item";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import {
+  clearMoveDestinationPick,
   openQueueEditStaging,
   queueEditStagingKey,
   useWorktreeIntentStagingStore,
@@ -1634,6 +1635,45 @@ function seedResolvedBindingMetadata(): void {
     resolvedSummary("/repo/beta"),
   ];
 }
+
+it("shows the Local binding after returning to a computer and reloading", async () => {
+  signInStagingAccount("user-1");
+  seedResolvedBindingMetadata();
+  const staging = useWorktreeIntentStagingStore;
+  const path = "/repo/alpha";
+  staging.getState().stageIntent(CHAT_STAGING_KEY, {
+    entries: [{ ...newWorktreeIntent(path, "prior-branch"), isPrimary: true }],
+  });
+  const view = renderBoundSurface("chat", true, null, {
+    entries: [
+      {
+        ...bindingEntry({ workspacePath: path, isPrimary: true }),
+        branch: null,
+      },
+    ],
+  });
+  const chip = () =>
+    screen.getByTestId("workspace-summary-trigger").textContent;
+  expect(chip()).toContain("prior-branch");
+  act(() =>
+    clearMoveDestinationPick({
+      chatId: CHAT_STAGING_KEY.ownerId,
+      epicId: CHAT_STAGING_KEY.epicId,
+      targetHostId: CHAT_STAGING_KEY.hostId,
+    }),
+  );
+  expect(chip()).toContain("main");
+  await act(async () => {
+    await staging.persist.rehydrate();
+  });
+  view.rerenderSurface();
+  fireEvent.click(screen.getByTestId("workspace-summary-trigger"));
+  const row = await findAlphaRowOpen();
+  expect(
+    within(row).getByTestId("folder-location-trigger").textContent,
+  ).toContain("Local");
+  expect(row.textContent).toContain("main");
+});
 
 async function openChatFolderPopover(): Promise<{
   rerenderSurface: () => void;

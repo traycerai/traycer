@@ -101,6 +101,9 @@ export async function launchChromeWithDevTools(
         "--disable-default-apps",
         "--disable-extensions",
         "--disable-features=Translate",
+        // As the specs' Chrome: a resize can deadlock with it on
+        // (`browser-tests/support/fixtures.ts`).
+        "--disable-main-frame-before-activation",
         "--disable-sync",
         "--no-default-browser-check",
         "--no-first-run",

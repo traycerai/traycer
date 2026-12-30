@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
+  type ComposerDraftFork,
   composerDraftRowIsForeign,
   selectComposerDraft,
   useComposerDraftStore,
@@ -21,7 +22,7 @@ import {
 export function useChatComposerDraftAuthority(args: {
   readonly address: ChatDraftAddress;
   readonly tabHostId: string;
-}): DraftAuthorityControl {
+}): DraftAuthorityControl<ComposerDraftFork | null> {
   const { address, tabHostId } = args;
   const isForeign = useCallback((): boolean => {
     const row = selectComposerDraft(
@@ -31,8 +32,9 @@ export function useChatComposerDraftAuthority(args: {
     if (row === undefined || row.draftId === null) return false;
     return composerDraftRowIsForeign(row, tabHostId);
   }, [address, tabHostId]);
-  const fork = useCallback((): void => {
-    useComposerDraftStore.getState().detachDraftIdentity(address);
-  }, [address]);
+  const fork = useCallback(
+    () => useComposerDraftStore.getState().detachDraftIdentity(address),
+    [address],
+  );
   return useDraftAuthorityControl({ isForeign, fork });
 }

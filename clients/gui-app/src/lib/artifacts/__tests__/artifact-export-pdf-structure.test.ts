@@ -323,6 +323,64 @@ describe("PDF artifact export", () => {
     expect(rendered).not.toContain("data:image/png;base64,");
   });
 
+  it.each([
+    "In C++17 and C++20 it differs.",
+    "Use i++ and j++ here.",
+    "++all of it++",
+  ])("keeps every plus sign of %j", async (text) => {
+    const { createArtifactExport } = await import("@/lib/artifacts");
+
+    await createArtifactExport({
+      artifacts: [
+        { id: "plus-pdf", title: "Plus PDF", parentId: null, markdown: text },
+      ],
+      format: "pdf",
+      archive: false,
+      archiveTitle: "ignored",
+    });
+
+    expect(pdfMake.state.definition).toMatchObject({
+      content: [{ text: [{ text }] }],
+    });
+  });
+
+  it("writes underlined words without plus signs", async () => {
+    const { createArtifactExport } = await import("@/lib/artifacts");
+    const fragment = new Y.Doc().getXmlFragment("artifact-body");
+    prosemirrorJSONToYXmlFragment(
+      artifactDocumentBundle.schema,
+      {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "text", text: "Read " },
+              { type: "text", text: "this", marks: [{ type: "underline" }] },
+              { type: "text", text: " first." },
+            ],
+          },
+        ],
+      },
+      fragment,
+    );
+    const markdown = serializeArtifactMarkdown(fragment);
+
+    await createArtifactExport({
+      artifacts: [
+        { id: "underline-pdf", title: "Underline", parentId: null, markdown },
+      ],
+      format: "pdf",
+      archive: false,
+      archiveTitle: "ignored",
+    });
+
+    expect(markdown).toBe("Read this first.");
+    expect(pdfMake.state.definition).toMatchObject({
+      content: [{ text: [{ text: "Read this first." }] }],
+    });
+  });
+
   it("preserves Mermaid and wireframe sources as labeled code blocks", async () => {
     const { createArtifactExport } = await import("@/lib/artifacts");
     const mermaidSource = "flowchart TD\n  A --> B";

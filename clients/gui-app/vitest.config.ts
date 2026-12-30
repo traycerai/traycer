@@ -8,6 +8,7 @@ import { transformWithOxc } from "vite";
 import { compiledReadProblems } from "./vite/compiled-reads";
 import { defineConfig } from "vitest/config";
 import { vitestRunTemp } from "../../scripts/vitest-run-temp";
+import { VitestShardSequencer } from "./scripts/vitest-shard-sequencer.ts";
 
 const availableParallelism =
   typeof os.availableParallelism === "function"
@@ -327,7 +328,10 @@ export default defineConfig({
       "./__tests__/test-file-reset.ts",
       "./__tests__/test-browser-apis.ts",
     ],
-    sequence: { setupFiles: "list" },
+    sequence: {
+      setupFiles: "list",
+      sequencer: VitestShardSequencer,
+    },
     include: [
       "__tests__/**/*.test.ts",
       "__tests__/**/*.test.tsx",

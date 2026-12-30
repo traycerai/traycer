@@ -59,21 +59,22 @@ describe("execFileSync/execSync must always pass an `stdio` option", () => {
   // clean tree does - passing for a reason that proves nothing. Assert the
   // scan actually SAW production call sites, and that it saw the exact count
   // in scope: 4 in `process-identity.ts`, 2 in `engine.ts`, 1 in
-  // `windows.ts`, 1 in `updater.ts`, 1 in `credentials-lock.ts` = 9. (The
-  // lock's holder-liveness probe is not among them: it is the asynchronous
-  // `probeProcessLivenessAsync`, so a contended lock's polling never blocks
-  // the event loop.) This is a census, in the same spirit as
+  // `windows.ts`, 1 in `updater.ts`, 2 in `linux-package-update.ts`,
+  // 1 in `credentials-lock.ts` = 11. (The lock's holder-liveness probe is not
+  // among them: it is the asynchronous `probeProcessLivenessAsync`, so a
+  // contended lock's polling never blocks the event loop.) This is a census,
+  // in the same spirit as
   // `protocol/scripts/compat/__tests__/eager-schema-census.test.ts`: a
   // future PR that adds a guarded call site elsewhere in scope must
   // bump this number deliberately, so the review sees the new call site
   // rather than the count silently drifting.
-  it("finds all nine production call sites with `stdio`", () => {
+  it("finds all eleven production call sites with `stdio`", () => {
     const result = scanned();
     expect(result.filesScanned).toBeGreaterThan(0);
     expect(result.totalCallSites).toBeGreaterThan(0);
-    expect(result.callSitesWithStdio).toBe(9);
+    expect(result.callSitesWithStdio).toBe(11);
     // With zero violations (asserted above) every call site found IS one
-    // with `stdio`, so this also pins the total to nine - stated separately so
+    // with `stdio`, so this also pins the total to eleven - stated separately so
     // a future violation reads as "N missing `stdio`" rather than just
     // moving this number.
     expect(result.totalCallSites).toBe(result.callSitesWithStdio);

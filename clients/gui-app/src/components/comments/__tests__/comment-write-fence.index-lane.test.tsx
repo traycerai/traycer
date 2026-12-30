@@ -36,7 +36,10 @@ import {
   __getOpenEpicRegistryForTests,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
-import { setTestArtifactIndexLane } from "@/lib/registries/test-support/epic-session-controller-test-support";
+import {
+  setTestArtifactIndexLane,
+  setTestEpicSessionHostClientResolver,
+} from "@/lib/registries/test-support/epic-session-controller-test-support";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
@@ -157,6 +160,7 @@ beforeEach(() => {
       [],
     );
   host = createCommentHost();
+  host.threads = laneThreads;
   mocks.client = host.client;
   mocks.openTile.mockClear();
   toasts = [];
@@ -180,6 +184,12 @@ afterEach(async () => {
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   vi.restoreAllMocks();
 });
+
+/** The task's session, on the computer that the panel writes through. */
+function openRig(lane: boolean): void {
+  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane });
+  setTestEpicSessionHostClientResolver(() => host.client);
+}
 
 function WhenTaskOpen(props: { readonly children: ReactNode }): ReactNode {
   return useMaybeOpenEpicHandle() === null ? null : props.children;
@@ -217,7 +227,7 @@ async function expandThread() {
 
 /** The panel on a paged task's ticket, its thread open and writes allowed. */
 async function openThread() {
-  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: true });
+  openRig(true);
   rig.lane.upsert([entryOf("doc", { kind: "ticket", title: "Design doc" })]);
   const view = render(tree(true), { wrapper: rig.Wrapper });
   await screen.findByTestId("task-open");
@@ -228,7 +238,7 @@ async function openThread() {
 
 /** The panel on a task that lists all its artifacts, current or held. */
 async function openWholeList(held: boolean) {
-  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: false });
+  openRig(false);
   // The app's own rule for which tasks the lane serves: a held whole list
   // names no record mode, so what it reads through is not known.
   setTestArtifactIndexLane({
@@ -272,7 +282,7 @@ async function openWholeList(held: boolean) {
 
 /** The panel on a task that lists all its artifacts, over its real lanes. */
 async function openRealWholeList(): Promise<LaneSessionDriver> {
-  rig = createIndexLaneRig({ epicId: EPIC_ID, tabId: TAB_ID, lane: false });
+  openRig(false);
   const previous = getEpicRuntimeWorkerFactoryOverride();
   restoreWorker = () => __setEpicRuntimeWorkerFactoryForTests(previous);
   const tasks: LaneSessionDriver[] = [];

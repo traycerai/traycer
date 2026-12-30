@@ -2620,6 +2620,8 @@ describe("artifact page store", () => {
   ] as const)(
     "settles after a %s %s shifts an expanded %s above the viewport",
     async (hostKind, edit, kind) => {
+      vi.useFakeTimers({ toFake: ["performance"] });
+      const replyMs = 2;
       const host = simulatedHost("epoch-1");
       const session = createArtifactPageSession("epic", undefined);
       const attachment = session.attach({
@@ -2685,6 +2687,7 @@ describe("artifact page store", () => {
         population: readonly EpicIndexLevelRow[],
       ) {
         const before = session.store.getState().cache.received;
+        vi.advanceTimersByTime(replyMs);
         await act(async () => {
           call.answer(
             answer(publication, {
@@ -2740,6 +2743,9 @@ describe("artifact page store", () => {
         await settle(early, original);
         await window(400, 430);
         await settle(early, original);
+        // The viewport has stopped moving before the publication. Let the
+        // measured reply window elapse so scroll read-ahead cannot add a range.
+        vi.advanceTimersByTime(replyMs * 2);
         const before = host.read.mock.calls.length;
         act(() => attachment.notice(notice(later, [], false)));
         const call = await host.nextRead();
