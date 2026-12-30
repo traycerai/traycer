@@ -44,9 +44,8 @@ const test = base.extend<
 
 test.describe.configure({ mode: "default" });
 
-// Native ellipses have no DOM node. Repaint the same rows with clipping
-// instead. Only a visible ellipsis should change the pixels. Check the
-// layout too, so a missing name or an empty tree cannot pass as a fit.
+// Native ellipses have no DOM node. Compare the actual paint with and
+// without each name, then with ellipses disabled.
 async function checkNames(
   app: ElectronPageApp,
   zoom: number,
@@ -60,26 +59,54 @@ async function checkNames(
   const labels = tree.locator(
     'button[data-item-path] [data-item-section="content"]',
   );
-  const overflowing = await labels.evaluateAll((rows) =>
+  const names = await labels.evaluateAll((rows) =>
     rows.map((row) => {
       const parts = [...row.querySelectorAll("[data-truncate-container]")];
-      if (!row.textContent || !parts.some((part) => part.clientWidth > 0)) {
+      const path = row.closest("button")?.dataset.itemPath;
+      if (
+        !path ||
+        !row.textContent ||
+        !parts.some((part) => part.clientWidth > 0)
+      ) {
         throw new Error("Missing Pierre name");
       }
-      return parts.some(
-        (part) => part.clientWidth > 0 && part.scrollWidth > part.clientWidth,
-      );
+      return {
+        path: CSS.escape(path),
+        overflowing: parts.some(
+          (part) => part.clientWidth > 0 && part.scrollWidth > part.clientWidth,
+        ),
+      };
     }),
   );
-  expect(overflowing).toHaveLength(name === "roomy" ? 5 : 1);
-  expect(overflowing.some(Boolean)).toBe(name === "overflow");
+  expect(names).toHaveLength(name === "roomy" ? 5 : 1);
+  expect(names.some((item) => item.overflowing)).toBe(name === "overflow");
 
   // Page zoom changes the mapping from a locator's CSS box to screenshot
   // pixels. Keep the full frame and change only the tree under test.
+  const scope = `:host-context([data-tree-case="${name}"])`;
   const painted = await app.page.screenshot();
-  const clipped = await app.page.screenshot({
-    style: `:host-context([data-tree-case="${name}"]) [data-truncate-container] { text-overflow: clip !important; }`,
+  for (const item of names) {
+    const hidden = await app.page.screenshot({
+      style: `${scope} button[data-item-path="${item.path}"] [data-truncate-container] { -webkit-text-fill-color: transparent !important; }`,
+    });
+    expect(
+      painted.equals(hidden),
+      `Hiding ${item.path} at ${String(zoom)}x should change the frame`,
+    ).toBe(false);
+  }
+
+  // A generated marker would survive text-overflow: clip.
+  const withoutMarkers = await app.page.screenshot({
+    style: `${scope} *::before, ${scope} *::after { visibility: hidden !important; }`,
   });
+  expect(painted.equals(withoutMarkers), "Unexpected generated marker").toBe(
+    true,
+  );
+  const clipped = await app.page.screenshot({
+    style: `${scope} [data-truncate-container] { text-overflow: clip !important; }`,
+  });
+  const restored = await app.page.screenshot();
+  expect(painted.equals(restored), "The baseline frame changed").toBe(true);
   expect(
     painted.equals(clipped),
     `Replacing ellipses with clips in the ${name} tree at ${String(zoom)}x`,
