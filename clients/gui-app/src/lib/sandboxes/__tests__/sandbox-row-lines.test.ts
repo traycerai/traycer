@@ -1923,26 +1923,33 @@ describe("sandboxTodayCost", () => {
     expect(sandboxTodayCost(awake, null, 60_000)).toBe("under $0.01 so far");
   });
 
+  const cost = (todayMillicredits: number): SandboxCost => ({
+    sandboxId: "sbx-1",
+    currentRateMillicreditsPerHour: 120,
+    state: "awake",
+    frozen: false,
+    charged: {
+      computeMillicredits: 0,
+      storageMillicredits: 0,
+      sinceCreatedAt: NOW,
+    },
+    pendingMillicredits: 0,
+    segments: [],
+    todayMillicredits,
+    todayAwakeMs: null,
+    history: [],
+    keptFilesMillicredits: null,
+  });
+
   it("reads a ledger's day below a cent as under $0.01 so far and a cent or more in dollars", () => {
-    const cost = (todayMillicredits: number): SandboxCost => ({
-      sandboxId: "sbx-1",
-      currentRateMillicreditsPerHour: 120,
-      state: "awake",
-      frozen: false,
-      charged: {
-        computeMillicredits: 0,
-        storageMillicredits: 0,
-        sinceCreatedAt: NOW,
-      },
-      pendingMillicredits: 0,
-      segments: [],
-      todayMillicredits,
-      todayAwakeMs: null,
-      history: [],
-      keptFilesMillicredits: null,
-    });
     expect(sandboxTodayCost(awake, cost(3), 0)).toBe("under $0.01 so far");
     expect(sandboxTodayCost(awake, cost(20), 0)).toBe("$0.02 today");
+  });
+
+  it("shows posted cost but no estimate while waiting for capacity", () => {
+    const waiting = sandboxSummaryFixture(waitingIn("starting"));
+    expect(sandboxTodayCost(waiting, cost(20), 0)).toBe("$0.02 today");
+    expect(sandboxTodayCost(waiting, null, 30 * 60_000)).toBeNull();
   });
 
   it("says the accrual once it reaches a cent", () => {

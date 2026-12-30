@@ -693,10 +693,7 @@ export function sandboxTodayCost(
   if (cost !== null && cost.todayMillicredits > 0) {
     return LESS_THAN_A_CENT_SO_FAR;
   }
-  if (
-    sandboxPublicState(summary) !== "awake" ||
-    summary.priceMcPerHour === null
-  ) {
+  if (!sandboxRowAwake(summary) || summary.priceMcPerHour === null) {
     return null;
   }
   const accrued = sandboxAccruedMc(
