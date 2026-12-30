@@ -90,7 +90,14 @@ const selected = (page: Page, board: string) =>
   outlines(page, board).and(page.locator(".ring-1"));
 
 /** What the fixture is opened with. */
-type Query = "" | "?undrawable" | "?photos" | "?chart" | "?whole" | "?huge";
+type Query =
+  | ""
+  | "?undrawable"
+  | "?stacked"
+  | "?photos"
+  | "?chart"
+  | "?whole"
+  | "?huge";
 
 /** What the first board's element also holds, by that query. */
 const ALSO_HELD: Partial<Record<Query, string>> = {
@@ -150,28 +157,40 @@ async function open(page: Page, query: Query): Promise<void> {
   ).toBeVisible();
 }
 
-/** A board's element on screen: the board is drawn scaled. */
-async function elementOnScreen(page: Page, board: string): Promise<Box> {
+/** A board's element, in its page's pixels. */
+const PROFILES: Box = { x: 238, y: 256, width: 583, height: 200 };
+/** With `?stacked`, the first board's elements under another board and a note. */
+const UNDER_BOARD: Box = { x: 600, y: 600, width: 300, height: 100 };
+const UNDER_NOTE: Box = { x: 238, y: 600, width: 300, height: 100 };
+
+/** A part of a board's page on screen: the board is drawn scaled. */
+async function onScreen(page: Page, board: string, part: Box): Promise<Box> {
   const drawn = await boxOf(boardFrame(page, board));
   const scale = drawn.width / 960;
   return {
-    x: drawn.x + 238 * scale,
-    y: drawn.y + 256 * scale,
-    width: 583 * scale,
-    height: 200 * scale,
+    x: drawn.x + part.x * scale,
+    y: drawn.y + part.y * scale,
+    width: part.width * scale,
+    height: part.height * scale,
   };
 }
 
-async function pressElement(page: Page, board: string): Promise<void> {
-  const element = await elementOnScreen(page, board);
+const elementOnScreen = (page: Page, board: string): Promise<Box> =>
+  onScreen(page, board, PROFILES);
+
+async function press(page: Page, board: string, part: Box): Promise<void> {
+  const element = await onScreen(page, board, part);
   await page.mouse.click(
     element.x + element.width / 2,
     element.y + element.height / 2,
   );
 }
 
-/** Turns Comment on, presses the first board's element and writes about it. */
-async function commentOnElement(page: Page): Promise<void> {
+const commentOnElement = (page: Page): Promise<void> =>
+  commentOn(page, PROFILES);
+
+/** Turns Comment on, presses an element of the first board and writes about it. */
+async function commentOn(page: Page, part: Box): Promise<void> {
   await page
     .getByRole("toolbar", { name: "Canvas view" })
     .getByRole("button", { name: /comment/i })
@@ -180,7 +199,7 @@ async function commentOnElement(page: Page): Promise<void> {
   // that is only slow must not be repeated: its late answer would reopen the
   // box under the typing.
   await expect(async () => {
-    await pressElement(page, "first");
+    await press(page, "first", part);
     await expect(commentBox(page)).toBeVisible({ timeout: 3000 });
   }).toPass();
   const field = commentBox(page).getByRole("textbox");
@@ -586,7 +605,7 @@ test("after a declined press on a lookalike, a kept draft still sends its own el
     void dialog.dismiss();
   });
 
-  await pressElement(page, "lookalike");
+  await press(page, "lookalike", PROFILES);
 
   await expect.poll(() => asked).toBe(1);
   await expect(selected(page, "first")).toHaveCount(1);
@@ -695,9 +714,16 @@ test.describe("on a screen of two pixels for one", () => {
       const pane = await boxOf(page.locator("[data-fixture-pane]"));
       const element = await elementOnScreen(page, "first");
       expect(element.x).toBeLessThan(pane.x + pane.width);
-      expect(element.x + element.width).toBeGreaterThan(
-        pane.x + pane.width + 8,
-      );
+      expect(element.x + element.width).toBeGreaterThan(pane.x + pane.width);
+    },
+    "with 7px of it past the pane's edge": async (page) => {
+      const pane = await boxOf(page.locator("[data-fixture-pane]"));
+      const from = await elementOnScreen(page, "first");
+      await panBy(page, pane.x + pane.width + 7 - (from.x + from.width), 0);
+      const element = await elementOnScreen(page, "first");
+      const past = element.x + element.width - (pane.x + pane.width);
+      expect(past).toBeGreaterThan(6);
+      expect(past).toBeLessThan(8);
     },
     "under the canvas's toolbar": panUnderToolbar,
     "under a toast": panUnderToast,
@@ -744,37 +770,95 @@ test.describe("on a screen of two pixels for one", () => {
     await expectSentPhotographed(page);
   });
 
-  test("an element in full view is drawn when the window gives no photograph", async ({
+  for (const answer of ["gives no photograph", "refuses to photograph"])
+    test(`an element in full view is drawn when the window ${answer}`, async ({
+      page,
+    }) => {
+      await countDrawings(page);
+      await open(page, "");
+      await page.evaluate((rejects) => {
+        const desktop = window as Window & {
+          readonly runnerHost?: {
+            readonly platform: {
+              readonly window: { captureRegion: () => Promise<null> };
+            };
+          };
+          __refused?: number;
+        };
+        if (desktop.runnerHost === undefined) throw new Error("no bridge");
+        desktop.runnerHost.platform.window.captureRegion = () => {
+          desktop.__refused = (desktop.__refused ?? 0) + 1;
+          return rejects
+            ? Promise.reject(new Error("no capture"))
+            : Promise.resolve(null);
+        };
+      }, answer === "refuses to photograph");
+      await commentOnElement(page);
+
+      await send(page);
+
+      await expectSentDrawn(page);
+      expect({
+        photographsRefused: await page.evaluate(
+          () => (window as Window & { __refused?: number }).__refused,
+        ),
+        drawingsAsked: await drawingsAsked(page),
+      }).toEqual({ photographsRefused: 1, drawingsAsked: 1 });
+    });
+
+  /** What of the canvas lies over an element of the first board with `?stacked`. */
+  const OVER = [
+    {
+      what: "the edge of a later board",
+      part: UNDER_BOARD,
+      colour: "#884400",
+      node: "board:boards/over.html",
+    },
+    {
+      what: "a sticky note",
+      part: UNDER_NOTE,
+      colour: "#440088",
+      node: "note:sticky",
+    },
+  ];
+  for (const { what, part, colour, node } of OVER)
+    test(`an element under ${what} is drawn, and the window is not photographed`, async ({
+      page,
+    }) => {
+      await open(page, "?stacked");
+      await commentOn(page, part);
+      const over = await boxOf(
+        page.locator(`.react-flow__node[data-id="${node}"]`),
+      );
+      const element = await onScreen(page, "first", part);
+      expect(over.x).toBeLessThan(element.x + element.width);
+      expect(over.x + over.width).toBeGreaterThan(element.x);
+      expect(over.y).toBeLessThan(element.y + element.height);
+      expect(over.y + over.height).toBeGreaterThan(element.y);
+
+      await send(page);
+
+      await expectSent(page);
+      expect(await cardPicture(page)).toMatchObject({
+        size: [(part.width + 2 * 20) * 2, (part.height + 2 * 20) * 2],
+        middle: colour,
+      });
+      expect((await sent(page)).captures).toEqual([]);
+    });
+
+  test("an element beside a later board and a sticky note is photographed", async ({
     page,
   }) => {
-    await countDrawings(page);
-    await open(page, "");
-    await page.evaluate(() => {
-      const desktop = window as Window & {
-        readonly runnerHost?: {
-          readonly platform: {
-            readonly window: { captureRegion: () => Promise<null> };
-          };
-        };
-        __refused?: number;
-      };
-      if (desktop.runnerHost === undefined) throw new Error("no bridge");
-      desktop.runnerHost.platform.window.captureRegion = () => {
-        desktop.__refused = (desktop.__refused ?? 0) + 1;
-        return Promise.resolve(null);
-      };
-    });
+    await open(page, "?stacked");
+    for (const { node } of OVER)
+      await expect(
+        page.locator(`.react-flow__node[data-id="${node}"]`),
+      ).toBeInViewport();
     await commentOnElement(page);
 
     await send(page);
 
-    await expectSentDrawn(page);
-    expect({
-      photographsRefused: await page.evaluate(
-        () => (window as Window & { __refused?: number }).__refused,
-      ),
-      drawingsAsked: await drawingsAsked(page),
-    }).toEqual({ photographsRefused: 1, drawingsAsked: 1 });
+    await expectSentPhotographed(page);
   });
 
   test("an element in full view is drawn where no window can be photographed", async ({

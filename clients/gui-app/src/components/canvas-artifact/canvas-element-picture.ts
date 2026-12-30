@@ -175,20 +175,26 @@ export async function takeElementPicture(
   fileName: string,
   signal: AbortSignal,
 ): Promise<PreparedImage | null> {
-  try {
-    const bytes =
-      (await photograph(capture, "well", signal)) ??
-      (await untilAborted(capture.draw(), signal)) ??
-      (await photograph(capture, "some", signal));
-    if (bytes === null) return null;
-    const picture = await createComposerImagePreparationSession().prepare({
-      bytes,
-      fileName,
-      declaredMimeType: "image/png",
-      signal,
-    });
-    return capture.isOfShownPage() ? picture : null;
-  } catch {
-    return null;
+  const ways = [
+    () => photograph(capture, "well", signal),
+    () => untilAborted(capture.draw(), signal),
+    () => photograph(capture, "some", signal),
+  ];
+  for (const way of ways) {
+    try {
+      const bytes = await way();
+      if (bytes === null) continue;
+      const picture = await createComposerImagePreparationSession().prepare({
+        bytes,
+        fileName,
+        declaredMimeType: "image/png",
+        signal,
+      });
+      return capture.isOfShownPage() ? picture : null;
+    } catch {
+      // One that fails says nothing about the next, unless the time is over.
+      if (signal.aborted) return null;
+    }
   }
+  return null;
 }

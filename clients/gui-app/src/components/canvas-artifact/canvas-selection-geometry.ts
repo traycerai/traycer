@@ -56,6 +56,19 @@ function boxInWindow(
   });
 }
 
+/** A board on its canvas, among all that the canvas stacks. A page has none. */
+function boardOnCanvas(frame: HTMLIFrameElement): HTMLElement | null {
+  return frame.closest<HTMLElement>(".react-flow__node");
+}
+
+/**
+ * What the pane shows of a board, or of a page. A board's own round corners take
+ * nothing off: they are its shape, with nothing but its canvas behind them.
+ */
+function shownInPane(frame: HTMLIFrameElement): CanvasBox | null {
+  return shownArea(boardOnCanvas(frame) ?? frame);
+}
+
 /**
  * An element can have no width or height of its own, as one that only holds
  * placed boxes. It counts as one pixel there, and would never show otherwise.
@@ -79,7 +92,7 @@ export function canvasSelectionCaptureRect(
   frame: HTMLIFrameElement,
   box: CanvasBox,
 ): CanvasBox | null {
-  const shown = shownArea(frame);
+  const shown = shownInPane(frame);
   if (shown === null) return null;
   const shownPart = (part: CanvasBox): CanvasBox | null => {
     const inWindow = boxInWindow(frame, part);
@@ -95,41 +108,55 @@ export function canvasSelectionCaptureRect(
   });
 }
 
-/** What the round corners of a board and its pane can take, in window pixels. */
-const CORNERS = 8;
 /**
  * What the app can lay over a board and leaves there for a screenshot: a toolbar,
  * a toast, and the handles of a board that is selected.
  */
-const COVERS =
+const APP_COVERS =
   '[role="toolbar"], [data-sonner-toast], .react-flow__resize-control';
+
+/** All that the canvas stacks in front of a board, with what each item holds. */
+function inFrontOf(frame: HTMLIFrameElement): readonly Element[] {
+  const board = boardOnCanvas(frame);
+  const items = Array.from(board?.parentElement?.children ?? []).filter(
+    (item) => item instanceof HTMLElement,
+  );
+  return items
+    .filter((item) => Number(item.style.zIndex) > Number(board?.style.zIndex))
+    .flatMap((item) => [item, ...item.querySelectorAll("*")]);
+}
+
+/** Boxes that meet can be off by a hair, as can a zoom of 1. */
+const HAIR = 0.005;
 
 /**
  * Whether a screenshot is as good a picture of the element as its page could
  * draw. It is when the pane shows all that the page's own view shows of the
- * element, but for the few pixels of a round corner, with none of `COVERS` over
- * it, and with at least one pixel of the screen for each of the page's.
+ * element, with nothing of the app or the canvas over it, and with at least one
+ * pixel of the screen for each of the page's.
  */
 export function canvasSelectionShowsWell(
   frame: HTMLIFrameElement,
   box: CanvasBox,
 ): boolean {
   const inWindow = boxInWindow(frame, atLeastOnePixel(box));
-  const shown = shownArea(frame);
+  const shown = shownInPane(frame);
   if (inWindow === null || shown === null) return false;
   const zoom = frame.getBoundingClientRect().width / frame.clientWidth;
-  const covers = Array.from(document.querySelectorAll(COVERS));
+  const covers = [
+    ...document.querySelectorAll(APP_COVERS),
+    ...inFrontOf(frame),
+  ];
   return (
     covers.every(
       (cover) =>
         clipCanvasBox(cover.getBoundingClientRect(), inWindow) === null,
     ) &&
-    // To the hundredth, as a zoom of 1 can come out as a hair less.
-    Math.round(zoom * window.devicePixelRatio * 100) >= 100 &&
-    inWindow.x >= shown.x - CORNERS &&
-    inWindow.y >= shown.y - CORNERS &&
-    inWindow.x + inWindow.width <= shown.x + shown.width + CORNERS &&
-    inWindow.y + inWindow.height <= shown.y + shown.height + CORNERS
+    zoom * window.devicePixelRatio >= 1 - HAIR &&
+    inWindow.x >= shown.x - HAIR &&
+    inWindow.y >= shown.y - HAIR &&
+    inWindow.x + inWindow.width <= shown.x + shown.width + HAIR &&
+    inWindow.y + inWindow.height <= shown.y + shown.height + HAIR
   );
 }
 

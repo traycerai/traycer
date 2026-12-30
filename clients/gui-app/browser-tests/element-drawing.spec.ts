@@ -235,6 +235,18 @@ async function screenAndPicture(
   };
 }
 
+/** How far apart two colours are, in the channel that differs most. */
+function apartBy(one: unknown, other: unknown): number {
+  const channels = (colour: unknown): number[] =>
+    [1, 3, 5].map((at) =>
+      Number.parseInt(String(colour).slice(at, at + 2), 16),
+    );
+  const others = channels(other);
+  return Math.max(
+    ...channels(one).map((value, at) => Math.abs(value - others[at])),
+  );
+}
+
 /** A picture's size, and its colour at each named point, as `#rrggbb`. */
 async function read(
   page: Page,
@@ -819,6 +831,8 @@ const REFUSED_ALONE: Record<string, string> = {
   "a focused field": `<input id="f">`,
   // Its file is another than `src`, whose size the copy would not know.
   "a picture of another density shown at its own size": `<img src="still.png" srcset="yellow.png 2x" style="width:40px;height:40px;object-fit:none">`,
+  // The source's file and the fallback's are one, so only its density differs.
+  "a logo for another screen, the same file as its fallback": `<picture><source srcset="yellow.png 2x"><img src="yellow.png" style="width:40px;height:40px;object-fit:none"></picture>`,
   "a notes field with its grip": `<textarea></textarea>`,
   "a font that a script added": `<div style="font:30px Extra,serif">x</div><script>new FontFace("Extra","url(figtree.woff2)").load().then((face)=>document.fonts.add(face))</script>`,
   // The image the copy goes into takes the 1x one.
@@ -2501,4 +2515,66 @@ test("on a scrolled page, what the page places from its foot gets no picture, an
     "an svg placed by a box": asShown,
     "a part of a box placed by it": asShown,
   });
+});
+
+test("a chart's part out of the page's view gets no picture, and one in view does", async ({
+  page,
+}) => {
+  const { frame, draw } = await openBare(
+    page,
+    `<div style="height:1000px"></div><svg style="position:absolute;left:40px;top:100px" width="400" height="600"><text data-tid="above" x="10" y="0">January</text><text data-tid="within" x="10" y="200">February</text><text data-tid="below" x="10" y="0">March</text><line data-tid="axis" x1="0" y1="250" x2="400" y2="250" stroke="#f00" stroke-width="2"/></svg>`,
+    {},
+  );
+  await scrollDownTo(frame, 200);
+  // One label 5px above the view, and one 5px below it.
+  for (const [tid, edge, at] of [
+    ["above", "bottom", -5],
+    ["below", "top", 425],
+  ] as const)
+    await frame.locator(`[data-tid="${tid}"]`).evaluate(
+      (label, wanted) => {
+        const off = wanted.at - label.getBoundingClientRect()[wanted.edge];
+        label.setAttribute("y", String(Number(label.getAttribute("y")) + off));
+      },
+      { edge, at },
+    );
+
+  const answers: Record<string, string> = {};
+  for (const tid of ["above", "below", "within"])
+    answers[tid] = (await draw(tid, "text")) === null ? "refused" : "drawn";
+  expect(answers).toEqual({
+    above: "refused",
+    below: "refused",
+    within: "drawn",
+  });
+  // A line has no height of its own. Its picture is its length and the margin.
+  expect(
+    await read(page, await draw("axis", "line"), { line: inPicture(200, 0) }),
+  ).toEqual({ size: size(440, 40), line: "#ff0000" });
+});
+
+test("the glow that a wide blur casts into the picture is in it", async ({
+  page,
+}) => {
+  const { draw } = await openBare(
+    page,
+    // The image starts 115px past the picture, and the card lets its glow through.
+    `<style>body{background:#fff}</style><img src="red.png" style="position:absolute;left:375px;top:10px;width:200px;height:400px;filter:blur(100px)"><div data-tid="t" style="position:absolute;left:40px;top:150px;width:200px;height:120px;background:rgba(0,0,255,0.2)"></div>`,
+    { "red.png": await colourFile(page, "#f00") },
+  );
+
+  const found = await screenAndPicture(
+    page,
+    await draw("t", "div"),
+    { x: 20, y: 130, width: 240, height: 160 },
+    { onTheCard: [210, 80], besideIt: [235, 80] },
+  );
+
+  // The glow shows on the screen: without it these would be blue and white.
+  expect(apartBy(found.screen.besideIt, "#ffffff")).toBeGreaterThan(15);
+  expect(found.picture.size).toEqual(size(240, 160));
+  for (const place of ["onTheCard", "besideIt"])
+    expect(
+      apartBy(found.picture[place], found.screen[place]),
+    ).toBeLessThanOrEqual(3);
 });

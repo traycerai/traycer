@@ -158,11 +158,19 @@ export async function drawElement(
     element instanceof SVGElement
       ? (element.ownerSVGElement ?? element)
       : element;
-  /** What of it the lists around it leave to see. */
-  const partShown = (): Area => {
-    let shown = meet(picture, placed.getBoundingClientRect());
+  /** What of an element its page's view and the lists around it leave to see. */
+  const partShown = (part: Element): Area => {
+    const { left, top, right, bottom } = part.getBoundingClientRect();
+    // A line in a drawing has no height of its own.
+    const least = part instanceof SVGElement ? 1 : 0;
+    let shown = meet(picture, {
+      left,
+      top,
+      right: Math.max(right, left + least),
+      bottom: Math.max(bottom, top + least),
+    });
     for (
-      let around = placed.parentElement;
+      let around = part.parentElement;
       around !== null && around !== body && around !== root;
       around = around.parentElement
     )
@@ -170,8 +178,9 @@ export async function drawElement(
         shown = meet(shown, around.getBoundingClientRect());
     return shown;
   };
-  const shown = partShown();
-  if (isEmpty(shown)) refuse("an element with nothing to see");
+  // The drawing that a part belongs to can show where the part does not.
+  if (isEmpty(partShown(element))) refuse("an element with nothing to see");
+  const shown = partShown(placed);
 
   const nodes = Array.from(document.querySelectorAll("*"));
   const visible = nodes.filter((node) =>
@@ -183,25 +192,13 @@ export async function drawElement(
       checkVisibilityCSS: true,
     }),
   );
-  const withFilter = visible.filter(
-    (node) => getComputedStyle(node).filter !== "none",
+  /** A filter with a length, or one of the page's own, shows far from its box. */
+  const reachesFar = visible.filter((node) =>
+    /px|url/.test(getComputedStyle(node).filter),
   );
-  /** What a filter makes of a box, such as a shadow, can be this far from it. */
-  const REACH = 100;
-  const isInPicture = (node: Element): boolean => {
-    const { left, top, right, bottom } = node.getBoundingClientRect();
-    const reach = withFilter.some((around) => around.contains(node))
-      ? REACH
-      : 0;
-    return !isEmpty(
-      meet(around, {
-        left: left - reach,
-        top: top - reach,
-        right: right + reach,
-        bottom: bottom + reach,
-      }),
-    );
-  };
+  const isInPicture = (node: Element): boolean =>
+    !isEmpty(meet(around, node.getBoundingClientRect())) ||
+    reachesFar.some((far) => far.contains(node));
   // The background of the first two is that of the whole page.
   const inPicture = new Set<Element>([
     root,
@@ -432,7 +429,7 @@ export async function drawElement(
     const isShown = inPicture.has(node);
     if (isShown && !isHere) refuse("a picture that is not there");
     // Its file can be of another size than it counts as, or not be here.
-    if (!isHere || node.currentSrc !== node.src) {
+    if (!isHere || node.srcset !== "" || node.closest("picture") !== null) {
       const { objectFit } = getComputedStyle(node);
       if (isShown && /none|scale-down/.test(objectFit))
         refuse("a picture of another density");

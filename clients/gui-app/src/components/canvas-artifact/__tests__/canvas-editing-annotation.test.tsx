@@ -849,8 +849,9 @@ describe("attaching a selected range to a chat", () => {
     // chrome hidden until the window came back.
     vi.spyOn(window, "requestAnimationFrame").mockImplementation(() => 0);
     vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    const png = pngBytesWithHeader(10, 10, 64);
     outside.capture.current = {
-      captureRegion: vi.fn(() => Promise.resolve(new Uint8Array([1]).buffer)),
+      captureRegion: vi.fn(() => Promise.resolve(png.buffer.slice(0))),
     };
     mountOverlay();
     select(LITERAL);

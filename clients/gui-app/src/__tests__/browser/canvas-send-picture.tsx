@@ -66,13 +66,23 @@ const VIEW_TAB_ID = "send-view";
 const HOST_ID = "send-host";
 const CHAT_ID = "send-chat";
 
+const query = new URLSearchParams(window.location.search);
+/**
+ * With `?stacked`, the first board has two more elements: the edge of a later
+ * board lies over one and a sticky note over the other.
+ */
+const isStacked = query.has("stacked");
+
 /**
  * Two boards alike in layout, told apart by their element's colour, far enough
  * apart that the pane shows one.
  */
 const BOARDS = [
-  { name: "first", x: 0, sha: "a".repeat(64), colour: "#00aa77" },
-  { name: "lookalike", x: 2000, sha: "b".repeat(64), colour: "#cc2222" },
+  { name: "first", x: 0, y: 0, sha: "a".repeat(64), colour: "#00aa77" },
+  { name: "lookalike", x: 2000, y: 0, sha: "b".repeat(64), colour: "#cc2222" },
+  ...(isStacked
+    ? [{ name: "over", x: 880, y: 560, sha: "c".repeat(64), colour: "#3344cc" }]
+    : []),
 ];
 const pathOf = (name: string): string => `boards/${name}.html`;
 
@@ -80,14 +90,17 @@ const pathOf = (name: string): string => `boards/${name}.html`;
  * With `?undrawable`, the first board's element holds a video, which no drawing
  * of a page can show: its picture can only be a photograph.
  */
-const query = new URLSearchParams(window.location.search);
 const isUndrawable = query.has("undrawable");
 /** With `?whole`, the boards have round corners, as some devices' do. */
 const boardRadius = query.has("whole") ? 24 : 0;
 
 function boardHtml({ name, colour }: (typeof BOARDS)[number]): string {
   const video = isUndrawable && name === "first" ? "<video></video>" : "";
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #fff;background:${colour}}video{position:absolute;right:16px;bottom:16px;width:40px;height:30px}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles${video}</section><footer>${name}</footer></body></html>`;
+  const covered =
+    isStacked && name === "first"
+      ? `<aside style="position:absolute;left:600px;top:600px;width:300px;height:100px;margin:0;background:#884400">Under a board</aside><article style="position:absolute;left:238px;top:600px;width:300px;height:100px;background:#440088">Under a note</article>`
+      : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #fff;background:${colour}}video{position:absolute;right:16px;bottom:16px;width:40px;height:30px}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles${video}</section>${covered}<footer>${name}</footer></body></html>`;
 }
 
 interface ServedFile {
@@ -155,7 +168,7 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
       pathOf(board.name),
       {
         x: board.x,
-        y: 0,
+        y: board.y,
         w: 960,
         h: 860,
         radius: boardRadius,
@@ -166,7 +179,20 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
       },
     ]),
   ),
-  notes: {},
+  notes: isStacked
+    ? {
+        sticky: {
+          type: "sticky",
+          x: 100,
+          y: 660,
+          w: 200,
+          h: 140,
+          text: "A note",
+          page: "page",
+          pos: "9",
+        },
+      }
+    : {},
   order: BOARDS.map((board) => pathOf(board.name)),
   extra: {},
 });
