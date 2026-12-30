@@ -440,6 +440,7 @@ export function Harness() {
     if (jumpOffset === null) return undefined;
     if (list === null) throw new Error("no list");
     const scroller = list.getScrollableNode();
+    if (!scroller) throw new Error("no list scroller");
     const stop = list.getState().listen("totalSize", () => {
       const end = scroller.scrollHeight - scroller.clientHeight;
       if (scroller.scrollTop === 0 || scroller.scrollTop < end - 1) return;
@@ -456,6 +457,7 @@ export function Harness() {
     const list = listRef.current;
     if (list === null) throw new Error("no list");
     const scroller = list.getScrollableNode();
+    if (!scroller) throw new Error("no list scroller");
     const log: LogEntry[] = [];
     window.__log = log;
     window.__viewableLog = viewableLog.current;
@@ -916,10 +918,9 @@ export function Harness() {
             info.previous - info.size >= target.minDrop
           ) {
             const scroller = listRef.current?.getScrollableNode();
-            const scrollingTo =
-              scroller === undefined
-                ? undefined
-                : findListState(scroller).scrollingTo;
+            const scrollingTo = !scroller
+              ? undefined
+              : findListState(scroller).scrollingTo;
             target.shrinks.push({
               previous: info.previous,
               size: info.size,

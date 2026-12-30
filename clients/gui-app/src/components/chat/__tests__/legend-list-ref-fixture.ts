@@ -18,6 +18,8 @@ export function makeFakeListState(list: {
   const state: LegendListState = {
     activeStickyIndex: -1,
     contentLength,
+    distanceFromEnd: contentLength,
+    isFollowingEnd: false,
     data: keys,
     elementAtIndex: (index) => rowElements.get(keys[index]) ?? null,
     end: renderedEnd ?? keys.length - 1,
@@ -61,6 +63,9 @@ export function makeUnimplementedListRef(
   getState: () => LegendListState,
 ): LegendListRef {
   return {
+    anchorVisibleContent: notImplemented,
+    scrollToKey: notImplemented,
+    cancelScroll: notImplemented,
     cancelPendingScroll: notImplemented,
     clearCaches: notImplemented,
     flashScrollIndicators: notImplemented,

@@ -1838,13 +1838,6 @@ function followWindowIndexEvidenceChanged(
   );
 }
 
-/** LegendList's web implementation can return null before its scroll element
- * attaches even though the cross-platform public type is non-null. Keep that
- * runtime boundary explicit for mount-time restoration reads. */
-function getScrollableNodeOrNull(list: LegendListRef): HTMLElement | null {
-  return list.getScrollableNode();
-}
-
 function isLaidOutScrollNode(node: HTMLElement | null): node is HTMLElement {
   return node !== null && node.clientHeight > 0;
 }
@@ -1861,7 +1854,7 @@ function measureFreeRestoreGeometry(
       rowPosition: null,
     };
   }
-  const scrollNode = getScrollableNodeOrNull(list);
+  const scrollNode = list.getScrollableNode();
   const rowPosition =
     index === undefined ? null : list.getState().positionAtIndex(index);
   if (!scrollNode) {
@@ -5561,7 +5554,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const budget = readRowSliceBudget();
       const list = chatTimelineRef.current;
       if (budget === null || list === null) return;
-      const node = getScrollableNodeOrNull(list);
+      const node = list.getScrollableNode();
       if (!isLaidOutScrollNode(node)) return;
       const state = list.getState();
       const resolved = resolvedRowSliceRef.current;
@@ -5948,7 +5941,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // operation with its own scroll passes `false`.
       if (freezeInFlightScroll && hadActiveAnimatedImperativeScroll) {
         const list = chatTimelineRef.current;
-        const currentScroll = list?.getScrollableNode().scrollTop;
+        const currentScroll = list?.getScrollableNode()?.scrollTop;
         if (list && typeof currentScroll === "number") {
           void list.scrollToOffset({ offset: currentScroll, animated: false });
         }
@@ -6046,7 +6039,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       setTimelineMode("following-end", true);
       const generationAtIssue = anchorUserScrollGenerationRef.current;
       const list = chatTimelineRef.current;
-      if (!list) return;
+      const scrollNode = list?.getScrollableNode();
+      if (!list || !scrollNode) return;
       if (cause === "pill" && unreadLineRef.current !== null) {
         unreadChipHeldRef.current = true;
       }
@@ -6059,7 +6053,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         unreadChipHeldRef.current = false;
         releaseClaim();
       };
-      const scrollNode = list.getScrollableNode();
       const cancelSettle = settleChatTimelineNavigation({
         awaitSettle: (onSettle) =>
           awaitScrollSettle(
@@ -6189,7 +6182,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (isFollowing) {
         setFollowingEndFromTimelinePosition();
         const list = chatTimelineRef.current;
-        const node = list === null ? null : getScrollableNodeOrNull(list);
+        const node = list === null ? null : list.getScrollableNode();
         if (
           timelineScrollModeRef.current === "following-end" &&
           wasSurfaceVisibleRef.current &&
@@ -6555,7 +6548,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       return null;
     const list = chatTimelineRef.current;
     if (list === null) return null;
-    const scrollableNode = getScrollableNodeOrNull(list);
+    const scrollableNode = list.getScrollableNode();
     // A collapsed surface reports row zero, not the reader's position.
     // Leave the last laid-out capture intact for every lifecycle writer.
     if (!isLaidOutScrollNode(scrollableNode)) return null;
@@ -6912,6 +6905,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const list = chatTimelineRef.current;
       if (list === null) return null;
       const scrollNode = list.getScrollableNode();
+      if (!scrollNode) return null;
       const view = scrollNode.getBoundingClientRect();
       // Under the message box nothing is in view, so a box it covers whole
       // has no in view to be off.
@@ -6955,6 +6949,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     const rowKey = loadedUnreadReplyRowKey(line, chatRowsRef.current);
     if (rowKey === null || rowKey === line.rowKey) return;
     const scrollNode = list.getScrollableNode();
+    if (!scrollNode) return;
     const row = queryMountedChatRowRoot(scrollNode, rowKey);
     if (row === null) return;
     const view = scrollNode.getBoundingClientRect();
@@ -7080,7 +7075,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // A concealed container reports a zero-height box; ignore so a
     // hidden-state read never clobbers the last known-good snapshot
     // (same guard `use-native-div-scroll-restoration.ts` uses).
-    if (list === null || list.getScrollableNode().clientHeight === 0) {
+    if (!list?.getScrollableNode()?.clientHeight) {
       return;
     }
     const snapshot = captureLiveChatTabScrollSnapshot();
@@ -7110,7 +7105,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     // are visible, which is the other thing that checks it.
     checkRowSlice(false);
     const scrollNode = chatTimelineRef.current?.getScrollableNode();
-    if (scrollNode !== undefined && scrollNode.clientHeight > 0) {
+    if (scrollNode && scrollNode.clientHeight > 0) {
       const oldTop = lastVisibleScrollTopRef.current;
       const viewport = conversationViewportRef.current;
       if (
@@ -7294,7 +7289,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           : undefined;
       };
       const initialIndex = currentIndex();
-      if (!list || initialIndex === undefined) {
+      const scrollNode = list?.getScrollableNode();
+      if (!list || !scrollNode || initialIndex === undefined) {
         onCancelled?.();
         return;
       }
@@ -7310,7 +7306,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       const imperativeScrollGeneration = beginImperativeScrollOperation(
         location.animated,
       );
-      const scrollNode = list.getScrollableNode();
       const scrollTopBeforeFirstIssue = scrollNode.scrollTop;
       let maxScrollAtLastIssue: number | null = null;
       const targetClampsToTail = (
@@ -7627,9 +7622,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         return placement === "revealing";
       }
 
+      const scrollNode = list.getScrollableNode();
+      if (!scrollNode) return false;
       activeNavigationSettleCleanupRef.current?.cancel();
       const generationAtIssue = readerPositionGenerationRef.current;
-      const scrollNode = list.getScrollableNode();
       const targetIndex = (): number | null =>
         rowIndexByKeyRef.current.get(messageId) ?? null;
       const restoringHandoff =
@@ -8078,6 +8074,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         return false;
       }
 
+      const scrollNode = list.getScrollableNode();
+      if (!scrollNode) return false;
       if (request.unread)
         releaseScreenForJump(
           screenOwner,
@@ -8108,7 +8106,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       // frame-driven and stops itself on the reader's gesture (`glideOver`),
       // so the gesture must not freeze it with a command of its own.
       const imperativeScrollGeneration = beginImperativeScrollOperation(false);
-      const scrollNode = list.getScrollableNode();
       // The day heading and New can leave this reply before its landing
       // settles. Keep the body at the same position through a retry.
       let boundary: SavedCourierAnchorBodyInset | null = null;
@@ -8902,7 +8899,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         chatTimelineRef.current === null
       ) {
         return readIntactConcealedGeometry(
-          chatTimelineRef.current?.getScrollableNode(),
+          chatTimelineRef.current?.getScrollableNode() ?? undefined,
           lastVisibleScrollTopRef.current,
         );
       }
@@ -8956,7 +8953,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       if (restorePersistencePendingRef.current) return false;
       if (keptInPlace) return true;
 
-      const node = chatTimelineRef.current?.getScrollableNode();
+      const node = chatTimelineRef.current?.getScrollableNode() ?? undefined;
       const mode = savedChatTabScrollMode(identity);
       return listUndisturbedSinceConcealment(
         concealed,
@@ -10874,7 +10871,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const readingPositionChanged = useCallback((): boolean => {
     const list = chatTimelineRef.current;
     if (!list) return false;
-    const node = getScrollableNodeOrNull(list);
+    const node = list.getScrollableNode();
     if (!isLaidOutScrollNode(node)) return false;
     // The browser can move before the scroll report reaches the list.
     // Leave that new position to the synchronous scroll handler.

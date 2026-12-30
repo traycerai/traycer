@@ -1061,7 +1061,7 @@ export const ChatTimeline = memo(function ChatTimeline({
             // need the data anchor lock, so that channel is on for exactly those
             // commits.
             // Content-only passes can still refresh unmeasured height estimates;
-            // patches/@legendapp%2Flist@3.3.4.patch compensates via the SIZE channel,
+            // patches/@legendapp%2Flist@3.10.0.patch compensates via the SIZE channel,
             // without the lock, while recalculating positions inline before paint.
             //
             // Deliberately NOT `itemsAreEqual`: the library reuses that same

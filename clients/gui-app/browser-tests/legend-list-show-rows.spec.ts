@@ -7,7 +7,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // then shows them. What keeps a press off the unseen rows must not be handed
 // down to the elements inside them: showing the rows would then style every
 // one of them a second time. The library is patched for it
-// (`patches/@legendapp%2Flist@3.3.4.patch`). The fixture is
+// (`patches/@legendapp%2Flist@3.10.0.patch`). The fixture is
 // `src/__tests__/browser/legend-list-show-rows.tsx`.
 //
 // A list whose scroller goes where it is sent shows its rows before the next

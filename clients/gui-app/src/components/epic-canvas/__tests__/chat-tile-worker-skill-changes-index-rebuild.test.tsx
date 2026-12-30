@@ -286,7 +286,9 @@ it("keeps a worker change after the second prompt when a silent turn ends during
 it.each([true, false])(
   "keeps older worker lines out of a held screen while a second piece arrives after a steer (Focused index %s)",
   async (focused) => {
-    setLegendListScrollContainerScrollHeightOverride(700);
+    // Let the viewport follow the last update. The Focused scene's last
+    // worker row starts at 1,210px, well past a single 700px screen.
+    setLegendListScrollContainerScrollHeightOverride(focused ? 1_300 : 940);
     const callbacksAfterOpen = shell.hold("worker-changes");
     const prompts = Array.from({ length: focused ? 8 : 4 }, (_, i) =>
       personMessage("q" + String(i), i * 3),

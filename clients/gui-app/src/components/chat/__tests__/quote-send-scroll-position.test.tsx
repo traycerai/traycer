@@ -140,6 +140,7 @@ describe("Quoted-reply send: tall-quote two-commit reproduction", () => {
     ).not.toBeNull();
 
     const scrollNode = list.getScrollableNode();
+    if (!scrollNode) throw new Error("no list scroller");
     const before = {
       domScrollTop: scrollNode.scrollTop,
       offset: viewportOffsetOf(list, anchorKey),

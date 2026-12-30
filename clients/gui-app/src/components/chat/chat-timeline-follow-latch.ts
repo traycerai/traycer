@@ -373,7 +373,7 @@ function accountReaderAnchorEnd(
  *  is a touch, under which a write lands only after the lift. */
 function travelLeavesAnchorHolding(
   travel: ReaderAnchorTravel | null,
-  node: HTMLElement | undefined,
+  node: HTMLElement | null | undefined,
 ): boolean {
   if (travel === null) return true;
   if (travel.kind !== "gesture" || travel.credited || !node) return false;
@@ -2154,7 +2154,8 @@ export function matchingReaderAnchorNodes(
   );
 }
 
-function contentContainerOf(node: HTMLElement): Element | null {
+function contentContainerOf(node: HTMLElement | null): Element | null {
+  if (!node) return null;
   return node.querySelector(`:scope > .${LEGEND_LIST_CONTENT_CONTAINER_CLASS}`);
 }
 
@@ -2600,7 +2601,7 @@ function captureReaderAnchor(
   },
 ): ChatTimelineReaderAnchorCapture | null {
   const node = list.getScrollableNode();
-  if (node.clientHeight <= 0) return null;
+  if (!node || node.clientHeight <= 0) return null;
   const viewport = node.getBoundingClientRect();
   const viewportTop = viewport.top - heldFieldOffsetPx(typed, node);
   const readingY =
@@ -2677,7 +2678,9 @@ function nearestPublishedNeighbour(
   survives: (id: string) => boolean,
 ): ChatTimelineReaderAnchorRow | null {
   const state = list.getState();
-  const top = list.getScrollableNode().getBoundingClientRect().top;
+  const node = list.getScrollableNode();
+  if (!node) return null;
+  const top = node.getBoundingClientRect().top;
   let nearest: ChatTimelineReaderAnchorRow | null = null;
   for (let index = state.startBuffered; index <= state.endBuffered; index++) {
     const item: unknown = state.data[index];
@@ -3264,10 +3267,9 @@ export function useChatTimelineFollowLatch(
       landingOffset: readerLandingOffsetRef.current,
       typed: typedFieldRef.current,
     });
-    if (capture === null) return;
-    expectedScrollTopRef.current ??= restingScrollTop(
-      readScrollGeometry(list.getScrollableNode()),
-    );
+    const node = list.getScrollableNode();
+    if (capture === null || !node) return;
+    expectedScrollTopRef.current ??= restingScrollTop(readScrollGeometry(node));
     readerAnchorStore.publish({ detached: true, capture });
   }, [listRef, readerAnchorStore]);
 
@@ -4725,7 +4727,7 @@ export function useChatTimelineFollowLatch(
           permissionRef.current &&
           isCorrectionSuppressed?.() !== true &&
           list !== null &&
-          node !== undefined
+          node
         ) {
           startEndCorrection(list, node);
         }
@@ -5530,7 +5532,7 @@ export function useChatTimelineFollowLatch(
       const node = list?.getScrollableNode();
       return (
         list !== null &&
-        node !== undefined &&
+        !!node &&
         !readerArrived &&
         permissionRef.current &&
         !isLayoutHeld() &&
