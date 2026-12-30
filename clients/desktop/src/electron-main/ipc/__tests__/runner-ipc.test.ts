@@ -6409,6 +6409,20 @@ exit 1
     ).toEqual([]);
     await replyFreshSnapshot(freshResponseHandler, readyWindow, 101, []);
     await expect(drainPromise).resolves.toEqual([]);
+
+    for (const lastWindow of [false, true]) {
+      if (lastWindow) await registry.closeById("window-unready");
+      readyWindow.sentMessages.length = 0;
+      const close = bridge.requestWindowUnsyncedSnapshots("window-ready", 300, {
+        reviewOnly: false,
+      });
+      expect(readyWindow.sentMessages.at(-1)?.payload).toEqual({
+        requestId: expect.any(String),
+        ...(lastWindow ? {} : { saveFileEdits: true }),
+      });
+      await replyFreshSnapshot(freshResponseHandler, readyWindow, 101, []);
+      await close;
+    }
     bridge.dispose();
   });
 

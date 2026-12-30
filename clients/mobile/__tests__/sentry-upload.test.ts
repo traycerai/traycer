@@ -67,6 +67,7 @@ describe("sentryUploadOptionsFromEnv", () => {
       org: "traycer",
       project: "traycer-mobile",
       authToken: "sntrys_token",
+      telemetry: false,
       release: { name: "traycer-mobile@1.5.7" },
       sourcemaps: {
         filesToDeleteAfterUpload: [join(WEB_OUT, "**", "*.map")],

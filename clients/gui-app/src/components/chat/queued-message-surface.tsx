@@ -1,3 +1,4 @@
+import { holdQueuedRow } from "@/components/chat/chat-dock-row-drag";
 import { UnsentSendActions } from "./chat-message-user-body";
 import { useUnsentSend } from "./waiting-send-context";
 import {
@@ -65,7 +66,9 @@ import { NotificationDigestCard } from "@/components/chat/notification-digest-ca
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import {
   isReceivedAgentResponse,
+  isWaitingPersonSend,
   queuePausedAfterError,
+  queueSummary,
 } from "@/components/chat/chat-queue-utils";
 import {
   QUEUE_PAUSED_AFTER_ERROR_TOOLTIP,
@@ -99,7 +102,16 @@ import { QueuedMessageStagesContext } from "@/components/chat/queued-message-sta
 import { formatClockTime } from "@/lib/relative-time";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { mergeRefs } from "@/lib/merge-refs";
+import { PersonAvatar } from "@/components/identity/person-avatar";
+import { courierPersonName } from "@/components/courier/courier-reply-quote";
+import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { cn } from "@/lib/utils";
+import { useChatDockSectionAttached } from "@/components/chat/chat-dock-compact-context";
+import {
+  ChatDockAttachedPanelBody,
+  ChatDockPillActions,
+} from "@/components/chat/chat-dock-attached-panel";
 import {
   CHAT_DOCK_PANEL_LIST,
   CHAT_DOCK_PANEL_ROW,
@@ -167,7 +179,7 @@ export interface QueuedMessagePanelProps {
    *  dock's shared frame (L-97). */
   readonly separated: boolean;
   /**
-   * Whether the list is unfolded. Owned by the caller, not the panel (#2441):
+   * Whether the full row's list is unfolded. Owned by the caller, not the panel (#2441):
    * the panel unmounts whenever the queue drains, so a fold it kept itself
    * came back open with the next queued message.
    */
@@ -194,6 +206,8 @@ function queueItemAllowsReorder(item: OpenChatQueuedItem): boolean {
 }
 
 export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
+  // Attached above the composer because its chip is the open one.
+  const attached = useChatDockSectionAttached("queue");
   // The received agent rows the user unfolded to read (#2441). Panel-local on
   // purpose: an agent row's default is the one-line one, so forgetting these
   // on a remount costs a click, never room.
@@ -218,10 +232,6 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
   const reorderableCount = useMemo(
     () => actionableItems.filter(queueItemAllowsReorder).length,
     [actionableItems],
-  );
-  const agentCount = useMemo(
-    () => items.filter(isReceivedAgentResponse).length,
-    [items],
   );
   const queueStatus = props.queue.status;
   const pausedAfterErrorTooltip = queuePausedAfterErrorTooltip(props.queue);
@@ -285,7 +295,31 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
     row?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [props.editingQueueItemId, items]);
 
+  // Escape puts back the row in hand and leaves the list it is in open.
+  const dragging = reorderDnd.dragging;
+  useEffect(() => (dragging ? holdQueuedRow() : undefined), [dragging]);
+
   if (items.length === 0) return null;
+
+  const onLegacyResume =
+    props.canAct &&
+    !props.readOnly &&
+    props.editingQueueItemId === null &&
+    props.queue.status === "paused" &&
+    props.queue.pausedReason === "user" &&
+    items.every(
+      (item) =>
+        item.kind === "prompt" &&
+        item.sender.type === "user" &&
+        item.message.kind === "user" &&
+        item.status === "paused" &&
+        item.delivery === "next_turn" &&
+        item.targetTurnId === null &&
+        item.steerRequest === null &&
+        item.fallbackReason === null,
+    )
+      ? props.onLegacyResume
+      : null;
 
   const list = (
     <DndContext
@@ -337,6 +371,24 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
     </DndContext>
   );
 
+  if (attached) {
+    return (
+      <>
+        {onLegacyResume !== null || props.readOnly ? (
+          <ChatDockPillActions>
+            <QueuedMessageActions
+              onLegacyResume={onLegacyResume}
+              readOnly={props.readOnly}
+            />
+          </ChatDockPillActions>
+        ) : null}
+        <ChatDockAttachedPanelBody section="queue" testId="queued-message-list">
+          {list}
+        </ChatDockAttachedPanelBody>
+      </>
+    );
+  }
+
   return (
     <Collapsible
       open={props.open}
@@ -350,30 +402,9 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
       variant="panel"
     >
       <QueuedMessageHeader
-        onLegacyResume={
-          props.canAct &&
-          !props.readOnly &&
-          props.editingQueueItemId === null &&
-          props.queue.status === "paused" &&
-          props.queue.pausedReason === "user" &&
-          items.length > 0 &&
-          items.every(
-            (item) =>
-              item.kind === "prompt" &&
-              item.sender.type === "user" &&
-              item.message.kind === "user" &&
-              item.status === "paused" &&
-              item.delivery === "next_turn" &&
-              item.targetTurnId === null &&
-              item.steerRequest === null &&
-              item.fallbackReason === null,
-          )
-            ? props.onLegacyResume
-            : null
-        }
+        onLegacyResume={onLegacyResume}
         open={props.open}
-        count={items.length}
-        agentCount={agentCount}
+        summary={queueSummary(items)}
         queueStatus={queueStatus}
         turnRunning={props.activeTurnStatus !== null}
         readOnly={props.readOnly}
@@ -416,39 +447,40 @@ function queuePausedAfterErrorTooltip(
     : QUEUE_PAUSED_AFTER_ERROR_TOOLTIP;
 }
 
-function messageCount(count: number): string {
-  return count === 1 ? "1 message" : `${count} messages`;
-}
-
 /**
- * The header's count, split once agents are in it (#2441): "2 messages · 12
- * from agents" says how much of the queue is the user's own pending sends and
- * how much is replies they only read.
+ * The queue's controls that belong to the whole list: Resume while the person
+ * paused it, and who manages it for someone who can only read.
  */
-function queueHeaderSummary(input: {
-  readonly count: number;
-  /** How many of `count` are received agent messages. */
-  readonly agentCount: number;
-}): string {
-  if (input.agentCount === 0) {
-    return messageCount(input.count);
-  }
-  const fromAgents =
-    input.agentCount === 1
-      ? "1 from an agent"
-      : `${input.agentCount} from agents`;
-  if (input.agentCount === input.count) {
-    return `${messageCount(input.count)} from ${input.count === 1 ? "an agent" : "agents"}`;
-  }
-  return `${messageCount(input.count - input.agentCount)} · ${fromAgents}`;
+function QueuedMessageActions(props: {
+  readonly onLegacyResume: (() => string | null) | null;
+  readonly readOnly: boolean;
+}): ReactNode {
+  return (
+    <>
+      {props.onLegacyResume !== null ? (
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label="Resume queue"
+          onClick={props.onLegacyResume}
+        >
+          <Play aria-hidden className="size-3.5" />
+        </Button>
+      ) : null}
+      {props.readOnly ? (
+        <span className="flex shrink-0 items-center px-3 text-ui-xs text-muted-foreground">
+          Owner manages queue
+        </span>
+      ) : null}
+    </>
+  );
 }
 
-function QueuedMessageHeader(props: {
+export function QueuedMessageHeader(props: {
   readonly onLegacyResume: (() => string | null) | null;
   readonly open: boolean;
-  readonly count: number;
-  /** How many of `count` are received agent messages. */
-  readonly agentCount: number;
+  readonly summary: string;
   readonly queueStatus: ChatSessionState["queue"]["status"];
   /**
    * This chat's turn is running. A runnable queue with no turn running is not
@@ -457,8 +489,7 @@ function QueuedMessageHeader(props: {
   readonly turnRunning: boolean;
   readonly readOnly: boolean;
 }) {
-  const { count, agentCount, queueStatus, turnRunning, readOnly, open } = props;
-  const summary = queueHeaderSummary({ count, agentCount });
+  const { summary, queueStatus, turnRunning, readOnly, open } = props;
   const tooltip =
     queueStatus === "paused"
       ? "Waiting for the chat to be ready"
@@ -513,22 +544,10 @@ function QueuedMessageHeader(props: {
           </span>
         </CollapsibleTrigger>
       </TooltipWrapper>
-      {props.onLegacyResume !== null ? (
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label="Resume queue"
-          onClick={props.onLegacyResume}
-        >
-          <Play aria-hidden className="size-3.5" />
-        </Button>
-      ) : null}
-      {readOnly ? (
-        <span className="flex shrink-0 items-center px-3 text-ui-xs text-muted-foreground">
-          Owner manages queue
-        </span>
-      ) : null}
+      <QueuedMessageActions
+        onLegacyResume={props.onLegacyResume}
+        readOnly={readOnly}
+      />
     </div>
   );
 
@@ -1103,9 +1122,19 @@ function QueuedMessageFallbackReason(props: {
  */
 
 /** The one badge a queued row's provenance calls for, or `null` for none. */
-function queuedMessageProvenanceBadge(item: OpenChatQueuedItem): ReactNode {
+function queuedMessageProvenanceBadge(
+  item: OpenChatQueuedItem,
+  viewerUserId: string | null,
+): ReactNode {
   if (isReceivedAgentResponse(item))
     return <ReceivedAgentBadge sender={item.sender} />;
+  if (
+    isWaitingPersonSend(item) &&
+    item.sender.type === "user" &&
+    viewerUserId !== null &&
+    item.sender.userId !== viewerUserId
+  )
+    return <OtherPersonBadge userId={item.sender.userId} />;
   if (item.kind === "managed-command")
     return (
       <ManagedCommandBadge
@@ -1125,7 +1154,8 @@ function queuedMessageProvenanceBadge(item: OpenChatQueuedItem): ReactNode {
 function QueuedMessageProvenanceChip(props: {
   readonly item: OpenChatQueuedItem;
 }): ReactNode {
-  const badge = queuedMessageProvenanceBadge(props.item);
+  const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
+  const badge = queuedMessageProvenanceBadge(props.item, viewerUserId);
   if (badge === null) return null;
   return (
     <span
@@ -1746,6 +1776,30 @@ function QueuedMessageLocalMarkIcon(props: {
     );
   }
   return null;
+}
+
+/** Whose message a row is, where it is not the viewer's own: the picture alone
+ * where the panel is narrow, so the message keeps the line. */
+function OtherPersonBadge(props: { readonly userId: string }): ReactNode {
+  const identify = usePersonIdentityResolver();
+  const identity = identify(props.userId);
+  const name = courierPersonName(identity?.displayName ?? null, props.userId);
+  return (
+    <span
+      className="relative inline-flex min-w-0 items-center gap-1 rounded-sm border border-border/60 bg-foreground/5 px-1.5 py-0.5 text-ui-xs font-medium text-muted-foreground"
+      data-testid="queued-message-person-badge"
+    >
+      <PersonAvatar
+        userId={props.userId}
+        name={name}
+        avatarUrl={identity?.avatarUrl ?? null}
+        size="xs"
+      />
+      <span className="min-w-0 max-w-[8rem] truncate @max-md:sr-only">
+        {name}
+      </span>
+    </span>
+  );
 }
 
 /**

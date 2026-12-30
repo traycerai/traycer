@@ -3748,6 +3748,7 @@ export const HYDRATION_REQUEST_TIMEOUT_MS = 30_000;
 const VIEWPORT_READ_CONCURRENCY = 2;
 const VIEWPORT_SETTLE_MS = 100;
 const VIEWPORT_PRESSURE_SETTLE_MS = 750;
+const MAX_CACHED_PAGES_PER_TASK = 10;
 
 export interface ViewportRange extends OrdinalRange {
   /** Disjoint runs of the first screen above a collapsed tail. */
@@ -6032,11 +6033,12 @@ function buildChatSessionStore(
   let seatAcceptedMessage: ChatStreamCallbacks["onMessageAccepted"] = () =>
     undefined;
 
+  const isChatVisible = (): boolean =>
+    Array.from(surfaceVisibility.values()).some((value) => value);
+
   const pushSurfaceVisibility = (): void => {
     if (flushLease === null) return;
-    const visible =
-      surfaceVisibility.size === 0 ||
-      Array.from(surfaceVisibility.values()).some((value) => value);
+    const visible = surfaceVisibility.size === 0 || isChatVisible();
     flushLease.setVisible(visible);
     transcripts?.setVisible(visible);
   };
@@ -11369,6 +11371,7 @@ function buildChatSessionStore(
       keep: ReadonlySet<string>,
     ): void => {
       heldTurns.clear();
+      endCachedPages();
       clearViewportSettle();
       viewportDemandAt = 0;
       clearUpcomingRead();
@@ -12595,6 +12598,7 @@ function buildChatSessionStore(
     const readsSettled = (): boolean => {
       if (streamClient?.focusedIndexProtocolSupported?.() !== true) return true;
       const transcript = get().transcriptWindow;
+      if (cachedReadOwed) return false;
       if (visibleTranscriptRange !== null && owesPageAhead(transcript))
         return false;
       const now = performance.now();
@@ -12643,6 +12647,11 @@ function buildChatSessionStore(
         hasLiveHydrationRequests(performance.now())
       )
         return null;
+      // Planning the page spends what asked for it, so it waits as well.
+      if (cachedPages === MAX_CACHED_PAGES_PER_TASK) {
+        cachedReadOwed = true;
+        return null;
+      }
       olderReadRows = 0;
       pageAheadOwed = false;
       const start = visibleTranscriptRange.fromOrdinal;
@@ -12838,35 +12847,72 @@ function buildChatSessionStore(
     // Publication can synchronously report another viewport. Replan once
     // from the published window, after both eviction budgets have run.
     let readingCache = false;
+    // Focused draws nothing for a run of work, so each of its pages put back
+    // can bring the next gap into view in the same commit. A long run must not
+    // stay in one task: React stops a tab at the fiftieth commit in a row.
+    let cachedPages = 0;
+    let cachedReadOwed = false;
+    let cachedPagesTimer: number | undefined;
+    const endCachedPages = (): void => {
+      window.clearTimeout(cachedPagesTimer);
+      cachedPagesTimer = undefined;
+      cachedPages = 0;
+      cachedReadOwed = false;
+    };
+    const countCachedPage = (): void => {
+      cachedPages += 1;
+      const countedOn = connectionEpoch;
+      cachedPagesTimer ??= window.setTimeout(() => {
+        // On another connection, its first snapshot plans the reads.
+        const owed = cachedReadOwed && connectionEpoch === countedOn;
+        endCachedPages();
+        if (owed) requestPlannedHydration();
+      }, 0);
+    };
+    // Whether the cache holds the page: put back now, or after this task.
     const restoreCachedPage = (
       client: ChatStreamClientHandle,
-      window: TranscriptWindow,
+      transcript: TranscriptWindow,
       range: OrdinalRange,
+      tryCache: boolean,
     ): boolean => {
       const ids: string[] = [];
       for (let at = range.fromOrdinal; at < range.toOrdinal; at++) {
-        const entry = window.skeleton[at];
+        const entry = transcript.skeleton[at];
         if (entry === undefined) return false;
         ids.push(entry.rowId);
       }
       const pages = rangeRecordCache.readPages(client.heldRecordsLine(), ids);
-      const restored = reuseCachedRows(window, range, pages, writingTurnId());
-      if (restored === window) return false;
+      const restored = reuseCachedRows(
+        transcript,
+        range,
+        pages,
+        writingTurnId(),
+      );
+      if (restored === transcript) return false;
       const next = evictAroundReader(restored);
       if (
         !ids.some(
           (_, i) =>
             isOrdinalSeated(next, range.fromOrdinal + i) &&
-            !isOrdinalSeated(window, range.fromOrdinal + i),
+            !isOrdinalSeated(transcript, range.fromOrdinal + i),
         )
       )
         return false;
+      if (cachedPages === MAX_CACHED_PAGES_PER_TASK) {
+        cachedReadOwed = true;
+        return true;
+      }
+      countCachedPage();
       readingCache = true;
       try {
         publishPlacedRows(next, null);
       } finally {
         readingCache = false;
       }
+      // An ordinary hit can expose one read-ahead page. Never keep
+      // reopening a gap that eviction just made again.
+      if (tryCache) sendPlannedHydration(false);
       return true;
     };
 
@@ -12911,12 +12957,9 @@ function buildChatSessionStore(
         !cacheable ||
         !window.skeletonComplete ||
         (!plan.tryCache && !plan.speculative) ||
-        !restoreCachedPage(client, window, missing)
+        !restoreCachedPage(client, window, missing, plan.tryCache)
       )
         return missing;
-      // An ordinary hit can expose one read-ahead page. Never keep
-      // reopening a gap that eviction just made again.
-      if (plan.tryCache) sendPlannedHydration(false);
       return null;
     };
 
@@ -14925,6 +14968,7 @@ function buildChatSessionStore(
       const lifecycle = withInterviewLifecycleState(
         state.messages,
         state.liveAssistantMessage,
+        state.pendingInterviews,
         projection,
       );
       if (state.transcriptWindow.turns)
@@ -16176,6 +16220,7 @@ function buildChatSessionStore(
           transcriptDerived: null,
           ...emptyEventFacts(),
           liveProviderUsage: undefined,
+          transcriptReadsSettled: true,
           // The rest of the windowed line's aux state, back to its initial
           // values: nothing reads either once `transcriptDerived` is null,
           // but a LATER re-upgrade must start from the same blank state a
@@ -20072,7 +20117,7 @@ function buildChatSessionStore(
         set({
           ...lifecycle.patch,
           pendingInterviews: resolvedPendingOwner
-            ? withoutPendingInterview(state.pendingInterviews, frame.blockId)
+            ? withoutPendingInterview(state.pendingInterviews, frame)
             : state.pendingInterviews,
           pendingActions: resolvedPendingOwner
             ? withoutInterviewActionsForBlock(
@@ -20092,15 +20137,12 @@ function buildChatSessionStore(
             null,
           ),
         });
-        // Unconditional, unlike the store write above. `resolvedPendingOwner`
-        // asks whether the STORE still listed this interview; a deferred
-        // snapshot is a different list and may still carry it. Settled is
-        // settled on either.
         commitWholeSetSliceBudget();
         advanceDeferredSnapshotAux((held) => ({
-          pendingInterviews: [
-            ...withoutPendingInterview(held.pendingInterviews, frame.blockId),
-          ],
+          pendingInterviews: withoutPendingInterview(
+            held.pendingInterviews,
+            frame,
+          ),
         }));
         if (resolvedPendingOwner) interviewDrafts.settle(frame.blockId);
       },
@@ -20130,7 +20172,7 @@ function buildChatSessionStore(
         set({
           ...lifecycle.patch,
           pendingInterviews: resolvedPendingOwner
-            ? withoutPendingInterview(state.pendingInterviews, frame.blockId)
+            ? withoutPendingInterview(state.pendingInterviews, frame)
             : state.pendingInterviews,
           pendingActions: resolvedPendingOwner
             ? withoutInterviewActionsForBlock(
@@ -20150,15 +20192,12 @@ function buildChatSessionStore(
             null,
           ),
         });
-        // Unconditional, unlike the store write above. `resolvedPendingOwner`
-        // asks whether the STORE still listed this interview; a deferred
-        // snapshot is a different list and may still carry it. Settled is
-        // settled on either.
         commitWholeSetSliceBudget();
         advanceDeferredSnapshotAux((held) => ({
-          pendingInterviews: [
-            ...withoutPendingInterview(held.pendingInterviews, frame.blockId),
-          ],
+          pendingInterviews: withoutPendingInterview(
+            held.pendingInterviews,
+            frame,
+          ),
         }));
         if (resolvedPendingOwner) interviewDrafts.settle(frame.blockId);
       },
@@ -20734,7 +20773,12 @@ function buildChatSessionStore(
         if (session && status === "open") requestPlannedHydration();
       };
       return {
-        onOpenStream: openTiming?.bind,
+        onOpenStream: (stream) => {
+          openTiming?.bind(stream);
+          stream.setChatVisibilityReader?.(
+            () => streamGuard.isCurrent(streamGeneration) && isChatVisible(),
+          );
+        },
         // Mux can send SUBSCRIBE again while still reporting reconnecting.
         onSubscribeAttempt: guarded(() => {
           // Freeze the old order before any index from a new host can land.
@@ -26145,14 +26189,19 @@ function upsertPendingInterview(
   return [...interviews, interview];
 }
 
+// A deferred snapshot may hold a different request under this block id.
 function withoutPendingInterview(
   interviews: ReadonlyArray<ChatPendingInterviewState>,
-  blockId: string,
-): ReadonlyArray<ChatPendingInterviewState> {
-  if (!interviews.some((interview) => interview.blockId === blockId)) {
-    return interviews;
-  }
-  return interviews.filter((interview) => interview.blockId !== blockId);
+  frame: Pick<
+    InterviewLifecycleProjection,
+    "blockId" | "resolvedAt" | "delivery"
+  >,
+): ChatPendingInterviewState[] {
+  return interviews.filter(
+    (interview) =>
+      interview.blockId !== frame.blockId ||
+      (frame.delivery !== null && interview.requestedAt > frame.resolvedAt),
+  );
 }
 
 function eventTurnIdOf(event: OpenRuntimeEvent): string | null {
@@ -27242,6 +27291,7 @@ function withInterviewLifecycleProjectionPass(
 function withInterviewLifecycleState(
   messages: ReadonlyArray<OpenMessage>,
   liveAssistantMessage: LiveAssistantMessage | null,
+  pendingInterviews: ReadonlyArray<ChatPendingInterviewState>,
   projection: InterviewLifecycleProjection,
 ): {
   readonly messages: ReadonlyArray<OpenMessage>;
@@ -27293,6 +27343,24 @@ function withInterviewLifecycleState(
         };
       }
     }
+  }
+  // Only delivery updates replay older settlements. A first answer can
+  // predate its question if the host clock stepped back.
+  if (
+    projection.delivery !== null &&
+    pendingInterviews.some(
+      (pending) =>
+        pending.blockId === projection.blockId &&
+        pending.requestedAt > projection.resolvedAt,
+    )
+  ) {
+    return {
+      messages,
+      liveAssistantMessage,
+      matchedOwner: false,
+      resolvedPendingOwner: false,
+      rewrittenMessageId: null,
+    };
   }
   if (liveAssistantMessage !== null) {
     const liveMatched =

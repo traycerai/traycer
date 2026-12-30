@@ -1432,6 +1432,7 @@ const ANALYTICS_LAYOUT_REGIONS = new Set<string>(
     toolActivity: true,
     thinking: true,
     timestamps: true,
+    messageQueue: true,
     runningAgents: true,
     changedFiles: true,
     background: true,

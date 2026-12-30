@@ -959,6 +959,7 @@ const ChatLowerInteractionSurfacesBody = memo(
         chrome.hotspots.sandboxes.hasContent,
       ),
       queueItemCount: props.queue.value.items.length,
+      queueFolded: chrome.queueRegion.folded,
       goalHasContent: onScreen(
         "goal",
         props.runtime.snapshotLoaded && props.codexGoal !== null,
@@ -1097,6 +1098,7 @@ const ChatLowerInteractionSurfacesBody = memo(
                       folded={chrome.folded}
                       dockOrder={chrome.dockOrder}
                       hotspots={chrome.hotspots}
+                      queueRegion={chrome.queueRegion}
                       backgroundItems={props.backgroundItems}
                       sandboxes={sandboxes}
                       sandboxRow={sandboxRow}
@@ -1227,6 +1229,7 @@ function drawnDockFrame(
     backgroundHasContent: false,
     sandboxesHasContent: false,
     queueItemCount: 0,
+    queueFolded: content.queueFolded,
     goalHasContent: false,
   });
 }

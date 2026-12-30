@@ -326,12 +326,7 @@ describe("<BundleFileSection /> editing", () => {
     renderBundleFile(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Click bundle code" }));
-    const typeDraft = await screen.findByRole("button", {
-      name: "Type bundle draft",
-    });
-    await waitFor(() => {
-      expect(diffSurfaceState.editableNewFiles).toHaveLength(1);
-    });
+    const typeDraft = await firstDraftButton("Type bundle draft");
 
     const surface = screen.getByTestId("bundle-diff-editor-surface");
     const editableNewFile = diffSurfaceState.editableNewFiles[0];
@@ -375,9 +370,7 @@ describe("<BundleFileSection /> editing", () => {
     state.writeFile.mockRejectedValue(new Error("offline"));
     const rendered = renderBundleFile(true);
     fireEvent.click(screen.getByRole("button", { name: "Click bundle code" }));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Type bundle draft" }),
-    );
+    fireEvent.click(await firstDraftButton("Type bundle draft"));
     expect(currentRuntimeDraft()).toBe("const value = 2;\n");
 
     rendered.rerender(bundleFileElement(false));
@@ -406,12 +399,7 @@ describe("<BundleFileSection /> editing", () => {
   it("pins the aggregate editor and draft through a pending worktree OID rollover", async () => {
     const rendered = renderBundleFile(true);
     fireEvent.click(screen.getByRole("button", { name: "Click bundle code" }));
-    fireEvent.click(
-      await screen.findByRole("button", { name: "Type bundle draft" }),
-    );
-    await waitFor(() => {
-      expect(diffSurfaceState.editableNewFiles).toHaveLength(1);
-    });
+    fireEvent.click(await firstDraftButton("Type bundle draft"));
 
     const surface = screen.getByTestId("bundle-diff-editor-surface");
     const editableNewFile = diffSurfaceState.editableNewFiles[0];
@@ -470,10 +458,7 @@ describe("<BundleFileSection /> editing", () => {
     );
     expect(state.refetchContents).toHaveBeenCalledTimes(1);
 
-    const typeAndBlur = await screen.findByRole("button", {
-      name: "Type and blur bundle draft",
-    });
-    fireEvent.click(typeAndBlur);
+    fireEvent.click(await firstDraftButton("Type and blur bundle draft"));
 
     await waitFor(() => {
       expect(state.writeFile).toHaveBeenCalledWith({
@@ -506,6 +491,17 @@ describe("<BundleFileSection /> editing", () => {
     ).toBeNull();
   });
 });
+
+async function firstDraftButton(
+  name: "Type bundle draft" | "Type and blur bundle draft",
+): Promise<HTMLElement> {
+  // The button appears before the mock's effect loads the document. Typing
+  // first lets that effect overwrite the edit with the original text.
+  await waitFor(() => {
+    expect(diffSurfaceState.editableNewFiles).toHaveLength(1);
+  });
+  return screen.getByRole("button", { name });
+}
 
 function renderBundleFile(show: boolean): RenderResult {
   return render(bundleFileElement(show));

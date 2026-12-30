@@ -75,10 +75,12 @@ function resolveOverrides(
     resourceMonitor: resourceMonitorPatch(stored.resourceMonitor),
     minimap: shownPatch(stored.minimap),
     contextUsage: contextUsagePatch(stored.contextUsage),
-    // The same one-leaf `size` shape as Access, so the same resolver.
+    // The same one-leaf `size` shape as Access, so the same resolver, here
+    // and for the Message queue.
     toolActivity: accessPatch(stored.toolActivity),
     thinking: sizedPatch(stored.thinking),
     timestamps: shownPatch(stored.timestamps),
+    messageQueue: accessPatch(stored.messageQueue),
     runningAgents: sizedPatch(stored.runningAgents),
     changedFiles: sizedPatch(stored.changedFiles),
     background: sizedPatch(stored.background),

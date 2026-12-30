@@ -1,5 +1,4 @@
 import type { OpenChatQueuedPromptItem } from "@traycer/protocol/host/agent/gui/subscribe";
-import { isQueuedPersonReaction } from "@/lib/chat/person-reaction-rows";
 import { queueWithDrainingPrompts } from "@/stores/chats/chat-effective-queue";
 import {
   projectQueueWithPendingCancellations,
@@ -9,7 +8,6 @@ import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import type { QueueItemInFlight } from "@/stores/chats/queue-edit-custody";
 import {
   isHeldPrompt,
-  isWaitingPersonSend,
   isWaitingServiceMessage,
   queueWithoutPersistedPrompts,
 } from "./chat-queue-utils";
@@ -55,25 +53,18 @@ export function transcriptQueue(
   );
 }
 
+/** Cancel for each held service message a conversation draws in its activity
+ * line. The queue panel cancels what people typed. */
 export function heldPromptActions(
   queue: ChatSessionState["queue"],
-  foldServiceMessages: boolean,
   inFlight: ReadonlyMap<string, QueueItemInFlight>,
   cancelQueuedItem: ((item: OpenChatQueuedPromptItem) => void) | null,
 ) {
   const held = new Map<string, HeldSend>();
   for (const item of queue.items) {
-    if (
-      !(
-        isWaitingPersonSend(item) ||
-        (foldServiceMessages && isWaitingServiceMessage(item))
-      )
-    )
-      continue;
+    if (!isWaitingServiceMessage(item)) continue;
     if (isOptimisticQueuedItem(item) || !isHeldPrompt(item, queue)) continue;
     const { messageId, queueItemId } = item;
-    const reaction: boolean = isQueuedPersonReaction(item);
-    if (reaction) continue;
     held.set(messageId, {
       cancel:
         cancelQueuedItem && !inFlight.has(queueItemId)

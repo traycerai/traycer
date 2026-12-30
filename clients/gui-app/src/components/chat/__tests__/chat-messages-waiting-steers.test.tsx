@@ -78,20 +78,25 @@ describe("waiting steers", () => {
   const first = queued("Next 6", 12);
   const second = queued("Next 7", 13);
   const third = queued("Next 8", 14);
-  it("keeps three quick sends in order across acceptance, split and index", async () => {
+  it("draws three quick sends in order, each once the host accepts it, across split and index", async () => {
     const { accept, queue, check, head, publish, index, get } =
       waitingSteers(true);
     const names = [first.messageId, second.messageId, third.messageId];
     queue(first, second, third);
-    await check(...names);
+    const checkAccepted = async (count: number) => {
+      await check(...names.slice(0, count));
+      for (const name of names.slice(count))
+        expect(screen.queryByText(name)).toBeNull();
+    };
+    await checkAccepted(0);
     const records: Message[] = [head];
     for (const [i, id] of names.entries()) {
       const at = 15 + i;
       const user = person(id, at);
       accept(user);
-      await check(...names);
+      await checkAccepted(i + 1);
       queue(...[first, second, third].slice(i + 1));
-      await check(...names);
+      await checkAccepted(i + 1);
       records.push(user, {
         ...head,
         messageId: "part-" + i,
@@ -101,7 +106,7 @@ describe("waiting steers", () => {
         blocks: [steerBlock(id, at)],
       });
       publish(3 + i, 1 + i, [...records]);
-      await check(...names);
+      await checkAccepted(i + 1);
 
       const entry = personEntry(id, at, { focusedClass: "drawn" });
       const changes: ChatIndexChange[] = [
@@ -122,65 +127,38 @@ describe("waiting steers", () => {
         });
       index(3 + i, 2 + i, changes);
       expect(get().transcriptWindow.skeleton[2 + i]?.rowId).toBe(id);
-      await check(...names);
+      await checkAccepted(i + 1);
     }
   });
-  it("keeps another person's accepted row in order through an edit and withdrawal", async () => {
-    const { accept, queue, check, opened } = waitingSteers(true);
-    queue(first, second, third);
+  it("keeps another person's accepted row after an earlier one, and an edited message in the queue panel", async () => {
+    const { accept, queue, check } = waitingSteers(true);
+    queue(first, second);
     accept(person(first.messageId, 15));
     accept({
       ...person("From Pat", 16),
       sender: { type: "user", userId: "pat" },
     });
-    queue(second, third);
-    await check("Next 6", "From Pat", "Next 7", "Next 8");
-    const edited = {
+    queue({
       ...second,
       message: { ...second.message, content: doc("Updated") },
       updatedAt: 17,
-    };
-    queue(edited, third);
-    await check("Next 6", "From Pat", "Updated", "Next 8");
-    expect(screen.queryByText("Next 7")).toBeNull();
-    opened.callbacks().onEventAppended({
-      kind: "eventAppended",
-      hasBinaryPayload: false,
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-      event: {
-        eventId: "cancel",
-        type: "queue.cancelled",
-        timestamp: 18,
-        clientActionId: null,
-        actor: null,
-        message: null,
-        turnId: null,
-        messageId: second.messageId,
-        queueItemId: second.queueItemId,
-        approvalId: null,
-        blockId: null,
-        severity: "info",
-        metadata: {},
-      },
     });
-    queue(third);
-    await check("Next 6", "From Pat", "Next 8");
+    await check("Next 6", "From Pat");
+    expect(screen.queryByText("Next 7")).toBeNull();
     expect(screen.queryByText("Updated")).toBeNull();
   });
-  it("keeps a waiting service delivery behind an earlier queued send", async () => {
+  it("keeps a waiting service delivery behind an earlier send once that is accepted", async () => {
     const { queue, accept, check } = waitingSteers(true);
     const outside = {
       ...queuedOutside("From Slack", "slack-delivery", "slack", 14),
       status: "pending" as const,
     };
-    queue(first, second);
-    await check("Next 6", "Next 7");
-    queue(first, second, outside);
-    await check("Next 6", "Next 7", "#release");
+    queue(first, outside);
+    await check("#release");
+    expect(screen.queryByText("Next 6")).toBeNull();
     accept(person("Next 6", 15));
-    queue(second, outside);
-    await check("Next 6", "Next 7", "#release");
+    queue(outside);
+    await check("Next 6", "#release");
   });
 
   it.each([true, false])(
@@ -196,14 +174,17 @@ describe("waiting steers", () => {
     },
   );
 
-  it("leaves the waiting messages in the queue panel in Detailed", async () => {
-    const { accept, queue, check } = waitingSteers(false);
-    queue(first, second, third);
-    accept(person(first.messageId, 15));
-    await check("Next 6");
-    expect(screen.queryByText("Next 7")).toBeNull();
-    expect(screen.queryByText("Next 8")).toBeNull();
-    accept(person(second.messageId, 16));
-    await check("Next 6", "Next 7");
-  });
+  it.each([true, false])(
+    "leaves the waiting messages in the queue panel (Focused %s)",
+    async (focused) => {
+      const { accept, queue, check } = waitingSteers(focused);
+      queue(first, second, third);
+      accept(person(first.messageId, 15));
+      await check("Next 6");
+      expect(screen.queryByText("Next 7")).toBeNull();
+      expect(screen.queryByText("Next 8")).toBeNull();
+      accept(person(second.messageId, 16));
+      await check("Next 6", "Next 7");
+    },
+  );
 });

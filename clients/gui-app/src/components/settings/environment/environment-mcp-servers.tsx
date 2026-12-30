@@ -82,7 +82,6 @@ import {
 import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import {
   connectorServiceConnection,
   type EnvironmentConnectorSummary,
@@ -172,7 +171,6 @@ import {
   EditConnectorDialog,
 } from "./mcp-server-dialog";
 import type { ConnectorFormTarget } from "./use-custom-connector-form";
-import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import {
   useConfigurationName,
   useKnownConfigurationName,
@@ -187,7 +185,6 @@ import {
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamReadFailed } from "./team-read-failed";
 import { McpToolPolling } from "./connector-tool-reads";
-import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import {
   ownAppsListings,
   ownTeamsConnection,
@@ -1979,13 +1976,6 @@ function EnvironmentMcpServers({
             teams={listedTeams}
             name={name}
           />
-          <EmptyConnectorHostLine
-            empty={
-              listed.length ===
-              listings.filter(({ folded }) => folded !== undefined).length
-            }
-            providers={providers}
-          />
           <McpToolPolling providers={reachProviders} listings={listings}>
             <EnvironmentConnectorList
               onSuggest={(suggestion) => {
@@ -2069,21 +2059,6 @@ function ConnectorsReadNotice(props: {
       message={connectorsReadFailed(name)}
       onRetry={teams.retry}
     />
-  );
-}
-
-function EmptyConnectorHostLine(props: {
-  readonly empty: boolean;
-  readonly providers: readonly ProviderId[];
-}): ReactNode {
-  if (!props.empty) return null;
-  return (
-    <TeamViewingHostBinding unavailable={null}>
-      <OnHostOnlyServersLine
-        providers={props.providers}
-        environmentNames={[]}
-      />
-    </TeamViewingHostBinding>
   );
 }
 

@@ -21,7 +21,7 @@ import {
 import {
   getViewportForBounds,
   ReactFlow,
-  useStore,
+  useViewportStore,
   type Edge,
   type NodeChange,
   type NodeMouseHandler,
@@ -426,7 +426,7 @@ function CanvasShownViewport({
 }: {
   readonly onShown: (viewport: Viewport) => void;
 }) {
-  const [x, y, zoom] = useStore((state) => state.transform);
+  const [x, y, zoom] = useViewportStore((state) => state.transform);
   useLayoutEffect(() => {
     onShown({ x, y, zoom });
   }, [x, y, zoom, onShown]);
@@ -447,8 +447,8 @@ function CanvasFlowSize({
 }: {
   readonly onSize: (next: CanvasPaneSize) => void;
 }): null {
-  const width = useStore((state) => state.width);
-  const height = useStore((state) => state.height);
+  const width = useViewportStore((state) => state.width);
+  const height = useViewportStore((state) => state.height);
   const report = useEffectEvent(onSize);
   useLayoutEffect(() => {
     if (!(width > 0 && height > 0)) return;
@@ -461,7 +461,7 @@ function CanvasFlowSize({
 const REVEAL_REFIT_WINDOW_MS = 1000;
 /** How long a reveal glides to its target viewport. */
 const REVEAL_GLIDE_MS = 200;
-const REVEAL_AREA_PADDING = 0.15;
+const REVEAL_AREA_PADDING = "6.52%";
 
 type RevealTarget =
   | {
@@ -1267,7 +1267,7 @@ function CanvasEditorSurface({
     ],
   );
   const changeNodes = useCallback(
-    (changes: NodeChange<CanvasFlowNode>[]): void => {
+    (changes: Iterable<NodeChange<CanvasFlowNode>>): void => {
       // A playing board is being tried out, not edited: the press the focus
       // relay replays on its frame when Play gives it the keyboard, or a click
       // inside it, must not select it, or the first Escape would only clear
@@ -2351,7 +2351,7 @@ function CanvasEditorSurface({
                     viewport={shownViewport}
                     minZoom={presentation.minZoom}
                     maxZoom={presentation.maxZoom}
-                    colorMode={theme}
+                    forceColorMode={theme}
                     proOptions={PRO_OPTIONS}
                     noDragClassName="touch-auto"
                     noPanClassName="canvas-nopan"

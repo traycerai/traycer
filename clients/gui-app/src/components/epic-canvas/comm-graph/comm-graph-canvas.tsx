@@ -572,7 +572,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             const currentZoom = instance.getViewport().zoom;
             void instance.fitView({
               nodes: [...matchingNodes],
-              padding: 0.35,
+              padding: "12.96%",
               duration: COMM_GRAPH_SEARCH_PAN_MS,
               minZoom: COMM_GRAPH_MIN_ZOOM,
               // Searching should zoom OUT when the result set needs it, but a
@@ -589,7 +589,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             stopAutoPan();
             void instance.fitView({
               nodes: [match],
-              padding: 0.5,
+              padding: "16.67%",
               duration: COMM_GRAPH_SEARCH_PAN_MS,
               minZoom: COMM_GRAPH_MIN_ZOOM,
               maxZoom: 1,
@@ -774,7 +774,7 @@ function CommGraphCanvasBody(props: CommGraphCanvasProps) {
             // box-select.
             elementsSelectable={false}
             proOptions={PRO_OPTIONS}
-            colorMode={resolvedTheme}
+            forceColorMode={resolvedTheme}
             aria-label="Communication graph"
           >
             <Background />

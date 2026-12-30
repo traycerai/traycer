@@ -171,6 +171,7 @@ const NOTHING: LowerSurfaceFrameInput = {
   backgroundHasContent: false,
   sandboxesHasContent: false,
   queueItemCount: 0,
+  queueFolded: false,
   goalHasContent: false,
 };
 

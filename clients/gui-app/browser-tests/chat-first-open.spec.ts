@@ -16,6 +16,7 @@ import {
   WATCHED_FRAMES,
   type OpeningFrame,
 } from "./support/opening-frames";
+import { chooseQueueSize } from "./support/message-queue";
 
 /**
  * A chat's text is seen as soon as the waiting picture leaves, and it stands
@@ -128,6 +129,7 @@ for (const { device, size } of DEVICES) {
     test("a long chat's text stays above a long draft and waiting messages", async ({
       page,
     }) => {
+      await chooseQueueSize(page, "full");
       const frames = await openedTile(page, "&draft=8");
       await expect(page.getByText("Draft line 8")).toBeVisible();
       await expect(page.getByTestId("queued-message-header")).toBeVisible();

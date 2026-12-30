@@ -3968,6 +3968,11 @@ describe("<WindowHostModalHost />", () => {
     await waitFor(() => {
       expect(screen.getByTestId("window-host-startup-card")).toBeTruthy();
     });
+    expect(
+      screen.getByTestId("window-host-startup-card-description").textContent,
+    ).toBe(
+      "Update the app to continue. Your agents and history are untouched.",
+    );
     expect(screen.queryByTestId("window-host-modal-update-host")).toBeNull();
   });
 

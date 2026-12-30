@@ -155,6 +155,7 @@ vi.mock("../../cli/cli-discovery", () => ({
 // `TypeError` the moment the real code path is reached (see the
 // `removeTraycer` incident this replaced).
 vi.mock("../../app/host-login-item", () => ({
+  canRefreshHostLoginItem: vi.fn(async () => true),
   hostManagesHostLoginItem: vi.fn(async () => false),
   registerHostLoginItem: vi.fn(async () => "enabled"),
   unregisterHostLoginItemGuarded: vi.fn(async () => true),
@@ -556,6 +557,7 @@ import {
 } from "../../cli/traycer-cli";
 import { prereleaseUpdatesEnabled } from "../../app/update-preferences";
 import {
+  canRefreshHostLoginItem,
   hasUnappliedPendingLoginItemRevision,
   hostManagesHostLoginItem,
   readHostStartLoginItemStatus,
@@ -13946,9 +13948,9 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
     expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
   });
 
-  // No marker: the debt is a service supervisor still running from a bundle
+  // Without a marker, the debt is a service supervisor running from a bundle
   // an auto-update replaced.
-  describe("supervisor predating the bundle (no pending marker)", () => {
+  describe("supervisor predating the bundle", () => {
     function arrange(input: {
       bundled: string;
       admittedAs: "service" | "foreground";
@@ -14003,6 +14005,35 @@ describe("applyPendingLoginItemRevisionIfIdle", () => {
     afterEach(() => {
       vi.mocked(readBundledCliVersion).mockResolvedValue("0.0.0-local");
     });
+
+    it.each([false, true])(
+      "keeps a reachable fallback when launchd cannot confirm the enabled agent (pending marker %s)",
+      async (pending) => {
+        const controller = arrange(stale);
+        vi.mocked(hasUnappliedPendingLoginItemRevision).mockResolvedValue(
+          pending,
+        );
+        vi.mocked(canRefreshHostLoginItem).mockResolvedValueOnce(false);
+        const bootout = vi.fn();
+        vi.mocked(registerHostLoginItem).mockImplementationOnce(
+          async (_revalidate, confirmTarget) => {
+            if (confirmTarget !== null && !(await confirmTarget())) {
+              return "deferred-busy";
+            }
+            bootout();
+            return "enabled-without-job";
+          },
+        );
+
+        await controller.applyPendingLoginItemRevisionIfIdle("outside-lane");
+        expect(bootout).not.toHaveBeenCalled();
+        expect(controller.isPendingRevisionRefreshQuarantined()).toBe(true);
+        expect(streamBundledTraycerCliJson).not.toHaveBeenCalled();
+        expect(waitForHostReady).not.toHaveBeenCalled();
+        await controller.applyPendingLoginItemRevisionIfIdle("within-lane-job");
+        expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it("an idle smappservice supervisor from an older bundle runs the refresh cycle", async () => {
       const controller = arrange(stale);
