@@ -1,4 +1,3 @@
-import { invalidateListAfterMutation } from "@/lib/list-reads";
 import {
   useMutation,
   useQueryClient,
@@ -101,7 +100,7 @@ export function useAuthRevokeUserSession(
         return;
       }
       void context.directory?.refresh();
-      void invalidateListAfterMutation(queryClient, {
+      void queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHostsAll(),
       });
       // A sandbox stays listed for a moment after its stop is recorded, so a

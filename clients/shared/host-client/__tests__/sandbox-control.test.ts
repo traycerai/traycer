@@ -4042,12 +4042,7 @@ describe("the IAP proxy credential", () => {
       jsonResponse(200, { sandboxes: [] }),
     );
 
-    await listSandboxesViaHttp(
-      BASE,
-      BEARER,
-      PROXY_TOKEN,
-      "sandbox-page:user-action",
-    );
+    await listSandboxesViaHttp(BASE, BEARER, PROXY_TOKEN);
 
     const headers = fetchMock.mock.calls[0][1]?.headers as Record<
       string,
@@ -4056,7 +4051,6 @@ describe("the IAP proxy credential", () => {
     expect(headers).toEqual({
       "Proxy-Authorization": `Bearer ${PROXY_TOKEN}`,
       Authorization: `Bearer ${BEARER}`,
-      "x-traycer-list-read": "sandbox-page:user-action",
       Accept: "application/json",
     });
     expect(Object.keys(headers)[0]).toBe("Proxy-Authorization");
@@ -4093,7 +4087,6 @@ describe("the IAP proxy credential", () => {
 
     expect(fetchMock.mock.calls[0][1]?.headers).toEqual({
       Authorization: `Bearer ${BEARER}`,
-      "x-traycer-list-read": "shared-client:user-action",
       Accept: "application/json",
     });
   });

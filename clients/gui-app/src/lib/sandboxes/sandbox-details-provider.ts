@@ -1,4 +1,3 @@
-import { withListTrigger } from "@/lib/list-reads";
 import { SANDBOX_CAPACITY_WAIT_CANCELLED } from "@traycer/protocol/host/sandbox-control";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { sandboxCostQueryOptions } from "@/hooks/sandboxes/use-sandbox-cost-query";
@@ -693,11 +692,11 @@ function exportStatusEntries(
  * earlier account's entry, never stands in for the control plane's word.
  * `null` when the refetch failed or no query answered.
  */
-async function freshAnswers(
+async function freshAnswers<T>(
   context: DetailsProviderContext,
   family: readonly unknown[],
   userId: string | null,
-): Promise<SandboxListResponse[] | null> {
+): Promise<T[] | null> {
   const startedAt = Date.now();
   // The family's per-account keys end with the account service and the user.
   const filters = {
@@ -706,39 +705,23 @@ async function freshAnswers(
       query.queryKey.length === family.length + 2 &&
       query.queryKey.at(-1) === userId,
   };
-  const { queryClient } = context;
-  const cache = queryClient.getQueryCache();
-  const queries = cache.findAll(filters);
   try {
-    const answers = await Promise.all(
-      queries.map(async (query) => {
-        // The old entry and this load can share a millisecond. Require an
-        // update from the refetch or its own replacement before reading it.
-        const updates = query.state.dataUpdateCount;
-        await withListTrigger(queryClient, "sandbox-query:user-action", () =>
-          queryClient.refetchQueries(
-            { queryKey: query.queryKey, exact: true },
-            { throwOnError: true },
-          ),
-        );
-        if (
-          cache.get(query.queryHash) !== query ||
-          query.state.dataUpdateCount <= updates ||
-          query.state.dataUpdatedAt < startedAt
-        )
-          return null;
-        return queryClient.getQueryData<SandboxListResponse | null>(
-          query.queryKey,
-        );
-      }),
-    );
-    const fresh = answers.filter(
-      (answer) => answer !== null && answer !== undefined,
-    );
-    return fresh.length === 0 ? null : fresh;
+    await context.queryClient.refetchQueries(filters, { throwOnError: true });
   } catch {
     return null;
   }
+  const answers = context.queryClient
+    .getQueryCache()
+    .findAll(filters)
+    .flatMap((query) => {
+      const data = context.queryClient.getQueryData<T | null>(query.queryKey);
+      return query.state.dataUpdatedAt < startedAt ||
+        data === undefined ||
+        data === null
+        ? []
+        : [data];
+    });
+  return answers.length === 0 ? null : answers;
 }
 
 /** Why the sandbox needs attention, or `null` when nothing does. */
@@ -834,7 +817,11 @@ export async function sandboxDetailsProvider(
 ): Promise<DetailsEntry> {
   const viewerUserId = useAuthStore.getState().contextMetadata?.userId ?? null;
   const [lists, cost] = await Promise.all([
-    freshAnswers(context, sandboxQueryKeys.listAll(), viewerUserId),
+    freshAnswers<SandboxListResponse>(
+      context,
+      sandboxQueryKeys.listAll(),
+      viewerUserId,
+    ),
     readSandboxLedger(context, viewerUserId, subject.key),
   ]);
   if (

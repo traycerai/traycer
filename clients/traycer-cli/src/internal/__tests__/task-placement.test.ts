@@ -190,11 +190,7 @@ describe("readTaskHosts", () => {
       response: { hosts: rows },
     });
     expect(await readTaskHosts(taskCloud(TASK_CLOUD_EMAIL))).toEqual(rows);
-    expect(hostsMock).toHaveBeenCalledWith(
-      "https://authn.test",
-      "tok",
-      "cli-placement:user-action",
-    );
+    expect(hostsMock).toHaveBeenCalledWith("https://authn.test", "tok");
   });
 
   it("preserves the K a current answer carries", async () => {

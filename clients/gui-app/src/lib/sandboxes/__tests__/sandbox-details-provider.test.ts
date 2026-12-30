@@ -1,9 +1,5 @@
 import "@/components/settings/details/environment-details-providers";
-import {
-  QueryClient,
-  QueryObserver,
-  queryOptions,
-} from "@tanstack/react-query";
+import { QueryClient, queryOptions } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   SandboxCost,
@@ -15,8 +11,6 @@ import {
   sandboxOperationFixture,
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
-import { createFakeSandboxBinding } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import { sandboxDetailsEntry } from "@/lib/sandboxes/sandbox-details-provider";
@@ -542,34 +536,6 @@ describe("the Settings Details drawer's sandbox provider", () => {
   });
   afterEach(() => {
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
-  });
-
-  it("attributes a details export independently of the last dock read", async ({
-    onTestFinished,
-  }) => {
-    const { auth } = createFakeSandboxBinding();
-    const summary = sandboxSummaryFixture({ id: "sbx-export" });
-    const response: SandboxListResponse = { sandboxes: [summary] };
-    auth.listSandboxes.mockResolvedValue({ kind: "ok", response });
-    const client = new QueryClient();
-    const options = sandboxListQueryOptions(
-      auth,
-      "u-me",
-      true,
-      "chat-dock:timer",
-    );
-    client.setQueryData(options.queryKey, response);
-    const observer = new QueryObserver(client, {
-      ...options,
-      staleTime: Infinity,
-    });
-    onTestFinished(observer.subscribe(() => undefined));
-    const entry = await loadSandboxDetails(client, summary.id);
-    await entry.exportDiagnostics();
-    expect(auth.listSandboxes.mock.calls).toEqual([
-      ["sandbox-query:user-action"],
-      ["sandbox-query:user-action"],
-    ]);
   });
 
   it("gives the drawer the sandbox's state, its host and its timed history", async () => {
