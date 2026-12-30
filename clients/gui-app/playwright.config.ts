@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 
 import { defineConfig } from "@playwright/test";
 
+import { chromeLaunchOptions } from "./browser-tests/support/fixtures.ts";
+
 /**
  * The GUI's real-browser regressions, `browser-tests/**\/*.spec.ts`: claims
  * jsdom cannot decide - layout, painted pixels and real input dispatch -
@@ -27,7 +29,6 @@ const GUI_APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.BROWSER_TESTS_PORT ?? "4178");
 const BASE_URL = `http://127.0.0.1:${String(PORT)}`;
 const isCi = process.env.CI !== undefined;
-const chromeBin = process.env.CHROME_BIN;
 // CI serves the fixture pages bundled (`build` in the Vite config says why);
 // a local run keeps the dev server, so an edit needs no rebuild.
 const bundled = process.env.BROWSER_TESTS_BUNDLE !== undefined;
@@ -86,9 +87,8 @@ export default defineConfig({
   globalSetup: "./browser-tests/support/warm-up.ts",
   use: {
     baseURL: BASE_URL,
-    ...(chromeBin === undefined
-      ? { channel: "chrome" }
-      : { launchOptions: { executablePath: chromeBin } }),
+    ...(process.env.CHROME_BIN === undefined ? { channel: "chrome" } : {}),
+    launchOptions: chromeLaunchOptions([]),
     headless: true,
     // A heavy fixture's load takes seconds. One that never fires its load
     // event (the old CDP drivers saw this on CI runners) fails here, rather
