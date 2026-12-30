@@ -365,6 +365,22 @@ describe("<CanvasCommentPointPins />", () => {
     );
   }
 
+  it("leaves its pins out of a photograph of the window", () => {
+    mocks.threads = [POINT_THREAD];
+    render(pinsTree("flow"));
+    const isInvisible = () =>
+      document
+        .querySelector('[data-slot="canvas-point-pins"]')
+        ?.classList.contains("invisible");
+    expect(isInvisible()).toBe(false);
+
+    act(() => useCanvasSelectionStore.getState().setCapturing(true));
+    expect(isInvisible()).toBe(true);
+
+    act(() => useCanvasSelectionStore.getState().setCapturing(false));
+    expect(isInvisible()).toBe(false);
+  });
+
   it("visits no pinned titles on a pan after the first measurements", () => {
     let visits = 0;
     const titles: CanvasNote[] = [];

@@ -11,17 +11,22 @@ import {
 import {
   boxOf,
   fixture,
+  waitForFiniteAnimations,
   wheelsDelivered,
   type Box,
 } from "./support/fixtures.ts";
 import { photo } from "./support/photo.ts";
 
 // Browser regression: Send to, from the comment box on a canvas, gives the card
-// a picture of the selected element. Its page draws it, wherever the board is.
-// One that cannot be drawn is photographed instead, and only as far as it shows
-// in the canvas's pane, never what lies beside it; when none of it shows, the
-// card goes without a picture. Layout decides all of it: where a board is after
-// a pan, and the pixels drawn or photographed.
+// a picture of the selected element. Where the window shows it well, it is
+// photographed; else its page draws it, wherever the board is. One that can be
+// neither is photographed as far as it shows in the canvas's pane, never what
+// lies beside it; when none of it shows, the card goes without a picture. Layout
+// decides all of it: where a board is after a pan, how many of the screen's
+// pixels a page's has, and the pixels drawn or photographed.
+//
+// At 60% a page's pixel has less than one of a screen of one pixel for each of
+// its own, so there an element is drawn, and on a screen of two photographed.
 //
 // The canvas opens at a fixed zoom, 60%, with its first board in view, and takes
 // up to 80px of a wheel event whole, so a pan moves it an exact distance.
@@ -57,6 +62,7 @@ interface ProbeWindow extends Window {
       readonly mediaType: string;
       readonly base64: string;
     }>;
+    readonly raiseToast: () => void;
     readonly captures: () => readonly {
       readonly rect: Box;
       readonly base64: string;
@@ -83,8 +89,18 @@ const outlines = (page: Page, board: string) =>
 const selected = (page: Page, board: string) =>
   outlines(page, board).and(page.locator(".ring-1"));
 
-/** What the first board's element also holds, by the query it is opened with. */
-const ALSO_HELD = {
+/** What the fixture is opened with. */
+type Query =
+  | ""
+  | "?undrawable"
+  | "?commented"
+  | "?photos"
+  | "?chart"
+  | "?whole"
+  | "?huge";
+
+/** What the first board's element also holds, by that query. */
+const ALSO_HELD: Partial<Record<Query, string>> = {
   // Two photos, each light enough for a drawing and together too heavy.
   "?photos": `<img src="one.png" alt=""><img src="other.png" alt="">`,
   // A chart. `toBlob` answers in a page's next idle moment, which can be long
@@ -92,13 +108,12 @@ const ALSO_HELD = {
   "?chart": `<canvas id="chart" width="1200" height="600" style="position:absolute;right:16px;top:16px;width:100px;height:50px"></canvas><script>HTMLCanvasElement.prototype.toBlob=()=>{};chart.getContext("2d").fillRect(0,0,600,600)</script>`,
   // Random pixels, far too many to be read while the app waits. Here reading
   // them never ends, which would leave the page unable to say where it is.
+  // The element is the whole board, which the fixture gives round corners then.
+  "?whole": `<style>section{left:0;top:0;width:100%;height:100%}</style>`,
   "?huge": `<canvas id="huge" width="3840" height="2160" style="position:absolute;right:16px;top:16px;width:96px;height:54px"></canvas><script>{const context=huge.getContext("2d"),noise=context.createImageData(3840,2160);for(let at=0;at<noise.data.length;at++)noise.data[at]=at%4===3?255:Math.random()*256;context.putImageData(noise,0,0)}const read=HTMLCanvasElement.prototype.toDataURL;HTMLCanvasElement.prototype.toDataURL=function(...given){while(this===huge);return read.apply(this,given)}</script>`,
 };
 
-async function open(
-  page: Page,
-  query: "" | "?undrawable" | keyof typeof ALSO_HELD,
-): Promise<void> {
+async function open(page: Page, query: Query): Promise<void> {
   // The window capture the fixture's bridge asks for: the real pixels.
   await page.exposeFunction("__photograph", async (rect: Box) =>
     (await page.screenshot({ clip: rect })).toString("base64"),
@@ -125,16 +140,13 @@ async function open(
         return;
       }
       const file = Buffer.from(served.base64, "base64");
+      const held = ALSO_HELD[query];
       await route.fulfill({
         status: served.status,
         contentType: served.mediaType,
         body:
-          query !== "" &&
-          query !== "?undrawable" &&
-          pathname.endsWith("/first.html")
-            ? file
-                .toString()
-                .replace(/<section[^>]*>/, (tag) => tag + ALSO_HELD[query])
+          held !== undefined && pathname.endsWith("/first.html")
+            ? file.toString().replace(/<section[^>]*>/, (tag) => tag + held)
             : file,
       });
     },
@@ -192,6 +204,9 @@ async function panBy(page: Page, right: number, down: number): Promise<void> {
       return { x: moved.e, y: moved.f };
     });
   const before = await content();
+  // A page is handed a wheel's distance divided by the screen's pixels for each
+  // of its own.
+  const ratio = await page.evaluate(() => window.devicePixelRatio);
   const events = Math.ceil(
     Math.max(Math.abs(right), Math.abs(down)) / PAN_STEP,
   );
@@ -200,8 +215,8 @@ async function panBy(page: Page, right: number, down: number): Promise<void> {
   await wheelsDelivered(
     page,
     Array.from({ length: events }, () => ({
-      deltaX: -right / events,
-      deltaY: -down / events,
+      deltaX: (-right * ratio) / events,
+      deltaY: (-down * ratio) / events,
     })),
     0,
   );
@@ -298,6 +313,112 @@ async function expectSentWithoutPicture(page: Page): Promise<void> {
     captures: [],
     cards: [{ imageHash: null, board: "boards/first.html" }],
   });
+}
+
+interface CountingWindow extends Window {
+  __drawingsAsked?: number;
+}
+
+/** Counts, in each framed page, the drawings it is asked for. */
+async function countDrawings(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    window.addEventListener(
+      "message",
+      (event: MessageEvent<{ readonly method?: unknown } | null>) => {
+        if (event.data?.method !== "traycer/canvas/draw-element") return;
+        const counting: CountingWindow = window;
+        counting.__drawingsAsked = (counting.__drawingsAsked ?? 0) + 1;
+      },
+    );
+  });
+}
+
+async function drawingsAsked(page: Page): Promise<number> {
+  const counts = await Promise.all(
+    page
+      .frames()
+      .map((frame) =>
+        frame.evaluate(() => (window as CountingWindow).__drawingsAsked ?? 0),
+      ),
+  );
+  return counts.reduce((total, count) => total + count, 0);
+}
+
+/** Pans the element under a toolbar of the canvas, still inside the pane. */
+async function panUnderToolbar(page: Page): Promise<void> {
+  const bar = await boxOf(page.getByRole("toolbar", { name: "Canvas view" }));
+  const from = await elementOnScreen(page, "first");
+  await panBy(
+    page,
+    bar.x + bar.width / 2 - (from.x + from.width),
+    bar.y + bar.height / 2 - from.y,
+  );
+  const pane = await boxOf(page.locator("[data-fixture-pane]"));
+  const element = await elementOnScreen(page, "first");
+  expect(element.x).toBeGreaterThan(pane.x);
+  expect(element.y).toBeGreaterThan(pane.y);
+  expect(element.x + element.width).toBeLessThan(pane.x + pane.width);
+  expect(element.y).toBeLessThan(bar.y + bar.height);
+  expect(element.x + element.width).toBeGreaterThan(bar.x);
+}
+
+/** Raises a toast, and pans the element partly under it, still in the pane. */
+async function panUnderToast(page: Page): Promise<void> {
+  await page.evaluate(() => (window as ProbeWindow).__sendProbe?.raiseToast());
+  const toast = page.locator("[data-sonner-toast]");
+  await expect(toast).toHaveAttribute("data-mounted", "true");
+  await waitForFiniteAnimations(page);
+  const over = await boxOf(toast);
+  const from = await elementOnScreen(page, "first");
+  // Its top right part goes under the toast, short of the toolbar beside.
+  await panBy(
+    page,
+    over.x + over.width / 2 - (from.x + from.width),
+    over.y + over.height / 2 - from.y,
+  );
+  const pane = await boxOf(page.locator("[data-fixture-pane]"));
+  const bar = await boxOf(page.getByRole("toolbar", { name: "Canvas view" }));
+  const element = await elementOnScreen(page, "first");
+  expect(element.x).toBeGreaterThan(pane.x);
+  expect(element.y).toBeGreaterThan(pane.y);
+  expect(element.y).toBeLessThan(over.y + over.height);
+  expect(element.x + element.width).toBeGreaterThan(over.x);
+  expect(element.x + element.width).toBeLessThan(bar.x);
+}
+
+/** Zooms out until a screen of two pixels has less than one for a page's one. */
+async function zoomFarOut(page: Page): Promise<void> {
+  const zoom = page
+    .getByRole("toolbar", { name: "Canvas view" })
+    .getByRole("button", { name: /, zoom$/ });
+  await zoom.click();
+  await page.getByRole("menuitem", { name: "25%", exact: true }).click();
+  await expect(zoom).toHaveText("25%");
+}
+
+/** The colour of one pixel of a picture, as `#rrggbb`. */
+function pixelColour(
+  page: Page,
+  base64: string,
+  at: { readonly x: number; readonly y: number },
+): Promise<string> {
+  return page.evaluate(
+    async ({ png, x, y }) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${png}`;
+      await image.decode();
+      const context = new OffscreenCanvas(image.width, image.height).getContext(
+        "2d",
+      );
+      if (context === null) throw new Error("no 2d context");
+      context.drawImage(image, 0, 0);
+      const { data } = context.getImageData(x, y, 1, 1);
+      return `#${Array.from(data.slice(0, 3))
+        .map((part) => part.toString(16).padStart(2, "0"))
+        .join("")}`;
+    },
+    { png: base64, ...at },
+  );
 }
 
 /** How many pixels of a picture have the right panel's colour. */
@@ -578,4 +699,157 @@ test("on a raised canvas, the photograph ends inside the panel's round corner", 
     pastTheCorner: Math.hypot(across, down) > panel.radius + 0.01,
     changesWithThePaneBeside: !(await photograph(inside)).equals(picture),
   }).toEqual({ pastTheCorner: false, changesWithThePaneBeside: false });
+});
+
+test.describe("on a screen of two pixels for one", () => {
+  test.use({ deviceScaleFactor: 2 });
+
+  test("an element in full view is photographed, and its page is not asked to draw it", async ({
+    page,
+  }) => {
+    await countDrawings(page);
+    await open(page, "");
+    await commentOnElement(page);
+
+    await send(page);
+
+    await expectSentPhotographed(page);
+    expect(await drawingsAsked(page)).toBe(0);
+  });
+
+  const HIDDEN_IN_PART: Readonly<
+    Record<string, (page: Page) => Promise<void>>
+  > = {
+    "panned out of view": (page) => panBy(page, TO_LOOKALIKE, 0),
+    "wholly under the side panel": (page) => panBy(page, UNDER_PANEL, 0),
+    "partly under the side panel": async (page) => {
+      await panBy(page, ACROSS_EDGE, 0);
+      const pane = await boxOf(page.locator("[data-fixture-pane]"));
+      const element = await elementOnScreen(page, "first");
+      expect(element.x).toBeLessThan(pane.x + pane.width);
+      expect(element.x + element.width).toBeGreaterThan(
+        pane.x + pane.width + 8,
+      );
+    },
+    "under the canvas's toolbar": panUnderToolbar,
+    "under a toast": panUnderToast,
+    "zoomed out to less than a pixel for each of its page's": zoomFarOut,
+  };
+
+  for (const [where, hide] of Object.entries(HIDDEN_IN_PART))
+    test(`an element ${where} is drawn, and the window is not photographed`, async ({
+      page,
+    }) => {
+      await open(page, "");
+      await commentOnElement(page);
+      await hide(page);
+
+      await send(page);
+
+      await expectSentDrawn(page);
+    });
+
+  test("an element whole in the pane is photographed, though its board runs past it", async ({
+    page,
+  }) => {
+    await open(page, "");
+    await commentOnElement(page);
+    const pane = await boxOf(page.locator("[data-fixture-pane]"));
+    const from = await elementOnScreen(page, "first");
+    await panBy(page, pane.x + pane.width - 20 - (from.x + from.width), 0);
+    const board = await boxOf(boardFrame(page, "first"));
+    expect(board.x + board.width).toBeGreaterThan(pane.x + pane.width + 8);
+
+    await send(page);
+
+    await expectSentPhotographed(page);
+  });
+
+  test("an element that reaches its board's round corners is photographed", async ({
+    page,
+  }) => {
+    await open(page, "?whole");
+    await commentOnElement(page);
+
+    await send(page);
+
+    await expectSentPhotographed(page);
+  });
+
+  test("an element with an earlier comment is photographed without its pin, which shows again after", async ({
+    page,
+  }) => {
+    await open(page, "?commented");
+    const pin = page.locator("[data-comment-pin]");
+    await expect(pin).toBeVisible();
+    // It hangs from the element's top right corner, over it.
+    const over = await boxOf(pin);
+    const element = await elementOnScreen(page, "first");
+    const middle = {
+      x: over.x + over.width / 2,
+      y: over.y + over.height / 2,
+    };
+    expect(middle.x).toBeLessThan(element.x + element.width);
+    expect(middle.x).toBeGreaterThan(element.x + element.width - over.width);
+    expect(middle.y).toBeGreaterThan(element.y);
+    expect(middle.y).toBeLessThan(element.y + over.height);
+    await commentOnElement(page);
+
+    await send(page);
+
+    await expectSentPhotographed(page);
+    const [{ rect, base64 }] = (await sent(page)).captures;
+    expect(
+      await pixelColour(page, base64, {
+        x: Math.round((middle.x - rect.x) * 2),
+        y: Math.round((middle.y - rect.y) * 2),
+      }),
+    ).toBe(DRAWN.inside);
+    await expect(pin).toBeVisible();
+  });
+
+  test("an element in full view is drawn when the window gives no photograph", async ({
+    page,
+  }) => {
+    await countDrawings(page);
+    await open(page, "");
+    await page.evaluate(() => {
+      const desktop = window as Window & {
+        readonly runnerHost?: {
+          readonly platform: {
+            readonly window: { captureRegion: () => Promise<null> };
+          };
+        };
+        __refused?: number;
+      };
+      if (desktop.runnerHost === undefined) throw new Error("no bridge");
+      desktop.runnerHost.platform.window.captureRegion = () => {
+        desktop.__refused = (desktop.__refused ?? 0) + 1;
+        return Promise.resolve(null);
+      };
+    });
+    await commentOnElement(page);
+
+    await send(page);
+
+    await expectSentDrawn(page);
+    expect({
+      photographsRefused: await page.evaluate(
+        () => (window as Window & { __refused?: number }).__refused,
+      ),
+      drawingsAsked: await drawingsAsked(page),
+    }).toEqual({ photographsRefused: 1, drawingsAsked: 1 });
+  });
+
+  test("an element in full view is drawn where no window can be photographed", async ({
+    page,
+  }) => {
+    await open(page, "");
+    await page.evaluate(() => Reflect.deleteProperty(window, "runnerHost"));
+    await commentOnElement(page);
+
+    await send(page);
+
+    await expectSentDrawn(page);
+  });
 });

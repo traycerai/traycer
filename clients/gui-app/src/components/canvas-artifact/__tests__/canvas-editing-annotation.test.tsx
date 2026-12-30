@@ -625,6 +625,13 @@ describe("attaching a selected range to a chat", () => {
     ).toHaveLength(1);
   });
 
+  /** At half size a photograph does not show the element well: its page draws it. */
+  function zoomOut(): void {
+    const frame = stage?.querySelector("iframe");
+    if (!frame) throw new Error("no board is mounted");
+    frame.getBoundingClientRect = () => new DOMRect(0, 0, 320, 180);
+  }
+
   it("sends the page's drawing at once, with no photograph and the selection left as it is", async () => {
     const captureRegion = vi.fn(() => Promise.resolve(new ArrayBuffer(1)));
     outside.capture.current = { captureRegion };
@@ -646,6 +653,9 @@ describe("attaching a selected range to a chat", () => {
     if (!stage || !frame) throw new Error("no board is mounted");
     stage.style.backgroundColor = "rgb(1, 2, 3)";
     frame.style.colorScheme = "dark";
+    zoomOut();
+    // Where the element is now is asked of the page before its drawing is.
+    vi.spyOn(bridge, "elementBox").mockResolvedValue(LITERAL.element.box);
     select(LITERAL);
     await screen.findByRole("button", SEND_TO_CHAT_ONE);
     await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
@@ -738,6 +748,7 @@ describe("attaching a selected range to a chat", () => {
       captureRegion: vi.fn(() => Promise.resolve(png.buffer.slice(0))),
     };
     const bridge = mountOverlay();
+    zoomOut();
     const draw = vi.spyOn(bridge, "drawElement").mockResolvedValue(null);
     select(LITERAL);
     await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
@@ -802,6 +813,7 @@ describe("attaching a selected range to a chat", () => {
       const captureRegion = vi.fn(photograph);
       outside.capture.current = { captureRegion };
       mountOverlay();
+      zoomOut();
       select(LITERAL);
       await userEvent.click(
         await screen.findByRole("button", SEND_TO_CHAT_ONE),

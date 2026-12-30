@@ -196,6 +196,45 @@ async function openSite(
 const openPage = (page: Page, input: PageInput): Promise<OpenPage> =>
   openSite(page, input, {});
 
+/**
+ * The colours at places of an area of the framed view: on the screen, and in a
+ * picture that should be of that area.
+ */
+async function screenAndPicture(
+  page: Page,
+  picture: string | null,
+  area: {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+  },
+  places: Readonly<Record<string, readonly [number, number]>>,
+): Promise<{
+  readonly screen: Record<string, unknown>;
+  readonly picture: Record<string, unknown>;
+}> {
+  const view = await page.locator('iframe[title="drawn"]').boundingBox();
+  if (view === null) throw new Error("no page is framed");
+  const shot = await page.screenshot({
+    scale: "css",
+    clip: { ...area, x: view.x + area.x, y: view.y + area.y },
+  });
+  const screen = await read(
+    page,
+    `data:image/png;base64,${shot.toString("base64")}`,
+    places,
+  );
+  delete screen.size;
+  const inPicture = Object.entries(places).map(
+    ([name, [x, y]]) => [name, [x * SCALE, y * SCALE] as const] as const,
+  );
+  return {
+    screen,
+    picture: await read(page, picture, Object.fromEntries(inPicture)),
+  };
+}
+
 /** A picture's size, and its colour at each named point, as `#rrggbb`. */
 async function read(
   page: Page,
@@ -489,7 +528,7 @@ body{margin:0}section{position:relative;height:600px}div{position:absolute;left:
 <div data-tid="askew" style="left:400.4px;top:900px;width:100px;height:40px;background:#000"><div style="left:50px;top:0;width:1px;height:40px;background:#fff"></div></div>
 </body></html>`;
 
-test("an element of a scrolled page is drawn where it is, sharp, in view or not", async ({
+test("an element of a scrolled page is drawn where it is, sharp, and one out of view not at all", async ({
   page,
 }) => {
   const { frame, draw } = await openPage(page, {
@@ -505,22 +544,14 @@ test("an element of a scrolled page is drawn where it is, sharp, in view or not"
 
   const points = { box: inPicture(100, 30), around: inPicture(-10, -10) };
   const pictureSize = size(200 + 2 * MARGIN, 60 + 2 * MARGIN);
-  // In view, and the two passages out of it on either side.
   expect(await read(page, await draw("second", "div"), points)).toEqual({
     size: pictureSize,
     box: "#00ff00",
     around: "#004400",
   });
-  expect(await read(page, await draw("first", "div"), points)).toEqual({
-    size: pictureSize,
-    box: "#ff0000",
-    around: "#440000",
-  });
-  expect(await read(page, await draw("third", "div"), points)).toEqual({
-    size: pictureSize,
-    box: "#0000ff",
-    around: "#000044",
-  });
+  // The two passages out of view on either side.
+  expect(await draw("first", "div")).toBeNull();
+  expect(await draw("third", "div")).toBeNull();
   // Every pixel across the line is the line's colour or the one behind it.
   const acrossTheLine = await read(
     page,
@@ -559,13 +590,10 @@ test("an element that would come out elsewhere in the picture gets none", async 
   });
   await expect
     .poll(() =>
-      frame.locator('[data-tid="far"]').evaluate((box) => {
-        box.scrollIntoView();
-        return {
-          line: box.previousElementSibling?.getBoundingClientRect().height,
-          fontLoaded: document.fonts.check("16px Uneven"),
-        };
-      }),
+      frame.locator('[data-tid="far"]').evaluate((box) => ({
+        line: box.previousElementSibling?.getBoundingClientRect().height,
+        fontLoaded: document.fonts.check("16px Uneven"),
+      })),
     )
     .toEqual({ line: 17, fontLoaded: true });
 
@@ -575,6 +603,9 @@ test("an element that would come out elsewhere in the picture gets none", async 
   expect(
     await read(page, await draw("top", "div"), { middle: inPicture(100, 20) }),
   ).toMatchObject({ middle: "#ff0000" });
+  await frame.locator('[data-tid="far"]').evaluate((box) => {
+    box.scrollIntoView();
+  });
   expect(await draw("far", "div")).toBeNull();
 });
 
@@ -752,8 +783,6 @@ const REFUSED_ALONE: Record<string, string> = {
   "a number typed wrong": `<input type="number">`,
   "a field a script found wrong": `<input id="v" value="a"><script>v.setCustomValidity("no")</script>`,
   "a canvas that does not fill its box": `<canvas id="k" width="80" height="40" style="width:80px;height:80px;object-fit:contain"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
-  "an element of 1,000px in a view of 420px": styled("height:1000px"),
-  "an element partly to the side": styled("margin-left:500px"),
   "a number an ended animation holds": `<style>@property --n{syntax:"<integer>";inherits:false;initial-value:0}@keyframes up{to{--n:248}}#n{animation:up .1s both;counter-reset:n var(--n)}#n::after{content:counter(n) " orders"}</style><h2><span id="n"></span></h2>`,
   "rows that came in, then scrolled": `<style>@keyframes in{from{translate:0 9px}to{translate:0 0}}.l p{animation:in .1s both}</style><div class="l" style="height:60px;overflow:auto"><p>a<p>b<p>c<p>d</div>`,
   "glass over stripes": `<div style="height:100%;background:repeating-linear-gradient(90deg,#000 0 4px,#fff 4px 8px)"><div style="width:100px;height:60px;backdrop-filter:blur(4px)"></div></div>`,
@@ -784,8 +813,13 @@ const REFUSED_ALONE: Record<string, string> = {
   "a list for what is in a drawing, and for the page": `<style>svg .card,.card{background:red}.card{background:green}</style><div class="card" style="height:40px"></div>`,
   "a canvas with a shadow inside it": `<canvas id="k" width="80" height="40" style="box-shadow:inset 0 0 0 4px red"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
   "a gradient on the root of a page shorter than its view": `<style>:root{background:linear-gradient(red,blue)}</style>words`,
-  "a gradient on a root as high as its view, with the element past it": `<style>:root{height:100%;background:linear-gradient(red,blue)}</style>${styled("margin-top:700px")}x`,
+  "a gradient on a root as high as its view, on a scrolled page": `<style>:root{height:100%;background:linear-gradient(red,blue)}</style>${styled("margin-top:700px")}x`,
   "a ground of the body's, behind a clear root": `<style>:root{background:transparent}body{margin:20px;background:#0a5}</style>words`,
+  "an element below the view": `${styled("margin-top:700px")}x`,
+  "a focused field": `<input id="f">`,
+  // Its file is another than `src`, whose size the copy would not know.
+  "a picture of another density shown at its own size": `<img src="still.png" srcset="yellow.png 2x" style="width:40px;height:40px;object-fit:none">`,
+  "a notes field with its grip": `<textarea></textarea>`,
   "a font that a script added": `<div style="font:30px Extra,serif">x</div><script>new FontFace("Extra","url(figtree.woff2)").load().then((face)=>document.fonts.add(face))</script>`,
   // The image the copy goes into takes the 1x one.
   "an image set of two": `<div style="height:40px;background-image:image-set(url(still.png) 1x, url(yellow.png) 2x)"></div>`,
@@ -825,6 +859,8 @@ const DRAWN_ALONE: Record<string, string> = {
   "a long rule that chooses nothing": `<style id="s"></style><script>s.sheet.insertRule(${longRule("x")})</script>`,
   "rules for links where the page has none": `<style>a:link{color:red}a:visited{color:#000}</style>words`,
   "a canvas with a shadow around it": `<canvas id="k" width="80" height="40" style="box-shadow:0 0 8px red"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
+  "a picture of another density that fills its box": `<img src="still.png" srcset="yellow.png 2x" style="width:40px;height:40px;object-fit:cover">`,
+  "a notes field with no grip": `<textarea style="resize:none"></textarea>`,
   "a clip of its own": `<svg width="0" height="0"><clipPath id="own"><rect width="30" height="80"/></clipPath></svg><div style="${BOX};clip-path:url(#own)"></div>`,
   "a still AVIF": `<img src="still.avif">`,
   "a still WebP": `<img src="still.webp">`,
@@ -835,7 +871,6 @@ const DRAWN_ALONE: Record<string, string> = {
   "a list box with none chosen": `<select multiple size="3"><option>one<option>two</select>`,
   "a grid as the root": `<style>html{display:grid;place-items:center;height:100%}</style>x`,
   "an ended animation that lets go": `<style>@keyframes g{to{opacity:.3}}.g{animation:g 10ms}</style><div class="g" style="${BOX}"></div>`,
-  "an element below the view": `${styled("margin-top:700px")}x`,
   "a canvas a script drew": `<canvas id="k" width="80" height="40"></canvas><script>k.getContext("2d").fillRect(5,5,20,20)</script>`,
   "a file called paint(1)": `<div style="${BOX};background:url('my paint(1).png')"></div>`,
   "a photo of 1 MB": `<img src="1000k.png">`,
@@ -874,6 +909,13 @@ async function haveEnded(frame: FrameLocator): Promise<void> {
     .toBe(true);
 }
 
+/** Scrolls the page until the element stands in the middle of its view. */
+async function scrollToElement(frame: FrameLocator): Promise<void> {
+  await frame.locator('[data-tid="t"]').evaluate((element) => {
+    element.scrollIntoView({ block: "center" });
+  });
+}
+
 /** What a page's markup cannot bring about, done or waited for. */
 const BEFORE_ASKING: Partial<
   Record<string, (frame: FrameLocator) => Promise<void>>
@@ -890,6 +932,9 @@ const BEFORE_ASKING: Partial<
   "an ended animation that holds": haveEnded,
   "a number an ended animation holds": haveEnded,
   // The page reads the class name as 日, so its rule applies.
+  "a focused field": (frame) => frame.locator("#f").focus(),
+  "a gradient on a root as high as its view, on a scrolled page":
+    scrollToElement,
   "a linked sheet in seven-bit letters of another kind": (frame) =>
     expect(frame.locator(".日")).toHaveCSS(
       "background-color",
@@ -1594,6 +1639,20 @@ test("where the page's bars take room, what is fixed to its foot is drawn in pla
 
     const ground = await openPage(shown, { ...WIDE, html: FIXED_GROUND });
     expect(await ground.draw("t", "div")).toBeNull();
+
+    // A notes field is as wide as it is for its bar, which it does not show.
+    const notes = await openPage(shown, {
+      ...WIDE,
+      html: `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:40px"><div data-tid="t" style="width:300px;height:80px"><textarea cols="20" rows="3" style="display:block;resize:none;margin:0;border:0;padding:0;background:#ff0"></textarea></div></body></html>`,
+    });
+    const width = await notes.frame
+      .locator("textarea")
+      .evaluate((field: HTMLTextAreaElement) => field.offsetWidth);
+    expect(
+      await read(shown, await notes.draw("t", "div"), {
+        nearItsEdge: inPicture(width - 4, 10),
+      }),
+    ).toMatchObject({ nearItsEdge: "#ffff00" });
   } finally {
     await browser.close();
   }
@@ -1606,6 +1665,7 @@ const PLACES: Readonly<Record<string, readonly [number, number]>> = {
   third: [100, 100],
   within: [24, 6],
   past: [100, 6],
+  edge: [100, 59],
   corner: [14, 14],
   inside: [40, 42],
 };
@@ -1672,6 +1732,11 @@ const AS_SHOWN: Readonly<
   "a list for a drawing under a class, and a span": [
     `<style>.bar svg path,.bar span{display:block;height:40px;background:#0a5}</style><div class="bar"><span></span></div>`,
     { first: "#00aa55" },
+  ],
+  // Read in an image's own line height, the first row would end above 59px.
+  "rows of three times the root's line height": [
+    `<style>:root{line-height:20px}div>div{height:3rlh;background:#f00}div>div+div{background:#0f0}</style><div></div><div></div>`,
+    { first: "#ff0000", edge: "#ff0000", third: "#00ff00" },
   ],
   "a link in a colour of its own": [
     `<a href="#x" style="display:block;font:40px/40px monospace;color:#d0d">${"&#9608;".repeat(8)}</a>`,
@@ -2020,8 +2085,9 @@ test("a chart is drawn each time it is asked for", async ({ page }) => {
     expect((await rows(page, await draw("t", "div")))[0]).toBe("#00aa55");
 });
 
-test("a chart below the view is drawn", async ({ page }) => {
-  const { draw } = await openChart(page, styled("margin-top:700px"));
+test("a chart far down a scrolled page is drawn", async ({ page }) => {
+  const { frame, draw } = await openChart(page, styled("margin-top:700px"));
+  await scrollToElement(frame);
 
   expect((await rows(page, await draw("t", "div")))[0]).toBe("#00aa55");
 });
@@ -2130,13 +2196,14 @@ const FOOTED = {
   files: {},
 } as const;
 
-test("a footer at the foot of the first view is not drawn over an element below it", async ({
+test("a footer at the foot of the first view is not drawn over an element far down the page", async ({
   page,
 }) => {
-  const { draw } = await openPage(page, {
+  const { frame, draw } = await openPage(page, {
     ...FOOTED,
     html: footed("700px 40px 40px", "bottom:0"),
   });
+  await scrollToElement(frame);
 
   expect(
     await read(page, await draw("t", "div"), {
@@ -2175,7 +2242,7 @@ test("a scrolled page with such a footer over the element gets no picture", asyn
   });
 });
 
-test("the colour of a root as high as its view is under an element past it", async ({
+test("the colour of a root as high as its view is under an element far down the page", async ({
   page,
 }) => {
   const { frame, draw } = await openPage(page, {
@@ -2185,13 +2252,9 @@ test("the colour of a root as high as its view is under an element past it", asy
     size: { width: 600, height: 420 },
     files: {},
   });
+  await scrollToElement(frame);
   const picture = await draw("t", "div");
-  // The screen, scrolled to where the drawing took the page to be.
-  const target = frame.locator('[data-tid="t"]');
-  await target.evaluate((element) => {
-    element.scrollIntoView({ block: "center" });
-  });
-  const box = await target.boundingBox();
+  const box = await frame.locator('[data-tid="t"]').boundingBox();
   if (box === null) throw new Error("the element has no box");
   const screen = await page.screenshot({
     scale: "css",
@@ -2216,4 +2279,226 @@ test("the colour of a root as high as its view is under an element past it", asy
       within: inPicture(100, 60),
     }),
   ).toMatchObject(ground);
+});
+
+/** Scrolls the framed page down to here. */
+async function scrollDownTo(frame: FrameLocator, top: number): Promise<void> {
+  expect(
+    await frame.locator("body").evaluate((_body, wanted) => {
+      window.scrollTo(0, wanted);
+      return window.scrollY;
+    }, top),
+  ).toBe(top);
+}
+
+/** A page with nothing around its body, framed 600 by 420. */
+const openBare = (
+  page: Page,
+  html: string,
+  files: Readonly<Record<string, Served>>,
+): Promise<OpenPage> =>
+  openPage(page, {
+    html: `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0">${html}</body></html>`,
+    kind: "page",
+    limit: "unhurried",
+    size: { width: 600, height: 420 },
+    files,
+  });
+
+test("of an element its page's view cuts off, the picture has the part that shows and no more", async ({
+  page,
+}) => {
+  // A cell of three lines above another row, cut in its second line.
+  const cell = await openBare(
+    page,
+    `<div style="height:600px"></div><table style="margin-left:40px;width:200px;border-collapse:collapse"><tr><td data-tid="t" style="padding:0"><div style="height:40px;background:#f00"></div><div style="height:40px;background:#0f0"></div><div style="height:40px;background:#00f"></div></td></tr><tr><td style="height:40px;padding:0;background:#ff0"></td></tr></table><div style="height:600px"></div>`,
+    {},
+  );
+  await scrollDownTo(cell.frame, 240);
+  expect(
+    await screenAndPicture(
+      page,
+      await cell.draw("t", "td"),
+      { x: 20, y: 340, width: 240, height: 80 },
+      { firstLine: [100, 30], secondLine: [100, 70] },
+    ),
+  ).toEqual({
+    screen: { firstLine: "#ff0000", secondLine: "#00ff00" },
+    picture: {
+      size: size(240, 80),
+      firstLine: "#ff0000",
+      secondLine: "#00ff00",
+    },
+  });
+
+  // A card of 600px in a view of 420px.
+  const card = await openBare(
+    page,
+    `<div style="height:300px"></div><div data-tid="t" style="margin-left:40px;width:200px;height:600px;background:linear-gradient(#f00 300px,#0f0 300px)"></div><div style="height:300px"></div>`,
+    {},
+  );
+  await scrollDownTo(card.frame, 390);
+  expect(
+    await screenAndPicture(
+      page,
+      await card.draw("t", "div"),
+      { x: 20, y: 0, width: 240, height: 420 },
+      { high: [100, 10], low: [100, 400] },
+    ),
+  ).toEqual({
+    screen: { high: "#ff0000", low: "#00ff00" },
+    picture: { size: size(240, 420), high: "#ff0000", low: "#00ff00" },
+  });
+
+  // A card half past the view's side.
+  const side = await openBare(
+    page,
+    `<div data-tid="t" style="margin:40px 0 0 500px;width:200px;height:120px;background:linear-gradient(90deg,#00f 100px,#f0f 100px)"></div>`,
+    {},
+  );
+  expect(
+    await screenAndPicture(
+      page,
+      await side.draw("t", "div"),
+      { x: 480, y: 20, width: 120, height: 160 },
+      { within: [70, 80], atTheEdge: [119, 80] },
+    ),
+  ).toEqual({
+    screen: { within: "#0000ff", atTheEdge: "#0000ff" },
+    picture: {
+      size: size(120, 160),
+      within: "#0000ff",
+      atTheEdge: "#0000ff",
+    },
+  });
+});
+
+test("a header stuck over the picked card is never left out of its picture", async ({
+  page,
+}) => {
+  const { frame, draw } = await openBare(
+    page,
+    `<div style="position:sticky;top:0;height:40px;background:#f00"></div><div style="height:300px"></div><div data-tid="t" style="margin-left:40px;width:200px;height:120px;background:#0a5"></div><div style="height:600px"></div>`,
+    {},
+  );
+  // The card's first 20px are under the header.
+  await scrollDownTo(frame, 320);
+
+  const picture = await draw("t", "div");
+
+  expect(["refused", "#ff0000"]).toContain(
+    picture === null
+      ? "refused"
+      : (await read(page, picture, { top: inPicture(100, 10) })).top,
+  );
+});
+
+test("a bar fixed at the view's foot, with its logo, is drawn over the card it covers", async ({
+  page,
+}) => {
+  const { frame, draw } = await openBare(
+    page,
+    `<div style="height:600px"></div><div data-tid="t" style="margin-left:40px;width:200px;height:120px;background:#0a5"></div><div style="height:600px"></div><div style="position:fixed;bottom:0;left:0;right:0;height:50px;background:#333"><img src="logo.png" style="position:absolute;left:100px;top:10px;width:30px;height:30px"></div>`,
+    { "logo.png": await colourFile(page, "#ff0") },
+  );
+  // The view's foot cuts the card, and the bar covers most of what is left.
+  await scrollDownTo(frame, 250);
+
+  const colours = { card: "#00aa55", bar: "#333333", logo: "#ffff00" };
+  expect(
+    await screenAndPicture(
+      page,
+      await draw("t", "div"),
+      { x: 20, y: 330, width: 240, height: 90 },
+      { card: [100, 30], bar: [30, 60], logo: [95, 60] },
+    ),
+  ).toEqual({
+    screen: colours,
+    picture: { size: size(240, 90), ...colours },
+  });
+});
+
+test("a shadow that an image beside casts into the picture is in it", async ({
+  page,
+}) => {
+  const shadow = "filter:drop-shadow(-60px 0 0 #f00)";
+  const placed =
+    "position:absolute;left:340px;top:140px;width:40px;height:40px";
+  // The image is out of the picture, and its shadow within the card.
+  const casters = {
+    "of the image": `<img src="still.png" style="${placed};${shadow}">`,
+    "of a box around it": `<div style="${shadow}"><img src="still.png" style="${placed}"></div>`,
+  };
+  const found: Record<string, unknown> = {};
+  for (const [name, caster] of Object.entries(casters)) {
+    const { draw } = await openBare(
+      page,
+      `<div data-tid="t" style="position:absolute;left:100px;top:100px;width:200px;height:120px;background:#0a5"></div>${caster}`,
+      { "still.png": await colourFile(page, "#0a5") },
+    );
+    found[name] = await screenAndPicture(
+      page,
+      await draw("t", "div"),
+      { x: 80, y: 80, width: 240, height: 160 },
+      { shadow: [210, 80], card: [70, 80] },
+    );
+  }
+
+  const colours = { shadow: "#ff0000", card: "#00aa55" };
+  const asShown = {
+    screen: colours,
+    picture: { size: size(240, 160), ...colours },
+  };
+  expect(found).toEqual({
+    "of the image": asShown,
+    "of a box around it": asShown,
+  });
+});
+
+test("on a scrolled page, what the page places from its foot gets no picture, and what a box places is drawn", async ({
+  page,
+}) => {
+  const svg = `<svg style="position:absolute;bottom:0;left:40px" width="200" height="60"><rect width="200" height="60" fill="#f00"/></svg>`;
+  const part = `::after{content:"";position:absolute;bottom:0;left:40px;width:200px;height:60px;background:#f00}`;
+  const placers: Readonly<Record<string, { style: string; held: string }>> = {
+    "an svg placed by the page": { style: "", held: svg },
+    "a part of the body placed by the page": { style: `body${part}`, held: "" },
+    "an svg placed by a box": { style: ".box{position:relative}", held: svg },
+    "a part of a box placed by it": {
+      style: `.box{position:relative}.box${part}`,
+      held: "",
+    },
+  };
+  const found: Record<string, unknown> = {};
+  for (const [name, { style, held }] of Object.entries(placers)) {
+    // The card's last 60px are where each of them lies.
+    const { frame, draw } = await openBare(
+      page,
+      `<style>${style}</style><div style="height:300px"></div><div class="box">${held}<div data-tid="t" style="margin-left:40px;width:200px;height:120px;background:#0a5"></div></div><div style="height:440px"></div>`,
+      {},
+    );
+    await scrollDownTo(frame, 100);
+    const picture = await draw("t", "div");
+    found[name] =
+      picture === null
+        ? "refused"
+        : await screenAndPicture(
+            page,
+            picture,
+            { x: 20, y: 180, width: 240, height: 160 },
+            { foot: [100, 110], card: [100, 40] },
+          );
+  }
+
+  const colours = { foot: "#ff0000", card: "#00aa55" };
+  const asShown = {
+    screen: colours,
+    picture: { size: size(240, 160), ...colours },
+  };
+  expect(found).toEqual({
+    "an svg placed by the page": "refused",
+    "a part of the body placed by the page": "refused",
+    "an svg placed by a box": asShown,
+    "a part of a box placed by it": asShown,
+  });
 });

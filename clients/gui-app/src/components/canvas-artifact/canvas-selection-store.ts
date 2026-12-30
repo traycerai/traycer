@@ -38,9 +38,9 @@ interface CanvasSelectionState {
   } | null;
   /**
    * A window screenshot of the selection is being taken. The crop is cut from
-   * the app window itself, so everything the overlay paints over the board
-   * (outline, action bar) would end up in it; while this is set, the overlay
-   * paints none of it.
+   * the app window itself, so everything painted over the board (outline, action
+   * bar, comment pins, others' cursors) would end up in it; while this is set,
+   * none of it is painted.
    */
   readonly capturing: boolean;
   readonly setCapturing: (capturing: boolean) => void;

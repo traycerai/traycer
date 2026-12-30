@@ -72,6 +72,12 @@ function board(): Board {
   };
 }
 
+/** At half size a photograph does not show the element well: its page draws it. */
+function zoomedOut(mounted: Board): Board {
+  mounted.frame.getBoundingClientRect = () => new DOMRect(0, 0, 320, 180);
+  return mounted;
+}
+
 /** What a press on Send to holds, over the board mounted then. */
 function press(mounted: () => Board): CanvasAnnotationCapture {
   return {
@@ -194,7 +200,7 @@ afterEach(() => {
 
 describe("a drawing its page gives", () => {
   it("is the card's picture, up to 2,000 pixels across, with no photograph", async () => {
-    const mounted = board();
+    const mounted = zoomedOut(board());
     const drawing = pngBytesWithHeader(2000, 1500, 64);
     mounted.draw.mockResolvedValue(drawingOf(drawing));
 
@@ -219,7 +225,7 @@ describe("a drawing its page gives", () => {
   ])(
     "gives way to a photograph when it %s",
     async (_name, drawing, decodes) => {
-      const mounted = board();
+      const mounted = zoomedOut(board());
       mounted.draw.mockResolvedValue(drawingOf(drawing));
       const decode = vi.spyOn(globalThis, "createImageBitmap");
       if (decodes > 0) decode.mockRejectedValue(new Error("undecodable"));
@@ -237,7 +243,7 @@ describe("a drawing its page gives", () => {
   );
 });
 
-describe("the photograph, where the page gives no drawing", () => {
+describe("the photograph", () => {
   it("is of the element where its page has it now, not where it was at the press", async () => {
     const mounted = board();
     mounted.elementBox.mockResolvedValue({
@@ -266,6 +272,7 @@ describe("the photograph, where the page gives no drawing", () => {
     "is not taken once %s took the page's place while its drawing was waited for",
     async (replacement) => {
       const shown = pane();
+      zoomedOut(shown.first);
       const drawing = Promise.withResolvers<string | null>();
       shown.first.draw.mockReturnValue(drawing.promise);
       const sending = send(press(shown.mounted));
@@ -322,6 +329,7 @@ describe("a page replaced after its picture was asked for", () => {
   it("drops a drawing that was still being decoded when the page was replaced", async () => {
     vi.useFakeTimers();
     const shown = pane();
+    zoomedOut(shown.first);
     shown.first.draw.mockResolvedValue(
       drawingOf(pngBytesWithHeader(10, 10, 64)),
     );
@@ -349,7 +357,7 @@ describe("storing the picture", () => {
    * its own: a write still under way is joined by any write of the same bytes.
    */
   function drawingBoard(across: number): Board {
-    const mounted = board();
+    const mounted = zoomedOut(board());
     mounted.draw.mockResolvedValue(
       drawingOf(pngBytesWithHeader(across, 10, 64)),
     );
@@ -358,7 +366,7 @@ describe("storing the picture", () => {
 
   it("does not hold the card past the second that began at the press", async () => {
     vi.useFakeTimers();
-    const mounted = board();
+    const mounted = zoomedOut(board());
     mounted.draw.mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -430,7 +438,7 @@ describe("a picture that is not done in a second", () => {
       waitsFor: "a drawing that never comes",
       chromeHidden: false,
       arrange: (mounted: Board) => {
-        mounted.draw.mockReturnValue(never());
+        zoomedOut(mounted).draw.mockReturnValue(never());
       },
     },
     {
@@ -438,7 +446,7 @@ describe("a picture that is not done in a second", () => {
       waitsFor: "a photograph that never settles, after a late refusal",
       chromeHidden: true,
       arrange: (mounted: Board) => {
-        mounted.draw.mockImplementation(
+        zoomedOut(mounted).draw.mockImplementation(
           () =>
             new Promise((resolve) => {
               window.setTimeout(() => resolve(null), 400);

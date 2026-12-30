@@ -33,6 +33,41 @@ export function clipCanvasBox(
     : null;
 }
 
+/** Where the window has what the page's own view shows of `box`, covered or not. */
+function boxInWindow(
+  frame: HTMLIFrameElement,
+  box: CanvasBox,
+): CanvasBox | null {
+  const { clientWidth, clientHeight } = frame;
+  if (clientWidth === 0 || clientHeight === 0) return null;
+  const inPage = clipCanvasBox(box, {
+    x: 0,
+    y: 0,
+    width: clientWidth,
+    height: clientHeight,
+  });
+  if (inPage === null) return null;
+  const bounds = frame.getBoundingClientRect();
+  return transformCanvasBox(inPage, {
+    x: bounds.x,
+    y: bounds.y,
+    scaleX: bounds.width / clientWidth,
+    scaleY: bounds.height / clientHeight,
+  });
+}
+
+/**
+ * An element can have no width or height of its own, as one that only holds
+ * placed boxes. It counts as one pixel there, and would never show otherwise.
+ */
+function atLeastOnePixel(box: CanvasBox): CanvasBox {
+  return {
+    ...box,
+    width: box.width === 0 ? 1 : box.width,
+    height: box.height === 0 ? 1 : box.height,
+  };
+}
+
 /**
  * The window region a screenshot of the selected element covers: the box with
  * some page around it for context, in window coordinates, clipped to what of
@@ -44,37 +79,13 @@ export function canvasSelectionCaptureRect(
   frame: HTMLIFrameElement,
   box: CanvasBox,
 ): CanvasBox | null {
-  const { clientWidth, clientHeight } = frame;
   const shown = shownArea(frame);
-  if (clientWidth === 0 || clientHeight === 0 || shown === null) return null;
-  const bounds = frame.getBoundingClientRect();
+  if (shown === null) return null;
   const shownPart = (part: CanvasBox): CanvasBox | null => {
-    const inPage = clipCanvasBox(part, {
-      x: 0,
-      y: 0,
-      width: clientWidth,
-      height: clientHeight,
-    });
-    return inPage === null
-      ? null
-      : clipCanvasBox(
-          transformCanvasBox(inPage, {
-            x: bounds.x,
-            y: bounds.y,
-            scaleX: bounds.width / clientWidth,
-            scaleY: bounds.height / clientHeight,
-          }),
-          shown,
-        );
+    const inWindow = boxInWindow(frame, part);
+    return inWindow === null ? null : clipCanvasBox(inWindow, shown);
   };
-  // An element can have no width or height of its own, as one that only holds
-  // placed boxes. It counts as one pixel there, and would never show otherwise.
-  const element = {
-    ...box,
-    width: box.width === 0 ? 1 : box.width,
-    height: box.height === 0 ? 1 : box.height,
-  };
-  if (shownPart(element) === null) return null;
+  if (shownPart(atLeastOnePixel(box)) === null) return null;
   const { margin } = CANVAS_PICTURE;
   return shownPart({
     x: box.x - margin,
@@ -82,6 +93,44 @@ export function canvasSelectionCaptureRect(
     width: box.width + 2 * margin,
     height: box.height + 2 * margin,
   });
+}
+
+/** What the round corners of a board and its pane can take, in window pixels. */
+const CORNERS = 8;
+/**
+ * What the app can lay over a board and leaves there for a screenshot: a toolbar,
+ * a toast, and the handles of a board that is selected.
+ */
+const COVERS =
+  '[role="toolbar"], [data-sonner-toast], .react-flow__resize-control';
+
+/**
+ * Whether a screenshot is as good a picture of the element as its page could
+ * draw. It is when the pane shows all that the page's own view shows of the
+ * element, but for the few pixels of a round corner, with none of `COVERS` over
+ * it, and with at least one pixel of the screen for each of the page's.
+ */
+export function canvasSelectionShowsWell(
+  frame: HTMLIFrameElement,
+  box: CanvasBox,
+): boolean {
+  const inWindow = boxInWindow(frame, atLeastOnePixel(box));
+  const shown = shownArea(frame);
+  if (inWindow === null || shown === null) return false;
+  const zoom = frame.getBoundingClientRect().width / frame.clientWidth;
+  const covers = Array.from(document.querySelectorAll(COVERS));
+  return (
+    covers.every(
+      (cover) =>
+        clipCanvasBox(cover.getBoundingClientRect(), inWindow) === null,
+    ) &&
+    // To the hundredth, as a zoom of 1 can come out as a hair less.
+    Math.round(zoom * window.devicePixelRatio * 100) >= 100 &&
+    inWindow.x >= shown.x - CORNERS &&
+    inWindow.y >= shown.y - CORNERS &&
+    inWindow.x + inWindow.width <= shown.x + shown.width + CORNERS &&
+    inWindow.y + inWindow.height <= shown.y + shown.height + CORNERS
+  );
 }
 
 /** Four transparent shields leave only the selected element available to text drag. */

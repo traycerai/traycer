@@ -18,8 +18,17 @@ import {
   captureCanvasRegionWithoutChrome,
 } from "./canvas-annotation-attach";
 import type { CanvasSelectionFrame } from "./canvas-frame-registry";
-import { canvasSelectionCaptureRect } from "./canvas-selection-geometry";
+import {
+  canvasSelectionCaptureRect,
+  canvasSelectionShowsWell,
+} from "./canvas-selection-geometry";
 import { selectedCanvasBox } from "./canvas-selection-refresh";
+
+/**
+ * What a photograph has to show of an element: `well`, all of it that its page
+ * shows and as large, or `some` of it.
+ */
+type Showing = "well" | "some";
 
 /** The two ways to the picture of an element. Either gives none by `null`. */
 export interface CanvasElementPicture {
@@ -27,8 +36,8 @@ export interface CanvasElementPicture {
   readonly isOfShownPage: () => boolean;
   /** Its page draws it, wherever the page is on the screen. */
   readonly draw: () => Promise<ImageBytes | null>;
-  /** Where in the window it can be photographed now. */
-  readonly captureRect: () => Promise<CanvasBox | null>;
+  /** Where in the window it can be photographed now, if it shows so there. */
+  readonly captureRect: (showing: Showing) => Promise<CanvasBox | null>;
 }
 
 export const NO_ELEMENT_PICTURE: CanvasElementPicture = {
@@ -101,9 +110,10 @@ export function canvasElementPicture(
       });
       return drawing === null ? null : drawnPicture(drawing);
     },
-    captureRect: async () => {
+    captureRect: async (showing) => {
       const box = await selectedCanvasBox(bridge, element);
-      return box !== null && isOfShownPage()
+      if (box === null || !isOfShownPage()) return null;
+      return showing === "some" || canvasSelectionShowsWell(frame, box)
         ? canvasSelectionCaptureRect(frame, box)
         : null;
     },
@@ -117,26 +127,25 @@ export interface CanvasAnnotationCapture extends CanvasElementPicture {
 
 /**
  * The element cut from the app window as composited, or `null` where there is
- * nothing to photograph (none of it in view, or no window bridge). The picture
+ * nothing to photograph (it does not show so, or no window bridge). The picture
  * is taken only once the caller's picker has left the screen and with the
  * selection chrome hidden, so neither ends up in the card.
  */
 async function photograph(
   capture: CanvasAnnotationCapture,
+  showing: Showing,
   signal: AbortSignal,
 ): Promise<ImageBytes | null> {
   const bridge = canvasWindowCaptureBridge();
+  const captureRect = () => capture.captureRect(showing);
   // Whether there is anything on screen to photograph is decided now; the
   // rectangle itself is measured again right before the capture.
-  if (
-    bridge === null ||
-    (await untilAborted(capture.captureRect(), signal)) === null
-  )
+  if (bridge === null || (await untilAborted(captureRect(), signal)) === null)
     return null;
   await untilAborted(capture.awaitPickerClosed(), signal);
   const crop = await captureCanvasRegionWithoutChrome(
     bridge,
-    capture.captureRect,
+    captureRect,
     signal,
   );
   return crop === null ? null : new Uint8Array(crop);
@@ -153,11 +162,13 @@ export function pictureDeadline(): AbortSignal {
 }
 
 /**
- * The picture of a send's element, ready to be attached: drawn by its page,
- * which shows all of it wherever it is, and photographed where a drawing cannot
- * show what the person sees, such as a video. It is optional. `null` where
- * neither way gives one, fails, or is done in time, and where another page took
- * the place of the element's meanwhile: the card goes without.
+ * The picture of a send's element, ready to be attached. Where the app can
+ * photograph its window and the element shows well in it, that is the picture:
+ * nothing is truer. Its page draws it otherwise, such as panned away, under a side
+ * panel, zoomed far out, or on a phone. Where the page cannot, as with a video, a
+ * photograph of what does show has to do. It is optional. `null` where no way
+ * gives one, fails, or is done in time, and where another page took the place of
+ * the element's meanwhile: the card goes without.
  */
 export async function takeElementPicture(
   capture: CanvasAnnotationCapture,
@@ -166,8 +177,9 @@ export async function takeElementPicture(
 ): Promise<PreparedImage | null> {
   try {
     const bytes =
+      (await photograph(capture, "well", signal)) ??
       (await untilAborted(capture.draw(), signal)) ??
-      (await photograph(capture, signal));
+      (await photograph(capture, "some", signal));
     if (bytes === null) return null;
     const picture = await createComposerImagePreparationSession().prepare({
       bytes,

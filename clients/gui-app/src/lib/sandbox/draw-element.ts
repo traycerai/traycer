@@ -22,7 +22,9 @@ export interface ElementDrawing {
 /**
  * Draws an element, with the page around it, as the page shows them now, and
  * gives a PNG as a data URL. Where the page is on the screen does not matter:
- * what is drawn is a copy of the page made into an image.
+ * what is drawn is a copy of the page made into an image. It does matter how the
+ * page is scrolled: of an element, what is out of the page's own view is not in
+ * the picture.
  *
  * An image runs no script, loads no file, and has nothing in it scrolled or
  * moving. Files and typed text are written into the copy. What a copy could only
@@ -100,16 +102,17 @@ export async function drawElement(
   const rulesInFiles = new Map<CSSStyleSheet, CSSRule[]>();
   const readFileOf = async (sheet: CSSStyleSheet): Promise<void> => {
     if (!applies(sheet) || readable(sheet) !== null) return;
+    const isReadAsUtf8 =
+      document.characterSet === "UTF-8" &&
+      document.querySelector("link[charset]") === null;
     const file = await fileAt(sheet.href ?? refuse("a sheet of no file"));
     const css = new TextDecoder("utf-8", { fatal: true }).decode(
       await file.arrayBuffer(),
     );
-    const isUtf8 =
-      document.characterSet === "UTF-8" &&
-      !/charset=(?!utf-8)/i.test(file.type) &&
-      !/^@charset (?!"utf-8";)/i.test(css) &&
-      document.querySelector("link[charset]") === null;
-    if (!isUtf8) refuse("a sheet in other letters");
+    const saysOther =
+      /charset=(?!utf-8)/i.test(file.type) ||
+      /^@charset (?!"utf-8";)/i.test(css);
+    if (!isReadAsUtf8 || saysOther) refuse("a sheet in other letters");
     const style = reader.createElement("style");
     style.textContent = css;
     reader.head.append(style);
@@ -129,24 +132,9 @@ export async function drawElement(
   const view = { width: root.clientWidth, height: root.clientHeight };
 
   const box = element.getBoundingClientRect();
-  const fits = (start: number, size: number, room: number): boolean =>
-    start > -1 && start + size < room + 1;
-  if (window.scrollX !== 0 || !fits(box.x, box.width, view.width))
-    refuse("an element out of the page to the side");
-  if (box.height > view.height + 1) refuse("an element taller than the view");
-  /** How far the page is from showing all of it. */
-  const moved = fits(box.y, box.height, view.height)
-    ? 0
-    : Math.max(
-        -window.scrollY,
-        Math.min(
-          root.scrollHeight - view.height - window.scrollY,
-          Math.round(box.y - (view.height - box.height) / 2),
-        ),
-      );
-  const scrollTop = window.scrollY + moved;
+  if (window.scrollX !== 0) refuse("a page scrolled to the side");
   const around = meet(
-    { left: 0, top: moved, right: view.width, bottom: moved + view.height },
+    { left: 0, top: 0, right: view.width, bottom: view.height },
     {
       left: box.x - drawing.margin,
       top: box.y - drawing.margin,
@@ -154,16 +142,14 @@ export async function drawElement(
       bottom: box.y + box.height + drawing.margin,
     },
   );
-  // In whole pixels of that view, so that lines come out as sharp as they are.
+  // In whole pixels, so that lines come out as sharp as they are.
   const picture = {
     left: Math.round(around.left),
-    top: moved + Math.round(around.top - moved),
+    top: Math.round(around.top),
     right: Math.round(around.right),
-    bottom: moved + Math.round(around.bottom - moved),
+    bottom: Math.round(around.bottom),
   };
-  const inView = {
-    left: picture.left,
-    top: picture.top - moved,
+  const size = {
     width: picture.right - picture.left,
     height: picture.bottom - picture.top,
   };
@@ -197,15 +183,31 @@ export async function drawElement(
       checkVisibilityCSS: true,
     }),
   );
-  const inPicture = new Set(
-    visible.filter(
-      (node) =>
-        // The background of these two is that of the whole page.
-        node === root ||
-        node === body ||
-        !isEmpty(meet(around, node.getBoundingClientRect())),
-    ),
+  const withFilter = visible.filter(
+    (node) => getComputedStyle(node).filter !== "none",
   );
+  /** What a filter makes of a box, such as a shadow, can be this far from it. */
+  const REACH = 100;
+  const isInPicture = (node: Element): boolean => {
+    const { left, top, right, bottom } = node.getBoundingClientRect();
+    const reach = withFilter.some((around) => around.contains(node))
+      ? REACH
+      : 0;
+    return !isEmpty(
+      meet(around, {
+        left: left - reach,
+        top: top - reach,
+        right: right + reach,
+        bottom: bottom + reach,
+      }),
+    );
+  };
+  // The background of the first two is that of the whole page.
+  const inPicture = new Set<Element>([
+    root,
+    body,
+    ...visible.filter(isInPicture),
+  ]);
 
   // The copy, in a document like the one that the image will be, which loads and
   // runs nothing. The page's elements are in it as they are on the page, with
@@ -327,21 +329,30 @@ export async function drawElement(
   /** Can be held at an edge of the view, where the copy would not have it. */
   const isStuck = (node: Element): boolean => {
     const { position, bottom } = getComputedStyle(node);
-    return position === "sticky" && (scrollTop !== 0 || bottom !== "auto");
+    return position === "sticky" && (window.scrollY !== 0 || bottom !== "auto");
   };
-  /** By the height of the page's view, for which its moved copy has its own. */
+  /**
+   * By the height of the page's view, for which its moved copy has its own. Of a
+   * part, such as `::after`, no script is told whether it is.
+   */
   const isPlacedByView = (node: Element): boolean => {
-    if (!(node instanceof HTMLElement) || node.offsetParent !== body)
-      return false;
+    if (window.scrollY === 0) return false;
+    const isStatic = (box: Element): boolean =>
+      getComputedStyle(box).position === "static";
+    const isOnPage = (box: Element | null): boolean =>
+      box === null || (isStatic(box) && isOnPage(box.parentElement));
+    const isPartPlaced = ["::before", "::after"].some((part) => {
+      const { content, position } = getComputedStyle(node, part);
+      return content !== "none" && position === "absolute";
+    });
+    if (isPartPlaced && isOnPage(node)) return true;
     const said = node.computedStyleMap();
     const byHeight = ["top", "height", "min-height", "max-height"];
     return (
-      scrollTop !== 0 &&
-      own.position === "static" &&
-      getComputedStyle(body).position === "static" &&
       String(said.get("position")) === "absolute" &&
       (String(said.get("bottom")) !== "auto" ||
-        byHeight.some((name) => String(said.get(name)).includes("%")))
+        byHeight.some((name) => String(said.get(name)).includes("%"))) &&
+      isOnPage(node.parentElement)
     );
   };
   /** In the browser's own colour, which no script is told for one followed. */
@@ -350,6 +361,13 @@ export async function drawElement(
     ["rgb(0, 0, 238)", "rgb(158, 158, 255)"].includes(
       getComputedStyle(node).color,
     );
+  /** Shows a ring, or a grip to make it larger, which an image does not have. */
+  const isHandled = (node: Element): boolean => {
+    const { resize, overflow } = getComputedStyle(node);
+    return (
+      node.matches(":focus") || (resize !== "none" && overflow !== "visible")
+    );
+  };
   /** Says something that no attribute does. */
   const isOddField = (node: Element): boolean =>
     node instanceof HTMLSelectElement
@@ -380,6 +398,7 @@ export async function drawElement(
     isScrolled(node) ||
     isStuck(node) ||
     isPlacedByView(node) ||
+    isHandled(node) ||
     isOddField(node);
   /** WebGL reads empty, and another site's pixels not at all. */
   const checkReadsWell = (canvas: HTMLCanvasElement): void => {
@@ -413,7 +432,12 @@ export async function drawElement(
     const isShown = inPicture.has(node);
     if (isShown && !isHere) refuse("a picture that is not there");
     // Its file can be of another size than it counts as, or not be here.
-    if (!isHere || node.currentSrc !== node.src) keepBox(node);
+    if (!isHere || node.currentSrc !== node.src) {
+      const { objectFit } = getComputedStyle(node);
+      if (isShown && /none|scale-down/.test(objectFit))
+        refuse("a picture of another density");
+      keepBox(node);
+    }
     for (const name of ["srcset", "sizes", "loading"])
       copy.removeAttribute(name);
     copy.setAttribute("decoding", "sync");
@@ -493,6 +517,8 @@ export async function drawElement(
     // An image shows bars where a list has none.
     if (
       node instanceof HTMLElement &&
+      // A notes field is as wide as it is for its bars, shown or not.
+      !(node instanceof HTMLTextAreaElement) &&
       getComputedStyle(node).overflow !== "visible" &&
       !hasBars(node)
     )
@@ -753,7 +779,7 @@ export async function drawElement(
     // As important ones in a layer, they go before all that the page has.
     helpers.textContent = `@namespace html "http://www.w3.org/1999/xhtml";
 @layer traycer{:root,:root>foreignObject{all:initial!important;direction:ltr!important;display:block!important;overflow:visible!important}
-:root{width:100%!important;height:100%!important;font-size:${fontSize}!important;color-scheme:${colorScheme}!important}
+:root{width:100%!important;height:100%!important;font-size:${fontSize}!important;line-height:${lineHeight}!important;color-scheme:${colorScheme}!important}
 :root>foreignObject{width:${view.width}px!important;height:${view.height}px!important}
 html|a[href]{text-decoration:underline}
 ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
@@ -761,7 +787,7 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
 
   // The page itself.
 
-  const { fontSize, backgroundColor } = own;
+  const { fontSize, lineHeight, backgroundColor } = own;
   const isDark =
     own.colorScheme.includes("dark") &&
     (!own.colorScheme.includes("light") ||
@@ -782,8 +808,8 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
       overflow: "visible",
     });
     if (own.overflowY === "visible") setStyles(body, { overflow: "visible" });
-    if (scrollTop !== 0)
-      setStyles(root, { position: "relative", top: `${-scrollTop}px` });
+    if (window.scrollY !== 0)
+      setStyles(root, { position: "relative", top: `${-window.scrollY}px` });
   };
 
   // The image.
@@ -801,7 +827,8 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
     drawn.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(markup)}`;
     await drawn.decode();
     drawing.signal.throwIfAborted();
-    const { left, top, width, height } = inView;
+    const { left, top } = picture;
+    const { width, height } = size;
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(width * scale));
     canvas.height = Math.max(1, Math.round(height * scale));
@@ -869,7 +896,7 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
   await checkBox();
   const background =
     colorScheme === drawing.colorScheme ? drawing.backdrop : "Canvas";
-  const longest = Math.max(inView.width, inView.height);
+  const longest = Math.max(size.width, size.height);
   const canvas = await paint(
     `:root{background:${background}!important}:root>foreignObject{background:${backgroundColor}!important}`,
     Math.min(drawing.scale, drawing.longestEdge / longest),

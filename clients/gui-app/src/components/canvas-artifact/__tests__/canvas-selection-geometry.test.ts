@@ -1,8 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import {
   canvasSelectionCaptureRect,
   canvasSelectionShields,
+  canvasSelectionShowsWell,
   clipCanvasBox,
   transformCanvasBox,
 } from "../canvas-selection-geometry";
@@ -445,5 +446,159 @@ describe("canvasSelectionShields", () => {
         VIEWPORT_HEIGHT,
       ),
     ).toEqual([{ x: 0, y: 0, width: VIEWPORT_WIDTH, height: VIEWPORT_HEIGHT }]);
+  });
+});
+
+describe("canvasSelectionShowsWell", () => {
+  afterEach(() => {
+    document.body.replaceChildren();
+    vi.unstubAllGlobals();
+  });
+
+  const PANE = { x: 100, y: 100, width: 600, height: 400 };
+
+  it.each([
+    { zoom: 1, pixelsToOne: 1, well: true },
+    { zoom: 0.99, pixelsToOne: 1, well: false },
+    { zoom: 0.99, pixelsToOne: 2, well: true },
+    // A zoom of 1 can come out as a hair less.
+    { zoom: 0.99999, pixelsToOne: 1, well: true },
+    { zoom: 0.5, pixelsToOne: 2, well: true },
+    { zoom: 0.49, pixelsToOne: 2, well: false },
+  ])(
+    "is $well at a zoom of $zoom on a screen of $pixelsToOne pixels to one",
+    ({ zoom, pixelsToOne, well }) => {
+      vi.stubGlobal("devicePixelRatio", pixelsToOne);
+      const pane = clippingBoxAt(document.body, PANE);
+      const { frame } = boardAt(
+        pane,
+        { x: 100, y: 100, width: 400 * zoom, height: 300 * zoom },
+        { width: 400, height: 300 },
+      );
+
+      expect(
+        canvasSelectionShowsWell(frame, {
+          x: 20,
+          y: 20,
+          width: 100,
+          height: 50,
+        }),
+      ).toBe(well);
+    },
+  );
+
+  // A board that reaches 100px past the pane on every side, and an element of
+  // it that reaches so many pixels past one side of the pane.
+  it.each(
+    [8, 9].flatMap((past) => [
+      { side: "left", past, x: 100 - past, y: 200 },
+      { side: "right", past, x: 600 + past, y: 200 },
+      { side: "top", past, x: 200, y: 100 - past },
+      { side: "bottom", past, x: 200, y: 450 + past },
+    ]),
+  )(
+    "with $past window pixels of the element past the pane's $side",
+    ({ past, x, y }) => {
+      const pane = clippingBoxAt(document.body, PANE);
+      const frame = frameAt(pane, { x: 0, y: 0, width: 800, height: 600 });
+
+      expect(
+        canvasSelectionShowsWell(frame, { x, y, width: 100, height: 50 }),
+      ).toBe(past === 8);
+    },
+  );
+
+  it("asks only for what the page's own view shows of the element", () => {
+    const pane = clippingBoxAt(document.body, PANE);
+    const frame = frameAt(pane, { x: 200, y: 200, width: 300, height: 200 });
+
+    expect(
+      canvasSelectionShowsWell(frame, {
+        x: 250,
+        y: 150,
+        width: 2000,
+        height: 2000,
+      }),
+    ).toBe(true);
+  });
+
+  // At the corner of the board itself, where its rounded corner cuts.
+  it.each([
+    { radius: 12, well: true },
+    { radius: 40, well: false },
+  ])("is $well in a board's corner of $radius pixels", ({ radius, well }) => {
+    const pane = clippingBoxAt(document.body, PANE);
+    const { board, frame } = boardAt(
+      pane,
+      { x: 200, y: 200, width: 300, height: 200 },
+      { width: 300, height: 200 },
+    );
+    board.style.borderTopLeftRadius = `${radius}px`;
+
+    expect(
+      canvasSelectionShowsWell(frame, {
+        x: 0,
+        y: 0,
+        width: 100,
+        height: 50,
+      }),
+    ).toBe(well);
+  });
+
+  it.each([
+    {
+      where: "over it",
+      rect: { x: 250, y: 240, width: 60, height: 20 },
+      well: false,
+    },
+    {
+      where: "beside it",
+      rect: { x: 250, y: 270, width: 60, height: 20 },
+      well: true,
+    },
+  ])("is $well with a toolbar of the app $where", ({ rect, well }) => {
+    const pane = clippingBoxAt(document.body, PANE);
+    const frame = frameAt(pane, { x: 200, y: 200, width: 300, height: 200 });
+    boxAt(document.body, "div", rect).setAttribute("role", "toolbar");
+
+    // The element is 200 to 300 across and 220 to 270 down the window.
+    expect(
+      canvasSelectionShowsWell(frame, {
+        x: 0,
+        y: 20,
+        width: 100,
+        height: 50,
+      }),
+    ).toBe(well);
+  });
+
+  it.each([
+    {
+      cover: "a toast",
+      attribute: "data-sonner-toast",
+      value: "",
+      rect: { x: 250, y: 240, width: 60, height: 20 },
+    },
+    // Centred on the element's corner, so only a quarter of it is over it.
+    {
+      cover: "a selected board's handle",
+      attribute: "class",
+      value: "react-flow__resize-control",
+      rect: { x: 196, y: 216, width: 8, height: 8 },
+    },
+  ])("is not well with $cover over it", ({ attribute, value, rect }) => {
+    const pane = clippingBoxAt(document.body, PANE);
+    const frame = frameAt(pane, { x: 200, y: 200, width: 300, height: 200 });
+    boxAt(document.body, "div", rect).setAttribute(attribute, value);
+
+    // The element is 200 to 300 across and 220 to 270 down the window.
+    expect(
+      canvasSelectionShowsWell(frame, {
+        x: 0,
+        y: 20,
+        width: 100,
+        height: 50,
+      }),
+    ).toBe(false);
   });
 });

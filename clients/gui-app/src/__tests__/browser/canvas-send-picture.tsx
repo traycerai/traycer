@@ -1,11 +1,13 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type { EpicReadArtifactObjectRequest } from "@traycer/protocol/host/epic/artifact-objects";
+import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type {
   SandboxArtifactBridge,
@@ -39,6 +41,7 @@ import {
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
+import { Toaster } from "@/components/ui/sonner";
 import { useLandingImageFetcher } from "@/hooks/composer/use-landing-image-fetcher";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
@@ -78,13 +81,17 @@ const pathOf = (name: string): string => `boards/${name}.html`;
  * With `?undrawable`, the first board's element holds a video, which no drawing
  * of a page can show: its picture can only be a photograph.
  */
-const isUndrawable = new URLSearchParams(window.location.search).has(
-  "undrawable",
-);
+const query = new URLSearchParams(window.location.search);
+const isUndrawable = query.has("undrawable");
+/** With `?commented`, the first board's element has a comment already. */
+const isCommented = query.has("commented");
+/** With `?whole`, the boards have round corners, as some devices' do. */
+const boardRadius = query.has("whole") ? 24 : 0;
 
 function boardHtml({ name, colour }: (typeof BOARDS)[number]): string {
   const video = isUndrawable && name === "first" ? "<video></video>" : "";
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #fff;background:${colour}}video{position:absolute;right:16px;bottom:16px;width:40px;height:30px}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles${video}</section><footer>${name}</footer></body></html>`;
+  const tid = isCommented && name === "first" ? ` data-tid="profiles"` : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #fff;background:${colour}}video{position:absolute;right:16px;bottom:16px;width:40px;height:30px}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section${tid} aria-label="Profiles">Profiles${video}</section><footer>${name}</footer></body></html>`;
 }
 
 interface ServedFile {
@@ -99,6 +106,8 @@ interface Capture {
 interface SendProbe {
   /** Answers one request for a mounted board file, as a native handler would. */
   readonly serve: (url: string) => Promise<ServedFile>;
+  /** Raises a toast at the top of the window, which stays. */
+  readonly raiseToast: () => void;
   /** Every picture the app has asked the window for. */
   readonly captures: () => readonly Capture[];
   /** The cards in the bot's message box, and the board each is about. */
@@ -153,6 +162,7 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
         y: 0,
         w: 960,
         h: 860,
+        radius: boardRadius,
         title: board.name,
         page: "page",
         pos: String(index),
@@ -197,6 +207,22 @@ epicHandle.store.setState({
     },
   },
 });
+const EARLIER_COMMENT: CommentThreadWire = {
+  threadId: "earlier",
+  resolved: false,
+  createdAt: 1,
+  comments: [],
+  data: {
+    createdByUserId: "user-1",
+    anchorKind: "element",
+    artboard: pathOf("first"),
+    elementId: "profiles",
+  },
+};
+if (isCommented)
+  epicHandle.store.setState({
+    commentThreads: { byArtifactId: { [ARTIFACT_ID]: [EARLIER_COMMENT] } },
+  });
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createCommentThread": { major: 1, minor: 3 },
 });
@@ -369,6 +395,9 @@ Object.assign(window, {
 });
 probeWindow.__sendProbe = {
   serve: (url) => artifactBridge.serve(url),
+  raiseToast: () => {
+    toast("Copied", { position: "top-center", duration: Infinity });
+  },
   captures: () => captures,
   cards: () =>
     (
@@ -436,6 +465,7 @@ export function CanvasSendPictureFixture(): ReactNode {
       >
         <ComposerCards />
       </aside>
+      <Toaster />
       <div
         data-fixture-pane
         className="absolute overflow-hidden"

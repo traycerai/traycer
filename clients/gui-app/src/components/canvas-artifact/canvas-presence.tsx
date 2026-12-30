@@ -7,6 +7,7 @@ import type {
   CanvasRemoteCursor,
 } from "./canvas-layout-store";
 import { cn } from "@/lib/utils";
+import { useCanvasSelectionStore } from "./canvas-selection-store";
 import { CANVAS_UNSTRETCH_CLASS } from "./canvas-wheel";
 
 /**
@@ -62,10 +63,14 @@ export function CanvasCursors({
     store.getSnapshot,
     store.getSnapshot,
   );
+  const capturing = useCanvasSelectionStore((state) => state.capturing);
   return (
     <div
       // Clips only where the stage cannot; see `CanvasCommentPointPins`.
-      className="pointer-events-none absolute inset-0 overflow-hidden supports-[overflow:clip]:overflow-visible"
+      className={cn(
+        "pointer-events-none absolute inset-0 overflow-hidden supports-[overflow:clip]:overflow-visible",
+        capturing && "invisible",
+      )}
       aria-hidden="true"
     >
       {cursors.map((cursor) => (
