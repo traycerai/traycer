@@ -2,7 +2,7 @@ import {
   addOpeningPart,
   isOpeningFallback,
   openingRows,
-  type OpeningPart,
+  type OpeningPositions,
   type PublishedRow,
 } from "./opening-positions";
 import { RecordColumn } from "./turn-slots";
@@ -333,8 +333,8 @@ function placementRevisions(
 function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
   const placement = placementRevisions(window, publication);
   const { epoch, unchecked, hasPreview } = placement;
-  const rows = window.openingParts
-    ? openingRows(window.openingParts, publication, window.rowCount)
+  const rows = window.opening
+    ? openingRows(window.opening, publication)
     : placedRows(window, publication, placement);
   return {
     rows,
@@ -1051,7 +1051,7 @@ export interface TranscriptWindow {
   readonly turnLayout?: TurnLayout;
   /** Coordinates for record placement, independent of the delta gap detector. */
   readonly recordGeneration?: number | undefined;
-  readonly openingParts?: readonly OpeningPart[] | undefined;
+  readonly opening?: OpeningPositions | undefined;
   readonly recordParts?:
     | readonly { readonly from: number; readonly revision: number }[]
     | undefined;
@@ -4410,15 +4410,21 @@ function recordBaseline(input: SnapshotInput, window: TranscriptWindow) {
   if (input.recordIndexRevision === undefined || input.indexRevision !== null)
     return {};
   const suffix = input.indexSuffix;
-  let openingParts: readonly OpeningPart[] | undefined;
-  if (window.openingParts || window.turnLayout?.hasPreview) {
-    openingParts =
+  let opening: OpeningPositions | undefined;
+  if (window.turnLayout && (window.opening || window.turnLayout.hasPreview)) {
+    const parts =
       suffix?.base === null
         ? addOpeningPart([], suffix, suffix.indexRevision)
         : [];
+    // Use the very seats the list was drawing, including any moves
+    // learned during the last, possibly unfinished, rebuild.
+    const fallback = window.turnLayout.rows.filter(
+      (row) => row.at < input.rowCount,
+    );
+    opening = { parts, fallback };
   }
   return {
-    openingParts,
+    opening,
     recordGeneration: input.recordGeneration,
     recordParts: undefined,
     indexRevision: input.recordIndexRevision,
@@ -5675,12 +5681,13 @@ function extendOpening(
   window: TranscriptWindow,
   chunk: Parameters<typeof applySkeletonChunk>[1],
 ) {
-  if (!window.openingParts || chunk.isFinal) return undefined;
-  return addOpeningPart(
-    window.openingParts,
+  if (!window.opening || chunk.isFinal) return undefined;
+  const parts = addOpeningPart(
+    window.opening.parts,
     chunk,
     chunk.recordIndexRevision ?? window.indexRevision,
   );
+  return { ...window.opening, parts };
 }
 
 function seatSkeletonChunk(
@@ -5749,7 +5756,7 @@ function seatSkeletonChunk(
   if (window.turns)
     return finishIndexTransition(window, {
       ...next,
-      openingParts: extendOpening(window, incoming),
+      opening: extendOpening(window, incoming),
       recordParts: recordParts(window, incoming),
     });
   const toOrdinal = chunk.fromOrdinal + chunk.entries.length;

@@ -305,6 +305,12 @@ export function createTurnSession(
     if (reconnect) return;
     reconnect = true;
     reads.reset();
+    // Keep the last picture until the new stream supplies its own count.
+    // A live send may already be past the previous index's end.
+    if (window.opening && window.turnLayout) {
+      const positions = { fallback: window.turnLayout.rows, parts: [] };
+      return apply({ ...window, opening: positions }, { kind: "reconnect" });
+    }
     return apply(window, { kind: "reconnect" });
   }
   return {

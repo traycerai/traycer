@@ -699,9 +699,14 @@ describe("rows further up, before the first snapshot", () => {
           check(next);
         },
       );
-      it.each([true, false])(
-        "keeps a tagged row on a cut until its new position arrives (replacement $0)",
-        (replacement) => {
+      it.each([
+        { replacement: true, cuts: 1 },
+        { replacement: false, cuts: 1 },
+        { replacement: true, cuts: 3 },
+        { replacement: false, cuts: 3 },
+      ])(
+        "keeps each moved row across $cuts cuts (replacement $replacement)",
+        ({ replacement, cuts }) => {
           const live = stream.callbacks.onRecordFrame;
           if (!live) throw new Error("Missing callback");
           const skeleton = [...ROWS.skeleton];
@@ -792,15 +797,44 @@ describe("rows further up, before the first snapshot", () => {
           const moved = replacement ? ["new-10", ...old] : old;
           part(2, 11, 13);
           check(moved);
+          // A reconnect proves nothing about the order. Both a tagged
+          // replacement and the preview it displaced must keep their seats.
+          for (let cut = 1; cut < cuts; cut++) {
+            stream.callbacks.onConnectionStatus(
+              "reconnecting",
+              null,
+              null,
+              null,
+            );
+            check(moved);
+            stream.callbacks.onConnectionStatus("open", null, null, null);
+            live({
+              ...next,
+              snapshot: {
+                ...next.snapshot,
+                turns: turns.slice(0, 2),
+                transcriptEpoch: 2,
+                rowCount: 41,
+                tail: { ...next.snapshot.tail, fromOrdinal: 39 },
+                indexSuffix: undefined,
+                openingRows: undefined,
+              },
+            });
+            check(moved);
+            part(2, 0, 9);
+            check(moved);
+            part(2, 9, 13);
+            check(moved);
+          }
           part(2, 13, 41);
           check(moved);
         },
       );
       // Each operation runs first, second and third between four chunks.
       // The seeded boundaries vary how much of the old index is covered.
-      it.each(["usd", "uds", "sud", "sdu", "dus", "dsu"])(
-        "interleaves a user send, steer and deletion during the prefix (%s)",
-        (order) => {
+      it.each(openingTrials())(
+        "keeps every row in order during $order with cuts at $cuts",
+        ({ order, cuts, seed: initialSeed }) => {
           const emit = stream.callbacks.onRecordFrame;
           if (!emit) throw new Error("Missing callback");
           const full = indexOf(ADDRESS, {
@@ -849,19 +883,52 @@ describe("rows further up, before the first snapshot", () => {
             start = end;
             check();
           }
-          let seed = order.charCodeAt(0) * 31 + order.charCodeAt(1);
+          let seed = initialSeed;
           let ordinal = 40;
+          const turns = [...tail.snapshot.turns];
+          const appended = [...tail.snapshot.tail.messages];
+          const restart = () => {
+            stream.callbacks.onConnectionStatus(
+              "reconnecting",
+              null,
+              null,
+              null,
+            );
+            check();
+            stream.callbacks.onConnectionStatus("open", null, null, null);
+            check();
+            emit({
+              ...tail,
+              snapshot: {
+                ...tail.snapshot,
+                recordIndexRevision: revision,
+                indexSuffix: undefined,
+                rowCount: ordinal,
+                turns: [...turns],
+                tail: {
+                  ...tail.snapshot.tail,
+                  messages: [...appended],
+                  rowIds: expected.slice(expected.indexOf(TEXT[0])),
+                  recordTags: tags(appended.map((m) => m.messageId)),
+                },
+              },
+            });
+            start = 0;
+            check();
+          };
           for (const action of order) {
             seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-            part(start === 0 ? 9 : start + 1 + (seed % 12));
+            part(start + 1 + (seed % 7));
             const { messages, rows, turnId } = openingChange(action);
             const ids = messages.map((m) => m.messageId);
+            const recordTags = tags(ids);
+            if (action === "e") recordTags.messages["message-10"] = "edited-10";
             const placement = {
               epoch: 1,
               indexRevision: ++revision,
               rows: rows.map((rowId) => ({
                 rowId,
-                ordinal: ordinal++,
+                ordinal: action === "e" ? 10 : ordinal++,
                 hidden: false,
                 context: {},
               })),
@@ -880,23 +947,32 @@ describe("rows further up, before the first snapshot", () => {
                   order: ids.map((id) => ({
                     kind: "message",
                     id,
-                    tag: "tag-" + id,
+                    tag: recordTags.messages[id],
                   })),
                 },
               ],
-              bodies: { messages, events: [], recordTags: tags(ids) },
+              bodies: { messages, events: [], recordTags },
             });
             if (frame.kind !== "turn") throw new Error("Expected turn");
             emit(frame);
             if (action === "d") {
               expected.splice(1, 1);
               records.splice(1, 1);
+            } else if (action === "e") {
+              expect(
+                session().messages.find((m) => m.messageId === "message-10")
+                  ?.timestamp,
+              ).toBe(2026);
+            } else {
+              expected.push(...rows);
+              records.push(...ids);
+              turns.push(...frame.turns);
+              appended.push(...frame.bodies.messages);
             }
-            expected.push(...rows);
-            records.push(...ids);
             check();
+            if (cuts.includes(action)) restart();
           }
-          part(40);
+          if (order.length === 3) part(40);
         },
       );
       function replace(shrink: boolean, delayed: boolean, move: boolean) {
@@ -1281,7 +1357,43 @@ it("shows credits in the opening text before the snapshot", () => {
   expect(selectProviderUsage(session())).toBeUndefined();
 });
 
+// Fixed permutations exercise all send/steer/delete orderings. The other
+// trials shuffle those with an edit and retry, restarting after 0–4 parts.
+function openingTrials() {
+  const trials = ["usd", "uds", "sud", "sdu", "dus", "dsu"].map((order, i) => ({
+    order,
+    cuts: "",
+    seed: i + 1,
+  }));
+  let seed = 9279;
+  function pick(size: number) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor((seed * size) / 4294967296);
+  }
+  function shuffle() {
+    const actions = [..."usder"];
+    let order = "";
+    while (actions.length) order += actions.splice(pick(actions.length), 1)[0];
+    return order;
+  }
+  for (let i = 0; i < 24; i++)
+    trials.push({ order: shuffle(), cuts: shuffle().slice(0, pick(5)), seed });
+  return trials;
+}
+
 function openingChange(action: string) {
+  if (action === "e")
+    return {
+      messages: [userMessage("message-10", 2026)],
+      rows: ["message-10"],
+      turnId: "m/message-10",
+    };
+  if (action === "r")
+    return {
+      messages: [userMessage("retry", 42)],
+      rows: ["retry"],
+      turnId: "m/retry",
+    };
   if (action === "d") return { messages: [], rows: [], turnId: "m/message-11" };
   if (action === "u")
     return {

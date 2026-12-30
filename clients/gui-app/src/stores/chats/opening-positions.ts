@@ -16,6 +16,12 @@ export interface OpeningPart {
   readonly positions: ReadonlyMap<string, number>;
 }
 
+export interface OpeningPositions {
+  readonly parts: readonly OpeningPart[];
+  /** Last visible positions at the cut. Never used to prove placement. */
+  readonly fallback: readonly PublishedRow[];
+}
+
 // Only the new part needs indexing. A snapshot's suffix and individual
 // chunks can describe different cuts of the same index.
 export function addOpeningPart(
@@ -63,29 +69,29 @@ export function isOpeningFallback(
 // Choose a single body per position without discarding any preview body.
 // A later part can still name a displaced body at a different position.
 export function openingRows(
-  parts: readonly OpeningPart[],
+  { parts, fallback: previous }: OpeningPositions,
   publication: TurnPublication,
-  rowCount: number,
 ): PublishedRow[] {
   const seats = new Map<number, PublishedRow>();
-  const fallback: PublishedRow[] = [];
+  const eligible = new Map<string, string>();
   for (const [turnId, { manifest }] of publication.published) {
     const preview = isOpeningFallback(publication, turnId);
     for (const { rowId, ordinal, hidden } of manifest.placement.rows) {
       if (ordinal === null) continue;
       const named = namedPosition(parts, rowId);
-      const at = named ?? ordinal;
-      if (named === null && preview && at >= rowCount) continue;
       if (named !== null) {
-        seats.set(at, { turnId, rowId, ordinal: named, at, hidden });
+        seats.set(named, { turnId, rowId, ordinal: named, at: named, hidden });
       } else if (preview) {
-        fallback.push({ turnId, rowId, ordinal: null, at, hidden });
-      } else if (!covering(parts, at)) {
+        eligible.set(rowId, turnId);
+      } else if (!covering(parts, ordinal)) {
         // A tagged tail or range can arrive before its index chunk.
-        seats.set(at, { turnId, rowId, ordinal, at, hidden });
+        seats.set(ordinal, { turnId, rowId, ordinal, at: ordinal, hidden });
       }
     }
   }
-  for (const row of fallback) if (!seats.has(row.at)) seats.set(row.at, row);
+  for (const row of previous) {
+    if (eligible.get(row.rowId) === row.turnId && !seats.has(row.at))
+      seats.set(row.at, { ...row, ordinal: null });
+  }
   return [...seats.values()].sort((a, b) => a.at - b.at);
 }

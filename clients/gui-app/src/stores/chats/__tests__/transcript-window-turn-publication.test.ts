@@ -161,6 +161,13 @@ describe("manifest window", () => {
           tagged(turnMessage(id, id), taggedBefore ? "previous-" + id : ""),
         );
       });
+      const fallback = old.map((rowId, at) => ({
+        rowId,
+        at,
+        turnId: "t/" + rowId,
+        ordinal: null,
+        hidden: false,
+      }));
       const available = new Set(old);
       const late: { id: string; at: number }[] = [];
       const index = new Map<number, { revision: number; id: string }>();
@@ -173,9 +180,8 @@ describe("manifest window", () => {
           return placed.has(id) ? [] : [[at, id]];
         });
         const actual = openingRows(
-          parts,
+          { parts, fallback },
           { ...publish(...bodies), frozen },
-          old.length,
         );
         expect(actual.map((row) => [row.at, row.rowId])).toEqual(expected);
       }
