@@ -429,10 +429,10 @@ type TestWriteRequestEvidence =
 
 const successfulPoolWriteHandlers: MockHandlerMap<HostRpcRegistry> = {
   "epic.updateTitle": () => ({ updated: true }),
-  "epic.renameArtifact": () => ({ updated: true }),
-  "epic.updateArtifactStatus": () => ({ updated: true }),
-  "epic.reparentArtifact": () => ({ updated: true }),
-  "epic.deleteArtifact": () => ({ deleted: true }),
+  "epic.renameArtifact": () => ({ updated: true, committedSeq: null }),
+  "epic.updateArtifactStatus": () => ({ updated: true, committedSeq: null }),
+  "epic.reparentArtifact": () => ({ updated: true, committedSeq: null }),
+  "epic.deleteArtifact": () => ({ deleted: true, committedSeq: null }),
 };
 
 function safeRequeueTitleWriteHandlers(

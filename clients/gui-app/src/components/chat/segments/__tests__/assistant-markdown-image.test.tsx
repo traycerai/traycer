@@ -203,6 +203,62 @@ afterEach(() => {
 });
 
 describe("AssistantMarkdownImage source classification matrix", () => {
+  it("renders the saved reply picture alongside an HTTPS image", () => {
+    const src = "file:///workspace/plot%20here.png";
+    blobSrcState.value = {
+      status: "ready",
+      src: "blob:http://localhost/plot",
+      mediaType: "image/png",
+    };
+    const context = {
+      ...BASE_CONTEXT,
+      resolutions: [
+        resolution(
+          resolvedEntry(src, { canonicalSource: "/workspace/plot here.png" }),
+          "reply",
+        ),
+      ],
+    };
+    renderImage({ src, alt: "plot", context });
+    expect(screen.getByRole("img", { name: "plot" }).getAttribute("src")).toBe(
+      "blob:http://localhost/plot",
+    );
+    const remote = "https://example.org/chart.png";
+    renderImage({ src: remote, alt: "remote", context });
+    expect(
+      screen.getByRole("img", { name: "remote" }).getAttribute("src"),
+    ).toBe(remote);
+  });
+
+  it("keeps an encoded percent distinct from a space in a reply filename", () => {
+    const first = "file:///tmp/p%20x.png";
+    const second = "file:///tmp/p%2520x.png";
+    const context = {
+      ...BASE_CONTEXT,
+      resolutions: [
+        resolution(
+          nonResolvedEntry(first, "not-found", {
+            canonicalSource: "/tmp/p x.png",
+          }),
+          "reply",
+        ),
+        resolution(
+          resolvedEntry(second, { canonicalSource: "/tmp/p%20x.png" }),
+          "reply",
+        ),
+      ],
+    };
+    blobSrcState.value = {
+      status: "ready",
+      src: "blob:http://localhost/literal-percent",
+      mediaType: "image/png",
+    };
+    renderImage({ src: second, alt: "literal percent", context });
+    expect(
+      screen.getByRole("img", { name: "literal percent" }).getAttribute("src"),
+    ).toBe("blob:http://localhost/literal-percent");
+  });
+
   it("renders https sources as a loadable image with a loading skeleton", () => {
     renderImage({
       src: "https://cdn.example.com/shot.png",

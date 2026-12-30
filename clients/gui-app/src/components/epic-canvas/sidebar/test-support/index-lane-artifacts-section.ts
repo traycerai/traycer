@@ -195,7 +195,10 @@ function renameError(code: "FORBIDDEN" | "E_IDEMPOTENCY_OUTCOME_UNKNOWN") {
  */
 export function holdRenames(): RenameComputer {
   const sent: unknown[] = [];
-  const waiting: PromiseWithResolvers<{ updated: boolean }>[] = [];
+  const waiting: PromiseWithResolvers<{
+    updated: boolean;
+    committedSeq: null;
+  }>[] = [];
   const request = Object.getOwnPropertyDescriptors(MockHostMessenger.prototype)
     .request.value;
   if (request === undefined)
@@ -208,7 +211,10 @@ export function holdRenames(): RenameComputer {
       options,
     ) {
       if (method === "epic.renameArtifact") {
-        const answer = Promise.withResolvers<{ updated: boolean }>();
+        const answer = Promise.withResolvers<{
+          updated: boolean;
+          committedSeq: null;
+        }>();
         sent.push(params);
         waiting.push(answer);
         // The handler is looked up as the request is made.
@@ -222,7 +228,8 @@ export function holdRenames(): RenameComputer {
     reply: (reply) => {
       const answer = waiting.shift();
       if (answer === undefined) throw new Error("no rename is waiting");
-      if (reply === "updated") answer.resolve({ updated: true });
+      if (reply === "updated")
+        answer.resolve({ updated: true, committedSeq: null });
       else if (reply === "refused") answer.reject(renameError("FORBIDDEN"));
       else answer.reject(renameError("E_IDEMPOTENCY_OUTCOME_UNKNOWN"));
     },

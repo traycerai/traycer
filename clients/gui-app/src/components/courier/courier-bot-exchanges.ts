@@ -1,3 +1,4 @@
+import type { MessageSegment } from "@/stores/composer/chat-store";
 import { peerSenderTitle } from "@traycer/protocol/agent/agent-sender-reservation";
 import { displayTitle } from "@/lib/display-title";
 
@@ -18,6 +19,9 @@ export const NO_EXCHANGE_PEERS: CourierExchangePeers = new Map();
  * to or came from, by id, once each, in order.
  */
 export interface CourierExchange {
+  /** A received row has no tool segment. If it took in sends, keep their
+   * projected line so a jump can still reach the exchange. */
+  readonly send?: MessageSegment;
   readonly direction: "sent" | "received" | "both";
   readonly peers: ReadonlyArray<string>;
   /** How many messages the line stands for, at least one. */
