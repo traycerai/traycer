@@ -172,7 +172,6 @@ import {
   EditConnectorDialog,
 } from "./mcp-server-dialog";
 import type { ConnectorFormTarget } from "./use-custom-connector-form";
-import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import {
   useConfigurationName,
   useKnownConfigurationName,
@@ -189,7 +188,6 @@ import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamReadFailed } from "./team-read-failed";
 import { reachedServer } from "./connector-reach";
 import { McpToolPolling } from "./connector-tool-reads";
-import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import {
   ownAppsListings,
   ownTeamsConnection,
@@ -1981,13 +1979,6 @@ function EnvironmentMcpServers({
             teams={listedTeams}
             name={name}
           />
-          <EmptyConnectorHostLine
-            empty={
-              listed.length ===
-              listings.filter(({ folded }) => folded !== undefined).length
-            }
-            providers={providers}
-          />
           <McpToolPolling
             providers={askedProviders(listings, reachProviders)}
           />
@@ -2084,21 +2075,6 @@ function ConnectorsReadNotice(props: {
       message={connectorsReadFailed(name)}
       onRetry={teams.retry}
     />
-  );
-}
-
-function EmptyConnectorHostLine(props: {
-  readonly empty: boolean;
-  readonly providers: readonly ProviderId[];
-}): ReactNode {
-  if (!props.empty) return null;
-  return (
-    <TeamViewingHostBinding unavailable={null}>
-      <OnHostOnlyServersLine
-        providers={props.providers}
-        environmentNames={[]}
-      />
-    </TeamViewingHostBinding>
   );
 }
 
