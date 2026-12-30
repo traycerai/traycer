@@ -1320,6 +1320,7 @@ if (AHEAD_ROWS > 0)
     availability: "live",
     driver: {
       start: () => undefined,
+      startLanding: () => undefined,
       end: () => undefined,
       setMuted: () => undefined,
     },

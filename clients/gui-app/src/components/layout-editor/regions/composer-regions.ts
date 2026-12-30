@@ -375,12 +375,10 @@ export const MIC_REGION: LayoutRegion<"mic"> = {
 };
 
 /**
- * Call is in a bot's or a thread's chat, and only while calls are on offer
- * there. No setting decides that, so the row stays live and says when it
- * shows.
+ * Call is offered in a conversation and on the new task screen.
  */
 const callRule: RegionRule = () =>
-  liveWithNote("Shows in a bot's chat when calls are available.");
+  liveWithNote("Shows in a bot's chat or a new task when calls are available.");
 
 export const CALL_REGION: LayoutRegion<"call"> = {
   id: "call",
