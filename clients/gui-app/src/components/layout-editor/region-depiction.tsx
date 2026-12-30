@@ -14,6 +14,7 @@ import {
   FileDiff,
   History,
   ListChecks,
+  ListOrdered,
   Mic,
   Shield,
   Target,
@@ -27,6 +28,8 @@ import {
   type ChatSnapshotDiffOpener,
   type DiffRowTarget,
 } from "@/components/chat/chat-diff-target";
+import { QueuedMessageHeader } from "@/components/chat/queued-message-surface";
+import { queueSummary } from "@/components/chat/chat-queue-utils";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
 import { CodexGoalRow } from "@/components/chat/chat-codex-goal-panel";
@@ -34,6 +37,7 @@ import { ChatSandboxesHeader } from "@/components/chat/chat-sandboxes-panel";
 import { contextUsageTone } from "@/components/chat/context-usage";
 import {
   SAMPLE_MESSAGE_TIME_LABEL,
+  SAMPLE_QUEUE,
   SAMPLE_RESTORE,
   SAMPLE_SANDBOXES,
   SAMPLE_TODO,
@@ -76,6 +80,7 @@ import { tightestRateLimitWindow } from "@/lib/rate-limits/tightest-window";
 import type {
   ContextUsageValues,
   LayoutValues,
+  MessageQueueValues,
   ModelValues,
   ResourceMonitorValues,
   SizedValues,
@@ -194,6 +199,7 @@ const HOST_BY_REGION: Readonly<Record<RegionId, HostContextId>> = {
   thinking: "chat",
   timestamps: "chat",
   contextUsage: "composer-foot",
+  messageQueue: "dock",
   runningAgents: "dock",
   changedFiles: "dock",
   background: "dock",
@@ -320,7 +326,7 @@ const READING_STYLE_CARD_PROFILES = 2;
  * that may put several leaves in one.
  */
 export function depictDockRows(
-  rows: ReadonlyArray<DockRegionId>,
+  rows: ReadonlyArray<DockRegionId | "messageQueue">,
   values: LayoutValues,
   arrangement: LayoutArrangement,
 ): ReactNode {
@@ -347,7 +353,7 @@ export function depictDockRows(
 }
 
 /** One dock row's leaf, without a frame of its own. Private for that reason. */
-function depictDockRow<K extends DockRegionId>(
+function depictDockRow<K extends DockRegionId | "messageQueue">(
   regionId: K,
   values: LayoutValues[K],
   arrangement: LayoutArrangement,
@@ -719,6 +725,43 @@ function depictContextUsage(values: ContextUsageValues): ReactNode {
   );
 }
 
+function depictMessageQueue(values: MessageQueueValues): ReactNode {
+  if (values.size === "chip") {
+    return (
+      <ChatDockCompactChip
+        caption={null}
+        variant="segment"
+        more={0}
+        tone="default"
+        icon={<ListOrdered className="size-3.5" />}
+        text={`${SAMPLE_QUEUE.items.length}`}
+        working={false}
+        lineDeltas={null}
+        awake={false}
+        label="Message queue"
+        tooltipLines={null}
+        pulseToken={null}
+        expanded={false}
+        controls={null}
+        testId="layout-depiction-message-queue"
+        onClick={noop}
+      />
+    );
+  }
+  return (
+    <Collapsible open={false} variant="panel">
+      <QueuedMessageHeader
+        onLegacyResume={null}
+        open={false}
+        summary={queueSummary(SAMPLE_QUEUE.items)}
+        queueStatus={SAMPLE_QUEUE.status}
+        turnRunning={false}
+        readOnly={false}
+      />
+    </Collapsible>
+  );
+}
+
 function depictRunningAgents(values: SizedValues): ReactNode {
   if (values.size === "chip") {
     return (
@@ -1041,6 +1084,7 @@ const REGION_DEPICTIONS: {
     }),
   timestamps: depictTimestamp,
   contextUsage: depictContextUsage,
+  messageQueue: depictMessageQueue,
   runningAgents: depictRunningAgents,
   changedFiles: depictChangedFiles,
   background: depictBackground,
