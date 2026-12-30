@@ -94,7 +94,7 @@ The host runs agents and terminals on a computer. Traycer Desktop manages it for
 | `traycer host download [version]` | Download a version without touching the running host. |
 | `traycer host apply` | Install the downloaded version. It doesn't check that the host came back. |
 | `traycer host available` | List versions you can install. `--include-pre-releases` and `--no-include-pre-releases` control prereleases. |
-| `traycer host uninstall` | Stop the host and remove its files. `--all` also removes the service. Your data and sign-in stay. |
+| `traycer host uninstall` | Stop the host and remove its files. `--all` also removes the service, and stops the host even when it's busy. Your data and sign-in stay. |
 
 | Option | Applies to | Purpose |
 | --- | --- | --- |
@@ -119,7 +119,7 @@ Use only one of `--release`, `--from` and `--bundled`.
 | `traycer host service start` | Start the registered service in the background. |
 | `traycer host service status` | Show the registration and whether the host is running. |
 | `traycer host service refresh` | Point the registration at this CLI's current launcher without restarting the host. |
-| `traycer host service uninstall` | Remove the registration and ask the host to stop. The host files stay. |
+| `traycer host service uninstall` | Remove the registration and stop the host it runs, even when it's busy. The host files stay. |
 
 | Option for `service install` | Purpose |
 | --- | --- |
