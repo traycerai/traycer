@@ -60,8 +60,7 @@ export type ConfigurationPick = Extract<
  * configuration's own list stops naming it, while the account still lists it:
  * the Host pages show the configuration as if none were chosen, and the
  * choice is dropped once a fresh answer confirms it (`EnvironmentPickUpkeep`).
- * A team's page so stays on the team. Personal keeps "<name> is no longer
- * here." with its Forget.
+ * Personal needs evidence of another placement before dropping its choice.
  */
 export function leavesWithConfiguration(pick: ConfigurationPick): boolean {
   return pick.kind === "team";

@@ -31,6 +31,7 @@ import {
   WINDOW_HOST_ID,
 } from "@/components/settings/personal/__tests__/local-pick-computer-away-support";
 import { world } from "@/components/settings/personal/__tests__/local-pick-computer-away-mocks";
+import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
 import { browserTabId } from "@/lib/browser-tab-identity";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -76,6 +77,55 @@ function renderSavedPersonal(
 }
 
 describe("Settings after the window's computer moved out of a team", () => {
+  it("shows a Personal computer after moving the Mac to Local and returning via Variables & shells", async () => {
+    machine.place = { kind: "personal" };
+    const refresh = renderSavedPersonal(
+      SAVED_MAC,
+      [WINDOW_HOST_ID, OTHER_HOST_ID],
+      false,
+    );
+    await showsMac("before the move");
+
+    act(() => {
+      followMovedComputer({
+        commitGeneration: 2,
+        act: useSettingsEnvironmentPickStore
+          .getState()
+          .startMove(WINDOW_HOST_ID),
+        hostId: WINDOW_HOST_ID,
+        hostName: MAC_NAME,
+        destination: { kind: "local" },
+        targetEnvironmentId: null,
+      });
+    });
+    machine.place = { kind: "local" };
+    members.set(PERSONAL_ENV, [OTHER_HOST_ID]);
+    await refresh();
+
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "local",
+      hostId: WINDOW_HOST_ID,
+      hostName: MAC_NAME,
+    });
+    await showsMac("after the move to Local");
+    fireEvent.click(await findSettingsElement("environment-picker-trigger"));
+    fireEvent.click(await screen.findByRole("option", { name: /^Personal/u }));
+    fireEvent.click(await findSettingsElement("settings-sidebar-item-shell"));
+    await screen.findByRole("button", { name: "Environment" });
+    fireEvent.click(await findSettingsElement("settings-sidebar-item-host"));
+
+    await waitFor(() => expect(shownHostName()).toBe(SAVED_OTHER.name));
+    const macRow = await findSettingsElement(
+      `hosts-list-row-${WINDOW_HOST_ID}`,
+    );
+    expect(
+      within(screen.getByTestId("hosts-list-pane"))
+        .getByText("Still local")
+        .compareDocumentPosition(macRow),
+    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.queryByTestId("host-scope-forget-vanished")).toBeNull();
+  });
+
   function refuseInitialStatusReads(): void {
     // Bound the outage so repeatedly mounting a live preview fails the Retry
     // assertion instead of exhausting the worker.

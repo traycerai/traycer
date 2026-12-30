@@ -23,6 +23,7 @@ import { useHostLeases } from "@/hooks/host/use-host-lease";
  */
 export function useEnvironmentStatusModel(scope: HostScope): {
   readonly picker: EnvironmentPickerModel;
+  readonly personalReady: boolean;
   readonly statuses: ReadonlyMap<string, EnvironmentStatusResponseV11 | null>;
 } {
   const hosts = useMemo(
@@ -55,10 +56,8 @@ export function useEnvironmentStatusModel(scope: HostScope): {
     windowHost !== undefined && windowHost.sandbox !== null ? null : pageHostId;
   // Re-derived every render; the model and the default it publishes change
   // only when the list's state or members do.
-  const running = useStableValue(
-    useHostsRunningPersonal(true),
-    sameRunningMembers,
-  );
+  const personal = useHostsRunningPersonal(true);
+  const running = useStableValue(personal, sameRunningMembers);
   const leases = useHostLeases();
   const picker = useMemo(
     () =>
@@ -83,7 +82,11 @@ export function useEnvironmentStatusModel(scope: HostScope): {
       leases,
     ],
   );
-  return { picker, statuses };
+  return {
+    picker,
+    statuses,
+    personalReady: personal.state === "ready" && !personal.readFailed,
+  };
 }
 
 function sameRunningMembers(

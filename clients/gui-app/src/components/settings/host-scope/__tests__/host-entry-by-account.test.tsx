@@ -67,16 +67,6 @@ async function opensOn(pick: object): Promise<void> {
   expect(useSettingsHostScopeStore.getState().pendingHostId).toBeNull();
 }
 
-/** The computer's page has left Personal, and its row says why. */
-async function leavesPersonal(): Promise<void> {
-  await waitFor(() =>
-    expect(screen.getByTestId("host-scope-vanished").textContent).toContain(
-      `${NAME} is no longer here.`,
-    ),
-  );
-  expect(shownHostName()).toBeNull();
-}
-
 /** The status read the machine kept waiting is answered. */
 function machineAnswers(): Promise<void> {
   return act(async () => {
@@ -226,19 +216,9 @@ describe("a computer opened by name, placed by the account", () => {
     },
   );
 
-  it.each([
-    { news: "its machine answers", arrive: machineAnswers },
-    {
-      news: "the account's next list has heard",
-      arrive: (harness: TeamPageHarness) => {
-        account.personalMembers = [{ ...LISTED[0], hasLocalRow: true }];
-        return readHostListsAgain(harness);
-      },
-    },
-  ])(
-    "takes a computer that has just moved back to its own settings off Personal once $news",
-    async ({ arrive }) => {
-      // The account still answers as before the move.
+  it.each(["machine", "account"] as const)(
+    "releases a computer that moved back to Local when the %s answers first",
+    async (first) => {
       account.personalMembers = LISTED;
       machine.settings = "local";
       machine.holdStatus = deferred();
@@ -246,9 +226,24 @@ describe("a computer opened by name, placed by the account", () => {
       openComputer();
       await opensOn(PERSONAL);
 
-      await arrive(harness);
+      if (first === "account") {
+        account.personalMembers = [{ ...LISTED[0], hasLocalRow: true }];
+        await readHostListsAgain(harness);
+        expect(
+          (await screen.findByTestId("host-scope-vanished")).textContent,
+        ).toContain(`${NAME} is no longer here.`);
+        expect(shownHostName()).toBeNull();
+      }
 
-      await leavesPersonal();
+      await machineAnswers();
+      await waitFor(() =>
+        expect(
+          useSettingsHostScopeStore.getState().hostByEnvironment.personal,
+        ).toBeUndefined(),
+      );
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(PERSONAL);
+      expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+      await screen.findByText("Still local");
     },
   );
 });

@@ -2076,9 +2076,12 @@ its sidebar count, the Environments page), marked "Can't reach", and has no
 Local row in the Environment dropdown. The row stays through a Try again
 (`statusReadStandsFailed`). Choosing it shows its account row with Try
 again; a pending entry's request is never displaced by that choice.
-An explicit selection that leaves membership stays vanished, with its picked
-name and a Forget control; loading or failed membership selects nothing. On a
-team it is never vanished and never replaced by another member while
+Personal keeps the name and Forget control for a computer the account no
+longer lists. Once the account lists have answered and the computer's status
+places it elsewhere, Settings drops the old Personal or Local choice across
+pages. A missing or failed status alone cannot establish a move. Loading or
+failed membership selects nothing. On a team the selection is never vanished
+and never replaced by another member while
 unconfirmed: the page holds ("connecting", or the lists-failed notice with
 Retry when the team's list cannot be read) until the team's list, asked again,
 answers. Only the content of a successful answer given after the page asked
@@ -2086,9 +2089,8 @@ decides: one without it drops the selection, live or restored after a reload,
 and the page shows the team's first member, or none; one with it shows it
 again. A cached answer, a read in flight from before, a failure and a refusal
 of the person's access leave the selection as it is (`EnvironmentPickUpkeep`,
-`leavesWithConfiguration`). A
-selection the account's host lists no longer name is dropped on every
-configuration.
+`leavesWithConfiguration`). A team selection also clears when the account's
+host lists no longer name it.
 A named Settings link records the computer and destination together when
 accepted. The editor waits for Personal or team membership, or the Local
 row. Placement supplies the environment for that same computer. The

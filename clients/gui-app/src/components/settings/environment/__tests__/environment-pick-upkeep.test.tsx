@@ -768,16 +768,92 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
   });
 });
 
+const macShown = { hostId: "mac", name: "MacBook Pro" } as const;
+const shownUnderPersonal = () =>
+  useSettingsHostScopeStore.getState().hostByEnvironment["personal"];
+
+describe("the saved Personal computer", () => {
+  const local = environmentStatusFixture({
+    principal: null,
+    planes: { records: "local", broker: "local", room: "local" },
+  });
+
+  beforeEach(() => {
+    useSettingsEnvironmentPickStore.setState({ pick: PERSONAL_PICK });
+    useSettingsHostScopeStore.setState({
+      hostByEnvironment: { personal: macShown },
+    });
+  });
+
+  it.each([
+    ["Local", local],
+    [
+      "a team",
+      environmentStatusFixture({
+        principal: { kind: "team", teamName: "Team T" },
+      }),
+    ],
+  ] as const)(
+    "drops its choice when another window moves it to %s",
+    (_, status) => {
+      answer("mac", status, V11);
+      renderPicker("mac");
+      expect(shownUnderPersonal()).toBeUndefined();
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      );
+    },
+  );
+
+  it("keeps the name for Forget when the account no longer lists the computer", () => {
+    render(
+      pickerElementForScope(hostScopeFixture({ hosts: [], host: null }), false),
+    );
+    expect(shownUnderPersonal()).toEqual(macShown);
+  });
+
+  it("holds the choice while the computer's status is unread", () => {
+    answer("mac", null, V11);
+    renderPicker("mac");
+    expect(shownUnderPersonal()).toEqual(macShown);
+  });
+
+  it("ignores a cached Local answer after a failed status read", async () => {
+    const view = renderPicker("mac");
+    const queryKey = queryKeys.hostMethod<
+      HostRpcRegistry,
+      "environment.status"
+    >("mac", "environment.status", {});
+    view.client.setQueryData(queryKey, local);
+    await expect(
+      view.client.fetchQuery({
+        queryKey,
+        queryFn: () => Promise.reject(new Error("offline")),
+      }),
+    ).rejects.toThrow("offline");
+    answer("mac", local, V11);
+    view.rerender(pickerElement("mac"));
+    expect(shownUnderPersonal()).toEqual(macShown);
+  });
+
+  it("holds the choice through a failed Personal list read until it recovers", () => {
+    answer("mac", local, V11);
+    runningOn([], { readFailed: true });
+    const view = renderPicker("mac");
+    expect(shownUnderPersonal()).toEqual(macShown);
+    runningOn([], {});
+    view.rerender(pickerElement("mac"));
+    expect(shownUnderPersonal()).toBeUndefined();
+  });
+});
+
 describe("a Local pick whose computer moved to Personal", () => {
   const oldLocal = {
     kind: "local",
     hostId: "old",
     hostName: "Old laptop",
   } as const;
-  const macShown = { hostId: "mac", name: "MacBook Pro" } as const;
   const oldShown = { hostId: "old", name: "Old laptop" } as const;
-  const shownUnderPersonal = () =>
-    useSettingsHostScopeStore.getState().hostByEnvironment["personal"];
 
   function showMacUnderPersonal(): void {
     useSettingsHostScopeStore.setState({
@@ -793,7 +869,9 @@ describe("a Local pick whose computer moved to Personal", () => {
   it("turns the pick into Personal and shows the computer there, replacing an earlier choice", () => {
     answer("old", awaiting, V11);
     useSettingsEnvironmentPickStore.setState({ pick: oldLocal });
-    showMacUnderPersonal();
+    useSettingsHostScopeStore.setState({
+      hostByEnvironment: { personal: macShown, "local:old": oldShown },
+    });
     runningOn(["old", "mac"], {});
     const view = renderPicker("mac");
     expect(shownUnderPersonal()).toEqual(macShown);
@@ -804,6 +882,9 @@ describe("a Local pick whose computer moved to Personal", () => {
       PERSONAL_PICK,
     );
     expect(shownUnderPersonal()).toEqual(oldShown);
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment["local:old"],
+    ).toBeUndefined();
   });
 
   it("holds the window's Local default through a pending move and status invalidation", async () => {

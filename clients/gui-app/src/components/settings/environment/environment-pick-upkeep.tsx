@@ -1,9 +1,10 @@
 import { useEffect, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { EnvironmentHostSummaries } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   useEnvironmentPickerModel,
   type LocalEnvironmentPick,
+  type EnvironmentPickerStatusModel,
 } from "@/components/settings/environment/use-environment-picker-model";
 import {
   useHostsRunningConfigurationRead,
@@ -23,6 +24,8 @@ import {
   type ConfigurationPick,
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
+import type { HostRpcRegistry } from "@/lib/host";
+import { queryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   currentConfirmedMove,
@@ -122,6 +125,37 @@ export function MovedPickCarry(props: {
   return null;
 }
 
+/** A cached row can outlive a failed read or invalidation during a move. */
+function settledPlacement(
+  hostId: string,
+  model: Pick<EnvironmentPickerStatusModel, "picker" | "statuses">,
+  client: QueryClient,
+): "personal" | "local" | "team" | null {
+  const status = model.statuses.get(hostId);
+  if (
+    !status ||
+    ("moveDestination" in status && status.moveDestination !== null)
+  )
+    return null;
+  const read = client.getQueryState(
+    queryKeys.hostMethod<HostRpcRegistry, "environment.status">(
+      hostId,
+      "environment.status",
+      {},
+    ),
+  );
+  if (
+    read &&
+    (read.status !== "success" || read.isInvalidated || read.data !== status)
+  )
+    return null;
+  if (status.principal?.kind === "team") return "team";
+  const row = model.picker.localRows.find((entry) => entry.hostId === hostId);
+  if (row !== undefined)
+    return row.kind === "local" && !row.needsUpdate ? "local" : null;
+  return status.principal?.kind ?? null;
+}
+
 /**
  * Keeps the active environment pick and per-environment host selection current
  * while any Settings page is open (`SettingsPanelForSection`), including on
@@ -129,7 +163,8 @@ export function MovedPickCarry(props: {
  * replaces the rail list.
  */
 export function EnvironmentPickUpkeep(): ReactNode {
-  const { moved } = useEnvironmentPickerModel(
+  const queryClient = useQueryClient();
+  const { moved, picker, statuses, personalReady } = useEnvironmentPickerModel(
     useHostScopeFor(WINDOW_HOST_SELECTION),
   );
   const removedHostId = usePersonalHostScope().vanishedHostId;
@@ -155,13 +190,29 @@ export function EnvironmentPickUpkeep(): ReactNode {
   useEffect(() => {
     if (!listsResolved || listsFailed) return;
     const listed = new Set(hosts.map((host) => host.hostId));
-    const removed = Object.entries(chosen).filter(
-      ([key, host]) =>
-        key !== editing &&
-        host !== undefined &&
-        !listed.has(host.hostId) &&
-        !(key === pickEnvironment && host.hostId === confirmed?.hostId),
-    );
+    const removed = Object.entries(chosen).filter(([key, host]) => {
+      if (
+        host === undefined ||
+        key === editing ||
+        (key === pickEnvironment && host.hostId === confirmed?.hostId)
+      )
+        return false;
+      const { hostId } = host;
+      const personal = key === environmentPickValue(PERSONAL_PICK);
+      // A missing Personal computer keeps its name for Forget. A move
+      // needs positive placement, even if the old list has dropped it.
+      if (!listed.has(hostId)) return !personal;
+      if (!personalReady || (!personal && key !== `local:${hostId}`))
+        return false;
+      const placement = settledPlacement(
+        hostId,
+        { picker, statuses },
+        queryClient,
+      );
+      return (
+        placement !== null && placement !== (personal ? "personal" : "local")
+      );
+    });
     if (removed.length === 0) return;
     // These lists judge this account's choices, as they stood when rendered:
     // a choice made since, or another account's, is not theirs to drop.
@@ -184,6 +235,10 @@ export function EnvironmentPickUpkeep(): ReactNode {
     hosts,
     listsResolved,
     listsFailed,
+    personalReady,
+    picker,
+    statuses,
+    queryClient,
     chosen,
     userId,
     editing,

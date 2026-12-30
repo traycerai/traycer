@@ -230,7 +230,7 @@ function shownHost(): SavedHost | null {
  * after a reload as they were chosen live: the pick as the window's newest
  * act, so no write that waited from before it lands over it, and the
  * computer chosen at once, so the page opens on it rather than on another.
- * A computer the account no longer has is then dropped as a live choice is
+ * A restored choice follows the same placement checks as a live choice
  * (`EnvironmentPickUpkeep`). A switch of account clears both in the same
  * update that changes the account, before anything renders under the new
  * one, then reads that account's record, or none; sign-out forgets it. So a

@@ -116,7 +116,7 @@ function useHoldLocalPick(
  */
 export function useEnvironmentPickerModel(
   scope: HostScope,
-): EnvironmentPickerStatusModel {
+): EnvironmentPickerStatusModel & { readonly personalReady: boolean } {
   const model = useEnvironmentStatusModel(scope);
   const pick = useSettingsEnvironmentPickStore((state) => state.pick);
   const { hostId: pageHostId, isOwnComputer } =
@@ -184,5 +184,5 @@ export function useEnvironmentPickerModel(
       setPickUnprompted(PERSONAL_PICK);
     }
   }, [staleHostId, setPickUnprompted]);
-  return { picker, statuses, moved };
+  return { picker, statuses, moved, personalReady: model.personalReady };
 }
