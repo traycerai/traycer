@@ -160,9 +160,10 @@ export function useOpenBrowserUrl(): (input: OpenBrowserUrlInput) => void {
           ? null
           : findSamePageTab(hostId, sessions.items, input.url);
       if (match !== null) {
-        // A live click supersedes any earlier intent for this page, even
-        // before the session snapshot reflects the navigation.
-        if (key !== null) openTabsInFlight.delete(key);
+        // A live click supersedes the queued navigation, but another section
+        // may still need to join the outstanding open.
+        const pending = key === null ? undefined : openTabsInFlight.get(key);
+        if (pending !== undefined) pending.latestUrl = null;
         open(match);
         navigateTab(hostId, match, input.url);
         return;
@@ -201,14 +202,18 @@ function openFreshBrowserTab(args: {
   };
   const joined = key === null ? undefined : openTabsInFlight.get(key);
   if (joined !== undefined) {
-    joined.latestUrl = samePageTarget(joined.latestUrl, input.url);
+    joined.latestUrl = samePageTarget(
+      joined.latestUrl ?? joined.url,
+      input.url,
+    );
   }
   if (!canPlacePendingTile(currentTarget(input), input.modifiers)) {
     const promise =
       joined?.promise ?? openBrowserTabFromSessions(sessions, null, input.url);
     if (key !== null && joined === undefined) {
       registerInFlightOpen(key, hostId, source, {
-        latestUrl: input.url,
+        url: input.url,
+        latestUrl: null,
         pendingNode: null,
         promise,
       });
@@ -240,7 +245,8 @@ function openFreshBrowserTab(args: {
   const request = pending.request.send();
   if (key !== null) {
     registerInFlightOpen(key, hostId, source, {
-      latestUrl: input.url,
+      url: input.url,
+      latestUrl: null,
       pendingNode: pending.node,
       promise: request,
     });
@@ -278,7 +284,8 @@ function joinInFlightBrowserOpen(args: {
 }
 
 interface InFlightBrowserOpen {
-  latestUrl: string;
+  readonly url: string;
+  latestUrl: string | null;
   readonly pendingNode: PendingBrowserSessionTileRef | null;
   readonly promise: Promise<{
     readonly sessionId: string;
@@ -303,16 +310,15 @@ function registerInFlightOpen(
   source: BrowserSessionsSnapshot | null,
   entry: InFlightBrowserOpen,
 ): void {
-  const url = entry.latestUrl;
   openTabsInFlight.set(key, entry);
   const forget = (): void => {
     if (openTabsInFlight.get(key) === entry) openTabsInFlight.delete(key);
   };
   // Navigate once, even when several clicks joined before the tab opened.
   void entry.promise.then((opened) => {
-    if (openTabsInFlight.get(key) !== entry) return;
-    openTabsInFlight.delete(key);
-    if (opened === null || entry.latestUrl === url) return;
+    forget();
+    const { url, latestUrl } = entry;
+    if (opened === null || latestUrl === null || latestUrl === url) return;
     const current = sessionsOf(source);
     if (current?.hostId !== hostId) return;
     const tab = current.items
@@ -325,7 +331,7 @@ function registerInFlightOpen(
         hashOf(tab.url) !== hashOf(url))
     )
       return;
-    navigateTab(hostId, { ...opened, url: tab?.url ?? url }, entry.latestUrl);
+    navigateTab(hostId, { ...opened, url: tab?.url ?? url }, latestUrl);
   }, forget);
 }
 

@@ -710,6 +710,24 @@ describe("useOpenLink", () => {
     },
   );
 
+  it.each(["tile", "pip"])(
+    "rejoins the pending %s open after revisiting a live unbound tab",
+    async (placement) => {
+      harness.sessions = liveSessions([
+        session([tab({ tabId: "tab-open", url: DOCS_URL + "#a" })]),
+      ]);
+      const { visit, resolve } = startPendingOpen(placement, DOCS_URL + "#b");
+      visit(DOCS_URL + "#a");
+      expect(harness.intents.at(-1)?.node).toMatchObject({ tabId: "tab-open" });
+      visit(DOCS_URL + "#b");
+      resolve();
+      if (placement === "pip") {
+        await waitFor(() => expect(harness.intents).toHaveLength(3));
+      }
+      expect(openTab.mock.calls).toEqual([[null, DOCS_URL + "#b"]]);
+    },
+  );
+
   it("keeps an HTTPS upgrade through a later insecure join", async () => {
     const { visit, resolve } = startPendingOpen(
       "tile",
