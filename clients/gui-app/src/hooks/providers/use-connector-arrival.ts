@@ -1,3 +1,4 @@
+import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { isResponseTimeoutMessage } from "@traycer-clients/shared/host-transport/transport-config";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
@@ -72,19 +73,36 @@ export async function recoverConnectorTimeout(
       "Remote unary 'providers.list' timed out awaiting a response"
   )
     return;
-  const query = queries.getQueryCache().find({ queryKey, exact: true });
+  const query = queries
+    .getQueryCache()
+    .find<McpListData, HostRpcError>({ queryKey, exact: true });
   if (!query) return;
   if (query.state.fetchStatus === "fetching")
     await query.promise?.catch(() => undefined);
   if (!query.isActive()) return;
-  const data = queries.getQueryData<McpListData>(queryKey);
+  const { data, error: listError } = query.state;
   if (!data) return;
   const row = data.servers.find((s) => s.name === target.name);
   if (!row || row.discoveryId !== target.discoveryId) return;
   const pending = { ...row, discoveryPending: true };
-  queries.setQueryData(queryKey, {
+  const next = {
     ...data,
     servers: data.servers.map((s) => (s === row ? pending : s)),
+  };
+  const refreshError = listError ?? data.refreshError;
+  if (refreshError === null) {
+    queries.setQueryData(queryKey, next);
+    return;
+  }
+  // The Tools panel reads isError. Marking a row pending must also keep
+  // the failed list status until a complete read succeeds.
+  query.setState({
+    data: { ...next, refreshError, ...(listError && { answeredSince: [] }) },
+  });
+  await queries.invalidateQueries({
+    queryKey,
+    exact: true,
+    refetchType: "none",
   });
 }
 
