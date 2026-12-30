@@ -1,4 +1,17 @@
-import { useLayoutEffect, useSyncExternalStore } from "react";
+import { useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+  useRouter,
+} from "@tanstack/react-router";
+import { KeybindingProvider } from "@/providers/keybinding-provider";
+import { TabGroupView } from "@/components/epic-canvas/canvas/tab-group-view";
+import { collectPanes } from "@/stores/epics/canvas/tile-tree";
+import { seedActiveEpicTabInTabsStore } from "@/stores/tabs/test-support/tabs-store-fixtures";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { LazyMotion, domMax } from "motion/react";
 import { DndContext } from "@dnd-kit/core";
@@ -28,6 +41,7 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import {
   EpicSessionContext,
+  EpicSessionPresentationContext,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
@@ -103,11 +117,13 @@ interface PaneOpenerGridProbe {
 
 declare global {
   interface Window {
+    __releaseOpenerHandoff: () => void;
     __paneOpenerGridProbe?: PaneOpenerGridProbe;
   }
 }
 
 const params = new URLSearchParams(window.location.search);
+const HANDOFF = params.get("handoff");
 const THEME = params.get("theme") === "light" ? "light" : "dark";
 const CHROME_PARAM = params.get("chrome");
 const CHROME: Chrome =
@@ -366,8 +382,17 @@ __setAgentActivityStateForTests(
   "connected",
 );
 
-function seedBlankPane(): void {
-  const blank = makeBlankTileRef();
+function seedPane(): void {
+  const tile =
+    HANDOFF === null
+      ? makeBlankTileRef()
+      : {
+          type: "chat" as const,
+          id: "bot-docs",
+          name: "Docs writer",
+          hostId: HOST_ID,
+          instanceId: "initial-chat",
+        };
   useEpicCanvasStore.setState({
     tabsById: {
       [VIEW_TAB_ID]: { tabId: VIEW_TAB_ID, epicId: EPIC_ID, name: "Task" },
@@ -378,18 +403,18 @@ function seedBlankPane(): void {
         root: {
           kind: "pane",
           id: GROUP_ID,
-          tabInstanceIds: [blank.instanceId],
-          activeTabId: blank.instanceId,
+          tabInstanceIds: [tile.instanceId],
+          activeTabId: tile.instanceId,
           previewTabId: null,
-          activationHistory: [blank.instanceId],
+          activationHistory: [tile.instanceId],
         },
-        tilesByInstanceId: { [blank.instanceId]: blank },
+        tilesByInstanceId: { [tile.instanceId]: tile },
         sizesByGroupId: {},
       },
     },
   });
 }
-seedBlankPane();
+seedPane();
 
 const secondPane = {
   mounted: false,
@@ -498,7 +523,7 @@ window.__paneOpenerGridProbe = {
   },
   reset: () => {
     useNewConversationModalOpenStore.getState().close();
-    seedBlankPane();
+    seedPane();
   },
   mountSecondInactivePane: () => {
     secondPane.mounted = true;
@@ -642,7 +667,48 @@ export function Pane() {
   );
 }
 
-mountFixturePage(() => (
+// Keep the task session mounted. Only the successor's presentation is
+// controlled by the test. The real pane owns the opener and its inert state.
+export function HandoffPanes() {
+  const taskRouter = useRouter();
+  const [kind, setKind] = useState<"ready" | "establishing">(
+    HANDOFF === "establishing" ? "establishing" : "ready",
+  );
+  const root = useEpicCanvasStore(
+    (state) => state.canvasByTabId[VIEW_TAB_ID]?.root,
+  );
+  useLayoutEffect(() => {
+    window.__releaseOpenerHandoff = () => setKind("ready");
+  }, []);
+  return (
+    <KeybindingProvider router={taskRouter}>
+      <EpicSessionPresentationContext.Provider
+        value={{
+          kind,
+          targetHostId: OTHER_HOST_ID,
+          originalHostId: HOST_ID,
+          retry: () => undefined,
+          openOnOriginalHost: () => undefined,
+        }}
+      >
+        <input data-testid="focus-control" aria-label="Other input" />
+        <div
+          data-testid="handoff-surface"
+          data-session={kind}
+          className="task-ground-scope canvas-token-scope flex h-full w-full"
+        >
+          {collectPanes(root ?? null).map((pane) => (
+            <div key={pane.id} className="min-w-0 flex-1">
+              <TabGroupView epicId={EPIC_ID} tabId={VIEW_TAB_ID} pane={pane} />
+            </div>
+          ))}
+        </div>
+      </EpicSessionPresentationContext.Provider>
+    </KeybindingProvider>
+  );
+}
+
+const FixturePage = () => (
   <QueryClientProvider client={queryClient}>
     <RunnerHostProvider runnerHost={runnerHost}>
       <HostRuntimeProvider
@@ -660,7 +726,7 @@ mountFixturePage(() => (
                 <CommandPaletteRouterContext.Provider value={router}>
                   <DndContext>
                     <RequestContext />
-                    <Pane />
+                    {HANDOFF === null ? <Pane /> : <HandoffPanes />}
                   </DndContext>
                 </CommandPaletteRouterContext.Provider>
               </EpicSessionContext.Provider>
@@ -670,4 +736,26 @@ mountFixturePage(() => (
       </HostRuntimeProvider>
     </RunnerHostProvider>
   </QueryClientProvider>
-));
+);
+
+if (HANDOFF === null) {
+  mountFixturePage(FixturePage);
+} else {
+  seedActiveEpicTabInTabsStore(VIEW_TAB_ID);
+  useEpicCanvasStore.setState({ activeTabId: VIEW_TAB_ID });
+  const root = createRootRoute({ component: FixturePage });
+  const task = createRoute({
+    getParentRoute: () => root,
+    path: "/epics/$epicId/$tabId",
+    component: () => null,
+  });
+  const taskRouter = createRouter({
+    routeTree: root.addChildren([task]),
+    history: createMemoryHistory({
+      initialEntries: [`/epics/${EPIC_ID}/${VIEW_TAB_ID}`],
+    }),
+  });
+  const container = document.getElementById("root");
+  if (container === null) throw new Error("Missing pane opener root");
+  createRoot(container).render(<RouterProvider router={taskRouter} />);
+}
