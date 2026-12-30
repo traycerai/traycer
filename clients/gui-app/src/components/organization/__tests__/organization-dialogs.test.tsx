@@ -606,7 +606,7 @@ describe("organization dialogs", () => {
     expect(createButton.hasAttribute("disabled")).toBe(true);
   });
 
-  describe("a label named like a system label", () => {
+  describe("editing a label", () => {
     async function openLabelEditor(name: string): Promise<UserEvent> {
       const user = userEvent.setup();
       renderDialog({ kind: "manage-labels" });
@@ -616,6 +616,33 @@ describe("organization dialogs", () => {
       await user.click(screen.getByRole("menuitem", { name: "Edit label" }));
       return user;
     }
+
+    it("keeps the next label's draft when a cancelled editor finishes saving", async () => {
+      state.view.catalog = [
+        label({ ownerId: "user-1", labelId: "docs", name: "Docs" }),
+        label({ ownerId: "user-1", labelId: "review", name: "Review" }),
+      ];
+      const pending = Promise.withResolvers<void>();
+      state.command.mockReturnValueOnce(pending.promise);
+      const user = await openLabelEditor("Docs");
+      await user.click(screen.getByRole("button", { name: "Choose color" }));
+      await user.click(screen.getByRole("button", { name: "Save" }));
+      await waitFor(() => expect(state.command).toHaveBeenCalledOnce());
+
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      await user.click(
+        screen.getByRole("button", { name: "Options for Review" }),
+      );
+      await user.click(screen.getByRole("menuitem", { name: "Edit label" }));
+      await user.type(screen.getByLabelText("Name"), " later");
+
+      await act(async () => {
+        pending.resolve();
+        await pending.promise;
+      });
+      await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(screen.getByDisplayValue("Review later")).toBeTruthy();
+    });
 
     it("allows a custom label named Factory", async () => {
       state.view.catalog = [

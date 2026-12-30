@@ -22,6 +22,7 @@ import {
   openDashboard,
   summaries,
 } from "@/components/factory-dashboard/__tests__/dashboard-page";
+import { deliveredItem, listOver } from "./work-answers";
 import { resetTaskDashboard } from "@/components/factory-dashboard/__tests__/render-task-dashboard";
 import {
   EpicUsageLabelledButton,
@@ -155,6 +156,50 @@ describe("a tab's states", () => {
 
     expect(await screen.findByText("Nothing delivered yet")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Open Work" })).toBeNull();
+  });
+
+  function openOverviewWithWork(count: number, state: "open_defect" | null) {
+    const overview = builtInTab("overview");
+    return openDashboard({
+      tabs: [
+        {
+          ...overview,
+          effective: overview.effective.map((widget) =>
+            widget.source === "items"
+              ? { ...widget, query: { ...widget.query, state, limit: 10 } }
+              : widget,
+          ),
+        },
+      ],
+      taskCreatedAt: DASHBOARD_NOW - 3_600_000,
+      overrides: {
+        "host.work.items.list": (request) =>
+          listOver(
+            Array.from({ length: count }, (_, index) =>
+              deliveredItem(String(index), 0, {}),
+            ),
+            request,
+          ),
+      },
+    });
+  }
+
+  it("keeps a filtered Overview table visible when no work matches", async () => {
+    await openOverviewWithWork(7, "open_defect");
+    expect(
+      await screen.findByText("No work matches these filters."),
+    ).toBeDefined();
+  });
+
+  it("expands Recent work to 50 and folds it back without a Work tab", async () => {
+    const { user } = await openOverviewWithWork(70, null);
+    const rows = () => screen.getAllByTestId("factory-recent-work-row");
+    const more = await screen.findByRole("button", { name: "Show up to 50" });
+    expect(rows()).toHaveLength(10);
+    await user.click(more);
+    await waitFor(() => expect(rows()).toHaveLength(50));
+    await user.click(screen.getByRole("button", { name: "Show less" }));
+    await waitFor(() => expect(rows()).toHaveLength(10));
   });
 
   it("says an agent's own work list has no work yet", async () => {

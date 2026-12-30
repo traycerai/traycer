@@ -1,24 +1,20 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  act,
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-} from "@testing-library/react";
-import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { CommandPaletteRoot } from "@/providers/command-palette-provider";
 import type { KeybindingRouter } from "@/lib/keybindings/dispatch";
 import { useCommandPaletteStore } from "@/stores/command-palette/command-palette-store";
 
-function noopRouter(): KeybindingRouter {
+function routerFor(
+  navigateToEpicList: KeybindingRouter["navigateToEpicList"],
+): KeybindingRouter {
   return {
     getPathname: () => "/",
     navigateHome: () => undefined,
     navigateSettings: () => undefined,
     navigateToEpic: () => undefined,
     navigateToEpicTab: () => undefined,
-    navigateToEpicList: () => undefined,
+    navigateToEpicList,
     navigateSettingsSection: () => undefined,
     navigateToTabIntent: () => undefined,
     goBack: () => undefined,
@@ -27,12 +23,6 @@ function noopRouter(): KeybindingRouter {
     canGoBack: () => false,
     canGoForward: () => false,
   };
-}
-
-function wrap(children: ReactNode): ReactNode {
-  return (
-    <CommandPaletteRoot adapter={noopRouter()}>{children}</CommandPaletteRoot>
-  );
 }
 
 function resetStore(): void {
@@ -55,44 +45,37 @@ describe("pinning in palette shell", () => {
     resetStore();
   });
 
-  it("clicking a pin toggle adds the id to the store's pinnedIds", async () => {
-    render(wrap(<div>app</div>));
-    act(() => {
-      useCommandPaletteStore.getState().setOpen(true);
-    });
-    const pinButton = await screen.findByTestId(
-      "command-palette-pin-nav:epics",
-    );
-    fireEvent.pointerDown(pinButton);
-    expect(useCommandPaletteStore.getState().pinnedIds).toContain("nav:epics");
-  });
+  it.each(["[Space]", "[Enter]"])(
+    "pins with %s and unpins on mouse release without running the command",
+    async (key) => {
+      const user = userEvent.setup();
+      const navigateToEpicList = vi.fn();
+      render(
+        <CommandPaletteRoot adapter={routerFor(navigateToEpicList)}>
+          <div>app</div>
+        </CommandPaletteRoot>,
+      );
+      act(() => {
+        useCommandPaletteStore.getState().setOpen(true);
+        useCommandPaletteStore.getState().setQuery("Open Tasks");
+      });
+      const id = "command-palette-pin-nav:epics";
+      const pin = await screen.findByTestId(id);
+      pin.focus();
+      await user.keyboard(key);
+      expect(useCommandPaletteStore.getState().pinnedIds).toEqual([
+        "nav:epics",
+      ]);
 
-  it("clicking pin on an already-pinned item removes it", async () => {
-    useCommandPaletteStore.setState({ pinnedIds: ["nav:epics"] });
-    render(wrap(<div>app</div>));
-    act(() => {
-      useCommandPaletteStore.getState().setOpen(true);
-    });
-    const pinButton = await screen.findByTestId(
-      "command-palette-pin-nav:epics",
-    );
-    fireEvent.pointerDown(pinButton);
-    expect(useCommandPaletteStore.getState().pinnedIds).not.toContain(
-      "nav:epics",
-    );
-  });
-
-  it("pin action does not dispatch the underlying command", async () => {
-    render(wrap(<div>app</div>));
-    act(() => {
-      useCommandPaletteStore.getState().setOpen(true);
-    });
-    const pinButton = await screen.findByTestId(
-      "command-palette-pin-nav:epics",
-    );
-    fireEvent.pointerDown(pinButton);
-    // Palette stays open - dispatch closes on success. Pin alone
-    // must not close.
-    expect(useCommandPaletteStore.getState().open).toBe(true);
-  });
+      const unpin = screen.getByTestId(id);
+      await user.pointer({ target: unpin, keys: "[MouseLeft>]" });
+      expect(useCommandPaletteStore.getState().pinnedIds).toEqual([
+        "nav:epics",
+      ]);
+      await user.pointer({ target: unpin, keys: "[/MouseLeft]" });
+      expect(useCommandPaletteStore.getState().pinnedIds).toEqual([]);
+      expect(useCommandPaletteStore.getState().open).toBe(true);
+      expect(navigateToEpicList).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -715,8 +715,6 @@ describe("Overview of a host the list shows offline", () => {
       readonly item: HostListItem;
       readonly sandboxes: readonly SandboxSummary[];
     };
-    /** Asked by Settings while offline, not by this page. */
-    readonly askedAnyway: readonly string[];
     readonly asked: readonly string[];
   }
 
@@ -812,7 +810,6 @@ describe("Overview of a host the list shows offline", () => {
           sandboxes: [sandboxSummaryFixture({ hostId: HOST_ID, state })],
         };
       },
-      askedAnyway: [],
       asked: ASKED_ONLINE,
     },
     {
@@ -821,13 +818,11 @@ describe("Overview of a host the list shows offline", () => {
         item: listed(registryItem({}), up),
         sandboxes: [],
       }),
-      // Every Settings page asks each computer which environment it is in.
-      askedAnyway: ["environment.status"],
       asked: ASKED_ONLINE,
     },
   ])(
     "asks a $kind only once it is online, with the page still open",
-    async ({ scopeOf, askedAnyway, asked }) => {
+    async ({ scopeOf, asked }) => {
       const fixture = offlineFixture();
       scopeListed({
         ...scopeOf(false),
@@ -837,19 +832,8 @@ describe("Overview of a host the list shows offline", () => {
       });
       const { rerender, queryClient } = mount(null);
       await selectHostOverviewTab("overview");
-      // The page waits only for its reads, so a late request has gone out too
-      // once the one Settings makes has answered and none is in flight.
-      await waitFor(() => {
-        expect(fixture.requestedMethods()).toEqual(
-          expect.arrayContaining([...askedAnyway]),
-        );
-        expect(queryClient.isFetching()).toBe(0);
-      });
-      expect(
-        fixture
-          .requestedMethods()
-          .filter((method) => !askedAnyway.includes(method)),
-      ).toEqual([]);
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(fixture.requestedMethods()).toEqual([]);
 
       scopeListed({
         ...scopeOf(true),

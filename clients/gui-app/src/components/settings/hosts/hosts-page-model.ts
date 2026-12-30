@@ -140,7 +140,6 @@ export function resolveHostOverviewRow(
 }
 
 export const SUSPENDED_SANDBOXES_INITIAL_LIMIT = 4;
-export const SEARCH_FIELD_VISIBLE_ROW_THRESHOLD = 8;
 
 /**
  * An update was asked that the host does not run yet: its desired version is
@@ -1049,7 +1048,6 @@ export interface BuildHostsListPresentationInput {
 }
 
 export interface HostsListPresentation {
-  readonly searchVisible: boolean;
   readonly totalHosts: number;
   readonly ownCount: number;
   readonly segmentToggleVisible: boolean;
@@ -1299,11 +1297,6 @@ export function buildHostsListPresentation(
   const { envHosts, stillLocalHosts, envName } = input;
   const normalizedQuery = input.query.trim().toLowerCase();
 
-  const searchVisible =
-    input.ownOnly ||
-    normalizedQuery.length > 0 ||
-    envHosts.length + stillLocalHosts.length >
-      SEARCH_FIELD_VISIBLE_ROW_THRESHOLD;
   const ownCount = envHosts.filter((h) => h.hasDifferences).length;
 
   const computers = envHosts.filter((h) => h.kind === "computer");
@@ -1320,7 +1313,6 @@ export function buildHostsListPresentation(
   if (input.ownOnly || normalizedQuery.length > 0) {
     const { hits, virtualItems } = buildSearchOnlyItems(input, normalizedQuery);
     return {
-      searchVisible,
       totalHosts: envHosts.length + stillLocalHosts.length,
       ownCount,
       segmentToggleVisible: false,
@@ -1355,7 +1347,6 @@ export function buildHostsListPresentation(
         });
 
   return {
-    searchVisible,
     totalHosts: envHosts.length + stillLocalHosts.length,
     ownCount,
     segmentToggleVisible: hasComputers && sandboxes.length > 0,
