@@ -884,4 +884,14 @@ describe("the wait of a chat on another computer for the task's list", () => {
     pass(2_000);
     expect(result.current).toBe(false);
   });
+
+  it("keeps a chat drawn in Detailed on screen when the person leaves that view", () => {
+    setDefaultDetailedView(true);
+    const { result } = renderHeld({ pending: true, loaded: true });
+    expect(result.current).toBe(false);
+    act(() => {
+      setDefaultDetailedView(false);
+    });
+    expect(result.current).toBe(false);
+  });
 });

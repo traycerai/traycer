@@ -198,9 +198,9 @@ export function useTranscriptHeldForList(input: {
     answered && untold && !letThrough ? chatId : null,
     CHAT_ANSWER_WAIT_MS,
   );
-  const settled = !untold || late;
-  if (loaded && settled && !letThrough) setLetThrough(true);
-  const held = pending && !settled && !letThrough && !detailed;
+  const released = !untold || late || detailed;
+  if (loaded && released && !letThrough) setLetThrough(true);
+  const held = pending && !released && !letThrough;
   return onTaskHost ? pending : held;
 }
 
