@@ -213,7 +213,7 @@ describe("NewBotTabHostNotice", () => {
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  it("puts Wake first for a picked sandbox that fell asleep, and wakes it as picking its row does", async () => {
+  it("offers only Wake for a picked sandbox that fell asleep, and wakes it as picking its row does", async () => {
     const onPick = vi.fn();
     notice({
       draft: await newDraft(),
@@ -228,7 +228,7 @@ describe("NewBotTabHostNotice", () => {
 
     expect(onPick).toHaveBeenCalledExactlyOnceWith("sbx-1");
     expect(shown.wakes).toEqual(["sbx-1"]);
-    expect(screen.getByTestId("pool-actions")).toBeTruthy();
+    expect(screen.queryByTestId("pool-actions")).toBeNull();
   });
 
   describe("a sandbox started from this draft", () => {

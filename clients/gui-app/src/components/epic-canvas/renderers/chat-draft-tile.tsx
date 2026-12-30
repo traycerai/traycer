@@ -53,6 +53,12 @@ import {
   type OpeningChat,
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { OpeningWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
+import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
+import {
+  useDraftSandbox,
+  type DraftSandbox,
+} from "@/components/epic-canvas/renderers/use-draft-sandbox";
+import type { ChatSandboxLine } from "@/lib/sandboxes/chat-sandbox-state";
 import { NewBotTabHostNotice } from "@/components/epic-canvas/renderers/new-bot-tab-host-notice";
 import { useChatDraftPrestart } from "@/components/epic-canvas/renderers/use-chat-draft-prestart";
 import { useEpicViewTabId } from "@/components/epic-canvas/view-tab-context";
@@ -2286,6 +2292,31 @@ function canSendFromBox(
   return sent ? !held && contentIsSubmittable(content) : canSendOpening;
 }
 
+/**
+ * Which one place says what the draft's host is doing: the notice over the
+ * box, with its Wake for a picked sandbox that is asleep, the computer picker
+ * for one on its way, or the sandbox's line under the box.
+ */
+function draftHostSays(
+  sandbox: DraftSandbox,
+  placed: {
+    readonly rule: NewBotTabHost | null;
+    readonly chosenBy: DraftHostChooser;
+    readonly hasPicker: boolean;
+  },
+  unavailable: boolean,
+): { readonly notice: boolean; readonly line: ChatSandboxLine | null } {
+  const { rule, chosenBy, hasPicker } = placed;
+  const picked =
+    rule !== null && (chosenBy !== "rule" || rule.taskPin !== null);
+  const noticeWakes = unavailable && picked && sandbox.canWake;
+  if (noticeWakes) return { notice: true, line: null };
+  return {
+    notice: unavailable && sandbox.line === null,
+    line: hasPicker && sandbox.pickerSays ? null : sandbox.line,
+  };
+}
+
 function DraftEditor(props: {
   readonly draft: ChatDraft;
   readonly active: boolean;
@@ -2337,6 +2368,12 @@ function DraftEditor(props: {
   const hostHold = draftHostHold(
     rule,
     { hostId: activeHostId, chosenBy },
+    poolUnavailable,
+  );
+  const sandbox = useDraftSandbox(epicId, activeHostId);
+  const hostSays = draftHostSays(
+    sandbox,
+    { rule, chosenBy, hasPicker: choosesPlace(draft) },
     poolUnavailable,
   );
   const [start] = useState(() => editorStart(initial, local.content));
@@ -2464,6 +2501,7 @@ function DraftEditor(props: {
     !agentGate.modelsPending,
     !carriedSettingsPending,
     !hostHold.held,
+    sandbox.sendHint === null,
     workspaceCanStart,
   ].every(Boolean);
   const mayLaunch = [
@@ -2828,6 +2866,13 @@ function DraftEditor(props: {
           sending={pending}
         />
       }
+      footer={
+        <ChatSandboxFooter
+          line={hostSays.line}
+          typingStarts={false}
+          changeHost={null}
+        />
+      }
     >
       {prestart.connection}
       <ComposerBody
@@ -2845,7 +2890,7 @@ function DraftEditor(props: {
         editorReadOnly={false}
         attachmentPending={held}
         workspaceDisabledHint={
-          [hostHold.hint, workspaceDisabledHint].find(
+          [sandbox.sendHint, hostHold.hint, workspaceDisabledHint].find(
             (hint) => hint !== null,
           ) ?? agentGate.hint
         }
@@ -2862,7 +2907,7 @@ function DraftEditor(props: {
                 rule={rule}
                 hostId={activeHostId}
                 follows={chosenBy === "rule" && rule?.taskPin === null}
-                unavailable={poolUnavailable}
+                unavailable={hostSays.notice}
                 onPick={pickHost}
                 onSandboxReady={(hostId) => {
                   if (hasDraftTile(draft)) moveHost(hostId, "person");
