@@ -1,4 +1,9 @@
-import type { UseMutationResult } from "@tanstack/react-query";
+import type {
+  QueryClient,
+  QueryKey,
+  QueryState,
+  UseMutationResult,
+} from "@tanstack/react-query";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   HostMethodVersionUnsatisfiedError,
@@ -41,14 +46,20 @@ export type PluginsMutateVariables = {
   readonly suppressToast: boolean | undefined;
 };
 
+interface ListWrites {
+  pending: number;
+  overlapped: boolean;
+  readonly initial: QueryState | undefined;
+}
+
+// Different rows and remounted tabs can write the same list. Their replies
+// are whole snapshots and reply order says nothing about host commit order.
+const writes = new WeakMap<QueryClient, Map<string, ListWrites>>();
+
 interface PluginsMutateContext {
   readonly hostId: string | null;
-  readonly listParams: {
-    readonly providerId: ProviderId;
-    readonly scope: ProviderNativeScope;
-    readonly workspaceRoot: string | null;
-    readonly account?: ProviderNativeAccountSelector | null;
-  };
+  readonly queryKey: QueryKey;
+  readonly hash: string;
 }
 
 export function useProvidersPluginsMutate(): UseMutationResult<
@@ -112,21 +123,57 @@ export function useProvidersPluginsMutate(): UseMutationResult<
             );
       return mapNativeMutateToPluginsMutate({ response });
     },
-    onMutate: (variables) => ({
-      hostId: client.getActiveHostId(),
-      listParams: {
-        providerId: variables.providerId,
-        scope: variables.scope,
-        workspaceRoot: variables.workspaceRoot,
-        account: variables.account,
-      },
-    }),
-    onSuccess: (data, _variables, ctx) => {
+    onMutate: (variables) => {
+      const hostId = client.getActiveHostId();
+      const queryKey = providersNativeQueryKeys.pluginsList(hostId, variables);
+      const hash = queryClient.defaultQueryOptions({ queryKey }).queryHash;
+      let lists = writes.get(queryClient);
+      if (!lists) {
+        lists = new Map();
+        writes.set(queryClient, lists);
+      }
+      const group = lists.get(hash);
+      if (group) {
+        group.pending++;
+        group.overlapped = true;
+      } else {
+        lists.set(hash, {
+          pending: 1,
+          overlapped: false,
+          initial: queryClient.getQueryState(queryKey),
+        });
+      }
+      return { hostId, queryKey, hash };
+    },
+    onSettled: (data, _error, _variables, ctx) => {
+      if (!ctx) return;
+      const lists = writes.get(queryClient);
+      const group = lists?.get(ctx.hash);
+      if (!lists || !group) return;
+      group.pending -= 1;
+      if (group.pending > 0) return;
+      lists.delete(ctx.hash);
       if (ctx.hostId === null) return;
-      queryClient.setQueryData<PluginsListData>(
-        providersNativeQueryKeys.pluginsList(ctx.hostId, ctx.listParams),
-        data,
-      );
+      const { queryKey } = ctx;
+      if (!group.overlapped && data === undefined) return;
+      const current = queryClient.getQueryState(queryKey);
+      if (
+        data !== undefined &&
+        !group.overlapped &&
+        current === group.initial &&
+        current?.status === "success" &&
+        current.fetchStatus === "idle" &&
+        !current.isInvalidated
+      ) {
+        queryClient.setQueryData<PluginsListData>(queryKey, data);
+        return;
+      }
+      const list = { queryKey, exact: true };
+      void queryClient.cancelQueries(list, { revert: false, silent: true });
+      void queryClient.invalidateQueries(list);
+    },
+    onSuccess: (_data, _variables, ctx) => {
+      if (ctx.hostId === null) return;
       // Writing the list is not enough: icons are cached SEPARATELY, under
       // `staleTime: Infinity` with polling off, keyed by the plugin's reported
       // version. That version is nullable - for a plugin that reports none, a
