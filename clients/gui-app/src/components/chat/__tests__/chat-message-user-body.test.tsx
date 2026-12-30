@@ -130,6 +130,9 @@ import {
 } from "@/lib/composer/composer-focus-registry";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
+import { CHAT_ATTACHMENT_READ_TIMEOUT_MS } from "@/lib/attachments/use-chat-image-fetcher";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 // The inline edit composer now runs `reingestPendingImages` on mount and
 // a real file paste through `LandingImageWrite.put` - both write to the window's image
@@ -2684,6 +2687,154 @@ describe("<UserMessageBody /> agent messages", () => {
     }
   });
 
+  describe("copying images on a shell that reads the clipboard quietly", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      reportableErrorToastMock.mockClear();
+      // A window behind another waits for focus before it reads the clipboard.
+      vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function renderOnQuietShell(content: JsonContent): RichClipboardMock {
+      const clipboard = installRichClipboardMock();
+      onTestFinished(clipboard.restore);
+      // The clipboard still holds the message's text when the images arrive.
+      // Answered without reading a Blob back, which the fake clock cannot flush.
+      clipboard.readText.mockResolvedValue(composerClipboardPlainText(content));
+      render(
+        <RunnerHostContext
+          value={createFakeRunnerHost({ readsClipboardQuietly: true })}
+        >
+          <TooltipProvider>
+            <UserMessageBody
+              actions={null}
+              message={{
+                ...plainUserMessage("with image"),
+                structuredContent: content,
+              }}
+            />
+          </TooltipProvider>
+        </RunnerHostContext>,
+      );
+      return clipboard;
+    }
+
+    function holdImageRead() {
+      const read = Promise.withResolvers<Uint8Array<ArrayBuffer> | null>();
+      attachmentMocks.readChatBytes.mockImplementation(() => read.promise);
+      return read;
+    }
+
+    async function pressCopy(): Promise<HTMLElement> {
+      const button = screen.getByRole("button", { name: "Copy message" });
+      fireEvent.click(button);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      return button;
+    }
+
+    function toastTitlesSince(count: number) {
+      return toast
+        .getToasts()
+        .slice(count)
+        .map((shown) => ("title" in shown ? shown.title : undefined));
+    }
+
+    it("shows the button busy while the images are fetched, then Copied", async () => {
+      const read = holdImageRead();
+      renderOnQuietShell(hashOnlyImageMessageContent("held-hash"));
+
+      const button = await pressCopy();
+
+      expect(button).toHaveProperty("disabled", true);
+      expect(button.querySelector(".lucide-copy")).toBeNull();
+      expect(button.textContent).not.toBe("");
+      await act(async () => {
+        read.resolve(new Uint8Array([10, 20, 30]));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(screen.getByRole("button", { name: "Copied" })).toHaveProperty(
+        "disabled",
+        false,
+      );
+    });
+
+    it("says a slow fetch is copying, then that the images were copied", async () => {
+      const read = holdImageRead();
+      renderOnQuietShell(hashOnlyImageMessageContent("slow-hash"));
+      const toastsBefore = toast.getToasts().length;
+      await pressCopy();
+
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+
+      expect(toastTitlesSince(toastsBefore)).toEqual(["Copying 1 image…"]);
+      await act(async () => {
+        read.resolve(new Uint8Array([10, 20, 30]));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(toastTitlesSince(toastsBefore)).toEqual(["Images copied"]);
+    });
+
+    it("says how many images did not arrive", async () => {
+      attachmentMocks.readChatBytes.mockImplementation((hash) =>
+        hash === "arrives"
+          ? Promise.resolve(new Uint8Array([10, 20, 30]))
+          : new Promise(() => undefined),
+      );
+      renderOnQuietShell({
+        type: "doc",
+        content: ["arrives", "never-arrives"].flatMap(
+          (hash) => hashOnlyImageMessageContent(hash).content ?? [],
+        ),
+      });
+      await pressCopy();
+
+      await act(() =>
+        vi.advanceTimersByTimeAsync(CHAT_ATTACHMENT_READ_TIMEOUT_MS),
+      );
+
+      expect(reportableErrorToastMock).toHaveBeenCalledExactlyOnceWith(
+        "1 of 2 images weren't copied",
+        { description: "The text and the other images were copied." },
+        expect.anything(),
+      );
+    });
+
+    it("says and ticks nothing when something newer was copied meanwhile", async () => {
+      const read = holdImageRead();
+      const clipboard = renderOnQuietShell(
+        hashOnlyImageMessageContent("replaced-hash"),
+      );
+      const toastsBefore = toast.getToasts().length;
+      await pressCopy();
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+      clipboard.readText.mockResolvedValue("something newer");
+
+      await act(async () => {
+        read.resolve(new Uint8Array([10, 20, 30]));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      expect(
+        screen.getByRole("button", { name: "Copy message" }),
+      ).toHaveProperty("disabled", false);
+      expect(toastTitlesSince(toastsBefore)).toEqual([]);
+      expect(reportableErrorToastMock).not.toHaveBeenCalled();
+    });
+
+    it("never shows the button busy for a message with nothing to fetch", async () => {
+      const clipboard = renderOnQuietShell(STRUCTURED_USER_CONTENT);
+      clipboard.write.mockReturnValue(new Promise(() => undefined));
+
+      const button = await pressCopy();
+
+      expect(button).toHaveProperty("disabled", false);
+      expect(button.querySelector(".lucide-copy")).not.toBeNull();
+    });
+  });
+
   it("draws a Traycer notice as one collapsed line that opens to what the agent was told", () => {
     const body =
       "Not done yet, and not refused: `curl -s https://example.com` needs the person's approval.";
@@ -3037,6 +3188,7 @@ interface RichClipboardMock {
   readonly payloads: Record<string, Blob>[];
   readonly write: Mock<(items: ClipboardItem[]) => Promise<void>>;
   readonly writeText: Mock<(value: string) => Promise<void>>;
+  readonly readText: Mock<() => Promise<string>>;
   readonly restore: () => void;
 }
 
@@ -3057,6 +3209,7 @@ function installRichClipboardMock(): RichClipboardMock {
   }
   const write = vi.fn((_items: ClipboardItem[]) => Promise.resolve());
   const writeText = vi.fn((_value: string) => Promise.resolve());
+  const readText = vi.fn(() => Promise.resolve(""));
   Object.defineProperty(globalThis, "ClipboardItem", {
     configurable: true,
     writable: true,
@@ -3065,13 +3218,14 @@ function installRichClipboardMock(): RichClipboardMock {
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     writable: true,
-    value: { write, writeText },
+    value: { write, writeText, readText },
   });
 
   return {
     payloads,
     write,
     writeText,
+    readText,
     restore: () => {
       restoreProperty(globalThis, "ClipboardItem", clipboardItemDescriptor);
       restoreProperty(navigator, "clipboard", clipboardDescriptor);

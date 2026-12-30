@@ -1,7 +1,10 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { CHAT_ATTACHMENT_READ_TIMEOUT_MS } from "@/lib/attachments/use-chat-image-fetcher";
-import { copyComposerContentToClipboard } from "@/lib/composer/composer-clipboard";
+import {
+  copyComposerContentToClipboard,
+  writeComposerContentToClipboard,
+} from "@/lib/composer/composer-clipboard";
 import {
   containsImageAtoms,
   hashOnlyImageHashes,
@@ -79,10 +82,14 @@ export async function copySentMessage(
   if (inlined.missing === hashes.length) return first;
   try {
     if (!(await clipboardStillHolds(plainText))) return { kind: "replaced" };
-    return await writeMessage(inlined.content, plainText, inlined.missing);
+    await writeComposerContentToClipboard({
+      content: inlined.content,
+      plainText,
+    });
+    return { kind: "copied", missingImages: inlined.missing };
   } catch (error) {
-    // The text is already on the clipboard, so a look or a write refused here
-    // costs the images and nothing else.
+    // The first write stays on the clipboard, so a look or a write refused
+    // here costs the images and nothing else.
     appLogger.warn("[copy-sent-message] images did not follow the text", {
       error: error instanceof Error ? error.name : typeof error,
     });
