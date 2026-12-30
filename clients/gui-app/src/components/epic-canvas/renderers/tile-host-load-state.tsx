@@ -8,6 +8,7 @@ import {
   resolvedHostLabel,
 } from "@/hooks/agent/use-host-reachability";
 import {
+  tileDeadMessage,
   tileHostLoadMessage,
   tileLoadNoun,
   type TileLoadSubject,
@@ -111,7 +112,10 @@ export function TileHostLoadState(props: TileHostLoadStateProps): ReactNode {
           <ReportIssueAction
             context={createReportIssueContext({
               title: `This ${noun} could not be loaded`,
-              message: `The ${noun}'s host did not answer within the load budget.`,
+              message:
+                props.load.kind === "dead"
+                  ? tileDeadMessage(props.load.dead, noun, null)
+                  : `The ${noun}'s host did not answer within the load budget.`,
               code: null,
               source: "Host",
             })}

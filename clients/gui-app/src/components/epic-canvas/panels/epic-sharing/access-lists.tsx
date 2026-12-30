@@ -307,6 +307,8 @@ function OwnerTeamDetails(props: OwnerTeamAccessProps) {
   const { row } = props;
   const name = row.name ?? "Team";
   const memberLabel = buildMemberLabel(row.memberCount);
+  const ownerLabel = memberLabel === null ? "Owner" : `Owner · ${memberLabel}`;
+  const subtitle = row.lent ? memberLabel : ownerLabel;
   return (
     <li
       className="flex flex-wrap items-center gap-3 py-2.5 first:pt-0 last:pb-0"
@@ -323,9 +325,11 @@ function OwnerTeamDetails(props: OwnerTeamAccessProps) {
         <p className="truncate text-ui-sm font-medium text-foreground">
           {name}
         </p>
-        <p className="truncate text-ui-xs text-muted-foreground">
-          {memberLabel === null ? "Owner" : `Owner · ${memberLabel}`}
-        </p>
+        {subtitle === null ? null : (
+          <p className="truncate text-ui-xs text-muted-foreground">
+            {subtitle}
+          </p>
+        )}
       </div>
       <span
         className={ROLE_PILL_CLASS}

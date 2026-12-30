@@ -1,6 +1,6 @@
 import type { BigIntStats } from "node:fs";
 import { lstat, readdir, rmdir, unlink } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, posix } from "node:path";
 import { MigrationAdmissionError } from "@traycer/protocol/config/data-migration-admission";
 import {
   BootstrapRecordError,
@@ -691,9 +691,17 @@ async function discardContents(
 ): Promise<EngineBlocker[]> {
   const root = journal.destination.path;
   const evidenceRelative = `${RELOCATION_EVIDENCE_DIRNAME}/migrations/${journal.id}`;
-  const receiptsDir = `${RELOCATION_EVIDENCE_DIRNAME}/receipts/${journal.id}/`;
+  const receiptsRoot = `${RELOCATION_EVIDENCE_DIRNAME}/receipts`;
+  const receiptsDir = `${receiptsRoot}/${journal.id}`;
   const repairedKeys = new Set<string>();
+  const ownedDirs = new Set<string>();
   for (const receipt of journal.adapterReceipts) {
+    // Repair can create a store (such as the session impact record) after the inventory was frozen.
+    if (receipt.state !== "planned") {
+      ownedDirs.add(posix.dirname(receipt.storeKey));
+      ownedDirs.add(receiptsRoot);
+      ownedDirs.add(receiptsDir);
+    }
     for (const suffix of ["", "-wal", "-shm", "-journal"])
       repairedKeys.add(`${receipt.storeKey}${suffix}`);
   }
@@ -702,8 +710,10 @@ async function discardContents(
   const inventoryBefore = await statBig(contentInventoryPath(root, journal.id));
   const inventory = await pinnedInventory(journal);
   const frozen = new Map<string, ContentFileEntry | ContentLinkEntry>();
-  for (const entry of inventory?.entries ?? [])
-    if (entry.kind !== "dir") frozen.set(entry.path, entry);
+  for (const entry of inventory?.entries ?? []) {
+    if (entry.kind === "dir") ownedDirs.add(entry.path);
+    else frozen.set(entry.path, entry);
+  }
   const evidenceDir = migrationEvidenceDir(root, journal.id);
   const nonces = await ownedTempNonces(evidenceDir);
   const retained: EngineBlocker[] = [];
@@ -804,7 +814,7 @@ async function discardContents(
         file.relative,
         "left in place: a repaired store has no exact record of its bytes to prove it unchanged",
       );
-    } else if (file.relative.startsWith(receiptsDir)) {
+    } else if (file.relative.startsWith(`${receiptsDir}/`)) {
       retain(
         "discard-receipt",
         file.relative,
@@ -821,6 +831,20 @@ async function discardContents(
     }
   }
   for (const dir of dirs) {
+    // The evidence and its parents come last, after all retained entries.
+    if (
+      dir === RELOCATION_EVIDENCE_DIRNAME ||
+      dir === `${RELOCATION_EVIDENCE_DIRNAME}/migrations`
+    )
+      continue;
+    if (!ownedDirs.has(dir)) {
+      retain(
+        "discard-unknown",
+        dir,
+        "left in place: the migration did not create this folder",
+      );
+      continue;
+    }
     await assertPlainParents(root, dir, "destination");
     await removeEmptyDir(underRoot(root, dir));
   }

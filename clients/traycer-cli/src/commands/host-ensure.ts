@@ -172,7 +172,7 @@ export function buildHostEnsureCommand(args: HostEnsureArgs): CommandFn {
         // every branch that started or cycled the service, so the two `"none"`
         // cases below are both deliberate:
         //   - `serviceLifecycle === null` is the noop branch: already installed,
-        //     registered AND running, so this command started nothing (and, per
+        //     possibly stopped. This command started nothing (and, per
         //     `beforeMutate` above, never even ran the pre-flight). The host
         //     keeps whatever provisioning state the command that installed it
         //     left behind. Probing a host we did not start would re-run the mint
@@ -444,9 +444,13 @@ function describeAction(result: HostEnsureResult): string {
   const version = result.runtimeVersion ?? result.version ?? "unknown";
   switch (result.action) {
     case "noop":
-      return `host already ready (version=${version})`;
+      return result.running
+        ? `host already ready (version=${version})`
+        : `host already installed (version=${version})`;
     case "installed":
-      return `installed and started host ${version}`;
+      return result.running
+        ? `installed and started host ${version}`
+        : `installed host ${version}`;
     case "service-registered":
       return `registered and started the OS service for installed host ${version}`;
     case "started":

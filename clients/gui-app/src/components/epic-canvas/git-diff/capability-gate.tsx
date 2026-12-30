@@ -56,7 +56,7 @@ export function CapabilityGate(props: {
     } else {
       reason = cap.data.reason ?? "git unavailable";
     }
-    return <HostUnsupported reason={reason} />;
+    return <HostUnsupported reason={reason} hostId={props.hostId} />;
   }
 
   return <>{props.children}</>;

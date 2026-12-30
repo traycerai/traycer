@@ -86,7 +86,11 @@ export function FactoryItemsWidget(props: {
   const data = query.data;
   const table = widget.visualization === "table";
   const nothingYet =
-    data?.items.length === 0 && range.coversTask && labels === null;
+    data?.items.length === 0 &&
+    range.coversTask &&
+    labels === null &&
+    config.state === null &&
+    config.kinds === null;
   // Overview's work card already says nothing was delivered yet.
   if (nothingYet && table && tabId === "overview") return null;
   return (
@@ -100,11 +104,8 @@ export function FactoryItemsWidget(props: {
           <ItemsControls
             widget={widget}
             data={data}
-            onRaiseLimit={
-              limit < FACTORY_ITEMS_WIDGET_LIMIT_MAX
-                ? () => setLimit(FACTORY_ITEMS_WIDGET_LIMIT_MAX)
-                : null
-            }
+            limit={limit}
+            onLimitChange={setLimit}
           />
         ) : null
       }
@@ -146,16 +147,23 @@ function workRequestOf(widget: ItemsWidget): DashboardWorkRequest {
 function ItemsControls(props: {
   readonly widget: ItemsWidget;
   readonly data: HostWorkItemsListResponseV20 | undefined;
-  /** Shows more in place, where there is no Work tab to open. */
-  readonly onRaiseLimit: (() => void) | null;
+  readonly limit: number;
+  readonly onLimitChange: (limit: number) => void;
 }): ReactNode {
   const { widget, data } = props;
   const { onFilterByLabel, openWorkRequest } = useDashboardTabScope();
   const total = workStateCount(data?.counts ?? null, widget.query.state);
-  const showAll =
-    openWorkRequest === null
-      ? props.onRaiseLimit
-      : () => openWorkRequest(workRequestOf(widget));
+  const expanded = openWorkRequest === null && props.limit > widget.query.limit;
+  const canShowMore =
+    typeof data?.nextCursor === "string" &&
+    (openWorkRequest !== null || props.limit < FACTORY_ITEMS_WIDGET_LIMIT_MAX);
+  const localLabel = expanded
+    ? "Show less"
+    : `Show up to ${formatCount(FACTORY_ITEMS_WIDGET_LIMIT_MAX)}`;
+  const showAllLabel =
+    total === null || widget.query.sortBy === "updated"
+      ? "Show all"
+      : `Show all ${formatCount(total)}`;
   return (
     <div
       className="flex shrink-0 items-center gap-2 pt-1"
@@ -172,17 +180,23 @@ function ItemsControls(props: {
           Filter by label
         </Button>
       )}
-      {typeof data?.nextCursor === "string" && showAll !== null ? (
+      {expanded || canShowMore ? (
         <Button
           type="button"
           variant="underlined"
           size="inline-xs"
           data-testid="factory-recent-work-more"
-          onClick={showAll}
+          onClick={() => {
+            if (openWorkRequest !== null) {
+              openWorkRequest(workRequestOf(widget));
+            } else {
+              props.onLimitChange(
+                expanded ? widget.query.limit : FACTORY_ITEMS_WIDGET_LIMIT_MAX,
+              );
+            }
+          }}
         >
-          {total === null || widget.query.sortBy === "updated"
-            ? "Show all"
-            : `Show all ${formatCount(total)}`}
+          {openWorkRequest === null ? localLabel : showAllLabel}
         </Button>
       ) : null}
     </div>
@@ -248,6 +262,9 @@ function ItemsState(props: {
   }
   if (stat) return <ItemsStat widget={widget} data={data} />;
   if (data.items.length === 0) {
+    if (widget.query.state !== null || widget.query.kinds !== null) {
+      return <p className={MUTED_TEXT}>No work matches these filters.</p>;
+    }
     return (
       <p className={MUTED_TEXT}>
         {props.nothingYet ? "No work yet." : "No work in this period."}
