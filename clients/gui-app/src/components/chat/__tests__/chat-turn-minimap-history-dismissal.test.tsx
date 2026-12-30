@@ -111,6 +111,7 @@ function renderMinimap() {
   render(
     <RouterContextProvider router={router}>
       <ChatTurnMinimap
+        picture={null}
         shown
         bottomInset={0}
         inViewRefreshRef={{ current: () => undefined }}
