@@ -209,10 +209,27 @@ for (const view of ["bots", "detailed", "worker"]) {
             await page.evaluate(() => {
               window.chatPictureMissing = true;
             });
+            // A missing picture stays loading for about 16 seconds, and is
+            // looked for once more 16 seconds later. Timers run four times as
+            // fast until it is back, so the frames read below are real ones.
+            const realSetTimeout = await page.evaluateHandle(
+              () => window.setTimeout,
+            );
+            await page.evaluate((wait) => {
+              Reflect.set(
+                window,
+                "setTimeout",
+                (
+                  run: TimerHandler,
+                  ms: number | undefined,
+                  ...args: unknown[]
+                ) => wait(run, (ms ?? 0) / 4, ...args),
+              );
+            }, realSetTimeout);
             await draw(page, "red", 192, card);
             await release(page);
             const failure = page.locator("[data-assistant-image-failure]");
-            await expect(failure).toBeVisible({ timeout: 9000 });
+            await expect(failure).toBeVisible();
             await page.evaluate(() => {
               window.chatPictureMissing = false;
             });
@@ -220,6 +237,9 @@ for (const view of ["bots", "detailed", "worker"]) {
               timeout: 9000,
             });
             await expect(failure).toHaveCount(0);
+            await page.evaluate((wait) => {
+              window.setTimeout = wait;
+            }, realSetTimeout);
             await observe(page);
             await draw(page, "blue", 192, card);
             await release(page);
