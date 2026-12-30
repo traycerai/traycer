@@ -8176,8 +8176,11 @@ function buildChatSessionStore(
         let window = get().transcriptWindow;
         let checkMembership = false;
         for (const frame of batch) {
+          const previous = window.turns?.frozen;
           window = session.frame(window, frame) ?? window;
-          if (!window.turns?.changed && window.turns?.frozen.size)
+          // A staged word also preserves membership. Replanning here would
+          // walk every row while a single sibling is missing.
+          if (window.turns?.frozen.size && window.turns.frozen !== previous)
             checkMembership = true;
         }
         publishWindowedTranscript(evictAroundReader(window), null);

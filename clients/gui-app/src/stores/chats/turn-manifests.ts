@@ -1,3 +1,4 @@
+import { at, build, ordered, replace, type Slots, TurnMap } from "./turn-slots";
 import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/replica-memory/budget-limits";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
@@ -35,43 +36,13 @@ interface Slot {
   readonly ref: RecordRef;
   readonly entry: TaggedLedgerEntry | undefined;
 }
-type Slots =
-  | Slot
-  | { readonly mid: number; readonly left: Slots; readonly right: Slots };
-
-function build(slots: Slot[], start: number, end: number): Slots {
-  if (end - start === 1) return slots[start];
-  const mid = Math.floor((start + end) / 2);
-  return { mid, left: build(slots, start, mid), right: build(slots, mid, end) };
-}
-
-function at(node: Slots, index: number): Slot {
-  while ("mid" in node) node = index < node.mid ? node.left : node.right;
-  return node;
-}
-
-function replace(node: Slots, index: number, slot: Slot): Slots {
-  if (!("mid" in node)) return slot;
-  return index < node.mid
-    ? { ...node, left: replace(node.left, index, slot) }
-    : { ...node, right: replace(node.right, index, slot) };
-}
-
-function* ordered(node: Slots | null): Iterable<Slot> {
-  if (!node) return;
-  if ("mid" in node) {
-    yield* ordered(node.left);
-    yield* ordered(node.right);
-  } else yield node;
-}
-
 class Target implements TurnTarget {
   readonly manifest: TurnManifest;
   private missingRefs: readonly RecordRef[] | undefined;
   constructor(
     private readonly structure: Omit<TurnManifest, "order">,
     private readonly indices: ReadonlyMap<string, number>,
-    private readonly slots: Slots | null,
+    private readonly slots: Slots<Slot> | null,
     readonly missingCount: number,
   ) {
     let order: RecordRef[] | undefined;
@@ -264,6 +235,9 @@ function* blockKeys({ record }: TaggedLedgerEntry): Iterable<string> {
  * Reconnect preserves the last picture. A different scope starts a new fold. */
 export function createTurnReducer(): TurnReducer {
   let clock = 0;
+  let position:
+    | Pick<TurnManifest["placement"], "epoch" | "indexRevision">
+    | undefined;
   const targets = new Map<string, Target>();
   const published = new Map<string, Target>();
   const frozen = new Set<string>();
@@ -275,6 +249,17 @@ export function createTurnReducer(): TurnReducer {
   const offers = new Map<string, TaggedLedgerEntry>();
   let offerSnapshot: ReadonlyMap<string, TaggedLedgerEntry> | undefined;
   let bytes = 0;
+  let snapshot = copyStructure();
+
+  function copyStructure() {
+    return {
+      current: TurnMap.snapshot(targets),
+      visible: TurnMap.snapshot(published),
+      waiting: new Set(frozen),
+      checking: new Set(check),
+      links: new Map(linked),
+    };
+  }
 
   function forget(key: string) {
     const prev = offers.get(key);
@@ -342,12 +327,31 @@ export function createTurnReducer(): TurnReducer {
         frozen.delete(member);
       }
       for (const [member, t] of ready) {
+        // Empty owners participate in a move until all siblings are
+        // ready. Only a listed hidden slot must still suppress a hole.
+        if (
+          !t.manifest.order.length &&
+          (t.manifest.state === "removed" ||
+            !t.manifest.placement.rows.some(
+              (row) => row.hidden && row.ordinal !== null,
+            ))
+        ) {
+          targets.delete(member);
+          for (const key of owners(t.manifest)) targetOwners.delete(key);
+          continue;
+        }
         published.set(member, t);
         for (const key of owners(t.manifest)) {
           drawnOwners.set(key, member);
           forget(key);
         }
-        if (t.manifest.dependsOn) link([member, ...t.manifest.dependsOn]);
+        if (t.manifest.dependsOn)
+          link([
+            member,
+            ...t.manifest.dependsOn.filter(
+              (id) => targets.get(id)?.manifest.order.length,
+            ),
+          ]);
       }
     }
   }
@@ -380,11 +384,34 @@ export function createTurnReducer(): TurnReducer {
     return incoming;
   }
 
+  // All owners in a move are captured at the same point in one FIFO.
+  // Keep only its coordinates, even after the last owner disappears.
+  function admit(turns: TurnManifest[]) {
+    if (!turns.length) return true;
+    const { epoch, indexRevision } = turns[0].placement;
+    if (
+      position &&
+      (epoch < position.epoch ||
+        (epoch === position.epoch && indexRevision < position.indexRevision))
+    )
+      return false;
+    if (
+      turns.some(
+        ({ placement: p }) =>
+          p.epoch !== epoch || p.indexRevision !== indexRevision,
+      )
+    )
+      return false;
+    position = { epoch, indexRevision };
+    return true;
+  }
+
   function install(
     turns: TurnManifest[],
     batch: boolean,
     touched: Set<string>,
   ) {
+    if (!admit(turns)) return;
     const ids = new Set(turns.map((t) => t.turnId));
     const incoming = validateOwners(turns, ids);
     if (batch) link(ids);
@@ -510,6 +537,7 @@ export function createTurnReducer(): TurnReducer {
   }
 
   function reconnect() {
+    position = undefined;
     frozen.clear();
     check.clear();
     targets.clear();
@@ -559,7 +587,24 @@ export function createTurnReducer(): TurnReducer {
     for (const id of ids) touched.delete(id);
   }
 
-  function apply(input: TurnInput & { revalidate?: boolean }): TurnReduction {
+  function nextSnapshot(
+    change: Pick<TurnPublication, "changed" | "stagedChange">,
+  ) {
+    const update = change.changed ?? change.stagedChange;
+    if (!update) return copyStructure();
+    const id = update.turnId;
+    const next = targets.get(id);
+    if (!next) throw new Error("Missing changed turn");
+    return {
+      ...snapshot,
+      current: snapshot.current.with(id, next),
+      visible: change.changed
+        ? snapshot.visible.with(id, next)
+        : snapshot.visible,
+    };
+  }
+
+  function apply(input: TurnInput): TurnReduction {
     clock++;
     let change: Pick<TurnPublication, "changed" | "stagedChange"> = {};
     const touched = new Set<string>();
@@ -590,9 +635,9 @@ export function createTurnReducer(): TurnReducer {
         break;
     }
     finish(touched);
-    const current = new Map(targets);
-    const visible = new Map(published);
-    const waiting = new Set(frozen);
+    snapshot = nextSnapshot(change);
+    // Capture immutable roots for staged iterators retained by older paints.
+    const { current, visible, waiting, checking, links } = snapshot;
     const extra = (offerSnapshot ??= new Map(offers));
     // The window can evict an unplaced target without dropping unrelated
     // offers. Both views must be replayable across budget passes.
@@ -602,12 +647,12 @@ export function createTurnReducer(): TurnReducer {
     };
     return {
       targets: current,
-      check: new Set(check),
+      check: checking,
       publication: {
         ...retained,
         published: visible,
         frozen: waiting,
-        linked: new Map(linked),
+        linked: links,
         transferBytes: 0,
         ...change,
         staged: {

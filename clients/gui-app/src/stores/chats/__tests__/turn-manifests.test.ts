@@ -80,7 +80,8 @@ describe("ordered turn publication", () => {
       ["a", "x11"],
       ["c", "y10"],
     ]);
-    expect(done.publication.published.get("b")?.manifest.state).toBe("removed");
+    expect(done.publication.published.has("b")).toBe(false);
+    expect(done.targets.has("b")).toBe(false);
     expect(done.publication.frozen.size).toBe(0);
   });
 

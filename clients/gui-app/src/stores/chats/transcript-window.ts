@@ -1,3 +1,4 @@
+import { RecordColumn } from "./turn-slots";
 import type {
   TaggedLedgerEntry,
   TurnPublication,
@@ -234,8 +235,8 @@ interface TurnLayout {
   readonly messageIndex: ReadonlyMap<string, number>;
   readonly eventIndex: ReadonlyMap<string, number>;
   readonly assistantIndices: ReadonlyMap<string, readonly number[]>;
-  readonly messages: readonly OpenMessage[];
-  readonly events: readonly OpenChatEvent[];
+  readonly messages: RecordColumn<OpenMessage>;
+  readonly events: RecordColumn<OpenChatEvent>;
   readonly rowContext: HydratedSpan["rowContext"];
   readonly touched: ReadonlyMap<string, number>;
 }
@@ -493,8 +494,8 @@ function seatTurnPublication(
     assistantIndices,
     touched,
     rowContext,
-    messages,
-    events,
+    messages: RecordColumn.from(messages),
+    events: RecordColumn.from(events),
     messageOwners,
     eventOwners,
   };
@@ -576,8 +577,7 @@ function replaceTurnEntry(
     const assistant = assistantOwner(entry.record);
     if (assistantOwner(before.record) !== assistant)
       return seatTurnPublication(window, turns);
-    const messages = layout.messages.slice();
-    messages[index] = entry.record;
+    const messages = layout.messages.with(index, entry.record);
     const ledger = selectedLedger(layout, turns, records.revision);
     inPlaceSteps.set(ledger, { from: new WeakRef(records), messageId: id });
     const indices =
@@ -603,8 +603,7 @@ function replaceTurnEntry(
   const before = records.events.get(id);
   if (!before || index === undefined) return seatTurnPublication(window, turns);
   const entry = next as TaggedLedgerEntry<OpenChatEvent>;
-  const events = layout.events.slice();
-  events[index] = entry.record;
+  const events = layout.events.with(index, entry.record);
   return {
     ...window,
     turns,
@@ -11978,7 +11977,7 @@ export function hydratedRecords(window: TranscriptWindow): {
 } {
   if (window.turnLayout) {
     const { messages, events, rowContext } = window.turnLayout;
-    return { messages, events, rowContext };
+    return { messages: messages.records, events: events.records, rowContext };
   }
   // Fresh and stale merged in TRANSCRIPT order, because this function's
   // contract is transcript order and `dedupeByFreshestSpan` fixes each
