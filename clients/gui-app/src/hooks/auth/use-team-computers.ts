@@ -1,4 +1,3 @@
-import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TeamComputerFailure } from "@traycer-clients/shared/host-client/team-computers";
@@ -126,7 +125,7 @@ export function useTeamComputerClaim(
       void queryClient.invalidateQueries({
         queryKey: authQueryKeys.teamComputers(auth, userId, environmentId),
       });
-      void invalidateListAfterMutation(queryClient, {
+      void queryClient.invalidateQueries({
         queryKey: authQueryKeys.registeredHostsAll(),
       });
       void queryClient.invalidateQueries({
