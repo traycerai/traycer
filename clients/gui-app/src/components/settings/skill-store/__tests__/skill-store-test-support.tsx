@@ -33,6 +33,7 @@ import {
   resetTeamPageHarness,
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
+import { focusTooltipWithKeyboard } from "@/components/ui/__tests__/tooltip-probe";
 import { SkillsSettingsPage } from "@/components/settings/skill-store/skills-settings-page";
 import type { AppliesTo } from "@/lib/skill-store/skill-applies-to";
 import { WHO_GETS_IT } from "@/lib/skill-store/skill-store-words";
@@ -1302,7 +1303,7 @@ export function dropFiles(dialog: HTMLElement, files: readonly File[]): void {
  * Keyboard focus opens a tooltip at once, where a hover waits out its delay.
  */
 export async function tooltipOf(trigger: HTMLElement): Promise<string> {
-  fireEvent.focus(trigger);
+  focusTooltipWithKeyboard(trigger);
   const words = (await screen.findByRole("tooltip")).textContent;
   fireEvent.blur(trigger);
   expect(screen.queryByRole("tooltip")).toBeNull();
