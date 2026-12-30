@@ -96,6 +96,8 @@ declare global {
     } | null;
     __lastListLabel?: () => string | null;
     __resizeRow?: (index: number, height: number) => void;
+    __plainListLayout?: () => void;
+    __cancelListCommand?: () => void;
     __measureRowNow?: (index: number, height: number) => void;
     __endMeasuredFrameInHeader?: () => Promise<{
       waiting: ListView | null;
@@ -1173,6 +1175,181 @@ test.describe("the element the view's top edge holds across a list adjust", () =
     await reflow(page, 100, 300);
     await expectRowTopAt(page, HELD_ROW, -SCROLLED_DOWN);
   });
+});
+
+test.describe("a shrink under a command at the end of the list", () => {
+  // Growing row 58 by 30 and shrinking row 55 by 60 move the lock by
+  // -60 and the end by -30. An append after the command exposes a
+  // stale lock even if the initial landing looked right.
+  for (const [resize, order, offset, top] of [
+    ["grow row 58", "manual clamp", 5670, 300],
+    ["grow row 58", "plain layout first", 5670, 300],
+    ["grow row 58", "scheduled frame first", 5670, 300],
+    ["grow row 58", "data pass first", 5670, 300],
+    ["grow row 58", "data pass then another shrink", 5650, 300],
+    ["grow row 58", "browser clamp", 5670, 300],
+    ["grow row 58", "reader returns to the end", 5670, 300],
+    ["grow row 58", "cancel", 5670, 300],
+    ["grow row 58", "replacement command", 4000, 0],
+    ["grow row 58", "reader takeover", 5610, 360],
+    ["grow row 58", "changed end data", 5670, 300],
+    ["shrink alone", "manual clamp", 5640, 300],
+    ["shrink alone", "cancel", 5640, 300],
+    ["shrink alone", "second shrink", 5620, 300],
+    ["shrink alone", "plain layout first", 5640, 300],
+    ["shrink below the lock", "manual clamp", 5640, 300],
+    ["shrink below the lock", "plain layout first", 5640, 300],
+    ["grow last row", "manual clamp", 5670, 270],
+    ["grow last row", "plain layout first", 5670, 270],
+  ] as const) {
+    const browser =
+      order === "browser clamp" || order === "reader returns to the end";
+    const dataPass =
+      order === "data pass first" || order === "data pass then another shrink";
+    const frame = order === "scheduled frame first";
+    const plan = {
+      order,
+      growBefore: resize === "grow row 58",
+      growLast: resize === "grow last row",
+      dataPass,
+      shrink: resize === "shrink below the lock" ? 58 : 55,
+      plain: browser || order === "plain layout first",
+      unpad: browser || dataPass || frame,
+      appendAfter: ![
+        "cancel",
+        "replacement command",
+        "reader takeover",
+        "changed end data",
+      ].includes(order),
+    };
+    test(`a placed end command compensates once through ${order} (${resize})`, async ({
+      page,
+    }) => {
+      await open(page);
+      await writeScrollTop(page, "end");
+      await viewSettled(page);
+      expect(await scrollTop(page)).toBe(5600);
+      const seen = await page
+        .locator(SCROLLER)
+        .evaluate(async (node, scenario) => {
+          const need = <T>(fn: T | undefined): T => {
+            if (fn === undefined) throw new Error("missing end fixture");
+            return fn;
+          };
+          const scroll = need(window.__scrollToIndex);
+          const measure = need(window.__measureRowNow);
+          const append = need(window.__structural);
+          const view = need(window.__listView);
+          const active = need(window.__commandInFlight);
+          const limit = () => node.scrollHeight - node.clientHeight;
+          need(window.__structuralPrepend)();
+          // With the prepend's temporary pad still on, the command's report
+          // reaches the list before Chrome or the size frame can clamp it.
+          if (scenario.unpad)
+            while (limit() > 5700) await new Promise(requestAnimationFrame);
+          const done = scroll(60);
+          const issued = {
+            active: active(),
+            lock: view()?.lock?.id,
+            scroll: node.scrollTop,
+          };
+          const writes: number[] = [];
+          let replacement: Promise<void> | undefined;
+          let released = false;
+          let cancelled = false;
+          let report:
+            | {
+                live: number;
+                end: number;
+                waiting: boolean | undefined;
+              }
+            | undefined;
+          const capture = () => {
+            report = {
+              live: node.scrollTop,
+              end: limit(),
+              waiting: view()?.framePending,
+            };
+          };
+          const moved = () => {
+            writes.push(node.scrollTop);
+            if (writes.length !== 1) return;
+            queueMicrotask(() => {
+              if (scenario.order === "cancel") {
+                const held = active();
+                need(window.__cancelListCommand)();
+                cancelled = held && !active();
+              }
+              if (scenario.order === "reader takeover") node.scrollTop -= 60;
+              if (scenario.order === "second shrink") measure(55, 20);
+              if (scenario.order === "replacement command")
+                replacement = scroll(40);
+            });
+          };
+          node.addEventListener("legend-list-scroller-moved", moved);
+          if (scenario.growBefore) measure(58, 130);
+          measure(scenario.shrink, 40);
+          if (scenario.plain) need(window.__plainListLayout)();
+          if (scenario.growLast) measure(59, 130);
+          const pending = view()?.framePending;
+          if (scenario.dataPass) {
+            need(window.__loadRows)([
+              { index: 58, height: 130 },
+              { index: 55, height: 40 },
+            ]);
+            if (scenario.order === "data pass then another shrink")
+              measure(55, 20);
+          }
+          if (scenario.order === "reader returns to the end") {
+            node.scrollTop = 5500;
+            node.dispatchEvent(new Event("scroll"));
+            released = view()?.lock === null && active();
+            node.scrollTop = 5670;
+          }
+          node.addEventListener("scroll", capture, {
+            capture: true,
+            once: true,
+          });
+          if (scenario.order === "changed end data") append();
+          await done;
+          await replacement;
+          node.removeEventListener("legend-list-scroller-moved", moved);
+          node.removeEventListener("scroll", capture, true);
+          if (scenario.appendAfter) append();
+          return { issued, pending, writes, report, released, cancelled };
+        }, plan);
+      expect(seen.issued).toEqual({
+        active: true,
+        lock: "row-56",
+        scroll: 5700,
+      });
+      expect(seen.pending).toBe(true);
+      expect(seen.cancelled).toBe(order === "cancel");
+      await viewSettled(page);
+      await expectRowTopAt(
+        page,
+        order === "replacement command" ? "row-39" : "row-59",
+        top,
+      );
+      expect(await scrollTop(page)).toBe(offset);
+      if (browser) {
+        expect(seen.writes).toEqual([]);
+        expect(seen.released).toBe(order === "reader returns to the end");
+        expect(seen.report).toEqual({
+          live: 5670,
+          end: 5670,
+          waiting: !seen.released,
+        });
+      } else {
+        expect(seen.writes[0]).toBe(
+          plan.growBefore || plan.growLast ? 5670 : 5640,
+        );
+        if (frame) expect(seen.report).toMatchObject({ waiting: false });
+        if (order === "manual clamp")
+          expect(seen.report).toMatchObject({ live: 5700, waiting: true });
+      }
+    });
+  }
 });
 
 // The reader's scroll reaches the list as a report, and what the list does

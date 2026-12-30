@@ -128,6 +128,8 @@ declare global {
     __lastListLabel?: () => string | null;
     /** Sets one row's height on its element, with no React commit. */
     __resizeRow?: (index: number, height: number) => void;
+    __plainListLayout?: () => void;
+    __cancelListCommand?: () => void;
     __measureRowNow?: (index: number, height: number) => void;
     __endMeasuredFrameInHeader?: () => Promise<{
       waiting: ListView | null;
@@ -773,6 +775,12 @@ export function Harness() {
       if (row === null) throw new Error(`row ${String(index)} is not mounted`);
       row.style.height = `${String(height)}px`;
     };
+    window.__plainListLayout = () => {
+      const node = scrollerNode();
+      if (node === null) throw new Error("no scroller");
+      runPlainLayoutPass(node);
+    };
+    window.__cancelListCommand = () => listRef.current?.cancelPendingScroll();
     window.__measureRowNow = (index, height) => {
       const key = `row-${String(index)}`;
       const row = document.querySelector<HTMLElement>(`[data-row="${key}"]`);
