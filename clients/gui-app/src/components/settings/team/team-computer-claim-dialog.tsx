@@ -17,7 +17,7 @@ import {
 import { useClaimRunningChats } from "./claim-running-chats";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { openHostPage } from "@/stores/settings/hosts-page-store";
+import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
 import { ClaimRunningLine } from "./claim-running-work";
 
 export function TeamComputerClaimDialog(props: {
@@ -77,15 +77,15 @@ export function TeamComputerClaimDialog(props: {
             personalAt !== null &&
             picks.acts === useSettingsEnvironmentPickStore.getState().acts
           ) {
-            picks.setPick({ kind: "personal" });
-            openHostPage({
+            // Both choices appear in Personal's Hosts list. A Local status at
+            // the return generation can precede the automatic Personal bind.
+            followMovedComputer({
               hostId,
-              tab: "overview",
-              returnTo: null,
-              confirmedPlacement: {
-                configuration: { kind: "personal" },
-                hostName: computer?.hostName ?? "Computer",
-              },
+              hostName: computer?.hostName ?? "Computer",
+              destination: { kind: "personal" },
+              targetEnvironmentId: null,
+              act: picks.startMove(hostId),
+              commitGeneration: personalAt + 1,
             });
             toast.success(
               "This computer is now yours. The team can no longer run work on it.",

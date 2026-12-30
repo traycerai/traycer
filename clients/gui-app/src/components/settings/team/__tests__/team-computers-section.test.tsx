@@ -38,6 +38,12 @@ import {
   dashboardRunnerHost,
 } from "@/components/settings/host-scope/__tests__/host-access-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  hasActiveMoveForHost,
+  reconcileHostPlacement,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
@@ -439,6 +445,46 @@ describe("TeamComputersSection", () => {
     expect(within(row).getByText(hostName)).toBeTruthy();
   });
 
+  it("leaves an unresolved move intact when a claim is rejected", async () => {
+    const { harness } = mountSection(
+      ENVIRONMENT_ID,
+      "editor",
+      `handle-${ENVIRONMENT_ID}`,
+    );
+    const cloud = fakeEnvironmentCloud((req) =>
+      req.method === "GET"
+        ? { status: 200, body: { personalAt: 7 } }
+        : { status: 409, body: null },
+    );
+    vi.spyOn(harness.auth, "environmentCloud").mockReturnValue(cloud.cloud);
+    const user = userEvent.setup();
+    await screen.findByRole("button", { name: "Claim this computer" });
+    const dialog = await openClaimDialog(user);
+    await within(dialog).findByRole("radio", {
+      name: /^Personal/,
+      checked: true,
+    });
+    const hostId = "host-computer-a";
+    const picks = useSettingsEnvironmentPickStore.getState();
+    const act = picks.tryStartMove(hostId, CURRENT_USER);
+    if (act === null) throw new Error("Expected the first move to start");
+    try {
+      await user.click(
+        within(dialog).getByRole("button", { name: "Claim this computer" }),
+      );
+      await within(dialog).findByRole("alert");
+      expect(
+        hasActiveMoveForHost(
+          useSettingsEnvironmentPickStore.getState(),
+          hostId,
+          CURRENT_USER,
+        ),
+      ).toBe(true);
+    } finally {
+      picks.finishMoveAttempt(hostId, act);
+    }
+  });
+
   it("offers Personal by default and claims only the generation on offer", async () => {
     const { harness } = mountSection(
       ENVIRONMENT_ID,
@@ -480,6 +526,32 @@ describe("TeamComputersSection", () => {
       ],
     );
     expect(releaseTeamComputer).not.toHaveBeenCalled();
+    const picks = useSettingsEnvironmentPickStore.getState();
+    const owner = { act: picks.acts, hostId: "host-computer-a" };
+    expect(
+      reconcileHostPlacement(
+        owner,
+        { kind: "team", environmentId: ENVIRONMENT_ID },
+        environmentStatusFixture({ sharingGeneration: 7 }),
+        () => true,
+      ),
+    ).toBe(false);
+    expect(
+      reconcileHostPlacement(
+        owner,
+        { kind: "local", hostId: owner.hostId, hostName: "Studio" },
+        environmentStatusFixture({ sharingGeneration: 8 }),
+        undefined,
+      ),
+    ).toBe(false);
+    expect(
+      reconcileHostPlacement(
+        owner,
+        { kind: "personal" },
+        environmentStatusFixture({ sharingGeneration: 9 }),
+        () => true,
+      ),
+    ).toBe(true);
   });
 
   it("lets a team member claim a computer after confirming", async () => {
