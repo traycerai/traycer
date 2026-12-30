@@ -1,3 +1,8 @@
+import {
+  turnOrderHash,
+  type WireTurnManifest,
+  type WireTurnFrame,
+} from "@traycer/protocol/host/agent/gui/subscribe-records";
 import type {
   IStreamSession,
   StatusChangeHandler,
@@ -136,10 +141,7 @@ it("forwards the revision of each index part and rejects an unversioned part", (
   expect(reconnect).toHaveBeenCalledOnce();
 });
 
-it("preserves the roster and rejects an untagged record snapshot", () => {
-  const { session, onRecordFrame, onWindowedSnapshot, reconnect } = setup(
-    CHAT_SUBSCRIBE_RECORDS_MINOR,
-  );
+function recordSnapshot(turns: WireTurnManifest[]) {
   const legacy = snapshotEnvelope([], []);
   if (!legacy.snapshot || typeof legacy.snapshot !== "object")
     throw new Error("Missing snapshot");
@@ -149,7 +151,7 @@ it("preserves the roster and rejects an untagged record snapshot", () => {
     accessVerdict: { kind: "allowed" },
     publication: { kind: "published" },
     recordIndexRevision: 7,
-    turns: [],
+    turns,
     liveTurnIds: [],
     tail: {
       fromOrdinal: 0,
@@ -158,7 +160,15 @@ it("preserves the roster and rejects an untagged record snapshot", () => {
       recordTags: { messages: {}, events: {} },
     },
   };
-  session.deliver({ ...legacy, snapshot });
+  return { ...legacy, snapshot };
+}
+
+it("preserves the roster and rejects an untagged record snapshot", () => {
+  const { session, onRecordFrame, onWindowedSnapshot, reconnect } = setup(
+    CHAT_SUBSCRIBE_RECORDS_MINOR,
+  );
+  const legacy = snapshotEnvelope([], []);
+  session.deliver(recordSnapshot([]));
   expect(onRecordFrame).toHaveBeenCalledWith(
     expect.objectContaining({
       snapshot: expect.objectContaining({ turns: [], liveTurnIds: [] }),
@@ -445,3 +455,157 @@ it.each(["pooled", "direct"] as const)(
     }
   },
 );
+
+const initial = [{ kind: "message", id: "x", tag: "a" }] as const;
+const added = { kind: "event", id: "e", tag: "z" } as const;
+function publication(
+  order: WireTurnManifest["order"],
+  terminal: boolean,
+): WireTurnFrame {
+  return {
+    ...base,
+    kind: "turn",
+    turns: [
+      {
+        turnId: notice.turnId,
+        state: "present",
+        terminal,
+        order,
+        placement: { epoch: 1, indexRevision: 1, rows: [] },
+      },
+    ],
+    answer: null,
+    bodies: {
+      messages: [],
+      events: [],
+      recordTags: { messages: {}, events: {} },
+    },
+  };
+}
+
+const more = {
+  keep: 1,
+  set: [],
+  add: [added],
+  check: turnOrderHash([...initial, added]),
+};
+
+it("holds the last manifest across record notices, a release and a split UTF-8 turn", () => {
+  const chat = transport("pooled");
+  chat.deliver(publication([...initial], false));
+  chat.deliver(notice);
+  const bytes = new TextEncoder().encode(
+    JSON.stringify(publication(more, false)),
+  );
+  const splitAt = bytes.indexOf(0xe2) + 1;
+  function part(offset: number, end: number) {
+    return {
+      ...base,
+      kind: "part",
+      frameKind: "turn",
+      transferId: "part",
+      requestId: null,
+      ref: null,
+      totalBytes: bytes.length,
+      offset,
+      data: btoa(String.fromCharCode(...bytes.slice(offset, end))),
+    };
+  }
+  chat.deliver(part(0, splitAt));
+  expect(
+    chat.client.requestTurn({
+      ...base,
+      kind: "releaseTurn",
+      turnId: notice.turnId,
+    }),
+  ).toBe(true);
+  expect(chat.onRecordFrame).toHaveBeenCalledTimes(2);
+  chat.deliver(part(splitAt, bytes.length));
+  expect(chat.onRecordFrame).toHaveBeenLastCalledWith(
+    publication([...initial, added], false),
+  );
+  const final = [ref, added];
+  chat.deliver(
+    publication(
+      {
+        keep: 2,
+        set: [{ at: 0, tag: ref.tag }],
+        add: [],
+        check: turnOrderHash(final),
+      },
+      true,
+    ),
+  );
+  expect(chat.onRecordFrame).toHaveBeenLastCalledWith(publication(final, true));
+  expect(chat.port.reopenAfterHandlerFailure).not.toHaveBeenCalled();
+  chat.deliver(
+    publication(
+      { keep: 2, set: [], add: [], check: turnOrderHash(final) },
+      false,
+    ),
+  );
+  expect(chat.port.reopenAfterHandlerFailure).toHaveBeenCalledOnce();
+  expect(chat.onRecordFrame).toHaveBeenCalledTimes(4);
+  chat.client.close();
+});
+
+it("drops the running order on a new subscription but keeps it across a held continuation", () => {
+  const chat = transport("pooled");
+  chat.deliver(publication([...initial], false));
+  chat.session.notifyHeld();
+  chat.session.notifyContinued();
+  chat.deliver(publication(more, false));
+  expect(chat.onRecordFrame).toHaveBeenLastCalledWith(
+    publication([...initial, added], false),
+  );
+  chat.reattach();
+  const repeated = publication(
+    {
+      keep: 2,
+      set: [],
+      add: [],
+      check: more.check,
+    },
+    false,
+  );
+  chat.deliver(repeated);
+  chat.deliver(repeated);
+  expect(chat.port.reopenAfterHandlerFailure).toHaveBeenCalledOnce();
+  expect(chat.onRecordFrame).toHaveBeenCalledTimes(2);
+  chat.client.close();
+});
+
+it("uses only announced orders across later snapshots and clears a removed owner", () => {
+  const chat = transport("pooled");
+  chat.deliver(recordSnapshot(publication([...initial], false).turns));
+  chat.deliver(recordSnapshot([]));
+  chat.deliver(recordSnapshot(publication(more, false).turns));
+  expect(chat.onRecordFrame).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      snapshot: expect.objectContaining({
+        turns: publication([...initial, added], false).turns,
+      }),
+    }),
+  );
+  const unchanged = publication({ ...more, keep: 2, add: [] }, false);
+  chat.deliver(unchanged);
+  expect(chat.onRecordFrame).toHaveBeenLastCalledWith(
+    publication([...initial, added], false),
+  );
+  const [owner] = publication([], false).turns;
+  chat.deliver(recordSnapshot([{ ...owner, state: "removed" }]));
+  expect(chat.onRecordFrame).toHaveBeenCalledTimes(5);
+  chat.deliver(unchanged);
+  expect(chat.port.reopenAfterHandlerFailure).toHaveBeenCalledOnce();
+  expect(chat.onRecordFrame).toHaveBeenCalledTimes(5);
+  chat.client.close();
+});
+
+it("requires a full first snapshot even if a turn arrived before it", () => {
+  const chat = transport("pooled");
+  chat.deliver(publication([...initial], false));
+  chat.deliver(recordSnapshot(publication(more, false).turns));
+  expect(chat.port.reopenAfterHandlerFailure).toHaveBeenCalledOnce();
+  expect(chat.onRecordFrame).toHaveBeenCalledTimes(1);
+  chat.client.close();
+});

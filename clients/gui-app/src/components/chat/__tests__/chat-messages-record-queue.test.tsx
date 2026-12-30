@@ -1,3 +1,5 @@
+import { parseRecordFixture } from "@/stores/chats/__tests__/parse-record-fixture";
+import { runningTurn } from "@/stores/chats/__tests__/windowed-session-fixtures";
 import {
   turn as assistant,
   reply,
@@ -27,7 +29,6 @@ import {
   hostSkeleton,
 } from "@/stores/chats/__tests__/held-records-host-fixture";
 import { ChatRecordTransfer } from "@traycer-clients/shared/host-transport/chat-record-transfer";
-import { openChatSubscribeWindowedServerFrameSchemaV183 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   TurnFrame,
   TurnManifest,
@@ -94,7 +95,7 @@ function openBoth(first: "focused" | "detailed") {
     );
     connect(stream);
     const frame = inIndex(index, oneRow("first", 1));
-    const parsed = openChatSubscribeWindowedServerFrameSchemaV183.parse({
+    const parsed = parseRecordFixture({
       ...frame,
       snapshot: {
         ...frame.snapshot,
@@ -193,7 +194,7 @@ it.each(["detailed", "focused"] as const)(
         data: btoa(data.slice(20)),
       });
       if (!assembled) throw new Error("Incomplete transfer");
-      side.onRecordFrame?.(assembled);
+      side.onRecordFrame?.(parseRecordFixture(assembled));
       await check();
       expect(views.storeOf(second).getState().drainingQueueItems).toEqual([]);
     } finally {
@@ -373,7 +374,7 @@ it.each(
       const manifest = group(id, at);
       manifest.turnId = "t/" + body.turnId;
       manifest.placement.rows[0].rowId = chat.entries[at].rowId;
-      const parsed = openChatSubscribeWindowedServerFrameSchemaV183.parse({
+      const parsed = parseRecordFixture({
         ...frame,
         snapshot: {
           ...frame.snapshot,
@@ -428,6 +429,104 @@ it.each(
         new Set(["t/turn-Alpha"]),
       );
       expect(store.getState().messages).toMatchObject(messages);
+    } finally {
+      harness.handle.dispose();
+    }
+  },
+);
+
+it.each(["focused", "detailed"] as const)(
+  "keeps a single working row in %s until the renamed turn has its body",
+  async (view) => {
+    const { harness, main, views } = openBoth(view);
+    const store = views.storeOf(view);
+    const original = assistant("provisional", 10, [
+      reply("Original paragraph", 10, null),
+    ]);
+    const moved = { ...original, turnId: "real" };
+    function publish(turnId: string, epoch: number, includeBody: boolean) {
+      const body = { ...original, turnId };
+      const chat = hostChat([body], () => false);
+      const manifest = group(original.messageId, 0);
+      manifest.turnId = "t/" + turnId;
+      manifest.terminal = false;
+      manifest.placement.epoch = epoch;
+      manifest.placement.rows[0].rowId = chat.entries[0].rowId;
+      manifest.order[0].tag = turnId;
+      const frame = inIndex(
+        view,
+        snapshot({
+          rowCount: 1,
+          tailFromOrdinal: includeBody ? 0 : 1,
+          tailMessages: includeBody ? [body] : [],
+        }),
+      );
+      const parsed = parseRecordFixture({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          transcriptEpoch: epoch,
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+          recordIndexRevision: 1,
+          turns: [manifest],
+          activeTurn: runningTurn(turnId),
+          runStatus: "running",
+          liveTurnIds: [manifest.turnId],
+          tail: {
+            ...frame.snapshot.tail,
+            recordTags: {
+              messages: includeBody ? { [body.messageId]: turnId } : {},
+              events: {},
+            },
+          },
+        },
+      });
+      if (parsed.kind !== "snapshot") throw new Error("Expected snapshot");
+      main.onRecordFrame?.(parsed);
+      const part = hostSkeleton(chat, epoch, { fromOrdinal: 0, toOrdinal: 1 });
+      const chunk = { ...part.chunk, recordIndexRevision: 1 };
+      main.onSkeletonChunk({ ...part, chunk });
+      return manifest;
+    }
+    const rows = () =>
+      Array.from(
+        document.querySelectorAll<HTMLElement>(
+          "[data-message-id][data-row-key]",
+        ),
+        (el) => el.dataset.messageId,
+      );
+    try {
+      publish("provisional", 2, true);
+      const refresh = mountOverStore(
+        { handle: { store }, pending: [] },
+        view === "focused",
+      );
+      await refresh();
+      expect(screen.queryAllByText("Original paragraph")).toHaveLength(1);
+      const before = rows();
+      expect(before).toHaveLength(1);
+      const manifest = publish("real", 3, false);
+      await refresh();
+      expect(store.getState().activeTurn?.turnId).toBe("real");
+      expect(screen.queryAllByText("Original paragraph")).toHaveLength(1);
+      expect(rows()).toEqual(before);
+      main.onRecordFrame?.({
+        ...base,
+        kind: "turn",
+        turns: [manifest],
+        answer: null,
+        bodies: {
+          messages: [moved],
+          events: [],
+          recordTags: { messages: { [moved.messageId]: "real" }, events: {} },
+        },
+      });
+      await refresh();
+      expect(store.getState().messages).toMatchObject([{ turnId: "real" }]);
+      expect(screen.queryAllByText("Original paragraph")).toHaveLength(1);
+      expect(rows()).toHaveLength(1);
     } finally {
       harness.handle.dispose();
     }

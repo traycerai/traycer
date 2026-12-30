@@ -1,5 +1,5 @@
+import { parseRecordFixture } from "./parse-record-fixture";
 import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-wire";
-import { openChatSubscribeWindowedServerFrameSchemaV183 } from "@traycer/protocol/host/agent/gui/subscribe";
 import {
   outsideRow,
   priya,
@@ -1171,7 +1171,7 @@ function postSearch(minor: number) {
   const { callbacks } = chat.stream;
   const entries = chat.chat.entries;
   const emit = (payload: unknown) => {
-    const frame = openChatSubscribeWindowedServerFrameSchemaV183.parse(payload);
+    const frame = parseRecordFixture(payload);
     if (
       !callbacks.onRecordFrame ||
       (frame.kind !== "range" &&

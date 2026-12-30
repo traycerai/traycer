@@ -1,8 +1,8 @@
+import { parseRecordFixture } from "./parse-record-fixture";
 import { expect, it, onTestFinished } from "vitest";
 import {
   chatApprovalStateSchema,
   chatFileEditApprovalStateSchema,
-  openChatSubscribeWindowedServerFrameSchemaV183,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { OpenChatEvent } from "@traycer/protocol/host/agent/gui/open-harness-wire";
 import { transcriptQueue } from "@/components/chat/transcript-queue";
@@ -84,7 +84,7 @@ function openDevice() {
   ) {
     const original = inIndex(index, oneRow("initial", 1));
     const ids = id === "initial" ? [id] : ["initial", id];
-    const frame = openChatSubscribeWindowedServerFrameSchemaV183.parse({
+    const frame = parseRecordFixture({
       ...original,
       snapshot: {
         ...original.snapshot,

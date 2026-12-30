@@ -1,3 +1,11 @@
+import {
+  resolveTurnFrame,
+  resolveTurnSnapshot,
+  turnOrderHash,
+  type RecordRef,
+  type ShortTurnOrder,
+  type WireTurnFrame,
+} from "../subscribe-records";
 import { CHAT_SUBSCRIBE_RECORDS_MINOR } from "../chat-subscribe-connector-minors";
 import { z } from "zod";
 import { assistantRow, rangeFrame } from "./chat-subscribe-frame-fixtures";
@@ -10,6 +18,7 @@ import {
   chatSubscribeV181,
   chatSubscribeV182,
   chatSubscribeWindowedServerFrameSchemaV183,
+  openChatSubscribeWindowedServerFrameSchemaV183,
 } from "../subscribe";
 
 const line = hostStreamRpcRegistry["chat.subscribe"][1];
@@ -431,3 +440,159 @@ for (const [name, schema] of [
     ).toBe(false);
   });
 }
+
+function parseTurn(input: unknown): WireTurnFrame {
+  const parsed = openChatSubscribeWindowedServerFrameSchemaV183.parse(input);
+  if (parsed.kind !== "turn") throw new Error("Expected turn");
+  return parsed;
+}
+
+it("includes field boundaries, kind, tags and order in the check", () => {
+  const a: RecordRef = { kind: "message", id: "hi", tag: "jk" };
+  const b: RecordRef = { kind: "event", id: "k", tag: "l" };
+  const check = turnOrderHash([a, b]);
+  for (const other of [
+    [{ ...a, id: "h", tag: "ijk" }, b],
+    [{ ...a, kind: "event" as const }, b],
+    [a, { ...b, tag: "m" }],
+    [b, a],
+  ])
+    expect(turnOrderHash(other)).not.toBe(check);
+});
+
+it("resolves a randomized stream of additions, edits and full replacements exactly", () => {
+  let seed = 239;
+  function pick(n: number): number {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % n;
+  }
+  const bases = new Map<string, RecordRef[]>();
+  let order: RecordRef[] = [];
+  for (let i = 0; i < 500; i++) {
+    const previous = order;
+    const patch: ShortTurnOrder = {
+      keep: previous.length,
+      set: [],
+      add: [],
+      check: "",
+    };
+    order = previous.slice();
+    const full = i === 0 || pick(11) === 0;
+    if (full) {
+      order.splice(0, pick(order.length + 1));
+      order.reverse();
+    }
+    if (order.length && pick(3) !== 0) {
+      const at = pick(order.length);
+      const tag = "edit" + i;
+      patch.set.push({ at, tag });
+      order[at] = { ...order[at], tag };
+    }
+    if (!order.length || pick(4) !== 0) {
+      const next: RecordRef = {
+        kind: pick(3) ? "message" : "event",
+        id: "✓:" + i,
+        tag: "a",
+      };
+      patch.add.push(next);
+      order.push(next);
+    }
+    patch.check = turnOrderHash(order);
+    const input = {
+      ...move,
+      turns: [{ ...group, order: full ? order : patch }],
+    };
+    const expected = { ...move, turns: [{ ...group, order }] };
+    const resolved = resolveTurnFrame(parseTurn(input), bases);
+    expect(resolved).toEqual(parseTurn(expected));
+    if (!resolved) throw new Error("Expected resolved order");
+    if (i) expect(bases.get(group.turnId)).toEqual(previous);
+    bases.set(group.turnId, resolved.turns[0].order);
+  }
+});
+
+it("allows short turns and later snapshots only on the records line", () => {
+  const patch = {
+    keep: 1,
+    set: [],
+    add: [],
+    check: turnOrderHash([{ kind: "message", id: "assistant-1", tag: "a" }]),
+  };
+  const turns = [{ ...owner, order: patch }];
+  const wire = { ...reply, turns };
+  for (const schema of [
+    latest.serverFrameSchema,
+    chatSubscribeWindowedServerFrameSchemaV183,
+  ]) {
+    expect(schema.parse(wire)).toMatchObject({ turns });
+    const later = { ...current, snapshot: { ...current.snapshot, turns } };
+    expect(schema.parse(later)).toMatchObject({ snapshot: { turns } });
+    expect(
+      schema.safeParse({ ...wire, turns: [{ ...turns[0], state: "removed" }] })
+        .success,
+    ).toBe(false);
+  }
+  const parsed = openChatSubscribeWindowedServerFrameSchemaV183.parse({
+    ...current,
+    snapshot: { ...current.snapshot, turns },
+  });
+  if (parsed.kind !== "snapshot") throw new Error("Expected snapshot");
+  const base = new Map([
+    [owner.turnId, [{ kind: "message" as const, id: "assistant-1", tag: "a" }]],
+  ]);
+  expect(resolveTurnSnapshot(parsed.snapshot, undefined)).toBeNull();
+  expect(resolveTurnSnapshot(parsed.snapshot, base)?.turns).toEqual([owner]);
+  expect(
+    resolveTurnSnapshot({ ...parsed.snapshot, liveTurnIds: ["absent"] }, base),
+  ).toBeNull();
+  const wrongOwner = [{ kind: "message" as const, id: "y", tag: "a" }];
+  expect(
+    resolveTurnSnapshot(
+      {
+        ...parsed.snapshot,
+        turns: parsed.snapshot.turns.map((t) => ({
+          ...t,
+          order: { ...patch, check: turnOrderHash(wrongOwner) },
+        })),
+      },
+      new Map([[owner.turnId, wrongOwner]]),
+    ),
+  ).toBeNull();
+  for (const peer of legacy)
+    expect(peer.serverFrameSchema.safeParse(wire).success).toBe(false);
+});
+
+it("rejects ambiguous edits, invalid ownership and overlapping answers after resolution", () => {
+  const before: RecordRef[] = [{ kind: "message", id: "x", tag: "a" }];
+  const bases = new Map([[group.turnId, before]]);
+  const order = { keep: 1, set: [], add: [], check: turnOrderHash(before) };
+  const wire = { ...move, turns: [{ ...group, order }] };
+  const at = { at: 0, tag: "a" };
+  for (const bad of [
+    { ...order, set: [at, at] },
+    { ...order, set: [{ ...at, at: 1 }] },
+    { ...order, keep: 2 },
+    { ...order, check: "bad" },
+    { ...order, add: before, check: turnOrderHash([...before, ...before]) },
+  ]) {
+    expect(
+      resolveTurnFrame(
+        parseTurn({ ...move, turns: [{ ...group, order: bad }] }),
+        bases,
+      ),
+    ).toBeNull();
+  }
+  expect(resolveTurnFrame(parseTurn(wire), new Map())).toBeNull();
+  for (const bad of [
+    { ...wire, turns: [...wire.turns, group] },
+    { ...wire, turns: [...wire.turns, { ...group, turnId: "other" }] },
+    { ...wire, turns: [{ ...group, order, dependsOn: [group.turnId] }] },
+    { ...wire, bodies },
+    {
+      ...wire,
+      answer: { ...answer, turnId: group.turnId, unchanged: [ref, ref] },
+    },
+  ])
+    expect(resolveTurnFrame(parseTurn(bad), bases)).toBeNull();
+  expect(resolveTurnFrame(parseTurn(wire), bases)?.turns).toEqual([group]);
+});

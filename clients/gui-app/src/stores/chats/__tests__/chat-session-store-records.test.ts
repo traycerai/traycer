@@ -1,6 +1,6 @@
+import { parseRecordFixture } from "./parse-record-fixture";
 import { BOTS_VIEW_RULE_VERSION } from "@traycer/protocol/persistence/chat-transcript/bots-view";
 import { expect, it, vi } from "vitest";
-import { openChatSubscribeWindowedServerFrameSchemaV183 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
   RecordFrame,
   TurnManifest,
@@ -49,7 +49,7 @@ function opening() {
     tailMessages: [assistantMessage("x", 1)],
     accumulatedFileChangeCount: 0,
   });
-  const frame = openChatSubscribeWindowedServerFrameSchemaV183.parse({
+  const frame = parseRecordFixture({
     ...original,
     snapshot: {
       ...original.snapshot,
@@ -842,9 +842,7 @@ function reconnectDuringSteer(
       fromOrdinal: 1,
       toOrdinal: rows.length + 1,
     });
-    const notice = openChatSubscribeWindowedServerFrameSchemaV183.parse(
-      manifest(split),
-    );
+    const notice = parseRecordFixture(manifest(split));
     if (notice.kind !== "turn") throw new Error("Expected turn");
     deliver(notice);
     callbacks.onSkeletonChunk({ ...chunk, chunk: { ...chunk.chunk, entries } });
@@ -934,7 +932,7 @@ it.each(["range", "turn"])(
       const read = h.turnRequests.find((f) => f.kind === "readTurn");
       if (!read) throw new Error("Expected turn request");
       const id = "assistant:turn-1";
-      const older = openChatSubscribeWindowedServerFrameSchemaV183.parse(
+      const older = parseRecordFixture(
         kind === "range"
           ? {
               ...base,

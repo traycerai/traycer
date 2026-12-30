@@ -1,8 +1,14 @@
 import { z } from "zod";
+import {
+  finishContentFingerprint,
+  pushContentFingerprint,
+  startContentFingerprint,
+} from "@traycer/protocol/utils/text/digest";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { transcriptRowContextSchema } from "@traycer/protocol/persistence/chat-transcript/row-context";
 import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import { chatEventSchema } from "@traycer/protocol/persistence/epic/chat-events";
+import type { OpenChatSubscribeWindowedServerFrameV183 } from "./subscribe";
 import { runtimeEventSchema } from "./agent-runtime";
 import {
   openChatEventSchema,
@@ -32,55 +38,115 @@ const ref = lazySchema(() => key.extend({ tag: transcriptRecordTagSchema }));
 export type RecordKey = z.infer<typeof key>;
 export type RecordRef = z.infer<typeof ref>;
 
+const manifest = lazySchema(() =>
+  z.object({
+    turnId: id,
+    dependsOn: z.array(id).optional(),
+    order: z.array(ref),
+    terminal: z.boolean(),
+    state: z.enum(["present", "hidden", "removed"]),
+    placement: z.object({
+      epoch: uint,
+      indexRevision: uint,
+      rows: z.array(
+        z
+          .object({
+            rowId: id,
+            ordinal: uint.nullable(),
+            hidden: z.boolean(),
+            context: transcriptRowContextSchema,
+          })
+          .refine((row) => row.hidden || row.ordinal !== null),
+      ),
+    }),
+  }),
+);
 export const turnManifestSchema = lazySchema(() =>
-  z
-    .object({
-      turnId: id,
-      dependsOn: z.array(id).optional(),
-      order: z.array(ref),
-      terminal: z.boolean(),
-      state: z.enum(["present", "hidden", "removed"]),
-      placement: z.object({
-        epoch: uint,
-        indexRevision: uint,
-        rows: z.array(
-          z
-            .object({
-              rowId: id,
-              ordinal: uint.nullable(),
-              hidden: z.boolean(),
-              context: transcriptRowContextSchema,
-            })
-            .refine((row) => row.hidden || row.ordinal !== null),
-        ),
-      }),
-    })
-    .refine((t) => t.state === "present" || !t.order.length),
+  manifest.refine((t) => t.state === "present" || !t.order.length),
 );
 export type TurnManifest = z.infer<typeof turnManifestSchema>;
 
-/** A move must retire the old owner in the same publication. */
-export const turnListSchema = lazySchema(() =>
-  z.array(turnManifestSchema).refine((turns) => {
-    const groups = new Set<string>();
-    const seen = { message: new Set<string>(), event: new Set<string>() };
-    for (const t of turns) {
-      if (groups.has(t.turnId) || t.dependsOn?.includes(t.turnId)) return false;
-      groups.add(t.turnId);
-      for (const { kind, id } of t.order) {
-        if (seen[kind].has(id)) return false;
-        seen[kind].add(id);
-      }
-    }
-    return true;
+const shortTurnOrderSchema = lazySchema(() =>
+  z.object({
+    keep: uint,
+    set: z.array(z.object({ at: uint, tag: transcriptRecordTagSchema })),
+    add: z.array(ref),
+    check: id,
   }),
+);
+export type ShortTurnOrder = z.infer<typeof shortTurnOrderSchema>;
+
+const wireTurnManifestSchema = lazySchema(() =>
+  manifest
+    .extend({
+      order: z.union([manifest.shape.order, shortTurnOrderSchema]),
+    })
+    .refine(
+      (t) =>
+        t.state === "present" || (Array.isArray(t.order) && !t.order.length),
+    ),
+);
+export type WireTurnManifest = z.infer<typeof wireTurnManifestSchema>;
+
+/** Length prefixes keep arbitrary IDs and adjacent fields unambiguous. */
+export function turnOrderHash(order: readonly RecordRef[]): string {
+  const digest = startContentFingerprint();
+  for (const { kind, id, tag } of order) {
+    pushContentFingerprint(digest, kind);
+    pushContentFingerprint(digest, String(id.length) + ":");
+    pushContentFingerprint(digest, id);
+    pushContentFingerprint(digest, String(tag.length) + ":");
+    pushContentFingerprint(digest, tag);
+  }
+  return finishContentFingerprint(digest);
+}
+
+export function resolveTurnOrder(
+  order: WireTurnManifest["order"],
+  previous: readonly RecordRef[] | undefined,
+): RecordRef[] | null {
+  if (Array.isArray(order)) return order;
+  if (!previous || previous.length !== order.keep) return null;
+  const next = previous.concat(order.add);
+  const changed = new Set<number>();
+  for (const { at, tag } of order.set) {
+    if (!Number.isInteger(at) || at < 0 || at >= order.keep || changed.has(at))
+      return null;
+    changed.add(at);
+    next[at] = { ...next[at], tag };
+  }
+  return turnOrderHash(next) === order.check ? next : null;
+}
+
+/** A move must retire the old owner in the same publication. */
+function validTurnList(turns: TurnManifest[]): boolean {
+  const groups = new Set<string>();
+  const seen = { message: new Set<string>(), event: new Set<string>() };
+  for (const t of turns) {
+    if (groups.has(t.turnId) || t.dependsOn?.includes(t.turnId)) return false;
+    groups.add(t.turnId);
+    for (const { kind, id } of t.order) {
+      if (seen[kind].has(id)) return false;
+      seen[kind].add(id);
+    }
+  }
+  return true;
+}
+export const turnListSchema = lazySchema(() =>
+  z.array(turnManifestSchema).refine(validTurnList),
+);
+
+const wireTurnList = lazySchema(() =>
+  z
+    .array(wireTurnManifestSchema)
+    .refine((turns) => !fullOrders(turns) || validTurnList(turns)),
 );
 
 export const recordIndexFields = { recordIndexRevision: uint };
 
 export const turnBatchFields = {
   ...recordIndexFields,
-  turns: turnListSchema,
+  turns: wireTurnList,
   liveTurnIds: lazySchema(() => z.array(id)),
 };
 
@@ -105,11 +171,12 @@ function owned(data: Supplied, tags: Ownership): boolean {
 }
 
 export function completeRoster(batch: {
-  turns: TurnManifest[];
+  turns: WireTurnManifest[];
   liveTurnIds: string[];
   tail: Supplied;
   openingRows?: Supplied[] | undefined;
 }): boolean {
+  if (!fullOrders(batch.turns)) return true;
   const ids = new Set(batch.turns.map((t) => t.turnId));
   const tags = ownership(batch.turns);
   return (
@@ -238,11 +305,15 @@ function records<
       .object({
         ...base,
         kind: z.literal("turn"),
-        turns: turnListSchema,
+        turns: wireTurnList,
         bodies,
         answer: answer.nullable(),
       })
-      .refine(validReply),
+      .refine(({ turns, bodies, answer }) => {
+        // A short order can only be checked against its subscription.
+        if (!fullOrders(turns)) return true;
+        return validReply({ turns, bodies, answer });
+      }),
     z.object({
       ...base,
       kind: z.literal("record"),
@@ -305,12 +376,68 @@ export const closedRecordFrames = lazySchema(() => {
     recordPartSchema,
   ]);
 });
-export type TurnFrame = Extract<
+export type WireTurnFrame = Extract<
   z.infer<typeof openRecordFrames>,
   { kind: "turn" }
 >;
+export type TurnFrame = Omit<WireTurnFrame, "turns"> & {
+  turns: TurnManifest[];
+};
 export type TurnBodies = TurnFrame["bodies"];
 export type RecordFrame = Extract<
   z.infer<typeof openRecordFrames>,
   { kind: "record" }
 >;
+
+// Full orders have already passed the refinements during parsing. A
+// mixed batch must run them on the whole batch after resolving every owner.
+function fullOrders(turns: WireTurnManifest[]): turns is TurnManifest[] {
+  return turns.every((t) => Array.isArray(t.order));
+}
+
+type TurnBases = ReadonlyMap<string, readonly RecordRef[]>;
+
+/** Resolve all siblings against the same prior publication before committing any. */
+function resolveTurns(
+  wire: WireTurnManifest[],
+  bases: TurnBases,
+): TurnManifest[] | null {
+  const turns: TurnManifest[] = [];
+  for (const t of wire) {
+    const order = resolveTurnOrder(t.order, bases.get(t.turnId));
+    if (!order) return null;
+    turns.push({ ...t, order });
+  }
+  return validTurnList(turns) ? turns : null;
+}
+
+export function resolveTurnFrame(
+  frame: WireTurnFrame,
+  bases: TurnBases,
+): TurnFrame | null {
+  if (fullOrders(frame.turns)) return { ...frame, turns: frame.turns };
+  const turns = resolveTurns(frame.turns, bases);
+  if (!turns) return null;
+  const resolved = { ...frame, turns };
+  return validReply(resolved) ? resolved : null;
+}
+
+export type WireTurnSnapshot = Extract<
+  OpenChatSubscribeWindowedServerFrameV183,
+  { kind: "snapshot" }
+>["snapshot"];
+export type TurnSnapshot = Omit<WireTurnSnapshot, "turns"> & {
+  turns: TurnManifest[];
+};
+
+export function resolveTurnSnapshot(
+  snapshot: WireTurnSnapshot,
+  bases: TurnBases | undefined,
+): TurnSnapshot | null {
+  if (fullOrders(snapshot.turns)) return { ...snapshot, turns: snapshot.turns };
+  if (!bases) return null; // The first snapshot must stand alone.
+  const turns = resolveTurns(snapshot.turns, bases);
+  if (!turns) return null;
+  const resolved = { ...snapshot, turns };
+  return completeRoster(resolved) ? resolved : null;
+}

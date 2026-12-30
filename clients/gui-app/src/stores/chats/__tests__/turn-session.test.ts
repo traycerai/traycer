@@ -161,7 +161,8 @@ it("releases a staged eviction even if its owner is demanded again immediately",
   const h = open();
   h.reply(turn([left(x, message("other", "needed"))], x));
   h.plan();
-  expect(h.adapter.pins).toHaveLength(1);
+  expect(h.requests[0].request.held).toEqual([]);
+  expect(h.adapter.pins).toHaveLength(0);
   h.evict();
   expect(h.releases.map((f) => f.turnId)).toContain("t/x");
   expect(h.adapter.pins).toHaveLength(0);

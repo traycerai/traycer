@@ -126,7 +126,7 @@ describe("turn demand", () => {
     const frames = planner.plan(state, screen);
     expect(frames).toMatchObject([
       {
-        request: { turnId: a, want: [{ kind: "message", id: "x" }], held: [y] },
+        request: { turnId: a, want: [{ kind: "message", id: "x" }], held: [] },
       },
       { request: { turnId: "trigger", want: [{ kind: "message", id: "u" }] } },
     ]);
@@ -135,6 +135,41 @@ describe("turn demand", () => {
       MAX_OUTSTANDING_HYDRATION_REQUESTS - 2,
     );
     expect(planner.plan(state, wider)).toEqual([]);
+  });
+
+  it("requests a missing record without declaring or pinning its 500 siblings", () => {
+    const siblings = Array.from({ length: 500 }, (_, i) =>
+      message("m" + i, "v1"),
+    );
+    const state = createTurnReducer().apply(
+      turn([manifest(a, ...siblings, x)], ...siblings),
+    );
+    const planner = createTurnReadPlanner(scope);
+    const frame = read(planner, state);
+    expect(frame.request).toMatchObject({
+      want: [{ kind: "message", id: "x" }],
+      held: [],
+    });
+    expect(planner.pins).toEqual([]);
+    expect(
+      planner.answered(
+        reply(frame, turn([manifest(a, ...siblings, x)], x), []),
+      ),
+    ).toEqual([]);
+  });
+
+  it("does not offer a superseded copy of a missing key", () => {
+    const reducer = createTurnReducer();
+    reducer.apply(turn([manifest(a, x)], x));
+    const planner = createTurnReadPlanner(scope);
+    const frame = read(planner, reducer.apply(turn([manifest(a, x11)])));
+    expect(frame.request).toMatchObject({
+      want: [{ kind: "message", id: "x" }],
+      held: [],
+    });
+    expect(
+      planner.answered(reply(frame, turn([manifest(a, x)]), [x])),
+    ).toBeNull();
   });
 
   it("admits only one known oversized replacement and frees its pins on release", () => {
@@ -451,7 +486,7 @@ describe("changes in interest and send results", () => {
           expect(open.size).toBeLessThanOrEqual(8);
         }
         expect(new Set(open.keys())).toEqual(new Set(ids.slice(0, 8)));
-        expect(planner.pins).toHaveLength(open.size);
+        expect(planner.pins).toHaveLength(0);
       }
       if (mode === "switch") {
         for (let i = 0; i < 500; i++)
@@ -510,11 +545,13 @@ describe("changes in interest and send results", () => {
         manifest("cold" + i, ref, message("missing" + i, "gap")),
       );
       const ids = cold.map((t) => t.turnId);
+      reducer.apply(turn(cold, ...cold.flatMap((t) => t.order)));
+      reducer.apply({ kind: "reconnect" });
       const state = reducer.apply({
         kind: "snapshot",
-        turns: [...cold, manifest(a, x)],
+        turns: [manifest(a, x)],
         liveTurnIds: [a],
-        bodies: bodies(...held),
+        bodies: bodies(),
       });
       const first = planner.plan(state, new Set(ids));
       expect(first).toHaveLength(ids.length);
@@ -538,7 +575,9 @@ describe("changes in interest and send results", () => {
 
   it("a refused send drops its pin immediately, and cannot cancel the next request", () => {
     const planner = createTurnReadPlanner(scope);
-    const state = createTurnReducer().apply(turn([manifest(a, x, y)], y));
+    const reducer = createTurnReducer();
+    reducer.apply(turn([manifest(a, x, y)], x, y));
+    const state = reducer.apply({ kind: "reconnect" });
     const first = read(planner, state);
     planner.sendFailed(first);
     expect(planner.pins).toHaveLength(0);
@@ -556,7 +595,8 @@ describe("changes in interest and send results", () => {
     const planner = createTurnReadPlanner(scope);
     const group = manifest(a, x, y);
     const reducer = createTurnReducer();
-    const state = reducer.apply(turn([group], y));
+    reducer.apply(turn([group], x, y));
+    const state = reducer.apply({ kind: "reconnect" });
     const old = read(planner, state);
     const evicted = reducer.apply({ kind: "evict", turnIds: [a] });
     const batch = planner.plan(evicted, new Set(["other"]));
@@ -590,13 +630,14 @@ describe("changes in interest and send results", () => {
     const planner = createTurnReadPlanner(scope);
     const group = manifest(a, x, y);
     const reducer = createTurnReducer();
-    const state = reducer.apply(turn([group], y));
+    reducer.apply(turn([group], x, y));
+    const state = reducer.apply({ kind: "reconnect" });
     const old = read(planner, state);
     const removed = reducer.apply({ kind: "evict", turnIds: [a] });
     const evictions = planner.release(removed, [a, "other"]);
     for (const frame of evictions) planner.sendFailed(frame);
     expect(planner.pins).toHaveLength(1);
-    expect(planner.answered(reply(old, turn([group], x), []))).toEqual([]);
+    expect(planner.answered(reply(old, turn([group], x, y), []))).toEqual([]);
     expect(planner.pins).toHaveLength(0);
     const retried = planner.plan(removed, new Set());
     expect(retried).toEqual(evictions);
@@ -610,7 +651,8 @@ it("withdraws a refused eviction when an owner is held again before retry", () =
   const planner = createTurnReadPlanner(scope);
   const reducer = createTurnReducer();
   const group = manifest(a, x, y);
-  const before = reducer.apply(turn([group], y));
+  reducer.apply(turn([group], x, y));
+  const before = reducer.apply({ kind: "reconnect" });
   const first = read(planner, before);
   const gone = reducer.apply({ kind: "evict", turnIds: [a] });
   const [release] = planner.release(gone, [a]);
@@ -618,6 +660,6 @@ it("withdraws a refused eviction when an owner is held again before retry", () =
   const back = reducer.apply(turn([group], y));
   expect(planner.plan(back, screen)).toEqual([]);
   expect(planner.pins).toHaveLength(1);
-  expect(planner.answered(reply(first, turn([group], x), []))).toEqual([]);
+  expect(planner.answered(reply(first, turn([group], x, y), []))).toEqual([]);
   expect(planner.pins).toHaveLength(0);
 });

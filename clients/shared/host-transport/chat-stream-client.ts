@@ -1,10 +1,15 @@
 import {
   ChatRecordTransfer,
   type RecordStreamFrame,
+  type WireRecordStreamFrame,
 } from "./chat-record-transfer";
-import type {
-  ReadTurnFrame,
-  ReleaseTurnFrame,
+import {
+  resolveTurnFrame,
+  resolveTurnSnapshot,
+  type RecordRef,
+  type TurnManifest,
+  type ReadTurnFrame,
+  type ReleaseTurnFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import { expandCompactIndexSuffix } from "@traycer/protocol/persistence/chat-transcript/compact-index-suffix";
 import {
@@ -592,6 +597,10 @@ export class ChatStreamClient {
   private closed: boolean;
   private transfer: ChatRecordTransfer | null = null;
   private rejectedTransfer = false;
+  // Only the manifests actually received on this subscription count. A
+  // record may be dropped and releaseTurn can cross a queued publication.
+  private receivedSnapshot = false;
+  private readonly runningOrders = new Map<string, readonly RecordRef[]>();
 
   constructor(options: ChatStreamClientOptions) {
     const { requiredPoolStreamHandshake, refusedPoolStreamHandshake } =
@@ -623,7 +632,7 @@ export class ChatStreamClient {
     // no host will ever answer.
     const expectation = activeOpenExpectation(options);
     const paramsProvider = (onWireVersion: SchemaVersion | null) => {
-      this.resetTransfer();
+      this.resetRecordStream();
       this.rejectedTransfer = false;
       this.callbacks.onSubscribeAttempt?.();
       return {
@@ -665,7 +674,7 @@ export class ChatStreamClient {
         status === "closed" ||
         (status === "reconnecting" && continuity !== "held")
       )
-        this.resetTransfer();
+        this.resetRecordStream();
       this.callbacks.onConnectionStatus(status, reason, retryCause, continuity);
       // An unproved recovery must not replay on another generation. The
       // canvas will select and fence the next attempt when its carrier opens.
@@ -1012,7 +1021,7 @@ export class ChatStreamClient {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    this.resetTransfer();
+    this.resetRecordStream();
     this.session.close();
   }
 
@@ -1297,6 +1306,12 @@ export class ChatStreamClient {
     );
   }
 
+  private resetRecordStream(): void {
+    this.receivedSnapshot = false;
+    this.runningOrders.clear();
+    this.resetTransfer();
+  }
+
   private resetTransfer(): void {
     if (!this.transfer) return;
     this.transfer = null;
@@ -1304,8 +1319,9 @@ export class ChatStreamClient {
   }
 
   rejectRecordStream(): void {
+    if (this.closed || this.rejectedTransfer) return;
     this.rejectedTransfer = true;
-    this.resetTransfer();
+    this.resetRecordStream();
     if (this.session.requestFreshSubscription)
       this.session.requestFreshSubscription();
     else this.session.requestReconnect();
@@ -1343,7 +1359,7 @@ export class ChatStreamClient {
         return;
     }
     this.transfer ??= new ChatRecordTransfer(frame);
-    let complete: RecordStreamFrame | null;
+    let complete: WireRecordStreamFrame | null;
     try {
       complete = this.transfer.append(frame);
     } catch {
@@ -1357,17 +1373,44 @@ export class ChatStreamClient {
     }
   }
 
-  private dispatchRecordFrame(frame: RecordStreamFrame): void {
-    if (frame.kind === "snapshot" && frame.snapshot.compactIndexSuffix) {
-      const { compactIndexSuffix, ...snapshot } = frame.snapshot;
-      this.callbacks.onRecordFrame?.({
-        ...frame,
-        snapshot: {
-          ...snapshot,
-          indexSuffix: expandCompactIndexSuffix(compactIndexSuffix),
-        },
-      });
-    } else this.callbacks.onRecordFrame?.(frame);
+  private rememberOrders(turns: TurnManifest[]): void {
+    for (const { turnId, terminal, state, order } of turns) {
+      if (terminal || state !== "present") this.runningOrders.delete(turnId);
+      else this.runningOrders.set(turnId, order);
+    }
+  }
+
+  private dispatchRecordFrame(frame: WireRecordStreamFrame): void {
+    if (frame.kind === "turn") {
+      const resolved = resolveTurnFrame(frame, this.runningOrders);
+      if (!resolved) return this.rejectRecordStream();
+      this.rememberOrders(resolved.turns);
+      this.callbacks.onRecordFrame?.(resolved);
+      return;
+    }
+    if (frame.kind !== "snapshot") {
+      this.callbacks.onRecordFrame?.(frame);
+      return;
+    }
+    const resolved = resolveTurnSnapshot(
+      frame.snapshot,
+      this.receivedSnapshot ? this.runningOrders : undefined,
+    );
+    if (!resolved) return this.rejectRecordStream();
+    this.receivedSnapshot = true;
+    this.rememberOrders(resolved.turns);
+    if (!resolved.compactIndexSuffix) {
+      this.callbacks.onRecordFrame?.({ ...frame, snapshot: resolved });
+      return;
+    }
+    const { compactIndexSuffix, ...snapshot } = resolved;
+    this.callbacks.onRecordFrame?.({
+      ...frame,
+      snapshot: {
+        ...snapshot,
+        indexSuffix: expandCompactIndexSuffix(compactIndexSuffix),
+      },
+    });
   }
 
   private handleServerFrame(

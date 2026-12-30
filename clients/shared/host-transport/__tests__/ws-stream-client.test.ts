@@ -1,3 +1,4 @@
+import { turnOrderHash } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import { ChatStreamClient } from "../chat-stream-client";
 import {
   IDS,
@@ -2571,7 +2572,14 @@ describe("WsStreamClient", () => {
     vi.useRealTimers();
   });
 
-  it("opens one new direct chat subscription and accepts its baseline after record rejection", async () => {
+  it.each([
+    "explicit rejection",
+    "missing base",
+    "wrong keep",
+    "tampered check",
+    "tampered snapshot",
+    "invalid index",
+  ] as const)("opens one fresh chat subscription after %s", async (fault) => {
     vi.useFakeTimers();
     const { factory, sockets } = makeFactory();
     const client = makeClient({
@@ -2593,13 +2601,15 @@ describe("WsStreamClient", () => {
     });
     const frame = snapshotEnvelope([], []);
     const snapshot = openChatWindowedSnapshotSchema.parse(frame.snapshot);
-    function baseline(i: number) {
-      const socket = sockets[i].socket;
-      completeHandshake(socket);
-      expect(
-        socket.textSent.map(parseText).filter((m) => m.kind === "subscribe"),
-      ).toMatchObject([{ method: "chat.subscribe" }]);
-      socket.fireText({
+    const group = {
+      turnId: "t/a",
+      order: [{ kind: "message", id: "x", tag: "v" }] as const,
+      terminal: false,
+      state: "present",
+      placement: { epoch: 1, indexRevision: 1, rows: [] },
+    };
+    function snapshotAt(i: number) {
+      return {
         ...frame,
         snapshot: {
           ...snapshot,
@@ -2608,10 +2618,18 @@ describe("WsStreamClient", () => {
           publication: { kind: "published" },
           recordIndexRevision: i + 1,
           liveTurnIds: [],
-          turns: [],
+          turns: i === 0 && fault !== "missing base" ? [group] : [],
           tail: { ...snapshot.tail, recordTags: { messages: {}, events: {} } },
         },
-      });
+      };
+    }
+    function baseline(i: number) {
+      const socket = sockets[i].socket;
+      completeHandshake(socket);
+      expect(
+        socket.textSent.map(parseText).filter((m) => m.kind === "subscribe"),
+      ).toMatchObject([{ method: "chat.subscribe" }]);
+      socket.fireText(snapshotAt(i));
       expect(onRecordFrame).toHaveBeenNthCalledWith(
         i + 1,
         expect.objectContaining({
@@ -2623,10 +2641,43 @@ describe("WsStreamClient", () => {
     try {
       await vi.advanceTimersByTimeAsync(0);
       baseline(0);
-      chat.rejectRecordStream();
+      if (fault === "explicit rejection") chat.rejectRecordStream();
+      else {
+        const order = {
+          keep: fault === "wrong keep" ? 2 : 1,
+          set: fault === "invalid index" ? [{ at: 1, tag: "new" }] : [],
+          add: [],
+          check: fault.startsWith("tampered")
+            ? "bad"
+            : turnOrderHash(group.order),
+        };
+        const bad = {
+          ...IDS,
+          hasBinaryPayload: false,
+          kind: "turn",
+          turns: [{ ...group, order }],
+          answer: null,
+          bodies: {
+            messages: [],
+            events: [],
+            recordTags: { messages: {}, events: {} },
+          },
+        };
+        const invalid =
+          fault === "tampered snapshot"
+            ? {
+                ...frame,
+                snapshot: { ...snapshotAt(0).snapshot, turns: bad.turns },
+              }
+            : bad;
+        sockets[0].socket.fireText(invalid);
+        sockets[0].socket.fireText(invalid);
+      }
       await vi.advanceTimersByTimeAsync(20);
       expect(sockets).toHaveLength(2);
       baseline(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(sockets).toHaveLength(2);
       expect(onRecordFrame).toHaveBeenCalledTimes(2);
     } finally {
       chat.close();

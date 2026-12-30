@@ -259,6 +259,7 @@ export interface RenderedMessagesDisplayContext {
 }
 
 interface RecordProjection {
+  readonly recordTurns?: TranscriptWindow["turns"];
   readonly recordView?: "focused" | "detailed" | null;
   readonly messageUpdate?: TurnMessageUpdate;
 }
@@ -269,6 +270,7 @@ export function recordProjection(
 ): RecordProjection {
   if (window?.turns === undefined) return {};
   return {
+    recordTurns: window.turns,
     recordView: focused ? "focused" : "detailed",
     messageUpdate: window.messageUpdate,
   };
@@ -1611,6 +1613,31 @@ function isInterviewWaitEndEvent(event: OpenChatEvent): boolean {
   );
 }
 
+// A provider can rename the running turn before its new bodies arrive.
+// Keep the working indicator on the published assistant until the same
+// message moves. A dependency or a shared steer alone isn't a rename.
+function drawnActiveTurnId(
+  turnId: string,
+  turns: TranscriptWindow["turns"],
+): string {
+  const next = "t/" + turnId;
+  if (!turns?.frozen.has(next) || turns.published.has(next)) return turnId;
+  const group = turns.linked.get(next);
+  const target = turns.targets?.get(next);
+  if (!group || !target) return turnId;
+  for (const owner of group) {
+    const previous = turns.published.get(owner);
+    if (!previous) continue;
+    for (const ref of target.manifest.order) {
+      if (ref.kind !== "message") continue;
+      const message = previous.get(ref)?.record;
+      if (message && "role" in message && message.role === "assistant")
+        return message.turnId ?? turnId;
+    }
+  }
+  return turnId;
+}
+
 /**
  * The active turn's stable primitive fields, or all-`null` when no turn is
  * running. Spelled out once here so `useRenderedMessages` reads them as plain
@@ -1618,7 +1645,10 @@ function isInterviewWaitEndEvent(event: OpenChatEvent): boolean {
  * branches in the hook body for no gain, and the absent turn is one decision,
  * not five.
  */
-function activeTurnPrimitives(activeTurn: ChatActiveTurn | null): {
+function activeTurnPrimitives(
+  activeTurn: ChatActiveTurn | null,
+  turns: TranscriptWindow["turns"],
+): {
   readonly turnId: string | null;
   readonly userMessageId: string | null;
   readonly harnessId: ChatActiveTurn["harnessId"] | null;
@@ -1633,7 +1663,7 @@ function activeTurnPrimitives(activeTurn: ChatActiveTurn | null): {
     };
   }
   return {
-    turnId: activeTurn.turnId,
+    turnId: drawnActiveTurnId(activeTurn.turnId, turns),
     userMessageId: activeTurn.userMessageId,
     harnessId: activeTurn.harnessId,
     profileId: activeTurn.profileId,
@@ -1759,7 +1789,7 @@ export function useRenderedMessages(
     userMessageId: activeTurnUserMessageId,
     harnessId: activeTurnHarnessId,
     profileId: activeTurnProfileId,
-  } = activeTurnPrimitives(input.activeTurn);
+  } = activeTurnPrimitives(input.activeTurn, input.recordTurns);
   const {
     records,
     legacyLive,

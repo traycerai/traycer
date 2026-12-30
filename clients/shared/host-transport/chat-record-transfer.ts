@@ -3,6 +3,8 @@ import { MAX_MUX_MESSAGE_BYTES } from "@traycer/protocol/host-transport/mux";
 import type {
   PartFrame,
   RecordRef,
+  TurnFrame,
+  TurnSnapshot,
 } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import {
   openChatSubscribeWindowedServerFrameSchemaV183,
@@ -13,10 +15,18 @@ import {
 const MAX_PARTS = 2048;
 const MAX_JSON_BYTES = MAX_MUX_MESSAGE_BYTES - muxMessageBodySize(null, null);
 
-export type RecordStreamFrame = Extract<
+export type WireRecordStreamFrame = Extract<
   OpenChatSubscribeWindowedServerFrameV183,
   { kind: PartFrame["frameKind"] }
 >;
+
+/** Callbacks only see full manifests, including after multipart transfer. */
+export type RecordStreamFrame =
+  | Exclude<WireRecordStreamFrame, { kind: "turn" | "snapshot" }>
+  | (Omit<Extract<WireRecordStreamFrame, { kind: "snapshot" }>, "snapshot"> & {
+      snapshot: TurnSnapshot;
+    })
+  | TurnFrame;
 
 function matchesRef(a: RecordRef | null, b: RecordRef | null): boolean {
   return (
@@ -29,7 +39,7 @@ function matchesRef(a: RecordRef | null, b: RecordRef | null): boolean {
   );
 }
 
-function transferRef(frame: RecordStreamFrame): RecordRef | null {
+function transferRef(frame: WireRecordStreamFrame): RecordRef | null {
   if (frame.kind === "record")
     return { kind: frame.recordKind, id: frame.id, tag: frame.to };
   if (frame.kind !== "turn") return null;
@@ -43,7 +53,7 @@ function transferRef(frame: RecordStreamFrame): RecordRef | null {
   return { kind: "event", id, tag: recordTags.events[id] };
 }
 
-function transferRequest(frame: RecordStreamFrame): string | null {
+function transferRequest(frame: WireRecordStreamFrame): string | null {
   if (frame.kind === "range") return frame.range.requestId;
   if (frame.kind === "turn") return frame.answer?.requestId ?? null;
   return null;
@@ -60,7 +70,7 @@ export class ChatRecordTransfer {
     this.header = { ...part, data: "" };
   }
 
-  append(part: PartFrame): RecordStreamFrame | null {
+  append(part: PartFrame): WireRecordStreamFrame | null {
     const h = this.header;
     if (
       part.totalBytes > MAX_JSON_BYTES ||

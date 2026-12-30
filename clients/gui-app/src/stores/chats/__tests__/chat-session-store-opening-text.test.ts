@@ -1,3 +1,4 @@
+import { parseRecordFixture } from "./parse-record-fixture";
 import { messageSchema } from "@traycer/protocol/persistence/epic/messages";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { turnMessage } from "./range-record-fixtures";
@@ -9,10 +10,7 @@ import { selectProviderUsage } from "@/components/epic-canvas/renderers/chat-til
  *
  * Real: the chat store and the interview draft store. Faked: the chat stream.
  */
-import {
-  openChatSubscribeWindowedServerFrameSchemaV183,
-  type ChatOpeningTranscriptState,
-} from "@traycer/protocol/host/agent/gui/subscribe";
+import { type ChatOpeningTranscriptState } from "@traycer/protocol/host/agent/gui/subscribe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
@@ -547,7 +545,7 @@ describe("rows further up, before the first snapshot", () => {
           },
         ]
       : undefined;
-    const parsed = openChatSubscribeWindowedServerFrameSchemaV183.parse({
+    const parsed = parseRecordFixture({
       ...first,
       snapshot: {
         ...first.snapshot,
@@ -933,7 +931,7 @@ describe("rows further up, before the first snapshot", () => {
                 context: {},
               })),
             };
-            const frame = openChatSubscribeWindowedServerFrameSchemaV183.parse({
+            const frame = parseRecordFixture({
               ...ADDRESS,
               kind: "turn",
               hasBinaryPayload: false,
@@ -1002,7 +1000,7 @@ describe("rows further up, before the first snapshot", () => {
           events: [],
           recordTags: tags(["new-10"]),
         };
-        const parsed = openChatSubscribeWindowedServerFrameSchemaV183.parse({
+        const parsed = parseRecordFixture({
           ...frame,
           snapshot: {
             ...frame.snapshot,

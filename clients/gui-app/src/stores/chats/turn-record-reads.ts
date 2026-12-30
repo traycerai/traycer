@@ -135,10 +135,17 @@ export function createTurnReadPlanner(
     }
     const retry = retries.get(turnId);
     if (retry && retry.at > Date.now()) return null;
-    const declaration = declareTurnRecords(state, new Set([turnId]));
+    // Explicit keys are missing at the requested tag. Only a full check
+    // can reuse a held copy and needs to pin it through the reply.
+    const declaration =
+      want === "all" ? declareTurnRecords(state, new Set([turnId])) : null;
     let bytes = 0;
     if (declaration)
       for (const copy of declaration.copies.values()) bytes += copy.bytes;
+    else if (want !== "all") {
+      const old = state.publication.published.get(turnId);
+      if (old) for (const key of want) bytes += old.get(key)?.bytes ?? 0;
+    }
     const oversized = bytes > TRANSCRIPT_WINDOW_MAX_BYTES;
     if (oversized && large) {
       // The active large read will wake planning. An expired retry timer
