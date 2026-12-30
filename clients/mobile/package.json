@@ -67,6 +67,11 @@
     "vitest": "catalog:"
   },
   "nx": {
+    "targets": {
+      "test": {
+        "cache": false
+      }
+    },
     "implicitDependencies": [
       "@traycer/protocol",
       "@traycer-clients/shared",

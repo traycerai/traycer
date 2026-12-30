@@ -1,13 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { expect, it } from "vitest";
 
-// These suites read files across the repository, outside Nx's project graph.
+// These suites read files outside their projects, including shared Vitest helpers.
 it.each([
   "traycer-clients-gui-app",
   "@traycer-clients/desktop",
+  "@traycer-clients/mobile",
   "@traycer-clients/traycer-cli",
   "@traycer-clients/shared",
   "scripts",
+  "@traycer/html-source",
   "@traycer/protocol",
 ])(
   "runs %s tests without replaying cached results",
