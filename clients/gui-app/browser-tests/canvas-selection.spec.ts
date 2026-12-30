@@ -146,7 +146,9 @@ test("a burst of hover events settles on the final element", async ({
   await open(page);
   const first = await centreOfElement(page, "first");
   const last = await centreOfElement(page, "second");
-  const shield = page.locator("[data-canvas-board-shield]");
+  const shield = page.locator(
+    "[data-canvas-selection-overlay] > [role=presentation]",
+  );
   await shield.evaluate(
     (node, points) => {
       for (const point of points)

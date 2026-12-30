@@ -56,37 +56,24 @@ import "@/index.css";
 /**
  * The canvas of `canvas-selection.tsx` as a person sends from it: in a pane with
  * a panel on each side, over a task with one bot, the desktop's window capture
- * standing in as a bridge, and the composer's card for what arrives. `?narrow`
- * is one narrow board whose panel is as wide as the board, and a second bot.
+ * standing in as a bridge, and the composer's card for what arrives.
  */
 const EPIC_ID = "send-epic";
 const ARTIFACT_ID = "send-artifact";
 const VIEW_TAB_ID = "send-view";
 const HOST_ID = "send-host";
 const CHAT_ID = "send-chat";
-const NARROW = new URLSearchParams(location.search).has("narrow");
-const BOTS = NARROW
-  ? [
-      { id: CHAT_ID, title: "Helper" },
-      { id: "send-chat-other", title: "Checker" },
-    ]
-  : [{ id: CHAT_ID, title: "Helper" }];
 
 /** Two boards that look alike, far enough apart that the pane shows one. */
-const BOARDS = NARROW
-  ? [{ name: "narrow", x: 0, w: 260, h: 420, sha: "c".repeat(64) }]
-  : [
-      { name: "first", x: 0, w: 960, h: 860, sha: "a".repeat(64) },
-      { name: "lookalike", x: 2000, w: 960, h: 860, sha: "b".repeat(64) },
-    ];
-const PANEL = NARROW
-  ? "left:16px;right:16px;top:64px;height:200px"
-  : "left:238px;top:256px;width:583px;height:200px";
+const BOARDS = [
+  { name: "first", x: 0, sha: "a".repeat(64) },
+  { name: "lookalike", x: 2000, sha: "b".repeat(64) },
+];
 const pathOf = (name: string): string => `boards/${name}.html`;
 
 /** Alike but for a small line at the foot. */
 function boardHtml(name: string): string {
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;${PANEL};box-sizing:border-box;padding:16px;border:1px solid #333}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles</section><footer>${name}</footer></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #333}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles</section><footer>${name}</footer></body></html>`;
 }
 
 interface ServedFile {
@@ -103,8 +90,8 @@ interface SendProbe {
   readonly serve: (url: string) => Promise<ServedFile>;
   /** Every picture the app has asked the window for. */
   readonly captures: () => readonly Capture[];
-  /** The cards in a bot's message box, and the board each is about. */
-  readonly cards: (chatId: string) => readonly {
+  /** The cards in the bot's message box, and the board each is about. */
+  readonly cards: () => readonly {
     readonly imageHash: string | null;
     readonly board: string | null;
   }[];
@@ -155,8 +142,8 @@ const canvasStore = openProofCanvas(ARTIFACT_ID, {
       {
         x: board.x,
         y: 0,
-        w: board.w,
-        h: board.h,
+        w: 960,
+        h: 860,
         title: board.name,
         page: "page",
         pos: String(index),
@@ -188,20 +175,17 @@ epicHandle.store.setState({
   recordsTransportStatus: "open",
   artifacts: { byId: { [ARTIFACT_ID]: artifact }, allIds: [ARTIFACT_ID] },
   chats: {
-    allIds: BOTS.map((bot) => bot.id),
-    byId: Object.fromEntries(
-      BOTS.map((bot) => [
-        bot.id,
-        chatProjection(bot.id, {
-          title: bot.title,
-          hostId: HOST_ID,
-          userId: "user-1",
-          chatKind: "bot",
-          createdAt: 1,
-          updatedAt: 1,
-        }),
-      ]),
-    ),
+    allIds: [CHAT_ID],
+    byId: {
+      [CHAT_ID]: chatProjection(CHAT_ID, {
+        title: "Helper",
+        hostId: HOST_ID,
+        userId: "user-1",
+        chatKind: "bot",
+        createdAt: 1,
+        updatedAt: 1,
+      }),
+    },
   },
 });
 recordNegotiatedHostManifest(HOST_ID, {
@@ -377,10 +361,10 @@ Object.assign(window, {
 probeWindow.__sendProbe = {
   serve: (url) => artifactBridge.serve(url),
   captures: () => captures,
-  cards: (chatId) =>
+  cards: () =>
     (
       useComposerDraftStore.getState().drafts[
-        chatDraftKey({ epicId: EPIC_ID, chatId })
+        chatDraftKey({ epicId: EPIC_ID, chatId: CHAT_ID })
       ]?.browserAnnotations ?? []
     ).map((card) => ({
       imageHash: card.imageHash,

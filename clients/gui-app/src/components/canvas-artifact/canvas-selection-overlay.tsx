@@ -30,7 +30,6 @@ import {
   sameCanvasElement,
   type CanvasSelection,
 } from "./canvas-selection-store";
-import { frameLocator } from "./canvas-element-locator";
 import {
   CanvasSelectionAction,
   type CanvasAnnotationScope,
@@ -43,12 +42,6 @@ import { HoverOutline, SelectionOutline } from "./canvas-outlines";
 
 /** How far a finger may wander between down and up and still pick. */
 const TAP_SLOP_PX = 10;
-/**
- * Where a press can change what a board shows, or picks on it anew: its shield,
- * the handles that resize it, and the menu that undoes that.
- */
-const CHANGES_BOARD =
-  '[data-canvas-board-shield],[data-canvas-undo-menu],[data-id^="board:"] .react-flow__resize-control';
 
 function HoveredElementOutline({
   hovered,
@@ -164,9 +157,6 @@ export function CanvasSelectionOverlay(props: {
   const entry = useSyncExternalStore(props.registry.subscribe, () =>
     props.registry.get(props.boardPath),
   );
-  const isOnShow = useSyncExternalStore(props.registry.subscribe, () =>
-    isBoardOnShow(props.registry, props.boardPath),
-  );
   const selection = useCanvasSelectionStore((state) =>
     state.selection?.artifactId === props.scope.artifactId &&
     state.selection.boardPath === props.boardPath
@@ -181,9 +171,7 @@ export function CanvasSelectionOverlay(props: {
     start: { x: number; y: number };
     textDrag: boolean;
   } | null>(null);
-  /** What the pointer is down on, in whichever view: see `CHANGES_BOARD`. */
-  const [pressOn, setPressOn] = useState<"board" | "elsewhere" | null>(null);
-  const pointerDown = pressOn !== null;
+  const [pointerDown, setPointerDown] = useState(false);
   const [hovered, setHovered] = useState<CanvasElement | null>(null);
   const hoverRequest = useRef<{
     point: { x: number; y: number } | null;
@@ -193,6 +181,9 @@ export function CanvasSelectionOverlay(props: {
   const frame = entry.frame;
   const bridge = entry.bridge;
   const { onRetire, onPick, boardPath, pointerInPage } = props;
+  const isOnShow = useSyncExternalStore(props.registry.subscribe, () =>
+    isBoardOnShow(props.registry, boardPath),
+  );
   // As the board is taken down, or stays loaded behind another page.
   useEffect(() => {
     if (!isOnShow) return;
@@ -239,17 +230,16 @@ export function CanvasSelectionOverlay(props: {
   useEffect(() => {
     if (!hasSelection) return;
     const down = (event: PointerEvent): void => {
-      const target = event.target instanceof Element ? event.target : null;
       if (
-        target?.closest(
+        event.target instanceof Element &&
+        event.target.closest(
           "[data-canvas-selection-action],[data-radix-popper-content-wrapper]",
         )
       )
         return;
-      const isOnBoard = Boolean(target?.closest(CHANGES_BOARD));
-      setPressOn(isOnBoard ? "board" : "elsewhere");
+      setPointerDown(true);
     };
-    const up = (): void => setPressOn(null);
+    const up = (): void => setPointerDown(false);
     window.addEventListener("pointerdown", down, true);
     window.addEventListener("pointerup", up, true);
     window.addEventListener("pointercancel", up, true);
@@ -373,7 +363,6 @@ export function CanvasSelectionOverlay(props: {
       {pointerInPage ? null : (
         <div
           role="presentation"
-          data-canvas-board-shield=""
           {...(commenting ? COMMENT_OPENER : {})}
           className={cn(
             "absolute inset-0 touch-auto [&]:pointer-events-auto",
@@ -415,7 +404,7 @@ export function CanvasSelectionOverlay(props: {
             event.currentTarget.setPointerCapture(event.pointerId);
             if (selection !== null && !props.commenting)
               void bridge?.selectTextRange({ start, end: start });
-            setPressOn("board");
+            setPointerDown(true);
             setHovered(null);
             hoverRequest.current.generation++;
             hoverRequest.current.point = null;
@@ -456,16 +445,16 @@ export function CanvasSelectionOverlay(props: {
           }}
           onPointerCancel={() => {
             gesture.current = null;
-            setPressOn(null);
+            setPointerDown(false);
           }}
           onLostPointerCapture={() => {
             gesture.current = null;
-            setPressOn(null);
+            setPointerDown(false);
           }}
           onPointerUp={(event) => {
             const start = gesture.current;
             gesture.current = null;
-            setPressOn(null);
+            setPointerDown(false);
             const point = pointInFrame(event);
             if (start === null || point === null) return;
             if (
@@ -501,20 +490,16 @@ export function CanvasSelectionOverlay(props: {
         selection={selection}
         box={box}
         frame={frame}
-        // A press on a board drops the bar, which comes back as a new one: the same
-        // element can show something else by then, through a script or another width
-        // of its board, and its next card has to show that. Not while the bar is
-        // concealed for a comment draft standing in for it: dropping it would lose
-        // the chat its send remembers.
+        // A press while the bar is concealed is the user working in the
+        // surface standing in for it (typing in the draft box, pressing its
+        // buttons); the bar is already out of sight, and unmounting it would
+        // drop the chat its send remembers.
         hideAction={
-          Boolean(props.hideAction) ||
-          (pressOn === "board" && !props.concealAction)
+          Boolean(props.hideAction) || (pointerDown && !props.concealAction)
         }
-        // Out of the way of a press, and of a view that has the board out of
-        // sight: the bar stands over the whole canvas. An element picked in this
-        // view is let go of then. One picked in another view, or that an attached
-        // comment is on, stays selected, and its bar keeps what it remembers.
-        concealAction={Boolean(props.concealAction) || pointerDown || !isOnShow}
+        // Every view has the one selection, and the bar stands over the whole
+        // canvas: a view that has the board out of sight must not offer it.
+        concealAction={Boolean(props.concealAction) || !isOnShow}
         capturing={capturing}
         scope={props.scope}
         actionControls={props.actionControls}
@@ -524,24 +509,6 @@ export function CanvasSelectionOverlay(props: {
       {capturing ? null : props.controls}
     </div>
   );
-}
-
-/**
- * Tells one thing selected from another. With another the action bar is a new one,
- * and has forgotten the chat a card went to and what became of Comment. The app
- * selecting the same again leaves it as it is, and so does a page that answers a
- * press with the same: by then the reader can be in the middle of a send.
- */
-function selectionKey({
-  servedSha256,
-  element,
-  textRange,
-}: CanvasSelection): string {
-  return JSON.stringify([
-    servedSha256,
-    frameLocator(element) ?? { selector: element.selector },
-    textRange && [textRange.start, textRange.end, textRange.quote],
-  ]);
 }
 
 function CanvasSelectionPaint(props: {
@@ -575,13 +542,13 @@ function CanvasSelectionPaint(props: {
       {props.capturing ? null : <SelectionOutline box={props.box} />}
       {props.hideAction || props.frame === null ? null : (
         <SelectionActionBar
-          key={selectionKey(props.selection)}
           frame={props.frame}
           box={props.box}
           hidden={props.capturing || props.concealAction}
         >
           {props.actionControls}
           <CanvasSelectionAction
+            key={`${props.selection.servedSha256}:${props.selection.element.tid ?? ""}:${props.selection.element.marker ?? props.selection.element.selector}:${props.selection.textRange?.start ?? ""}:${props.selection.textRange?.end ?? ""}`}
             scope={props.scope}
             selection={props.selection}
             captureRect={props.captureRect}

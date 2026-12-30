@@ -43,7 +43,7 @@ interface ProbeWindow extends Window {
       readonly rect: Box;
       readonly base64: string;
     }[];
-    readonly cards: (chatId: string) => readonly {
+    readonly cards: () => readonly {
       readonly imageHash: string | null;
       readonly board: string | null;
     }[];
@@ -65,7 +65,7 @@ const outlines = (page: Page, board: string) =>
 const selected = (page: Page, board: string) =>
   outlines(page, board).and(page.locator(".ring-1"));
 
-async function open(page: Page, query: string): Promise<void> {
+async function open(page: Page): Promise<void> {
   // The window capture the fixture's bridge asks for: the real pixels.
   await page.exposeFunction("__photograph", async (rect: Box) =>
     (await page.screenshot({ clip: rect })).toString("base64"),
@@ -76,9 +76,9 @@ async function open(page: Page, query: string): Promise<void> {
       url,
     ),
   );
-  await page.goto(`${fixture("canvas-send-picture")}${query}`);
+  await page.goto(fixture("canvas-send-picture"));
   await expect(
-    page.locator("iframe").first().contentFrame().locator("section"),
+    page.frameLocator('iframe[title="first"]').locator("section"),
   ).toBeVisible();
 }
 
@@ -159,12 +159,12 @@ async function send(page: Page): Promise<void> {
     .click();
 }
 
-/** What has reached the window's capture and the first bot's message box. */
+/** What has reached the window's capture and the bot's message box. */
 function sent(page: Page) {
   return page.evaluate(() => {
     const probe = (window as ProbeWindow).__sendProbe;
     if (probe === undefined) throw new Error("the fixture has no probe");
-    return { captures: probe.captures(), cards: probe.cards("send-chat") };
+    return { captures: probe.captures(), cards: probe.cards() };
   });
 }
 
@@ -207,7 +207,7 @@ function panelPixels(page: Page, base64: string): Promise<number> {
 test("an element wholly under the side panel is sent without a picture", async ({
   page,
 }) => {
-  await open(page, "");
+  await open(page);
   await commentOnElement(page);
   await panBy(page, UNDER_PANEL, 0);
   const pane = await boxOf(page.locator("[data-fixture-pane]"));
@@ -223,7 +223,7 @@ test("an element wholly under the side panel is sent without a picture", async (
 test("an element across the pane's edge is photographed only as far as the pane goes", async ({
   page,
 }) => {
-  await open(page, "");
+  await open(page);
   await commentOnElement(page);
   await panBy(page, ACROSS_EDGE, 0);
   const pane = await boxOf(page.locator("[data-fixture-pane]"));
@@ -254,7 +254,7 @@ test("an element across the pane's edge is photographed only as far as the pane 
 test("an element panned out of view, a lookalike in its place, is sent without a picture", async ({
   page,
 }) => {
-  await open(page, "");
+  await open(page);
   await commentOnElement(page);
   await panBy(page, TO_LOOKALIKE, 0);
   await expect(boardFrame(page, "lookalike")).toBeVisible();
@@ -269,7 +269,7 @@ test("an element panned out of view, a lookalike in its place, is sent without a
 test("says its element is out of view, and points away from the lookalike it rests under", async ({
   page,
 }) => {
-  await open(page, "");
+  await open(page);
   await commentOnElement(page);
   expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
 
@@ -295,7 +295,7 @@ test("says its element is out of view, and points away from the lookalike it res
 test("after a declined press on a lookalike, a kept draft still sends its own element, without a picture", async ({
   page,
 }) => {
-  await open(page, "");
+  await open(page);
   await commentOnElement(page);
   await panBy(page, TO_LOOKALIKE, 0);
   // A board's page answers a press once it answers the pointer, which the
@@ -332,7 +332,7 @@ test("after a declined press on a lookalike, a kept draft still sends its own el
 test("on a raised canvas, the picture ends inside the panel's round corner", async ({
   page,
 }) => {
-  await open(page, "");
+  await open(page);
   await page.getByRole("button", { name: "Expand", exact: true }).click();
   await expect(page.locator('dialog[aria-modal="true"]')).toBeVisible();
   // The first rounded box around the canvas is the raised panel.
@@ -397,116 +397,4 @@ test("on a raised canvas, the picture ends inside the panel's round corner", asy
     pastTheCorner: Math.hypot(across, down) > panel.radius + 0.01,
     changesWithThePaneBeside: !(await photograph(inside)).equals(picture),
   }).toEqual({ pastTheCorner: false, changesWithThePaneBeside: false });
-});
-
-// The bar remembers the card it sent. A board resized under a selection shows
-// the same element, revision and words, so only a new card has its new picture.
-const narrowBoard = (page: Page) => page.locator('iframe[title="narrow"]');
-const selectionBar = (page: Page) =>
-  page.locator("[data-canvas-selection-action]");
-
-/** Selects the narrow board's panel, which brings up the bar. */
-async function selectPanel(page: Page): Promise<void> {
-  // A board's page is drawn a moment before its frame answers a press.
-  await expect(async () => {
-    const drawn = await boxOf(narrowBoard(page));
-    // The middle of the panel: the board is drawn scaled, 260 across.
-    const scale = drawn.width / 260;
-    await page.mouse.click(drawn.x + 130 * scale, drawn.y + 164 * scale);
-    await expect(selectionBar(page)).toBeVisible({ timeout: 3000 });
-  }).toPass({ timeout: 20_000 });
-}
-
-async function sendFromBar(
-  page: Page,
-  bot: "Helper" | "Checker",
-): Promise<void> {
-  await selectionBar(page)
-    .getByRole("button", { name: "Choose who to send to" })
-    .click();
-  await page.getByRole("menuitem", { name: bot }).click();
-}
-
-/** How many cards each bot's message box holds, the first bot's first. */
-async function expectCards(
-  page: Page,
-  counts: readonly [number, number],
-): Promise<void> {
-  await expect
-    .poll(() =>
-      page.evaluate(() => {
-        const probe = (window as ProbeWindow).__sendProbe;
-        return ["send-chat", "send-chat-other"].map(
-          (chatId) => probe?.cards(chatId).length,
-        );
-      }),
-    )
-    .toEqual(counts);
-}
-
-/** Drags the board's right edge out to well over half again its width. */
-async function widenBoard(page: Page): Promise<void> {
-  const narrow = (await boxOf(narrowBoard(page))).width;
-  const edge = await boxOf(
-    page.locator(".react-flow__resize-control.line.right"),
-  );
-  const from = { x: edge.x + edge.width / 2, y: edge.y + edge.height / 2 };
-  await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  await page.mouse.move(from.x + narrow, from.y, { steps: 5 });
-  await page.mouse.up();
-  await expect
-    .poll(async () => (await boxOf(narrowBoard(page))).width)
-    .toBeGreaterThan(narrow * 1.5);
-}
-
-/** How wide each picture taken so far is. */
-async function pictureWidths(page: Page): Promise<readonly number[]> {
-  return (await sent(page)).captures.map((capture) => capture.rect.width);
-}
-
-test("a board widened under the selection is photographed anew for the next bot, and the first keeps its card", async ({
-  page,
-}) => {
-  await open(page, "?narrow");
-  await selectPanel(page);
-  await sendFromBar(page, "Helper");
-  await expectCards(page, [1, 0]);
-
-  await widenBoard(page);
-  await expect(selected(page, "narrow")).toHaveCount(1);
-  await sendFromBar(page, "Checker");
-
-  await expectCards(page, [1, 1]);
-  const [before, after, ...more] = await pictureWidths(page);
-  expect(more).toEqual([]);
-  expect(after).toBeGreaterThan(before * 1.5);
-});
-
-test("a board that Undo has made narrow again is photographed anew for the next bot", async ({
-  page,
-}) => {
-  await open(page, "?narrow");
-  await selectPanel(page);
-  const narrow = (await boxOf(narrowBoard(page))).width;
-  await widenBoard(page);
-  await sendFromBar(page, "Helper");
-  await expectCards(page, [1, 0]);
-
-  const zoom = page.getByRole("button", { name: /%, zoom$/ });
-  await zoom.click();
-  await page.getByRole("menuitem", { name: /^Undo/ }).click();
-  // The closed menu hands the keyboard back late, which would close the list
-  // of bots opened before that.
-  await expect(zoom).toBeFocused();
-  await expect
-    .poll(async () => (await boxOf(narrowBoard(page))).width)
-    .toBeCloseTo(narrow, 0);
-  await expect(selected(page, "narrow")).toHaveCount(1);
-  await sendFromBar(page, "Checker");
-
-  await expectCards(page, [1, 1]);
-  const [before, after, ...more] = await pictureWidths(page);
-  expect(more).toEqual([]);
-  expect(after).toBeLessThan(before / 1.5);
 });

@@ -132,7 +132,6 @@ function ZoomMenu(props: {
           size="sm"
           disabled={!zoom.ready}
           aria-label={`${percent}%, zoom`}
-          data-canvas-undo-menu=""
           // Changes on every frame of a zoom gesture; see `canvas-moving-layer.tsx`.
           data-touch-map-on-clock=""
         >
