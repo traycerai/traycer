@@ -9,7 +9,6 @@
   "src/components/settings/panels/__tests__/worktrees-settings-panel.test.tsx": "148 cases on the full Worktrees settings panel",
   "src/components/epics/__tests__/epics-list-panel.test.tsx": "149 cases on the full task history list",
   "src/components/chat/__tests__/chat-messages.test.tsx": "189 cases on the virtual transcript list; on a fake clock already, the time is its renders",
-  "src/components/settings/panels/__tests__/providers-settings-panel.test.tsx": "144 cases on the full Providers settings panel",
   "src/__tests__/optional-method-mutation-gate-lint.test.ts": "parses every source file under src with the TypeScript compiler to find ungated optional-method calls",
   "src/components/settings/panels/__tests__/fallback-settings-panel.test.tsx": "80 cases on the full Fallback panel with its real reducer",
   "src/components/home/__tests__/harness-model-picker.test.tsx": "125 cases on the full harness and model picker",

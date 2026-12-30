@@ -23,9 +23,9 @@ import {
   render,
   screen,
   waitFor,
-  waitForElementToBeRemoved,
 } from "@testing-library/react";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { DONE_CLOSE_DELAY_MS } from "@/components/settings/move/done-close-delay";
 import { TEST_TEAM_B_ID } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
 import {
@@ -276,12 +276,24 @@ describe("Settings after the window's computer moved out of a team", () => {
         target === "local"
           ? { kind: "local" }
           : { kind: "team", environmentId: OTHER_TEAM_ID, label: "Team U" };
-      await readPlacement();
       if (target === "local") {
-        await waitForElementToBeRemoved(
-          () => screen.queryByTestId("move-progress-dialog"),
-          { timeout: 10_000 },
-        );
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        try {
+          await readPlacement();
+          // Deliver the query notifications before starting the Done countdown.
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(0);
+          });
+          expect(screen.getByTestId("move-progress-dialog-done")).toBeTruthy();
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(DONE_CLOSE_DELAY_MS);
+          });
+          expect(screen.queryByTestId("move-progress-dialog")).toBeNull();
+        } finally {
+          vi.useRealTimers();
+        }
+      } else {
+        await readPlacement();
       }
       await showsMac("at the committed generation");
       expectNoDeadEnd();
@@ -302,7 +314,6 @@ describe("Settings after the window's computer moved out of a team", () => {
       expect(store.getState().pick).toEqual(expected);
       expectNoDeadEnd();
     },
-    15_000,
   );
 
   it.each([
