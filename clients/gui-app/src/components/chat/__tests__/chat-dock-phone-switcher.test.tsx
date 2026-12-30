@@ -245,6 +245,11 @@ function PhoneDockHarness(props: PhoneDockHarnessProps) {
                       queue={EMPTY_QUEUE}
                       folded={sectionSet}
                       dockOrder={props.sections}
+                      queueRegion={{
+                        hotspotRef: null,
+                        editing: false,
+                        folded: false,
+                      }}
                       hotspots={{
                         filesChanged: hotspot(sectionSet.has("filesChanged")),
                         activeAgents: hotspot(sectionSet.has("activeAgents")),

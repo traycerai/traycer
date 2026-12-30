@@ -187,9 +187,11 @@ import {
 import { useWokenSandboxStore } from "@/stores/sandboxes/woken-sandbox-store";
 import { forgetListedSandboxStates } from "@/stores/sandboxes/listed-sandbox-states-store";
 import type { FakeStreamSession } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 describe("<ChatTile />", () => {
   installChatTileSuiteHooks();
+  beforeEach(drawQueueAsRows);
 
   describe("picks made while the chat's sandbox sleeps", () => {
     const OWN: ChatRunSettings = {

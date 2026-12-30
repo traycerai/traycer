@@ -676,7 +676,12 @@ describe("chats only the cloud list has", () => {
       {
         bots: [
           cloudBot(cloudChat("team-bot", "Deploy", TEAM), [
-            cloudChat("team-thread", "Rollback", TEAM),
+            {
+              ...cloudChat("team-thread", "Rollback", TEAM),
+              chatKind: "thread",
+              threadOf: "team-bot",
+              parentChatId: "origin-thread",
+            },
           ]),
         ],
         threads: new Map(),
@@ -692,7 +697,12 @@ describe("chats only the cloud list has", () => {
       },
     ]);
     expect(threads).toMatchObject([
-      { label: "Rollback", description: "Deploy", chatId: "team-thread" },
+      {
+        label: "Rollback",
+        description: "Deploy",
+        chatId: "team-thread",
+        parentId: "team-bot",
+      },
     ]);
   });
 

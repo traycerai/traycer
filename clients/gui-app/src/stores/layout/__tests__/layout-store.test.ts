@@ -435,11 +435,10 @@ describe("useLayoutStore", () => {
      * it on again returns the layout the user left rather than a full row
      * they never asked for.
      *
-     * G1-G2 rides the same record: the Message queue was a dock region for a
-     * while and stopped being one, so a record from that window carries a
-     * `queue` value bag and a `queue` dock entry. This build reads neither
-     * back - `resolvePersistedOverrides` has no `queue` key to fill, and
-     * `mergeOrder` drops an id the canonical dock order does not name.
+     * The same record can carry a `queue` value bag and a `queue` dock
+     * entry, from builds that had the Message queue as a dock region. Neither
+     * is read back: its size is `messageQueue` here, and `mergeOrder` drops an
+     * id the canonical dock order does not name.
      */
     it("materialises the new dock members a stored record predates, sizes intact, and drops a stale queue", async () => {
       await rehydrateFrom({

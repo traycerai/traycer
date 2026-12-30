@@ -2472,7 +2472,12 @@ async function cursorAt(
   await page.mouse.move(point.x, point.y);
   return page.evaluate(({ x, y }) => {
     const top = document.elementFromPoint(x, y);
-    return top === null ? null : getComputedStyle(top).cursor;
+    if (top === null) return null;
+    // The pane uses a full-size overlay so dragging does not restyle every node.
+    return getComputedStyle(
+      top,
+      top.matches(".react-flow__pane") ? "::before" : null,
+    ).cursor;
   }, point);
 }
 

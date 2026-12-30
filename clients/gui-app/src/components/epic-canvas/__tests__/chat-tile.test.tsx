@@ -422,9 +422,11 @@ import {
   docOfDeviceFiles,
 } from "@/lib/composer/__tests__/file-computer-fixtures";
 import * as servingWitness from "@/lib/chats/chat-serving-witness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 describe("<ChatTile />", () => {
   installChatTileSuiteHooks();
+  beforeEach(drawQueueAsRows);
 
   let pendingTabShellMounts = 0;
 
