@@ -597,11 +597,16 @@ export function sideConversationOf(
 const TEAM_BOT_NOT_LISTED_MESSAGE =
   "This bot isn't in the task's list yet. Try again in a moment.";
 
-/** Whether the task's list has the chat, and for a thread also its bot. */
+/**
+ * Whether the task's list has the chat, and for a thread also its bot. The
+ * app's own stand-in for a chat it just made states no kind, and is not it.
+ */
 function botIsListed(taskId: string, chatId: string): boolean {
-  const chats = getOpenEpicRegistry().peek(taskId)?.store.getState().chats.byId;
+  const state = getOpenEpicRegistry().peek(taskId)?.store.getState();
+  const chats = state?.chats.byId;
   if (chats === undefined || !Object.hasOwn(chats, chatId)) return false;
   const { chatKind, threadOf } = chats[chatId];
+  if (chatKind === undefined && state?.holdsPendingChatCreations) return false;
   return (
     chatKind !== "thread" || (!!threadOf && Object.hasOwn(chats, threadOf))
   );

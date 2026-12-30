@@ -115,6 +115,8 @@ export interface App {
       (hostId: string) => ChatRecordSummaryV110 | CompatibleChatRecordSummary
     >,
   ) => void;
+  /** The app shows a chat it just made, before the task's list has it. */
+  readonly standIn: (chatId: string, threadOf: string | null) => void;
   /** Every chat the task's store shows. */
   readonly taskChatIds: () => string[];
   /** Every draft tab in the task's canvas, in the order the panes hold them. */
@@ -306,6 +308,19 @@ async function bootApp(): Promise<App> {
         rows.map((row) => ({ ownerEpoch: 0, ...row(hostId) })),
         state.peekChatIngestSeq(),
       );
+    },
+    standIn: (chatId, threadOf) => {
+      epic.store.getState().beginPendingChatCreation({
+        chatId,
+        hostId,
+        parentChatId: threadOf,
+        title: "",
+        ownerUserId: OWNER_ID,
+        thread:
+          threadOf === null
+            ? undefined
+            : { botChatId: threadOf, anchorMessageId: null, anchorAt: null },
+      });
     },
     taskChatIds: () => epic.store.getState().chats.allIds.slice(),
     draftTabs,

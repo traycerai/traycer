@@ -191,6 +191,24 @@ describe("sideConversationOf", () => {
     );
   });
 
+  it("a team's chat just made here is refused, never forked into a bot, until the list has it", async () => {
+    const app = await boot();
+    app.standIn(BOT_ID, null);
+    app.standIn(THREAD_ID, BOT_ID);
+    await vi.waitFor(() => {
+      expect(app.taskChatIds()).toEqual(
+        expect.arrayContaining([BOT_ID, THREAD_ID]),
+      );
+    });
+
+    for (const chatId of [BOT_ID, THREAD_ID])
+      expect(app.teamSideConversationOf(chatId, app.taskHostId)).toEqual({
+        kind: "refused",
+        message:
+          "This bot isn't in the task's list yet. Try again in a moment.",
+      });
+  });
+
   it("a teammate's bot is forked", async () => {
     const app = await boot();
     app.putRows([
