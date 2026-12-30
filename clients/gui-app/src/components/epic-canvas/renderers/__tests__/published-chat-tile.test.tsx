@@ -1760,6 +1760,7 @@ describe("PublishedChatTile - footer ownership", () => {
             ownerUserId: NODE.ownerUserId,
           },
           ownerHostId: NODE.ownerHostId,
+          isOwnedByViewer: false,
           chatKind: "bot",
         },
       },
