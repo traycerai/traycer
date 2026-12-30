@@ -1,3 +1,4 @@
+import { dialDemanded } from "@traycer/protocol/host-transport/remote/connection-timing";
 import { canonicalHostStaticKey } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   MINIMUM_HOST_VERSION,
@@ -427,6 +428,7 @@ function buildSharedSessionTransport(
     });
     if (remoteTransport === null) return null;
     if (params.autoStart) {
+      dialDemanded(params.target.hostId, "host-stream", null);
       remoteTransport.session.start();
     }
     return remoteTransport;

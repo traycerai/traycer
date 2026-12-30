@@ -1,10 +1,12 @@
+import { openingHint, finishOpening } from "./awake-session-timing";
+import { deliveryDirectory } from "@/lib/host/directory-timing";
+import type { LandingWriteMarks } from "@traycer-clients/shared/pending-landing-return-operations";
 import { appLogger } from "@/lib/logger";
 import type { PendingSendFacts } from "@/lib/sandboxes/pending-sandbox-send-transition";
 import type { StartTiming } from "./new-sandbox-start";
-import {
-  stagedSandboxLineage,
-  type StagedSandbox,
-  type StagedSandboxLineage,
+import type {
+  StagedSandbox,
+  StagedSandboxLineage,
 } from "@/stores/composer/staged-sandbox-store";
 
 /**
@@ -52,11 +54,10 @@ export type SandboxDeliveryOutcome =
 const starts = new WeakMap<StagedSandboxLineage, StartTiming>();
 
 export function recordStartTiming(
-  stage: StagedSandbox | null,
+  lineage: StagedSandboxLineage,
   timing: StartTiming,
 ): void {
-  if (stage?.phase === "handoff")
-    starts.set(stagedSandboxLineage(stage), timing);
+  starts.set(lineage, timing);
 }
 
 export type AgentGate =
@@ -79,6 +80,7 @@ interface SandboxDelivery {
   listReadMs: number | null;
 }
 
+const earlyHints = new Map<string, Map<SandboxDeliveryStep, number>>();
 const deliveries = new Map<string, SandboxDelivery>();
 
 let readNow: () => number = () => performance.now();
@@ -100,10 +102,23 @@ export function markSandboxDelivery(
   step: SandboxDeliveryStep,
 ): void {
   const now = readNow();
+  if (step === "hint1" || step === "hint2") openingHint(pendingId, step);
   let delivery = deliveries.get(pendingId);
   if (delivery === undefined) {
+    if (step === "hint1" || step === "hint2") {
+      const hints =
+        earlyHints.get(pendingId) ?? new Map<SandboxDeliveryStep, number>();
+      if (!hints.has(step)) hints.set(step, now);
+      earlyHints.set(pendingId, hints);
+      return;
+    }
     if (!FIRST_STEPS.has(step)) return;
     delivery = { startedAt: now, reached: new Map(), listReadMs: null };
+    const hints = earlyHints.get(pendingId);
+    if (hints && step === "handoff")
+      for (const [hint, at] of hints)
+        delivery.reached.set(hint, Math.round(at - now));
+    earlyHints.delete(pendingId);
     deliveries.set(pendingId, delivery);
   }
   if (!delivery.reached.has(step))
@@ -138,11 +153,10 @@ export function markSandboxDeliveryReadiness(
     readonly providers: boolean;
     readonly gate?: AgentGate;
   },
-  stage: StagedSandbox,
+  lineage: StagedSandboxLineage,
 ): void {
   markSandboxDelivery(pendingId, "handoff");
   const delivery = deliveries.get(pendingId);
-  const lineage = stagedSandboxLineage(stage);
   const timing = starts.get(lineage);
   if (delivery && timing) {
     delivery.start = timing;
@@ -177,13 +191,26 @@ export function finishSandboxDelivery(
   pendingId: string,
   outcome: SandboxDeliveryOutcome,
 ): void {
+  finishOpening(pendingId, outcome);
+  earlyHints.delete(pendingId);
   const delivery = deliveries.get(pendingId);
   if (delivery === undefined) return;
   deliveries.delete(pendingId);
+  // Main wraps these fields once more. Nested arrays of records would
+  // otherwise lose their entries at the file logger's depth limit.
+  const { observation, directory: sampled, ...start } = delivery.start ?? {};
+  const directory = sampled && deliveryDirectory(sampled);
+  const { rows, ...marks } = observation ?? {};
   appLogger.info("[sandbox-delivery]", {
     pendingId,
     outcome,
-    ...delivery.start,
+    ...start,
+    ...(observation && rows && { observation: marks, rows }),
+    ...(directory && {
+      directory: { counts: directory.counts },
+      directoryReads: directory.reads,
+      directoryGets: directory.gets,
+    }),
     ...(delivery.previousGate === undefined
       ? {}
       : {
@@ -244,6 +271,15 @@ export function stagedResubmitTiming(
  * another. `issued` is the request leaving this window, `answered` its answer.
  */
 type SandboxCreateStep =
+  | "reservationWait"
+  | "reservationGranted"
+  | "removeIpc"
+  | "removeReturned"
+  | "retireIpc"
+  | "retireReturned"
+  | "adopted"
+  | "driverObserved"
+  | "joinedEarly"
   | "handed"
   | "draftFlushed"
   | "sourceRemoved"
@@ -256,17 +292,29 @@ type SandboxCreateStep =
   | "answered";
 
 interface SandboxCreateTiming {
+  remove?: LandingWriteMarks;
+  retire?: LandingWriteMarks;
   readonly startedAt: number;
   readonly reached: Map<SandboxCreateStep | "catalogue", number>;
 }
 
 const creates = new Map<string, SandboxCreateTiming>();
 
+export function recordLandingWrite(
+  id: string,
+  step: "remove" | "retire",
+  marks: LandingWriteMarks | undefined,
+): void {
+  const create = creates.get(id);
+  if (create && marks) create[step] = marks;
+}
+
 /** Starts the clock at the person's Send, `pressedAt` on this module's clock. */
 export function beginSandboxCreateTiming(
   pendingId: string,
   pressedAt: number,
 ): void {
+  earlyHints.delete(pendingId);
   creates.set(pendingId, { startedAt: pressedAt, reached: new Map() });
   markSandboxCreate(pendingId, "handed");
 }
@@ -307,6 +355,8 @@ export function finishSandboxCreateTiming(pendingId: string | null): void {
   if (!create.reached.has("issued")) return;
   appLogger.info("[sandbox-create]", {
     pendingId,
+    ...(create.remove && { remove: create.remove }),
+    ...(create.retire && { retire: create.retire }),
     ...Object.fromEntries(
       [...create.reached].map(([step, ms]) => [`${step}Ms`, ms]),
     ),

@@ -1,3 +1,4 @@
+import { noteMappedDirectory } from "./directory-timing";
 import { applyHostKeyPinsGuarded } from "@traycer-clients/shared/host-client/host-key-pin";
 import {
   hostListItemToDirectoryEntry,
@@ -115,6 +116,7 @@ export function buildDefaultRemoteFetcher(
       const entries = pinned.hosts.map((item) =>
         hostListItemToDirectoryEntry(item, runnerHost.relayBaseUrl),
       );
+      noteMappedDirectory(response, entries);
       if (isMobileApp() && era.identity !== null) {
         rememberHosts(era.identity, pinned.hosts);
       }

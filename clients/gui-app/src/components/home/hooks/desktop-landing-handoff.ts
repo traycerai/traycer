@@ -1,3 +1,4 @@
+import { markSandboxCreate } from "@/lib/sandboxes/sandbox-delivery-timing";
 import { isFieldRecord } from "@traycer-clients/shared/preference-field-edits";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { SubmittedCommandWitness } from "@/lib/composer/tiptap-json-content";
@@ -422,10 +423,12 @@ export function createDesktopLandingHandoff(
     removal = (async () => {
       try {
         if (!scopeStable()) return refuseRemoval(1);
+        markSandboxCreate(id, "reservationWait");
         const exclusive = await waitPendingSandboxSendReservation(id);
         if (exclusive === null || !reservationCurrent() || !scopeStable())
           return refuseRemoval(2);
         granted = exclusive;
+        markSandboxCreate(id, "reservationGranted");
         if (
           !selectEquivalent() ||
           storedStageRaw === null ||
@@ -556,6 +559,7 @@ export function createDesktopLandingHandoff(
     )
       return false;
     raw = nextRaw;
+    markSandboxCreate(id, "adopted");
     return issueCurrent();
   };
   const reloadUncertainConfirmation = (): void => {

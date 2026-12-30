@@ -1,3 +1,4 @@
+import { dialDemanded } from "@traycer/protocol/host-transport/remote/connection-timing";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
@@ -222,6 +223,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       const session = build(row, context.identity.userId);
       if (session === null) continue;
       held.set(hostId, { key, session });
+      dialDemanded(hostId, "return-watch", null);
       session.start();
     }
   };

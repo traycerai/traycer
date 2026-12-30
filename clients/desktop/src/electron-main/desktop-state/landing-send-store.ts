@@ -1,3 +1,4 @@
+import { landingTiming, type LandingWriteTiming } from "./landing-write-timing";
 import { chatDraftKey } from "@traycer-clients/shared/chat-draft-address";
 import {
   isStampedDraftKey,
@@ -443,6 +444,10 @@ export class LandingSendStore {
       readonly proofs: Map<string, QueueEditDraftProof>;
     }
   >();
+  private readonly lineageTiming = new WeakMap<
+    StagedLandingRetirement,
+    LandingWriteTiming
+  >();
   private readonly stagedWrites = new Set<Promise<void>>();
   /**
    * Committed staged retirements whose lineage is not recorded yet. Each
@@ -808,7 +813,11 @@ export class LandingSendStore {
     staged: StagedLandingRetirement,
   ): Promise<void> {
     this.owedStagedLineage.set(draftId, staged);
-    if (this.stagedLineageInFlight.has(draftId)) return;
+    const trace = this.lineageTiming.get(staged);
+    if (this.stagedLineageInFlight.has(draftId)) {
+      trace?.count("deferred");
+      return;
+    }
     this.stagedLineageInFlight.add(draftId);
     const done = Promise.withResolvers<void>();
     this.stagedWrites.add(done.promise);
@@ -822,17 +831,35 @@ export class LandingSendStore {
       this.stagedWrites.delete(done.promise);
       done.resolve();
     }
-    if (recorded && this.owedStagedLineage.get(draftId) === staged)
-      this.owedStagedLineage.delete(draftId);
+    const current = this.owedStagedLineage.get(draftId) === staged;
+    if (recorded && current) this.owedStagedLineage.delete(draftId);
     else if (this.owedStagedLineage.has(draftId))
       this.scheduleRetirementRetry();
+    if (trace) {
+      if (!current) trace.count("superseded");
+      else if (recorded) trace.mark("lineageMs");
+      else trace.count("deferred");
+      if (trace.done)
+        this.options.logger.info("[sandbox-lineage]", {
+          ...trace.fields,
+          result: !current ? "superseded" : recorded ? "saved" : "deferred",
+        });
+    }
   }
 
   /** Write again every staged lineage still owed, under the current bindings. */
   retryStagedLineage(): void {
     for (const [draftId, staged] of this.owedStagedLineage) {
       if (staged.owesLineage()) void this.saveStagedLineage(draftId, staged);
-      else this.owedStagedLineage.delete(draftId);
+      else {
+        this.owedStagedLineage.delete(draftId);
+        const trace = this.lineageTiming.get(staged);
+        if (trace?.done)
+          this.options.logger.info("[sandbox-lineage]", {
+            ...trace.fields,
+            result: "superseded",
+          });
+      }
     }
   }
 
@@ -3547,7 +3574,13 @@ export class LandingSendStore {
       confirmedAt,
       staged,
     });
-    if (answer.response.kind !== "draft-retired") return false;
+    const trace = landingTiming.getStore();
+    if (trace) this.lineageTiming.set(staged, trace);
+    if (answer.response.kind !== "draft-retired") {
+      trace?.count("refused");
+      return false;
+    }
+    trace?.mark("retirementMs");
     try {
       await this.saveStagedLineage(draftId, staged);
     } finally {
@@ -3752,6 +3785,7 @@ export class LandingSendStore {
       }
       if (!this.persistRetirement(id, intent)) continue;
       if (intent.staged !== undefined) {
+        this.lineageTiming.get(intent.staged)?.mark("retirementMs");
         void this.saveStagedLineage(id, intent.staged);
       } else if (!before.retirements.entries.has(id))
         this.retryCommitted?.(id, intent.windowId);

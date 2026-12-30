@@ -1,3 +1,4 @@
+import { observeSocketCreation } from "./connection-timing";
 import type { DialPriority } from "../dial-priority";
 import type {
   IStreamWebSocketFactory,
@@ -220,6 +221,10 @@ export type RelaySocketOptions =
   | LocalLegOptions;
 
 export class RelaySocket {
+  observeCreation(record: (at: number) => void): void {
+    if (this.socket) observeSocketCreation(this.socket, record);
+  }
+
   private readonly handlers: RelaySocketHandlers;
   /** A direct leg: the socket's open is the attach, and control frames are dropped. */
   private readonly direct: boolean;

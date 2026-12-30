@@ -28,6 +28,10 @@ import {
 } from "../../desktop-state/landing-send-store";
 import { nodeUndeliveredSendsFs } from "../../desktop-state/undelivered-sends-store";
 import {
+  landingTiming,
+  LandingWriteTiming,
+} from "../../desktop-state/landing-write-timing";
+import {
   DesktopStateStore,
   type PendingLandingReturnLookup,
 } from "../desktop-state-store";
@@ -183,6 +187,7 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
         accounts,
         bind,
         close,
+        logger: options.logger,
         preferences,
         retryClock,
         sendFs,
@@ -2384,6 +2389,57 @@ describe("PerWindowState + EpicWindowOwnership persistence", () => {
     retirementRun = run();
     await retirementRun;
   });
+
+  it.for([
+    { lineage: "saved", refused: false },
+    { lineage: "deferred", refused: true },
+  ])(
+    "times a committed retirement apart from its $lineage lineage",
+    async ({ refused }, { signal }) => {
+      const filePath = join(tempDir, "desktop-windows.json");
+      const run = async () => {
+        const owed = await removeStagedSource(filePath, signal, null);
+        try {
+          if (refused) owed.refuseLineageOnce();
+          const trace = new LandingWriteTiming();
+
+          expect(await landingTiming.run(trace, () => owed.retire())).toBe(
+            !refused,
+          );
+
+          expect(trace.fields.retirementMs).toEqual(expect.any(Number));
+          expect(trace.fields.lineageMs).toEqual(
+            refused ? undefined : expect.any(Number),
+          );
+          expect(trace.fields.deferred).toEqual(refused ? 1 : undefined);
+          if (refused) {
+            // The retirement's answer leaves before the retry, which then
+            // reports the lineage in a line of its own.
+            trace.finish();
+            if (owed.retryClock === null)
+              throw new Error("missing retry clock");
+            owed.retryClock.advance(1_000);
+            await owed.sends.flushLandingRetirementsAtQuit();
+
+            expect(owed.proven(owed, "writer")).toBe(true);
+            expect(owed.logger.info).toHaveBeenCalledWith(
+              "[sandbox-lineage]",
+              expect.objectContaining({
+                attempt: trace.fields.attempt,
+                result: "saved",
+                deferred: 1,
+                lineageMs: expect.any(Number),
+              }),
+            );
+          }
+        } finally {
+          await owed.close();
+        }
+      };
+      retirementRun = run();
+      await retirementRun;
+    },
+  );
 
   it("writes a refused staged lineage again on the retirement timer", async ({
     signal,

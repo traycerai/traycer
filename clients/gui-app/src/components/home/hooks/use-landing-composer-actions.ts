@@ -3,7 +3,10 @@ import {
   deliverStartPageOpening,
   markStartPageSending,
 } from "@/lib/sandboxes/start-page-opening";
-import { markSandboxCreate } from "@/lib/sandboxes/sandbox-delivery-timing";
+import {
+  markSandboxCreate,
+  dropSandboxCreateTiming,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
 import {
   applyAccountWrite,
   accountWriteLifetimeCurrent,
@@ -3581,8 +3584,20 @@ export function useLandingComposerActions(
           }
         }
       };
-      if (!placeTask()) return null;
-      showNewTaskOpening(handed.sendId, tabId);
+      const openTask = (): boolean => {
+        try {
+          if (!placeTask()) {
+            dropSandboxCreateTiming(handed.sendId);
+            return false;
+          }
+          showNewTaskOpening(handed.sendId, tabId);
+          return true;
+        } catch (error) {
+          dropSandboxCreateTiming(handed.sendId);
+          throw error;
+        }
+      };
+      if (!openTask()) return null;
       const sourceStillGone = (): boolean =>
         desktop !== undefined &&
         desktop.consumptionState() === "consumed" &&
@@ -3698,6 +3713,7 @@ export function useLandingComposerActions(
             if (authorized()) toast(returnedSandboxMessageLine(!reopened));
           }
         });
+      let confirmed = false;
       const landDesktopCreate = (): void => {
         if (!currentDesktopIssue()) return;
         args.onCreated?.(epicId);
@@ -3706,6 +3722,7 @@ export function useLandingComposerActions(
         if (finishLaunch === null || !sameAccount() || !handed.isCurrent())
           return;
         handed.confirm();
+        confirmed = true;
         finishLaunch();
         args.onCreated?.(epicId);
       };
@@ -3751,6 +3768,7 @@ export function useLandingComposerActions(
             reportHeld("confirm-refused");
             return;
           }
+          confirmed = true;
           markSandboxCreate(handed.sendId, "confirmed");
           // The confirmation itself can publish a new owner.
           landDesktopCreate();
@@ -3883,10 +3901,14 @@ export function useLandingComposerActions(
           },
         );
       };
-      // The source proof outlives placement but belongs to this create only.
-      if (desktop !== undefined)
-        return launch().finally(desktop.finishConfirmation);
-      void launch().catch(() => undefined);
+      // Only a confirmed Send hands its timing to the runner. Cancellation
+      // and sign-out can end the launch without reporting a held message.
+      const finish = (): void => {
+        if (!confirmed) dropSandboxCreateTiming(handed.sendId);
+        desktop?.finishConfirmation();
+      };
+      if (desktop !== undefined) return launch().finally(finish);
+      void launch().then(finish, finish);
       return null;
     },
     [

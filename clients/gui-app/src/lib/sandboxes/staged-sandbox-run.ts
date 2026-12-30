@@ -1,3 +1,6 @@
+import { SandboxStartObservation } from "./sandbox-start-observation";
+import { directoryStep } from "@/lib/host/directory-timing";
+import { hasReadyRemoteSession } from "@traycer-clients/shared/host-transport/remote/index";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import {
@@ -68,6 +71,7 @@ import {
   sandboxListReadSentAt,
   sandboxRowQueryOptions,
   selectNewestSandboxRowAnswer,
+  type SandboxSingleRowAnswer,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { teamEnvironmentQueryOptions } from "@/hooks/sandboxes/use-team-environment-query";
 import { sandboxCatalogueQueryOptions } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
@@ -682,7 +686,7 @@ async function holdTerminalRequest(
 
 /** The preflight and the accepted run share one resolved environment and attempt budget. */
 async function drivePreparedRun(
-  run: Omit<StagedRun, "environmentId">,
+  run: Omit<StagedRun, "environmentId" | "observation">,
   stage: StagedSandbox,
   fresh: boolean,
   deps: StagedSandboxRunDeps,
@@ -700,11 +704,13 @@ async function drivePreparedRun(
   }
   const budgetEntry = { clientRequestId, budget: prepared.budget };
   activeBudgets.set(surfaceKey, budgetEntry);
+  const observation = new SandboxStartObservation();
   try {
     const started = await startStagedRun(
       {
         ...run,
         environmentId: prepared.environmentId,
+        observation,
       },
       stage,
       fresh,
@@ -736,9 +742,21 @@ async function drivePreparedRun(
       prepared.budget,
     );
   } finally {
+    finishRunObservation(observation, surfaceKey, clientRequestId);
     if (activeBudgets.get(surfaceKey) === budgetEntry)
       activeBudgets.delete(surfaceKey);
   }
+}
+
+function finishRunObservation(
+  observation: SandboxStartObservation,
+  surfaceKey: string,
+  clientRequestId: string,
+): void {
+  const stage = readStagedSandbox(surfaceKey);
+  if (stage?.clientRequestId === clientRequestId && stage.failure)
+    observation.settle(stage.failure.kind);
+  else observation.settle(stillCurrent(surfaceKey, clientRequestId) ? "failed" : "superseded");
 }
 
 interface PreparedCreate {
@@ -763,7 +781,7 @@ interface PreparedRun {
 }
 
 async function prepareRun(
-  run: Omit<StagedRun, "environmentId">,
+  run: Omit<StagedRun, "environmentId" | "observation">,
   stage: StagedSandbox,
   fresh: boolean,
   deps: StagedSandboxRunDeps,
@@ -809,7 +827,7 @@ async function prepareRun(
  * catalogue's answer raise it whenever that lands.
  */
 function openRunBudget(
-  run: Omit<StagedRun, "environmentId">,
+  run: Omit<StagedRun, "environmentId" | "observation">,
   prepared: PreparedCreate,
   startedAt: number,
   deps: StagedSandboxRunDeps,
@@ -832,7 +850,7 @@ function openRunBudget(
 
 /** Raises the wait of the run and attempt that asked, including a same-key retry. */
 function raiseRunBudget(
-  run: Omit<StagedRun, "environmentId">,
+  run: Omit<StagedRun, "environmentId" | "observation">,
   budget: RunBudget,
   budgetMs: number,
   deps: StagedSandboxRunDeps,
@@ -1225,6 +1243,7 @@ export interface StagedRunRequest {
 
 /** Which run a step belongs to, and what its create adds. */
 interface StagedRun extends StagedRunRequest {
+  readonly observation: SandboxStartObservation;
   readonly surfaceKey: string;
   readonly clientRequestId: string;
   readonly session: SandboxSession;
@@ -1317,6 +1336,7 @@ async function startTarget(
   );
   if (holdPendingSandboxStageObservation(surfaceKey) === null) return null;
   const pendingId = pendingSendIdOfSurfaceKey(surfaceKey);
+  if (pendingId !== null && isNewSend(run)) run.observation.request(pendingId);
   markSandboxCreate(pendingId, "boundary");
   const { result, missingRowAfter } = await createSandbox(run, request, deps);
   const createAnsweredAt = deps.now();
@@ -1349,7 +1369,14 @@ async function startTarget(
   });
   const started = { sandboxId, hostId, missingRowAfter };
   return isNewSend(run)
-    ? { ...started, newSend: new NewSandboxStart(deps.now, createAnsweredAt) }
+    ? {
+        ...started,
+        newSend: new NewSandboxStart(
+          deps.now,
+          createAnsweredAt,
+          run.observation,
+        ),
+      }
     : started;
 }
 
@@ -1476,6 +1503,7 @@ function createSandbox(
             !jsonValuesEqual(draft.request, request)
           )
             return { kind: "network-error", detail: "draft start changed" };
+          markSandboxCreate(pendingId, "joinedEarly");
           result = await draft.answer;
         } else if (isComposerPickSurface(run.surfaceKey)) {
           const stage = readStagedSandbox(run.surfaceKey);
@@ -1494,6 +1522,14 @@ function createSandbox(
       },
       onSettled: (result) => {
         if (!sandboxSessionCurrent(run.session, auth)) return;
+        if (result?.kind === "ok" && isNewSend(run)) {
+          run.observation.begin(
+            deps,
+            result.accepted.hostId,
+            result.accepted.sandboxId,
+          );
+          directoryStep(directory, "create");
+        }
         void directory.refresh();
         void queryClient.invalidateQueries({
           queryKey: authQueryKeys.registeredHostsAll(),
@@ -1952,6 +1988,7 @@ function settleRegistration(input: SandboxSettlement) {
   const { started, deps } = input;
   const refreshed = refreshDirectoryPaced(deps.directory, deps.now());
   const initialEntry = deps.directory.findById(started.hostId);
+  started.newSend?.observation.entry(initialEntry);
   if (dialableHostEndpoint(initialEntry) === null) {
     started.newSend?.needsListing(deps.directory, refreshed, "registration");
     return "host" as const;
@@ -1996,6 +2033,8 @@ async function settleSettings(
   ) {
     const after = matchingSetup(started);
     if (!after) return "waiting";
+    if (started.newSend && hasReadyRemoteSession(started.hostId))
+      started.newSend.observation.mark("sessionPresentMs");
     const record = started.newSend?.beginSettingsCheck();
     const { registration, settings } = await readRegisteredSettings(
       deps,
@@ -2071,10 +2110,17 @@ function handOffReadySandbox(
     stagedSandboxLineage(stage).draftSendChecks > 0
   )
     return "settings";
+  started.newSend?.observation.mark("settingsAcceptedMs");
   report(surfaceKey, "delivering", deps.now());
   handOff(surfaceKey, started.hostId, deps, input.lifetime);
-  if (started.newSend)
-    recordStartTiming(readStagedSandbox(surfaceKey), started.newSend.timing);
+  started.newSend?.observation.mark("handoffMs");
+  if (started.newSend) {
+    const current = readStagedSandbox(surfaceKey);
+    if (current?.phase === "handoff") {
+      started.newSend.observation.handoff();
+      recordStartTiming(stagedSandboxLineage(current), started.newSend.timing);
+    }
+  }
   return "finished";
 }
 
@@ -2095,10 +2141,16 @@ async function readRow(
     sandboxId,
     true,
   );
+  const endRead = started.newSend?.observation.startRead(trigger);
   const answer = await deps.queryClient
     .fetchQuery({ ...options, staleTime: 0 })
     .catch(() => undefined);
-  if (answer === undefined || answer === null) return undefined;
+  endRead?.();
+  const sample = started.newSend?.observation;
+  if (answer === undefined || answer === null) {
+    sample?.rowResult("failed", undefined);
+    return undefined;
+  }
   const selected = selectNewestSandboxRowAnswer(
     sandboxId,
     answer,
@@ -2107,13 +2159,29 @@ async function readRow(
     ),
     sandboxListReadSentAt,
   );
-  if (selected === null) return undefined;
+  if (selected === null) {
+    sample?.rowResult("empty", undefined);
+    return undefined;
+  }
+  return observeSelectedRow(input, before, selected, trigger);
+}
+
+function observeSelectedRow(
+  input: SandboxSettlement,
+  before: StagedSandbox | null,
+  selected: SandboxSingleRowAnswer,
+  trigger: RowTrigger,
+): SandboxSummary | null | undefined {
+  const { started, deps, surfaceKey } = input;
+  const { sandboxId } = started;
+  const sample = started.newSend?.observation;
   const { row, sentAt, sequence } = selected;
   if (
     row?.hostId === started.hostId &&
     setup.needsSetup(row) &&
     started.newSend?.awake(row, trigger, selected.kind)
   ) {
+    started.newSend.observation.configured(deps.directory);
     deps.directory.refreshAfterJoinedMiss(
       () =>
         stillCurrent(surfaceKey, input.clientRequestId) &&
@@ -2123,6 +2191,7 @@ async function readRow(
     );
   }
   if (!rowAnswerIsCurrent(selected.kind, sequence, started, row)) {
+    sample?.rowResult("stale", selected.kind);
     driveBeforeAdmission(input, before, row);
     return undefined;
   }
@@ -2136,12 +2205,13 @@ async function readRow(
   if (
     row !== null &&
     !markPendingSandboxStageRowSeen(surfaceKey, sandboxId, observation)
-  )
+  ) {
+    sample?.rowResult("rejected", selected.kind);
     return undefined;
-  return pendingSandboxStageObservation(surfaceKey, host, observation) ===
-    "unknown"
-    ? undefined
-    : row;
+  }
+  const unknown = pendingSandboxStageObservation(surfaceKey, host, observation) === "unknown";
+  sample?.rowResult(unknown ? "unknown" : "accepted", selected.kind);
+  return unknown ? undefined : row;
 }
 
 function observedHost(row: SandboxSummary | null) {

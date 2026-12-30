@@ -1,3 +1,4 @@
+import type { DirectoryGet } from "@traycer-clients/shared/host-client/directory-get-timing";
 /**
  * The verifyHostKey handler over the real durable pin store: whose changed key
  * it will take to the confirmation prompt. Only Electron and the registry read
@@ -15,7 +16,10 @@ import {
   hostVerificationCode,
 } from "@traycer-clients/shared/host-client/host-key-pin";
 import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
-import { RunnerHostInvoke } from "../../../ipc-contracts/ipc-channels";
+import {
+  RunnerHostEvent,
+  RunnerHostInvoke,
+} from "../../../ipc-contracts/ipc-channels";
 import { installDesktopHostKeyPins } from "../../host/host-key-pins";
 import { registerAuthIpc } from "../auth-ipc";
 import {
@@ -205,4 +209,71 @@ describe("the verifyHostKey handler", () => {
       ).resolves.toBe(verified);
     },
   );
+});
+
+describe("the listRegisteredHosts handler", () => {
+  it("tells the asking window when its directory GET left and when it ended", async () => {
+    const bridge = new RunnerIpcBridge({
+      host: new IdleHost(),
+      hostController: new FakeHostController(),
+      authnBaseUrl: "http://localhost:5005",
+      authRedirectUri: null,
+      tray: null,
+      zoomController: undefined,
+      authTokenStore: undefined,
+      window,
+    });
+    registerAuthIpc(bridge);
+    bridge.authSession.setVerified(
+      {
+        status: "signed-in",
+        token: "token-1",
+        profile: {
+          userId: "user-a",
+          userName: "user-a",
+          email: "user-a@example.com",
+        },
+        credentialVersion: 0,
+      },
+      bridge.authSession.beginSet(),
+    );
+    const answer = Promise.withResolvers<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(() => answer.promise),
+    );
+    const handler = electronState.handlers.get(
+      RunnerHostInvoke.listRegisteredHosts,
+    );
+    if (handler === undefined) throw new Error("handler not registered");
+    const published = Promise.withResolvers<void>();
+    const send = vi.fn((_channel: string, _event: DirectoryGet) =>
+      published.resolve(),
+    );
+    const event = {
+      sender: { id: 0, send, isDestroyed: () => false },
+      senderFrame: RENDERER.senderFrame,
+    };
+
+    const listing = handler(event, "token-1");
+    await published.promise;
+    const issued = {
+      sequence: expect.any(Number),
+      path: "directory",
+      start: expect.any(Number),
+    };
+    expect(send.mock.calls).toEqual([
+      [RunnerHostEvent.directoryGetTiming, issued],
+    ]);
+
+    answer.resolve(new Response(JSON.stringify({ hosts: [] })));
+    await expect(listing).resolves.toMatchObject({ kind: "ok" });
+    const [first, second] = send.mock.calls;
+    if (!first) throw new Error("Missing start receipt");
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(second).toEqual([
+      RunnerHostEvent.directoryGetTiming,
+      { ...first[1], end: expect.any(Number) },
+    ]);
+  });
 });

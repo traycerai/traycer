@@ -1,4 +1,13 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import log from "electron-log";
 
 const electronState = vi.hoisted(() => ({
   appPath: "/desktop-app",
@@ -176,6 +185,7 @@ vi.mock("../../../config", async (importActual) => {
 });
 
 import { installAppIconBadgeOutput } from "../../app/app-icon-badge";
+import { sanitizeLogValue } from "../../app/logger";
 import { appIconBadgeWindows } from "../app-icon-badge-windows";
 import { holdBackgroundRendering } from "../background-rendering";
 import {
@@ -186,6 +196,22 @@ import {
 } from "../window-factory";
 import { createFirstLaunchWindowPlacement } from "../window-geometry";
 import { PageWithHosts } from "./page-with-hosts";
+import { receiveDirectoryGet } from "@traycer-clients/shared/host-client/directory-get-timing";
+import {
+  observeDirectoryReads,
+  type DirectoryTiming,
+} from "@/lib/host/directory-timing";
+import type { StartTiming } from "@/lib/sandboxes/new-sandbox-start";
+import {
+  finishSandboxDelivery,
+  markSandboxDeliveryReadiness,
+  recordStartTiming,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+  stagedSandboxLineage,
+} from "@/stores/composer/staged-sandbox-store";
 
 const originalResourcesPathDescriptor = Object.getOwnPropertyDescriptor(
   process,
@@ -527,6 +553,143 @@ describe("loadMainWindow", () => {
         fields: { detail: "Bearer <redacted>", count: 3 },
       },
     ]);
+  });
+
+  it("keeps every [sandbox-delivery] row and directory timing through both log sanitizers", () => {
+    // What a new Send's start gathers, from a Create settled at `origin`.
+    const origin = 1_000_000;
+    const directory: DirectoryTiming = {
+      counts: { create: 1, paced: 1, registration: 1, proof: 1 },
+      reads: [
+        { step: "create", ms: 60 },
+        { step: "paced", ms: 70 },
+        { step: "registration", ms: 80 },
+        { step: "proof", ms: 90 },
+      ],
+    };
+    observeDirectoryReads({}, {}, origin, directory)();
+    // Main's notices, as the desktop bridge hands them on. The first GET left
+    // before the origin and the last is still out at delivery.
+    for (const [sequence, path, start, end] of [
+      [1, "directory", -40, 20],
+      [2, "directory", 61, 66],
+      [3, "fleet", 91, 99],
+      [4, "fleet", 110, undefined],
+    ] as const) {
+      const issued = { sequence, path, start: origin + start };
+      receiveDirectoryGet(issued);
+      if (end !== undefined)
+        receiveDirectoryGet({ ...issued, end: origin + end });
+    }
+    const timing: StartTiming = {
+      settingsChecks: [],
+      observation: {
+        rows: [
+          { trigger: "initial", startMs: 10, endMs: 15 },
+          { trigger: "sleep", startMs: 30, endMs: 35 },
+          { trigger: "registration", startMs: 50, endMs: 55 },
+        ],
+        rowCount: 3,
+        registrationChanges: 0,
+        invalidated: 0,
+        mountedAwake: 0,
+        mountedConfigured: 0,
+        handoffMs: 100,
+      },
+      directory,
+    };
+
+    const surfaceKey = "sandbox-delivery-log";
+    useStagedSandboxStore.getState().stage(surfaceKey, {
+      kind: "new",
+      configuration: { kind: "personal" },
+      shape: {
+        os: "linux",
+        cpus: 2,
+        memoryMb: 4096,
+        diskMb: null,
+        region: "us-east",
+        idleMinutes: 30,
+        destroyAfterRestingMinutes: 4_320,
+      },
+      name: "",
+      wakeString: null,
+    });
+    useStagedSandboxStore.getState().report(surfaceKey, { phase: "handoff" });
+    onTestFinished(() => {
+      useStagedSandboxStore.setState({ bySurface: {} });
+    });
+    const stage = readStagedSandbox(surfaceKey);
+    if (stage === null) throw new Error("Expected a staged handoff");
+    recordStartTiming(stagedSandboxLineage(stage), timing);
+    markSandboxDeliveryReadiness(
+      "pending-delivery-log",
+      { settingsReady: true, agentReady: true, modelReady: true },
+      { agents: true, providers: true },
+      stagedSandboxLineage(stage),
+    );
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    onTestFinished(() => warn.mockRestore());
+    finishSandboxDelivery("pending-delivery-log", "delivered");
+    const line: unknown = warn.mock.calls
+      .map(([first]) => first)
+      .find((first) => String(first).includes("[sandbox-delivery]"));
+    if (typeof line !== "string") throw new Error("Expected a delivery line");
+
+    createMainWindowForTest({
+      preloadPath: "/preload.js",
+      windowId: "window-a",
+      zoomFactor: 1,
+      placement: createFirstLaunchWindowPlacement(),
+    });
+    vi.mocked(log.info).mockClear();
+    electronState.webContentsListeners.get("console-message")?.({
+      level: "warning",
+      message: line,
+      lineNumber: 0,
+      sourceId: "app://renderer/",
+    });
+    expect(log.info).toHaveBeenCalledOnce();
+    // The hook `initLogger` installs runs this over each object argument.
+    const written = sanitizeLogValue(vi.mocked(log.info).mock.calls[0]?.[1], 0);
+
+    expect(written).toHaveProperty("fields.rows", [
+      { trigger: "initial", startMs: 10, endMs: 15 },
+      { trigger: "sleep", startMs: 30, endMs: 35 },
+      { trigger: "registration", startMs: 50, endMs: 55 },
+    ]);
+    expect(written).toHaveProperty("fields.directoryReads", [
+      { step: "create", ms: 60 },
+      { step: "paced", ms: 70 },
+      { step: "registration", ms: 80 },
+      { step: "proof", ms: 90 },
+    ]);
+    expect(written).toHaveProperty("fields.directoryGets", [
+      { path: "directory", ms: 61, endMs: 66 },
+      { path: "fleet", ms: 91, endMs: 99 },
+      { path: "fleet", ms: 110 },
+    ]);
+    expect(written).toHaveProperty("fields.directory", {
+      counts: {
+        create: 1,
+        paced: 1,
+        registration: 1,
+        proof: 1,
+        get: 3,
+        directory: 1,
+        fleet: 2,
+        pending: 1,
+      },
+    });
+    expect(written).toHaveProperty("fields.observation", {
+      rowCount: 3,
+      registrationChanges: 0,
+      invalidated: 0,
+      mountedAwake: 0,
+      mountedConfigured: 0,
+      handoffMs: 100,
+    });
   });
 
   it("honors resolution harness window bounds without changing zoom minimums", () => {

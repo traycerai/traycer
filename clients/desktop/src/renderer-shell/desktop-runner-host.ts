@@ -1,3 +1,7 @@
+import {
+  receiveDirectoryGet,
+  type DirectoryGet,
+} from "@traycer-clients/shared/host-client/directory-get-timing";
 import type {
   RemoteMcpLoginRequest,
   RemoteMcpLoginResult,
@@ -526,6 +530,7 @@ export interface DesktopPreloadBridge {
   onLocalHostChange(handler: (snapshot: LocalHostSnapshot | null) => void): {
     dispose: () => void;
   };
+  onDirectoryGet(handler: (event: DirectoryGet) => void): { dispose(): void };
   onRegisteredHostsChange(handler: (push: RegisteredHostsPush) => void): {
     dispose: () => void;
   };
@@ -1134,6 +1139,7 @@ export class DesktopRunnerHost implements IRunnerHost {
     this.support = options.bridge.support;
     this.platform = options.bridge.platform;
     this.bridgeSubscriptions.push(
+      toDisposable(this.bridge.onDirectoryGet(receiveDirectoryGet)),
       this.platform.hostKeyPin.onPqSignal((signal) => {
         this.adoptedListingFenceSeq += 1;
         applyHostPqKeySignal(signal);

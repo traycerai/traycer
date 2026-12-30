@@ -1,3 +1,5 @@
+import type { WebContents } from "electron";
+import { noteDirectoryGet } from "../ipc/directory-get-timing";
 /**
  * Desktop composition of the selection authority's engine ports (P1.1).
  *
@@ -578,7 +580,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     this.completedVerificationRead = null;
     this.pendingVerificationRead = pending;
     try {
-      await this.refreshWith(null, pending.settle);
+      await this.refreshWith(null, pending.settle, null);
     } catch (error: unknown) {
       this.options.log.warn("[selection-fleet] registry refresh threw", {
         error: String(error),
@@ -617,10 +619,16 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * happened, for the one caller that acts on it (the renderer's directory,
    * through the `refreshFleet` invoke); a throw is `unavailable`.
    */
-  async refresh(): Promise<FleetRefreshOutcome> {
+  refresh(): Promise<FleetRefreshOutcome> {
+    return this.refreshForWindow(null);
+  }
+
+  async refreshForWindow(
+    sender: WebContents | null,
+  ): Promise<FleetRefreshOutcome> {
     if (this.disposed) return { kind: "superseded" };
     try {
-      return await this.refreshWith(null, null);
+      return await this.refreshWith(null, null, sender);
     } catch (error: unknown) {
       // WARN, not debug: this is now the single place a thrown refresh is
       // reported anywhere in the process, so it must not be the quiet level.
@@ -662,7 +670,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   }
 
   private async adoptRegistryResponse(read: PushedRegistryRead): Promise<void> {
-    await this.refreshWith(read, null);
+    await this.refreshWith(read, null, null);
   }
 
   /**
@@ -678,6 +686,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   private async refreshWith(
     pushed: PushedRegistryRead | null,
     verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
+    sender: WebContents | null,
   ): Promise<FleetRefreshOutcome> {
     if (pushed === null) {
       this.completedVerificationRead = null;
@@ -810,10 +819,13 @@ export class DesktopHostFleetSource implements HostFleetSource {
     }
     let result: HostListFetchResult;
     try {
-      result = await this.options.listRegisteredHosts(
+      const start = Date.now();
+      const request = this.options.listRegisteredHosts(
         this.options.authnBaseUrl,
         bearerToken,
       );
+      if (sender) noteDirectoryGet(sender, "fleet", start, request);
+      result = await request;
     } catch (error: unknown) {
       // The cloud read failing must not cost the LOCAL host: its identity was
       // already read from disk, and it is real and dialable whatever the

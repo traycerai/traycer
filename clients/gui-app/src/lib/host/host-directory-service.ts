@@ -1,3 +1,4 @@
+import { directoryStep, directoryReading, directoryAnswer } from "./directory-timing";
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import { clearHostDoorStateOfKind } from "@/stores/host/host-door-state-store";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
@@ -733,8 +734,10 @@ export class HostDirectoryService implements IHostDirectoryService {
         this.isCurrentEra(joined.era) &&
         this.refreshInFlight === null &&
         missing()
-      )
+      ) {
+        directoryStep(this, "trailing");
         void this.refresh();
+      }
     });
   }
 
@@ -774,8 +777,10 @@ export class HostDirectoryService implements IHostDirectoryService {
       inFlight.era.identity === era.identity &&
       inFlight.era.credentialGeneration === era.credentialGeneration
     ) {
+      directoryStep(this, "directoryJoined");
       return inFlight.request;
     }
+    directoryStep(this, "directoryIssued");
     this.order += 1;
     const startedAt = this.order;
     const request = this.performRefresh(era, startedAt).finally(() => {
@@ -1414,8 +1419,12 @@ export class HostDirectoryService implements IHostDirectoryService {
     // and asking with the wrong one is the failure the guards kept failing to
     // catch — the answer that comes back is perfectly valid, just for someone
     // else.
+    const requested = Date.now();
+    directoryReading(this, startedAt, requested);
     const outcome = await this.fetchRemoteOutcome(era);
-    if (this.discardsOutcome(era, outcome)) return this.snapshot();
+    const discarded = this.discardsOutcome(era, outcome);
+    directoryAnswer(this, { read: startedAt, started: requested }, outcome, discarded);
+    if (discarded) return this.snapshot();
     // After the ordering fence, so a FAILED read from an older credential
     // generation that lands after a newer commit is discarded like any other
     // stale result, rather than recording a failure over the newer success.

@@ -52,18 +52,57 @@ export type PendingLandingPrepareCommand =
   | PendingLandingSourceRemoveRequest
   | PendingLandingSourceRetireRequest
   | PendingLandingConfirmExistingRequest;
+export const landingWriteMarks = z.strictObject({
+  attempt: z.number().optional(),
+  mainMs: z.number().optional(),
+  priorMs: z.number().optional(),
+  priorEndMs: z.number().optional(),
+  queuedMs: z.number().optional(),
+  waits: z.number().optional(),
+  busy: z.number().optional(),
+  batchMs: z.number().optional(),
+  batches: z.number().optional(),
+  joinedBatches: z.number().optional(),
+  settleJoins: z.number().optional(),
+  refused: z.number().optional(),
+  syncMs: z.number().optional(),
+  syncs: z.number().optional(),
+  unchanged: z.number().optional(),
+  receiptMs: z.number().optional(),
+  settledMs: z.number().optional(),
+  failures: z.number().optional(),
+  retirementMs: z.number().optional(),
+  lineageMs: z.number().optional(),
+  deferred: z.number().optional(),
+  superseded: z.number().optional(),
+});
+export type LandingWriteMarks = z.infer<typeof landingWriteMarks>;
+
 export const pendingLandingSourceRemoveResultSchema = z.discriminatedUnion(
   "kind",
   [
-    z.strictObject({ kind: z.literal("source-removed"), token }),
-    z.strictObject({ kind: z.literal("held") }),
+    z.strictObject({
+      kind: z.literal("source-removed"),
+      token,
+      timing: landingWriteMarks.optional(),
+    }),
+    z.strictObject({
+      kind: z.literal("held"),
+      timing: landingWriteMarks.optional(),
+    }),
   ],
 );
 export const pendingLandingSourceRetireResultSchema = z.discriminatedUnion(
   "kind",
   [
-    z.strictObject({ kind: z.literal("source-retired") }),
-    z.strictObject({ kind: z.literal("held") }),
+    z.strictObject({
+      kind: z.literal("source-retired"),
+      timing: landingWriteMarks.optional(),
+    }),
+    z.strictObject({
+      kind: z.literal("held"),
+      timing: landingWriteMarks.optional(),
+    }),
   ],
 );
 export type PendingLandingSourceRemoveResult = z.infer<

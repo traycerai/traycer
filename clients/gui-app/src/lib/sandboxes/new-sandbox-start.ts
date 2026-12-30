@@ -1,3 +1,5 @@
+import type { SandboxStartObservation } from "./sandbox-start-observation";
+import { directoryStep } from "@/lib/host/directory-timing";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxSingleRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
@@ -28,6 +30,8 @@ type SettingsCheck = {
 export type RecordSettingsCheck = (verdict: SettingsCheck["verdict"]) => void;
 
 export interface StartTiming {
+  observation?: SandboxStartObservation["data"];
+  directory?: SandboxStartObservation["directory"];
   settingsChecks: SettingsCheck[];
   awakeWokenBy?: RowTrigger;
   awakeRowSource?: SandboxSingleRowAnswer["kind"];
@@ -45,7 +49,13 @@ export class NewSandboxStart {
   readonly timing: StartTiming = { settingsChecks: [] };
   private readonly now: () => number;
 
-  constructor(now: () => number, createdAt: number) {
+  constructor(
+    now: () => number,
+    createdAt: number,
+    readonly observation: SandboxStartObservation,
+  ) {
+    this.timing.observation = observation.data;
+    this.timing.directory = observation.directory;
     this.now = now;
     this.createdAt = createdAt;
   }
@@ -56,6 +66,9 @@ export class NewSandboxStart {
     source: SandboxSingleRowAnswer["kind"],
   ): boolean {
     const now = this.now();
+    this.observation.mark("awakeMs");
+    this.observation.awakeWokenBy ??= trigger;
+    this.observation.awakeRowSource ??= source;
     this.timing.awakeWokenBy ??= trigger;
     this.timing.awakeRowSource ??= source;
     this.timing.awakeAfterCreateMs ??= Math.round(now - this.createdAt);
@@ -65,6 +78,7 @@ export class NewSandboxStart {
       !row.guestConfigured
     )
       return false;
+    this.observation.mark("configuredMs");
     this.readyAt = now;
     return true;
   }
@@ -79,7 +93,10 @@ export class NewSandboxStart {
     this.lastGate = gate;
     if (this.checkedDirectory) return;
     this.checkedDirectory = true;
-    if (!refreshed) void directory.refresh();
+    if (!refreshed) {
+      directoryStep(directory, gate);
+      void directory.refresh();
+    }
   }
 
   waitingForStamp(): void {

@@ -1,3 +1,7 @@
+import {
+  landingTiming,
+  type LandingWriteTiming,
+} from "../desktop-state/landing-write-timing";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { appendTaskTabItems, reconcileTaskTabLayout } from "./task-tab-layout";
 import { savedJsonEquals } from "../app/json-file-store";
@@ -339,7 +343,9 @@ export class DesktopStateStore {
   private recoveryUnwritten = false;
   private dirty = false;
   private changes = 0;
-  private queued: Array<PromiseWithResolvers<void>> = [];
+  private queued: Array<
+    PromiseWithResolvers<void> & { timings?: LandingWriteTiming[] }
+  > = [];
   private readonly owedPublications = new Map<
     string,
     WindowSnapshotPublication
@@ -630,7 +636,8 @@ export class DesktopStateStore {
         ...payload,
         landingByAccount: payload.landingByAccount ?? {},
       });
-      if (!savedJsonEquals(raw, text)) await this.writeWindowFile(path, text);
+      if (!savedJsonEquals(raw, text))
+        await this.writeWindowFile(path, text, []);
     }
     await syncDirectory(directory);
   }
@@ -1216,10 +1223,13 @@ export class DesktopStateStore {
     const proof = Symbol();
     this.stagedRemovals.set(draftId, proof);
     try {
+      const trace = landingTiming.getStore();
       const receipt = await remove();
+      trace?.mark("receiptMs");
       if (receipt.landingRejected || this.stagedRemovals.get(draftId) !== proof)
         return false;
       await this.settleLandingWrite();
+      trace?.mark("settledMs");
       return this.stagedRemovals.get(draftId) === proof;
     } finally {
       if (this.stagedRemovals.get(draftId) === proof)
@@ -1236,6 +1246,11 @@ export class DesktopStateStore {
     if (this.inFlight === null) {
       const next = this.queued.at(0);
       if (next === undefined) return;
+      const trace = landingTiming.getStore();
+      if (trace && !trace.done) {
+        trace.count("settleJoins");
+        (next.timings ??= []).push(trace);
+      }
       await next.promise;
     }
     await this.inFlight;
@@ -1976,7 +1991,13 @@ export class DesktopStateStore {
     this.changes += 1;
     if (this.unreadable !== null) return Promise.reject(this.unreadable);
     const waiter = Promise.withResolvers<void>();
-    this.queued.push(waiter);
+    const timing = landingTiming.getStore();
+    if (timing && !timing.done) {
+      timing.mark("queuedMs");
+      timing.count("waits");
+      if (this.inFlight !== null) timing.count("busy");
+      this.queued.push({ ...waiter, timings: [timing] });
+    } else this.queued.push(waiter);
     this.startBatch();
     return waiter.promise;
   }
@@ -2018,11 +2039,21 @@ export class DesktopStateStore {
     }
     this.cancelRetry();
     const waiters = this.queued.splice(0);
+    // Timer context can belong to a different write. Attribute the batch
+    // to its actual receipts, once per participating attempt.
+    const traces = new Set<LandingWriteTiming>();
+    for (const waiter of waiters)
+      for (const trace of waiter.timings ?? []) traces.add(trace);
+    for (const trace of traces) {
+      trace.mark("batchMs");
+      trace.count("batches");
+      if (waiters.length > 1) trace.count("joinedBatches");
+    }
     const publications = [...this.owedPublications.values()];
     const writtenChanges = this.changes;
     const sweepReady = this.landingSweepReady();
     this.dirty = false;
-    this.inFlight = this.persist().then(
+    this.inFlight = this.persist(traces).then(
       () => {
         if (this.retryAttempt > 0)
           this.logger.info?.("[desktop-state] state file saved again", null);
@@ -2049,6 +2080,7 @@ export class DesktopStateStore {
         }
       },
       (err: unknown) => {
+        for (const trace of traces) trace.count("failures");
         this.dirty = true;
         this.unreadable =
           err instanceof DesktopStateFileUnreadableError ? err : null;
@@ -2115,7 +2147,9 @@ export class DesktopStateStore {
     this.retryTimer = null;
   }
 
-  private async persist(): Promise<void> {
+  private async persist(
+    traces: ReadonlySet<LandingWriteTiming>,
+  ): Promise<void> {
     if (this.unread !== null) await this.mergeUnreadFile(this.unread);
     this.pruneLandingRecoveryWrites();
     const owner = this.landingOwner;
@@ -2170,7 +2204,11 @@ export class DesktopStateStore {
       clearGeneration: written.landingClearGeneration ?? 0,
     };
     try {
-      await this.writeWindowFile(this.filePath, desktopStateFileText(written));
+      await this.writeWindowFile(
+        this.filePath,
+        desktopStateFileText(written),
+        traces,
+      );
     } finally {
       this.writingLanding = null;
     }
@@ -2275,9 +2313,16 @@ export class DesktopStateStore {
         : { ...payload, landingRecoveryWrites: pending };
   }
 
-  private async writeWindowFile(path: string, text: string): Promise<void> {
+  private async writeWindowFile(
+    path: string,
+    text: string,
+    traces: Iterable<LandingWriteTiming>,
+  ): Promise<void> {
     const live = path === this.filePath;
-    if (live && savedJsonEquals(this.durableText, text)) return;
+    if (live && savedJsonEquals(this.durableText, text)) {
+      for (const trace of traces) trace.count("unchanged");
+      return;
+    }
     const directory = dirname(path);
     if (!live || !savedJsonEquals(this.renamedText, text)) {
       await mkdir(directory, { recursive: true });
@@ -2296,6 +2341,11 @@ export class DesktopStateStore {
       }
     }
     await syncDirectory(directory);
+    if (process.platform !== "win32")
+      for (const trace of traces) {
+        trace.mark("syncMs");
+        trace.count("syncs");
+      }
     if (live) {
       this.durableText = this.renamedText;
       this.renamedText = null;

@@ -1,3 +1,4 @@
+import { connectionBoundary, settingsBoundary, beginDialTiming, dialDemanded, type DialTimingObserver } from "./connection-timing";
 import { WithdrawableStreamWrites } from "./withdrawable-stream-writes";
 import {
   hostDispatchIsCurrent,
@@ -1650,6 +1651,7 @@ export class RemoteSession<
   private readonly clientIdentity: ClientHandshakeIdentity;
 
   private phase: SessionPhase = "idle";
+  private measuredDial: DialTimingObserver | undefined;
   private connectGeneration = 0;
   private reconnectAttempt = 0;
   /**
@@ -2168,6 +2170,7 @@ export class RemoteSession<
       if (priority === "waiting") {
         this.dialInProgress = false;
         ++this.connectGeneration;
+        this.measuredDial?.end("superseded");
         this.dropConnection("background dial withdrawn", null, false, null);
         this.retryWithheldAttach("waiting for background admission");
         return;
@@ -2537,6 +2540,7 @@ export class RemoteSession<
     if (abortSignal !== null && abortSignal.aborted) {
       throw abortedRequestError(requestId, method);
     }
+    dialDemanded(this.options.hostId, "unary", method);
     this.start();
     if (this.phase !== "ready" || this.connection === null) {
       // Throws on a terminal session, a failed attach, or the caller's
@@ -3083,6 +3087,7 @@ export class RemoteSession<
     paramsProvider: StreamParamsProvider<StreamRegistry, Method>,
     requiredSchemaVersion: SchemaVersion | null,
   ): IStreamSession {
+    dialDemanded(this.options.hostId, "stream", method);
     this.start();
     const streamId = this.allocateStreamId();
     const stream = new LogicalStream({
@@ -3399,6 +3404,7 @@ export class RemoteSession<
     if (this.phase === "closed") {
       return;
     }
+    this.measuredDial?.end("closed");
     // A masked detach can still read ready. Only a physically attached
     // session with no work left may retire without reporting an outage.
     const idle =
@@ -3638,6 +3644,10 @@ export class RemoteSession<
     this.clearClockPark();
     const dial = this.dial;
     const relinking = this.connection;
+    this.measuredDial?.end("superseded");
+    this.measuredDial = dial.kind === "relay"
+      ? beginDialTiming(this.options.hostId, relinking?.relinking ? "claim" : "fresh", this.options.dialInitiator)
+      : undefined;
     if (relinking?.relinking === true && dial.kind === "relay") {
       this.beginClaimDial(
         relinking,
@@ -3687,13 +3697,18 @@ export class RemoteSession<
       this.attachDirect(generation, dial.poolUrl);
       return;
     }
+    const trace = this.measuredDial;
     const grantRequestedAt = Date.now();
     const attachCurrent = (): boolean =>
       generation === this.connectGeneration && !this.isClosed();
+    trace?.mark("grantMs");
+    connectionBoundary(this.options.hostId, "grantMs");
     const provision = await dial.grantProvider({
       current: attachCurrent,
       leg: "dial",
     });
+    trace?.mark("grantEndMs");
+    connectionBoundary(this.options.hostId, "grantEndMs");
     if (!attachCurrent()) {
       return;
     }
@@ -3726,6 +3741,7 @@ export class RemoteSession<
 
     let relaySocket: RelaySocket;
     try {
+      trace?.mark("socketQueuedMs");
       relaySocket = new RelaySocket({
         priority: priority ?? "interactive",
         attachBaseUrl: dial.attachBaseUrl,
@@ -3740,6 +3756,7 @@ export class RemoteSession<
       noise.wipe();
       throw error;
     }
+    if (trace) relaySocket.observeCreation(trace.created);
     this.installConnection(
       generation,
       grant,
@@ -3759,6 +3776,7 @@ export class RemoteSession<
       | Exclude<AttachGrantProvision, { readonly kind: "ok" }>
       | AttachGrantWithheld,
   ): void {
+    this.measuredDial?.end(provision.kind === "withheld" ? "withheld" : "failed");
     if (provision.kind === "refused") {
       // Authn's verdict, not a transient: a retry would be refused the same
       // way, so the loop ends here on the typed fatal. Still INDETERMINATE
@@ -3888,10 +3906,15 @@ export class RemoteSession<
     };
     void (async () => {
       const grantRequestedAt = Date.now();
+      const trace = this.measuredDial;
+      trace?.mark("grantMs");
+      connectionBoundary(this.options.hostId, "grantMs");
       const provision = await grantProvider({
         current: ownsSession,
         leg: "admitted",
       });
+      trace?.mark("grantEndMs");
+      connectionBoundary(this.options.hostId, "grantEndMs");
       if (!ownsSession()) {
         return;
       }
@@ -3935,6 +3958,7 @@ export class RemoteSession<
     grant: AttachGrant,
     grantRequestedAt: number,
   ): void {
+    this.measuredDial?.mark("socketQueuedMs");
     const relaySocket: RelaySocket = new RelaySocket({
       priority:
         this.dialDemand?.read() === "background" ? "background" : "interactive",
@@ -3945,6 +3969,7 @@ export class RemoteSession<
       webSocketFactory: this.options.webSocketFactory,
       handlers: this.socketHandlers((): RelaySocket => relaySocket),
     });
+    if (this.measuredDial) relaySocket.observeCreation(this.measuredDial.created);
     connection.socket = relaySocket;
     connection.attachGrant = grant;
     connection.attachGrantExpiresAt = attachGrantExpiresAt(
@@ -4397,6 +4422,8 @@ export class RemoteSession<
    */
   private onLegOpen(generation: number): void {
     if (this.isCurrent(generation)) {
+      this.measuredDial?.mark("socketOpenMs");
+      connectionBoundary(this.options.hostId, "socketOpenMs");
       this.armPhaseTimer(
         generation,
         ATTACH_ACK_TIMEOUT_MS,
@@ -4417,6 +4444,7 @@ export class RemoteSession<
     if (connection === null) {
       return;
     }
+    this.measuredDial?.mark("attachAckMs");
     if (connection.relinking) {
       this.onRelinkAck(generation, connection, sid, resumeKey);
       return;
@@ -4469,7 +4497,9 @@ export class RemoteSession<
       ) {
         return;
       }
-      if (!connection.socket.sendData(msg0)) {
+      if (connection.socket.sendData(msg0)) {
+        this.measuredDial?.mark("noiseSentMs");
+      } else {
         this.handleConnectionLost(
           generation,
           "handshake-send-failed",
@@ -4526,6 +4556,7 @@ export class RemoteSession<
         ) {
           return;
         }
+        this.measuredDial?.mark("responderMs");
         // Only a VERIFIED responder message is the host speaking: before its
         // final tag checks, it is traffic and proves nothing.
         this.noteInChannelEvidence(connection);
@@ -5408,6 +5439,7 @@ export class RemoteSession<
     if (this.phase !== "opening") {
       return;
     }
+    this.measuredDial?.mark("openAckMs");
     if (!connection.hostAttached) {
       // The ack was on the wire, or mid-decrypt, when the relay reported the
       // host leg gone (`onHostDetached`, pre-ready). Crossing the boundary on
@@ -5529,6 +5561,9 @@ export class RemoteSession<
     this.phase = "ready";
     connection.admitted = true;
     this.reattachMarks.openAckAt = Date.now();
+    this.measuredDial?.mark("negotiatedMs");
+    this.measuredDial?.end("accepted");
+    connectionBoundary(this.options.hostId, "negotiatedMs");
     this.releaseDoorAdmission();
     this.doorAdmission = this.options.auth.door?.admitted() ?? null;
     // The host accepted the `open{bearer}`: any prior UNAUTHORIZED episode is
@@ -6654,6 +6689,8 @@ export class RemoteSession<
     }
     const { streamId, entry } = pending;
     this.clearPendingUnary(streamId);
+    if (entry.method === "environment.status")
+      settingsBoundary(this.options.hostId, entry, "settingsAnswerMs");
     this.traffic?.end(streamId, false);
     // The response ends the exchange; the client sends nothing further here.
     this.retireOutboundSeq(streamId);
@@ -6758,6 +6795,7 @@ export class RemoteSession<
     if (!this.isCurrent(generation)) {
       return;
     }
+    this.measuredDial?.mark("detachedMs");
     const connection = this.connection;
     if (
       connection !== null &&
@@ -7216,6 +7254,7 @@ export class RemoteSession<
    * clears this host's death streak.
    */
   private takeResumedEdge(connection: ActiveConnection): void {
+    this.measuredDial?.end("accepted");
     this.resumedEdges += 1;
     const edge = `${this.connectGeneration}-resumed-${this.resumedEdges}`;
     this.armStableResetTimer();
@@ -7291,6 +7330,7 @@ export class RemoteSession<
     if (!this.isCurrent(generation)) {
       return;
     }
+    this.measuredDial?.mark("attachedMs");
     const connection = this.connection;
     if (connection === null) {
       return;
@@ -7863,6 +7903,7 @@ export class RemoteSession<
     keepLeg: boolean,
     updateRefusedWaiters: ReadonlySet<ReadyWaiter> | null,
   ): void {
+    if (!keepLeg) this.measuredDial?.end("failed");
     if (
       !keepLeg &&
       this.traffic !== null &&
@@ -8873,6 +8914,7 @@ export class RemoteSession<
     // Initial attach, backoff, wake and relink all enter here. Waiting is
     // neither a failed dial nor an excuse to start a second retry timer.
     if (this.isClosed() || this.backoffTimer !== null) return;
+    dialDemanded(this.options.hostId, "start", null);
     this.feedHostAbsent = false;
     this.dialDemand?.request?.();
     this.waitingForPermit = this.dialDemand?.read() === "waiting";
@@ -9198,6 +9240,7 @@ export class RemoteSession<
       pending.sealed = true;
       noteHostHandoff(pending.abortSignal);
     }
+    const trace = this.measuredDial;
     await this.sealAndSend(
       generation,
       connection,
@@ -9209,7 +9252,16 @@ export class RemoteSession<
         : undefined,
       null,
       declaration,
-      reportWritten,
+      trace || pending?.method === "environment.status"
+        ? () => {
+            if (frame.type === MuxFrameType.OPEN) trace?.mark("openSentMs");
+            if (pending && frame.type === MuxFrameType.REQUEST)
+              trace?.written(pending.method, pending.onWireRequest);
+            if (pending?.method === "environment.status")
+              settingsBoundary(this.options.hostId, pending, "settingsWireMs");
+            reportWritten();
+          }
+        : reportWritten,
       index,
     );
   }

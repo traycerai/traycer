@@ -5,6 +5,7 @@ import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { logLandingSendStop } from "@/lib/sandboxes/landing-send-log";
 import {
   finishSandboxDelivery,
+  markSandboxCreate,
   markSandboxDelivery,
   markSandboxDeliveryListed,
   markSandboxDeliveryReadiness,
@@ -408,6 +409,7 @@ import {
   type StagedSandbox,
   type StagedSandboxFailure,
   type StagedSandboxTarget,
+  stagedSandboxLineage,
 } from "@/stores/composer/staged-sandbox-store";
 import { AlertCircle, Check } from "lucide-react";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
@@ -1348,6 +1350,7 @@ function executePendingStageRun(
   stage: StagedSandbox,
   runner: StagedSandboxRunner,
 ): void {
+  markSandboxCreate(send.id, "driverObserved");
   const surfaceKey = pendingSendSurfaceKey(send.id);
   if (send.request.kind === "terminal" && !stage.openTerminal)
     useStagedSandboxStore.getState().report(surfaceKey, { openTerminal: true });
@@ -1516,7 +1519,7 @@ function PendingSendDelivery(
           providers: providersAnswered,
           gate,
         },
-        stage,
+        stagedSandboxLineage(stage),
       );
   }, [
     delivering,

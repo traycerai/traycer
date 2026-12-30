@@ -1,3 +1,4 @@
+import { nativeSocketCreated } from "@traycer/protocol/host-transport/remote/connection-timing";
 import type { DialPriority } from "./dial-priority";
 import { hostDialGate, type DialTicket } from "./ws-dial-gate";
 import type {
@@ -106,6 +107,7 @@ class WhatwgStreamWebSocket implements StreamWebSocketLike {
       });
       return;
     }
+    nativeSocketCreated(this);
     this.native = native;
     native.binaryType = "arraybuffer";
     // Released on the FIRST of open/error/close - the three events that end a

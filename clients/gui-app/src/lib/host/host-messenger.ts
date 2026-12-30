@@ -1,3 +1,4 @@
+import { dialDemanded } from "@traycer/protocol/host-transport/remote/connection-timing";
 import {
   admittedHostKeyIdentity,
   admittedHostKeySuite,
@@ -665,7 +666,7 @@ class RuntimeHostMessenger<
         ),
       );
     }
-    const remoteMessenger = this.remoteMessengerFor(target, authority);
+    const remoteMessenger = this.remoteMessengerFor(target, authority, method);
     if (remoteMessenger === null) {
       if (
         isRemoteHostDirectoryEntry(target) &&
@@ -759,7 +760,7 @@ class RuntimeHostMessenger<
         ),
       );
     }
-    const remoteMessenger = this.remoteMessengerFor(target, authority);
+    const remoteMessenger = this.remoteMessengerFor(target, authority, method);
     if (remoteMessenger === null) {
       if (
         isRemoteHostDirectoryEntry(target) &&
@@ -864,6 +865,7 @@ class RuntimeHostMessenger<
   private remoteMessengerFor(
     target: HostDirectoryEntry,
     authority: HostRequestAuthority,
+    method: string,
   ): IHostMessenger<Registry> | null {
     const nextKey = remoteTransportKey(target);
     if (nextKey === null) {
@@ -935,6 +937,7 @@ class RuntimeHostMessenger<
       built.remoteTransport.session.close();
       return nested.transport.messenger;
     }
+    dialDemanded(target.hostId, "host-messenger", method);
     built.remoteTransport.session.start();
     // Every ready boundary (the clean first open included) un-strands the
     // queries that raced this session's dial and errored pre-send - this

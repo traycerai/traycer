@@ -1,4 +1,8 @@
 import {
+  markSandboxCreate,
+  recordLandingWrite,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
+import {
   undeliveredSendStoreOf,
   type UndeliveredSendWrite,
   type UndeliveredSendWriteOutcome,
@@ -197,9 +201,13 @@ export function desktopPendingLandingReturn(): PendingLandingReturnPort | null {
     async retireSource(request) {
       try {
         if (bridge !== current) return false;
+        markSandboxCreate(request.pendingId, "retireIpc");
         const result = pendingLandingSourceRetireResultSchema.safeParse(
           await prepare(request),
         );
+        markSandboxCreate(request.pendingId, "retireReturned");
+        if (result.success)
+          recordLandingWrite(request.pendingId, "retire", result.data.timing);
         return (
           bridge === current &&
           result.success &&
@@ -437,9 +445,13 @@ export function desktopPendingLandingReturn(): PendingLandingReturnPort | null {
     async removeSource(request) {
       try {
         if (bridge !== current) return { kind: "held" };
+        markSandboxCreate(request.pendingId, "removeIpc");
         const result = pendingLandingSourceRemoveResultSchema.safeParse(
           await prepare(request),
         );
+        markSandboxCreate(request.pendingId, "removeReturned");
+        if (result.success)
+          recordLandingWrite(request.pendingId, "remove", result.data.timing);
         if (!result.success) return { kind: "held" };
         if (bridge !== current) {
           if (result.data.kind === "source-removed") {

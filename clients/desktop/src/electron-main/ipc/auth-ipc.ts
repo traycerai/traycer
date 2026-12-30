@@ -1,3 +1,4 @@
+import { noteDirectoryGet } from "./directory-get-timing";
 import {
   createSandboxSetupBuildCalls,
   sandboxSetupApprovalSchema,
@@ -1377,7 +1378,7 @@ export function registerAuthIpc(
 
   bridge.handleInvoke(
     RunnerHostInvoke.listRegisteredHosts,
-    async (_event, bearerToken: unknown) => {
+    async (event, bearerToken: unknown) => {
       assertString(bearerToken, "listRegisteredHosts.bearerToken");
       // Run in main so renderer-origin CORS does not block authn-v3's
       // `GET /api/v3/hosts` (Remote Host Support §7).
@@ -1417,10 +1418,13 @@ export function registerAuthIpc(
           };
         }
       }
-      const result = await fetchRegisteredHostsUnpinned(
+      const start = Date.now();
+      const request = fetchRegisteredHostsUnpinned(
         bridge.options.authnBaseUrl,
         bearerToken,
       );
+      noteDirectoryGet(event.sender, "directory", start, request);
+      const result = await request;
       if (bridge.authSession.get() !== session)
         return { kind: "network-error" };
       if (result.kind !== "ok") return result;
