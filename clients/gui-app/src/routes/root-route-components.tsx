@@ -48,7 +48,6 @@ import { QuitInterceptBridge } from "@/components/layout/bridges/quit-intercept-
 import { ProviderProfileAddFlowHost } from "@/components/providers/provider-profile-add-flow-host";
 import { EpicAccessCoordinator } from "@/providers/epic-access-coordinator";
 import { TeamRemovalTileCloser } from "@/providers/team-removal-tile-closer";
-import { ClaimedComputerNotifier } from "@/providers/claimed-computer-notifier";
 import { FirstTaskImportBridge } from "@/components/onboarding/first-task-guide";
 import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
 import { TaskMoveDialogHost } from "@/components/task-move/task-move-dialog";
@@ -234,7 +233,6 @@ export function RootComponent() {
             <NotificationFocusBridge />
             <EpicAccessCoordinator />
             <TeamRemovalTileCloser />
-            <ClaimedComputerNotifier />
             <ProviderProfileAddFlowHost />
           </HostScopeReady>
           {/* One diff worker pool for everything in the window that can draw
