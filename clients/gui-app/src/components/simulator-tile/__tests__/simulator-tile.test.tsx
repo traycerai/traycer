@@ -100,6 +100,7 @@ const fakes = vi.hoisted(() => ({
     () => new Promise<SimulatorStatusResponse>(() => {}),
   ),
   screenshot: vi.fn(),
+  sendTouch: vi.fn(),
   streamState: null as SimulatorStreamState | null,
   restart: vi.fn(),
   pressButton: vi.fn(),
@@ -241,6 +242,7 @@ vi.mock("@/components/simulator-tile/use-simulator-stream", () => ({
     controller: {
       restart: fakes.restart,
       pressButton: fakes.pressButton,
+      sendTouch: fakes.sendTouch,
       rotate: fakes.rotate,
     },
     state: fakes.streamState,
@@ -771,6 +773,44 @@ describe("SimulatorTile", () => {
     expect(fakes.rotate).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByTestId("simulator-screenshot"));
     expect(fakes.screenshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a simulator drag owned by its first pointer", () => {
+    fakes.sessions = sessions({
+      state: { ...READY_STATE, sessions: [SESSION] },
+    });
+    renderTile();
+    const frame = screen.getByTestId("simulator-frame");
+    vi.spyOn(frame, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 100, 200),
+    );
+    const first = {
+      pointerId: 1,
+      pointerType: "touch",
+      isPrimary: true,
+      clientX: 10,
+      clientY: 20,
+    };
+    const second = {
+      pointerId: 2,
+      pointerType: "touch",
+      isPrimary: false,
+      clientX: 80,
+      clientY: 100,
+    };
+    const moved = { ...first, clientX: 30, clientY: 60 };
+    fireEvent.pointerDown(frame, first);
+    fireEvent.pointerDown(frame, second);
+    fireEvent.pointerMove(frame, second);
+    fireEvent.pointerUp(frame, second);
+    fireEvent.pointerMove(frame, moved);
+    fireEvent.pointerUp(frame, moved);
+
+    expect(fakes.sendTouch.mock.calls).toEqual([
+      ["begin", { x: 0.1, y: 0.1 }],
+      ["move", { x: 0.3, y: 0.3 }],
+      ["end", { x: 0.3, y: 0.3 }],
+    ]);
   });
 
   it("ends the session on close when the host answered the open a row click made this tile send", async () => {

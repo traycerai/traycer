@@ -157,13 +157,12 @@ export function ShellProgramCombobox(props: {
   }, [input]);
 
   const trimmedInput = input.trim();
-  const inputIsAbsolute =
-    trimmedInput.length > 0 && isAbsolutePath(trimmedInput);
+  const inputIsAbsolute = isAbsolutePath(trimmedInput);
   const probeQuery = useQuery(
     shellProbeQueryOptions(
       probeSource,
       debounced,
-      open && debounced.length > 0 && isAbsolutePath(debounced),
+      open && isAbsolutePath(debounced),
     ),
   );
   // Only trust the probe result when it describes the value currently typed,

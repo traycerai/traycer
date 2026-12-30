@@ -572,6 +572,21 @@ interface RoutingRefusal {
   readonly text: string;
 }
 
+function refusalForTarget(
+  attempt: RoutingRefusal | null,
+  target: ChatRunSettings | null,
+  leaseRefused: boolean,
+): string | null {
+  if (
+    attempt !== null &&
+    target !== null &&
+    sameRunSettings(attempt.target, target)
+  ) {
+    return attempt.text;
+  }
+  return leaseRefused ? COUNTDOWN_NOT_PAUSED_LABEL : null;
+}
+
 /** What Switch sends, by entry. */
 type RoutingRequest =
   | {
@@ -1265,13 +1280,7 @@ function RoutingConfirmFooter({
     target === null
       ? null
       : switchLine({ target, selectedModel, labelFor, modelLabelFor });
-  const leaseWarning = leaseRefused ? COUNTDOWN_NOT_PAUSED_LABEL : null;
-  const refusal =
-    attemptRefusal !== null &&
-    target !== null &&
-    sameRunSettings(attemptRefusal.target, target)
-      ? attemptRefusal.text
-      : leaseWarning;
+  const refusal = refusalForTarget(attemptRefusal, target, leaseRefused);
   const line = refusal ?? destinationLine;
   const speedNotice = fallbackSpeedNotice(
     failedTuple,
