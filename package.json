@@ -149,7 +149,7 @@
     "@tailmark/react": "0.1.2",
     "@tailwindcss/typography": "^0.5.20",
     "@tailwindcss/vite": "^4.3.5",
-    "@tanstack/eslint-plugin-query": "5.101.4",
+    "@tanstack/eslint-plugin-query": "5.109.0",
     "@tanstack/eslint-plugin-router": "^1.163.1",
     "@tanstack/react-query": "5.101.4",
     "@tanstack/react-query-devtools": "5.101.4",
