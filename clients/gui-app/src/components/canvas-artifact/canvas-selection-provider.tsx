@@ -547,10 +547,18 @@ export function CanvasSelectionProvider(
       state.pendingPick?.owner === selectionOwner
     );
   }, [artifactId, selectionOwner]);
+  /** The same for an Escape, which is not spent on what is out of sight here. */
+  const holdsElementOnShow = useCallback((): boolean => {
+    const { selection } = useCanvasSelectionStore.getState();
+    return (
+      holdsElement() &&
+      (selection === null || isBoardOnShow(registry, selection.boardPath))
+    );
+  }, [holdsElement, registry]);
   const escapeSelection = useCallback((): void => {
     registry.view?.setCommenting(false);
     requestSequence.current += 1;
-    const hadElement = holdsElement();
+    const hadElement = holdsElementOnShow();
     useCanvasSelectionStore.getState().retire(selectionOwner, null);
     const left = useCanvasSelectionStore.getState();
     if (
@@ -563,7 +571,7 @@ export function CanvasSelectionProvider(
       parent?.onBoardSelect?.(null);
     }
     setErrorAttachment(null);
-  }, [artifactId, selectionOwner, holdsElement, registry, parent]);
+  }, [artifactId, selectionOwner, holdsElementOnShow, registry, parent]);
   // Leaving comment mode settles this view's unsent comment the way Escape
   // does: typed text is asked about, and kept along with the mode if the
   // person says so; an empty box just closes.
@@ -610,7 +618,7 @@ export function CanvasSelectionProvider(
         parent?.onCanvasView?.(gated);
       },
       onLeaveCommentMode: leaveCommentMode,
-      holdsElement,
+      holdsElement: holdsElementOnShow,
       onPaneComment: (point) => {
         if (!commentsEnabled) return;
         const { byEpicId, setDraft } = useAnchoredDraftStore.getState();
@@ -962,6 +970,7 @@ export function CanvasSelectionProvider(
       dropElement,
       escapeSelection,
       holdsElement,
+      holdsElementOnShow,
       leaveCommentMode,
       scope,
       selectionOwner,

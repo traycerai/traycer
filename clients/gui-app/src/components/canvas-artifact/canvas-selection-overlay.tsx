@@ -157,7 +157,13 @@ export function CanvasSelectionOverlay(props: {
   const entry = useSyncExternalStore(props.registry.subscribe, () =>
     props.registry.get(props.boardPath),
   );
+  const isOnShow = useSyncExternalStore(props.registry.subscribe, () =>
+    isBoardOnShow(props.registry, props.boardPath),
+  );
+  // Every view of the artifact has the one selection, and its action bar stands
+  // over the whole canvas: a view that has the board out of sight shows neither.
   const selection = useCanvasSelectionStore((state) =>
+    isOnShow &&
     state.selection?.artifactId === props.scope.artifactId &&
     state.selection.boardPath === props.boardPath
       ? state.selection
@@ -181,9 +187,6 @@ export function CanvasSelectionOverlay(props: {
   const frame = entry.frame;
   const bridge = entry.bridge;
   const { onRetire, onPick, boardPath, pointerInPage } = props;
-  const isOnShow = useSyncExternalStore(props.registry.subscribe, () =>
-    isBoardOnShow(props.registry, boardPath),
-  );
   // As the board is taken down, or stays loaded behind another page.
   useEffect(() => {
     if (!isOnShow) return;
