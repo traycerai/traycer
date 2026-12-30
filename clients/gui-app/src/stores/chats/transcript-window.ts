@@ -12622,12 +12622,21 @@ function allTranscriptHydrationGaps(
   const from = Math.max(0, range.fromOrdinal);
   const to = Math.min(window.rowCount, range.toOrdinal);
   if (to <= from) return [];
-  const covered = [...window.spans]
-    .filter((span) => span.fromOrdinal < to && spanEnd(span) > from)
-    .sort((left, right) => left.fromOrdinal - right.fromOrdinal);
+  // Spans are sorted and disjoint. A single required row should not
+  // copy and scan every span in the chat to find the one that covers it.
+  const { spans } = window;
+  let start = 0;
+  let end = spans.length;
+  while (start < end) {
+    const mid = Math.floor((start + end) / 2);
+    if (spanEnd(spans[mid]) <= from) start = mid + 1;
+    else end = mid;
+  }
   const gaps: OrdinalRange[] = [];
   let cursor = from;
-  for (const span of covered) {
+  for (let i = start; i < spans.length; i++) {
+    const span = spans[i];
+    if (span.fromOrdinal >= to) break;
     if (span.fromOrdinal > cursor) {
       gaps.push({ fromOrdinal: cursor, toOrdinal: span.fromOrdinal });
     }

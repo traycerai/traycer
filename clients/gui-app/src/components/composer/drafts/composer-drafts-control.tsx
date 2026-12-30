@@ -88,6 +88,8 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   const [detail, setDetail] = useState<PoolDraftRow | null>(null);
   const openRef = useRef(open);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
+  // Set by the mouse moving over the rows, cleared by the list's own keys.
+  const [pointerLed, setPointerLed] = useState(false);
   const restoreEditorFocusRef = useRef(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const scrollFrameRef = useRef<number | null>(null);
@@ -115,6 +117,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
         });
         restoreEditorFocusRef.current = editorRef.current?.hasFocus() ?? false;
         setHighlightedId(null);
+        setPointerLed(false);
       }
       openRef.current = nextOpen;
       setOpenState(nextOpen);
@@ -207,6 +210,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
   const claimDeleteKey = useBareKeyClaimer("d", (event) => {
     event.preventDefault();
     event.stopPropagation();
+    setPointerLed(false);
     // One press, one draft: a held key must not run through the list.
     if (event.repeat) return;
     if (selectedRow === undefined || !canDeleteRow(selectedRow)) return;
@@ -264,6 +268,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
           ),
         );
         if (nextRow === undefined) return;
+        setPointerLed(false);
         setHighlightedId(nextRow.id);
         scrollRowIntoView(nextRow.id);
         return;
@@ -306,6 +311,7 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
     <Command
       loop
       variant="embedded"
+      rowHover={pointerLed ? "shown" : "hidden"}
       value={selectedId ?? ""}
       onValueChange={setHighlightedId}
       className="max-h-full min-h-0"
@@ -330,7 +336,10 @@ function ComposerDraftsControlImpl(props: ComposerDraftsControlProps) {
                   row={row}
                   sourceChip={null}
                   mobile={mobile}
-                  onHighlight={() => setHighlightedId(row.id)}
+                  onHighlight={() => {
+                    setPointerLed(true);
+                    setHighlightedId(row.id);
+                  }}
                   onOpen={(input) => handleOpenRow(row, input)}
                   onCopy={(input) => copyRow(row, input)}
                   onDelete={

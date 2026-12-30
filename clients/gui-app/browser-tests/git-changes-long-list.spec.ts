@@ -94,15 +94,17 @@ async function listTop(scroller: Locator, list: Locator): Promise<number> {
   return listBox.y - scrollerBox.y + scrollTop;
 }
 
-/**
- * One jump of the scrollbar, resolved once the browser says it has ended. The
- * target has to differ from where the scroller is, or nothing ends.
- */
+function listRow(list: Locator, index: number): Locator {
+  return list.locator(`:scope > [data-index="${String(index)}"]`);
+}
+
+/** A short list already has all its rows. Only the browser needs to finish. */
 async function jumpTo(
-  page: Page,
   scroller: Locator,
   top: number,
+  fresh: Locator | null,
 ): Promise<void> {
+  if (fresh) await expect(fresh).not.toBeAttached();
   await scroller.evaluate(
     (node, target) =>
       new Promise<void>((resolve) => {
@@ -111,35 +113,76 @@ async function jumpTo(
       }),
     top,
   );
-  await nextFrames(page, 3);
+  if (fresh) await expect(fresh).toBeAttached();
 }
 
-/** Jumps so that row `index` of `list` is at the top of the scroller. */
 async function jumpToRow(
-  page: Page,
   scroller: Locator,
   list: Locator,
   index: number,
 ): Promise<void> {
   const top = (await listTop(scroller, list)) + index * (await rowHeight(list));
-  await jumpTo(page, scroller, top);
+  await jumpTo(scroller, top, listRow(list, index));
 }
 
 /**
- * Jumps through `indexes`, several so no row is still drawn for having just
- * been on screen, and waits until `gone` is not drawn: what is left of the
- * rows around it is left for another reason.
+ * A render still draws the previous two committed ranges. Prove three
+ * separate commits away from the old row before returning to any requested
+ * finish, which might itself have been in that history.
  */
 async function scrollFar(
   scroller: Locator,
   list: Locator,
-  indexes: ReadonlyArray<number>,
-  gone: Locator,
+  gone: { row: Locator; index: number },
+  finish: number | null,
 ): Promise<void> {
-  for (const index of indexes) {
-    await jumpToRow(scroller.page(), scroller, list, index);
-  }
-  await expect(gone).toHaveCount(0);
+  const viewport = await scroller.elementHandle();
+  const reserved = finish === null ? [gone.index] : [gone.index, finish];
+  const jump = async (final: number | null): Promise<void> => {
+    // Pick and write together so an intervening render cannot mount the witness.
+    const target = await list.evaluate(
+      (node, { viewport, reserved, final }) => {
+        const rows = node.querySelectorAll<HTMLElement>(
+          ":scope > [data-index]",
+        );
+        const height = rows[0].getBoundingClientRect().height;
+        const count = Number(rows[0].getAttribute("aria-setsize"));
+        const offset =
+          viewport.getBoundingClientRect().top -
+          node.getBoundingClientRect().top;
+        const drawn = new Set(
+          Array.from(rows, (row) => Number(row.dataset.index)),
+        );
+        // GitWindowedFileRows overscans eight rows on each side. Allow
+        // another row at each edge for rounding fractional row heights.
+        const span = Math.ceil(viewport.clientHeight / height) + 2 * (8 + 1);
+        const avoid = [...reserved, offset / height];
+        let index = final;
+        if (index === null) {
+          for (let i = span; i + span < count; i += span) {
+            if (
+              !drawn.has(i) &&
+              avoid.every((at) => Math.abs(i - at) >= span)
+            ) {
+              index = i;
+              break;
+            }
+          }
+        }
+        if (index === null || drawn.has(index))
+          throw new Error("No fresh row for the jump");
+        viewport.scrollTop += index * height - offset;
+        return index;
+      },
+      { viewport, reserved, final },
+    );
+    await expect(listRow(list, target)).toBeAttached();
+    reserved.push(target);
+  };
+
+  for (let step = 0; step < 3; step++) await jump(null);
+  await expect(gone.row).not.toBeAttached();
+  if (finish !== null) await jump(finish);
 }
 
 /**
@@ -196,8 +239,13 @@ test("a 500-file list draws only the rows near the screen, the right ones wherev
     (node) => node.scrollHeight - node.clientHeight,
   );
 
+  const origin = await listTop(scroller, list);
+  const height = await rowHeight(list);
+  const halfView = await scroller.evaluate((node) => node.clientHeight / 2);
   for (const fraction of [0.25, 0.6, 1, 0.1, 0]) {
-    await jumpTo(page, scroller, Math.round(range * fraction));
+    const top = Math.round(range * fraction);
+    const middle = Math.floor((top + halfView - origin) / height);
+    await jumpTo(scroller, top, listRow(list, middle));
     const numbers = await expectRightRows(scroller, list, "src");
     expect(await drawnRows(scroller).count()).toBeLessThan(DRAWN_ROW_LIMIT);
     if (fraction === 0) expect(numbers[0]).toBe(0);
@@ -243,7 +291,7 @@ test("module and section headers stay stuck deep inside a windowed list", async 
   ] as const) {
     const module = page.getByTestId(`git-module-group-submodule-${folder}`);
     const list = module.getByTestId("git-flat-file-list");
-    await jumpToRow(page, scroller, list, index);
+    await jumpToRow(scroller, list, index);
     await expectRightRows(scroller, list, folder);
 
     const view = await boxOf(scroller);
@@ -270,6 +318,8 @@ test("Tab and Shift+Tab from a focused row scrolled far away walk file by file, 
   const list = scroller.getByTestId("git-flat-file-list");
   await row(page, sourcePath(10)).getByRole("button").focus();
 
+  // The focused file and its neighbours can be present before Tab scrolls.
+  const returned = row(page, sourcePath(20));
   for (const step of [
     { key: "Tab", index: 11, fromFar: true },
     { key: "Tab", index: 12, fromFar: false },
@@ -285,11 +335,13 @@ test("Tab and Shift+Tab from a focused row scrolled far away walk file by file, 
       await scrollFar(
         scroller,
         list,
-        [300, 350, 400],
-        row(page, sourcePath(30)),
+        { row: row(page, sourcePath(30)), index: 30 },
+        null,
       );
+      await expect(returned).not.toBeAttached();
     }
     await page.keyboard.press(step.key);
+    if (step.fromFar) await expect(returned).toBeAttached();
     const path = sourcePath(step.index);
     await expect.poll(() => focusedRow(page)).toBe(`file-row-${path}`);
     await expect(row(page, path)).toBeInViewport();
@@ -307,7 +359,12 @@ test("a focused row stays drawn and focused when the window loses focus", async 
   // What a window losing focus sends: the row stays the active element.
   await button.dispatchEvent("focusout");
 
-  await scrollFar(scroller, list, [300, 350, 400], row(page, sourcePath(30)));
+  await scrollFar(
+    scroller,
+    list,
+    { row: row(page, sourcePath(30)), index: 30 },
+    null,
+  );
 
   await expect(button).toBeFocused();
 });
@@ -324,8 +381,8 @@ test("Tab into a long list from outside it lands on its first or last file", asy
   await scrollFar(
     scroller,
     list,
-    [200, 250, 300],
-    row(page, "big/module-00010.ts"),
+    { row: row(page, "big/module-00010.ts"), index: 10 },
+    null,
   );
   await big.getByRole("button", { name: /^Changes section/ }).focus();
   await page.keyboard.press("Tab");
@@ -334,18 +391,19 @@ test("Tab into a long list from outside it lands on its first or last file", asy
     .poll(() => focusedRow(page))
     .toBe("file-row-big/module-00000.ts");
 
+  await expect(listRow(list, 10)).toBeAttached();
+
   // Backward from the header after the list, with the list's end off screen.
+  const nearEnd = listRow(list, 490);
+  await expect(nearEnd).not.toBeAttached();
   await page.getByTestId("git-module-header-second").focus();
-  await scrollFar(
-    scroller,
-    list,
-    [300, 250, 200],
-    row(page, "big/module-00490.ts"),
-  );
+  await expect(nearEnd).toBeAttached();
+  await scrollFar(scroller, list, { row: nearEnd, index: 490 }, null);
   await page.keyboard.press("Shift+Tab");
   await expect
     .poll(() => focusedRow(page))
     .toBe("file-row-big/module-00499.ts");
+  await expect(nearEnd).toBeAttached();
 });
 
 test("collapsing a module above keeps the lower list filled", async ({
@@ -360,7 +418,7 @@ test("collapsing a module above keeps the lower list filled", async ({
     .getByTestId("git-module-group-submodule-second")
     .getByTestId("git-flat-file-list");
   // The end of the big list, with the start of the one below on screen.
-  await jumpToRow(page, scroller, bigList, 140);
+  await jumpToRow(scroller, bigList, 140);
   await expect(row(page, "second/module-00000.ts")).toBeInViewport();
   const height = await rowHeight(secondList);
 
@@ -382,7 +440,7 @@ test("collapsing a module above keeps the lower list filled", async ({
     .toBe(true);
 
   // Reading on: the lower list knows that it moved up.
-  await jumpToRow(page, scroller, secondList, 100);
+  await jumpToRow(scroller, secondList, 100);
   await expectRightRows(scroller, secondList, "second");
 });
 
@@ -394,7 +452,7 @@ test("files added above, with a diff open, do not move the rows the reader sees"
   const list = page
     .getByTestId("git-module-group-submodule-big")
     .getByTestId("git-flat-file-list");
-  await jumpToRow(page, scroller, list, 250);
+  await jumpToRow(scroller, list, 250);
   await page.evaluate(() => {
     window.__git?.openDiff("big", "big/module-00260.ts");
   });
@@ -438,7 +496,7 @@ test("hiding the panel and showing it again keeps the position and the rows", as
   await open(page, "?files=500");
   const scroller = page.getByTestId("git-single-repo-changes");
   const list = scroller.getByTestId("git-flat-file-list");
-  await jumpToRow(page, scroller, list, 250);
+  await jumpToRow(scroller, list, 250);
   await expectRightRows(scroller, list, "src");
   const before = await readView(scroller);
   const scrollTop = await scroller.evaluate((node) => node.scrollTop);
@@ -470,7 +528,7 @@ test("a panel hidden straight after a scroll comes back where it was, with its r
   await open(page, "?files=500");
   const scroller = page.getByTestId("git-single-repo-changes");
   const list = scroller.getByTestId("git-flat-file-list");
-  await jumpToRow(page, scroller, list, 250);
+  await jumpToRow(scroller, list, 250);
   const panel = page.getByTestId("panel");
 
   // Hidden as the scroll arrives, so that reading finds no layout.
@@ -523,7 +581,11 @@ test("a list crossing 100 files and back keeps the reader's place, focus and mar
   const secondHeader = page.getByTestId("git-module-header-second");
   await staged.click();
   await secondHeader.click();
-  await jumpToRow(page, scroller, list, 50);
+  await jumpTo(
+    scroller,
+    (await listTop(scroller, list)) + 50 * (await rowHeight(list)),
+    null,
+  );
   const focused = row(page, "big/module-00060.ts").getByRole("button");
   await focused.focus();
   await page.evaluate(() => {
@@ -605,9 +667,11 @@ test("clearing a filter on a 5,000-file list mounts only the near rows on the wa
     observer.observe(document.body, { childList: true, subtree: true });
     return { rows, collect, observer };
   });
+  // The endpoints mount even on a list that has not drawn its range yet.
+  const restored = row(page, "second/module-00005.ts");
+  await expect(restored).not.toBeAttached();
   await filter.press("Escape");
-  await expect(row(page, "second/module-00000.ts")).toBeAttached();
-  await nextFrames(page, 4);
+  await expect(restored).toBeAttached();
 
   const mounted = await watch.evaluate((seen) => {
     seen.collect(seen.observer.takeRecords());
@@ -634,13 +698,23 @@ test("a row dragged with the mouse stays through Tab, a far scroll and a touch e
   await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await expect.poll(() => focusedRow(page)).toBe(`file-row-${sourcePath(12)}`);
-  await scrollFar(scroller, list, [300, 350, 400], row(page, sourcePath(30)));
+  await scrollFar(
+    scroller,
+    list,
+    { row: row(page, sourcePath(30)), index: 30 },
+    400,
+  );
   await expect(held).toHaveCount(1);
   // A finger on another row, as on a touch laptop, does not take its place.
   await row(page, sourcePath(405)).dispatchEvent("pointerdown", {
     pointerType: "touch",
   });
-  await scrollFar(scroller, list, [200, 250], row(page, sourcePath(405)));
+  await scrollFar(
+    scroller,
+    list,
+    { row: row(page, sourcePath(405)), index: 405 },
+    null,
+  );
   await expect(held).toHaveCount(1);
   await page.mouse.up();
 
@@ -655,7 +729,7 @@ test("long and short lists say which file of how many each drawn row is", async 
   await open(page, "?shape=multi&files=500");
   const scroller = page.getByTestId("git-module-groups");
   const big = page.getByTestId("git-module-group-submodule-big");
-  await jumpToRow(page, scroller, big.getByRole("list"), 250);
+  await jumpToRow(scroller, big.getByRole("list"), 250);
   // The root's lists are Staged, then Changes.
   const short = page
     .getByTestId("git-module-group-root")
