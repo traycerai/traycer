@@ -6,14 +6,20 @@ import { selectProviderUsage } from "@/components/epic-canvas/renderers/chat-til
  *
  * Real: the chat store and the interview draft store. Faked: the chat stream.
  */
-import type { ChatOpeningTranscriptState } from "@traycer/protocol/host/agent/gui/subscribe";
+import {
+  openChatSubscribeWindowedServerFrameSchemaV183,
+  type ChatOpeningTranscriptState,
+} from "@traycer/protocol/host/agent/gui/subscribe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import {
   selectInterviewDraft,
   useInterviewDraftStore,
 } from "@/stores/composer/interview-draft-store";
-import type { ChatSessionState } from "@/stores/chats/chat-session-store";
+import {
+  createChatSessionStore,
+  type ChatSessionState,
+} from "@/stores/chats/chat-session-store";
 import { transcriptIndexOf } from "@/stores/chats/transcript-window";
 import {
   noteOpeningPainted,
@@ -23,6 +29,8 @@ import {
   answer,
   connect,
   createHarness,
+  fakeStreams,
+  storeOptions,
   focusedFrame,
   streamAt,
   viewsOf,
@@ -33,6 +41,7 @@ import {
 import {
   CHAT_ID,
   EPIC_ID,
+  OWNER_ID,
   snapshot,
   userMessage,
 } from "./held-records-host-fixture";
@@ -502,6 +511,157 @@ describe("rows further up, before the first snapshot", () => {
     stream.callbacks.onSkeletonChunk(indexOf(ADDRESS, ROWS));
   });
 
+  const group = (ordinal: number) => {
+    const id = "message-" + ordinal;
+    return {
+      turnId: "m/" + id,
+      terminal: true,
+      state: "present" as const,
+      order: [{ kind: "message" as const, id, tag: "tag-" + id }],
+      placement: {
+        epoch: 1,
+        indexRevision: 40,
+        rows: [{ rowId: id, ordinal, hidden: false, context: {} }],
+      },
+    };
+  };
+  const tags = (ids: readonly string[]) => ({
+    messages: Object.fromEntries(ids.map((id) => [id, "tag-" + id])),
+    events: {},
+  });
+
+  function taggedOpening(first: SnapshotFrame, replacement: boolean) {
+    const run = replacement
+      ? [
+          {
+            fromOrdinal: 10,
+            rowIds: ["message-10"],
+            messages: [userMessage("message-10", 999)],
+            events: [],
+            recordTags: tags(["message-10"]),
+          },
+        ]
+      : undefined;
+    const parsed = openChatSubscribeWindowedServerFrameSchemaV183.parse({
+      ...first,
+      snapshot: {
+        ...first.snapshot,
+        indexRevision: null,
+        chatRole: { kind: "bot" },
+        accessVerdict: { kind: "allowed" },
+        publication: { kind: "published" },
+        recordIndexRevision: 40,
+        liveTurnIds: [],
+        turns: [...(replacement ? [group(10)] : []), group(38), group(39)],
+        indexSuffix: {
+          base: null,
+          indexRevision: 40,
+          fromOrdinal: 10,
+          entries: ROWS.skeleton.slice(10),
+        },
+        openingRows: run,
+        tail: { ...first.snapshot.tail, recordTags: tags(TEXT) },
+      },
+    });
+    if (parsed.kind !== "snapshot") throw new Error("Bad snapshot");
+    return parsed;
+  }
+  function pool() {
+    const sessionStreams = fakeStreams(true, 82);
+    harness.handle.dispose();
+    harness = {
+      session: sessionStreams,
+      beside: fakeStreams(true, 82),
+      handle: createChatSessionStore({
+        ...storeOptions(sessionStreams),
+        poolRead: { expectedOwnerUserId: OWNER_ID },
+      }),
+    };
+    stream = streamAt(sessionStreams, 0);
+    connect(stream);
+    stream.callbacks.onWindowedSnapshot(YES);
+    stream.callbacks.onSkeletonChunk(indexOf(ADDRESS, ROWS));
+    expect(session().poolSnapshotSubscriptionId).not.toBeNull();
+  }
+  it.each(["detailed", "focused", "pool"] as const)(
+    "hands painted %s scrollback to the tagged window until the replacement arrives",
+    (view) => {
+      const first = view === "focused" ? focusedFrame(YES) : YES;
+      if (view === "pool") pool();
+      if (view === "focused") {
+        harness.handle.dispose();
+        harness = createHarness("focused", true);
+        stream = streamAt(harness.session, 0);
+        connect(stream);
+        emitOpeningText(stream.callbacks, first, TASK_CHATS);
+        stream.callbacks.onSkeletonChunk(
+          indexOf(ADDRESS, { ...ROWS, focused: true }),
+        );
+      }
+      look(10, 12);
+      serve();
+      paint();
+      const shown = () =>
+        sessionWithOpening(session(), session().openingTranscript).messages.map(
+          (m) => m.messageId,
+        );
+      const before = shown();
+      expect(before).toEqual(["message-10", "message-11", ...TEXT]);
+      const live = stream.callbacks.onRecordFrame;
+      if (!live) throw new Error("Missing callback");
+      const updates: string[][] = [];
+      const stop = harness.handle.store.subscribe(() => updates.push(shown()));
+      live(taggedOpening(first, false));
+      expect(session().openingTranscript).toBeNull();
+      expect(shown()).toEqual(before);
+      const frozen = () => session().transcriptWindow.turns?.frozen;
+      expect(frozen()?.has("m/message-10")).toBe(true);
+      const seats = () => session().transcriptWindow.turnLayout?.rows;
+      expect(seats()?.map((row) => row.rowId)).toEqual(before);
+      const full = indexOf(ADDRESS, { ...ROWS, focused: view === "focused" });
+      stream.callbacks.onSkeletonChunk(full);
+      expect(session().transcriptWindow.skeletonComplete).toBe(true);
+      expect(shown()).toEqual(before);
+      expect(seats()?.map((row) => row.ordinal)).toEqual([10, 11, 38, 39]);
+      const next = taggedOpening(first, true);
+      live(next);
+      stop();
+      expect(shown()).toEqual(before);
+      for (const ids of updates) expect(ids).toEqual(before);
+      expect(session().messages.find((m) => m.messageId === "message-10")).toBe(
+        next.snapshot.openingRows?.[0].messages[0],
+      );
+      expect(frozen()?.has("m/message-10")).toBe(false);
+      expect(frozen()?.has("m/message-11")).toBe(true);
+      live({
+        ...ADDRESS,
+        kind: "turn",
+        hasBinaryPayload: false,
+        turns: [
+          {
+            ...group(11),
+            state: "removed",
+            order: [],
+            placement: { epoch: 1, indexRevision: 41, rows: [] },
+          },
+        ],
+        answer: null,
+        bodies: { messages: [], events: [], recordTags: tags([]) },
+      });
+      expect(shown()).toEqual(["message-10", ...TEXT]);
+    },
+  );
+  it("uses tagged opening runs without a cached preview", () => {
+    harness.handle.dispose();
+    harness = createHarness("detailed", true);
+    stream = streamAt(harness.session, 0);
+    connect(stream);
+    stream.callbacks.onRecordFrame?.(taggedOpening(YES, true));
+    expect(session().messages.map((m) => m.messageId)).toEqual([
+      "message-10",
+      ...TEXT,
+    ]);
+  });
   it("reads held rows without a viewport and drops a released hold before the next read", () => {
     const release = session().holdTranscriptOrdinal(4);
     const cancel = session().holdTranscriptOrdinal(20);

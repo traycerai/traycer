@@ -6,6 +6,7 @@ import type {
   RecordFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import type { OpenChatRangeResponse } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import { openingSelection } from "./opening-records";
 import { createTurnReducer } from "./turn-manifests";
 import { createTurnReadPlanner } from "./turn-record-reads";
 import {
@@ -18,7 +19,7 @@ import {
   type RangeDeclaration,
 } from "./range-record-cache";
 import { validateTurnRange } from "./range-answer-validation";
-import type { TurnInput, TurnReduction } from "./turn-records";
+import type { TurnInput, TurnReduction, TurnSelection } from "./turn-records";
 
 type Opening = Pick<
   Extract<RecordStreamFrame, { kind: "snapshot" }>["snapshot"],
@@ -26,6 +27,7 @@ type Opening = Pick<
 >;
 type Request = ReadTurnFrame | ReleaseTurnFrame;
 export interface TurnSession {
+  opening(preview: TranscriptWindow): TranscriptWindow;
   snapshot(window: TranscriptWindow, snapshot: Opening): TranscriptWindow;
   frame(
     window: TranscriptWindow,
@@ -75,6 +77,10 @@ export function createTurnSession(
   function apply(window: TranscriptWindow, input: TurnInput): TranscriptWindow {
     state = reducer.apply(input);
     return installTurnPublication(window, state.publication);
+  }
+  function opening(preview: TranscriptWindow) {
+    const held = apply(preview, openingSelection(preview, scope.chatId));
+    return apply(held, { kind: "reconnect" });
   }
   function snapshot(
     window: TranscriptWindow,
@@ -140,12 +146,13 @@ export function createTurnSession(
     const onScreen = groups(window, screen);
     const demand = new Set(onScreen);
     const mustLoad = new Set(required);
+    const unplaced = new Set<string>();
     for (const row of window.turnLayout?.rows ?? []) {
-      if (row.ordinal !== null && mustLoad.has(row.ordinal))
-        demand.add(row.turnId);
+      if (row.ordinal === null) unplaced.add(row.turnId);
+      else if (mustLoad.has(row.ordinal)) demand.add(row.turnId);
     }
-    for (const [id, target] of targets) {
-      for (const row of target.manifest.placement.rows) {
+    function includePlacement(id: string, selection: TurnSelection) {
+      for (const row of selection.manifest.placement.rows) {
         if (row.hidden || row.ordinal === null) continue;
         if (intersects(screen, row.ordinal)) {
           onScreen.add(id);
@@ -155,6 +162,13 @@ export function createTurnSession(
         if (mustLoad.has(row.ordinal)) demand.add(id);
       }
     }
+    // Before the index reaches the viewport a frozen row can have no
+    // current ordinal. The last reported viewport still refers to its old seat.
+    for (const id of unplaced) {
+      const old = window.turns?.published.get(id);
+      if (old && !onScreen.has(id)) includePlacement(id, old);
+    }
+    for (const [id, target] of targets) includePlacement(id, target);
     return { visible: onScreen, all: demand };
   }
   function plan(
@@ -212,6 +226,7 @@ export function createTurnSession(
     return apply(window, { kind: "reconnect" });
   }
   return {
+    opening,
     snapshot,
     frame,
     range,

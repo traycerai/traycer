@@ -6,6 +6,7 @@ import type {
 } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import { createTurnSession } from "../turn-session";
 import {
+  applyWindowedSnapshot,
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
 } from "../transcript-window";
@@ -234,5 +235,49 @@ it("retries a refused release of a margin row before replacing it and keeps the 
   expect(h.sent.slice(8)).toMatchObject([
     { kind: "releaseTurn", turnId: "t/0" },
     { kind: "readTurn", request: { turnId: "t/8" } },
+  ]);
+});
+
+it("keeps a preview assistant visible without declaring its cached copy to either reader", () => {
+  const frames: (ReadTurnFrame | ReleaseTurnFrame)[] = [];
+  const adapter = createTurnSession(scope, (frame) => {
+    frames.push(frame);
+    return true;
+  });
+  const preview = applyWindowedSnapshot(
+    emptyTranscriptWindow(),
+    {
+      epoch: 1,
+      indexRevision: 4,
+      rowCount: 11,
+      tail: { ...bodies(x), fromOrdinal: 10, rowIds: ["assistant:x"] },
+    },
+    null,
+    null,
+  );
+  const rebuilding = applyWindowedSnapshot(
+    adapter.opening(preview),
+    {
+      epoch: 1,
+      indexRevision: null,
+      recordGeneration: 1,
+      recordIndexRevision: 4,
+      rowCount: 11,
+      tail: { messages: [], events: [], fromOrdinal: 11 },
+    },
+    null,
+    null,
+  );
+  const window = adapter.snapshot(rebuilding, {
+    turns: [],
+    liveTurnIds: [],
+    tail: { ...bodies(), fromOrdinal: 11 },
+  });
+  expect(window.turns?.frozen.has("t/x")).toBe(true);
+  const screen = { fromOrdinal: 10, toOrdinal: 11 };
+  expect(adapter.declare(window, { fromOrdinal: 0, toOrdinal: 11 })).toBeNull();
+  adapter.plan(window, screen, null, []);
+  expect(frames).toMatchObject([
+    { kind: "readTurn", request: { turnId: "t/x", held: [] } },
   ]);
 });

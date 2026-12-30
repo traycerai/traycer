@@ -15188,6 +15188,19 @@ function buildChatSessionStore(
       records: TurnSession,
     ) {
       const { transcriptEpoch: epoch, rowCount, indexRevision } = snapshot;
+      // An opening is a picture, never proof. Seed the same frozen state
+      // as reconnect without publishing a provisional session in between.
+      const preview =
+        openingAhead()?.transcriptWindow ?? get().transcriptWindow;
+      if (
+        !before.turns &&
+        !preview.turns &&
+        (preview.spans.length > 0 || preview.staleSpans.length > 0) &&
+        preview.focused?.ruleVersion === snapshot.focusedIndex?.ruleVersion &&
+        !isStaleSnapshotEpoch(preview.epoch, epoch, indexRevision)
+      ) {
+        before = records.opening(preview);
+      }
       // The index still owns coordinates. Only the tagged reducer may
       // install bodies, even when this snapshot also carries a full tail.
       const indexed = applyWindowedSnapshot(
