@@ -15,11 +15,13 @@ The tabs you see depend on the [environment you pick](/settings#environments):
 
 ## Modes
 
-**New conversations start in** sets the default mode for conversations you start from this app. The default is **Full access**. Once you change the mode or model in the composer, new conversations on that computer start in the mode you used last instead.
+**New conversations start in** sets the mode for conversations you start from this app when there is no earlier mode to use. It is **Full access** unless you change it.
+
+Otherwise, a new bot starts in the mode you last used in the same Task on that computer, or else the one you last used there in any Task. A thread starts in its bot's mode.
 
 | Mode | Runs without asking |
 | --- | --- |
-| **Full access** | Everything, unreviewed. |
+| **Full access** | Commands and edits, with no review. [A few actions](/bots/chat#what-full-access-still-asks) still ask you. |
 | **Auto** (experimental) | Reads, searches, edits, and commands the judge approves. Risky ones still ask you. |
 
 In Auto, edits to files that decide what runs later also ask you, such as git hooks, CI workflows, `package.json`, `.vscode/tasks.json` and SSH configuration.
@@ -71,7 +73,7 @@ The policy is one Markdown text. Put each rule under one of these headings, then
 
 ### Allow from now on
 
-To let agents repeat an action in the same repository, click **Always allow** on the [request](/bots/approvals-and-questions#review-a-permission-request). It takes effect as soon as you click, and you can remove it under [Allowed](#allowed).
+To let agents repeat an action in the same repository, click **Always allow** on the [request](/bots/approvals-and-questions#review-a-permission-request). It takes effect as soon as you click, and [can reach your other computers](/bots/approvals-and-questions#how-far-always-allow-reaches). You can remove it under [Allowed](#allowed).
 
 To write a rule for the judge instead, find the action under [Activity](#activity) and click **Allow from now on…**. Some requests above the message box have the same link. It opens **Rules** with a drafted **Always allow** rule. Edit it, then click **Save rules**. Nothing changes until you save. It appears only when the judge asked because you hadn't requested that exact action, and not on a team's hosts.
 
@@ -99,7 +101,7 @@ For a provider's built-in classifier, the list shows only what it allowed. What 
 
 ## Allowed
 
-**Allowed** lists what agents may do on this computer without asking: each **Allow in this chat** that still applies, and each rule you saved with **Always allow** on an approval card. Click **Remove** to take one back. The **Always allow** section under [Rules](#rules) is separate.
+**Allowed** lists what agents may do without asking: each **Allow in this chat** that still applies on this computer, and each rule saved with **Always allow** on a request. A rule can be marked **On all your computers** or **This computer only**. Click **Remove** to take one back. Removing a rule marked **On all your computers** removes it from all of them. The **Always allow** section under [Rules](#rules) is separate.
 
 ## Browser
 
