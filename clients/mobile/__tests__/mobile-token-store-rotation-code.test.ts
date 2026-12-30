@@ -103,7 +103,7 @@ interface SentRefresh {
  * What happens to the next refresh request: it never arrives, it commits and
  * the reply is lost, or it is refused.
  */
-type Fault = "unreachable" | "drop-reply" | "refuse";
+type Fault = "unreachable" | "drop-reply" | "refuse" | "reauth";
 
 interface SpentToken {
   readonly at: number;
@@ -234,6 +234,13 @@ class FakeAuthn {
     const fault = this.faults.shift();
     if (fault === "unreachable") throw new TypeError("network is unreachable");
     if (fault === "refuse") return this.refusal();
+    if (fault === "reauth") {
+      return jsonResponse(
+        401,
+        { statusCode: 401, error: "Session expired", reason: "needs_reauth" },
+        {},
+      );
+    }
     const pair = this.spend(body.refreshToken, rotationCode);
     if (fault === "drop-reply") throw new TypeError("the reply was lost");
     if (pair === null) return this.refusal();
@@ -806,6 +813,21 @@ describe("MobileTokenStore rotation code", () => {
     const reply = authn.lastReply();
     expect(result).toMatchObject({ outcome: "applied", pair: reply });
     expect(storedCredentials()).toMatchObject(reply);
+  });
+
+  it("remembers explicit reauth across a restart while keeping local access and accepting the next login", async () => {
+    const app = host();
+    await signIn(app, USER_A);
+    authn.faults.push("reauth");
+    const refused = await rotate(app, USER_A);
+    expect(refused.outcome).toBe("refresh-rejected-credential");
+    const restarted = host();
+    expect(await rotate(restarted, USER_A)).toEqual(refused);
+    expect(authn.sent).toHaveLength(1);
+    expect(storedCredentials()).toMatchObject({ token: USER_A.token });
+    await signIn(restarted, USER_A_AGAIN);
+    expect((await rotate(restarted, USER_A_AGAIN)).outcome).toBe("applied");
+    expect(authn.sent).toHaveLength(2);
   });
 
   it("reports a refused refresh as a rejected credential and keeps the stored login", async () => {

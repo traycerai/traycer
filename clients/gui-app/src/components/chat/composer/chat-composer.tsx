@@ -163,7 +163,6 @@ import {
   hasLandingImageBytes,
   landingImageWithheld,
 } from "@/lib/composer/landing-image-store";
-import { useChatComposerDraftAuthority } from "@/hooks/drafts/use-chat-composer-draft-authority";
 
 import type { ComposerPromptEditorHandle } from "./composer-prompt-editor";
 import { ChatComposerAttachmentsStrip } from "./chat-composer-attachments-strip";
@@ -1370,10 +1369,6 @@ function ChatComposerImpl(
     draftHasPendingFile,
   );
 
-  const { noteEdit } = useChatComposerDraftAuthority({
-    address: draftAddress,
-    tabHostId,
-  });
   useLayoutEffect(
     () =>
       openingDraft?.onConfirmation?.(() => {
@@ -1383,9 +1378,6 @@ function ChatComposerImpl(
       }),
     [admitFiles, pickerStore, openingDraft],
   );
-  // The first edit of a draft this host does not own forks it underneath
-  // (a fresh id, same content) before the keystroke lands; the editor is
-  // never held for it.
   const startAsleepSandbox = useStartAsleepSandbox();
   const handleAuthoredDocumentChange = useCallback(
     (before: () => JsonContent | undefined) => {
@@ -1410,8 +1402,6 @@ function ChatComposerImpl(
         deferPrestart();
         return;
       }
-      // Text held for a chat that may not be opened yet is no edit of its draft.
-      if (!awaitsAccess) noteEdit();
       handleDocumentChange(content, selection);
       // Include nodes added after mount. The browser-preview screenshot the mention
       // extension appends asynchronously is exactly that node, and it enters
@@ -1420,8 +1410,6 @@ function ChatComposerImpl(
       noteContentImages(content);
     },
     [
-      awaitsAccess,
-      noteEdit,
       handleDocumentChange,
       imageJobs,
       openingDraft,

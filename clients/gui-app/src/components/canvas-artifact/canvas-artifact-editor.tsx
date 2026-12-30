@@ -1670,6 +1670,7 @@ function CanvasEditorSurface({
       page,
       commenting,
       setCommenting,
+      outlinesSelection: canvasSelectionEnabled(readOnly, tool),
       order: snapshot.order,
       drawn,
       sourceForBoard,

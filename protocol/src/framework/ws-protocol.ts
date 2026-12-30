@@ -96,6 +96,15 @@ export const RPC_REQUEST_TIMEOUT_FATAL_CODE = "RPC_REQUEST_TIMEOUT";
 export const UNARY_CAPABILITY_IDEMPOTENCY_KEY = "unary.idempotencyKey";
 
 /**
+ * The same guarantee as {@link UNARY_CAPABILITY_IDEMPOTENCY_KEY}, as a host
+ * advertises it to another host that dials it. Host 2.0.0 resends a call whose
+ * answer was lost whenever the connection it resends on takes keys, even if
+ * the first send went to a build that took none and so recorded nothing. It
+ * does not know this name, so it sends no key and refuses that resend.
+ */
+export const UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY = "unary.hostIdempotencyKey";
+
+/**
  * Host-to-client unary capability: this host keeps the socket open after the
  * response and accepts further `request` frames on it. Each request carries
  * its own bearer. A host advertises the name on `openAck`; a client opts in

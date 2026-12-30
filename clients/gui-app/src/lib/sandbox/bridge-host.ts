@@ -685,7 +685,7 @@ export class SandboxBridgeHost {
   }
 
   literalAncestor(
-    locator: CanvasElementLocator | { readonly selector: string },
+    locator: CanvasElementLocator,
   ): Promise<CanvasElement | null> {
     return this.canvasRequest("literal-ancestor", locator).then((result) =>
       canvasRecord(result) ? parseCanvasElement(result.element) : null,

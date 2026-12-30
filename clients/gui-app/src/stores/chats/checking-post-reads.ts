@@ -1,10 +1,9 @@
-import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { whenIdle } from "@/lib/when-idle";
 import type { OpenChatRangeResponse } from "@traycer/protocol/host/agent/gui/subscribe-windowed";
+import type { OpenContentBlock } from "@traycer/protocol/persistence/epic/open-harness-records";
 import { contentBlocksById } from "@traycer/protocol/persistence/chat-transcript/pinned-todo-fold";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { TRANSCRIPT_RANGE_MAX_BYTES } from "@traycer/protocol/persistence/chat-transcript/read-range";
-import type { OutsidePost } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 import {
   MAX_HISTORY_READ_ROWS,
   transcriptHydrationGaps,
@@ -12,31 +11,34 @@ import {
   type TranscriptWindow,
 } from "./transcript-window";
 
-type Credit = Pick<OutsidePost, "status" | "answers">;
-export interface ActivityReply {
-  readonly bodyDigest: string;
-  readonly credits: readonly Credit[];
+interface ScannedPost {
+  readonly target: string;
+  readonly kind: "checking" | "confirmedInGaps";
 }
 
-function collectCredits(
-  credits: Credit[],
+export interface CheckingPosts {
+  readonly bodyDigest: string;
+  readonly posts: readonly ScannedPost[];
+}
+
+function collectPost(
+  posts: ScannedPost[],
   block: OpenContentBlock | undefined,
-  target: string | undefined,
+  fallbackTarget: string | undefined,
 ): void {
   if (block?.type !== "tool_call" && block?.type !== "text") return;
-  const answers = block.answersEvent?.messageId ?? target;
-  if (!answers) return;
-  if (block.externalReply?.status === "posted")
-    credits.push({ answers, status: "posted" });
-  if (block.type !== "tool_call" || !block.connectorPost) return;
-  const post = block.connectorPost;
-  if (post.status !== "failed" || !post.dismissed)
-    credits.push({ answers, status: post.status });
+  const target = block.answersEvent?.messageId ?? fallbackTarget;
+  if (!target) return;
+  const status =
+    block.type === "tool_call" ? block.connectorPost?.status : undefined;
+  if (status === "checking") posts.push({ target, kind: "checking" });
+  if (status === "posted" || block.externalReply?.status === "posted")
+    posts.push({ target, kind: "confirmedInGaps" });
 }
 
 // A range can contain several turns which reuse block IDs. Resolve each
 // slice against just its own messages before discarding the bodies.
-function deliveries(
+function scanPosts(
   chatId: string,
   range: OpenChatRangeResponse,
   targets: ReadonlyMap<string, string | undefined>,
@@ -44,7 +46,7 @@ function deliveries(
   const byId = new Map(
     range.messages.map((message) => [message.messageId, message]),
   );
-  const result = new Map<string, Credit[]>();
+  const result = new Map<string, ScannedPost[]>();
   for (const { rowId, source } of projectTranscriptRows({
     chatId,
     activeTurnId: null,
@@ -55,26 +57,28 @@ function deliveries(
     const blocks = contentBlocksById(
       source.messageIds.flatMap((id) => byId.get(id) ?? []),
     );
-    const credits: Credit[] = [];
+    const posts: ScannedPost[] = [];
     for (const id of source.blockIds) {
-      collectCredits(credits, blocks.get(id), targets.get(rowId));
+      collectPost(posts, blocks.get(id), targets.get(rowId));
     }
-    if (credits.length) result.set(rowId, credits);
+    if (posts.length) result.set(rowId, posts);
   }
   return result;
 }
 
-/** Posts in a mixed turn can answer an arrival across any number of cuts.
- * Share the search across mounted headers and tabs on this transcript. */
-export function activityReplyReads(read: () => void) {
+/** Share reads for in-progress posts across mounted headers and tabs. */
+export function checkingPostReads(read: () => void) {
   const readers = new Set<{ after: number }>();
-  const facts = new Map<string, ActivityReply>();
+  const facts = new Map<string, CheckingPosts>();
   const watched = new Map<string, number>();
   const pending = new Set<string>();
   const continuations = new Map<number, string>();
-  const credited = new Set<string>();
+  const seenTargets = {
+    checking: new Set<string>(),
+    confirmedInGaps: new Set<string>(),
+  };
   const asked = new Map<string, string>();
-  const answered = new Map<string, string>();
+  const scanned = new Map<string, string>();
   let index: TranscriptWindow["skeleton"] | null = null;
   let connection = -1;
   let cursor = 0;
@@ -125,7 +129,8 @@ export function activityReplyReads(read: () => void) {
     }
     if (index !== window.skeleton) {
       index = window.skeleton;
-      credited.clear();
+      seenTargets.checking.clear();
+      seenTargets.confirmedInGaps.clear();
       cursor = first + 1;
     }
     cursor = Math.max(first + 1, cursor);
@@ -146,7 +151,7 @@ export function activityReplyReads(read: () => void) {
         entry &&
         digest !== undefined &&
         asked.get(entry.rowId) !== digest &&
-        answered.get(entry.rowId) !== digest &&
+        scanned.get(entry.rowId) !== digest &&
         transcriptHydrationGaps(window, {
           fromOrdinal: cursor,
           toOrdinal: cursor + 1,
@@ -234,31 +239,27 @@ export function activityReplyReads(read: () => void) {
         continue;
       targets.set(id, entry.outside.target);
       asked.delete(id);
-      answered.set(id, entry.bodyDigest);
+      scanned.set(id, entry.bodyDigest);
     }
-    const replies = deliveries(chatId, range, targets);
-    if (!replies.size) return window;
-    return publishCredits(window, replies);
+    return remember(window, scanPosts(chatId, range, targets));
   }
 
-  // A retry in an older index reveals its delivery id only when loaded.
-  // Keep the exact reply target until then. Only a matching watch publishes it.
-  function publishCredits(
+  function remember(
     window: TranscriptWindow,
-    replies: ReadonlyMap<string, Credit[]>,
+    rows: ReadonlyMap<string, readonly ScannedPost[]>,
   ): TranscriptWindow {
+    // Older indexes may reveal a retry's original delivery id only on hydration.
+    // Keep its target until a mounted line asks for it.
     let changed = false;
-    for (const [id, credits] of replies) {
-      const bodyDigest = answered.get(id);
+    for (const [id, posts] of rows) {
+      const bodyDigest = scanned.get(id);
       if (!bodyDigest) continue;
-      for (const { answers, status } of credits) {
-        if (!answers) continue;
-        facts.set(id, { bodyDigest, credits });
-        const key = status + ":" + answers;
-        if (credited.has(key)) continue;
-        credited.add(key);
-        if (watched.has(answers)) changed = true;
-        else pending.add(answers);
+      facts.set(id, { bodyDigest, posts });
+      for (const { target, kind } of posts) {
+        if (seenTargets[kind].has(target)) continue;
+        seenTargets[kind].add(target);
+        if (watched.has(target)) changed = true;
+        else pending.add(target);
       }
     }
     return changed ? publish(window) : window;
@@ -266,10 +267,10 @@ export function activityReplyReads(read: () => void) {
 
   function publish(window: TranscriptWindow): TranscriptWindow {
     pending.clear();
-    return { ...window, activityReplies: { get: (id) => facts.get(id) } };
+    return { ...window, checkingPosts: { get: (id) => facts.get(id) } };
   }
 
-  // A newly mounted line may already have its answer in the shared table.
+  // A newly mounted line may already have a post in the shared table.
   function reveal(
     window: TranscriptWindow,
     targets: readonly string[],

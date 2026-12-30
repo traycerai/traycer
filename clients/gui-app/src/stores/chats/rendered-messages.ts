@@ -34,6 +34,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/messages";
 import type {
   BotSendReceipt,
+  ImageGenerationResult,
   ChatRequestStamp,
   ExternalReplyStamp,
   ToolCallPersonReaction,
@@ -3110,6 +3111,7 @@ interface AssistantTurnAccumulator {
    * `ChatMessage.sendRecordIds`.
    */
   sendRecordIds: Map<string, string> | null;
+  imageRecordIds?: Map<readonly ImageGenerationResult[], string>;
   /**
    * How many of `blocks` are already mapped in `sendRecordIds`: each merge
    * maps only the blocks the previous record brought, so a turn of many
@@ -4014,6 +4016,14 @@ function addAssistantMessageToAccumulator(
       index += 1
     ) {
       const block = existing.blocks[index];
+      // Tool ids can collide with a reaction target in another message.
+      // Each result array belongs to the record that supplied it.
+      if (block.type === "tool_call" && block.imageResults.length) {
+        (existing.imageRecordIds ??= new Map()).set(
+          block.imageResults,
+          existing.messageId,
+        );
+      }
       if (isPersonSendBlock(block) && !sendRecordIds.has(block.blockId)) {
         sendRecordIds.set(block.blockId, existing.messageId);
       }
@@ -5088,6 +5098,9 @@ function renderAssistantTurnSlice(
     ...(input.acc.turnMessageIds === null
       ? {}
       : { turnMessageIds: input.acc.turnMessageIds }),
+    ...(input.acc.imageRecordIds && {
+      imageRecordIds: input.acc.imageRecordIds,
+    }),
     ...(input.acc.sendRecordIds === null
       ? {}
       : { sendRecordIds: input.acc.sendRecordIds }),
@@ -6257,6 +6270,7 @@ function buildAssistantSegments(
           ? {
               ...segment,
               assistantImageContext: {
+                sourceBlockId: block.blockId,
                 epicId: imageProjection.epicId,
                 chatId: imageProjection.chatId,
                 resolutions,

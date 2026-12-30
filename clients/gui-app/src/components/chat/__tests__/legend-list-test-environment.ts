@@ -37,6 +37,8 @@ const BROWSER_FRAME_MS = 16;
 let scrollContainerScrollHeightOverridePx: number | null = null;
 // Uniform rows have no internal layout unless the scene supplies one.
 let dayHeadingHeightPx = 0;
+/** null: the dock measures the whole viewport, as any other element does. */
+let composerDockHeightPx: number | null = null;
 let messageRowHeightOverrides = new Map<string, number>();
 let syntheticScrollEventsEnabled = true;
 let legendListTestClockInstalled = false;
@@ -86,6 +88,19 @@ export function setLegendListDayHeadingHeight(heightPx: number): void {
   dayHeadingHeightPx = heightPx;
   onTestFinished(() => {
     dayHeadingHeightPx = 0;
+  });
+}
+
+/**
+ * The composer's dock lies over the end of the list, which keeps that much
+ * room below its last row. By default it is measured at the viewport, so it
+ * covers the whole list. Call this in a test that needs rows to be on screen
+ * above it.
+ */
+export function setLegendListComposerDockHeight(heightPx: number): void {
+  composerDockHeightPx = heightPx;
+  onTestFinished(() => {
+    composerDockHeightPx = null;
   });
 }
 
@@ -220,6 +235,12 @@ function heightFor(element: HTMLElement): number {
   }
   if (isEmptyBlock(element)) {
     return 0;
+  }
+  if (
+    composerDockHeightPx !== null &&
+    element.hasAttribute("data-chat-lower-surfaces-overlay")
+  ) {
+    return composerDockHeightPx;
   }
   return viewport.height;
 }

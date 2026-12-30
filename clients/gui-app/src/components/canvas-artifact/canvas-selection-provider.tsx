@@ -20,10 +20,7 @@ import {
   noteServedRevision,
   showBoardFiles,
 } from "@/lib/comments/board-file-order";
-import {
-  awaitsOpenedThread,
-  watchReader,
-} from "@/lib/comments/comment-editor-registry";
+import { openingIn, watchReader } from "@/lib/comments/comment-editor-registry";
 import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import { fullscreenSurface } from "@/lib/sandbox/overlay-owner";
@@ -327,10 +324,12 @@ export function CanvasSelectionProvider(
     const commented = commentedElement(draft, { artifactId, registry });
     if (commented === null || !boardOutlineShown(registry, commented.boardPath))
       return;
-    // In comment mode a thread's page selects its element.
+    // Its page is about to outline the element of what the reader opened: of an
+    // attached comment in any mode, of a thread in comment mode.
+    const opening = openingIn({ epicId, tileInstanceId });
     if (
-      registry.view?.commenting === true &&
-      awaitsOpenedThread({ epicId, tileInstanceId })
+      opening === "attached" ||
+      (opening === "thread" && registry.view?.commenting === true)
     )
       return;
     const { selection, pendingPick, selectCommented } =

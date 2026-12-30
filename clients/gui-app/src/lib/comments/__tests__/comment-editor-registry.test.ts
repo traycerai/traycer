@@ -10,10 +10,20 @@ import {
   ThreadAnchor,
 } from "@/editor-core";
 import {
+  attachedElement,
+  canvasElement,
+} from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
+import {
+  awaitedAttachedComment,
   clearCommentEditorRegistryForTests,
   countTurn,
+  finishAttachedComment,
+  isStillAt,
+  requestAttachedCommentReveal,
   requestCommentThreadAnchorReveal,
   registerCommentEditor,
+  type AttachedBoardReveal,
+  type AttachedCommentPlace,
   watchReader,
 } from "@/lib/comments/comment-editor-registry";
 import { textSelection } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
@@ -189,6 +199,7 @@ afterEach(() => {
   clearCommentEditorRegistryForTests();
   resetNestedFocusNavigationIntentsForTests();
   useCommentThreadsStore.setState({ activeByEpicId: {} });
+  useCanvasSelectionStore.getState().clear();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
   editors.splice(0).forEach((editor) => editor.destroy());
   documents.splice(0).forEach(({ doc, awareness }) => {
@@ -752,4 +763,251 @@ describe("watchReader", () => {
 
     expect(hasActed()).toBe(acted);
   });
+});
+
+describe("requestAttachedCommentReveal", () => {
+  const ON_ELEMENT: AttachedCommentPlace = {
+    boardPath: "about.html",
+    element: attachedElement({}),
+    servedSha256: null,
+  };
+  const ON_BOARD: AttachedCommentPlace = {
+    boardPath: "about.html",
+    element: null,
+    servedSha256: null,
+  };
+  const ARTIFACT_PLACE = { epicId: EPIC, artifactId: ARTIFACT };
+
+  /** A surface that answers `answer`, and the places it was asked to show. */
+  function attachedSurface(
+    tileInstanceId: string,
+    isOnScreen: boolean,
+    answer: AttachedBoardReveal,
+  ) {
+    const revealAttached = vi.fn<
+      (place: AttachedCommentPlace) => AttachedBoardReveal
+    >(() => answer);
+    const unregister = registerCommentEditor({
+      ...ARTIFACT_PLACE,
+      tileInstanceId,
+      isActive: true,
+      isOnScreen,
+      reveal: () => false,
+      revealAttached,
+    });
+    return { revealAttached, unregister };
+  }
+
+  const awaitedInA = () => awaitedAttachedComment(ARTIFACT_PLACE, "A");
+
+  it("asks only the named tile's surface once it is on screen, until it no longer waits", () => {
+    requestAttachedCommentReveal(PLACE, ON_ELEMENT);
+
+    const other = attachedSurface("B", true, "shown");
+    const hidden = attachedSurface("A", false, "shown");
+    expect(other.revealAttached).not.toHaveBeenCalled();
+    expect(hidden.revealAttached).not.toHaveBeenCalled();
+    hidden.unregister();
+
+    const waiting = attachedSurface("A", true, "waits");
+    expect(waiting.revealAttached).toHaveBeenCalledExactlyOnceWith(ON_ELEMENT);
+    waiting.unregister();
+    const gone = attachedSurface("A", true, "gone");
+    expect(gone.revealAttached).toHaveBeenCalledExactlyOnceWith(ON_ELEMENT);
+    gone.unregister();
+
+    expect(
+      attachedSurface("A", true, "shown").revealAttached,
+    ).not.toHaveBeenCalled();
+    expect(awaitedInA()).toBeNull();
+  });
+
+  it("gives the element's place to that tile alone, from the board being shown until it is done", () => {
+    requestAttachedCommentReveal(PLACE, ON_ELEMENT);
+    expect(awaitedInA()).toBeNull();
+
+    attachedSurface("A", true, "shown").unregister();
+
+    const awaited = awaitedInA();
+    expect(awaited?.place).toEqual(ON_ELEMENT);
+    expect(awaitedAttachedComment(ARTIFACT_PLACE, "B")).toBeNull();
+    // The board is in view by now, and is not brought there a second time.
+    expect(
+      attachedSurface("A", true, "shown").revealAttached,
+    ).not.toHaveBeenCalled();
+    if (awaited === null) throw new Error("no awaited comment");
+
+    expect(finishAttachedComment(awaited)).toBe(true);
+    expect(awaitedInA()).toBeNull();
+  });
+
+  it("is over once the board is shown, for a comment on the board as a whole", () => {
+    requestAttachedCommentReveal(PLACE, ON_BOARD);
+    attachedSurface("A", true, "shown").unregister();
+
+    expect(awaitedInA()).toBeNull();
+    expect(
+      attachedSurface("A", true, "shown").revealAttached,
+    ).not.toHaveBeenCalled();
+  });
+
+  it("ends when the person chooses another tile before the board is shown", () => {
+    requestAttachedCommentReveal(PLACE, ON_ELEMENT);
+
+    personChoosesTile(EPIC, VIEW, "B");
+    personChoosesTile(EPIC, VIEW, "A");
+
+    expect(
+      attachedSurface("A", true, "shown").revealAttached,
+    ).not.toHaveBeenCalled();
+    expect(awaitedInA()).toBeNull();
+  });
+
+  it("ends when the person chooses another tile while the element is awaited", () => {
+    requestAttachedCommentReveal(PLACE, ON_ELEMENT);
+    attachedSurface("A", true, "shown").unregister();
+    expect(awaitedInA()?.place).toEqual(ON_ELEMENT);
+
+    personChoosesTile(EPIC, VIEW, "B");
+    personChoosesTile(EPIC, VIEW, "A");
+
+    expect(awaitedInA()).toBeNull();
+    expect(
+      attachedSurface("A", true, "shown").revealAttached,
+    ).not.toHaveBeenCalled();
+  });
+
+  it("ends when the phone's second side it is shown on is closed while the element is awaited", () => {
+    const { setMobileSecondaryTile } = useEpicCanvasStore.getState();
+    setMobileSecondaryTile(VIEW, { instanceId: "B", transient: false });
+    requestAttachedCommentReveal({ ...PLACE, tileInstanceId: "B" }, ON_ELEMENT);
+    attachedSurface("B", true, "shown").unregister();
+    const awaitedInB = () => awaitedAttachedComment(ARTIFACT_PLACE, "B");
+    expect(awaitedInB()?.place).toEqual(ON_ELEMENT);
+
+    setMobileSecondaryTile(VIEW, null);
+
+    expect(awaitedInB()).toBeNull();
+  });
+
+  function personPicksOnACanvas(): void {
+    const owner = Symbol("press");
+    const { beginPick, completePick } = useCanvasSelectionStore.getState();
+    completePick(owner, beginPick(owner, ARTIFACT, ON_ELEMENT.boardPath), {
+      artifactId: ARTIFACT,
+      boardPath: ON_ELEMENT.boardPath,
+      page: null,
+      servedSha256: "sha-served",
+      element: canvasElement({}),
+      textRange: null,
+    });
+  }
+
+  it.each<{
+    readonly when: string;
+    readonly answer: AttachedBoardReveal;
+    readonly awaited: AttachedCommentPlace | null;
+  }>([
+    { when: "before the board is shown", answer: "waits", awaited: null },
+    {
+      when: "while the element is awaited",
+      answer: "shown",
+      awaited: ON_ELEMENT,
+    },
+  ])(
+    "ends when the person picks something on a canvas $when",
+    ({ answer, awaited }) => {
+      requestAttachedCommentReveal(PLACE, ON_ELEMENT);
+      attachedSurface("A", true, answer).unregister();
+      expect(awaitedInA()?.place ?? null).toEqual(awaited);
+
+      personPicksOnACanvas();
+
+      expect(awaitedInA()).toBeNull();
+      expect(
+        attachedSurface("A", true, "shown").revealAttached,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
+  it("closes the open thread, and ends when a thread is opened afterwards", () => {
+    activate("thread-a");
+
+    requestAttachedCommentReveal(PLACE, ON_ELEMENT);
+
+    expect(useCommentThreadsStore.getState().activeByEpicId[EPIC]).toBeFalsy();
+    attachedSurface("A", true, "shown").unregister();
+    expect(awaitedInA()?.place).toEqual(ON_ELEMENT);
+
+    activate("thread-b");
+
+    expect(awaitedInA()).toBeNull();
+  });
+
+  it("shows the same place again when asked again, and ending the earlier request leaves the later one", () => {
+    const surface = attachedSurface("A", true, "shown");
+    requestAttachedCommentReveal(PLACE, ON_ELEMENT);
+    const earlier = awaitedInA();
+    if (earlier === null) throw new Error("no awaited comment");
+
+    requestAttachedCommentReveal(PLACE, ON_ELEMENT);
+
+    expect(surface.revealAttached).toHaveBeenCalledTimes(2);
+    expect(finishAttachedComment(earlier)).toBe(false);
+    expect(awaitedInA()?.place).toEqual(ON_ELEMENT);
+  });
+
+  it.each<{
+    readonly later: string;
+    readonly request: () => void;
+    readonly isStillThere: boolean;
+  }>([
+    {
+      later: "another attached comment",
+      request: () => requestAttachedCommentReveal(PLACE, ON_BOARD),
+      isStillThere: false,
+    },
+    {
+      later: "an attached comment outside every tile",
+      request: () =>
+        requestAttachedCommentReveal(
+          { ...PLACE, tileInstanceId: null },
+          ON_ELEMENT,
+        ),
+      isStillThere: false,
+    },
+    {
+      later: "a thread that was closed again",
+      request: () => {
+        activate("thread-a");
+        requestCommentThreadAnchorReveal(PLACE, "thread-a");
+        activate(null);
+      },
+      isStillThere: false,
+    },
+    {
+      later: "an attached comment of another task",
+      request: () =>
+        requestAttachedCommentReveal(
+          { ...PLACE, epicId: "epic-b" },
+          ON_ELEMENT,
+        ),
+      isStillThere: true,
+    },
+  ])(
+    "counts the person as still at an earlier one after $later: $isStillThere",
+    ({ request, isStillThere }) => {
+      requestAttachedCommentReveal(PLACE, ON_ELEMENT);
+      attachedSurface("A", true, "shown").unregister();
+      const earlier = awaitedInA();
+      if (earlier === null) throw new Error("no awaited comment");
+      // Its element is being brought into view, so it no longer waits.
+      finishAttachedComment(earlier);
+      expect(isStillAt(earlier)).toBe(true);
+
+      request();
+
+      expect(isStillAt(earlier)).toBe(isStillThere);
+    },
+  );
 });
