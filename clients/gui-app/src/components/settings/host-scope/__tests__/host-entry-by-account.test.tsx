@@ -226,19 +226,9 @@ describe("a computer opened by name, placed by the account", () => {
     },
   );
 
-  it.each([
-    { news: "its machine answers", arrive: machineAnswers },
-    {
-      news: "the account's next list has heard",
-      arrive: (harness: TeamPageHarness) => {
-        account.personalMembers = [{ ...LISTED[0], hasLocalRow: true }];
-        return readHostListsAgain(harness);
-      },
-    },
-  ])(
-    "takes a computer that has just moved back to its own settings off Personal once $news",
-    async ({ arrive }) => {
-      // The account still answers as before the move.
+  it.each(["machine", "account"] as const)(
+    "keeps Personal's choice but stops showing it as vanished when Studio confirms Local (%s answers first)",
+    async (first) => {
       account.personalMembers = LISTED;
       machine.settings = "local";
       machine.holdStatus = deferred();
@@ -246,9 +236,17 @@ describe("a computer opened by name, placed by the account", () => {
       openComputer();
       await opensOn(PERSONAL);
 
-      await arrive(harness);
-
-      await leavesPersonal();
+      if (first === "account") {
+        account.personalMembers = [{ ...LISTED[0], hasLocalRow: true }];
+        await readHostListsAgain(harness);
+        await leavesPersonal();
+      }
+      await machineAnswers();
+      await screen.findByText("Still local");
+      expect(screen.queryByTestId("host-scope-vanished")).toBeNull();
+      expect(
+        useSettingsHostScopeStore.getState().hostByEnvironment.personal?.hostId,
+      ).toBe(SUBJECT_HOST);
     },
   );
 });
