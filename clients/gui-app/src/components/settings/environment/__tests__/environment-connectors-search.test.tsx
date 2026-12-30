@@ -88,7 +88,7 @@ function serviceWithWorkspace(
 }
 
 describe("a service closed to new connections", () => {
-  const closed = ["figma", "intercom", "circleci", "dropbox", "pagerduty"];
+  const closed = ["figma", "intercom", "circleci", "pagerduty"];
   const page = async (standing: "absent" | "unfinished" | "connected") => {
     const added = standing !== "absent";
     const connected = standing === "connected";

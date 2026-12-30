@@ -48,8 +48,18 @@ describe("connector catalogue provider mapping", () => {
       CONNECTOR_CATALOGUE.filter(({ id }) => !connectorOffered(id))
         .map(({ id }) => id)
         .sort(),
-    ).toEqual(["circleci", "dropbox", "figma", "intercom", "pagerduty"]);
+    ).toEqual(["circleci", "figma", "intercom", "pagerduty"]);
     expect(connectorCatalogueProvider("pagerduty")).toBe("pagerduty");
+  });
+
+  it("offers Dropbox with its registered OAuth client", () => {
+    expect(
+      CONNECTOR_CATALOGUE.find(({ id }) => id === "dropbox"),
+    ).toMatchObject({
+      url: "https://mcp.dropbox.com/mcp",
+      signIn: "browser_fixed_client",
+    });
+    expect(connectorOffered("dropbox")).toBe(true);
   });
 
   it("keeps Telegram, webhook and Traycer scoped to bots", () => {
