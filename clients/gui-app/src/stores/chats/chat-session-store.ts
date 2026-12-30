@@ -15769,6 +15769,7 @@ function buildChatSessionStore(
         >
       > | null,
     ): void => {
+      if (session) window = session.indexed(window);
       const deferred = deferredWindowedSnapshot;
       if (
         deferred === null ||

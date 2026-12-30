@@ -20,6 +20,8 @@ import {
   createChatSessionStore,
   type ChatSessionState,
 } from "@/stores/chats/chat-session-store";
+import { transcriptListRows } from "../transcript-list-rows";
+import { model } from "./transcript-list-rows-fixtures";
 import { transcriptIndexOf } from "@/stores/chats/transcript-window";
 import {
   noteOpeningPainted,
@@ -566,6 +568,145 @@ describe("rows further up, before the first snapshot", () => {
     if (parsed.kind !== "snapshot") throw new Error("Bad snapshot");
     return parsed;
   }
+  describe.each(["detailed", "focused"] as const)(
+    "tagged replacements in %s",
+    (view) => {
+      const first = view === "focused" ? focusedFrame(YES) : YES;
+      const fresh = userMessage("new-10", 10);
+      beforeEach(() => {
+        if (view === "focused") {
+          harness.handle.dispose();
+          harness = createHarness("focused", true);
+          stream = streamAt(harness.session, 0);
+          connect(stream);
+          emitOpeningText(stream.callbacks, first, TASK_CHATS);
+          stream.callbacks.onSkeletonChunk(
+            indexOf(ADDRESS, { ...ROWS, focused: true }),
+          );
+        }
+        look(10, 12);
+        serve();
+        paint();
+        expect(drawn()).toEqual(["message-10", "message-11", ...TEXT]);
+      });
+      function replace(shrink: boolean, delayed: boolean, move: boolean) {
+        const frame = taggedOpening(first, false);
+        const epoch = shrink ? 2 : 1;
+        const skeleton = ROWS.skeleton.slice(0, shrink ? 12 : 40);
+        skeleton[10] = { ...skeleton[10], rowId: "new-10" };
+        if (move) [skeleton[11], skeleton[12]] = [skeleton[12], skeleton[11]];
+        const replacement = {
+          ...group(10),
+          turnId: "m/new-10",
+          order: [
+            { kind: "message" as const, id: "new-10", tag: "tag-new-10" },
+          ],
+          placement: {
+            ...group(10).placement,
+            epoch,
+            rows: [
+              { rowId: "new-10", ordinal: 10, hidden: false, context: {} },
+            ],
+          },
+        };
+        const run = {
+          fromOrdinal: 10,
+          rowIds: ["new-10"],
+          messages: [fresh],
+          events: [],
+          recordTags: tags(["new-10"]),
+        };
+        const parsed = openChatSubscribeWindowedServerFrameSchemaV183.parse({
+          ...frame,
+          snapshot: {
+            ...frame.snapshot,
+            transcriptEpoch: epoch,
+            rowCount: skeleton.length,
+            turns: [
+              replacement,
+              ...(shrink
+                ? [
+                    {
+                      ...group(11),
+                      placement: { ...group(11).placement, epoch },
+                    },
+                  ]
+                : frame.snapshot.turns),
+            ],
+            tail: shrink
+              ? {
+                  ...run,
+                  rowIds: ["new-10", "message-11"],
+                  messages: [fresh, ROWS.messages[11]],
+                  recordTags: tags(["new-10", "message-11"]),
+                }
+              : frame.snapshot.tail,
+            openingRows: shrink || delayed ? undefined : [run],
+            indexSuffix: {
+              base: null,
+              indexRevision: 40,
+              fromOrdinal: 10,
+              entries: skeleton.slice(10),
+            },
+          },
+        });
+        const live = stream.callbacks.onRecordFrame;
+        if (!live || parsed.kind !== "snapshot")
+          throw new Error("Missing live snapshot");
+        const shown = () =>
+          transcriptListRows({
+            window: session().transcriptWindow,
+            rendered: session().messages.map((m) => ({
+              ...model(m.messageId),
+              role: "user" as const,
+            })),
+            splitLongTurns: true,
+            oldHistory: null,
+          })
+            .filter((row) => row.kind === "hydrated")
+            .map((row) => row.key);
+        live(parsed);
+        const expected = ["new-10", "message-11", ...(shrink ? [] : TEXT)];
+        const held = delayed ? ["message-10", "message-11", ...TEXT] : expected;
+        expect(shown()).toEqual(held);
+        expect(session().messages.map((m) => m.messageId)).toEqual(held);
+        expect(
+          session().transcriptWindow.turnLayout?.rows.find(
+            (r) => r.rowId === "message-11",
+          )?.ordinal,
+        ).toBe(move ? 12 : 11);
+        const full = indexOf(ADDRESS, {
+          ...ROWS,
+          skeleton,
+          epoch,
+          focused: view === "focused",
+        });
+        const chunk = { ...full.chunk, recordIndexRevision: 40 };
+        stream.callbacks.onSkeletonChunk({ ...full, chunk });
+        expect(shown()).toEqual(held);
+        if (delayed)
+          live({
+            ...ADDRESS,
+            kind: "turn",
+            hasBinaryPayload: false,
+            turns: [replacement],
+            answer: null,
+            bodies: {
+              messages: [fresh],
+              events: [],
+              recordTags: tags(["new-10"]),
+            },
+          });
+        expect(shown()).toEqual(expected);
+      }
+      it("replaces a covered opening row next to a moved neighbour", () =>
+        replace(false, false, true));
+      it("retains the old body until the covered replacement arrives", () =>
+        replace(false, true, false));
+      it("drops out-of-range rows when a shorter tail takes their place", () =>
+        replace(true, false, false));
+    },
+  );
   function pool() {
     const sessionStreams = fakeStreams(true, 82);
     harness.handle.dispose();

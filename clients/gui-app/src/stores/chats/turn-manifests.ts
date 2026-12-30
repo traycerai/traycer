@@ -86,6 +86,22 @@ class Target implements TurnTarget {
     return this.slot(key)?.entry;
   }
 
+  withoutRows(ids: ReadonlySet<string>): Target {
+    const placement = this.structure.placement;
+    return new Target(
+      {
+        ...this.structure,
+        placement: {
+          ...placement,
+          rows: placement.rows.filter((row) => !ids.has(row.rowId)),
+        },
+      },
+      this.indices,
+      this.slots,
+      this.missingCount,
+    );
+  }
+
   withSlot(slot: Slot): Target {
     const index = this.indices.get(keyOf(slot.ref));
     if (index === undefined || !this.slots)
@@ -231,13 +247,20 @@ function* blockKeys({ record }: TaggedLedgerEntry): Iterable<string> {
     for (const block of record.blocks) yield block.type + ":" + block.blockId;
 }
 
+type IndexPosition = Pick<TurnManifest["placement"], "epoch" | "indexRevision">;
+
+export function precedesIndex(a: IndexPosition, b: IndexPosition): boolean {
+  return (
+    a.epoch < b.epoch ||
+    (a.epoch === b.epoch && a.indexRevision < b.indexRevision)
+  );
+}
+
 /** One FIFO in one effective chat/view. All state here is local to the fold.
  * Reconnect preserves the last picture. A different scope starts a new fold. */
 export function createTurnReducer(): TurnReducer {
   let clock = 0;
-  let position:
-    | Pick<TurnManifest["placement"], "epoch" | "indexRevision">
-    | undefined;
+  let position: IndexPosition | undefined;
   const targets = new Map<string, Target>();
   const published = new Map<string, Target>();
   const frozen = new Set<string>();
@@ -389,12 +412,7 @@ export function createTurnReducer(): TurnReducer {
   function admit(turns: TurnManifest[]) {
     if (!turns.length) return true;
     const { epoch, indexRevision } = turns[0].placement;
-    if (
-      position &&
-      (epoch < position.epoch ||
-        (epoch === position.epoch && indexRevision < position.indexRevision))
-    )
-      return false;
+    if (position && precedesIndex(turns[0].placement, position)) return false;
     if (
       turns.some(
         ({ placement: p }) =>
@@ -587,6 +605,38 @@ export function createTurnReducer(): TurnReducer {
     for (const id of ids) touched.delete(id);
   }
 
+  function prune(
+    { epoch, indexRevision, absent }: Extract<TurnInput, { kind: "prune" }>,
+    touched: Set<string>,
+  ) {
+    if (!position || precedesIndex(position, { epoch, indexRevision }))
+      position = { epoch, indexRevision };
+    const expired: string[] = [];
+    for (const [id, rows] of absent) {
+      const held = published.get(id);
+      if (!held) continue;
+      const remaining = held.withoutRows(rows);
+      if (
+        !remaining.manifest.placement.rows.some((row) => row.ordinal !== null)
+      ) {
+        expired.push(id);
+        continue;
+      }
+      // Slices share bodies. Remove only the missing placements when a
+      // surviving slice still needs the same records.
+      published.set(id, remaining);
+      const target = targets.get(id);
+      if (target)
+        targets.set(id, target === held ? remaining : target.withoutRows(rows));
+      for (const row of rows) {
+        drawnOwners.delete("row:" + row);
+        if (targetOwners.get("row:" + row) === id)
+          targetOwners.delete("row:" + row);
+      }
+    }
+    evict(expired, touched);
+  }
+
   function nextSnapshot(
     change: Pick<TurnPublication, "changed" | "stagedChange">,
   ) {
@@ -611,6 +661,9 @@ export function createTurnReducer(): TurnReducer {
     switch (input.kind) {
       case "reconnect":
         reconnect();
+        break;
+      case "prune":
+        prune(input, touched);
         break;
       case "evict":
         evict(input.turnIds, touched);

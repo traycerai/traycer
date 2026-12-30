@@ -9551,6 +9551,60 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
     expect(row.turnMessageIds).toEqual(["record-first", "record-second"]);
   });
 
+  function pictureAndSend(hash: string) {
+    const tool = toolBlock("same", 2001, {});
+    if (tool.type !== "tool_call") throw new Error("Missing tool");
+    const images = [
+      {
+        attachmentHash: hash,
+        mediaType: "image/png" as const,
+        byteLength: 150,
+        width: 96,
+        height: 48,
+        filePath: null,
+        alt: "chart",
+        revisedPrompt: null,
+      },
+    ];
+    const first = record("chart", 2000, [
+      { ...tool, toolName: "image_generation", imageResults: images },
+    ]);
+    const second = record("send", 2400, [
+      toolBlock("same", 2401, { to: COURIER_PERSON_RECIPIENT }),
+    ]);
+    return { first, second, images };
+  }
+
+  it("keeps a changed picture on its own record in a published turn", () => {
+    const before = pictureAndSend("a".repeat(64));
+    const next = pictureAndSend("b".repeat(64));
+    const driver = renderRenderedMessages({
+      recordView: "detailed",
+      messages: [before.first, before.second],
+      activeTurn: { ...RUNNING_ACTIVE_TURN, turnId: "turn-1" },
+      runStatus: "running",
+    });
+    const row = () => driver.result.current[0];
+    expect(row().imageRecordIds?.get(before.images)).toBe("chart");
+    driver.patch({
+      messages: [next.first, before.second],
+      messageUpdate: { turnId: "turn-1", rest: {}, indices: [0, 1] },
+    });
+    expect(row().imageRecordIds?.get(next.images)).toBe("chart");
+    expect(row().imageRecordIds?.has(before.images)).toBe(false);
+    expect(row().persistentMessageId).toBe("send");
+  });
+
+  it("keeps the image owner separate from a later reaction target with the same id", () => {
+    const { first, second, images } = pictureAndSend("a".repeat(64));
+    const { result } = renderRenderedMessages({ messages: [first, second] });
+    const row = result.current[0];
+    expect(row.imageRecordIds?.get(images)).toBe("chart");
+    expect(row.sendRecordIds?.get("same") ?? row.persistentMessageId).toBe(
+      "send",
+    );
+  });
+
   it("maps a send in each of three records to its own record", () => {
     const records = [
       record("record-1", 2000, [

@@ -5,6 +5,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { SegmentEndState } from "@/stores/composer/chat-store";
 import { useChatAttachmentBlobSrc } from "@/lib/attachments/use-attachment-blob-src";
+import { ToolPictures } from "./chat-picture";
 import { CHAT_IMAGE_MAX_EDGE } from "./chat-image-size";
 import { AttachmentImageFailure } from "./attachment-image";
 import { useSanitizedSvg } from "./use-sanitized-svg";
@@ -48,7 +49,14 @@ export function ImageGenerationCard(
     endState: props.endState,
     stopped: props.stopped,
   });
-  const resultKeyCounts = new Map<string, number>();
+  const cell = (result: ImageGenerationResult | null) => (
+    <GenerationCell
+      result={result}
+      status={status}
+      prompt={result?.revisedPrompt ?? presentation.prompt}
+      fallbackAspectRatio={presentation.aspectRatio}
+    />
+  );
 
   return (
     <section
@@ -57,21 +65,12 @@ export function ImageGenerationCard(
       className="w-full max-w-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
       aria-label="Image generation"
     >
-      {(props.imageResults.length === 0 ? [null] : props.imageResults).map(
-        (result) => {
-          const baseKey = `${props.id}-${result?.attachmentHash ?? "pending"}`;
-          const occurrence = resultKeyCounts.get(baseKey) ?? 0;
-          resultKeyCounts.set(baseKey, occurrence + 1);
-          return (
-            <GenerationCell
-              key={`${baseKey}-${occurrence}`}
-              result={result}
-              status={status}
-              prompt={result?.revisedPrompt ?? presentation.prompt}
-              fallbackAspectRatio={presentation.aspectRatio}
-            />
-          );
-        },
+      {props.imageResults.length === 0 ? (
+        cell(null)
+      ) : (
+        <ToolPictures id={props.id} results={props.imageResults}>
+          {cell}
+        </ToolPictures>
       )}
     </section>
   );

@@ -229,6 +229,7 @@ interface TurnLayout {
   readonly epoch: number;
   readonly generation: number | undefined;
   readonly unchecked: ReadonlySet<string>;
+  readonly preview: ReadonlySet<string>;
   readonly rows: readonly PublishedRow[];
   readonly messageOwners: ReadonlyMap<string, string>;
   readonly eventOwners: ReadonlyMap<string, string>;
@@ -246,13 +247,24 @@ interface TurnLayout {
 function indexedOrdinal(window: TranscriptWindow, rowId: string) {
   const ordinal = skeletonOrdinalByRowId(window.skeleton).get(rowId);
   if (
-    ordinal === undefined ||
-    ordinal < (window.recordParts?.at(-1)?.from ?? 0)
+    ordinal !== undefined &&
+    ordinal >= (window.recordParts?.at(-1)?.from ?? 0) &&
+    (window.skeletonComplete || ordinal < window.skeletonStreamCoveredThrough)
+  )
+    return ordinal;
+  // A tagged suffix proves the named positions even before the prefix
+  // reaches them. Never accept the older, carried part of that same array.
+  if (
+    window.skeletonComplete ||
+    window.recordParts?.length ||
+    window.openingSuffixFrom === undefined
   )
     return null;
-  return window.skeletonComplete ||
-    ordinal < window.skeletonStreamCoveredThrough
-    ? ordinal
+  const tail = skeletonOrdinalByRowId(window.carriedSkeleton).get(rowId);
+  return tail !== undefined &&
+    tail >= window.openingSuffixFrom &&
+    tail >= window.skeletonStreamCoveredThrough
+    ? tail
     : null;
 }
 
@@ -295,12 +307,17 @@ function placementRevisions(
   const prior = window.turnLayout;
   const epoch = placementEpoch(window, publication);
   const unchecked = new Set<string>();
+  const preview = new Set<string>();
   const revisions = new Map<string, number>();
   const index = window.epoch === epoch ? placementRevision(window) : null;
   let newest = index ?? -1;
   for (const [id, { manifest }] of publication.published) {
     const { placement } = manifest;
-    if (
+    // A cached opening has no certified coordinates on this subscription.
+    if (manifest.order[0]?.tag === "") {
+      preview.add(id);
+      unchecked.add(id);
+    } else if (
       prior &&
       (prior.generation !== window.recordGeneration ||
         (prior.unchecked.has(id) &&
@@ -312,14 +329,12 @@ function placementRevisions(
       newest = Math.max(newest, placement.indexRevision);
     }
   }
-  return { epoch, revisions, unchecked, newest, index };
+  return { epoch, revisions, unchecked, newest, index, preview };
 }
 
 function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
-  const { epoch, revisions, unchecked, newest, index } = placementRevisions(
-    window,
-    publication,
-  );
+  const { epoch, revisions, unchecked, newest, index, preview } =
+    placementRevisions(window, publication);
   const rows: PublishedRow[] = [];
   const waiting = new Map<string, PublishedRow>();
   for (const [turnId, { manifest }] of publication.published) {
@@ -329,8 +344,15 @@ function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
       const indexed = index === newest ? indexedOrdinal(window, rowId) : null;
       const ordinal =
         indexed ?? (revisions.get(turnId) === newest ? row.ordinal : null);
-      const seat = { turnId, rowId, hidden, ordinal, at: ordinal ?? 0 };
-      if (ordinal === null) waiting.set(rowId, seat);
+      const provisional = preview.has(turnId);
+      const seat = {
+        turnId,
+        rowId,
+        hidden,
+        ordinal,
+        at: ordinal ?? (provisional ? row.ordinal : 0),
+      };
+      if (ordinal === null && !provisional) waiting.set(rowId, seat);
       else rows.push(seat);
     }
   }
@@ -340,7 +362,13 @@ function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
     (a, b) =>
       a.at - b.at || Number(a.ordinal !== null) - Number(b.ordinal !== null),
   );
-  return { rows, epoch, unchecked, generation: window.recordGeneration };
+  return {
+    rows,
+    epoch,
+    unchecked,
+    preview,
+    generation: window.recordGeneration,
+  };
 }
 
 // Each retained run follows its preceding row. Only a split extends that
@@ -500,7 +528,7 @@ function seatTurnPublication(
     eventOwners,
   };
   return {
-    ...window,
+    ...clearPublishedDenials(window, rows),
     turns,
     turnLayout,
     messageUpdate: undefined,
@@ -2434,6 +2462,42 @@ function withUnavailableRows(
   }
   return fenceRetainedAssistantSiblings(
     withUnavailableDeclarations(window, declarations),
+  );
+}
+
+// A turn can still have a frozen picture while its replacement is denied.
+// Never cover a painted row, even when the range and turn arrive out of order.
+function clearPublishedDenials(
+  window: TranscriptWindow,
+  rows: readonly PublishedRow[],
+): TranscriptWindow {
+  if (!window.unavailableRowIds.length) return window;
+  const shown = new Set(rows.map((row) => row.rowId));
+  const occupied = new Set(rows.map((row) => row.ordinal));
+  return retainUnavailableRows(
+    window,
+    window.unavailableRowOrdinals.flatMap((ordinal, i) =>
+      occupied.has(ordinal) || shown.has(window.unavailableRowIds[i])
+        ? []
+        : [i],
+    ),
+  );
+}
+
+export function withUnavailableTurnRows(
+  window: TranscriptWindow,
+  rows: readonly Pick<PublishedRow, "ordinal" | "rowId" | "hidden">[],
+): TranscriptWindow {
+  const declarations = new Map<number, UnavailableDeclaration>();
+  for (const { ordinal, rowId, hidden } of rows) {
+    if (hidden || ordinal === null || ordinal >= window.rowCount) continue;
+    const named = window.skeleton[ordinal];
+    if (named && named.rowId !== rowId) continue;
+    declarations.set(ordinal, { rowId, proofWithheld: false });
+  }
+  return clearPublishedDenials(
+    withUnavailableDeclarations(window, declarations),
+    window.turnLayout?.rows ?? [],
   );
 }
 
@@ -4762,7 +4826,10 @@ function primeIndexTail(
     return {
       ...boundedBase,
       carriedSkeleton: display,
-      openingSuffixFrom: hasActivity ? suffix.fromOrdinal : undefined,
+      openingSuffixFrom:
+        hasActivity || input.recordIndexRevision !== undefined
+          ? suffix.fromOrdinal
+          : undefined,
       indexRevision: suffix.indexRevision,
       indexRevisionRebuilding: false,
     };
