@@ -8,11 +8,13 @@ Download the Traycer Desktop app for your operating system. Links always point t
 
 | Platform                  | Download                                                                                                                  | Notes                                            |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
-| **macOS** (Apple Silicon) | [Download .dmg](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-macos-arm64.dmg)            | For M-series Macs (M1/M2/M3/M4).                 |
+| **macOS** (Apple Silicon) | [Download .dmg](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-macos-arm64.dmg)            | For Macs with an M-series chip.                  |
 | **macOS** (Intel)         | [Download .dmg](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-macos-x64.dmg)              | For Intel-based Macs.                            |
-| **Linux** (AppImage)      | [Download .AppImage](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.AppImage) | Portable; `chmod +x` then run.                   |
-| **Linux** (Debian/Ubuntu) | [Download .deb](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-amd64.deb)            | `sudo apt install ./traycer-desktop-linux-amd64.deb` |
-| **Linux** (Fedora/RHEL)   | [Download .rpm](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.rpm)           | `sudo dnf install ./traycer-desktop-linux-x86_64.rpm` |
+| **Linux x64** (AppImage)  | [Download .AppImage](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.AppImage) | Portable; needs [FUSE 2](#linux-appimage).       |
+| **Linux x64** (Debian/Ubuntu) | [Download .deb](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-amd64.deb)            | `sudo apt install ./traycer-desktop-linux-amd64.deb` |
+| **Linux x64** (Fedora/RHEL) | [Download .rpm](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.rpm)           | `sudo dnf install ./traycer-desktop-linux-x86_64.rpm` |
+| **Linux ARM64** (AppImage) | [Download .AppImage](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-arm64.AppImage) | Portable; needs [FUSE 2](#linux-appimage). |
+| **Linux ARM64** (Debian/Ubuntu) | [Download .deb](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-arm64.deb) | `sudo apt install ./traycer-desktop-linux-arm64.deb` |
 | **Windows** (x64)         | [Download .exe](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-windows-x64.exe)            | Native installer for 64-bit Windows.             |
 | **Windows** (x64, MSI)    | [Download .msi](https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-windows-x64.msi)            | Windows Installer package.                       |
 | **Windows** (via WSL)     | [Install via WSL](#windows-via-wsl)                                                                                       | Run the Linux desktop app through WSL with WSLg. |
@@ -22,7 +24,17 @@ All releases are published on [GitHub](https://github.com/traycerai/traycer/rele
 ## Requirements
 
 - **macOS:** macOS 13 or newer, on Apple Silicon or Intel.
-- **Windows and Linux:** 64-bit x86 only. There are no ARM64 builds for Windows or Linux.
+- **Windows:** 64-bit x86. There is no ARM64 build.
+- **Linux:** 64-bit x86 or ARM64. The `.rpm` is x86 only. The host runs as a systemd user service, so the distribution has to use systemd.
+
+### Linux AppImage
+
+The AppImage needs FUSE 2, which recent Ubuntu versions don't include. Install it with `sudo apt install libfuse2t64` on Ubuntu 24.04 or newer, or `sudo apt install libfuse2` on 22.04. Then make the file you downloaded executable and run it. For x64:
+
+```bash
+chmod +x traycer-desktop-linux-x86_64.AppImage
+./traycer-desktop-linux-x86_64.AppImage
+```
 
 ## Mobile app
 
@@ -30,8 +42,8 @@ The Traycer mobile app lets you follow and steer your Tasks from your phone. It 
 
 | Platform            | Download                                                                                      | Notes               |
 | ------------------- | --------------------------------------------------------------------------------------------- | ------------------- |
-| **iPhone and iPad** | [Download on the App Store](https://apps.apple.com/app/traycer/id6800259174)                  | Phones and tablets. |
-| **Android**         | [Get it on Google Play](https://play.google.com/store/apps/details?id=ai.traycer.app.android) | Phones and tablets. |
+| **iPhone and iPad** | [Download on the App Store](https://apps.apple.com/app/traycer/id6800259174)                  | iOS or iPadOS 17.4 or newer. |
+| **Android**         | [Get it on Google Play](https://play.google.com/store/apps/details?id=ai.traycer.app.android) | Android 8 or newer, phones and tablets. |
 
 On a tablet, the app works in portrait and landscape, and the sidebar can stay open beside the conversation.
 
@@ -75,7 +87,7 @@ wget https://github.com/traycerai/traycer/releases/latest/download/traycer-deskt
 sudo dnf install ./traycer-desktop-linux-x86_64.rpm
 ```
 
-**Other distros (portable `.AppImage`)**
+**Other distros (portable `.AppImage`, needs [FUSE 2](#linux-appimage))**
 
 ```bash
 wget https://github.com/traycerai/traycer/releases/latest/download/traycer-desktop-linux-x86_64.AppImage
@@ -99,7 +111,7 @@ On macOS you can also install the desktop app with [Homebrew](https://brew.sh):
 brew install --cask traycerai/traycer/traycer-desktop
 ```
 
-On Linux (x86_64), the same cask installs the AppImage.
+On Linux (x86_64), the same cask installs the AppImage. It needs Homebrew 5.1.12 or newer, and [FUSE 2](#linux-appimage).
 
 ## Install with Scoop on Windows
 
