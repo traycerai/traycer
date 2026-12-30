@@ -1224,6 +1224,82 @@ export function artifactDestinationLags(
   return false;
 }
 
+function cachedFolderCount(
+  level: HeldArtifactLevel,
+  path: string,
+): number | null {
+  let next = 0;
+  for (const page of level.pages) {
+    if (
+      page.revision.published !== level.revision.published ||
+      page.revision.edits !== level.revision.edits ||
+      page.refreshGeneration !== level.refreshGeneration ||
+      page.offset >= level.folderCount
+    )
+      continue;
+    for (const row of page.rows) {
+      if (row.row !== "folder") break;
+      if (row.path === path) return row.childCount;
+    }
+    if (page.offset === next) next = Math.min(level.folderCount, endOf(page));
+  }
+  return next === level.folderCount ? 0 : null;
+}
+
+function listsFoldersOf(
+  level: HeldArtifactLevel,
+  parentId: string,
+  directory: string,
+): boolean {
+  const { position } = level.key;
+  if (directory === "")
+    return position.kind === "artifact" && position.artifactId === parentId;
+  return (
+    position.kind === "folder" &&
+    position.parent.kind === "artifact" &&
+    position.parent.artifactId === parentId &&
+    position.path === directory
+  );
+}
+
+/**
+ * A folder row's count at the publication of a parent's copy. Absence is
+ * known only when that publication states all the leading folder rows or the
+ * parent itself counts zero children.
+ */
+export function artifactPageFolderCount(
+  cache: ArtifactPageCache,
+  parentId: string,
+  path: string,
+  publication: number,
+): number | null {
+  const slash = path.lastIndexOf("/");
+  const directory = slash === -1 ? "" : path.slice(0, slash);
+  for (const level of cache.levels.values()) {
+    if (
+      level.revision.published !== publication ||
+      !listsFoldersOf(level, parentId, directory)
+    )
+      continue;
+    const count = cachedFolderCount(level, path);
+    if (count !== null) return count;
+  }
+  if (slash !== -1) return null;
+  const pin = cache.ids.get(parentId);
+  if (
+    pin?.kind === "answer" &&
+    pin.revision.published === publication &&
+    pin.answer.result === "live" &&
+    pin.answer.row.childCount === 0
+  )
+    return 0;
+  return artifactPageRowSightings(cache, parentId).some(
+    (row) => row.revision.published === publication && row.childCount === 0,
+  )
+    ? 0
+    : null;
+}
+
 export function* confirmedPageArtifacts(
   cache: ArtifactPageCache,
 ): Iterable<EpicIndexArtifact> {
