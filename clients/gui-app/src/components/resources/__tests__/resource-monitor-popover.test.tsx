@@ -32,6 +32,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -885,6 +886,22 @@ function installStubFactory(): { emit: () => ResourcesStreamCallbacks } {
   return { emit: () => host };
 }
 
+async function dismissResourcesFromOutside(): Promise<void> {
+  fireEvent.pointerDown(document.body, {
+    button: 0,
+    pointerType: "mouse",
+  });
+  fireEvent.mouseDown(document.body, { button: 0 });
+  fireEvent.pointerUp(document.body, {
+    button: 0,
+    pointerType: "mouse",
+  });
+  fireEvent.click(document.body);
+  await waitFor(() => {
+    expect(screen.queryByRole("dialog", { name: "Resources" })).toBeNull();
+  });
+}
+
 function renderPopover(): void {
   render(
     <TooltipProvider>
@@ -1172,18 +1189,7 @@ describe("ResourceMonitorPopover", () => {
     );
     expect(await screen.findByText("Terminal Alpha")).not.toBeNull();
 
-    fireEvent.pointerDown(document.body, {
-      button: 0,
-      pointerType: "mouse",
-    });
-    fireEvent.mouseDown(document.body, { button: 0 });
-    fireEvent.pointerUp(document.body, {
-      button: 0,
-      pointerType: "mouse",
-    });
-    fireEvent.click(document.body);
-
-    expect(screen.queryByRole("dialog", { name: "Resources" })).toBeNull();
+    await dismissResourcesFromOutside();
 
     fireEvent.click(screen.getByRole("button", { name: "Resources" }));
     expect(
@@ -4015,19 +4021,8 @@ describe("ResourceMonitorPopover", () => {
     );
     expect(screen.getByRole("menuitemradio", { name: "CPU" })).not.toBeNull();
 
-    fireEvent.pointerDown(document.body, {
-      button: 0,
-      pointerType: "mouse",
-    });
-    fireEvent.mouseDown(document.body, { button: 0 });
-    fireEvent.pointerUp(document.body, {
-      button: 0,
-      pointerType: "mouse",
-    });
-    fireEvent.click(document.body);
-
+    await dismissResourcesFromOutside();
     expect(screen.queryByRole("menuitemradio", { name: "CPU" })).toBeNull();
-    expect(screen.queryByRole("dialog", { name: "Resources" })).toBeNull();
   });
 
   it("keeps the resources panel open when selecting a sort option", async () => {

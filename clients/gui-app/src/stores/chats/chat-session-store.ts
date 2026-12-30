@@ -3748,6 +3748,7 @@ export const HYDRATION_REQUEST_TIMEOUT_MS = 30_000;
 const VIEWPORT_READ_CONCURRENCY = 2;
 const VIEWPORT_SETTLE_MS = 100;
 const VIEWPORT_PRESSURE_SETTLE_MS = 750;
+const MAX_CACHED_PAGES_PER_TASK = 10;
 
 export interface ViewportRange extends OrdinalRange {
   /** Disjoint runs of the first screen above a collapsed tail. */
@@ -11370,6 +11371,7 @@ function buildChatSessionStore(
       keep: ReadonlySet<string>,
     ): void => {
       heldTurns.clear();
+      endCachedPages();
       clearViewportSettle();
       viewportDemandAt = 0;
       clearUpcomingRead();
@@ -12596,6 +12598,7 @@ function buildChatSessionStore(
     const readsSettled = (): boolean => {
       if (streamClient?.focusedIndexProtocolSupported?.() !== true) return true;
       const transcript = get().transcriptWindow;
+      if (cachedReadOwed) return false;
       if (visibleTranscriptRange !== null && owesPageAhead(transcript))
         return false;
       const now = performance.now();
@@ -12644,6 +12647,11 @@ function buildChatSessionStore(
         hasLiveHydrationRequests(performance.now())
       )
         return null;
+      // Planning the page spends what asked for it, so it waits as well.
+      if (cachedPages === MAX_CACHED_PAGES_PER_TASK) {
+        cachedReadOwed = true;
+        return null;
+      }
       olderReadRows = 0;
       pageAheadOwed = false;
       const start = visibleTranscriptRange.fromOrdinal;
@@ -12839,35 +12847,72 @@ function buildChatSessionStore(
     // Publication can synchronously report another viewport. Replan once
     // from the published window, after both eviction budgets have run.
     let readingCache = false;
+    // Focused draws nothing for a run of work, so each of its pages put back
+    // can bring the next gap into view in the same commit. A long run must not
+    // stay in one task: React stops a tab at the fiftieth commit in a row.
+    let cachedPages = 0;
+    let cachedReadOwed = false;
+    let cachedPagesTimer: number | undefined;
+    const endCachedPages = (): void => {
+      window.clearTimeout(cachedPagesTimer);
+      cachedPagesTimer = undefined;
+      cachedPages = 0;
+      cachedReadOwed = false;
+    };
+    const countCachedPage = (): void => {
+      cachedPages += 1;
+      const countedOn = connectionEpoch;
+      cachedPagesTimer ??= window.setTimeout(() => {
+        // On another connection, its first snapshot plans the reads.
+        const owed = cachedReadOwed && connectionEpoch === countedOn;
+        endCachedPages();
+        if (owed) requestPlannedHydration();
+      }, 0);
+    };
+    // Whether the cache holds the page: put back now, or after this task.
     const restoreCachedPage = (
       client: ChatStreamClientHandle,
-      window: TranscriptWindow,
+      transcript: TranscriptWindow,
       range: OrdinalRange,
+      tryCache: boolean,
     ): boolean => {
       const ids: string[] = [];
       for (let at = range.fromOrdinal; at < range.toOrdinal; at++) {
-        const entry = window.skeleton[at];
+        const entry = transcript.skeleton[at];
         if (entry === undefined) return false;
         ids.push(entry.rowId);
       }
       const pages = rangeRecordCache.readPages(client.heldRecordsLine(), ids);
-      const restored = reuseCachedRows(window, range, pages, writingTurnId());
-      if (restored === window) return false;
+      const restored = reuseCachedRows(
+        transcript,
+        range,
+        pages,
+        writingTurnId(),
+      );
+      if (restored === transcript) return false;
       const next = evictAroundReader(restored);
       if (
         !ids.some(
           (_, i) =>
             isOrdinalSeated(next, range.fromOrdinal + i) &&
-            !isOrdinalSeated(window, range.fromOrdinal + i),
+            !isOrdinalSeated(transcript, range.fromOrdinal + i),
         )
       )
         return false;
+      if (cachedPages === MAX_CACHED_PAGES_PER_TASK) {
+        cachedReadOwed = true;
+        return true;
+      }
+      countCachedPage();
       readingCache = true;
       try {
         publishPlacedRows(next, null);
       } finally {
         readingCache = false;
       }
+      // An ordinary hit can expose one read-ahead page. Never keep
+      // reopening a gap that eviction just made again.
+      if (tryCache) sendPlannedHydration(false);
       return true;
     };
 
@@ -12912,12 +12957,9 @@ function buildChatSessionStore(
         !cacheable ||
         !window.skeletonComplete ||
         (!plan.tryCache && !plan.speculative) ||
-        !restoreCachedPage(client, window, missing)
+        !restoreCachedPage(client, window, missing, plan.tryCache)
       )
         return missing;
-      // An ordinary hit can expose one read-ahead page. Never keep
-      // reopening a gap that eviction just made again.
-      if (plan.tryCache) sendPlannedHydration(false);
       return null;
     };
 
@@ -16177,6 +16219,7 @@ function buildChatSessionStore(
           transcriptDerived: null,
           ...emptyEventFacts(),
           liveProviderUsage: undefined,
+          transcriptReadsSettled: true,
           // The rest of the windowed line's aux state, back to its initial
           // values: nothing reads either once `transcriptDerived` is null,
           // but a LATER re-upgrade must start from the same blank state a

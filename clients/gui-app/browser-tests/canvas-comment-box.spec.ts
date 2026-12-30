@@ -36,6 +36,7 @@ import {
   wheelsDelivered,
   type Box,
   type Point,
+  waitForRepaint,
 } from "./support/fixtures.ts";
 import {
   holdAnswers,
@@ -364,6 +365,18 @@ async function listName(page: Page, top: number): Promise<void> {
       list.append(before, name, after);
       list.scrollTop = to;
     }, top);
+}
+
+/** Shows or hides the list of comments, which moves every board aside. */
+async function showSidebar(page: Page, shown: boolean): Promise<void> {
+  await page.evaluate(
+    (open) => (window as ProbeWindow).__playProbe?.showCommentsSidebar(open),
+    shown,
+  );
+  await expect(
+    page.getByRole("complementary", { name: "Comments sidebar" }),
+  ).toHaveCount(shown ? 1 : 0);
+  await waitForRepaint(page);
 }
 
 /** How far board A's name reaches out of its list, in its page's pixels. */
@@ -917,6 +930,7 @@ test.describe("the box's label", () => {
       expect(await nameOutOfList(page)).toBeGreaterThan(0);
       await waitForViewportSteady(page);
       const drawn = await boxOf(page.locator(BOARD_A_FRAME));
+      await waitForRepaint(page);
 
       await label(page).click();
 
@@ -1061,11 +1075,7 @@ test.describe("the box's label", () => {
   test("stays on the thread opened on another board before the commented board's page answered a press on the line", async ({
     page,
   }) => {
-    await pressLineWhileAHolds(page, () =>
-      page.evaluate(() =>
-        (window as ProbeWindow).__playProbe?.showCommentsSidebar(true),
-      ),
-    );
+    await pressLineWhileAHolds(page, () => showSidebar(page, true));
     await page
       .getByRole("complementary", { name: "Comments sidebar" })
       .getByRole("button", { name: /^Pin 2, / })
@@ -1616,9 +1626,7 @@ test.describe("the box's label", () => {
   }) => {
     // Full view is left on board C, over a canvas on the second page.
     await walkBothPagesInFullView(page);
-    await page.evaluate(() =>
-      (window as ProbeWindow).__playProbe?.showCommentsSidebar(true),
-    );
+    await showSidebar(page, true);
 
     // Board A's, on the first page.
     await page
@@ -1785,9 +1793,7 @@ test.describe("the box's label", () => {
     await installAnswerHold(page);
     await serveBoardsFromPage(page, NAME_BELOW_THE_FOLD);
     await loadCanvas(page, "");
-    await page.evaluate(() =>
-      (window as ProbeWindow).__playProbe?.showCommentsSidebar(true),
-    );
+    await showSidebar(page, true);
     await pickOnBoard(page, page, "A", TOKEN);
     await page.getByRole("button", { name: "Comment", exact: true }).click();
     await writeWords(page);
@@ -1827,9 +1833,7 @@ test.describe("the box's label", () => {
     page,
   }) => {
     await openCanvas(page, "?savesInBackground");
-    await page.evaluate(() =>
-      (window as ProbeWindow).__playProbe?.showCommentsSidebar(true),
-    );
+    await showSidebar(page, true);
     const sidebar = page.getByRole("complementary", {
       name: "Comments sidebar",
     });
@@ -2868,16 +2872,6 @@ test.describe("the box through a change of layout", () => {
     await page.mouse.down();
     await page.mouse.move(x + by, 800, { steps: 15 });
     await page.mouse.up();
-  }
-
-  async function showSidebar(page: Page, shown: boolean): Promise<void> {
-    await page.evaluate(
-      (open) => (window as ProbeWindow).__playProbe?.showCommentsSidebar(open),
-      shown,
-    );
-    await expect(
-      page.getByRole("complementary", { name: "Comments sidebar" }),
-    ).toHaveCount(shown ? 1 : 0);
   }
 
   for (const layout of [
