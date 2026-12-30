@@ -1180,3 +1180,48 @@ it("keeps 500 omitted settled owners proven across an epoch change and repositio
     harness.handle.dispose();
   }
 });
+
+it.each(["snapshot", "turn"])(
+  "stops retrying after a conflicting answer, accepts a fitting %s, and lets a new conflict ask again",
+  (kind) => {
+    vi.useFakeTimers();
+    const { deliver, callbacks, handle, resnapshotCount } = store();
+    try {
+      callbacks.onSkeletonChunk(indexPart(1, ["turn-1"]));
+      const before = handle.store.getState().messages[0];
+      const conflict = manifest(group("a"), {
+        ...group("b"),
+        turnId: "t/other",
+        order: [{ kind: "message", id: "y", tag: "b" }],
+      });
+      const first = opening();
+      const answer = {
+        ...first,
+        snapshot: { ...first.snapshot, turns: conflict.turns },
+      };
+      deliver(conflict);
+      expect(resnapshotCount()).toBe(1);
+      for (let i = 0; i < 4; i++) {
+        deliver(answer);
+        vi.advanceTimersByTime(30000);
+        expect(handle.store.getState().messages[0]).toBe(before);
+        expect(resnapshotCount()).toBe(1);
+      }
+      if (kind === "snapshot") deliver(first);
+      else deliver({ ...manifest(group("a")), bodies: first.snapshot.tail });
+      deliver(delta);
+      expect(handle.store.getState().messages).toMatchObject([
+        { blocks: [{ text: "hello" }] },
+      ]);
+      vi.advanceTimersByTime(30000);
+      expect(resnapshotCount()).toBe(1);
+      deliver(conflict);
+      expect(resnapshotCount()).toBe(2);
+      vi.advanceTimersByTime(30000);
+      expect(resnapshotCount()).toBe(3);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  },
+);

@@ -8168,24 +8168,35 @@ function buildChatSessionStore(
       if (frozen) publishWindowedTranscript(frozen, null);
     };
     // A malformed answer needs a new baseline before any more reads.
-    let recordRecheckEpoch: number | null = null;
+    let recordRecheck: { epoch: number; reason: "answer" | "conflict" } | null =
+      null;
     function recheckRecords() {
       resetTurnReads(false);
-      recordRecheckEpoch = get().transcriptWindow.epoch;
-      requestResnapshotOnceForEpoch(recordRecheckEpoch);
+      recordRecheck = { epoch: get().transcriptWindow.epoch, reason: "answer" };
+      requestResnapshotOnceForEpoch(recordRecheck.epoch);
     }
-    function rejectConflictingOwners() {
-      if (recordRecheckEpoch !== null) return;
+    function rejectConflictingOwners(kind: "turn" | "snapshot") {
+      if (recordRecheck) {
+        // A conflicting snapshot still answers the request. Keep its dedup
+        // entry until valid membership arrives, but stop the lost-reply timer.
+        if (kind === "snapshot") clearResnapshotRequestTimer();
+        return;
+      }
       appLogger.warn(
         "[transcript] conflicting turn owners in one delivery",
         {},
       );
-      recheckRecords();
+      // Rejection precedes the fold, so the next valid turn can still apply.
+      recordRecheck = {
+        epoch: get().transcriptWindow.epoch,
+        reason: "conflict",
+      };
+      requestResnapshotOnceForEpoch(recordRecheck.epoch);
     }
     function endRecordRecheck() {
-      if (recordRecheckEpoch === null) return;
-      recovery.releaseResnapshot(recordRecheckEpoch);
-      recordRecheckEpoch = null;
+      if (!recordRecheck) return;
+      recovery.releaseResnapshot(recordRecheck.epoch);
+      recordRecheck = null;
     }
     const applyBufferedDeltas = (): void => {
       if (session && recordBatch.length) {
@@ -10562,7 +10573,8 @@ function buildChatSessionStore(
         resnapshotRequestTimer = null;
         if (disposed || !recovery.hasOpenResnapshot(epoch)) return;
         recovery.releaseResnapshot(epoch);
-        if (recordRecheckEpoch === epoch) return recheckRecords();
+        if (recordRecheck?.epoch === epoch)
+          return requestResnapshotOnceForEpoch(epoch);
         requestPlannedHydration();
         // `requestPlannedHydration` retries only what it can SEE, and it looks
         // at the transcript: an invalidated window re-asks here, and a planned
@@ -17637,12 +17649,25 @@ function buildChatSessionStore(
       });
     }
 
+    function receiveTurn(frame: Extract<RecordStreamFrame, { kind: "turn" }>) {
+      if (!session) return;
+      flushBlockDeltasOnRecords();
+      if (conflictingTurnOwners(frame.turns))
+        return rejectConflictingOwners("turn");
+      const next = session.frame(get().transcriptWindow, frame);
+      if (!next) return recheckRecords();
+      if (recordRecheck?.reason === "conflict" && frame.turns.length)
+        endRecordRecheck();
+      publishSeatedRange(evictAroundReader(next));
+      requestPlannedHydration();
+    }
+
     function beginWindowedSnapshot(frame: ChatWindowedSnapshotFrame) {
       const { snapshot } = frame;
       const { focusedIndex } = snapshot;
       const tagged = taggedSnapshot(snapshot);
       if (tagged && conflictingTurnOwners(snapshot.turns)) {
-        rejectConflictingOwners();
+        rejectConflictingOwners("snapshot");
         return null;
       }
       if (!tagged) adoptOpeningRows(frame.snapshot);
@@ -18064,16 +18089,8 @@ function buildChatSessionStore(
               });
             lease.requestFlush();
             return;
-          case "turn": {
-            if (!session) return;
-            flushBlockDeltasOnRecords();
-            if (conflictingTurnOwners(frame.turns))
-              return rejectConflictingOwners();
-            const next = session.frame(get().transcriptWindow, frame);
-            if (!next) return recheckRecords();
-            publishSeatedRange(evictAroundReader(next));
-            requestPlannedHydration();
-          }
+          case "turn":
+            return receiveTurn(frame);
         }
       },
       onWindowedSnapshot: (frame) => {
