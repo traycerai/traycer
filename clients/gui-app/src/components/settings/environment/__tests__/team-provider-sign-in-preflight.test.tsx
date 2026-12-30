@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { PERSON_NOTICE_TEXT } from "@traycer-clients/shared/providers/profile-status";
 import {
   deferTeamProfileRecordAnswer,
   mountTeamPageThroughBoundary,
@@ -25,6 +26,65 @@ import {
   handlers,
   claudeLoginProviderRow,
 } from "./team-providers-test-support";
+
+const REFUSAL = "Only admins and editors of Acme can sign in for it.";
+
+/** Add a profile, pressed as an admin, while the computer waits for the sign-in. */
+async function waitingTeamAdd() {
+  teamProfileRecordHttpBoundary.list = {
+    status: 200,
+    body: teamProfileRecordsBody([]),
+  };
+  const first = Promise.withResolvers<TeamAwaitLoginWireAnswer>();
+  const later = Promise.withResolvers<TeamAwaitLoginWireAnswer>();
+  const awaits = [first.promise];
+  const harness = mountTeamPageThroughBoundary(
+    "admin",
+    {
+      ...handlers(() => []),
+      "environment.host.list": () => ({ hosts: [reachableHost] }),
+      "providers.list": () => ({
+        providers: [claudeLoginProviderRow()],
+        native: null,
+        offersSignIns: true,
+      }),
+      "providers.startLogin": () => teamLoginStartedAnswer(),
+      "providers.awaitLogin": () => awaits.shift() ?? later.promise,
+      "providers.cancelLogin": () => ({ cancelled: true }),
+    },
+    "providers",
+  );
+  negotiateMethods({
+    "providers.startLogin": { major: 1, minor: 5 },
+    "providers.awaitLogin": { major: 2, minor: 5 },
+  });
+  await renderAdmittedTeamPage(harness);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Add a profile" }),
+  );
+  const dialog = await screen.findByRole("dialog", { name: "Add a profile" });
+  const signIn = within(dialog).getByRole("button", { name: "Sign in" });
+  await waitFor(() => expect(signIn).toHaveProperty("disabled", false));
+  await userEvent.click(signIn);
+  await waitFor(() =>
+    expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1),
+  );
+  return {
+    dialog,
+    answer: async (answer: TeamAwaitLoginWireAnswer): Promise<void> => {
+      await act(async () => {
+        first.resolve(answer);
+        await first.promise;
+      });
+    },
+    setRole: async (role: "viewer" | "admin"): Promise<void> => {
+      harness.environmentListState.currentRole = role;
+      await harness.rereadEnvironmentList();
+    },
+    starts: () => harness.paramsOf("providers.startLogin"),
+    cancels: () => harness.paramsOf("providers.cancelLogin"),
+  };
+}
 
 describe("Team Providers sign-in preflight", () => {
   it.each(["add", "reauth"] as const)(
@@ -193,59 +253,13 @@ describe("Team Providers sign-in preflight", () => {
   });
 
   it("does not start again after a rejected code once the person may no longer sign in", async () => {
-    teamProfileRecordHttpBoundary.list = {
-      status: 200,
-      body: teamProfileRecordsBody([]),
-    };
-    const rejected = Promise.withResolvers<TeamAwaitLoginWireAnswer>();
-    const harness = mountTeamPageThroughBoundary(
-      "admin",
-      {
-        ...handlers(() => []),
-        "environment.host.list": () => ({ hosts: [reachableHost] }),
-        "providers.list": () => ({
-          providers: [claudeLoginProviderRow()],
-          native: null,
-          offersSignIns: true,
-        }),
-        "providers.startLogin": () => teamLoginStartedAnswer(),
-        "providers.awaitLogin": () => rejected.promise,
-        "providers.cancelLogin": () => ({ cancelled: true }),
-      },
-      "providers",
-    );
-    negotiateMethods({
-      "providers.startLogin": { major: 1, minor: 5 },
-      "providers.awaitLogin": { major: 2, minor: 5 },
-    });
-    await renderAdmittedTeamPage(harness);
-    await userEvent.click(
-      await screen.findByRole("button", { name: "Add a profile" }),
-    );
-    const dialog = await screen.findByRole("dialog", {
-      name: "Add a profile",
-    });
-    const signIn = within(dialog).getByRole("button", { name: "Sign in" });
-    await waitFor(() => expect(signIn).toHaveProperty("disabled", false));
-    await userEvent.click(signIn);
-    await waitFor(() =>
-      expect(harness.paramsOf("providers.awaitLogin")).toHaveLength(1),
-    );
-
-    const setRole = async (role: "viewer" | "admin"): Promise<void> => {
-      harness.environmentListState.currentRole = role;
-      await harness.rereadEnvironmentList();
-    };
-    const refusal = "Only admins and editors of Acme can sign in for it.";
+    const { dialog, answer, setRole, starts } = await waitingTeamAdd();
     await setRole("viewer");
-    expect(await within(dialog).findByText(refusal)).toBeTruthy();
-    await act(async () => {
-      rejected.resolve({
-        ...teamAwaitLoginOutcomeAnswer({ kind: "account-mismatch" }),
-        profileOutcome: null,
-        codeRejected: true,
-      });
-      await rejected.promise;
+    expect(await within(dialog).findByText(REFUSAL)).toBeTruthy();
+    await answer({
+      ...teamAwaitLoginOutcomeAnswer({ kind: "account-mismatch" }),
+      profileOutcome: null,
+      codeRejected: true,
     });
     await setRole("admin");
 
@@ -254,7 +268,22 @@ describe("Team Providers sign-in preflight", () => {
         "Sign-in did not finish. Retry when you are ready.",
       ),
     ).toBeTruthy();
-    expect(harness.paramsOf("providers.startLogin")).toHaveLength(1);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it("shows only the refusal and one Done over a profile that is not ready yet", async () => {
+    const { dialog, answer, setRole, cancels } = await waitingTeamAdd();
+    await answer(teamAwaitLoginOutcomeAnswer({ kind: "waiting-for-profile" }));
+    expect(
+      await within(dialog).findByText(PERSON_NOTICE_TEXT.waiting),
+    ).toBeTruthy();
+    await setRole("viewer");
+
+    expect(await within(dialog).findByText(REFUSAL)).toBeTruthy();
+    expect(within(dialog).queryByText(PERSON_NOTICE_TEXT.waiting)).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(cancels()).toEqual([]);
   });
 
   it("cancels nothing when Sign in again is closed before the pre-start read answers", async () => {

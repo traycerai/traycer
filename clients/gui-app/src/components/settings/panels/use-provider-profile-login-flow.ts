@@ -495,6 +495,13 @@ function classifyAwaitResultForAttempt(
       );
 }
 
+function targetRefusalOf(
+  target: ProviderLoginTarget | null,
+  answer: ProviderStartLoginAnswer,
+): ProviderLoginTargetRefusal | null {
+  return target === null ? null : (answer.targetRefusal ?? null);
+}
+
 /**
  * Why a final `providers.startLogin` answer is not a started sign-in, or null
  * when it is one.
@@ -628,7 +635,8 @@ interface UseProviderProfileLoginFlowInput {
   readonly retainAwaitOnUnmount?: boolean;
   /** The caller holds the start back: what the computer supports or the team
    *  allows is unanswered, or says no. The target is then judged at the press,
-   *  and a rejected code does not start the sign-in again by itself. */
+   *  and nothing asks the host for a start: not a rejected code, and not an
+   *  attempt still waiting for the provider to download or come up. */
   readonly startHeld?: boolean;
   readonly onAmbientAuthenticated?: () => void;
   /** Source of the `codePaste` capability gate - see
@@ -1371,6 +1379,12 @@ export function useProviderDestinationLoginFlow(
       // both of those, so an answer nobody is waiting for still stops here.
       const startAbandoned = (): boolean =>
         attemptIdRef.current !== thisAttemptId || unmountedRef.current;
+      // Stopped before the host was asked, so it holds nothing to release.
+      const endUnaskedStart = (): void => {
+        if (cancelRequestedRef.current) reportCancellation();
+        else if (!unmountedRef.current)
+          fail(failureMessages.notStarted, "authentication", null, false);
+      };
       // One question is not always the whole start: the host answers
       // `pending` while the provider's pack downloads or its login child is
       // still coming up, and the same question asked again attaches to that
@@ -1426,13 +1440,20 @@ export function useProviderDestinationLoginFlow(
             progress,
           });
         },
-        shouldStop: () => startAbandoned() || cancelRequestedRef.current,
+        shouldStop: () =>
+          startAbandoned() ||
+          cancelRequestedRef.current ||
+          startHeldRef.current,
         wait: waitForProviderLoginStart,
       }).then(
         (data) => {
           // A newer attempt asks the same question and attaches to the same
           // login, so whatever this answer holds is that attempt's now.
           if (attemptIdRef.current !== thisAttemptId) return;
+          if (data === null) {
+            endUnaskedStart();
+            return;
+          }
           // Address a validated destination by the handle the host opened.
           const nextProfileId = loginHandle(
             mode,
@@ -1474,8 +1495,7 @@ export function useProviderDestinationLoginFlow(
               "providers.startLogin",
             ),
           });
-          const targetRefusal =
-            target === null ? null : (data.targetRefusal ?? null);
+          const targetRefusal = targetRefusalOf(target, data);
           if (targetRefusal !== null) {
             setState({ kind: "target-refused", targetRefusal });
             return;

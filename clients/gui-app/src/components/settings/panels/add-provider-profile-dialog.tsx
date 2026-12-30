@@ -709,71 +709,75 @@ function ProviderProfileSignInDialog({
               onSignInWithAnother: linkAccount,
               pickedColor,
             })}
-        <AddProfileCancelFooter
+        <AddProfileFooters
           blocked={blocked !== null}
-          flowState={flow.state}
-          finishing={finishesWithoutSentence({
-            flowState: flow.state,
-            offersSignIns,
-            naming: naming !== null,
-            finalizeFailed: recolorProfile.error !== null,
-          })}
-          cancelPending={flow.cancelPending}
-          locked={dismissalLocked}
           onClose={() => close(false)}
-        />
-        {naming !== null ? (
-          <DialogFooter>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              disabled={trimmedLabel.length === 0 || finalizing}
-              onClick={() => commitNaming(naming.profile)}
-            >
-              {finalizing ? <MutedAgentSpinner /> : null}
-              Save profile
-            </Button>
-          </DialogFooter>
-        ) : null}
-        <AddProfileOutcomeFooter
-          flowState={flow.state}
-          sameAccountProfileId={switchSourceProfileId}
-          offersSignIns={offersSignIns}
-          showsSignedIn={naming === null && recolorProfile.error === null}
-          finalizing={finalizing}
-          onUse={complete}
-          onSignInWithAnother={linkAccount}
-          listRereadPending={flow.listRereadPending}
-          onRetryListRead={() => {
-            redialSignInHost();
-            flow.retryListRead();
-          }}
-          onDone={() => {
-            onFailedAttempt(null);
-            onOpenChange(false);
-          }}
-        />
-        {duplicateProfile !== null ? (
-          <DialogFooter>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={linkAccount}
-            >
-              Sign in again
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="secondary"
-              onClick={() => close(false)}
-            >
-              Done
-            </Button>
-          </DialogFooter>
-        ) : null}
+        >
+          <AddProfileCancelFooter
+            flowState={flow.state}
+            finishing={finishesWithoutSentence({
+              flowState: flow.state,
+              offersSignIns,
+              naming: naming !== null,
+              finalizeFailed: recolorProfile.error !== null,
+            })}
+            cancelPending={flow.cancelPending}
+            locked={dismissalLocked}
+            onClose={() => close(false)}
+          />
+          {naming !== null ? (
+            <DialogFooter>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                disabled={trimmedLabel.length === 0 || finalizing}
+                onClick={() => commitNaming(naming.profile)}
+              >
+                {finalizing ? <MutedAgentSpinner /> : null}
+                Save profile
+              </Button>
+            </DialogFooter>
+          ) : null}
+          <AddProfileOutcomeFooter
+            flowState={flow.state}
+            sameAccountProfileId={switchSourceProfileId}
+            offersSignIns={offersSignIns}
+            showsSignedIn={naming === null && recolorProfile.error === null}
+            finalizing={finalizing}
+            onUse={complete}
+            onSignInWithAnother={linkAccount}
+            listRereadPending={flow.listRereadPending}
+            onRetryListRead={() => {
+              redialSignInHost();
+              flow.retryListRead();
+            }}
+            onDone={() => {
+              onFailedAttempt(null);
+              onOpenChange(false);
+            }}
+          />
+          {duplicateProfile !== null ? (
+            <DialogFooter>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={linkAccount}
+              >
+                Sign in again
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                onClick={() => close(false)}
+              >
+                Done
+              </Button>
+            </DialogFooter>
+          ) : null}
+        </AddProfileFooters>
       </DialogContent>
     </Dialog>
   );
@@ -2060,8 +2064,23 @@ function finishesWithoutSentence(input: {
   );
 }
 
-function AddProfileCancelFooter(props: {
+/** A sign-in that cannot go on has one way out, whatever its state still says. */
+function AddProfileFooters(props: {
   readonly blocked: boolean;
+  readonly onClose: () => void;
+  readonly children: ReactNode;
+}): ReactNode {
+  if (!props.blocked) return props.children;
+  return (
+    <DialogFooter>
+      <Button type="button" size="sm" onClick={props.onClose}>
+        Done
+      </Button>
+    </DialogFooter>
+  );
+}
+
+function AddProfileCancelFooter(props: {
   readonly flowState: ProviderProfileLoginFlowState;
   /** The account is in and nothing in the footer speaks for it. */
   readonly finishing: boolean;
@@ -2070,14 +2089,6 @@ function AddProfileCancelFooter(props: {
   readonly onClose: () => void;
 }): ReactNode {
   const { flowState } = props;
-  if (props.blocked)
-    return (
-      <DialogFooter>
-        <Button type="button" size="sm" onClick={props.onClose}>
-          Done
-        </Button>
-      </DialogFooter>
-    );
   const running =
     flowState.kind === "starting" ||
     flowState.kind === "waiting" ||

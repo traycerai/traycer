@@ -1078,7 +1078,9 @@ function SignInToEnableButton(props: {
       shouldStop: () => unmountedRef.current,
       wait: waitForProviderLoginStart,
     }).then(
-      (result: ProviderStartLoginAnswer) => {
+      (result: ProviderStartLoginAnswer | null) => {
+        // Moved on before the host was asked, so there is no login to release.
+        if (result === null) return;
         // A login nothing here will open or wait for is released. Mounted,
         // that is one the host is still bringing up after it said "still
         // starting" too often. After the user moved on from this step
