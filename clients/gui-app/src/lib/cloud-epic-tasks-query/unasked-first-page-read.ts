@@ -13,7 +13,20 @@ import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schema
  * continues the page; the activity layer's brings in a task the person has
  * just worked in, and does not wait.
  */
-export type UnaskedReader = "list" | "activity";
+export type UnaskedReader = "list" | "tick" | "activity";
+
+// A panel that opens during a rows-only tick must replace that dispatch.
+// A full refresh already in progress should finish normally.
+const rowsOnlyQueries = new WeakSet<object>();
+
+export function noteFirstPageRead(query: object, rowsOnly: boolean): void {
+  if (rowsOnly) rowsOnlyQueries.add(query);
+  else rowsOnlyQueries.delete(query);
+}
+
+export function readingRowsOnly(query: object): boolean {
+  return rowsOnlyQueries.has(query);
+}
 
 /** Set while {@link readFirstPageUnasked} starts its read. */
 let startingFor: UnaskedReader | null = null;

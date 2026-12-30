@@ -13,6 +13,7 @@ import {
   computerHistoryServer,
   heldReply,
   historyServer,
+  historyServerWithFacetOmission,
   historyServerWithAppRetries,
   onePage,
   row,
@@ -62,7 +63,10 @@ import {
   HISTORY_SEARCH_DEBOUNCE_MS,
   parseHistorySearch,
 } from "@/lib/history-search";
-import { LIST_CLOUD_TASKS_REQUEST } from "@/lib/cloud-epic-tasks-query";
+import {
+  cloudEpicTasksQueryKey,
+  LIST_CLOUD_TASKS_REQUEST,
+} from "@/lib/cloud-epic-tasks-query";
 import {
   historyReplicaAddress,
   historyReplicaService,
@@ -295,12 +299,96 @@ describe("History reads its page while it is on screen", () => {
 
     await tick(15_000);
     expect(server.reads()).toHaveLength(before + 1);
+    // This shared fixture negotiates epic.listTasks@1.11, so the tick keeps
+    // the full legacy response shape on this host.
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
     await tick(15_000);
     expect(server.reads()).toHaveLength(before + 2);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
 
     act(() => panel.showPane(false));
     await tick(45_000);
     expect(server.reads()).toHaveLength(before + 2);
+  });
+
+  it("omits facets on a negotiated 1.13 tick, preserves cached counts, and updates visible rows", async () => {
+    const server = await historyServerWithFacetOmission((params) => {
+      const page = settledPoolHistoryPage(
+        [row(params.omitFacets === "all" ? "refreshed" : "listed")],
+        false,
+        undefined,
+      );
+      if (params.omitFacets !== "all") return Promise.resolve(page);
+      const { facets: _facets, ...rowsOnly } = page;
+      return Promise.resolve(rowsOnly);
+    });
+    await mountPanel(server, {});
+    expect(screen.getByText("listed")).toBeTruthy();
+    const prior = server.queryClient.getQueryData<ListTasksResponse>(
+      cloudEpicTasksQueryKey(POOL_HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
+    );
+    expect(prior?.facets).toBeDefined();
+
+    await tick(15_000);
+    await server.settle();
+
+    expect(server.reads().at(-1)).toEqual(
+      expect.objectContaining({ omitFacets: "all" }),
+    );
+    expect(screen.getByText("refreshed")).toBeTruthy();
+    expect(screen.queryByText("listed")).toBeNull();
+    expect(
+      server.queryClient.getQueryData<ListTasksResponse>(
+        cloudEpicTasksQueryKey(POOL_HOST_ID, USER_ID, LIST_CLOUD_TASKS_REQUEST),
+      )?.facets,
+    ).toEqual(prior?.facets);
+  });
+
+  it("replaces a rows-only sidebar tick with a full read when opening filters", async () => {
+    const server = await historyServerWithFacetOmission(onePage);
+    render(phoneSidebar(server, true));
+    await server.settle();
+    const rowsTick = heldReply(() =>
+      Promise.resolve(settledPoolHistoryPage([row("stale")], false, undefined)),
+    );
+    const full = heldReply(() =>
+      Promise.resolve(settledPoolHistoryPage([row("fresh")], false, undefined)),
+    );
+    server.serve((params) =>
+      params.omitFacets === "all" ? rowsTick.reply(params) : full.reply(params),
+    );
+    const before = server.reads().length;
+
+    await tick(15_000);
+    expect(server.reads()).toHaveLength(before + 1);
+    expect(server.reads().at(-1)).toEqual(
+      expect.objectContaining({ omitFacets: "all" }),
+    );
+    fireEvent.click(screen.getByTestId("sidebar-task-history-filter"));
+    await committed(() => expect(server.reads()).toHaveLength(before + 2));
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
+    await full.release(server.expectIdle);
+    await rowsTick.release(server.expectIdle);
+    expect(screen.getByText("fresh")).toBeTruthy();
+    expect(screen.queryByText("stale")).toBeNull();
+    await tick(15_000);
+    expect(server.reads()).toHaveLength(before + 3);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
+  });
+
+  it("uses a full tick for a chat host filter at 1.13", async () => {
+    const server = await historyServerWithFacetOmission(onePage);
+    await mountPanel(server, { historyChatHosts: ["studio"] });
+    const before = server.reads().length;
+    await tick(15_000);
+    expect(server.reads()).toHaveLength(before + 1);
+    expect(server.reads().at(-1)?.filters?.chatHostIds).toEqual(["studio"]);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
+    await server.settle();
+    await tick(15_000);
+    expect(server.reads()).toHaveLength(before + 2);
+    expect(server.reads().at(-1)?.filters?.chatHostIds).toEqual(["studio"]);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
   });
 
   it("keeps a page just read when shown, and reads it at the next tick", async () => {
@@ -384,6 +472,7 @@ describe("History reads its page while it is on screen", () => {
     expect(error()).toBeNull();
 
     await refreshByHand(server);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
     expect(error()).not.toBeNull();
 
     await tick(15_000);
@@ -529,6 +618,7 @@ describe("History reads its page while it is on screen", () => {
     await tick(15_000);
 
     expect(server.reads()).toHaveLength(before + 1);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
     expect(server.queryClient.isFetching()).toBe(1);
     expect(screen.getByTestId("epics-list-filtered-empty")).toBeTruthy();
     expect(screen.queryByTestId("epics-list-filter-loading")).toBeNull();
@@ -1103,6 +1193,7 @@ describe("History reads its page while it is on screen", () => {
     render(picker());
     await server.settle();
     expect(server.reads()).toHaveLength(before + 1);
+    expect(server.reads().at(-1)).not.toHaveProperty("omitFacets");
 
     await tick(30_000);
     expect(server.reads()).toHaveLength(before + 1);

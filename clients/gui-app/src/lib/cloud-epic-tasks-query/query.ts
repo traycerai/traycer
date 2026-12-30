@@ -51,6 +51,7 @@ import {
 import { CloudEpicTasksRequestContextTimeoutError } from "@/lib/cloud-epic-tasks-query/request-context-timeout-error";
 import {
   answerReplacing,
+  noteFirstPageRead,
   unaskedReaderOf,
 } from "@/lib/cloud-epic-tasks-query/unasked-first-page-read";
 import { CloudEpicTasksVerdictWithdrawnError } from "@/lib/cloud-epic-tasks-query/verdict-withdrawn-error";
@@ -197,6 +198,7 @@ class HistoryPagePeerChangedError extends Error {
 type LocalFirstPhase = "initial" | "revalidate";
 
 interface FetchCloudEpicTasksScopedPageOptions {
+  readonly keepFacets?: ListTasksResponse["facets"];
   readonly expectedUserId: string;
   readonly request: ListCloudTasksRequest;
   readonly cursor: string | undefined;
@@ -269,6 +271,7 @@ function fetchCloudEpicTasksScopedPageByHostId(
 }
 
 interface FetchCloudEpicTasksFirstPageOptions {
+  readonly keepFacets?: ListTasksResponse["facets"];
   readonly request: ListCloudTasksRequest;
   readonly abortSignal: AbortSignal | undefined;
   readonly localFirstPhase: LocalFirstPhase | undefined;
@@ -358,6 +361,7 @@ export function fetchCloudEpicTasksFirstPageByHostId(
   const pool = fetchCloudEpicTasksScopedPageByHostId(hostId, {
     expectedUserId: userId,
     request: options.request,
+    keepFacets: options.keepFacets,
     cursor: undefined,
     abortSignal: options.abortSignal,
     localFirstPhase: options.localFirstPhase,
@@ -866,6 +870,27 @@ function applyPendingFirstPageCommit(
   }
 }
 
+/** Carry only this peer, account and request's counts through a settled tick.
+ * A pending local-first page or invalidation needs fresh evidence. */
+function countsForTick(
+  client: QueryClient,
+  queryKey: readonly unknown[],
+  identity: string,
+  held: ListTasksResponse | null,
+): ListTasksResponse["facets"] {
+  const query = client.getQueryCache().find({ queryKey, exact: true });
+  if (!query) return undefined;
+  const facets =
+    held !== null &&
+    held.completeness?.cloudPage === "settled" &&
+    !query.state.isInvalidated &&
+    !cloudEpicTasksHasPendingReopen(identity)
+      ? held.facets
+      : undefined;
+  noteFirstPageRead(query, facets !== undefined);
+  return facets;
+}
+
 export function cloudEpicTasksFirstPageQueryOptions(
   hostId: string,
   userId: string,
@@ -907,7 +932,7 @@ export function cloudEpicTasksFirstPageQueryOptions(
       // A read nobody asked for waits for the whole answer: the local half
       // alone is less than the page on screen, and its cloud half can fail.
       const unaskedReader = unaskedReaderOf(signal);
-      if (unaskedReader === "list") {
+      if (unaskedReader === "list" || unaskedReader === "tick") {
         const steps = cloudEpicTasksCursorReadSteps(identity);
         cursorReadCrossings.set(
           signal,
@@ -920,8 +945,17 @@ export function cloudEpicTasksFirstPageQueryOptions(
         held.completeness?.cloudPage !== "pending"
           ? held
           : null;
+      const keepFacets = countsForTick(
+        client,
+        queryKey,
+        identity,
+        unaskedReader === "tick" && request.filters === null
+          ? keptUnlessReplaced
+          : null,
+      );
       const answer = fetchCloudEpicTasksFirstPageByHostId(hostId, userId, {
         request,
+        keepFacets,
         abortSignal: signal,
         localFirstPhase: keptUnlessReplaced === null ? "initial" : "revalidate",
         requestContextPolicy: "wait",
@@ -1190,15 +1224,30 @@ async function dispatchScopedPageWithCurrentRequestContext(
     return fetchOrganizationHistory(client, hostId, options);
   }
   const request = buildListTasksRequest(options.request, options.cursor);
+  // Negotiate after the context wait, against the actual answering tier.
+  const version = options.keepFacets
+    ? getNegotiatedHostMethodVersion(answeringHostId, "epic.listTasks")
+    : null;
+  const rowsOnly = version?.major === 1 && version.minor >= 13;
   const response = await client.requestWithSignal(
     "epic.listTasks",
-    options.localFirstPhase === undefined
-      ? request
-      : { ...request, localFirstPhase: options.localFirstPhase },
+    {
+      ...request,
+      ...(options.localFirstPhase === undefined
+        ? {}
+        : { localFirstPhase: options.localFirstPhase }),
+      ...(rowsOnly ? { omitFacets: "all" } : {}),
+    },
     options.abortSignal,
   );
+  const page =
+    rowsOnly &&
+    response.facets === undefined &&
+    response.completeness?.cloudPage === "settled"
+      ? { ...response, facets: options.keepFacets }
+      : response;
   return {
-    response: historyPageFromAddress(response, answeringHostId),
+    response: historyPageFromAddress(page, answeringHostId),
     answeringHostId,
   };
 }

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import type { CloudEpicTasksQueryResult } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 
@@ -16,6 +16,7 @@ type RefreshableList = Pick<
 
 export interface OnScreenList {
   readonly onScreen: boolean;
+  readonly filtersOpen?: boolean;
   /**
    * Whether its page is also read once per interval. A list whose rows are
    * being picked must not move, so it holds the page for every list on it.
@@ -25,7 +26,8 @@ export interface OnScreenList {
 
 interface TickingList {
   readonly ticks: boolean;
-  readonly read: () => void;
+  readonly filtersOpen: () => boolean;
+  readonly read: (rowsOnly: boolean) => void;
 }
 
 interface TickingPage {
@@ -61,7 +63,12 @@ function startTicking(pageIdentity: string): TickingPage {
     stop: startVisibleInterval({
       tick: () => {
         const [anyList, ...others] = lists;
-        if (anyList.ticks && others.every((list) => list.ticks)) anyList.read();
+        if (anyList.ticks && others.every((list) => list.ticks)) {
+          anyList.read(
+            !anyList.filtersOpen() &&
+              !others.some((list) => list.filtersOpen()),
+          );
+        }
       },
       intervalMs: TASK_LIST_REFRESH_INTERVAL_MS,
       fireOnShow: false,
@@ -81,17 +88,32 @@ export function useOnScreenListRefresh(
 ): void {
   const { onScreen, ticks } = input;
   const { pageIdentity, refetchOnScreen } = input.list;
-  const read = useEffectEvent((minAgeMs: number) => {
-    void refetchOnScreen(minAgeMs);
-  });
+  const filtersOpen = input.filtersOpen === true;
+  const wantsCounts = useEffectEvent(() => filtersOpen);
+  const read = useEffectEvent(
+    (minAgeMs: number, reason: "tick" | "filters" | "list") => {
+      void refetchOnScreen(minAgeMs, reason);
+    },
+  );
+  const previousPage = useRef<string | null>(null);
   useEffect(() => {
-    if (onScreen) read(SHOWN_LIST_MAX_AGE_MS);
-  }, [onScreen, pageIdentity]);
+    const previous = previousPage.current;
+    previousPage.current = onScreen ? pageIdentity : null;
+    if (!onScreen) return;
+    // Returning to a cached filter (including Clear) needs its counts too.
+    if (filtersOpen || (previous !== null && previous !== pageIdentity)) {
+      read(0, "filters");
+    } else if (previous === null) {
+      read(SHOWN_LIST_MAX_AGE_MS, "list");
+    }
+  }, [onScreen, pageIdentity, filtersOpen]);
   useEffect(() => {
     if (!onScreen) return;
     return readPageEveryInterval(pageIdentity, {
       ticks,
-      read: () => read(TICK_PAGE_MIN_AGE_MS),
+      filtersOpen: () => wantsCounts(),
+      read: (rowsOnly) =>
+        read(TICK_PAGE_MIN_AGE_MS, rowsOnly ? "tick" : "list"),
     });
   }, [onScreen, ticks, pageIdentity]);
 }
@@ -114,7 +136,7 @@ export function usePickerListRefresh(input: {
   const { opening, showsTasks } = input;
   const { refetchOnScreen } = input.list;
   const read = useEffectEvent(() => {
-    void refetchOnScreen(SHOWN_LIST_MAX_AGE_MS);
+    void refetchOnScreen(SHOWN_LIST_MAX_AGE_MS, "list");
   });
   useEffect(() => {
     if (opening === null || !showsTasks || readOpenings.has(opening)) return;
