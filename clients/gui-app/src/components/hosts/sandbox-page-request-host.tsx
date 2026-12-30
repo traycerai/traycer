@@ -1,3 +1,6 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useHostBinding } from "@/lib/host";
+import { withListTrigger } from "@/lib/list-reads";
 import {
   useEffect,
   useEffectEvent,
@@ -27,6 +30,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import {
+  readSandboxListForPress,
   sandboxListReadBoundary,
   sandboxListReadSequence,
   useSandboxListSelection,
@@ -139,8 +143,14 @@ function useRequestedSandbox(
   const [listBoundary] = useState(
     () => created?.listBoundary ?? sandboxListReadBoundary(),
   );
-  const list = useSandboxListSelection(wholeList, refreshMs);
+  const list = useSandboxListSelection(
+    wholeList,
+    refreshMs,
+    refreshMs === false ? "sandbox-page:user-action" : "sandbox-page:timer",
+  );
   const { refetch } = list;
+  const auth = useHostBinding()?.auth;
+  const client = useQueryClient();
   const answer = list.data ?? null;
   const answerSequence =
     answer === null ? null : sandboxListReadSequence(answer);
@@ -160,9 +170,16 @@ function useRequestedSandbox(
   if (idle && reread === null) setReread("asked");
   useEffect(() => {
     if (reread !== "asked") return;
-    void refetch().finally(() => setReread("answered"));
-  }, [reread, refetch]);
-  return { sandbox, answeredAt: list.dataUpdatedAt, refetch };
+    const answered = () => setReread("answered");
+    void readSandboxListForPress(client, auth, () =>
+      withListTrigger(client, "sandbox-page:mismatch", refetch),
+    ).then(answered, answered);
+  }, [reread, refetch, client, auth]);
+  return {
+    sandbox,
+    answeredAt: list.dataUpdatedAt,
+    refetch: () => withListTrigger(client, "sandbox-page:user-action", refetch),
+  };
 }
 
 /**

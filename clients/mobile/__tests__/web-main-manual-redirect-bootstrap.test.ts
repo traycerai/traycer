@@ -247,6 +247,21 @@ describe("mobile entry fetch installation", () => {
       expect(sentrySdk.addIntegration).toHaveBeenCalledWith(
         sentrySdk.workerIntegration,
       );
+      const { listVolume } =
+        await import("@traycer/protocol/common/list-volume");
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      try {
+        visibility.mockReturnValue("visible");
+        expect(listVolume.header("phone-fleet:timer", true)).toContain(
+          ";active;",
+        );
+        visibility.mockReturnValue("hidden");
+        expect(listVolume.header("phone-fleet:timer", true)).toContain(
+          ";idle;",
+        );
+      } finally {
+        visibility.mockRestore();
+      }
       const installedFetch = window.fetch;
       expect(installedFetch).not.toBe(nativePlatformFetch);
       const response = await installedFetch("https://authn.example.invalid/", {
