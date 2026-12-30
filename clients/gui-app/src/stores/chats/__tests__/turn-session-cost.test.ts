@@ -8,6 +8,7 @@ import {
   emptyTranscriptWindow,
   evictTranscriptWindowToBudget,
   hydratedRecords,
+  transcriptHydrationGaps,
 } from "../transcript-window";
 import {
   scope,
@@ -141,4 +142,41 @@ it("one hundred words never copy the other turns or their rows", () => {
   const after = hydratedRecords(current).messages;
   expect(after[0]).toBe(current.records.messages.get("x")?.record);
   expect(after.slice(1)).toEqual(hydratedRecords(window).messages.slice(1));
+});
+
+it("scrolls through loaded turns without visiting their placements", () => {
+  const { session, window, turns } = open(590);
+  let visited = 0;
+  for (const { placement } of turns) {
+    const rows = placement.rows;
+    Object.defineProperty(placement, "rows", {
+      get() {
+        visited++;
+        return rows;
+      },
+    });
+  }
+  for (let fromOrdinal = 430; fromOrdinal < 450; fromOrdinal++) {
+    const screen = { fromOrdinal, toOrdinal: fromOrdinal + 10 };
+    session.plan(window, screen, null, [10, 20, 30]);
+  }
+  expect(visited).toBe(0);
+});
+
+it("checks a held ordinal without copying or scanning all hydrated spans", () => {
+  const { window } = open(590);
+  let visited = 0;
+  const spans = new Proxy(window.spans, {
+    get(target, key, receiver): unknown {
+      if (typeof key === "string" && key !== "length") visited++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  expect(
+    transcriptHydrationGaps(
+      { ...window, spans },
+      { fromOrdinal: 439, toOrdinal: 440 },
+    ),
+  ).toEqual([]);
+  expect(visited).toBeLessThan(20);
 });
