@@ -154,21 +154,23 @@ Open Traycer and sign in. [First run](/first-run) covers setting up your coding 
 
 ### The app
 
-Traycer checks for new versions in the background, but doesn't download them on its own.
+Traycer checks for new versions when it starts and when your computer wakes, but doesn't download them on its own.
 
 To check yourself, choose **Help › Check for Updates**, or **Check for Updates** in the tray menu.
 
 Traycer installs stable releases. It offers a release candidate only when a host you use needs one, and asks you first.
 
 - **macOS:** Traycer has to run from your Applications folder to update. If you open it from somewhere else, such as the disk image, it offers **Move to Applications Folder**.
-- **Windows:** once an update is downloaded, restart Traycer from the update button to install it.
+- **Windows:** once an update is downloaded, restart Traycer from the update button to install it. If you installed with Scoop, run `scoop update traycer-desktop` instead.
 - **Linux `.deb` and `.rpm`:** installing an update asks for your administrator password. In WSL, or when the package manager doesn't own the install, the button reads **Finish update** instead. It opens **Finish updating Traycer**, which gives you a `sudo dpkg -i` or `sudo rpm -U` command to run in a terminal; restart Traycer when it finishes.
 
 ### Hosts
 
-Each host updates separately from the app. Manage host updates in **Settings › Hosts**, on each host's **Updates** tab: install an update, turn **Auto-update** on or off, or pick a specific version. See [Hosts](/settings/host#updates).
+Each host has its own version. Opening Traycer also updates the host on this computer, if nothing is running on it.
 
-Host updates wait for running work. With **Auto-update** on, an update is applied at the host's next check-in, within about 10 minutes, and only when no sessions are running. Until then the host's page shows the wait and offers to end the running work now.
+Manage host updates in **Settings › Hosts**, on each host's **Updates** tab: install an update, pick a specific version, or turn automatic updates on. They are off by default on computers. A computer that isn't in Personal or a team is under **Settings › Host**. See [Hosts](/settings/host#updates).
+
+Host updates wait for running work. With automatic updates on, an update is applied at the host's next check-in, within about 10 minutes, and only when no sessions are running. Until then the host's page shows the wait and offers to end the running work now.
 
 ### The CLI
 
@@ -184,22 +186,22 @@ Some host updates need a newer CLI first. The host's **Updates** tab then shows 
 
 ## Uninstall
 
-Before removing the app or CLI, run `traycer data status` and record the data-folder location if you may want to delete your local data afterward.
+On Windows, if you moved the [data folder](#choose-a-data-folder-on-windows) and may want to delete it afterward, run `traycer data status` first and note where it is.
 
 <Steps>
   <Step title="Remove Traycer's background host">
-    In Traycer, open **Settings › Hosts**, select this computer, and choose **Remove Traycer from** its name in the **⋯** menu. Then click **Remove Traycer** to confirm. This stops and removes the host and its service so it no longer starts at login. Your agents, history and credentials stay on this computer. When it finishes, click **Quit Traycer**.
+    In Traycer, open **Settings › Hosts** and select this computer. If it isn't in Personal or a team, open **Settings › Host** instead. Choose **Remove Traycer from** its name in the **⋯** menu. Then click **Remove Traycer** to confirm. This stops and removes the host and its service so it no longer starts at login. Your agents, history and credentials stay on this computer. When it finishes, click **Quit Traycer**.
   </Step>
   <Step title="Remove the app">
     - **macOS:** drag Traycer from Applications to the Trash. If you installed it with Homebrew, run `brew uninstall --cask traycer-desktop`.
-    - **Windows:** uninstall Traycer from **Settings › Apps › Installed apps**. The `.exe` installer's uninstaller removes the host's logon task only when Desktop installed the CLI. If you installed the CLI separately, its host autostart is kept.
-    - **Linux:** remove the package with `apt` or `dnf`, or delete the AppImage.
+    - **Windows:** uninstall Traycer from **Settings › Apps › Installed apps**, or run `scoop uninstall traycer-desktop` if you installed it with Scoop. The `.exe` installer's uninstaller removes the host's logon task only when Desktop installed the CLI. If you installed the CLI separately, its host autostart is kept.
+    - **Linux:** run `sudo apt remove traycer` or `sudo dnf remove Traycer`, or delete the AppImage.
   </Step>
   <Step title="Remove the CLI, if you installed it">
     Run `npm uninstall -g @traycerai/cli` or `brew uninstall traycer`.
   </Step>
 </Steps>
 
-Your local data stays in the selected data folder, by default `~/.traycer` (`%USERPROFILE%\.traycer` on Windows). If you already removed the CLI, read the retained `~/.traycer-bootstrap/location.json` (`%USERPROFILE%\.traycer-bootstrap\location.json` on Windows) to find a folder you moved. Delete the data folder only if you also want to remove local conversations, settings and credentials from this computer.
+Your local data stays in `~/.traycer` (`%USERPROFILE%\.traycer` on Windows, unless you moved it). If you already removed the CLI, `%USERPROFILE%\.traycer-bootstrap\location.json` says where a folder you moved is. Delete the data folder only if you also want to remove local conversations, settings and credentials from this computer.
 
 **A host on another machine:** **Remove from account** in that host's **⋯** menu only takes it off your account; nothing on that machine is uninstalled. To uninstall there, run `traycer host uninstall --all` on that machine, which stops the host, removes its service registration and removes the install.
