@@ -41,7 +41,6 @@ export interface TurnPublication {
   readonly frozen: ReadonlySet<string>;
   /** Pinned beyond the published selection. Count shared bodies once. */
   readonly staged: Iterable<TaggedLedgerEntry>;
-  readonly transferBytes: number;
   /** Set only when this is the sole change since the preceding publication. */
   readonly changed?: { readonly turnId: string; readonly ref: RecordRef };
   /** A single staged replacement while another record still blocks publication. */
@@ -62,8 +61,6 @@ export type TurnInput =
       liveTurnIds: string[];
       /** Even an empty roster advances the manifest position. */
       position?: Pick<TurnManifest["placement"], "epoch" | "indexRevision">;
-      /** False for a rebroadcast on the same subscription. */
-      revalidate?: boolean;
       bodies: TurnBodies;
     }
   | { kind: "offer"; bodies: TurnBodies }

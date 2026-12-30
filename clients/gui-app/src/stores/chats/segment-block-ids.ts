@@ -22,7 +22,7 @@ export function imageCardId(messageId: string, blockId: string): string {
 
 /** Local addresses must never reach durable open state or the host. */
 export function isLocalBlockTarget(
-  window: (TranscriptWindow & { readonly turns?: unknown }) | null,
+  window: TranscriptWindow | null,
   blockId: string,
 ): boolean {
   return (

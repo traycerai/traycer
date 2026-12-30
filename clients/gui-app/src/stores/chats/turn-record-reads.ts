@@ -9,7 +9,7 @@ import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/replica-memory/budget-limi
 import { MAX_OUTSTANDING_HYDRATION_REQUESTS } from "./recovery-ledger";
 import {
   declareTurnRecords,
-  heldRecordKey,
+  recordKey,
   type RangeDeclaration,
 } from "./range-record-cache";
 import { validateTurnAnswer } from "./range-answer-validation";
@@ -38,10 +38,6 @@ type Demand =
       readonly visible: ReadonlySet<string>;
       readonly all: ReadonlySet<string>;
     };
-
-function key({ kind, id }: RecordKey): string {
-  return heldRecordKey(kind, id);
-}
 
 function addGroups(
   state: TurnReduction,
@@ -118,8 +114,8 @@ export function createTurnReadPlanner(
     const remaining = new Map<string, string>();
     const want: RecordKey[] = [];
     for (const ref of missing) {
-      const k = key(ref);
-      if (denied.get(k) === ref.tag) remaining.set(k, ref.tag);
+      const key = recordKey(ref);
+      if (denied.get(key) === ref.tag) remaining.set(key, ref.tag);
       else want.push({ kind: ref.kind, id: ref.id });
     }
     if (remaining.size) unavailable.set(id, remaining);
@@ -193,10 +189,12 @@ export function createTurnReadPlanner(
     const answer = frame.answer;
     if (!answer || !answer.unavailable.length) return;
     const denied = unavailable.get(answer.turnId) ?? new Map<string, string>();
-    const keys = new Set(answer.unavailable.map(key));
+    const keys = new Set(answer.unavailable.map(recordKey));
     for (const t of frame.turns)
-      for (const ref of t.order)
-        if (keys.has(key(ref))) denied.set(key(ref), ref.tag);
+      for (const ref of t.order) {
+        const key = recordKey(ref);
+        if (keys.has(key)) denied.set(key, ref.tag);
+      }
     unavailable.set(answer.turnId, denied);
   }
 
@@ -270,7 +268,8 @@ export function createTurnReadPlanner(
     denied(turnId, missing) {
       const denied = unavailable.get(turnId);
       return (
-        !!denied && missing.some((ref) => denied.get(key(ref)) === ref.tag)
+        !!denied &&
+        missing.some((ref) => denied.get(recordKey(ref)) === ref.tag)
       );
     },
     sendFailed(frame) {

@@ -18028,12 +18028,6 @@ function buildChatSessionStore(
             )?.estimate ?? held.thinkingTokensEstimate,
         }));
       },
-      // ─── The windowed line (`chat.subscribe@1.8`) ────────────────────────
-      //
-      // Live: `chatSubscribeV18` is registered, so two `1.8`-capable peers
-      // negotiate onto this handler. Against an older peer negotiation still
-      // settles on that peer's minor and the legacy handlers above serve the
-      // session instead.
       onRecordFrame: (frame) => {
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId))
           return;
@@ -18076,6 +18070,12 @@ function buildChatSessionStore(
           }
         }
       },
+      // ─── The windowed line (`chat.subscribe@1.8`) ────────────────────────
+      //
+      // Live: `chatSubscribeV18` is registered, so two `1.8`-capable peers
+      // negotiate onto this handler. Against an older peer negotiation still
+      // settles on that peer's minor and the legacy handlers above serve the
+      // session instead.
       onWindowedSnapshot: (frame) => {
         const snapshotConnectionEpoch = connectionEpoch;
         if (disposed || !matchesChat(options, frame.epicId, frame.chatId)) {

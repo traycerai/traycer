@@ -163,7 +163,6 @@ function publish(groups: TurnSelection[], frozen: string[]): TurnPublication {
     frozen: new Set(frozen),
     linked: new Map(),
     staged: [],
-    transferBytes: 0,
   };
 }
 function draw(

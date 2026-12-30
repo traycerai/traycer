@@ -1,4 +1,5 @@
 import { CHAT_SUBSCRIBE_RECORDS_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import type { RecordKey } from "@traycer/protocol/host/agent/gui/subscribe-records";
 import type { TaggedLedgerEntry, TurnReduction } from "./turn-records";
 import {
   TRANSCRIPT_RANGE_HELD_RECORDS_MAX,
@@ -78,24 +79,22 @@ export function heldRecordKey(kind: RecordKind, id: string): string {
   return `${kind}:${id}`;
 }
 
+export function recordKey({ kind, id }: RecordKey): string {
+  return heldRecordKey(kind, id);
+}
+
 /** Pin immutable selections at send time. A staged replacement wins over
  * the old picture. Reconnect may have only the latter until the first check. */
 export function declareTurnRecords(
   state: TurnReduction,
-  turnIds: ReadonlySet<string> | null,
+  turnIds: ReadonlySet<string>,
 ): RangeDeclaration | null {
   const copies = new Map<
     string,
     HeldCopy & { readonly entry: TaggedLedgerEntry }
   >();
-  const limit =
-    turnIds === null
-      ? RANGE_RECORD_FALLBACK_MAX
-      : TRANSCRIPT_RANGE_HELD_RECORDS_MAX;
   const { published } = state.publication;
-  const groups =
-    turnIds ?? new Set([...state.targets.keys(), ...published.keys()]);
-  for (const turn of groups) {
+  for (const turn of turnIds) {
     const target = state.targets.get(turn);
     const drawn = published.get(turn);
     for (const selection of [target, drawn]) {
@@ -114,7 +113,7 @@ export function declareTurnRecords(
         )
           continue;
         copies.set(key, { ...body, entry, bytes, tag, turn });
-        if (copies.size === limit)
+        if (copies.size === TRANSCRIPT_RANGE_HELD_RECORDS_MAX)
           return { line: CHAT_SUBSCRIBE_RECORDS_MINOR, copies };
       }
       if (target === drawn) break;

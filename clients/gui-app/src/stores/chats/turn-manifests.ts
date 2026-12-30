@@ -1,3 +1,4 @@
+import { recordKey } from "./range-record-cache";
 import { at, build, ordered, replace, type Slots, TurnMap } from "./turn-slots";
 import { TRANSCRIPT_WINDOW_MAX_BYTES } from "@/stores/replica-memory/budget-limits";
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
@@ -19,10 +20,6 @@ import type {
   TurnReduction,
   TurnTarget,
 } from "./turn-records";
-
-function keyOf({ kind, id }: RecordKey): string {
-  return kind + ":" + id;
-}
 
 function refOf({ record, tag }: TaggedLedgerEntry): RecordRef {
   return "role" in record
@@ -62,7 +59,7 @@ class Target implements TurnTarget {
     const indices = new Map<string, number>();
     let missing = 0;
     const slots = order.map((ref, index) => {
-      indices.set(keyOf(ref), index);
+      indices.set(recordKey(ref), index);
       const entry = lookup(ref);
       if (!entry) missing++;
       return { ref, entry };
@@ -76,7 +73,7 @@ class Target implements TurnTarget {
   }
 
   slot(key: RecordKey): Slot | undefined {
-    const index = this.indices.get(keyOf(key));
+    const index = this.indices.get(recordKey(key));
     return index === undefined || !this.slots
       ? undefined
       : at(this.slots, index);
@@ -103,7 +100,7 @@ class Target implements TurnTarget {
   }
 
   withSlot(slot: Slot): Target {
-    const index = this.indices.get(keyOf(slot.ref));
+    const index = this.indices.get(recordKey(slot.ref));
     if (index === undefined || !this.slots)
       throw new Error("Unknown turn member");
     const missing =
@@ -238,7 +235,7 @@ function* supplied(
 }
 
 function* owners({ order, placement }: TurnManifest): Iterable<string> {
-  for (const ref of order) yield keyOf(ref);
+  for (const ref of order) yield recordKey(ref);
   for (const row of placement.rows) yield "row:" + row.rowId;
 }
 
@@ -310,7 +307,7 @@ export function createTurnReducer(): TurnReducer {
   }
 
   function take(ref: RecordRef) {
-    const key = keyOf(ref);
+    const key = recordKey(ref);
     const entry = offers.get(key);
     if (entry?.tag !== ref.tag) return undefined;
     forget(key);
@@ -397,7 +394,7 @@ export function createTurnReducer(): TurnReducer {
   }
 
   function lookup(ref: RecordRef): TaggedLedgerEntry | undefined {
-    const key = keyOf(ref);
+    const key = recordKey(ref);
     const owner = targetOwners.get(key);
     const staged =
       owner === undefined ? undefined : targets.get(owner)?.get(ref);
@@ -436,7 +433,7 @@ export function createTurnReducer(): TurnReducer {
     const { order, placement, ...manifest } = old.manifest;
     const kept = retiring
       ? []
-      : order.filter((ref) => !claimed.has(keyOf(ref)));
+      : order.filter((ref) => !claimed.has(recordKey(ref)));
     const rows = kept.length
       ? placement.rows.filter((row) => !claimed.has("row:" + row.rowId))
       : [];
@@ -543,7 +540,7 @@ export function createTurnReducer(): TurnReducer {
 
   function offer(entry: TaggedLedgerEntry, touched: Set<string>) {
     const ref = refOf(entry);
-    const key = keyOf(ref);
+    const key = recordKey(ref);
     const id = targetOwners.get(key);
     if (id !== undefined) {
       const target = targets.get(id);
@@ -582,7 +579,7 @@ export function createTurnReducer(): TurnReducer {
     ref: RecordRef,
     previous: TaggedLedgerEntry | undefined,
   ): TaggedLedgerEntry | undefined {
-    const owner = drawnOwners.get(keyOf(ref));
+    const owner = drawnOwners.get(recordKey(ref));
     if (
       owner !== undefined &&
       published.get(owner)?.get(ref)?.record === previous?.record
@@ -615,7 +612,7 @@ export function createTurnReducer(): TurnReducer {
     if (entry) linkBlocks(id, entry);
     // Taking an offer changes two pins. A new ownership edge changes which
     // groups can publish together. Neither is a single-slot publication.
-    if (!updated || group !== linked.get(id) || offers.has(keyOf(ref))) {
+    if (!updated || group !== linked.get(id) || offers.has(recordKey(ref))) {
       touched.add(id);
       return {};
     }
@@ -767,10 +764,6 @@ export function createTurnReducer(): TurnReducer {
       case "snapshot":
       case "turn":
       case "offer":
-        // Only an attachment invalidates off-tail proof. Auxiliary snapshots
-        // on the same FIFO replace just the groups they actually name.
-        if (input.kind === "snapshot" && input.revalidate !== false)
-          reconnect();
         if (input.kind !== "offer") install(input, touched);
         for (const entry of supplied(input.bodies, clock))
           offer(entry, touched);
@@ -795,7 +788,6 @@ export function createTurnReducer(): TurnReducer {
         published: visible,
         frozen: waiting,
         linked: links,
-        transferBytes: 0,
         ...change,
         staged: {
           *[Symbol.iterator]() {

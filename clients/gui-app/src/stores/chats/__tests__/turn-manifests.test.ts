@@ -162,7 +162,6 @@ describe("ordered turn publication", () => {
       turns: [manifest("b", y)],
       liveTurnIds: [],
       bodies: bodies(),
-      revalidate: false,
     };
     const refreshed = reducer.apply(aux);
     expect(refreshed.targets.get("a")).toBe(original.targets.get("a"));
@@ -180,6 +179,7 @@ describe("ordered turn publication", () => {
   it("does not wait on a never-published empty group after a second reconnect", () => {
     const reducer = createTurnReducer();
     reducer.apply(turn([manifest("a", x)], x));
+    reducer.apply({ kind: "reconnect" });
     reducer.apply(turn([manifest("a", x11), manifest("empty")]));
     reducer.apply({ kind: "reconnect" });
     const reopened = reducer.apply({
@@ -301,6 +301,7 @@ describe("retained owners and charges", () => {
       const z = message("z", "z10");
       const waiting = mode === "staged delta";
       reducer.apply(turn([manifest("a", x)], x));
+      reducer.apply({ kind: "reconnect" });
       const opening = reducer.apply({
         kind: "snapshot",
         turns: [manifest("b", y, ...(waiting ? [z] : []))],
@@ -469,7 +470,6 @@ describe("turn renames", () => {
       reducer.apply(turn([previous], old));
       const pending = reducer.apply({
         kind: "snapshot",
-        revalidate: false,
         turns: [fresh],
         liveTurnIds: [c.after],
         bodies: bodies(started),
@@ -513,7 +513,6 @@ describe("turn renames", () => {
     });
     const settled = reducer.apply({
       kind: "snapshot",
-      revalidate: false,
       turns: [],
       position: { epoch: 2, indexRevision: 0 },
       liveTurnIds: [],
