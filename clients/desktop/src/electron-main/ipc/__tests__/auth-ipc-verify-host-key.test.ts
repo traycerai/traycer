@@ -162,11 +162,11 @@ function verifiedBridge() {
     );
 
   verify("token-1");
-  return verify;
+  return { rotate: verify, bridge };
 }
 
 it("checks a window registry independently, returning only the pinned IPC result and dropping its base on rotation", async () => {
-  const rotate = verifiedBridge();
+  const { rotate } = verifiedBridge();
   const handler = electronState.handlers.get(
     RunnerHostInvoke.listRegisteredHosts,
   );
@@ -196,6 +196,150 @@ it("checks a window registry independently, returning only the pinned IPC result
     "GET",
   ]);
   expect(first).not.toHaveProperty("candidate");
+});
+
+describe("overlapping window registry checks", () => {
+  const seed = { hosts: [PINNED] };
+  const updated = { hosts: [{ ...PINNED, displayName: "Updated" }] };
+  const query = { include: "sandboxState,owner,pqKey" };
+  const base = listAnswerDigest("hosts", query, seed);
+  const digest = listAnswerDigest("hosts", query, updated);
+
+  async function pendingCheck() {
+    const { rotate, bridge } = verifiedBridge();
+    vi.spyOn(
+      bridge.windowRegistry,
+      "getRecordByWebContentsId",
+    ).mockImplementation((id) => ({
+      windowId: String(id),
+      webContentsId: id,
+      window: { ...window },
+      initialRoute: null,
+    }));
+    const handler = electronState.handlers.get(
+      RunnerHostInvoke.listRegisteredHosts,
+    );
+    if (!handler) throw new Error("handler not registered");
+    const sent = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<Response>();
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json(seed, { headers: { [LIST_CHECK_HEADER]: "hosts/1" } }),
+      )
+      .mockImplementationOnce(() => {
+        sent.resolve();
+        return reply.promise;
+      });
+    vi.stubGlobal("fetch", fetcher);
+    const read = (id: number) =>
+      handler(
+        { ...RENDERER, sender: { id } },
+        "token-1",
+        "registry-directory:ring",
+      );
+    await read(0);
+    const older = read(0);
+    await sent.promise;
+    async function finishNewerFallback(id: number) {
+      fetcher
+        .mockResolvedValueOnce(Response.json({}, { status: 404 }))
+        .mockResolvedValueOnce(Response.json(updated));
+      const newer = await read(id);
+      expect(newer).toMatchObject({ kind: "ok", response: updated });
+      return newer;
+    }
+    return { rotate, fetcher, read, older, reply, finishNewerFallback };
+  }
+
+  it.each([1, 0])(
+    "recovers a late 404 after renderer %i has finished its own fallback",
+    async (id) => {
+      const { fetcher, finishNewerFallback, older, reply } =
+        await pendingCheck();
+      const newer = await finishNewerFallback(id);
+      fetcher.mockResolvedValueOnce(Response.json(updated));
+      reply.resolve(Response.json({}, { status: 404 }));
+      expect(await older).toStrictEqual(newer);
+      expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual([
+        "GET",
+        "POST",
+        "POST",
+        "GET",
+        "GET",
+      ]);
+    },
+  );
+
+  it.each(["before", "during"])(
+    "rejects a late fallback when the credential rotates %s recovery",
+    async (when) => {
+      const { rotate, fetcher, finishNewerFallback, older, reply } =
+        await pendingCheck();
+      await finishNewerFallback(1);
+      const recovery = Promise.withResolvers<Response>();
+      const started = Promise.withResolvers<void>();
+      fetcher.mockImplementationOnce(() => {
+        started.resolve();
+        return recovery.promise;
+      });
+      if (when === "before") rotate("token-2");
+      reply.resolve(Response.json({}, { status: 404 }));
+      if (when === "during") {
+        await started.promise;
+        rotate("token-2");
+      }
+      recovery.resolve(Response.json(updated));
+      expect(await older).toMatchObject({ kind: "network-error" });
+      expect(fetcher).toHaveBeenCalledTimes(when === "before" ? 4 : 5);
+    },
+  );
+
+  it("checks pins on the late caller's recovery without installing its hint", async () => {
+    const { fetcher, read, finishNewerFallback, older, reply } =
+      await pendingCheck();
+    await finishNewerFallback(1);
+    const changed = { ...PINNED, publicKey: staticKeyHex("replacement") };
+    fetcher
+      .mockResolvedValueOnce(
+        Response.json(
+          { hosts: [changed] },
+          { headers: { [LIST_CHECK_HEADER]: "hosts/1" } },
+        ),
+      )
+      .mockResolvedValueOnce(Response.json(updated));
+    reply.resolve(Response.json({}, { status: 404 }));
+    expect(await older).toMatchObject({
+      kind: "ok",
+      response: { hosts: [], blockedHosts: [{ hostId: PINNED.hostId }] },
+    });
+    await read(1);
+    expect(fetcher.mock.calls[5][1]?.method).toBe("GET");
+  });
+
+  it.each(["patch", "whole"])(
+    "delivers a late valid %s without a recovery GET",
+    async (kind) => {
+      const { fetcher, read, older, reply } = await pendingCheck();
+      const answer = {
+        rev: 1,
+        kind,
+        base,
+        digest,
+        ...(kind === "patch" ? { order: updated.hosts } : { data: updated }),
+      };
+      fetcher.mockResolvedValueOnce(Response.json(answer));
+      const newer = await read(1);
+      expect(newer).toMatchObject({ kind: "ok", response: updated });
+      reply.resolve(Response.json(answer));
+      expect(await older).toStrictEqual(newer);
+      expect(fetcher.mock.calls.map(([, init]) => init?.method)).toEqual([
+        "GET",
+        "POST",
+        "POST",
+      ]);
+    },
+  );
 });
 
 describe("the verifyHostKey handler", () => {
