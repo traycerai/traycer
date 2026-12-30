@@ -1,4 +1,3 @@
-import { recoverConnectorTimeout } from "./use-connector-arrival";
 import { useRequesterHostId } from "@/hooks/host/use-requester-host-id";
 import type { UseMutationResult } from "@tanstack/react-query";
 import {
@@ -7,10 +6,7 @@ import {
   type Mutation,
 } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import {
-  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
-  CONNECTOR_ARRIVAL_REQUIRED_HOST_VERSION,
-} from "@traycer/protocol/host";
+import { ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
 import type {
   ProviderMcpServer,
   ProviderNativeAccountSelector,
@@ -36,7 +32,7 @@ export type McpDiscoverVariables = {
   readonly providerId: ProviderId;
   readonly scope: ProviderNativeScope;
   readonly workspaceRoot: string | null;
-  readonly account?: ProviderNativeAccountSelector | null | "environment";
+  readonly account?: ProviderNativeAccountSelector | null;
   readonly serverName: string;
   readonly forceRefresh: boolean;
 };
@@ -48,7 +44,7 @@ interface McpDiscoverContext {
     readonly providerId: ProviderId;
     readonly scope: ProviderNativeScope;
     readonly workspaceRoot: string | null;
-    readonly account?: ProviderNativeAccountSelector | null | "environment";
+    readonly account?: ProviderNativeAccountSelector | null;
   };
 }
 
@@ -81,9 +77,7 @@ export function useProvidersMcpDiscover(): UseMutationResult<
               "providers.list",
               params,
               undefined,
-              variables.account === "environment"
-                ? CONNECTOR_ARRIVAL_REQUIRED_HOST_VERSION
-                : ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+              ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
             )
           : await client.request("providers.list", params);
       return mapProvidersListToMcpDiscover({ response });
@@ -160,23 +154,19 @@ export function useProvidersMcpDiscover(): UseMutationResult<
       }
     },
     onError: (error, _variables, ctx) => {
-      if (ctx && ctx.hostId !== null) {
-        const queryKey = providersNativeQueryKeys.mcpList(
-          ctx.hostId,
-          ctx.listParams,
-        );
-        if (
-          isProviderNativeRpcError(error) &&
-          error.nativeCode === "server_not_found"
-        )
-          void queryClient.invalidateQueries({ queryKey, exact: true });
-        else if (ctx.listParams.account === "environment" && ctx.server)
-          void recoverConnectorTimeout(
-            queryClient,
-            queryKey,
-            ctx.server,
-            error,
-          );
+      if (
+        isProviderNativeRpcError(error) &&
+        error.nativeCode === "server_not_found" &&
+        ctx !== undefined &&
+        ctx.hostId !== null
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: providersNativeQueryKeys.mcpList(
+            ctx.hostId,
+            ctx.listParams,
+          ),
+          exact: true,
+        });
       }
       toastFromHostError(error, "Couldn't refresh MCP server tools.");
     },

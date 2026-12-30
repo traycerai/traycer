@@ -1196,8 +1196,7 @@ export function registerBrowserViewIpc(
       };
     },
     bearerToken: () => jarPlanePrincipal()?.token ?? null,
-    listRegisteredHosts: (url, token) =>
-      fetchRegisteredHostsUnpinned(url, token, "desktop-browser:user-action"),
+    listRegisteredHosts: fetchRegisteredHostsUnpinned,
     now: () => Date.now(),
   });
   const signInBearer = mainSignInBearer(jarPlanePrincipal);
