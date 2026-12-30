@@ -13,9 +13,9 @@ You see these words in the computer picker and in [Settings › Hosts](/settings
 | **Online** | The host is running. "Connection is unstable." means the connection keeps dropping. |
 | **Restarting…** | A planned restart. The app reconnects by itself. |
 | **Offline** | The host can't be reached. Check that the computer is on and connected. |
-| **Stopped** | The host is installed but not running. Restart it or [run Doctor](#doctor). |
+| **Stopped** | The host is installed but not running. Traycer normally starts it again by itself. If it stays stopped, [run Doctor](#doctor) and choose **Start host**. |
 | **Not installed** | No host is installed on this computer. |
-| **Update required** | The host is too old for this app. Click **Update host**. |
+| **Update required** | The host is too old for this app. Click **Update now**. |
 | **App update required** | This app is too old for the host. [Update Traycer](/install#updates). |
 | **Removed** | The host was removed from your account. |
 | **Reported reachable** | Your account heard from the host, but this device hasn't confirmed it. |
@@ -24,21 +24,24 @@ You see these words in the computer picker and in [Settings › Hosts](/settings
 
 ## Starting Traycer
 
-If startup needs your attention, a card explains why. **Report issue** appears once something has failed.
+If startup needs your attention, a card explains why.
 
 | Card | What to do |
 | --- | --- |
 | **Traycer Host didn't start** | Click **Retry**. If it keeps failing, open settings and check your shell in [Variables & shells](/settings/shell). |
-| **Traycer Host is stopped** | Click **Start host**, or **Update host** if that is offered. |
+| **Traycer Host is stopped** | macOS: click **Start host**, or **Update now** if that is offered. |
+| **Allow Traycer to run in the background** | macOS: in **System Settings › General › Login Items & Extensions**, turn on Traycer under **Allow in the Background**. Then click **Try again**. |
+| **Traycer Host couldn't start** | macOS: click **Try again**, or **Enable and start host** if that is offered. |
 | **No host is available** | Check that a computer with a host is on and connected. Traycer reconnects by itself. |
 | **Couldn't load your hosts** | Check your connection. Traycer tries again every minute, or you can retry now. |
 | **Update Traycer to continue** | [Update the app](/install#updates). |
-| Host update required | Click **Update host**. For another computer, update Traycer there. |
+| **Your app is too old** | [Update the app](/install#updates). |
+| **Host update needed** | Click **Update now**. This also works for another computer: it updates the next time it checks in, after its running work finishes. |
 | **Traycer was removed** | You removed Traycer's background components. Choose **Reinstall**, or **Quit Traycer** to finish uninstalling. |
 
 ### Windows blocks the host start script
 
-If startup reports `EPERM` or `EACCES` for `host-start-hidden.vbs`, security software may be blocking it.
+If startup says "Windows denied permission to create Traycer's start script", your security software may be blocking it.
 
 1. Add Traycer's data folder to your security software's exclusions. The default is `%USERPROFILE%\.traycer`. In Microsoft Defender, open **Windows Security › Virus & threat protection › Manage settings › Exclusions**.
 2. Restart Traycer.
@@ -53,10 +56,10 @@ Security software may be stopping the window. This has been reported with Kasper
 
 | Message | What to do |
 | --- | --- |
-| "Update waits for … to finish" | The host updates when its agents and terminals finish. To end them now, force the update. |
-| "Update waits for Traycer's command-line tools…" | Update the command-line tools first. The installation help shows the command. |
+| "Update waits for … to finish" | When its agents and terminals are done, the host updates at its next automatic check, or when you click **Update now**. To end them and update right away, click **Force update…**. |
+| "Update waits for Traycer's command-line tools…" | Update the command-line tools first. Click **Show installation help** for the command. |
 | "Update installed — restart host to finish" | Restart the host. |
-| **Host is busy** | Choose **Defer** to wait, or force it to end the work that is still running. |
+| **Host is busy** | Choose **Defer** to wait. **Force update** or **Force restart** ends the work that is still running. |
 | **Finish updating Traycer** | Linux: run the command shown, then restart Traycer. |
 
 For the last update's result, run `traycer host status` on that computer.
