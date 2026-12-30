@@ -52,7 +52,10 @@ Traycer creates worktrees on the host, in `~/.traycer/worktrees/<owner>__<repo>/
 
 However you remove a worktree, Traycer runs its [teardown script](/concepts/worktrees/scripts#how-teardown-runs) and deletes its folder, including uncommitted and ignored files. This can't be undone.
 
-The branch and its commits stay in the repository. The exception is a submodule on its own branch: that branch is deleted with the worktree, along with any commits that exist only there.
+The local branch and its commits stay in the repository. Commits are lost in two cases, unless they are also pushed or on another branch:
+
+- **A submodule in the worktree:** its branches are deleted with the worktree, along with their commits.
+- **A worktree with no branch checked out (detached HEAD):** nothing keeps the commits made there, and git eventually deletes them.
 
 <Warning>
   Removing a worktree yourself closes every terminal open inside it, even one that is running a command.
