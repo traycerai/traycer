@@ -1986,25 +1986,26 @@ function EnvironmentMcpServers({
             }
             providers={providers}
           />
-          <McpToolPolling providers={reachProviders} listings={listings} />
-          <EnvironmentConnectorList
-            onSuggest={(suggestion) => {
-              setSearch(suggestion);
-              searchRef.current?.focus();
-            }}
-            page={settings}
-            services={services}
-            listings={listings}
-            github={githubListing}
-            addingKey={addingKey}
-            offersServices={!combinedUnavailable}
-            teams={listedTeams}
-            jiraAwaited={jiraBots.awaited}
-            saved={savedRow.count}
-            search={search}
-            onSearch={setSearch}
-            onAddCustom={onAddCustom}
-          />
+          <McpToolPolling providers={reachProviders} listings={listings}>
+            <EnvironmentConnectorList
+              onSuggest={(suggestion) => {
+                setSearch(suggestion);
+                searchRef.current?.focus();
+              }}
+              page={settings}
+              services={services}
+              listings={listings}
+              github={githubListing}
+              addingKey={addingKey}
+              offersServices={!combinedUnavailable}
+              teams={listedTeams}
+              jiraAwaited={jiraBots.awaited}
+              saved={savedRow.count}
+              search={search}
+              onSearch={setSearch}
+              onAddCustom={onAddCustom}
+            />
+          </McpToolPolling>
           {writeDialogs}
         </ReadConnectorList>
       </McpPage>
