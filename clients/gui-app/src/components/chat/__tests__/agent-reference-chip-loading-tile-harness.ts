@@ -13,7 +13,14 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { TestRouterProvider } from "@/__tests__/with-test-router";
 
 import { EpicSessionControllerBridge } from "@/providers/epic-session-controller-bridge";
@@ -167,17 +174,18 @@ vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
   const { NO_CONNECTOR_ACCOUNT } =
     await import("@/components/epic-canvas/__tests__/chat-tile-queue-edit-captures");
+  const authService = {
+    revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
+  };
+  const hostBinding = {
+    hostClient: activeHostClient,
+    directory: hostDirectory,
+    auth: NO_CONNECTOR_ACCOUNT,
+  };
   return {
     ...actual,
-    useAuthService: () => ({
-      revalidateCurrentContext: () =>
-        Promise.resolve({ kind: "valid" as const }),
-    }),
-    useHostBinding: () => ({
-      hostClient: activeHostClient,
-      directory: hostDirectory,
-      auth: NO_CONNECTOR_ACCOUNT,
-    }),
+    useAuthService: () => authService,
+    useHostBinding: () => hostBinding,
     useHostClient: () => activeHostClient,
     useHostDirectory: () => hostDirectory,
   };
@@ -187,17 +195,18 @@ vi.mock("@/lib/host/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
   const { NO_CONNECTOR_ACCOUNT } =
     await import("@/components/epic-canvas/__tests__/chat-tile-queue-edit-captures");
+  const authService = {
+    revalidateCurrentContext: () => Promise.resolve({ kind: "valid" as const }),
+  };
+  const hostBinding = {
+    hostClient: activeHostClient,
+    directory: hostDirectory,
+    auth: NO_CONNECTOR_ACCOUNT,
+  };
   return {
     ...actual,
-    useAuthService: () => ({
-      revalidateCurrentContext: () =>
-        Promise.resolve({ kind: "valid" as const }),
-    }),
-    useHostBinding: () => ({
-      hostClient: activeHostClient,
-      directory: hostDirectory,
-      auth: NO_CONNECTOR_ACCOUNT,
-    }),
+    useAuthService: () => authService,
+    useHostBinding: () => hostBinding,
     useHostClient: () => activeHostClient,
     // A separate export from `useHostClient`; the real one needs a provider.
     useHostRuntimeClient: () => activeHostClient,
@@ -214,29 +223,40 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useDerivedEffectiveHostId: () => "default-host",
 }));
 
-vi.mock("@/hooks/agent/use-host-reachability", () => ({
-  useRemoteSessionPollReadiness: () => false,
-  isListedHostOffline: () => false,
-  useHostReachability: (hostId: string) => {
-    return { status: "reachable" as const, hostLabel: hostId };
-  },
-  resolvedHostLabel: (r: {
-    readonly status: string;
-    readonly hostLabel: string;
-  }) => (r.status === "checking" ? null : r.hostLabel),
-}));
+vi.mock("@/hooks/agent/use-host-reachability", () => {
+  const byHost = new Map<
+    string,
+    { readonly status: "reachable"; readonly hostLabel: string }
+  >();
+  return {
+    useRemoteSessionPollReadiness: () => false,
+    isListedHostOffline: () => false,
+    useHostReachability: (hostId: string) => {
+      let entry = byHost.get(hostId);
+      if (entry === undefined) {
+        entry = { status: "reachable" as const, hostLabel: hostId };
+        byHost.set(hostId, entry);
+      }
+      return entry;
+    },
+    resolvedHostLabel: (r: {
+      readonly status: string;
+      readonly hostLabel: string;
+    }) => (r.status === "checking" ? null : r.hostLabel),
+  };
+});
 
 vi.mock("@/hooks/host/use-host-directory-list-query", () => {
-  const useHostDirectoryList = () => ({ data: undefined, fetchStatus: "idle" });
+  const idle = { data: undefined, fetchStatus: "idle" as const };
+  const useHostDirectoryList = () => idle;
   return {
     useHostDirectoryList,
     useHostDirectoryListQuery: useHostDirectoryList,
   };
 });
 
-vi.mock("@/hooks/agent/use-terminal-tile-bootstrap", () => ({
-  TerminalXtermHost: () => null,
-  useTerminalTileBootstrap: () => ({
+vi.mock("@/hooks/agent/use-terminal-tile-bootstrap", () => {
+  const bootstrap = {
     handle: null,
     createError: null,
     createIsError: false,
@@ -245,19 +265,27 @@ vi.mock("@/hooks/agent/use-terminal-tile-bootstrap", () => ({
     hostSessionExited: false,
     reportMeasuredGrid: () => undefined,
     retry: () => undefined,
-  }),
-}));
+  };
+  return {
+    TerminalXtermHost: () => null,
+    useTerminalTileBootstrap: () => bootstrap,
+  };
+});
 
-vi.mock("@/hooks/terminal/use-terminal-session-recovery", () => ({
-  useTerminalSessionRecovery: () => ({
+vi.mock("@/hooks/terminal/use-terminal-session-recovery", () => {
+  const recovery = {
     recoverNonce: 0,
     recoveryExhausted: false,
     onManualReconnect: () => undefined,
     onSessionHealthy: () => undefined,
     onSessionLost: () => undefined,
-  }),
-}));
+  };
+  return {
+    useTerminalSessionRecovery: () => recovery,
+  };
+});
 
+import "@/components/epic-tabs/epic-surface";
 import { TopLevelTabHost } from "@/components/layout/top-level-tab-host";
 import { AgentReferenceChip } from "@/components/chat/agent-reference-chip";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
@@ -340,33 +368,39 @@ vi.mock("@/lib/host/use-worktree-delete-stream-transport", () => ({
 }));
 vi.mock(
   "@/components/command-palette/command-palette-context",
-  async (importOriginal) => ({
-    ...(await importOriginal<
-      typeof import("@/components/command-palette/command-palette-context")
-    >()),
-    useCommandPaletteRouter: () => ({
+  async (importOriginal) => {
+    const router = {
       getPathname: () => "/",
       navigate: () => undefined,
-    }),
-  }),
+    };
+    return {
+      ...(await importOriginal<
+        typeof import("@/components/command-palette/command-palette-context")
+      >()),
+      useCommandPaletteRouter: () => router,
+    };
+  },
 );
 
 vi.mock("@/hooks/host/use-host-directory-entry", () => ({
   useHostDirectoryEntry: (id: string | null) =>
     id === "default-host" ? activeHostEntry : null,
 }));
-vi.mock("@/hooks/host/use-reactive-host-readiness", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("@/hooks/host/use-reactive-host-readiness")
-  >()),
-  useReactiveHostReadiness: () => ({
+vi.mock("@/hooks/host/use-reactive-host-readiness", async (importOriginal) => {
+  const readiness = {
     hostId: "default-host",
     canExecute: true,
     isReady: true,
     hasRpcEndpoint: true,
     requestContextUserId: "test-user",
-  }),
-}));
+  };
+  return {
+    ...(await importOriginal<
+      typeof import("@/hooks/host/use-reactive-host-readiness")
+    >()),
+    useReactiveHostReadiness: () => readiness,
+  };
+});
 
 /** Lanes that serve the task, loaded and empty, once they open. */
 export function servedTaskLanes(
@@ -611,12 +645,16 @@ export async function mountHiddenTile(input: {
     return handle === null
       ? null
       : createElement(
-          EpicSessionContext,
-          { value: handle },
-          createElement(AgentReferenceChip, {
-            agentId: AGENT_ID,
-            display: "text",
-          }),
+          "div",
+          { "data-testid": "reference-chip-host" },
+          createElement(
+            EpicSessionContext,
+            { value: handle },
+            createElement(AgentReferenceChip, {
+              agentId: AGENT_ID,
+              display: "text",
+            }),
+          ),
         );
   }
   const app = (withChip: boolean) =>
@@ -640,9 +678,14 @@ export async function mountHiddenTile(input: {
     );
   const view = render(app(false));
   // The tile subscribes its chat only once the task lists it.
-  await waitFor(() => expect(taskStreams).toContain(TASK), { timeout: 5000 });
-  await waitFor(() =>
-    expect(screen.getAllByTestId("tile-canvas").length).toBeGreaterThan(0),
+  await waitFor(() => expect(taskStreams).toContain(TASK), {
+    timeout: 5000,
+    interval: 5,
+  });
+  await waitFor(
+    () =>
+      expect(screen.getAllByTestId("tile-canvas").length).toBeGreaterThan(0),
+    { interval: 5 },
   );
   const handle = __getOpenEpicRegistryForTests().get(TASK);
   if (handle === null) throw new Error("no task session");
@@ -662,29 +705,30 @@ export async function mountHiddenTile(input: {
   });
   listAs(handle, AGENT_ID);
   if (input.state !== "unmounted")
-    await waitFor(() => expect(chatStreams).toHaveLength(1));
+    await waitFor(() => expect(chatStreams).toHaveLength(1), { interval: 5 });
   const stream = chatStreams[0];
   if (input.state === "loading" || input.state === "unmounted")
     expect(readOwner()).toBeNull();
-  else await waitFor(() => expect(readOwner()).toBe(OWNER));
+  else await waitFor(() => expect(readOwner()).toBe(OWNER), { interval: 5 });
   if (input.behind === "pane") {
     showSpec();
     expect(selectedTargetInstance()).not.toBe(INSTANCE);
   } else act(() => openHeader(SOURCE, TASK));
   if (input.state === "reconnecting") {
     act(() => stream.onConnectionStatus("reconnecting", null, null, null));
-    await waitFor(() => expect(readOwner()).toBeNull());
+    await waitFor(() => expect(readOwner()).toBeNull(), { interval: 5 });
   }
   view.rerender(app(true));
   // The agent's chip, not another control that names the same chat (the
   // task's own row for it, on this branch).
-  const chip = await waitFor(() => {
-    const found = screen
-      .getAllByRole("button", { name: TITLE })
-      .find((element) => element.hasAttribute("data-agent-reference"));
-    if (found === undefined) throw new Error("the agent's chip is not drawn");
-    return found;
-  });
+  const chip = await waitFor(
+    () =>
+      within(screen.getByTestId("reference-chip-host")).getByRole("button", {
+        name: TITLE,
+      }),
+    { interval: 5 },
+  );
+  expect(chip.hasAttribute("data-agent-reference")).toBe(true);
   return { chip, handle, stream, chatStreams };
 }
 
@@ -697,7 +741,7 @@ export async function baselineArrives(
     stream.onConnectionStatus("open", null, null, null);
     snapshot(stream, owner);
   });
-  await waitFor(() => expect(readOwner()).toBe(owner));
+  await waitFor(() => expect(readOwner()).toBe(owner), { interval: 5 });
 }
 
 export function expectNothingOpenedOrFiled(): void {
@@ -720,6 +764,8 @@ export async function clickToPendingTile(chip: HTMLElement): Promise<void> {
   });
   onTestFinished(stop);
   fireEvent.click(chip);
-  await waitFor(() => expect(selectedTargetInstance()).toBe(INSTANCE));
+  await waitFor(() => expect(selectedTargetInstance()).toBe(INSTANCE), {
+    interval: 5,
+  });
   expect(lookupsAtSelection).toEqual([0]);
 }

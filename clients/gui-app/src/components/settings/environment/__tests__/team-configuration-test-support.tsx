@@ -474,8 +474,15 @@ export function setTeamEnvironmentCloudOverride(
   environmentCloudOverride = cloud;
 }
 
+let cachedWindowHostScope: { readonly hostId: string | null } = {
+  hostId: null,
+};
+
 export function windowHostScopeMock(): { hostId: string | null } {
-  return { hostId: windowHostBoundary.hostId };
+  if (cachedWindowHostScope.hostId !== windowHostBoundary.hostId) {
+    cachedWindowHostScope = { hostId: windowHostBoundary.hostId };
+  }
+  return cachedWindowHostScope;
 }
 
 export function requireViewingHostClient(): HostClient<HostRpcRegistry> {
