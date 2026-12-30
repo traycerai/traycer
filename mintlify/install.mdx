@@ -24,25 +24,25 @@ All releases are published on [GitHub](https://github.com/traycerai/traycer/rele
 - **macOS:** macOS 13 or newer, on Apple Silicon or Intel.
 - **Windows and Linux:** 64-bit x86 only. There are no ARM64 builds for Windows or Linux.
 
-## Mobile App
+## Mobile app
 
-The Traycer mobile app lets you follow and steer your Tasks from your phone. It connects to the hosts on your other machines, so install Traycer Desktop first.
+The Traycer mobile app lets you follow and steer your Tasks from your phone. It connects to your computers, so set one up first with Traycer Desktop or the [CLI](/account/mobile-app#link-from-a-terminal).
 
 | Platform            | Download                                                                                      | Notes               |
 | ------------------- | --------------------------------------------------------------------------------------------- | ------------------- |
 | **iPhone and iPad** | [Download on the App Store](https://apps.apple.com/app/traycer/id6800259174)                  | Phones and tablets. |
 | **Android**         | [Get it on Google Play](https://play.google.com/store/apps/details?id=ai.traycer.app.android) | Phones and tablets. |
 
-On an iPad or an Android tablet, the app uses the same phone layout, in portrait.
+On a tablet, the app works in portrait and landscape, and the sidebar can stay open beside the conversation.
 
-To sign the app in, see [Mobile App](/account/mobile-app#sign-in).
+To sign the app in, see [Mobile app](/account/mobile-app#sign-in).
 
 ## Windows via WSL
 
 If your Windows setup supports Linux GUI apps with WSLg, you can run the Linux desktop app through WSL instead of the native Windows app.
 
 <Note>
-Traycer inside WSL and Traycer on native Windows are separate hosts. Each has its own folders, tools and agents, and each appears in the host picker.
+Traycer inside WSL and Traycer on native Windows are separate hosts. Each has its own folders, tools and agents, and each appears in the computer picker.
 </Note>
 
 Before installing Traycer in WSL:
@@ -57,7 +57,7 @@ Before installing Traycer in WSL:
   ```
 
   Then run `wsl --shutdown` from Windows and open the distribution again.
-- Set a default browser inside WSL so Traycer can open its sign-in page. If no browser opens, use **Use code instead** and approve the sign-in from a browser on Windows. See [Sign In](/account/sign-in#if-the-browser-does-not-open).
+- Set a default browser inside WSL so Traycer can open its sign-in page. If no browser opens, use **Use code instead** and approve the sign-in from a browser on Windows. See [Sign in](/account/sign-in#if-the-browser-does-not-open).
 
 Then install the package that matches your WSL distribution:
 
@@ -91,7 +91,7 @@ Launch Traycer from WSL (`.deb` / `.rpm` installs):
 
 You may also see Traycer in the Windows Start menu if WSLg has registered the desktop app.
 
-## Install With Homebrew
+## Install with Homebrew
 
 On macOS you can also install the desktop app with [Homebrew](https://brew.sh):
 
@@ -101,7 +101,7 @@ brew install --cask traycerai/traycer/traycer-desktop
 
 On Linux (x86_64), the same cask installs the AppImage.
 
-## Install With Scoop on Windows
+## Install with Scoop on Windows
 
 If you use [Scoop](https://scoop.sh), add Traycer’s bucket and install Desktop:
 
@@ -128,33 +128,19 @@ brew install traycerai/traycer/traycer
 
 Both install the `traycer` command. Check it with `traycer --version`. See the [CLI reference](/cli/commands).
 
-### Choose a Data Folder on Windows
+### Choose a data folder on Windows
 
 Traycer uses `%USERPROFILE%\.traycer` by default. To use another fixed local NTFS drive on a new installation, install the CLI and run `traycer data init --to "D:\TraycerData"` before starting Traycer or installing the Host.
 
 For an existing installation, quit Desktop and use `traycer data migrate` rather than dragging the folder. See [data folder commands](/cli/commands#data-folder) for the preview, session-impact review, and cleanup steps. The app itself and its caches do not move.
 
-## After Install
+## After install
 
-<Steps>
-  <Step title="Open Traycer">Launch the desktop app.</Step>
-  <Step title="Sign in">
-    Traycer opens a sign-in page in your browser. If the browser doesn't open, choose **Use code instead**. See [Sign In](/account/sign-in).
-  </Step>
-  <Step title="Let Traycer set up">
-    On first launch, **Setting up Traycer** prepares this machine's host. It runs once.
-  </Step>
-  <Step title="Choose your agents">
-    Onboarding asks which coding agents to use and can import your existing Claude Code, Codex and OpenCode sessions. See [First run and importing](/first-run) and [Coding agents](/agents-and-models/coding-agents).
-  </Step>
-  <Step title="Run the Quickstart">
-    Continue with the [Quickstart](/quickstart) to start your first Task.
-  </Step>
-</Steps>
+Open Traycer and sign in. [First run](/first-run) covers setting up your coding agents and importing earlier sessions. Then follow the [Quickstart](/quickstart).
 
 ## Updates
 
-### The App
+### The app
 
 Traycer checks for new versions in the background, but doesn't download them on its own.
 
@@ -168,9 +154,9 @@ Traycer installs stable releases. It offers a release candidate only when a host
 
 ### Hosts
 
-Each host updates separately from the app. Manage host updates in **Settings › Host › Overview › Updates**: install an update, turn **Auto-update** on or off, or pick a specific version. See [Overview](/settings/host#updates).
+Each host updates separately from the app. Manage host updates in **Settings › Hosts**, on each host's **Updates** tab: install an update, turn **Auto-update** on or off, or pick a specific version. See [Hosts](/settings/host#updates).
 
-Host updates wait for running work. With **Auto-update** on, an update is applied at the host's next check-in, within about 10 minutes, and only when no sessions are running. Until then the Overview shows the wait and offers to end the running work now.
+Host updates wait for running work. With **Auto-update** on, an update is applied at the host's next check-in, within about 10 minutes, and only when no sessions are running. Until then the host's page shows the wait and offers to end the running work now.
 
 ### The CLI
 
@@ -182,7 +168,7 @@ npm install -g @traycerai/cli@latest
 brew upgrade traycer
 ```
 
-Some host updates need a newer CLI first. The host's Overview then shows **Needs newer CLI tools** with the command to run. If your npm or Homebrew install of `traycer` is older than the one bundled with the app, **Overview › Installation › Command-line tools** shows the upgrade command.
+Some host updates need a newer CLI first. The host's **Updates** tab then shows **Needs newer CLI tools** with the command to run. If your npm or Homebrew install of `traycer` is older than the one bundled with the app, that tab shows the upgrade command.
 
 ## Uninstall
 
@@ -190,7 +176,7 @@ Before removing the app or CLI, run `traycer data status` and record the data-fo
 
 <Steps>
   <Step title="Remove Traycer's background host">
-    In Traycer, open **Settings › Host › Overview** for this computer, go to **Installation**, and click **Remove Traycer** in the **Danger zone**. This stops and removes the host and its service so it no longer starts at login. Your agents, history and credentials stay on this computer. When it finishes, click **Quit Traycer**.
+    In Traycer, open **Settings › Hosts**, select this computer, and choose **Remove Traycer from** its name in the **⋯** menu. Then click **Remove Traycer** to confirm. This stops and removes the host and its service so it no longer starts at login. Your agents, history and credentials stay on this computer. When it finishes, click **Quit Traycer**.
   </Step>
   <Step title="Remove the app">
     - **macOS:** drag Traycer from Applications to the Trash. If you installed it with Homebrew, run `brew uninstall --cask traycer-desktop`.
@@ -204,4 +190,4 @@ Before removing the app or CLI, run `traycer data status` and record the data-fo
 
 Your local data stays in the selected data folder, by default `~/.traycer` (`%USERPROFILE%\.traycer` on Windows). If you already removed the CLI, read the retained `~/.traycer-bootstrap/location.json` (`%USERPROFILE%\.traycer-bootstrap\location.json` on Windows) to find a folder you moved. Delete the data folder only if you also want to remove local conversations, settings and credentials from this computer.
 
-**A host on another machine:** **Remove from account** on that host's Overview only takes it off your account; nothing on that machine is uninstalled. To uninstall there, run `traycer host uninstall --all` on that machine, which stops the host, removes its service registration and removes the install.
+**A host on another machine:** **Remove from account** in that host's **⋯** menu only takes it off your account; nothing on that machine is uninstalled. To uninstall there, run `traycer host uninstall --all` on that machine, which stops the host, removes its service registration and removes the install.

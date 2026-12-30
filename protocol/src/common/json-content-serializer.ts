@@ -353,6 +353,7 @@ const ENTITY_REFERENCE =
  * - `_` unless it sits between two word characters, where it cannot open or
  *   close emphasis, so `foo_bar_baz` stays as written;
  * - `[` always, and `]` inside link text, where it would close the text;
+ * - `(` directly after `]` inside link text, even in an incomplete destination;
  * - `<` only before what opens HTML or an autolink;
  * - the punctuation a GFM reader links bare text by, which plain text must
  *   not gain on the next read: the `:` of `http://`, `https://` or
@@ -410,6 +411,9 @@ const ARTIFACT_ESCAPES: ReadonlyMap<string, ArtifactEscapeRule> = new Map<
     },
   ],
   ["]", (_text, _i, inLink) => inLink],
+  // Marked strips bracket escapes before reading a label again. Equal
+  // marks coalesce, and a changed mark puts a delimiter between segments.
+  ["(", (text, i, inLink) => inLink && text[i - 1] === "]"],
   ["|", (_text, _i, _inLink, inTableCell) => inTableCell],
   [
     "_",
@@ -476,10 +480,11 @@ function escapesArtifactChar(
 function withTitle(
   destination: string,
   title: unknown,
-  insideLink: boolean,
+  position: "plain" | "table" | "linkedImage",
 ): string {
   if (typeof title !== "string" || !title) return destination;
-  const escapes = insideLink ? /[\[\]`"\\]/g : /["\\]/g;
+  let escapes = position === "table" ? /[`"\\]/g : /["\\]/g;
+  if (position === "linkedImage") escapes = /[\[\]`"\\]/g;
   return (
     (destination || "<>") +
     ' "' +
@@ -501,7 +506,7 @@ const artifactTextEscaping: TextRunEscaping = {
   // Written like an image's destination: a bare `](a)b)` or `](a b)` would
   // end the destination early or not be a link at all.
   linkClose: (href, title) =>
-    `](${withTitle(markdownDestination(href) || "<>", title, false)})`,
+    `](${withTitle(markdownDestination(href, "plain", false) || "<>", title, "plain")})`,
   sizeCodeSpans: true,
 };
 
@@ -526,8 +531,14 @@ const artifactTableCellEscaping: TextRunEscaping = {
   // more makes it odd, and the splitter takes exactly that one off again.
   delimiter: (delimiter) =>
     delimiter.startsWith("](") ? delimiter : escapeTableCellText(delimiter),
-  linkClose: (href, title) =>
-    artifactTextEscaping.linkClose(href, title).replace(/\|/g, "\\|"),
+  linkClose: (href, title) => {
+    const target = withTitle(
+      markdownDestination(href, "plain", true) || "<>",
+      title,
+      "table",
+    );
+    return `](${target.replace(/\|/g, "\\|")})`;
+  },
   sizeCodeSpans: true,
 };
 
@@ -783,12 +794,14 @@ function serializeTextRunWith(
     return end - start;
   };
 
-  let out = "";
+  const parts: string[] = [];
+  const artifact =
+    escaping === artifactTextEscaping || escaping === artifactTableCellEscaping;
   let open: RenderableMark[] = [];
 
   const closeDownTo = (depth: number): void => {
     for (let i = open.length - 1; i >= depth; i--) {
-      out += escaping.delimiter(open[i].close);
+      parts.push(escaping.delimiter(open[i].close));
     }
     open = open.slice(0, depth);
   };
@@ -822,14 +835,20 @@ function serializeTextRunWith(
     ];
     for (const ordinary of ordered) {
       const mark = delimitedFor(ordinary, segment.text, escaping);
-      out += escaping.delimiter(mark.open);
+      // A literal bang immediately before an opening link would make an image.
+      if (artifact && mark.type === "link") {
+        const previous = parts.at(-1);
+        if (previous?.endsWith("!"))
+          parts[parts.length - 1] = previous.slice(0, -1) + "\\!";
+      }
+      parts.push(escaping.delimiter(mark.open));
       open.push(mark);
     }
-    out += escaping.text(segment.text, marks);
+    parts.push(escaping.text(segment.text, marks));
   });
 
   closeDownTo(0);
-  return out;
+  return parts.join("");
 }
 
 // A code span holds exactly one segment's text (see the kept-code rule
@@ -1411,10 +1430,20 @@ export interface ArtifactImage {
  * escaped. Both artifact readers decode either back to the exact source
  * (pinned by the differential tests).
  */
-function markdownDestination(src: string): string {
-  return /[\s()<>\\\x00-\x1f\x7f]/.test(src)
-    ? `<${src.replace(/[<>\\]/g, "\\$&")}>`
-    : src;
+function markdownDestination(
+  value: string,
+  position: "plain" | "linkedImage" | "imageLink",
+  table: boolean,
+): string {
+  // A line break cannot survive in a table destination, so both readers get literal <br>.
+  const src = table ? value.replace(/\r\n?|\n/g, "<br>") : value;
+  let escapes = table ? /[<>`\\]/g : /[<>\\]/g;
+  if (position !== "plain") {
+    escapes =
+      table || position === "linkedImage" ? /[<>\[\]`\\]/g : /[<>\[\]\\]/g;
+  }
+  const escaped = src.replace(escapes, "\\$&");
+  return /[\s()<>\\\x00-\x1f\x7f]/.test(src) ? `<${escaped}>` : escaped;
 }
 
 /**
@@ -1425,7 +1454,7 @@ function markdownDestination(src: string): string {
  * the serializer recognizes it by exact equality.
  */
 export function unresolvedArtifactImageText(alt: string, src: string): string {
-  return `![${alt.replace(/[[\]]/g, "\\$&")}](${markdownDestination(src)})`;
+  return `![${alt.replace(/[[\]]/g, "\\$&")}](${markdownDestination(src, "plain", false)})`;
 }
 
 /**
@@ -2102,7 +2131,7 @@ function serializeChildren(
 
   for (const child of content) {
     if (child.type === "text") {
-      textRun.push(ctx.escapeText ? asAutolink(child) : child);
+      textRun.push(ctx.escapeText ? asAutolink(child, ctx.inTableCell) : child);
     } else {
       flushTextRun();
       const rendered = serializeNode(child, ctx);
@@ -2131,11 +2160,13 @@ const AUTOLINK_URI = /^[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*$/;
 // holds an `&` or a `\`: the readers decode an entity in an autolink's text
 // (`&amp;` reads back as `&`) and may drop a backslash, while the href keeps
 // both, so that link is written as an ordinary one, whose text is escaped.
-function asAutolink(node: JsonContent): JsonContent {
+function asAutolink(node: JsonContent, inTableCell: boolean): JsonContent {
   if (node.text === undefined || node.marks === undefined) return node;
   const text = node.text;
   if (node.marks.some((mark) => mark.type === "code")) return node;
   if (text.includes("&") || text.includes("\\")) return node;
+  // A raw tick can open a span across cells. An escape inside <url> would change the URL.
+  if (inTableCell && text.includes("`")) return node;
   const link = node.marks.find(
     (mark) =>
       mark.type === "link" &&
@@ -2150,11 +2181,6 @@ function asAutolink(node: JsonContent): JsonContent {
       mark === link ? { type: "autolink", attrs: link.attrs } : mark,
     ),
   };
-}
-
-function tableImageDestination(value: string): string {
-  // A line break cannot survive in a table destination, so both readers get literal <br>.
-  return markdownDestination(value.replace(/\r\n?|\n/g, "<br>"));
 }
 
 function precedingSlashes(label: string, at: number): number {
@@ -2268,15 +2294,6 @@ function tableImageLabel(alt: string, linked: boolean): string {
   return parts.join("");
 }
 
-function imageTarget(
-  destination: string,
-  title: unknown,
-  table: boolean,
-): string {
-  const target = withTitle(destination, title, false);
-  return table ? target.replace(/`/g, "\\`") : target;
-}
-
 function serializeImage(node: JsonContent, ctx: SerializerContext): string {
   const src = readStringAttr(node.attrs, "src");
   const alt = readStringAttr(node.attrs, "alt");
@@ -2297,18 +2314,28 @@ function serializeImage(node: JsonContent, ctx: SerializerContext): string {
   }
 
   const label = linked ? linkedImageLabel(alt) : alt;
-  const format = table ? tableImageDestination : markdownDestination;
-  const destination = format(src);
+  const titlePosition = table ? "table" : "plain";
+  // The fallback uses a plain destination even when the final image sits in a link.
   const prefix = table
     ? "![" + tableImageLabel(label, linked) + "]("
-    : artifactImageMarkdown(label, src).slice(0, -destination.length - 1);
-  const inner = linked
-    ? withTitle(destination.replace(/[\[\]`]/g, "\\$&"), title, true)
-    : imageTarget(destination, title, table);
+    : artifactImageMarkdown(label, src).slice(
+        0,
+        -markdownDestination(src, "plain", false).length - 1,
+      );
+  const destination = markdownDestination(
+    src,
+    linked ? "linkedImage" : "plain",
+    table,
+  );
+  const inner = withTitle(
+    destination,
+    title,
+    linked ? "linkedImage" : titlePosition,
+  );
   let image = prefix + inner + ")";
   if (linked) {
-    const outer = format(href).replace(/[\[\]]/g, "\\$&");
-    const target = imageTarget(outer, node.attrs?.linkTitle, table);
+    const outer = markdownDestination(href, "imageLink", table);
+    const target = withTitle(outer, node.attrs?.linkTitle, titlePosition);
     image = `[${image}](${target})`;
   }
   return ctx.inTableCell ? escapeTableCellCode(image) : image;
@@ -2370,7 +2397,7 @@ function artifactImageMarkdown(alt: string, src: string): string {
   const settled = normalizeImageLabel(alt);
   const plain = unresolvedArtifactImageText(settled, src);
   if (decodeUnresolvedArtifactImageText(plain) !== null) return plain;
-  return `![${settled.replace(/[\\[\]`]/g, "\\$&")}](${markdownDestination(src)})`;
+  return `![${settled.replace(/[\\[\]`]/g, "\\$&")}](${markdownDestination(src, "plain", false)})`;
 }
 
 function serializeNode(node: JsonContent, ctx: SerializerContext): string {
@@ -2662,7 +2689,7 @@ function markdownSerializer(
       unresolvedImageSourceText(node) === null
     ) {
       if (rendersAsParagraphEnd(only)) return;
-      const marks = renderableMarks(asAutolink(only).marks);
+      const marks = renderableMarks(asAutolink(only, false).marks);
       if (
         !marks.some(
           (mark) =>

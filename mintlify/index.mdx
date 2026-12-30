@@ -1,112 +1,62 @@
 ---
 title: "What is Traycer?"
-description: "Traycer is an open-source desktop app for running Claude Code, Codex, Cursor and other AI coding agents in parallel, with shared plans and code review."
+description: "Traycer is an open-source desktop app where bots plan, build and review code with Claude Code, Codex, Cursor and other coding agents, on your computer or in the cloud."
 sidebarTitle: "Welcome"
-keywords:
-  [
-    "traycer",
-    "traycer desktop",
-    "claude code",
-    "codex",
-    "cursor",
-    "ai coding agents",
-    "run agents in parallel",
-    "git worktrees",
-    "spec-driven development",
-  ]
+keywords: ["traycer", "traycer desktop", "bots", "claude code", "codex", "cursor", "ai coding agents", "run agents in parallel", "git worktrees", "cloud sandbox"]
 ---
 
-Bring the agents and subscriptions you already have. Give each agent its own copy of the repo so their work doesn't collide, keep specs and tickets that every agent can read, and follow your agents from another computer or your phone.
+Traycer is where you work with **bots**: AI teammates that plan, build, fix and review your code. Each bot runs on a coding agent you already use, such as Claude Code, Codex or Cursor, with your own account. It can work on your computer or in the cloud, and you can reach it from the app, your phone or a tool like Slack.
 
 <Columns cols={2}>
   <Card title="Install Traycer" icon="download" href="/install">
-    Download the app for macOS, Windows or Linux.
+    Get the app for macOS, Windows or Linux.
   </Card>
   <Card title="Quickstart" icon="rocket" href="/quickstart">
-    Send your first prompt, then review what the agent changed.
+    Give a bot its first task and review what it changed.
   </Card>
 </Columns>
 
-## How Traycer Works
+<Note>
+  Coming from 1.x? See [what changed and how to update](/sandboxes-and-cloud/updating-from-1-x).
+</Note>
 
-- **Tasks** hold one piece of work: its agents, files, terminals and documents.
-- **Agents** do the work. Send them messages, or run their own CLI in a Terminal.
-- **Artifacts** are the documents a Task keeps: specs, tickets, stories and reviews. They outlast any single conversation.
+## The basics
 
-<Columns cols={2}>
-  <Card
-    title="Tasks"
-    icon="folder-open"
-    href="/concepts/tasks-and-workspace-folders"
-  >
-    One place for a piece of work and everything attached to it.
-  </Card>
-  <Card title="Agents" icon="comments" href="/panels/agents">
-    Start agents, pick a model, and set what they're allowed to do.
-  </Card>
-  <Card title="Artifacts" icon="file-text" href="/panels/artifacts">
-    Specs, tickets and reviews that you and your agents share.
-  </Card>
-  <Card title="Worktrees" icon="code-branch" href="/concepts/worktrees">
-    Run an agent in its own copy of the repo, on its own branch.
-  </Card>
-</Columns>
+| Word | What it means |
+| --- | --- |
+| [**Task**](/concepts/tasks-and-workspace-folders) | One piece of work and everything in it: bots, files, terminals and documents. |
+| [**Bot**](/bots/overview) | The teammate you talk to. It can open threads for side questions and start workers to help. |
+| [**Artifact**](/panels/artifacts) | A document the Task keeps, such as a spec, ticket or review. |
+| [**Worktree**](/concepts/worktrees) | A separate copy of your repository, so work done in parallel doesn't collide. |
+| [**Environment**](/sandboxes-and-cloud/environments) | The accounts, connectors and skills your computers and sandboxes share. |
 
-## Guides
+## What do you want to do?
 
 <CardGroup cols={2}>
   <Card title="Plan a feature" icon="list-check" href="/guides/plan-a-feature">
-    Turn an idea into specs and tickets, then hand them to agents.
+    Agree on specs and tickets before any code changes.
   </Card>
-  <Card
-    title="Run agents in parallel"
-    icon="code-fork"
-    href="/guides/parallel-agents-on-worktrees"
-  >
-    Give each agent its own worktree so parallel work doesn't collide.
+  <Card title="Run work in parallel" icon="code-fork" href="/guides/parallel-agents-on-worktrees">
+    Put several bots on the same repository at once.
   </Card>
-  <Card
-    title="Review agent changes"
-    icon="code-compare"
-    href="/guides/review-agent-changes"
-  >
-    Inspect diffs, undo a turn, and follow pull requests before you ship.
+  <Card title="Review changes" icon="code-compare" href="/guides/review-agent-changes">
+    Check diffs, undo a turn and follow pull requests.
   </Card>
-  <Card
-    title="Work across machines"
-    icon="laptop-mobile"
-    href="/guides/work-across-machines"
-  >
-    Run agents on a remote machine and keep working from anywhere.
+  <Card title="Use a bot from Slack or GitHub" icon="plug" href="/connectors/overview">
+    Connect the tools your team uses.
+  </Card>
+  <Card title="Automate recurring work" icon="industry" href="/bots/factories">
+    Have a bot start on its own, for example on every new pull request.
+  </Card>
+  <Card title="Work in the cloud" icon="cloud" href="/sandboxes-and-cloud/sandboxes">
+    Run builds, tests or a whole bot in a sandbox.
+  </Card>
+  <Card title="Work across computers" icon="laptop" href="/guides/work-across-machines">
+    Run bots on another machine from this one.
+  </Card>
+  <Card title="Work from your phone" icon="mobile" href="/account/mobile-app">
+    Follow and steer your Tasks on the go.
   </Card>
 </CardGroup>
 
-## Reference
-
-<CardGroup cols={2}>
-  <Card
-    title="Coding agents"
-    icon="robot"
-    href="/agents-and-models/coding-agents"
-  >
-    Set up Claude Code, Codex, Cursor and the other supported agents.
-  </Card>
-  <Card title="Panels" icon="table-columns" href="/panels">
-    What each sidebar panel does.
-  </Card>
-  <Card title="Settings" icon="gear" href="/settings">
-    Every Settings page, in the same order as the app.
-  </Card>
-  <Card title="CLI" icon="terminal" href="/cli/commands">
-    Run and manage Traycer from your terminal.
-  </Card>
-  <Card title="Account & pricing" icon="credit-card" href="/account/pricing">
-    Plans, credits, sync and teams.
-  </Card>
-  <Card title="Troubleshooting" icon="life-ring" href="/reference/troubleshooting">
-    Fix setup, sign-in and host problems.
-  </Card>
-  <Card title="IDE extension" icon="code" href="/extension">
-    Using the Traycer extension? Its docs are here.
-  </Card>
-</CardGroup>
+Stuck? See [Troubleshooting](/reference/troubleshooting) or ask on [Discord](https://traycer.ai/discord).
