@@ -1,3 +1,5 @@
+import { recordedImageFrame } from "./image-result-presentation";
+import { ChatPicture } from "./chat-picture";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import { createContext, useContext, type ReactNode } from "react";
 import { Link } from "lucide-react";
@@ -321,7 +323,7 @@ function AssistantMarkdownImage(props: AssistantMarkdownImageProps): ReactNode {
   );
   if (source.kind === "https") {
     if (resolution !== null) {
-      return renderImageResolution(resolution, props.alt);
+      return renderImageResolution(resolution, props);
     }
     return (
       <AttachmentImage
@@ -397,15 +399,15 @@ function AssistantMarkdownImage(props: AssistantMarkdownImageProps): ReactNode {
       />
     );
   }
-  return renderImageResolution(resolution, props.alt);
+  return renderImageResolution(resolution, props);
 }
 
 function renderImageResolution(
   resolution: AssistantMarkdownImageResolution,
-  alt: string,
+  { alt, src, context }: AssistantMarkdownImageProps,
 ): ReactNode {
   if (resolution.entry.state === "resolved") {
-    return (
+    const image = (
       <ResolvedImage
         alt={alt}
         hash={resolution.entry.attachmentHash}
@@ -413,7 +415,21 @@ function renderImageResolution(
         suggestedName={null}
         width={null}
         height={null}
+        loadingFrame={
+          context.sourceBlockId === undefined
+            ? null
+            : recordedImageFrame(resolution.entry)
+        }
       />
+    );
+    if (context.sourceBlockId === undefined) return image;
+    return (
+      <ChatPicture
+        key={JSON.stringify([resolution.messageId, context.sourceBlockId, src])}
+        hash={resolution.entry.attachmentHash}
+      >
+        {image}
+      </ChatPicture>
     );
   }
   return (
@@ -447,8 +463,8 @@ function DeduplicatedImageChip(props: {
   return (
     <button
       type="button"
-      onClick={() => {
-        const card = mountedGenerationCard(props.target);
+      onClick={(event) => {
+        const card = mountedGenerationCard(event.currentTarget, props.target);
         if (card !== null) {
           announceChatTimelineReveal(card);
           card.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -469,20 +485,21 @@ function DeduplicatedImageChip(props: {
 }
 
 function mountedGenerationCard(
+  chip: HTMLElement,
   target: AssistantMarkdownImageTarget,
 ): HTMLElement | null {
-  // Every mounted item of the row, not the first: a long turn is drawn as
-  // several list items and the card can be in any of them.
-  const rows = [
-    ...document.querySelectorAll<HTMLElement>("[data-message-id]"),
-  ].filter((element) => element.dataset.messageId === target.rowId);
-  for (const row of rows) {
-    const card = [
-      ...row.querySelectorAll<HTMLElement>("[data-image-generation-card]"),
-    ].find(
-      (element) => element.dataset.imageGenerationCard === target.toolBlockId,
-    );
-    if (card !== undefined) return card;
+  // A long turn may span several mounted rows. Only this transcript owns
+  // the click. Outside a transcript we can still use a card in the same row.
+  const transcript = chip.closest("[data-chat-transcript]");
+  const root = transcript ?? chip.closest("[data-message-id]");
+  if (!root) return null;
+  for (const card of root.querySelectorAll<HTMLElement>(
+    "[data-image-generation-card]",
+  )) {
+    if (card.dataset.imageGenerationCard !== target.toolBlockId) continue;
+    if (card.closest("[data-chat-transcript]") !== transcript) continue;
+    const row = card.closest<HTMLElement>("[data-message-id]");
+    if (row?.dataset.messageId === target.rowId) return card;
   }
   return null;
 }

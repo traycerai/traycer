@@ -90,6 +90,22 @@ function PhoneWaitView(props: { readonly showsNumbers: boolean }) {
   );
 }
 
+function EmptyPhoneWaitView() {
+  const [state, setState] = useState<BeforeNowState>(NOTHING_LIT_OR_OPEN);
+  return (
+    <BeforeNowWait
+      shown={{ side: "now", onSideChange: () => undefined }}
+      pairs={[]}
+      state={state}
+      onStateChange={setState}
+      nowSlot="You can change chats when this finishes"
+      showsNumbers
+      archived={{ before: 0, now: 0 }}
+      spoken={null}
+    />
+  );
+}
+
 function chat(
   id: string,
   kind: BeforeNowChat["kind"],
@@ -171,6 +187,33 @@ it("shows archived counts instead of grey shapes only while phone chat numbers a
   expect(greyShapeBars(after).length).toBeGreaterThan(0);
   expect(within(before).queryByText("2 archived")).toBeNull();
   expect(within(after).queryByText("1 archived")).toBeNull();
+});
+
+it("shows the empty line without the change prompt on phone", () => {
+  phoneLayout.enabled = true;
+  render(<EmptyPhoneWaitView />);
+  expect(screen.getAllByText("No chats to show for this task.")).toHaveLength(
+    2,
+  );
+  expect(
+    screen.queryByText("You can change chats when this finishes"),
+  ).toBeNull();
+});
+
+it("shows the empty line instead of the change prompt when both lists are empty", () => {
+  render(<WaitView pairs={[]} showsNumbers />);
+  expect(screen.getByText("No chats to show for this task.")).toBeTruthy();
+  expect(
+    screen.queryByText("You can change chats when this finishes"),
+  ).toBeNull();
+});
+
+it("shows no empty line while chat lists are not known", () => {
+  render(<WaitView pairs={[]} showsNumbers={false} />);
+  expect(screen.queryByText("No chats to show for this task.")).toBeNull();
+  expect(
+    screen.getByText("You can change chats when this finishes"),
+  ).toBeTruthy();
 });
 
 it("shows the archived count on each completed side", () => {

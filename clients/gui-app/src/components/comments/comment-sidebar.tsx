@@ -23,7 +23,7 @@ import {
 import {
   filterThreadsByStatus,
   sortThreadsByDocumentOrder,
-  type AnchorPositionMap,
+  type ReportedAnchors,
   type CommentThreadStatusFilter,
   type SortedThread,
 } from "@/lib/comments/comment-filter-utils";
@@ -73,7 +73,7 @@ export interface CommentSidebarProps {
   /** Threads-anchored-in-document positions, derived from the active tile's
    *  Tiptap editor by the parent. Used both for sort order and orphan
    *  detection (no entry → orphan). */
-  readonly anchorPositions: AnchorPositionMap;
+  readonly anchorPositions: ReportedAnchors;
   /** Whether the whole artifact has been read for them. Until then a thread
    *  with no position may still have one on its way. */
   readonly anchorsRead: boolean;
@@ -237,6 +237,7 @@ export function CommentSidebar(props: CommentSidebarProps) {
           commentRoomAvailability={commentRoomAvailability}
           sorted={sorted}
           anchorsRead={anchorsRead}
+          unreadAnchors={anchorPositions.unread}
           pinNumbers={pinNumbers}
           filter={filter}
           epicId={epicId}
@@ -264,6 +265,7 @@ interface SidebarBodyProps {
   readonly commentRoomAvailability: EpicCommentRoomAvailability;
   readonly sorted: ReadonlyArray<SortedThread>;
   readonly anchorsRead: boolean;
+  readonly unreadAnchors: ReportedAnchors["unread"];
   readonly pinNumbers: ReadonlyMap<string, number> | null;
   readonly filter: CommentThreadStatusFilter;
   readonly epicId: string;
@@ -474,6 +476,7 @@ function ThreadList(
                     hasAnchor={
                       anchorPosition !== null ||
                       !props.anchorsRead ||
+                      props.unreadAnchors?.has(thread.threadId) === true ||
                       isUnplacedThread(props.artifactType, thread) ||
                       props.pendingStatuses.has(thread.threadId)
                     }

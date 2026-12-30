@@ -731,7 +731,7 @@ export function CanvasSelectionProvider(
             bridge,
             generation: bridge.servedDocumentGeneration(),
           });
-        registry.update(path, { bridge });
+        registry.update(path, { bridge, readyDocument: null });
         parent?.onBridge(path, bridge);
         const current = useCanvasSelectionStore.getState().selection;
         if (current?.artifactId !== artifactId || current.boardPath !== path)
@@ -747,6 +747,12 @@ export function CanvasSelectionProvider(
         parent?.onStatus(path, status);
         registry.setCrashed(path, status === "crashed");
         const bridge = registry.get(path).bridge;
+        registry.update(path, {
+          readyDocument:
+            status === "ready" && bridge !== null
+              ? bridge.servedDocumentGeneration()
+              : null,
+        });
         const current = useCanvasSelectionStore.getState().selection;
         if (
           status !== "ready" ||

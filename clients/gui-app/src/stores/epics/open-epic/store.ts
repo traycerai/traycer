@@ -3230,6 +3230,7 @@ export function createOpenEpicStore(
         mode,
         held: false,
         handle: artifactPages.attach({
+          hostId,
           authorityEpoch: mode.authorityEpoch,
           current,
           read: (request, signal) => readArtifactPage(request, signal, current),

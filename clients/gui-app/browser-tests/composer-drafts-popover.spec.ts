@@ -8,11 +8,10 @@ import {
 } from "./support/fixtures.ts";
 
 // The start page's Drafts popover, over the composer editor that keeps focus
-// while the list is open. Two claims only real focus and hit testing decide:
-// a toast's Undo does not dismiss the list (sonner refocuses the editor when
-// its list unmounts, which Radix read as focus leaving), and the revealed
-// Open / Copy / Delete buttons are what a click lands on, not the faded
-// timestamp that shares their grid cell.
+// while the list is open. Claims only real focus, keys and hit testing decide:
+// a toast's Undo neither dismisses the list nor takes focus from the editor,
+// the revealed Open / Copy / Delete buttons are what a click lands on, not the
+// faded timestamp that shares their grid cell, and D walks the list.
 
 // A fine, hovering pointer (see toast-undo-over-modal.spec.ts), so the row's
 // hover reveal behaves the same on every runner.
@@ -89,8 +88,9 @@ test("Undo on the Deleted toast keeps the Drafts list open", async ({
   await expect(page.locator(UNDO)).toHaveCount(1);
   await page.waitForFunction("document.getAnimations().length === 0");
 
-  const undo = await centreOf(page.locator(UNDO));
-  await page.mouse.click(undo.x, undo.y);
+  // Worked from the keyboard, Undo has the focus; the mouse never gives it any.
+  await page.locator(UNDO).focus();
+  await page.keyboard.press("Enter");
 
   // Undo restored the row once: a second run would list a fourth.
   await expect(page.locator(ROW)).toHaveCount(3);
@@ -178,4 +178,44 @@ test("a click at the revealed Open opens that draft", async ({ page }) => {
     .poll(async () => (await probeState(page)).activeDraftId)
     .toBe("landing-b");
   await expect(page.locator(POPOVER)).toHaveCount(0);
+});
+
+test("D deletes the highlighted row and moves to the next, else the previous", async ({
+  page,
+}) => {
+  await openList(page);
+  const highlighted = page.locator(`${ROW}[data-selected='true']`);
+
+  await page.keyboard.press("ArrowDown");
+  await expect(highlighted).toHaveAttribute("data-draft-row-id", "landing-b");
+
+  await page.keyboard.press("d");
+  await expect(page.locator(ROW)).toHaveCount(2);
+  await expect(highlighted).toHaveAttribute("data-draft-row-id", "landing-c");
+
+  await page.keyboard.press("d");
+  await expect(page.locator(ROW)).toHaveCount(1);
+  await expect(highlighted).toHaveAttribute("data-draft-row-id", "landing-a");
+  await expect(page.locator(EDITOR)).toBeFocused();
+});
+
+test("clicking Undo leaves focus in the editor while another toast is up", async ({
+  page,
+}) => {
+  await openList(page);
+  // Sonner hands focus back only once no toast is left, so this one holds its
+  // list up through the Undo.
+  await page.evaluate("window.__draftsProbe.raiseToast()");
+  await expect(page.locator(TOAST)).toHaveCount(1);
+  await page.keyboard.press("d");
+  await expect(page.locator(TOAST)).toHaveCount(2);
+  await page.waitForFunction("document.getAnimations().length === 0");
+
+  const undo = await centreOf(page.locator(UNDO));
+  await page.mouse.click(undo.x, undo.y);
+
+  await expect(page.locator(ROW)).toHaveCount(3);
+  await expect(page.locator(TOAST)).toHaveCount(1);
+  await expect(page.locator(TOAST)).toContainText("Another toast");
+  await expect(page.locator(EDITOR)).toBeFocused();
 });

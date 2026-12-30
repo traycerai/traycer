@@ -47,6 +47,8 @@ import {
   EMPTY_ANCHOR_POSITION_MAP,
   useArtifactAnchorPositions,
 } from "@/stores/comments/anchor-positions-store";
+import { toast } from "sonner";
+import { openCommentThread } from "@/lib/comments/open-comment-thread";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import {
@@ -728,6 +730,44 @@ describe("<PptxPreview />", () => {
       expect(inA).not.toHaveBeenCalled();
     },
   );
+
+  it("moves nothing and raises no toast for a deleted thread, and still brings the next opened thread into view", async () => {
+    stubFetchWith(buildPptx(DECK));
+    const previousThreads = useCommentThreadsStore.getState();
+    const previousPanels = useLeftPanelStore.getState();
+    const session = openStoreForTest({
+      epicId: comments.scope.epicId,
+      userId: "viewer",
+      factories: silentLaneFactories(),
+      writeCommand: null,
+    });
+    onTestFinished(() => {
+      cleanup();
+      session.dispose();
+      useCommentThreadsStore.setState(previousThreads);
+      useLeftPanelStore.setState(previousPanels);
+    });
+    putTileInFront(comments.scope.viewTabId, "tile");
+    const { scroll } = await openDeckIn(session, "tile");
+    const toasts = toast.getHistory().length;
+    const open = (threadId: string): void => {
+      act(() =>
+        openCommentThread(
+          { ...comments.scope, tileInstanceId: "tile", usesModal: false },
+          threadId,
+        ),
+      );
+    };
+
+    open("deleted-thread");
+
+    expect(scroll).not.toHaveBeenCalled();
+    expect(toast.getHistory()).toHaveLength(toasts);
+
+    open("saved");
+
+    expect(scroll).toHaveBeenCalledOnce();
+  });
 
   it("leaves a thread's place to the named pane while its deck loads", async () => {
     const previousThreads = useCommentThreadsStore.getState();

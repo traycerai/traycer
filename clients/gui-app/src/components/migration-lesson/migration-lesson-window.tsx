@@ -124,7 +124,6 @@ export function MigrationLessonContent(props: {
         )}
       </ChatPullArea>
       <LessonBottomLine
-        boxLabel="Don't show for other migrated tasks"
         checked={visit.hideForOthers}
         onCheckedChange={(hideForOthers) => {
           changeLesson(visit, { hideForOthers });
