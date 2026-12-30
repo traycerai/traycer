@@ -270,6 +270,35 @@ test.describe("the keyboard on coming back to a comment", () => {
       expect(asked).toEqual([]);
     });
 
+  test("keeps the caret inside a word on a quick return by the keys", async ({
+    page,
+  }) => {
+    await open(page, "");
+    await comment(page);
+    await page.keyboard.press("ArrowLeft");
+
+    // Turn both ways in one task so Chromium has no chance to blur the
+    // hidden box first. It can drop the native selection in between.
+    await field(page).evaluate(async (box) => {
+      // Let the editor read the ArrowLeft before leaving.
+      document.dispatchEvent(new Event("selectionchange"));
+      const turn = (code: string) =>
+        window.dispatchEvent(
+          new KeyboardEvent("keydown", { code, altKey: true }),
+        );
+      turn("Digit2");
+      await Promise.resolve();
+      if (box.getClientRects().length !== 0)
+        throw new Error("Comment still visible");
+      document.getSelection()?.removeAllRanges();
+      turn("Digit1");
+    });
+
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.type("smith");
+    await expect(field(page)).toHaveText("wordsmiths");
+  });
+
   for (const way of [
     { by: "its tab", back: (page: Page) => pressTab(page, "play-tile") },
     {

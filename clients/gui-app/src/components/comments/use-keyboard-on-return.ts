@@ -75,7 +75,20 @@ export function useKeyboardOnReturn({
     });
   });
   useEffect(() => {
-    if (!inUse) return;
+    if (!inUse) {
+      // Chromium can clear the selection before it blurs a hidden editor. A
+      // quick return then leaves it focused with the caret at the start.
+      // Blur it now so the editor restores its own selection on return.
+      const at = document.activeElement;
+      if (
+        tileInstanceId !== null &&
+        at instanceof HTMLElement &&
+        boxRef.current?.contains(at) &&
+        at.getClientRects().length === 0
+      )
+        at.blur();
+      return;
+    }
     takeBackOnReturn();
     const look = (): void => {
       holdsKeyboard.current =
@@ -105,7 +118,7 @@ export function useKeyboardOnReturn({
       window.removeEventListener("keydown", press, true);
       window.removeEventListener("pointerup", release, true);
     };
-  }, [inUse, boxRef]);
+  }, [inUse, boxRef, tileInstanceId]);
   // After the return above has read how it was before.
   useEffect(() => {
     wasCovered.current = covered;
