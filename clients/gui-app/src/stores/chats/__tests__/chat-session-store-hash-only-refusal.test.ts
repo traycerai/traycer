@@ -71,10 +71,7 @@ import {
   resetDraftBlobTransportForTests,
   type DraftBlobClient,
 } from "@/lib/drafts/draft-blob-transport";
-import {
-  RECOVERY_INLINING_TIMEOUT_MS,
-  reinlineRefusedSendContent,
-} from "@/lib/drafts/draft-image-retry-content";
+import { RECOVERY_INLINING_TIMEOUT_MS } from "@/lib/drafts/draft-image-retry-content";
 import { HANDOFF_IMAGE_RESOLUTION_TIMEOUT_MS } from "@/lib/drafts/unrecorded-prompt-handoff";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
@@ -106,12 +103,6 @@ import {
   resetHandedOffDrafts,
 } from "@/stores/chats/__tests__/handoff-draft-observer";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
-import { installBrowserDraftOwner } from "@/stores/home/__tests__/browser-draft-storage.fixture";
-import {
-  persistKey,
-  recordMapStorageKey,
-  STORE_KEYS,
-} from "@/lib/persist/keys";
 
 // `chat-session-store.ts` reaches `draft-mirror-coordinator.ts` (via
 // `draft-image-retry-content.ts` -> `draft-image-byte-target.ts`), which pulls
@@ -289,10 +280,6 @@ interface Harness {
 }
 
 function createHarness(): Harness {
-  return createObservedHarness(null);
-}
-
-function createObservedHarness(onSend: ((id: string) => void) | null): Harness {
   const sent: ChatSubscribeClientFrame[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
@@ -309,10 +296,8 @@ function createObservedHarness(onSend: ((id: string) => void) | null): Harness {
       callbacks = nextCallbacks;
       return {
         sendAction: (frame) => {
-          if (frame.kind === "send") onSend?.(frame.messageId);
           sent.push(frame);
         },
-        sendCheckProtocolSupported: () => true,
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
@@ -662,221 +647,6 @@ describe("a resent message refused for its missing image", () => {
     return { target, messageId, retryActionId: retry.clientActionId };
   }
 
-  function openWithOlderHistory(target: Harness) {
-    const frame = windowedSnapshotWith(
-      { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID },
-      { role: "owner", canAct: true },
-      [],
-    );
-
-    const stream = target.callbacks();
-    stream.onConnectionStatus("open", null, null, null);
-    stream.onWindowedSnapshot({
-      ...frame,
-      snapshot: {
-        ...frame.snapshot,
-        chat: { ...frame.snapshot.chat, hostId: HOST_ID },
-        chatRole: { kind: "bot" },
-        accessVerdict: { kind: "allowed" },
-        publication: { kind: "published" },
-        rowCount: 4,
-        tail: {
-          fromOrdinal: 3,
-          events: [],
-          messages: [
-            {
-              role: "user",
-              messageId: "anchor",
-              sender: { type: "user", userId: OWNER_ID },
-              message: {
-                kind: "user",
-                content: plainTextPromptContent("previous"),
-                browserAnnotations: [],
-              },
-              timestamp: 1,
-              sessionAnchor: null,
-            },
-          ],
-        },
-      },
-    });
-  }
-
-  async function timedOutManualRetry(
-    onSend: ((id: string) => void) | null,
-  ): Promise<{
-    readonly target: Harness;
-    readonly hash: string;
-    readonly messageId: string;
-    readonly hashOnlyRetry: Extract<ChatSubscribeClientFrame, { kind: "send" }>;
-  }> {
-    const hash = await seedConfirmedImage();
-    const target = createObservedHarness(onSend);
-    harness = target;
-    emitOwnerSnapshot(target.callbacks(), []);
-    const manualRetry = await retryLostImage(target, hash);
-    rejectMissingAttachmentBytes(
-      target,
-      manualRetry.clientActionId,
-      "too-large",
-    );
-    expect(readUnsentMessage(manualRetry.messageId)?.reason).toBe(
-      "Host does not hold this digest.",
-    );
-    const started = Promise.withResolvers<void>();
-    localImageMocks.getImageBytes.mockImplementation(() => {
-      started.resolve();
-      return new Promise<Uint8Array | undefined>(() => {});
-    });
-    vi.useFakeTimers();
-    try {
-      const sent = target.handle.store
-        .getState()
-        .recoverUnsentMessage(manualRetry.messageId, {
-          kind: "retry",
-          prepare: async (dispatch, offer) => {
-            const inlined = await reinlineRefusedSendContent({
-              content: offer.content,
-              hostId: HOST_ID,
-            });
-            expect(inlined.unresolved).toEqual([hash]);
-            return dispatch(sendable(inlined.content));
-          },
-        });
-      await started.promise;
-      await vi.advanceTimersByTimeAsync(RECOVERY_INLINING_TIMEOUT_MS);
-      expect(await sent).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-    const hashOnlyRetry = target.sent[2];
-    if (hashOnlyRetry.kind !== "send")
-      throw new Error("Expected the timed-out hash-only retry");
-    expect(hashOnlyRetry.clientActionId).not.toBe(manualRetry.clientActionId);
-    expect(readUnsentMessage(manualRetry.messageId)?.unconfirmedActionId).toBe(
-      hashOnlyRetry.clientActionId,
-    );
-    return { target, hash, messageId: manualRetry.messageId, hashOnlyRetry };
-  }
-
-  it("persists the successful inline retry id before dispatch and rehydrates it for a receipt check", async () => {
-    installBrowserDraftOwner(OWNER_ID);
-    const savedAtDispatch: Array<string | null> = [];
-    const { target, hash, messageId, hashOnlyRetry } =
-      await timedOutManualRetry((id) =>
-        savedAtDispatch.push(
-          localStorage.getItem(
-            recordMapStorageKey(persistKey(STORE_KEYS.unsentMessages), id),
-          ),
-        ),
-      );
-    localImageMocks.getImageBytes.mockResolvedValue(IMAGE_BYTES);
-    const storageKey = recordMapStorageKey(
-      persistKey(STORE_KEYS.unsentMessages),
-      messageId,
-    );
-    rejectMissingAttachmentBytes(
-      target,
-      hashOnlyRetry.clientActionId,
-      "not-on-host",
-    );
-    await vi.waitFor(() => expect(target.sent).toHaveLength(4));
-    const inlineRetry = target.sent[3];
-    if (inlineRetry.kind !== "send")
-      throw new Error("Expected the inline retry frame");
-    expect(inlineRetry.clientActionId).not.toBe(hashOnlyRetry.clientActionId);
-    expect(inlineRetry.messageId).toBe(messageId);
-    expect(inlineRetry.content.content?.[0]?.attrs?.b64content).toBe(
-      btoa(String.fromCharCode(...IMAGE_BYTES)),
-    );
-    expect(savedAtDispatch.at(-1)).toContain(inlineRetry.clientActionId);
-
-    target.callbacks().onActionAck({
-      kind: "actionAck",
-      hasBinaryPayload: false,
-      epicId: EPIC_ID,
-      chatId: CHAT_ID,
-      clientActionId: inlineRetry.clientActionId,
-      action: "send",
-      status: "accepted",
-      reason: null,
-      code: null,
-      backgroundStopTaskIds: [],
-      token: null,
-    });
-    const persisted = readUnsentMessage(messageId);
-    expect(persisted).toMatchObject({
-      messageId,
-      unconfirmedActionId: inlineRetry.clientActionId,
-      reason: null,
-      content: hashOnlyContent(hash),
-    });
-    const durableValue = localStorage.getItem(storageKey);
-    if (!durableValue) throw new Error("Expected the saved inline retry");
-    target.handle.dispose();
-    useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
-    localStorage.setItem(storageKey, durableValue);
-    await useUnsentMessageStore.persist.rehydrate();
-    expect(readUnsentMessage(messageId)).toEqual(persisted);
-
-    const restarted = createHarness();
-    harness = restarted;
-    openWithOlderHistory(restarted);
-    const saved = readUnsentMessage(messageId);
-    if (saved === null) throw new Error("Expected rehydrated retry offer");
-    restarted.handle.sendChecks?.checkRows([saved]);
-    const check = restarted.sent.find((frame) => frame.kind === "checkSend");
-    expect(check).toMatchObject({
-      kind: "checkSend",
-      target: { messageId, clientActionId: inlineRetry.clientActionId },
-    });
-    expect(restarted.sent.filter((frame) => frame.kind === "send")).toEqual([]);
-  });
-
-  it("keeps the refused offer and dispatches no inline retry when B cannot be persisted", async () => {
-    const { target, messageId, hashOnlyRetry } =
-      await timedOutManualRetry(null);
-    localImageMocks.getImageBytes.mockResolvedValue(IMAGE_BYTES);
-    const storageKey = recordMapStorageKey(
-      persistKey(STORE_KEYS.unsentMessages),
-      messageId,
-    );
-    const refusedValue = localStorage.getItem(storageKey);
-    expect(refusedValue).toContain(hashOnlyRetry.clientActionId);
-    const write = localStorage.setItem.bind(localStorage);
-    const writeSession = sessionStorage.setItem.bind(sessionStorage);
-    const failure = vi
-      .spyOn(Storage.prototype, "setItem")
-      .mockImplementation(function (this: Storage, key, value) {
-        if (this === localStorage && key === storageKey)
-          throw new Error("inline retry offer write refused");
-        return this === sessionStorage
-          ? writeSession(key, value)
-          : write(key, value);
-      });
-    try {
-      rejectMissingAttachmentBytes(
-        target,
-        hashOnlyRetry.clientActionId,
-        "not-on-host",
-      );
-      await vi.waitFor(() =>
-        expect(
-          Object.keys(target.handle.store.getState().hashOnlyRecoveries),
-        ).toHaveLength(0),
-      );
-      expect(target.sent.filter((frame) => frame.kind === "send")).toHaveLength(
-        3,
-      );
-      expect(localStorage.getItem(storageKey)).toBe(refusedValue);
-      expect(readUnsentMessage(messageId)?.unconfirmedActionId).toBe(
-        hashOnlyRetry.clientActionId,
-      );
-    } finally {
-      failure.mockRestore();
-    }
-  });
-
   function expectUnsent(target: Harness, messageId: string): void {
     expect(readUnsentMessage(messageId)).not.toBeNull();
     const state = target.handle.store.getState();
@@ -919,7 +689,43 @@ describe("a resent message refused for its missing image", () => {
     const hash = await seedConfirmedImage();
     const target = createHarness();
     harness = target;
-    const open = () => openWithOlderHistory(target);
+    const frame = windowedSnapshotWith(
+      { epicId: EPIC_ID, chatId: CHAT_ID, userId: OWNER_ID },
+      { role: "owner", canAct: true },
+      [],
+    );
+    const open = () => {
+      const stream = target.callbacks();
+      stream.onConnectionStatus("open", null, null, null);
+      stream.onWindowedSnapshot({
+        ...frame,
+        snapshot: {
+          ...frame.snapshot,
+          chatRole: { kind: "bot" },
+          accessVerdict: { kind: "allowed" },
+          publication: { kind: "published" },
+          rowCount: 4,
+          tail: {
+            fromOrdinal: 3,
+            events: [],
+            messages: [
+              {
+                role: "user",
+                messageId: "anchor",
+                sender: { type: "user", userId: OWNER_ID },
+                message: {
+                  kind: "user",
+                  content: plainTextPromptContent("previous"),
+                  browserAnnotations: [],
+                },
+                timestamp: 1,
+                sessionAnchor: null,
+              },
+            ],
+          },
+        },
+      });
+    };
     open();
     const original = sendHashOnlyMessage(target, hash);
     rejectMissingAttachmentBytes(

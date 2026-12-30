@@ -204,15 +204,6 @@ function savedPredecessors(address: ReconnectAddress) {
     .map(({ messageId, sentAt }) => ({ messageId, sentAt }));
 }
 
-// Send again reuses the message ID. Its saved offer now owns recovery,
-// so closing the original tile must not also put it back in the draft.
-function retryOwnsMessage(state: ChatSessionState, id: string): boolean {
-  return [
-    ...Object.values(state.pendingActions),
-    ...Object.values(state.hashOnlyRecoveries),
-  ].some((attempt) => attempt.messageId === id && attempt.resent);
-}
-
 function reconnectPredecessors(
   state: ChatSessionState,
   address: ReconnectAddress,
@@ -926,10 +917,6 @@ export function useEvictedChatSend(input: {
       if (
         dispatched?.session !== undefined &&
         dispatched.onOriginSignIn() &&
-        !retryOwnsMessage(
-          dispatched.session.getState(),
-          dispatched.row.messageId,
-        ) &&
         !chatSendConfirmed(
           dispatched.session.getState(),
           dispatched.row.messageId,

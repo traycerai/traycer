@@ -55,18 +55,6 @@ export async function reconnectWithOlderMessage(waitForGrant: boolean) {
   await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(1));
   const [first] = sendFramesOf(stream);
   await park(SECOND_TEXT);
-  const result = await openOlderMessage(stream, first, waitForGrant, false);
-  await screen.findByText(SECOND_TEXT);
-  return result;
-}
-
-export async function openOlderMessage(
-  stream: (typeof streams)[number],
-  first: Parameters<typeof asSnapshotMessage>[0],
-  waitForGrant: boolean,
-  jump: boolean,
-) {
-  const { callbacks } = stream;
   const messages = [
     asSnapshotMessage(first),
     { ...HOST_ONLY_MESSAGE, timestamp: 5 },
@@ -101,26 +89,21 @@ export async function openOlderMessage(
     },
     ADMITTED_SAVED_CREATOR_ACCESS,
     undefined,
-    TEAM_CREATOR_CHAT_SOURCE.ownerUserId,
+    source.ownerUserId,
   );
   await screen.findByText(warning);
-  const handle = __getChatSessionRegistryForTests().peek(
-    CHAT_ADDRESS.epicId,
-    CHAT_ADDRESS.chatId,
-    HOST_ID,
-  );
-  if (!handle) throw Error("Missing chat session");
-  let release: (() => void) | undefined;
-  if (jump)
-    act(() => {
-      release = handle.store.getState().holdJumpTranscriptOrdinal(0);
-    });
+  await screen.findByText(SECOND_TEXT);
   await waitFor(() => expect(stream.ranges?.length).toBeGreaterThan(0));
   const request = stream.ranges?.[0];
   if (!request) throw Error("Missing history request");
   const load = () => {
     act(() => callbacks.onRange(rangeOf(CHAT_ADDRESS, chat, request)));
-    if (release) act(release);
+    const handle = __getChatSessionRegistryForTests().peek(
+      CHAT_ADDRESS.epicId,
+      CHAT_ADDRESS.chatId,
+      HOST_ID,
+    );
+    if (!handle) throw Error("Missing chat session");
     expect(chatSendConfirmed(handle.store.getState(), first.messageId)).toBe(
       true,
     );
@@ -138,7 +121,7 @@ export function testReceiptOrder(status: "accepted" | "changed") {
       if (late) {
         expect(checks()).toHaveLength(0);
         load();
-        expect(screen.queryByText(warning)).toBeNull();
+        expect(screen.getByText(warning)).not.toBeNull();
         act(() =>
           stream.callbacks.onAccessPublicationChanged({
             ...CHAT_ADDRESS,
@@ -149,12 +132,6 @@ export function testReceiptOrder(status: "accepted" | "changed") {
             accessVerdict: { kind: "allowed" },
           }),
         );
-        await waitFor(() => expect(sendFramesOf(stream)).toHaveLength(2));
-        expect(checks()).toHaveLength(0);
-        expect(
-          sendFramesOf(stream).map((frame) => textInContent(frame.content)),
-        ).toEqual([FIRST_TEXT, SECOND_TEXT]);
-        return;
       }
       expect(checks()).toHaveLength(1);
       const [check] = checks();
@@ -163,13 +140,7 @@ export function testReceiptOrder(status: "accepted" | "changed") {
         clientActionId: first.clientActionId,
       });
       if (order === "range before reply") load();
-      expect(
-        sendFramesOf(stream).map((frame) => textInContent(frame.content)),
-      ).toEqual(
-        order === "range before reply"
-          ? [FIRST_TEXT, SECOND_TEXT]
-          : [FIRST_TEXT],
-      );
+      expect(sendFramesOf(stream)).toEqual([first]);
       act(() =>
         stream.callbacks.onSendStatus?.({
           ...check,

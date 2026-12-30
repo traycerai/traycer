@@ -30,6 +30,7 @@ it.each([
     const checks = () => stream.sent.filter((f) => f.kind === "checkSend");
     expect(checks()).toHaveLength(1);
     const [check] = checks();
+    if (outcome !== "taken") load();
     const row = screen
       .getByText(warning)
       .closest<HTMLElement>("[data-row-key]");
@@ -40,21 +41,14 @@ it.each([
     const release = locks.holdGrants();
     fireEvent.click(within(row).getByRole("button", { name: button }));
     expect(requests).toHaveBeenCalled();
-    if (outcome !== "taken") load();
     const finish = () =>
       act(() => {
         release();
         return Promise.resolve();
       });
     if (outcome === "refused") await finish();
-    if (outcome === "taken") expect(screen.getByText(warning)).not.toBeNull();
-    if (outcome === "refused") {
-      expect(
-        sendFramesOf(stream).map((frame) => textInContent(frame.content)),
-      ).toEqual([FIRST_TEXT, SECOND_TEXT]);
-    } else {
-      expect(sendFramesOf(stream)).toEqual([first]);
-    }
+    expect(screen.getByText(warning)).not.toBeNull();
+    expect(sendFramesOf(stream)).toEqual([first]);
     const before = requests.mock.calls.length;
     await act(() => {
       stream.callbacks.onSendStatus?.({

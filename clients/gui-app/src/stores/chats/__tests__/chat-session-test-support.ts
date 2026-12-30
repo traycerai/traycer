@@ -49,15 +49,6 @@ export interface ChatSessionTestTurnState {
 export function createLegacyChatSessionHarness(
   identity: ChatSessionTestIdentity,
 ): LegacyChatSessionHarness {
-  return createObservedChatSessionHarness(identity, null);
-}
-
-export function createObservedChatSessionHarness(
-  identity: ChatSessionTestIdentity,
-  onSend:
-    | ((frame: Extract<ChatSubscribeClientFrame, { kind: "send" }>) => void)
-    | null,
-): LegacyChatSessionHarness {
   const sent: ChatSubscribeClientFrame[] = [];
   let closeCount = 0;
   let supportsSendCheck = false;
@@ -76,7 +67,6 @@ export function createObservedChatSessionHarness(
       callbacks = nextCallbacks;
       return {
         sendAction: (frame) => {
-          if (frame.kind === "send") onSend?.(frame);
           sent.push(frame);
         },
         sameTurnSteeringProtocolSupported: () => true,
