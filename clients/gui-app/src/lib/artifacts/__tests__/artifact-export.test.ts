@@ -5,7 +5,6 @@ import * as Y from "yjs";
 import type { JSONContent } from "@tiptap/core";
 import { serializeArtifactMarkdown } from "@/lib/artifacts/artifact-export";
 import { artifactDocumentBundle } from "@/editor-core";
-import { attachedFragmentOf } from "@/editor-core/__tests__/artifact-ingest-readers";
 import { createArtifactExport } from "@/lib/artifacts";
 import { unzipSync } from "fflate";
 
@@ -139,51 +138,6 @@ describe("createArtifactExport", () => {
     expect(result.suggestedName).toBe("Release plan.md");
     expect(result.blob.type).toBe("text/markdown;charset=utf-8");
     expect(await result.blob.text()).toBe("# Release plan\n\n- [ ] Ship it");
-  });
-
-  it("writes the same repaired Markdown in an individual download and a nested ZIP entry", async () => {
-    const fragment = attachedFragmentOf(artifactDocumentBundle.schema, {
-      type: "doc",
-      content: [
-        {
-          type: "paragraph",
-          content: [
-            { type: "text", text: "word" },
-            { type: "text", text: ":", marks: [{ type: "bold" }] },
-          ],
-        },
-      ],
-    });
-    onTestFinished(() => fragment.doc?.destroy());
-    const leaf = {
-      id: "child",
-      parentId: "root",
-      title: "Note",
-      markdown: serializeArtifactMarkdown(fragment),
-    };
-    const common = { archiveTitle: "Pages", format: "markdown" } as const;
-    const file = await createArtifactExport({
-      ...common,
-      archive: false,
-      artifacts: [leaf],
-    });
-    const zip = await createArtifactExport({
-      ...common,
-      archive: true,
-      artifacts: [
-        { id: "root", parentId: null, title: "Plan", markdown: "Index" },
-        leaf,
-      ],
-    });
-    const entries = unzipSync(new Uint8Array(await zip.blob.arrayBuffer()));
-    expect(Object.keys(entries).sort()).toEqual([
-      "Plan/Note.md",
-      "Plan/Plan.md",
-    ]);
-    expect(await file.blob.text()).toBe("wor&#100;**:**");
-    expect(entries["Plan/Note.md"]).toEqual(
-      new Uint8Array(await file.blob.arrayBuffer()),
-    );
   });
 
   it("creates cross-platform-safe, collision-deduped ZIP entries in selected order", async () => {

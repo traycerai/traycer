@@ -1,4 +1,9 @@
-import { artifactDocumentBundle } from "@/editor-core";
+import type { JSONContent } from "@tiptap/core";
+import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
+import {
+  serializeMarkdownSnapshot,
+  yieldBetweenExports,
+} from "./export-markdown";
 import { abortCauseOf } from "@traycer-clients/shared/auth/request-abort";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
 import type {
@@ -23,7 +28,6 @@ import { displayTitle } from "@/lib/display-title";
 import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 import { waitUnlessAborted } from "@/lib/wait-unless-aborted";
 import {
-  serializeArtifactMarkdown,
   type ArtifactExportFormat,
   type ArtifactExportSource,
 } from "./artifact-export";
@@ -172,14 +176,13 @@ function openPlan(
 interface BodyReadOptions {
   signal: AbortSignal;
   park: () => boolean;
-  format: ArtifactExportFormat | undefined;
 }
 
 async function readBody(
   client: ExportStreamClient,
   entry: ExportBodyIdentity & { readonly epicId: string },
   options: BodyReadOptions,
-): Promise<string | null | typeof BODY_RETRY> {
+): Promise<JSONContent | null | typeof BODY_RETRY> {
   const request = { ...entry, identityGuard: null };
   const open = (): Promise<BodyRead> => {
     options.signal.throwIfAborted();
@@ -195,12 +198,12 @@ async function readBody(
   return reopened === BODY_MOVED ? null : reopened;
 }
 
-type BodyRead = string | null | typeof BODY_MOVED | typeof BODY_RETRY;
+type BodyRead = JSONContent | null | typeof BODY_MOVED | typeof BODY_RETRY;
 
 function waitForBody(
   session: IStreamSession,
   entry: ExportBodyIdentity,
-  { signal, park, format }: BodyReadOptions,
+  { signal, park }: BodyReadOptions,
 ): Promise<BodyRead> {
   const result = Promise.withResolvers<BodyRead>();
   let doc: Y.Doc | null = null;
@@ -213,11 +216,7 @@ function waitForBody(
       const fragment = doc.getXmlFragment(
         artifactBodyFragmentName(entry.artifactId),
       );
-      result.resolve(
-        format === "pdf"
-          ? JSON.stringify(artifactDocumentBundle.snapshot(fragment))
-          : serializeArtifactMarkdown(fragment),
-      );
+      result.resolve(artifactDocumentBundle.snapshot(fragment));
     } catch {
       result.resolve(null);
     }
@@ -411,16 +410,25 @@ export async function readArtifactExportBodies({
         const body = await readBody(
           client,
           { epicId, artifactId: source.id, authorityEpoch },
-          { signal: bodySignal, park, format },
+          { signal: bodySignal, park },
         );
         bodySignal.throwIfAborted();
         if (body === BODY_RETRY) {
           pending.add(entry);
         } else if (body !== null) {
-          artifacts[index] =
-            format === "pdf"
-              ? { ...source, markdown: null, pdfBody: body }
-              : { ...source, markdown: body };
+          if (format !== "pdf" && read > 0) {
+            await yieldBetweenExports();
+            bodySignal.throwIfAborted();
+          }
+          try {
+            artifacts[index] =
+              format === "pdf"
+                ? { ...source, markdown: null, pdfBody: JSON.stringify(body) }
+                : { ...source, markdown: serializeMarkdownSnapshot(body) };
+          } catch {
+            // Skip an unreadable body just as for a failed snapshot.
+            return;
+          }
           read += 1;
         }
       })

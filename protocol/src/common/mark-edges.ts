@@ -266,6 +266,12 @@ function repair(
   }
 }
 
+export function hasRawReferenceOrLineSeparator(text: string): boolean {
+  return /(?:spec|ticket|story|review|epic|chat|terminal-agent|execution|file|workflow):|@|[\r\u2028\u2029]/.test(
+    text,
+  );
+}
+
 // Keep the original unless both readers recover the same text, marks and
 // targets in this container and a second write preserves the new bytes.
 export function protectMarkEdges(
@@ -283,27 +289,6 @@ export function protectMarkEdges(
     return copy.join("");
   }
   const original = join(parts);
-  const markdown = checkedSpelling(
-    segments,
-    parts,
-    ends,
-    budget,
-    inline,
-    original,
-    join,
-  );
-  return { markdown, repaired: markdown !== original };
-}
-
-function checkedSpelling(
-  segments: Segment[],
-  parts: string[],
-  ends: Map<number, number>,
-  budget: MarkBudget,
-  inline: (source: string) => string,
-  original: string,
-  join: (parts: string[]) => string,
-) {
   // Containers trim line ends, expand tabs and can read a final
   // backslash or spaces as a break before inline parsing begins.
   if (
@@ -336,9 +321,7 @@ function checkedSpelling(
     // The host resolves raw references even inside inline code. Angle
     // autolinks can enclose multiple segments and have no editable body.
     if (
-      /(?:spec|ticket|story|review|epic|chat|terminal-agent|execution|file|workflow):|@|[\r\u2028\u2029]/.test(
-        s.text,
-      ) ||
+      hasRawReferenceOrLineSeparator(s.text) ||
       s.marks.some(
         (m) =>
           m.type === "autolink" ||

@@ -9,8 +9,6 @@ import type { JsonContent } from "./registry";
 import { fileAttachmentAttrsSchema } from "./file-attachment";
 import { isDefaultGithubMentionHost } from "./github-mention-host";
 
-export { MarkBudget };
-
 export enum ContextType {
   File = "file",
   Folder = "folder",
@@ -261,8 +259,7 @@ function renderableMarks(
   ];
 }
 
-export interface TextRunEscaping {
-  purpose: "prompt" | "page" | "export";
+interface TextRunEscaping {
   text: (text: string, marks: RenderableMark[]) => string;
   // Applied to every mark delimiter. The only delimiter carrying variable
   // content is a link's `](href)`; the fixed ones (`**`, `` ` ``, `~~`, `[`)
@@ -279,7 +276,6 @@ export interface TextRunEscaping {
 const plainLinkClose = (href: string): string => `](${href})`;
 
 const noEscaping: TextRunEscaping = {
-  purpose: "prompt",
   text: (text) => text,
   delimiter: (delimiter) => delimiter,
   linkClose: plainLinkClose,
@@ -323,7 +319,6 @@ function escapeTableCellCode(text: string): string {
 }
 
 const tableCellEscaping: TextRunEscaping = {
-  purpose: "prompt",
   text: (text, marks) =>
     marks.some((mark) => mark.type === "code")
       ? escapeTableCellCode(text)
@@ -508,7 +503,6 @@ function withTitle(
 }
 
 const artifactTextEscaping: TextRunEscaping = {
-  purpose: "page",
   text: (text, marks) =>
     marks.some((mark) => mark.type === "code" || mark.type === "autolink")
       ? text
@@ -531,8 +525,7 @@ const artifactTextEscaping: TextRunEscaping = {
 // doubling every backslash, as `escapeTableCellText` does, would turn each
 // artifact escape into a literal backslash. Code and autolink text process no
 // escapes, so both keep `escapeTableCellCode`'s pipe-only rule.
-export const artifactTableCellEscaping: TextRunEscaping = {
-  purpose: "page",
+const artifactTableCellEscaping: TextRunEscaping = {
   text: (text, marks) =>
     marks.some((mark) => mark.type === "code" || mark.type === "autolink")
       ? escapeTableCellCode(text)
@@ -751,7 +744,7 @@ const TABLE_CELL_CONTAINER_TYPES: ReadonlySet<string> = new Set([
  * after "b" would force italic closed and reopened, doubling delimiters.
  */
 export function serializeTextRun(nodes: JsonContent[]): string {
-  return serializeTextRunWith(nodes, noEscaping, null).markdown;
+  return serializeTextRunWith(nodes, noEscaping, null);
 }
 
 interface TextSegment {
@@ -797,14 +790,11 @@ function coalesceTextSegments(nodes: JsonContent[]): TextSegment[] {
 // `escaping.text` sees each segment's text together with its renderable
 // marks, so a table cell can escape plain text and code text differently
 // (see `tableCellEscaping`); `escaping.delimiter` sees each mark delimiter.
-export function serializeTextRunWith(
+function serializeTextRunWith(
   nodes: JsonContent[],
   escaping: TextRunEscaping,
-  ctx: Pick<
-    SerializerContext,
-    "inHeading" | "inTableCell" | "inListItem" | "checks"
-  > | null,
-): { markdown: string; repaired: boolean } {
+  ctx: SerializerContext | null,
+): string {
   const segments = coalesceTextSegments(nodes);
   const nodeMarks = segments.map((segment) => segment.marks);
 
@@ -820,7 +810,8 @@ export function serializeTextRunWith(
   };
 
   const parts: string[] = [];
-  const artifact = escaping.purpose !== "prompt";
+  const artifact =
+    escaping === artifactTextEscaping || escaping === artifactTableCellEscaping;
   const checks = ctx?.checks;
   const risky =
     checks &&
@@ -884,12 +875,11 @@ export function serializeTextRunWith(
   if (ends && ctx && checks)
     return protectMarkEdges(segments, parts, ends, checks, (md) => {
       if (ctx.inTableCell) return md.trim().replace(/\\\|/g, "|");
-      if (escaping.purpose === "export") return md;
       return ctx.inHeading
         ? withoutClosingSequence(md)
         : escapeParagraphLineStarts(md, ctx.inListItem);
     });
-  return { markdown: parts.join(""), repaired: false };
+  return parts.join("");
 }
 
 // A code span holds exactly one segment's text (see the kept-code rule
@@ -2214,7 +2204,7 @@ function serializeChildren(
   const flushTextRun = (): void => {
     if (textRun.length > 0) {
       parts.push(
-        serializeTextRunWith(textRun, escaping, complete ? ctx : null).markdown,
+        serializeTextRunWith(textRun, escaping, complete ? ctx : null),
       );
       textRun = [];
     }
@@ -2385,10 +2375,7 @@ function tableImageLabel(alt: string, linked: boolean): string {
   return parts.join("");
 }
 
-export function serializeImage(
-  node: JsonContent,
-  ctx: Pick<SerializerContext, "inTableCell" | "escapeText">,
-): string {
+function serializeImage(node: JsonContent, ctx: SerializerContext): string {
   const src = readStringAttr(node.attrs, "src");
   const alt = readStringAttr(node.attrs, "alt");
   const href = node.attrs?.href;

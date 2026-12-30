@@ -16,7 +16,7 @@ import type {
   TableCell,
   TDocumentDefinitions,
 } from "pdfmake/interfaces";
-import { artifactDocumentBundle } from "@/editor-core";
+import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
 
 export type ArtifactExportFormat = "markdown" | "pdf";
 

@@ -5,6 +5,13 @@ import type { ReactNode } from "react";
 import { createElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { attachedFragmentOf } from "@/editor-core/__tests__/artifact-ingest-readers";
+import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
+
+// Local recovery has no live host session.
+vi.mock("@/lib/registries/epic-session-registry", async () => ({
+  EpicSessionHostClientContext: (await import("react")).createContext(null),
+}));
 
 vi.mock("sonner", () => ({
   toast: { success: vi.fn(), warning: vi.fn() },
@@ -280,7 +287,19 @@ describe("useEpicRecoveryExportArtifacts", () => {
       spec: { kind: "spec", title: "Spec" },
       ticket: { kind: "ticket", title: "Ticket" },
     };
-    serializeArtifactMarkdown.mockImplementation(() => "# body");
+    const fragment = attachedFragmentOf(artifactDocumentBundle.schema, {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "a" },
+            { type: "text", text: "!", marks: [{ type: "bold" }] },
+          ],
+        },
+      ],
+    });
+    getArtifactFragment.mockReturnValue(fragment);
     saveBlobToDiskWithAdmission.mockResolvedValue({
       name: "Spec.zip",
       path: null,
@@ -316,13 +335,14 @@ describe("useEpicRecoveryExportArtifacts", () => {
     );
     expect(createArtifactExport).toHaveBeenCalledWith({
       artifacts: [
-        { id: "spec", title: "Spec", parentId: null, markdown: "# body" },
-        { id: "ticket", title: "Ticket", parentId: "spec", markdown: "# body" },
+        { id: "spec", title: "Spec", parentId: null, markdown: "a**!**" },
+        { id: "ticket", title: "Ticket", parentId: "spec", markdown: "a**!**" },
       ],
       format: "pdf",
       archive: true,
       archiveTitle: "Spec",
     });
+    fragment.doc?.destroy();
     // One pick, two files: the event counts what the archive holds.
     expect(track).toHaveBeenCalledExactlyOnceWith(
       AnalyticsEvent.ArtifactExported,

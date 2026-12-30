@@ -137,12 +137,3 @@ it("still checks links in foreign HTML", () => {
   expect(editor.getText()).toBe("A B C");
   expect(links(editor)).toEqual(["../real"]);
 });
-
-it("keeps the editor's plain-text spelling when copying marked punctuation", () => {
-  const editor = page(null);
-  const clip = clipboard();
-  editor.commands.setContent('<p>a<strong>!</strong> <a href="../b">B</a></p>');
-  editor.commands.selectAll();
-  clip.send(editor, "copy");
-  expect(clip.data.getData("text/plain")).toBe("a**!** [B](../b)");
-});

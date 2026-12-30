@@ -85,38 +85,6 @@ describe("PDF artifact export", () => {
     expect(pdfMake.addVirtualFileSystem).toHaveBeenCalledTimes(2);
   });
 
-  it("uses the snapshot for PDF even when the Markdown would lose bold punctuation", async () => {
-    const { createArtifactExport } = await import("@/lib/artifacts");
-    await createArtifactExport({
-      artifacts: [
-        {
-          id: "punctuation",
-          title: "Note",
-          parentId: null,
-          markdown: "a**!**",
-          pdfBody: JSON.stringify({
-            type: "doc",
-            content: [
-              {
-                type: "paragraph",
-                content: [
-                  { type: "text", text: "a" },
-                  { type: "text", text: "!", marks: [{ type: "bold" }] },
-                ],
-              },
-            ],
-          }),
-        },
-      ],
-      format: "pdf",
-      archive: false,
-      archiveTitle: "ignored",
-    });
-    expect(pdfMake.state.definition).toMatchObject({
-      content: [{ text: [{ text: "a" }, { text: "!", bold: true }] }],
-    });
-  });
-
   it("renders Markdown semantics as structured PDF content", async () => {
     const { createArtifactExport } = await import("@/lib/artifacts");
 

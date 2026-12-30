@@ -28,6 +28,8 @@ import {
   serializeArtifactMarkdown,
   type ArtifactExportFormat,
 } from "@/lib/artifacts/artifact-export";
+import { artifactDocumentBundle } from "@/editor-core/artifact-document-bundle";
+import { yieldBetweenExports } from "@/lib/artifacts/export-markdown";
 import { arrangeArtifactExport } from "@/lib/artifacts/artifact-export-selection";
 import { exportIsTheRemedy } from "@/lib/epic-export-remedy";
 import {
@@ -367,6 +369,8 @@ function useWholeListExport(source: "host" | "recovery") {
                 );
               };
               for (const artifact of picked) {
+                if (input.format === "markdown" && serialized.length)
+                  await yieldBetweenExports();
                 checkAuthority();
                 // A stale menu must not try to lease an object artifact as a Markdown body.
                 const records = epicHandle.store.getState().artifacts.byId;
@@ -410,7 +414,12 @@ function useWholeListExport(source: "host" | "recovery") {
                   checkAuthority();
                   serialized.push({
                     ...artifact,
-                    markdown: serializeArtifactMarkdown(hold.fragment),
+                    markdown:
+                      input.format === "pdf"
+                        ? artifactDocumentBundle.markdown.serialize(
+                            hold.fragment,
+                          )
+                        : serializeArtifactMarkdown(hold.fragment),
                   });
                 } finally {
                   // Before the next materialize, so at most one body is resident -
