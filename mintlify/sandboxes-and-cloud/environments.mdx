@@ -6,7 +6,7 @@ keywords: ['environment', 'personal', 'team', 'local', 'secrets', 'variables', '
 
 An **environment** is a set of settings that computers and sandboxes share: provider accounts, connectors, skills, permissions, variables and secrets. Set something up once in **Personal**, and it works on every computer and sandbox that runs Personal.
 
-## Pick an Environment
+## Pick an environment
 
 In **Settings**, use the picker at the top of the **Environment** group.
 
@@ -16,9 +16,11 @@ In **Settings**, use the picker at the top of the **Environment** group.
 | A team | The team's setup. Changes affect everyone who uses the team's computers and sandboxes. |
 | **Local** | One computer's own settings. It has no **Connectors**, **Secrets**, **Sandboxes** or **Storage**. |
 
-The picker only changes which settings you see. To have a computer use Personal, [move it to Personal](/sandboxes-and-cloud/profile-sync#move-a-computer-to-personal).
+The picker only changes which settings you see. **Local** here has nothing to do with the **Local** choice for a folder, which means a bot works [in the folder itself](/concepts/worktrees).
 
-## Who Can Use a Team Sandbox?
+To have a computer use Personal, [move it to Personal](/sandboxes-and-cloud/profile-sync#move-a-computer-to-personal).
+
+## Who can use a team sandbox?
 
 | Role | Can do |
 |---|---|
@@ -40,20 +42,16 @@ Anyone who can see the environment can read its variables. Use a secret for a to
 
 ## Secrets
 
-Open **Secrets** in Personal or a team. For a model provider's key, use **Providers** instead. The button you see depends on your environment.
+Open **Secrets** in Personal or a team, and click **Add secret** or **Add a secret**. For a model provider's key, use **Providers** instead.
 
-<AccordionGroup>
-  <Accordion title="Add secret">
-    Enter a name and value. Choose **Limit domains** to restrict where sandboxes can send it, then click **Save secret**. Without a limit, it can go to any domain the environment allows.
-  </Accordion>
-  <Accordion title="Add a secret">
-    For an HTTPS service, choose **API key or token** and enter the name, value and **Server address**.
+What you do next depends on the form that opens:
 
-    For a database, choose **Database login** and enter the connection details. Its queries and results pass through Traycer in plaintext; check **I understand** if you agree.
+- **It asks for a name and a value.** Enter both. To restrict where sandboxes can send the secret, choose **Limit domains**. Without a limit, it can go to any domain the environment allows. Click **Save secret**.
+- **It asks what kind of secret it is.**
+  - For an HTTPS service, choose **API key or token** and enter the name, value and **Server address**.
+  - For a database, choose **Database login** and enter the connection details. Its queries and results pass through Traycer in plaintext; check **I understand** if you agree.
 
-    Click **Continue**, review how the secret is handled, then click **Save**.
-  </Accordion>
-</AccordionGroup>
+  Click **Continue**, review how the secret is handled, then click **Save**.
 
 On a sandbox, a bot can use a secret without seeing its value. Still, give it a login with only the access it needs.
 

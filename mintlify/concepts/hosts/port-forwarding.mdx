@@ -7,9 +7,9 @@ A port forward makes a localhost port on one of your computers reachable as a lo
 
 Both ends listen on localhost only, so nothing is opened to your network.
 
-## Start a Forward
+## Start a forward
 
-Ask an agent, for example "forward the dev server to my laptop". You can't start one from the app yourself.
+Ask a bot, for example "forward the dev server to my laptop". You can't start one from the app yourself.
 
 - One end is always the computer the agent runs on. The other is another of your hosts.
 - Traycer tries the same port number first, so `localhost:5173` stays `localhost:5173`. If that port is taken, it uses another and tells the agent the address.
@@ -17,7 +17,7 @@ Ask an agent, for example "forward the dev server to my laptop". You can't start
 
 <a id="in-the-chat" />
 
-## In the Conversation
+## In the conversation
 
 An agent's forwards appear in its **Background** panel, above the message box.
 
@@ -28,7 +28,7 @@ An agent's forwards appear in its **Background** panel, above the message box.
 
 **Stop all** in the Background panel doesn't stop forwards. Each has its own **Stop**.
 
-## When a Forward Ends
+## When a forward ends
 
 A forward lasts until you or the agent stops it, the agent is stopped, either host restarts, or someone cuts it on the other computer.
 
@@ -40,7 +40,7 @@ An agent with an open forward can't be archived.
 
 Open **Settings › Hosts**, select a host and open its **Ports** tab.
 
-### Forwards on This Host
+### Forwards on this host
 
 **Forwards on this host** lists what this host's agents forward: the description, port, the computer at the other end and the number of open connections.
 
@@ -51,6 +51,6 @@ Open **Settings › Hosts**, select a host and open its **Ports** tab.
 | **Interrupted** | **Clear** |
 | **Stopped** | **Clear** |
 
-### Ports on the Other Machine
+### Ports on the other machine
 
 **Ports other hosts hold here** lists ports on this host that agents on your other computers use. **Cut** closes the port and its open connections, after you confirm. The forward becomes **Interrupted** and its agent is told.

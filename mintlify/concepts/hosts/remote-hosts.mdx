@@ -3,13 +3,9 @@ title: "Remote hosts"
 description: "Add another computer so you can run agents and work with files on it from this one."
 ---
 
-import { FeatureVideo } from "/snippets/feature-video.jsx";
+Add a workstation or build box as a host, and you can run bots on it from this window. If you don't have a spare computer, use a [sandbox](/sandboxes-and-cloud/sandboxes).
 
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/remote-host-add.mp4" label="Connect a remote host" />
-
-Add a workstation or build box as a host, and you can run agents on it from this window. If you don't have a spare computer, use a [sandbox](/sandboxes-and-cloud/sandboxes).
-
-## Add A Host
+## Add a host
 
 On this computer, open **Settings › Hosts** and click **Add a host**. The dialog lists the commands to run on the other computer:
 
@@ -50,8 +46,8 @@ The dialog shows the host when it joins your account:
 
 If the host doesn't start or connect, run `traycer host doctor` on that computer. On Linux, the host needs systemd. See [Doctor](/reference/troubleshooting#doctor).
 
-To run an agent there, choose the computer in the host picker when you start a Task. See [Work across two machines](/guides/work-across-machines).
+To run a bot there, choose it in the computer picker when you start a Task. See [Work across two machines](/guides/work-across-machines).
 
-## Remove A Host
+## Remove a host
 
-Open **Settings › Hosts**, select the host, and choose **Remove from account** in its **⋯** menu. Nothing on that computer is uninstalled. See [Remove a Host](/settings/host#remove-a-host).
+Open **Settings › Hosts**, select the host, and choose **Remove from account** in its **⋯** menu. Nothing on that computer is uninstalled. See [Remove a host](/settings/host#remove-a-host).

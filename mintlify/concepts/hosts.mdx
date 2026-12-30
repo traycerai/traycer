@@ -1,14 +1,14 @@
 ---
 title: "Hosts"
 description: "Understand the Traycer process that runs agents, terminals and file access on each of your computers."
-keywords: ['host', 'hosts', 'computer', 'host picker', 'change host', 'wsl']
+keywords: ['host', 'hosts', 'computer', 'host picker', 'computer picker', 'change host', 'wsl']
 ---
 
 A **host** is the Traycer process on one computer. It runs the agents and terminals there, and reads that computer's folders and git state. The app is a window onto your hosts.
 
 Every computer you use runs its own host. A [sandbox](/sandboxes-and-cloud/sandboxes) is a cloud computer with a host of its own.
 
-## What Stays on a Host
+## What stays on a host
 
 | Stays on the computer | Follows you to every device |
 |---|---|
@@ -19,13 +19,13 @@ Every computer you use runs its own host. A [sandbox](/sandboxes-and-cloud/sandb
 
 See [Sync and offline](/concepts/sync-and-offline) for what is saved where.
 
-## Choose a Host
+## Choose a host
 
 Your laptop and a workstation can both be hosts, each with its own folders and tools. To add one, see [Remote hosts](/concepts/hosts/remote-hosts).
 
 You pick a host wherever the work is about to start or the data lives on one computer:
 
-| Place | What the host picker does |
+| Place | What the computer picker does |
 |---|---|
 | New Task composer | Chooses where the Task's first bot runs. |
 | New bot | Chooses where that bot runs. |
@@ -39,7 +39,7 @@ Traycer uses the host on this computer when it can, then another of your online 
 Traycer on native Windows and Traycer inside WSL are separate hosts, each with its own folders, tools and agents.
 </Note>
 
-## Tabs And Their Host
+## Tabs and their host
 
 A tab belongs to the host it was opened on, even while you work with another one.
 
@@ -49,11 +49,11 @@ A tab belongs to the host it was opened on, even while you work with another one
 | **Terminal** | Wait for the computer to reconnect. If the terminal has closed for good, start a new one. |
 | **File preview** and **Git diff** | They load again when the host is back. |
 
-Moving an agent takes its conversation. Files, uncommitted changes, terminals and port forwards stay behind. See [Host-Bound Tabs](/reference/troubleshooting#host-bound-tabs) for the messages you may see.
+Moving an agent takes its conversation. Files, uncommitted changes, terminals and port forwards stay behind. See [Tabs on another host](/reference/troubleshooting#host-bound-tabs) for the messages you may see.
 
-Agents can also work with agents on your other hosts. See [Agent-to-Agent](/concepts/agent-to-agent).
+Agents can also work with agents on your other hosts. See [Agent-to-agent](/concepts/agent-to-agent).
 
-## Manage Hosts
+## Manage hosts
 
 - [Settings › Hosts](/settings/host): status, updates, ports, data and diagnostics.
 - [Resource monitor](/concepts/hosts/resource-monitor): CPU and memory on each host.

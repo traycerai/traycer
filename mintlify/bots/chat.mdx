@@ -4,13 +4,11 @@ description: "Read and reply to a bot, switch views, choose its permissions, for
 keywords: ["Focused view", "Detailed view", "permissions", "Auto mode", "fork", "voice input", "read aloud"]
 ---
 
-import { FeatureVideo } from "/snippets/feature-video.jsx";
-
 Click a bot in **Bots** to open its chat, type in the message box, and press **Enter**. Threads work the same way. To write a good message, attach files, or mention code, see [Composer](/bots/composer).
 
 You can keep typing while the bot works. What happens to the message depends on the view you're in; see [Message queue](/bots/message-queue).
 
-## Focused And Detailed View
+## Focused and Detailed view
 
 A bot's or thread's chat has two views. The eye at the top right of the conversation switches between them.
 
@@ -25,7 +23,7 @@ If a bot came from an older version of Traycer, send it a message before switchi
 
 In Focused view, activity from connected services is grouped into one line between messages. See [Read connector events in chat](/connectors/overview#read-connector-events-in-chat).
 
-## Message Actions
+## Message actions
 
 Hover a message to see its actions. In Focused view on a touch screen, tap the message.
 
@@ -43,7 +41,7 @@ Hover a message to see its actions. In Focused view on a touch screen, tap the m
 
 When a reply ends with suggested next steps, click one to send it as your next message.
 
-### Edit An Earlier Message
+### Edit an earlier message
 
 Editing a message clears everything after it. If files changed since then, Traycer asks **Submit from a previous message?**
 
@@ -52,7 +50,7 @@ Editing a message clears everything after it. If files changed since then, Trayc
 
 To restore files without changing the conversation, see [Undo a turn](/bots/undo-a-turn).
 
-### Read Replies Aloud
+### Read replies aloud
 
 In Detailed view, click the speaker button below a reply. Click **Stop reading** to stop. Traycer uses the voices installed on your device, and the button is hidden if there are none.
 
@@ -60,7 +58,7 @@ To talk with a bot out loud, see [Calls](/bots/calls).
 
 ## Permissions
 
-The permission picker in the message box sets how much the agent can do before asking you.
+The permission picker in the message box sets how much the bot can do before asking you.
 
 | Mode | Meaning |
 | --- | --- |
@@ -73,20 +71,18 @@ A change applies to the running turn. Switching to **Full access** also approves
 
 <a id="auto-mode" />
 
-In **Auto**, anything the judge doesn't approve comes to you as a card, and the agent waits for your answer. See [Approvals and questions](/bots/approvals-and-questions) to answer one, and [Permissions](/settings/permissions) for the judge, its cost, and your rules.
+In **Auto**, anything the judge doesn't approve comes to you as a card, and the bot waits for your answer. See [Approvals and questions](/bots/approvals-and-questions) to answer one, and [Permissions](/settings/permissions) for the judge, its cost, and your rules.
 
 <a id="ultracode" />
 <a id="attachments-and-voice" />
 
-## Voice Input
+## Voice input
 
 Voice input is off until you turn on **Voice input** in [General settings](/settings/general).
 
 Click the microphone in the message box, or press ⌃⇧M / Ctrl+Shift+M, and speak. Tap the shortcut to start and stop, or hold it while you talk. Click **Stop** to finish.
 
 The [host](/concepts/hosts) the app is using turns speech into text. That is normally the computer you're on, so the audio stays there. If the app is using a remote computer or a sandbox, your audio is sent to it. The mobile app transcribes on the phone.
-
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/voice-input.mp4" label="Dictate a prompt into the composer" />
 
 For files, see [Attach files](/bots/composer#attach-files). For thinking effort, fast mode, and Ultracode, see [Model and thinking effort](/bots/composer#model-and-thinking-effort).
 
@@ -104,19 +100,19 @@ For a quick side question, type `/btw` instead. See [Side conversations](/bots/c
 
 <a id="continue-a-subagent-as-a-chat" />
 
-## Continue A Subagent
+## Continue a subagent
 
 Claude Code and other coding agents can start subagents of their own, which show as cards in Detailed view. Click **Open as an agent** on a card to read the subagent's conversation.
 
 For a finished **Claude Code** or **Codex** subagent, click **Continue as an agent** to carry on its work yourself. It opens as a separate conversation in the same folders. Messages you send there don't reach the original subagent or the bot.
 
-## Check And Stop Work
+## Check and stop work
 
 Chips above the message box show what is going on. Click one to open its panel.
 
 | Panel | What it shows |
 | --- | --- |
-| **Files changed** | Every file the agent changed. See [Undo a turn](/bots/undo-a-turn#undo-all-of-an-agents-changes). |
+| **Files changed** | Every file the bot changed. See [Undo a turn](/bots/undo-a-turn#undo-all-of-a-bots-changes). |
 | **Workers** | Workers that are running or failed. See [Threads and workers](/bots/threads-and-workers#ask-for-a-worker). |
 | **Background** | Commands, monitors, scheduled wakes, and other background work, with a way to stop it. |
 
@@ -126,7 +122,7 @@ A job that Claude Code schedules lasts only as long as its session. Ask Claude t
 
 To pause, archive, or delete a bot, see [Pause, archive, or delete](/bots/manage).
 
-## Find A Message
+## Find a message
 
 Press ⌘F / Ctrl+F to search the open conversation.
 

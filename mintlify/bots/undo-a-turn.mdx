@@ -1,6 +1,6 @@
 ---
 title: "Undo a turn"
-description: "Restore the files and artifacts a turn changed, or undo everything an agent changed."
+description: "Restore the files and artifacts a turn changed, or undo everything a bot changed."
 keywords: ["undo", "restore", "revert", "checkpoint", "files changed"]
 ---
 
@@ -19,9 +19,11 @@ Files go back to how they were at the start of that turn, so changes that later 
 
 Check [Git Diff](/panels/git-diff) afterward, since a skipped or failed file may still need attention. To go back and send something different, [edit the earlier message](/bots/chat#edit-an-earlier-message).
 
-## Undo All Of An Agent's Changes
+<a id="undo-all-of-an-agents-changes" />
 
-Click the **Files changed** chip above the message box to see every file the agent has changed.
+## Undo all of a bot's changes
+
+Click the **Files changed** chip above the message box to see every file the bot has changed.
 
 | Control | What it does |
 | --- | --- |
@@ -29,11 +31,11 @@ Click the **Files changed** chip above the message box to see every file the age
 | **Undo all** | After you confirm, reverts every file to how it was before this agent first edited it. Artifacts are included unless you clear the checkbox. |
 | Undo icon on a file | Reverts that file without asking. |
 
-## When Undo Is Unavailable
+## When undo is unavailable
 
 Hover the button to see the reason. Undo works only when:
 
-- you own the agent
-- you're using the host where the changes were made
+- you own the bot
+- you're using the computer where the changes were made
 - no turn is running
 - there is something left to restore

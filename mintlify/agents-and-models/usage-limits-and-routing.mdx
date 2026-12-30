@@ -4,7 +4,7 @@ description: "See how much usage your accounts have left, switch when one runs l
 keywords: ['usage limits', 'rate limits', 'quota', 'status bar', 'switch profile', 'codex manual reset', 'usage', 'cost', 'tokens', 'model routing', 'fallback', 'switch back']
 ---
 
-## Check Your Usage
+## Check your usage
 
 The status bar at the bottom of the window shows a reading for each provider that reports a limit. Click it, or press **⌘⇧U / Ctrl+Shift+U**, to open **Usage limits**.
 
@@ -34,7 +34,7 @@ Choose what the status bar shows in [Appearance](/settings/appearance#layout).
 
 If a provider shows **Usage limits unavailable**, sign in to that account on that host, then refresh.
 
-## When an Account Runs Low
+## When an account runs low
 
 A banner above the composer tells you when the account is running low or has reached its limit.
 
@@ -45,21 +45,21 @@ A banner above the composer tells you when the account is running low or has rea
 | **Choose a profile** | Shown when there is no single account to recommend. |
 | **View profile limits** | Shown when no other account can be used. |
 
-You need a second account on the same provider. See [Managed Profiles](/settings/providers#managed-profiles).
+You need a second account on the same provider. See [Managed profiles](/settings/providers#managed-profiles).
 
-## Codex Manual Resets
+## Codex manual resets
 
 Codex can give you manual resets for a usage limit. The Codex tab shows how many you have under **Manual resets**. Click **Use reset** and confirm. Traycer uses the one that expires first. A used reset can't be undone.
 
-## Cost and Token Usage
+## Cost and token usage
 
-- **A Task:** click **Usage** (the chart icon) at the top right of the Task. **View full usage** opens your account's usage.
+- **A Task:** click **More** (…) beside the Task's title, choose **Dashboard** and open its **Usage** tab. If there's no **Dashboard**, choose **Usage** in the same menu.
 - **One chat:** right-click its tab and choose **Usage**.
 - **Everything:** open **Settings › Usage**. See [Account](/settings/account#usage).
 
 Costs are estimated from published prices, so they can differ from your bill.
 
-## Automatic Model Routing
+## Automatic model routing
 
 When a rate limit or another provider problem stops a turn, Traycer tries these in order:
 
@@ -70,9 +70,9 @@ When a rate limit or another provider problem stops a turn, Traycer tries these 
 
 It is on by default. A switch uses the plan or credits of the account it moves to. It starts a new session from the chat's history, retries the message there, and takes queued messages with it. Change the steps, or turn it off, in [Model Routing](/settings/model-routing).
 
-<a id="keep-one-chat-on-its-account" />
+<a id="keep-one-agent-on-its-account" />
 
-### Keep One Agent on Its Account
+### Keep one chat on its account
 
 Right-click the chat's tab and open **On a usage limit or error**:
 
@@ -81,7 +81,7 @@ Right-click the chat's tab and open **On a usage limit or error**:
 | **Follow the device routing** | Uses your [Model routing](/settings/model-routing) settings. This is the default. |
 | **Wait it out here** | Never switches. If the limit resets within your longest wait, the chat waits and retries. Otherwise Traycer notifies you. This works even when model routing is off. |
 
-### The Routing Card
+### The routing card
 
 A card above the composer shows what went wrong, what happens next, and where the chat is going. You have 15 seconds to change it.
 
@@ -94,11 +94,11 @@ Click the destination to pick a different account or model. The countdown pauses
 
 While the chat waits for a reset, the card shows when it resumes. Use **Choose another model…** to switch now, or **Stop waiting** to give up.
 
-### Switching Back
+### Switching back
 
 When the first account's limit resets, the card asks whether to **Switch back** or **Stay on** the current account. Switching back applies from your next message. To always do one or the other, see [Model Routing](/settings/model-routing#when-the-first-model-is-available-again).
 
-### When a Turn Fails
+### When a turn fails
 
 If nothing could be tried automatically, the error in the chat offers:
 

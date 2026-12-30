@@ -1,5 +1,5 @@
 ---
-title: "Run agents in parallel on worktrees"
+title: "Run bots in parallel on worktrees"
 description: "Give each bot its own worktree and branch so several can change the same repository at once, then review the branches and clean up."
 ---
 
@@ -18,7 +18,7 @@ You need a Task with a git repository as a folder.
     Repeat for each change, choosing **New worktree** every time. To put a reviewer on a bot's work, choose **Existing worktree** and pick that bot's worktree.
   </Step>
   <Step title="Or let one bot split the work">
-    Ask for it in the prompt, for example "Split this into three workers, each on its own new worktree." See [Agent-to-Agent](/concepts/agent-to-agent). To be asked before agents create worktrees, change [Agent worktrees](/settings/worktrees#agent-worktrees).
+    Ask for it in the prompt, for example "Split this into three workers, each on its own new worktree." See [Agent-to-agent](/concepts/agent-to-agent). To be asked before agents create worktrees, change [Agent worktrees](/settings/worktrees#agent-worktrees).
   </Step>
   <Step title="Keep them in view">
     Drag a tab to the edge of a group to see several bots side by side. See [Work side by side](/panels#work-side-by-side).
@@ -33,6 +33,6 @@ You need a Task with a git repository as a folder.
 
 ## Related
 
-- [Review agent changes](/guides/review-agent-changes)
+- [Review a bot's changes](/guides/review-agent-changes)
 - [Settings › Worktrees](/settings/worktrees)
 - [Resource monitor](/concepts/hosts/resource-monitor)

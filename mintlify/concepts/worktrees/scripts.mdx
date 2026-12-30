@@ -5,7 +5,7 @@ description: "Run commands when Traycer creates or removes a worktree, and choos
 
 A **setup script** runs in each new [worktree](/concepts/worktrees), for example to install dependencies. A **teardown script** runs before a worktree is removed, for example to stop services. Each repository has its own.
 
-## Edit Scripts
+## Edit scripts
 
 <Steps>
   <Step title="Open Repository settings">
@@ -31,7 +31,7 @@ What you save applies to the run location chosen for that folder:
   A new worktree reads the file from the branch it starts from. Uncommitted script changes reach it only when its source is **Working tree**.
 </Note>
 
-## How Setup Runs
+## How setup runs
 
 Setup runs from the root of the new worktree, in a terminal named `Setup: <folder> <branch>`. The agent's first message waits for it. If setup fails or is cancelled, the message runs anyway.
 
@@ -46,13 +46,13 @@ A card in the conversation shows progress, ending in **Worktree ready**. If some
 
 For a setup that keeps failing, see [Troubleshooting](/reference/troubleshooting).
 
-## How Teardown Runs
+## How teardown runs
 
 Teardown runs in the worktree's folder, in the background, whichever way the worktree is removed. It uses the script in the worktree's own file.
 
 It has 60 seconds. If it fails or takes longer, Traycer removes the worktree anyway, so don't rely on it to save work.
 
-## Branch Prefix
+## Branch prefix
 
 Traycer names a new worktree's branch with a prefix and two random words, such as `traycer/swift-otter`. The prefix applies only to proposed names, not to names you type.
 
@@ -61,7 +61,7 @@ Traycer names a new worktree's branch with a prefix and two random words, such a
 
 The prefix is used exactly as written, so include the `/` if you want one. Leave it empty for no prefix. It can be up to 40 characters and must be valid in a git branch name.
 
-## The Environment File
+## The environment file
 
 You can also edit `.traycer/environment.json` by hand:
 

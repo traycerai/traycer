@@ -3,13 +3,11 @@ title: "Hosts"
 description: "Check a computer's or sandbox's health, update it, and manage its ports, data, logs and removal."
 ---
 
-import { FeatureVideo } from "/snippets/feature-video.jsx";
-
 **Settings › Hosts** lists the computers and sandboxes of the [environment you pick](/settings#environments). Select one to see it. With a local computer picked, the section is called **Host**.
 
 To add a computer, click **Add a host**. See [Remote hosts](/concepts/hosts/remote-hosts).
 
-The header shows the host's name, which you can edit, and its status, such as **Online**, **Offline** or **Restarting…**. See [Host Status](/reference/troubleshooting#host-status). The **⋯** menu holds **Restart host**, **Run doctor**, **Copy host ID** and the option to [remove the host](#remove-a-host).
+The header shows the host's name, which you can edit, and its status, such as **Online**, **Offline** or **Restarting…**. See [Host status](/reference/troubleshooting#host-status). The **⋯** menu holds **Restart host**, **Run doctor**, **Copy host ID** and the option to [remove the host](#remove-a-host).
 
 While an update is in progress, a card above the tabs shows it. **Force update…**, **Force restart…** and **Apply now** end the agents and terminals running on the host. Each asks you to confirm.
 
@@ -25,7 +23,7 @@ While an update is in progress, a card above the tabs shows it. **Force update�
 
 A sandbox also shows what it costs. See [Sandboxes](/sandboxes-and-cloud/sandboxes).
 
-### Background Service
+### Background service
 
 The background service starts the host when you log in. On macOS, Traycer Desktop manages it for you. Where you manage it yourself, **Host details** offers:
 
@@ -92,11 +90,9 @@ The app's own logs are in [Diagnostics](/settings/diagnostics) under Application
 
 **⋯ › Run doctor** checks the host and lists any issues, with a button to fix each one where Traycer can. Issues you fix from a terminal come with the command. Click **Re-run Doctor** to check again. See [Troubleshooting](/reference/troubleshooting#doctor).
 
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/settings-host-doctor.mp4" label="Run host diagnostics and fix an issue" />
-
 <a id="danger-zone" />
 
-## Remove a Host
+## Remove a host
 
 Removal is in the host's **⋯** menu.
 

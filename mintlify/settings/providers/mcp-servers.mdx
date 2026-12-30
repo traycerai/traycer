@@ -4,8 +4,6 @@ description: "Add MCP servers to one provider on a Local computer, or share them
 keywords: ['mcp', 'mcp servers', 'model context protocol', 'tools', 'stdio', 'connectors', 'local', 'add to personal']
 ---
 
-import { FeatureVideo } from "/snippets/feature-video.jsx";
-
 MCP servers give agents tools. Where you add one depends on the [environment](/sandboxes-and-cloud/environments):
 
 | Environment | Where to add a server | Who gets it |
@@ -13,19 +11,17 @@ MCP servers give agents tools. Where you add one depends on the [environment](/s
 | **Personal** or **a team** | **Settings › Connectors**. See [Connectors](/connectors/overview) and [custom connectors](/connectors/custom). | Every provider, on every host running that environment. |
 | **A Local computer** | **Settings › Providers**, then a provider's **MCP** tab. | That provider, on that computer only. |
 
-## Personal and Teams
+## Personal and teams
 
 A provider's **MCP** tab lists the environment's connectors. Turn one off there to keep it from that provider only.
 
 Servers the provider already had in its own configuration appear under **On** _host_ **only · not shared**. Click **Add to Personal**, or **Add to** your team, to share one. You can only share a server from the provider's global settings, and not one that works only on that computer.
 
-## Local Computers
+## Local computers
 
 Each provider keeps its own servers, in its own configuration files. Some providers have no **MCP** tab: Devin, Pi, Reasonix and Command Code. For Hermes Agent the tab only lists servers; change them in Hermes.
 
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/mcp-setup.mp4" label="Add and check a local MCP server" />
-
-### Add a Server
+### Add a server
 
 1. In the picker at the top, choose **Every folder on this host** or one folder.
 2. Click **Add MCP server**.
@@ -36,7 +32,7 @@ Each provider keeps its own servers, in its own configuration files. Some provid
 
 The options depend on the provider. Saved secrets aren't shown again, so enter them again when you edit a server.
 
-### Server Status
+### Server status
 
 | Status | Meaning |
 | --- | --- |
@@ -49,7 +45,7 @@ The options depend on the provider. Saved secrets aren't shown again, so enter t
 | **Not checked** | The server is in the provider's configuration, but Traycer hasn't connected to it. |
 | **Disabled** | The server is turned off. |
 
-### Turn Servers and Tools Off
+### Turn servers and tools off
 
 Expand a server to see its tools. If it needs a sign-in, sign in first.
 

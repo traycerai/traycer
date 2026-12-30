@@ -45,7 +45,7 @@ export PATH="$HOME/.traycer/cli/bin:$PATH"
 | Homebrew | `brew upgrade traycer` |
 | Traycer Desktop, or by hand | `traycer cli upgrade` |
 
-## Global Flags
+## Global flags
 
 | Flag | Purpose |
 | --- | --- |
@@ -55,7 +55,7 @@ export PATH="$HOME/.traycer/cli/bin:$PATH"
 | `-h`, `--help` | Show help for any command. |
 | `-V`, `--version` | Print the CLI version. |
 
-## Auth Commands
+## Auth commands
 
 | Command | Purpose |
 | --- | --- |
@@ -64,11 +64,11 @@ export PATH="$HOME/.traycer/cli/bin:$PATH"
 | `traycer whoami` | Check the sign-in with Traycer and print the user. `--local` reads the stored identity without checking it. |
 | `traycer link-phone` | Sign in the [mobile app](/account/mobile-app) by scanning a code. `--no-qr` prints only the code to type. |
 
-## Host Commands
+## Host commands
 
 The host runs agents and terminals on a computer. Traycer Desktop manages it for you. Use these commands on a machine without Desktop, or to troubleshoot.
 
-### Check and Run
+### Check and run
 
 | Command | Purpose |
 | --- | --- |
@@ -84,7 +84,7 @@ The host runs agents and terminals on a computer. Traycer Desktop manages it for
 
 `restart` and `stop` take `--force` to go ahead even when the host is busy. That ends terminal sessions and interrupts agents.
 
-### Install, Update, and Remove
+### Install, update, and remove
 
 | Command | Purpose |
 | --- | --- |
@@ -111,7 +111,7 @@ The host runs agents and terminals on a computer. Traycer Desktop manages it for
 
 Use only one of `--release`, `--from` and `--bundled`.
 
-### Background Service
+### Background service
 
 | Command | Purpose |
 | --- | --- |
@@ -127,13 +127,13 @@ Use only one of `--release`, `--from` and `--bundled`.
 | `--start-at-boot` | Windows: start the host when Windows starts, before anyone signs in. Run it from an administrator terminal. |
 | `--run-as-administrator` | Windows: run the host with administrator rights. Needs `--start-at-boot`. |
 
-### Host Lifecycle
+### Host lifecycle
 
 `traycer host lifecycle get` shows when the host starts and what happens when you quit Desktop. `traycer host lifecycle set <mode>` changes it to `background`, `linked`, `ask`, `stop-if-idle` or `none`. See [When you quit Traycer](/settings/general#when-you-quit-traycer).
 
 Setting a mode never starts or stops the host. A host that is already running may need a restart first; the command tells you.
 
-### Add a Team Computer
+### Add a team computer
 
 Use the team's slug from its dashboard address, and sign in as an admin or editor of that team.
 
@@ -161,7 +161,7 @@ Get-Content install-token.txt | traycer host install --team acme
 
 </CodeGroup>
 
-## CLI Commands
+## CLI commands
 
 | Command | Purpose |
 | --- | --- |
@@ -174,7 +174,7 @@ Get-Content install-token.txt | traycer host install --team acme
 | `--target <version>` | Fail unless this is the published version. |
 | `--allow-downgrade` | Install the published version even if yours is newer. Needs `--target`. |
 
-## Data Folder
+## Data folder
 
 | Command | Purpose |
 | --- | --- |
@@ -195,9 +195,9 @@ To move your data:
 
 `--yes` skips the confirmation. If the report says sessions are affected, a script must also pass its `--accept-session-impact <digest>`.
 
-Don't move the folder by hand, or run an older Traycer version after a move. If something goes wrong, see [Data Folder Recovery](/reference/troubleshooting#data-folder-recovery).
+Don't move the folder by hand, or run an older Traycer version after a move. If something goes wrong, see [Data folder recovery](/reference/troubleshooting#data-folder-recovery).
 
-## Config Commands
+## Config commands
 
 These are the same settings as [Variables & shells](/settings/shell).
 
@@ -218,7 +218,7 @@ These are the same settings as [Variables & shells](/settings/shell).
 
 For provider keys, use [Providers](/settings/providers).
 
-## Provider Profile Commands
+## Provider profile commands
 
 These manage the [accounts](/settings/providers#managed-profiles) for `claude`, `codex`, `grok` and `antigravity` on this computer's host. `<profile>` is `ambient` for the local sign-in, or an ID from `profile list`.
 
@@ -234,7 +234,7 @@ These manage the [accounts](/settings/providers#managed-profiles) for `claude`, 
 
 `add` and `login` need a person at a terminal, so they don't work with `--json` or in CI.
 
-## Workspace and Worktree Commands
+## Workspace and worktree commands
 
 | Command | Purpose |
 | --- | --- |
@@ -253,7 +253,7 @@ These manage the [accounts](/settings/providers#managed-profiles) for `claude`, 
 
 See [Worktrees](/concepts/worktrees).
 
-## Terminal and Comment Commands
+## Terminal and comment commands
 
 These need [agent context](#agent-context).
 
@@ -264,7 +264,7 @@ These need [agent context](#agent-context).
 | `traycer comments list [artifact-path...]` | List comment threads. Filter with `--status all`, `open` or `resolved`. |
 | `traycer comments set-status --artifact <path> --status <status> <thread-id...>` | Mark threads `open` or `resolved`. |
 
-## Sandbox Commands
+## Sandbox commands
 
 When a sandbox can't start or resume yet, it shows **Waiting for room** and Traycer keeps trying. Closing your terminal doesn't cancel that. Run these outside an agent session.
 
@@ -273,11 +273,11 @@ When a sandbox can't start or resume yet, it shows **Waiting for room** and Tray
 | `traycer sandbox waits` | List waiting sandboxes and how to cancel each one. |
 | `traycer sandbox cancel-wake <sandbox-id> <operation-id>` | Cancel one wait. |
 
-## Task Commands
+## Task commands
 
 `traycer task create --message <text> --harness <id>` starts a Task and sends its first message. The first agent starts work at once and uses your provider plan. Run it from your own shell, not from an agent.
 
-### Task Create Options
+### Task create options
 
 | Option | Purpose |
 | --- | --- |
@@ -299,7 +299,7 @@ On a team computer or sandbox, the Task belongs to the team.
 
 With `--json`, the result has `taskId`, `agentId` and `alreadyCreated`. If a run with a key can't confirm that the Task was created, check your Task list before you try again.
 
-## Metrics Commands
+## Metrics commands
 
 `traycer metrics publish` records values for a custom metric a bot defined. Run it in a shell or Monitor that Traycer started for an agent. It is refused in an agent session.
 
@@ -325,9 +325,9 @@ traycer metrics publish --stdin <<'EOF'
 EOF
 ```
 
-## Agent Commands
+## Agent commands
 
-Agents use these to work with the other agents in their Task. Most need [agent context](#agent-context). See [Agent-to-Agent](/concepts/agent-to-agent).
+Agents use these to work with the other agents in their Task. Most need [agent context](#agent-context). See [Agent-to-agent](/concepts/agent-to-agent).
 
 | Command | Purpose |
 | --- | --- |
@@ -348,7 +348,7 @@ Agents use these to work with the other agents in their Task. Most need [agent c
 
 Use full agent IDs. Only `agent fork` accepts a shortened one.
 
-### Create, Fork, and Configure Options
+### Create, fork, and configure options
 
 | Option | Applies to | Purpose |
 | --- | --- | --- |
@@ -370,7 +370,7 @@ A new agent takes what you leave out from the agent that creates it, where that 
   `agent configure` resets the options you leave out: no reasoning effort, normal speed, and `full_access`. Pass every one you want to keep.
 </Warning>
 
-### Send Options
+### Send options
 
 | Option | Purpose |
 | --- | --- |
@@ -378,7 +378,7 @@ A new agent takes what you leave out from the agent that creates it, where that 
 | `--response-id <id>` | Answer a request you received. |
 | `--workspace <path>` | A folder for the other agent to work in, if it has none yet. |
 
-## Agent Context
+## Agent context
 
 Traycer sets `TRAYCER_EPIC_ID` (the Task) and `TRAYCER_AGENT_ID` (the agent) for every agent it starts. Commands read them from there; there is no flag.
 
@@ -391,7 +391,7 @@ Traycer sets `TRAYCER_EPIC_ID` (the Task) and `TRAYCER_AGENT_ID` (the agent) for
 
 Shells and Monitors that Traycer starts for an agent get `TRAYCER_SHELL_EPIC_ID` instead.
 
-## JSON Output
+## JSON output
 
 With `--json`, a command writes one JSON object per line: any number of `progress` lines, then one `result` line.
 
@@ -403,7 +403,7 @@ With `--json`, a command writes one JSON object per line: any number of `progres
 
 `host capabilities --json` prints a single JSON document instead. `link-phone`, `profile add` and `profile login` don't support `--json`, and `host logs` ignores `--follow` with it.
 
-### Exit Codes
+### Exit codes
 
 | Code | Meaning |
 | --- | --- |
@@ -413,7 +413,7 @@ With `--json`, a command writes one JSON object per line: any number of `progres
 | `75` | Another Traycer command is in progress. Try again later. |
 | `130` | You cancelled a profile sign-in. |
 
-## Paths and Logs
+## Paths and logs
 
 These are inside the data folder: `~/.traycer`, or `%USERPROFILE%\.traycer` on Windows.
 
@@ -426,7 +426,7 @@ These are inside the data folder: `~/.traycer`, or `%USERPROFILE%\.traycer` on W
 | `host/host.log` | The host log. Older ones are `host.log.1` and `host.log.2`. |
 | `worktrees/` | Worktrees Traycer creates. |
 
-## Environment Variables
+## Environment variables
 
 | Variable | Purpose |
 | --- | --- |
@@ -437,7 +437,7 @@ These are inside the data folder: `~/.traycer`, or `%USERPROFILE%\.traycer` on W
 
 ## Examples
 
-### Set Up a Host on Another Machine
+### Set up a host on another machine
 
 ```bash
 traycer login        # open the link on any device
@@ -447,7 +447,7 @@ traycer host status
 
 Then connect to it from the app. See [Remote hosts](/concepts/hosts/remote-hosts).
 
-### Start an Agent on a New Worktree
+### Start an agent on a new worktree
 
 Inside an agent session:
 
@@ -459,7 +459,7 @@ traycer agent create --harness codex --model <model-id> \
   --cwd "$WORKTREE" --name "login fix"
 ```
 
-### Start a Task Every Night
+### Start a Task every night
 
 Add this as one line in your crontab. It starts one Task a day, even if the job runs twice.
 

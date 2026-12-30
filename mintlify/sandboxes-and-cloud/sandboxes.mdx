@@ -6,7 +6,7 @@ keywords: ['sandbox', 'cloud', 'cloud burst', 'remote tests', 'suspend', 'destro
 
 A **sandbox** is a computer Traycer runs for you. Use one to keep a bot working while your laptop is closed, to run heavy work away from your laptop, or to try a change in isolation. It has its own disk and can't see files on your laptop.
 
-## Run a Bot in a Sandbox
+## Run a bot in a sandbox
 
 <Steps>
   <Step title="Choose the sandbox">
@@ -32,7 +32,7 @@ Run the full test suite in a sandbox and tell me what fails.
 
 The bot asks before it creates a sandbox or wakes one, and uses one you already have if it fits. It copies the files it needs, runs the build or tests there and reports back. The sandbox uses credits as usual, so ask the bot to destroy it when you no longer need it.
 
-## Choose a Machine
+## Choose a machine
 
 - **Linux** sizes start small and grow when the work needs it, for example from 2 vCPU and 4 GB up to 16 vCPU and 64 GB. **Grows to** shows the limit. The hourly rate rises and falls with the size.
 - **Windows** runs Windows tools and commands. It has no desktop.
@@ -43,7 +43,7 @@ If you see **Waiting for room**, there is no space yet. Keep waiting, or choose 
   Everyone on a team can use its sandboxes, read files there, interrupt work or destroy a sandbox. Use **Personal** for work you want to keep to yourself.
 </Warning>
 
-## Suspend, Stop or Destroy
+## Suspend, stop or destroy
 
 In **Settings**, pick the [environment](/sandboxes-and-cloud/environments) and open **Sandboxes**. Check what's running first.
 
@@ -59,7 +59,7 @@ After 12 hours suspended, Traycer can drop what was paused in memory. Saved file
   Push commits or copy important files elsewhere before a sandbox is destroyed. A synced Task doesn't back up uncommitted changes.
 </Warning>
 
-## Idle Time and Automatic Removal
+## Idle time and automatic removal
 
 Open the sandbox's menu and choose **Idle settings…**.
 
@@ -72,7 +72,7 @@ If credits run out, the sandbox freezes. After 30 days frozen it is deleted with
 
 To change what new sandboxes start with, open **Sandboxes › Defaults** and click **Save defaults**. In a team, Admins and Editors can do this.
 
-## What Costs Credits
+## What costs credits
 
 - **Awake:** the hourly rate, even if you closed the tab or never sent the draft you started it for.
 - **Suspended or stopped:** a lower rate for storage, until you destroy it.
@@ -82,7 +82,7 @@ To change what new sandboxes start with, open **Sandboxes › Defaults** and cli
 
 [Model usage](/account/pricing#what-costs-credits) is charged separately.
 
-## Network Access
+## Network access
 
 On a sandbox, `localhost` is the sandbox itself. To open its web server from your computer, use [port forwarding](/concepts/hosts/port-forwarding).
 

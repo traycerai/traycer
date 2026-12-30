@@ -3,7 +3,11 @@ title: "Sentry"
 description: "If Traycer is available to your Sentry organization, connect it to start a bot from an issue or alert rule."
 ---
 
+import BotNeedsPersonal from "/snippets/bot-needs-personal.mdx";
+
 A bot can investigate issues from the projects you choose. You can also start it when a Sentry alert rule fires.
+
+<BotNeedsPersonal />
 
 1. In **Settings › Connectors**, choose **Sentry**. Sign in, choose **Authorize** and select your organization if prompted. Traycer uses this authorization to verify your access and manage the bot integrations.
 2. A Sentry **Owner** or **Manager** must approve Traycer. If you have that role, review the permissions and choose **Accept & Install** if prompted. Otherwise, choose **Copy message** and send the request to an Owner or Manager. The link lasts 24 hours. Once they approve, return to Connectors and choose **Connect**. Check for **Connected** beside the organization.

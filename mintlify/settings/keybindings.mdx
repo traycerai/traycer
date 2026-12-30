@@ -3,11 +3,9 @@ title: "Keybindings"
 description: "Every default Traycer Desktop keyboard shortcut, and how to change the ones you can."
 ---
 
-import { FeatureVideo } from "/snippets/feature-video.jsx";
-
 Shortcuts are stored on this device.
 
-## Customize Shortcuts
+## Customize shortcuts
 
 <Steps>
   <Step title="Find the action">
@@ -20,11 +18,9 @@ Shortcuts are stored on this device.
 
 **Reset all to defaults** restores every shortcut, including Summon.
 
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/keybindings-capture.mp4" label="Rebind a shortcut with its chord chip" />
-
 A shortcut isn't saved if another action or Summon already uses it. Traycer warns you, but saves it, if it overrides a common system shortcut or won't work while a browser tile has focus. On macOS, **Voice input**, **Toggle model picker** and **Collapse the task list** need <kbd>Control</kbd> without <kbd>Cmd</kbd> when you rebind them.
 
-## Default Shortcuts
+## Default shortcuts
 
 "Unbound" means there is no default. Set one in Settings, or run the action from the [command palette](/concepts/search-and-navigation).
 
@@ -68,15 +64,13 @@ A shortcut isn't saved if another action or Summon already uses it. Traycer warn
 | Focus group right | <kbd>Cmd</kbd> + <kbd>Opt</kbd> + <kbd>→</kbd> | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>→</kbd> |  |
 | Focus active tab editor | <kbd>Cmd</kbd> + <kbd>L</kbd> | <kbd>Ctrl</kbd> + <kbd>L</kbd> | Put the cursor in the active tab's editor. |
 
-#### Split Groups
+#### Split groups
 
 You can also click **Split group right** in the tab strip, or Shift-click it to split down.
 
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/tiling-split.mp4" label="Split a group and open a terminal beside an agent" />
+### Split view
 
-### Split View
-
-See [Window Split View](/panels#window-split-view).
+See [Window split view](/panels#window-split-view).
 
 | Command | macOS | Windows / Linux | What it does |
 |---|---|---|---|
@@ -86,7 +80,7 @@ See [Window Split View](/panels#window-split-view).
 | Close left split view | Unbound | Unbound |  |
 | Close right split view | Unbound | Unbound |  |
 
-### Navigation And Panels
+### Navigation and panels
 
 | Command | macOS | Windows / Linux | What it does |
 |---|---|---|---|
@@ -107,7 +101,7 @@ See [Window Split View](/panels#window-split-view).
 | Find next in active tile | <kbd>Cmd</kbd> + <kbd>G</kbd> | <kbd>Ctrl</kbd> + <kbd>G</kbd> |  |
 | Find and replace in active tile | <kbd>Cmd</kbd> + <kbd>Opt</kbd> + <kbd>F</kbd> | <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F</kbd> |  |
 
-### Start Page Panel
+### Start page panel
 
 These act on the [terminal and browser panel](/panels#start-page-panel) on the start page.
 
@@ -134,7 +128,7 @@ These act on the [terminal and browser panel](/panels#start-page-panel) on the s
 | Drafts | <kbd>Cmd</kbd> + <kbd>S</kbd> | <kbd>Ctrl</kbd> + <kbd>S</kbd> | Open the drafts list. |
 | Toggle model picker | <kbd>Control</kbd> + <kbd>Opt</kbd> + <kbd>M</kbd> | <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>M</kbd> | For the composer you're editing. |
 
-## Number Shortcuts
+## Number shortcuts
 
 Hold the modifier and press a digit. These can't be changed.
 
@@ -147,13 +141,13 @@ Hold the modifier and press a digit. These can't be changed.
 | Change model settings by number | <kbd>Opt</kbd> + digit | <kbd>Alt</kbd> + digit | While the model picker is open: 1–9 set thinking effort, and 0 turns **Fast** on or off. |
 | Switch profile by number | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + digit | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + digit | While the model picker is open and the provider has two or more profiles. |
 
-## Global Shortcut
+## Global shortcut
 
 **Summon Traycer** shows and focuses Traycer from any app. The default is <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> on macOS and <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd> on Windows and Linux.
 
 Change it or turn it off under **Global shortcuts** in **Settings › Keybindings**. If the row says "In use by another application.", pick another shortcut.
 
-## Menu Shortcuts
+## Menu shortcuts
 
 These belong to the app menu and can't be changed.
 
@@ -166,12 +160,12 @@ These belong to the app menu and can't be changed.
 | **View › Force Reload** | <kbd>Cmd</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd> | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>R</kbd> |
 | **Window › Minimize** | <kbd>Cmd</kbd> + <kbd>M</kbd> | None |
 
-## In A Focused Terminal
+## In a focused terminal
 
 On Windows and Linux, a focused terminal keeps most default <kbd>Ctrl</kbd> + letter shortcuts for the shell, such as <kbd>Ctrl</kbd> + <kbd>N</kbd>, <kbd>Ctrl</kbd> + <kbd>W</kbd> and <kbd>Ctrl</kbd> + <kbd>K</kbd>. Press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd> to open the command palette from there. A shortcut you set yourself always goes to Traycer.
 
 On macOS, <kbd>Cmd</kbd> shortcuts always go to Traycer.
 
-## List Navigation On macOS
+## List navigation on macOS
 
 In lists such as History, the model picker and composer suggestions, <kbd>Control</kbd> + <kbd>N</kbd> or <kbd>Control</kbd> + <kbd>J</kbd> moves down, and <kbd>Control</kbd> + <kbd>P</kbd> or <kbd>Control</kbd> + <kbd>K</kbd> moves up.

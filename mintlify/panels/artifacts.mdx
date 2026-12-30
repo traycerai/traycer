@@ -7,7 +7,7 @@ import { FeatureVideo } from "/snippets/feature-video.jsx";
 
 Artifacts are the documents, pages, boards, and files saved in a Task. They stay in the **Artifacts** panel after the conversation moves on. Click one to open it in a panel.
 
-## Artifact Types
+## Artifact types
 
 | Type       | Use it for                                                                                        |
 | ---------- | ------------------------------------------------------------------------------------------------- |
@@ -21,7 +21,7 @@ Artifacts are the documents, pages, boards, and files saved in a Task. They stay
 
 Specs, tickets, stories, and reviews are Markdown documents you can edit in the app. See [Editing artifacts](/panels/artifacts/editing).
 
-## Create an Artifact
+## Create an artifact
 
 Ask an agent, or click **Add artifact** (+) in the panel header and choose **New spec**, **New ticket**, **New story**, **New review**, or **New canvas**. HTML and file artifacts come from an agent.
 
@@ -29,7 +29,7 @@ To nest a new artifact, hover a row and click **Add child artifact** (+). Drag a
 
 <a id="reference-an-artifact-in-chat" />
 
-## Reference an Artifact in a Message
+## Reference an artifact in a message
 
 Type **@** in the composer, choose **Artifacts**, and pick the artifact by title. Use this to ask for a change or point an agent at a plan.
 
@@ -39,18 +39,18 @@ Tickets and stories are **Todo**, **In Progress**, or **Done**. New ones start a
 
 <FeatureVideo src="https://assets.traycer.ai/docs/videos/artifact-status.mp4" label="Change a ticket status" />
 
-## Find and Organize
+## Find and organize
 
 | To                       | Do this                                                                                                   |
 | ------------------------ | --------------------------------------------------------------------------------------------------------- |
 | Search                   | Choose **Search artifacts** in the panel's **⋯** menu.                                                    |
 | Sort or filter           | Click **Filter artifacts**. **Ordering** sorts by **Last updated**, **Date created**, or **Name**. **Type** shows only the types you pick. **Reset view** restores the default. |
 | Rename, copy ID, or delete | Open the row's **⋯** menu, or right-click the row.                                                      |
-| Export or delete several | Choose **Select artifacts** in the panel's **⋯** menu, or ⌘-click / Ctrl-click rows. See [Export Artifacts](/panels/artifacts/files-and-export#export-artifacts). |
+| Export or delete several | Choose **Select artifacts** in the panel's **⋯** menu, or ⌘-click / Ctrl-click rows. See [Export artifacts](/panels/artifacts/files-and-export#export-artifacts). |
 
-Deleting an artifact also deletes everything nested under it. To bring one back, see [Restore a Deleted Artifact](/panels/artifacts/version-history#restore-a-deleted-artifact).
+Deleting an artifact also deletes everything nested under it. To bring one back, see [Restore a deleted artifact](/panels/artifacts/version-history#restore-a-deleted-artifact).
 
-## Artifacts on Disk
+## Artifacts on disk
 
 Agents read and write artifacts as ordinary files:
 
@@ -96,7 +96,7 @@ comments: 2 open, 1 resolved
 | `status`   | Tickets and stories only: `0` Todo, `1` In Progress, `2` Done.        |
 | `comments` | Written by Traycer. The counts can lag behind the app.                |
 
-For the files in `.comments/`, see [Comments and Agents](/panels/comments#comments-and-agents).
+For the files in `.comments/`, see [Comments and agents](/panels/comments#comments-and-agents).
 
 ## Related
 

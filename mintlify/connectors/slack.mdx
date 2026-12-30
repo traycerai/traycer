@@ -3,7 +3,11 @@ title: "Slack"
 description: "Add a bot to Slack, mention it or send it a direct message, and answer approval requests in Slack."
 ---
 
+import BotNeedsPersonal from "/snippets/bot-needs-personal.mdx";
+
 Give a bot work by mentioning it in a channel or sending it a direct message. Each bot is its own Slack app, with its own name and picture.
+
+<BotNeedsPersonal />
 
 <Steps>
   <Step title="Connect the workspace">
@@ -19,20 +23,20 @@ Give a bot work by mentioning it in a channel or sending it a direct message. Ea
 
 For a direct message, choose **Open in Slack** on the bot's Slack row. You don't need to mention it there.
 
-## If Something Stops You
+## If something stops you
 
 | What you see | What to do |
 | --- | --- |
-| **Waiting for approval** | Your workspace requires approved apps. Choose **Copy request** and send it to a Slack admin. See [Slack: For Workspace Admins](/connectors/slack-admins). |
+| **Waiting for approval** | Your workspace requires approved apps. Choose **Copy request** and send it to a Slack admin. See [Slack for workspace admins](/connectors/slack-admins). |
 | "Slack needs a name in Latin letters." or "Slack doesn't allow this name." | Choose **Rename**. |
 | "This workspace has reached Slack's app limit." | Choose **Manage apps in Slack** and remove an app you no longer use. |
 | `@Traycer scout` as the bot's address | This bot uses the shared Traycer app. Pick **@Traycer** in Slack and type the bot's name after it. It answers in channels, not in direct messages. |
 
-## Approve a Request
+## Approve a request
 
 When a bot asks for approval in Slack, review the action in your direct messages and choose **Allow** or **Deny**. Only the person asked can answer.
 
-## Remove a Bot or Disconnect
+## Remove a bot or disconnect
 
 To remove one bot, open its **Channels** tab and choose **Remove from Slack**. If you add it again, it starts with no channels.
 

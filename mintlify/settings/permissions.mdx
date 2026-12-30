@@ -39,7 +39,7 @@ The judge is the model that reviews commands in Auto mode. The choice is stored 
   When GitHub Copilot does the reviewing, it uses about 60–350 premium requests per hour of Auto mode, on top of the conversation.
 </Note>
 
-### Providers With A Built-In Reviewer
+### Providers with a built-in reviewer
 
 Claude Code can review its own commands with its own classifier. That is faster and free, but your [rules](#rules) don't apply to it. Choose between it and **Traycer's judge** here, or on the provider's **Permissions** tab in [Providers](/settings/providers).
 
@@ -56,11 +56,11 @@ Rules tell the judge what to trust and what to bring to you. They add to Traycer
 
 Click **Save rules** to apply your changes.
 
-### Allow From Now On
+### Allow from now on
 
 When the judge sends you something only because you didn't ask for that exact action, the approval card offers **Allow from now on…**. It opens **Rules** with a drafted **Always allow** rule. Edit it, then click **Save rules**. Nothing changes until you save.
 
-### Repository Rules
+### Repository rules
 
 A repository can add restrictions in `<repo>/.traycer/auto-policy.md`. Only its **Ask first** and **Never allow** sections apply. A repository can't allow something your rules would send to you.
 

@@ -3,13 +3,9 @@ title: "Git Diff"
 description: "Inspect and edit the uncommitted changes in a folder or worktree."
 ---
 
-import { FeatureVideo } from "/snippets/feature-video.jsx";
+The **Git Diff** panel shows the changed files in a folder or [worktree](/concepts/worktrees). Use it to check a bot's work before you ask it to continue.
 
-The **Git Diff** panel shows the changed files in a folder or [worktree](/concepts/worktrees). Use it to check an agent's work before you ask it to continue.
-
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/git-diff-panel.mp4" label="Choose a worktree and inspect a file diff" />
-
-## Find A Change
+## Find a change
 
 1. Pick a folder, worktree or submodule at the top of the panel. You can search by branch, folder or path.
 2. Click a changed file to open its diff.
@@ -18,21 +14,21 @@ Files are grouped as **Merge Changes** (conflicts), **Staged**, and **Changes** 
 
 **More Git Diff actions** (**⋯**) switches between list and tree view and refreshes the panel. The buttons beside the picker open the folder in your editor.
 
-The panel can't stage, unstage, discard or commit. Use a terminal, your editor, or ask an agent.
+The panel can't stage, unstage, discard or commit. Use a terminal, your editor, or ask a bot.
 
-## Edit In Place
+## Edit in place
 
 Click inside the diff of an unstaged or untracked file and type. Changes save on their own.
 
 If the file also changed on disk, the diff shows **Conflict**. Choose **Use disk** to take the file on disk, or **Keep mine** to keep your edit.
 
-## Change How Diffs Look
+## Change how diffs look
 
 Use the diff's toolbar to switch between **Split view** and **Unified view**. Narrow windows always use unified. **Diff settings** has **Backgrounds**, **Line numbers**, **Word wrap**, **Ignore whitespace** and **Gutter marks**.
 
 To search a diff, use [find in a tile](/panels#find-in-a-tile).
 
-## If Something Is Missing
+## If something is missing
 
 | You see | What to do |
 |---|---|

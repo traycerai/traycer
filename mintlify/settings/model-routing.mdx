@@ -4,11 +4,11 @@ description: "Choose what Traycer tries when a rate limit or another provider pr
 keywords: ['model routing', 'fallback', 'failover', 'rate limit', 'usage limit', 'switch account', 'switch model', 'tiers', 'test a model', 'wait for reset']
 ---
 
-Open **Settings › Model routing** to choose what Traycer does when a rate limit or another provider problem stops a turn. For what you see in the chat when that happens, see [Automatic Model Routing](/agents-and-models/usage-limits-and-routing#automatic-model-routing).
+Open **Settings › Model routing** to choose what Traycer does when a rate limit or another provider problem stops a turn. For what you see in the chat when that happens, see [Automatic model routing](/agents-and-models/usage-limits-and-routing#automatic-model-routing).
 
-The switch at the top is on by default. Turning it off stops new switches and waits. Chats that are already switching or waiting carry on until you stop them, and a chat set to [Wait it out here](/agents-and-models/usage-limits-and-routing#keep-one-agent-on-its-account) still waits.
+The switch at the top is on by default. Turning it off stops new switches and waits. Chats that are already switching or waiting carry on until you stop them, and a chat set to [Wait it out here](/agents-and-models/usage-limits-and-routing#keep-one-chat-on-its-account) still waits.
 
-## Which Agents It Covers
+## Which agents it covers
 
 The [environment you pick](/sandboxes-and-cloud/environments) decides whose settings you change.
 
@@ -30,7 +30,7 @@ You start with **Frontier**, **Flagship** and **Standard**, using Claude Code, C
 
 **If a model isn't in any tier, use** picks the tier for every other model. The default is **Flagship**. Choose **no tier, skip this step** to leave those models where they are.
 
-## When to Switch
+## When to switch
 
 Under **Try these in order**, Traycer takes the steps from the top and stops at the first one that works. Turn a step off with its switch, or move it with the arrows.
 
@@ -51,7 +51,7 @@ Steps that can't fix the problem are skipped:
 | Connection failed | Notifies you after a brief retry |
 | Other problems, such as a context limit | Nothing |
 
-### When the First Model Is Available Again
+### When the first model is available again
 
 Choose **Ask me** (the default), **Switch back**, or **Stay where it is**.
 
@@ -59,6 +59,6 @@ Choose **Ask me** (the default), **Switch back**, or **Stay where it is**.
 
 **Reset model routing** turns routing off and restores the original tiers and steps.
 
-## Test a Model
+## Test a model
 
 **Test a model** shows where a chat would go. Pick a model, an account and a problem. The list shows the order, marks the first place that works with **Goes here**, and says why anything is skipped. It saves nothing. It needs a computer that is online.

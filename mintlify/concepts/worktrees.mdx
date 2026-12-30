@@ -1,13 +1,11 @@
 ---
 title: "Worktrees"
-description: "Run agents in a separate checkout of your repository, and choose where each folder in a Task runs."
+description: "Run bots in a separate checkout of your repository, and choose where each folder in a Task runs."
 ---
 
-import { FeatureVideo } from "/snippets/feature-video.jsx";
+A **worktree** is a separate checkout of the same git repository, on its own branch. A bot working in one doesn't touch the files in your main folder.
 
-A **worktree** is a separate checkout of the same git repository, on its own branch. An agent working in one doesn't touch the files in your main folder.
-
-## Choose Where An Agent Runs
+## Choose where a bot runs
 
 Each folder in a Task has its own run location. Set it in the folder picker when you start a Task or a new bot:
 
@@ -17,11 +15,11 @@ Each folder in a Task has its own run location. Set it in the folder picker when
 | **New worktree** | Creates a worktree on a new branch. |
 | **Existing worktree** | Uses a worktree of the same repository that is already on disk, on whatever branch it has checked out. |
 
+**Local** here is only about the folder. It isn't the **Local** [environment](/sandboxes-and-cloud/environments) in Settings.
+
 You can change the location later. The change applies when you send the next message.
 
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/worktree-run-location.mp4" label="Choose a new worktree and branch" />
-
-## Name A New Branch
+## Name a new branch
 
 After choosing **New worktree**, click the folder's branch to pick what the new branch starts from and what it's called.
 
@@ -40,17 +38,17 @@ Otherwise Traycer proposes a name such as `traycer/swift-otter`. To change the f
 
 If new worktrees need dependencies installed first, add a [setup script](/concepts/worktrees/scripts).
 
-## Where Worktrees Live
+## Where worktrees live
 
 Traycer creates worktrees on the host, in `~/.traycer/worktrees/<owner>__<repo>/<branch>`. It lists and removes only worktrees in this folder.
 
-## Remove Worktrees
+## Remove worktrees
 
 - [Sweep](/concepts/sweep) cleans up the worktrees of one or more Tasks.
 - [Settings › Worktrees](/settings/worktrees) lists every worktree on a host, and can remove inactive ones automatically.
 - [Deleting a Task](/concepts/history#delete-tasks) can remove its worktrees too.
 
-### What Removal Deletes
+### What removal deletes
 
 However you remove a worktree, Traycer runs its [teardown script](/concepts/worktrees/scripts#how-teardown-runs) and deletes its folder, including uncommitted and ignored files. This can't be undone.
 

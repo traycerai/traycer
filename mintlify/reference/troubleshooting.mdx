@@ -4,9 +4,9 @@ description: "What Traycer's status words, startup screens and messages mean, wh
 keywords: ['troubleshooting', 'error', 'offline', 'host', 'doctor', 'logs', 'report issue', 'antivirus', 'proxy', 'certificate', 'worktree setup', 'update']
 ---
 
-## Host Status
+## Host status
 
-You see these words in the host picker and in [Settings › Hosts](/settings/host).
+You see these words in the computer picker and in [Settings › Hosts](/settings/host).
 
 | Status | What it means and what to do |
 | --- | --- |
@@ -61,7 +61,7 @@ Security software may be stopping the window. This has been reported with Kasper
 
 For the last update's result, run `traycer host status` on that computer.
 
-## Data Folder Recovery
+## Data folder recovery
 
 If Traycer won't start during or after a [data folder move](/cli/commands#data-folder), run `traycer data status`. It shows what to do next.
 
@@ -96,7 +96,7 @@ Doctor checks a host's installation, service, port and sign-in. In **Settings �
 
 **Service managed by Traycer Desktop** isn't a problem.
 
-## Tabs on Another Host
+## Tabs on another host
 
 <a id="host-bound-tabs" />
 
@@ -113,7 +113,7 @@ Terminals, files and diffs stay on the host where you opened them. See [Tabs and
 | "… currently unreachable." on a file or diff | It loads when the host is back. |
 | "Waiting for the host to start…" | Wait. The tab continues by itself. |
 
-## Worktree Setup
+## Worktree setup
 
 An agent in a new worktree shows a setup card. See [Setup and teardown scripts](/concepts/worktrees/scripts).
 
@@ -124,12 +124,12 @@ An agent in a new worktree shows a setup card. See [Setup and teardown scripts](
 | **Worktree creation failed** | Git couldn't create the worktree. Click **Retry creation**. |
 | **Worktree setup incomplete** | An earlier setup never finished, for example because the host stopped. It can't be retried. |
 
-## Providers and Models
+## Providers and models
 
 | What you see | What to do |
 | --- | --- |
 | A provider is missing from the model picker | Turn it on in [Providers](/settings/providers#turn-a-provider-on-or-off). |
-| **Not authenticated** | Sign in or add an API key. See [Sign In Again](/settings/providers#sign-in-again). |
+| **Not authenticated** | Sign in or add an API key. See [Sign in again](/settings/providers#sign-in-again). |
 | **Account status unavailable** | Traycer couldn't check the account. Refresh the provider. |
 | **Couldn't load providers** or **Couldn't load models** | Refresh. On a slow computer, raise the [model list timeout](/settings/providers#agent-options). |
 | **No models available** | Check that your account has access to models. |
@@ -144,7 +144,7 @@ Your antivirus or company proxy may be replacing secure certificates with its ow
 
 Traycer and its agents then trust every site that certificate vouches for.
 
-## Other Messages
+## Other messages
 
 | Message | What to do |
 | --- | --- |
@@ -163,7 +163,7 @@ Choose **Help › Open Logs** to preview or reveal the log files. On the host's 
 traycer host logs --tail 200
 ```
 
-## Report an Issue
+## Report an issue
 
 1. Choose **Help › Report Issue**, or **Report issue** on an error.
 2. Pick **Bug**, **Idea** or **Something else**, and describe it. You can paste screenshots.

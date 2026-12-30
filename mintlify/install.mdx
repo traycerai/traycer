@@ -24,25 +24,25 @@ All releases are published on [GitHub](https://github.com/traycerai/traycer/rele
 - **macOS:** macOS 13 or newer, on Apple Silicon or Intel.
 - **Windows and Linux:** 64-bit x86 only. There are no ARM64 builds for Windows or Linux.
 
-## Mobile App
+## Mobile app
 
-The Traycer mobile app lets you follow and steer your Tasks from your phone. It connects to the hosts on your other machines, so install Traycer Desktop first.
+The Traycer mobile app lets you follow and steer your Tasks from your phone. It connects to your computers, so install Traycer Desktop first.
 
 | Platform            | Download                                                                                      | Notes               |
 | ------------------- | --------------------------------------------------------------------------------------------- | ------------------- |
 | **iPhone and iPad** | [Download on the App Store](https://apps.apple.com/app/traycer/id6800259174)                  | Phones and tablets. |
 | **Android**         | [Get it on Google Play](https://play.google.com/store/apps/details?id=ai.traycer.app.android) | Phones and tablets. |
 
-On an iPad or an Android tablet, the app uses the same phone layout, in portrait.
+On a tablet, the app works in portrait and landscape, and the sidebar can stay open beside the conversation.
 
-To sign the app in, see [Mobile App](/account/mobile-app#sign-in).
+To sign the app in, see [Mobile app](/account/mobile-app#sign-in).
 
 ## Windows via WSL
 
 If your Windows setup supports Linux GUI apps with WSLg, you can run the Linux desktop app through WSL instead of the native Windows app.
 
 <Note>
-Traycer inside WSL and Traycer on native Windows are separate hosts. Each has its own folders, tools and agents, and each appears in the host picker.
+Traycer inside WSL and Traycer on native Windows are separate hosts. Each has its own folders, tools and agents, and each appears in the computer picker.
 </Note>
 
 Before installing Traycer in WSL:
@@ -57,7 +57,7 @@ Before installing Traycer in WSL:
   ```
 
   Then run `wsl --shutdown` from Windows and open the distribution again.
-- Set a default browser inside WSL so Traycer can open its sign-in page. If no browser opens, use **Use code instead** and approve the sign-in from a browser on Windows. See [Sign In](/account/sign-in#if-the-browser-does-not-open).
+- Set a default browser inside WSL so Traycer can open its sign-in page. If no browser opens, use **Use code instead** and approve the sign-in from a browser on Windows. See [Sign in](/account/sign-in#if-the-browser-does-not-open).
 
 Then install the package that matches your WSL distribution:
 
@@ -91,7 +91,7 @@ Launch Traycer from WSL (`.deb` / `.rpm` installs):
 
 You may also see Traycer in the Windows Start menu if WSLg has registered the desktop app.
 
-## Install With Homebrew
+## Install with Homebrew
 
 On macOS you can also install the desktop app with [Homebrew](https://brew.sh):
 
@@ -101,7 +101,7 @@ brew install --cask traycerai/traycer/traycer-desktop
 
 On Linux (x86_64), the same cask installs the AppImage.
 
-## Install With Scoop on Windows
+## Install with Scoop on Windows
 
 If you use [Scoop](https://scoop.sh), add Traycer’s bucket and install Desktop:
 
@@ -128,19 +128,19 @@ brew install traycerai/traycer/traycer
 
 Both install the `traycer` command. Check it with `traycer --version`. See the [CLI reference](/cli/commands).
 
-### Choose a Data Folder on Windows
+### Choose a data folder on Windows
 
 Traycer uses `%USERPROFILE%\.traycer` by default. To use another fixed local NTFS drive on a new installation, install the CLI and run `traycer data init --to "D:\TraycerData"` before starting Traycer or installing the Host.
 
 For an existing installation, quit Desktop and use `traycer data migrate` rather than dragging the folder. See [data folder commands](/cli/commands#data-folder) for the preview, session-impact review, and cleanup steps. The app itself and its caches do not move.
 
-## After Install
+## After install
 
 Open Traycer and sign in. [First run](/first-run) covers setting up your coding agents and importing earlier sessions. Then follow the [Quickstart](/quickstart).
 
 ## Updates
 
-### The App
+### The app
 
 Traycer checks for new versions in the background, but doesn't download them on its own.
 

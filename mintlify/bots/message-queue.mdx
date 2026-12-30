@@ -4,8 +4,6 @@ description: "Send a message while a bot is working: steer the running turn, or 
 keywords: ["queue", "steer", "follow-up", "interrupt"]
 ---
 
-import { FeatureVideo } from "/snippets/feature-video.jsx";
-
 You can send messages while a bot works. A message either **steers** the running turn, so the bot sees it before it finishes, or waits for the next turn.
 
 | Where you are | **Enter** | **⌘Enter / Ctrl+Enter** |
@@ -15,15 +13,13 @@ You can send messages while a bot works. A message either **steers** the running
 
 To make ⌘Enter / Ctrl+Enter queue in Detailed view too, turn off **Steer with ⌘+Enter** (**Steer with Ctrl+Enter** on Windows and Linux) in [General settings](/settings/general), under **Messages & composer**.
 
-## In Focused View
+## In Focused view
 
 Your message appears in the conversation right away. If the bot can't take it yet, it shows **Waiting** and goes in when the turn ends. When you can click **Waiting**, it offers to send the message now, which may end the current turn.
 
-## Manage Queued Messages
+## Manage queued messages
 
 In Detailed view, waiting messages are listed in **Message queue** above the message box. The next one is sent when the turn ends. Stopping the turn keeps them in the queue.
-
-<FeatureVideo src="https://assets.traycer.ai/docs/videos/message-queue.mp4" label="Queue, reorder, edit, steer, and delete follow-ups" />
 
 - **Reorder:** drag a row by its grip.
 - **Edit:** click the pencil. Press **Enter** to save the message back to its place, or **Cancel** to leave it unchanged. On a message marked **Steer**, the pencil takes it out of the queue and puts it in the message box.
@@ -36,16 +32,16 @@ Messages from other agents can appear here too. You can't edit or steer those.
 | --- | --- |
 | **Steer** | Goes into the running turn. **Cancel steer** returns it to the queue while it waits. |
 | **Queued** | Sent when the running turn ends. |
-| **Paused** | On hold. Sending a new message resumes a queue that stopped with the agent. Hover the label for the reason, when there is one. |
+| **Paused** | On hold. Sending a new message resumes a queue that stopped with the bot. Hover the label for the reason, when there is one. |
 
 If the last turn failed, waiting messages continue when the problem clears. See [When a turn fails](/agents-and-models/usage-limits-and-routing#when-a-turn-fails).
 
-## If A Message Isn't Confirmed
+## If a message isn't confirmed
 
 - **Delivery not confirmed.** The host hasn't answered yet. Click **Check delivery**. This doesn't send the message again.
 - **Not sent.** Choose **Retry**, edit the message, or delete it.
 
-## Coding Agents That Can't Steer
+## Coding agents that can't steer
 
 Cursor, Droid, Kimi, Amp, and Command Code can't take a message during a turn. It waits for the turn to end. Choosing to send it now ends the current turn and starts a new one with your message.
 
@@ -57,7 +53,7 @@ Some others steer with limits:
 - **Devin** needs a version that supports it, and takes text only. Images and slash commands wait for the next turn.
 - **Antigravity** steers only through the Antigravity CLI. Slash commands wait for the next turn.
 
-## Steering After Changing Settings
+## Steering after changing settings
 
 A running turn can't switch to another model. If you change the model or another run setting and then steer, Traycer asks before it does anything.
 

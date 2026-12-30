@@ -17,7 +17,7 @@
         "tab": "Docs",
         "pages": [
           {
-            "group": "Get Started",
+            "group": "Get started",
             "pages": [
               "index",
               "install",
@@ -87,7 +87,7 @@
             ]
           },
           {
-            "group": "Code and Tools",
+            "group": "Code and tools",
             "pages": [
               {
                 "group": "Worktrees",
@@ -106,7 +106,7 @@
             ]
           },
           {
-            "group": "Computers and Cloud",
+            "group": "Computers and cloud",
             "pages": [
               "concepts/hosts",
               "concepts/hosts/remote-hosts",
@@ -126,7 +126,7 @@
             ]
           },
           {
-            "group": "Agents and Models",
+            "group": "Agents and models",
             "pages": [
               "agents-and-models/coding-agents",
               "agents-and-models/usage-limits-and-routing"
@@ -139,6 +139,13 @@
               "account/pricing",
               "account/teams",
               "account/mobile-app"
+            ]
+          },
+          {
+            "group": "Help",
+            "pages": [
+              "reference/troubleshooting",
+              "extension"
             ]
           }
         ]
@@ -158,7 +165,7 @@
             ]
           },
           {
-            "group": "Code and Issues",
+            "group": "Code and issues",
             "pages": [
               "connectors/github",
               "connectors/gitlab",
@@ -167,14 +174,14 @@
             ]
           },
           {
-            "group": "Incidents and Alerts",
+            "group": "Incidents and alerts",
             "pages": [
               "connectors/pagerduty",
               "connectors/sentry"
             ]
           },
           {
-            "group": "More Services",
+            "group": "More services",
             "pages": [
               "connectors/tools",
               "connectors/webhook",
@@ -184,7 +191,7 @@
         ]
       },
       {
-        "tab": "Reference",
+        "tab": "Settings & CLI",
         "pages": [
           {
             "group": "Settings",
@@ -222,13 +229,6 @@
             "group": "CLI",
             "pages": [
               "cli/commands"
-            ]
-          },
-          {
-            "group": "Help",
-            "pages": [
-              "reference/troubleshooting",
-              "extension"
             ]
           }
         ]
