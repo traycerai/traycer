@@ -89,7 +89,7 @@ export function DiscordRowInChat({
 function lineOf(rows: readonly DiscordRow[]): DiscordRow | undefined {
   let pending: DiscordRow | undefined;
   for (const row of rows) {
-    if (row.lost) continue;
+    if (row.skipChatLine) continue;
     const { state, hears } = row;
     const { tone } = state.status;
     if (!state.renames && (tone === "blocked" || tone === "failed")) return row;

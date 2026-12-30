@@ -145,6 +145,28 @@ export class BotDiscordWorld {
     return this.#opened;
   }
 
+  /** The second server changes while the bot stays in Acme HQ. */
+  setCommunityBot(state: "permission" | "lost"): void {
+    const server = serverNamed("Acme Community");
+    this.#servers = [
+      ...this.#servers.filter((item) => item.serverId !== server.serverId),
+      server,
+    ];
+    this.#join(
+      server.name,
+      state === "lost"
+        ? { state }
+        : {
+            state: "adding",
+            refusal: {
+              kind: "needs_permission",
+              serverName: server.name,
+              install: server.install,
+            },
+          },
+    );
+  }
+
   /** Ends the open trip with Traycer in `name`, as Discord's page would. */
   approve(name: string): void {
     this.#approved = name;

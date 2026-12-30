@@ -676,6 +676,31 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     expect(screen.queryByText(/Removed from Acme/)).toBeNull();
   });
 
+  it.each(["reconnecting", "name-taken-live"])(
+    "clears Discord permissions on removal while the other server is %s",
+    async (scene) => {
+      const queryClient = createAppQueryClient();
+      const server = new SlackChatServer(NONE);
+      const discord = new BotDiscordWorld(scene, BOT_KEY, "Reviewer");
+      discord.setCommunityBot("permission");
+      server.base.state.onDiscord = (request) =>
+        Promise.resolve(discord.answer(request) ?? { kind: "not_found" });
+      needsPermissions(BOT, "discord");
+      mountBotLines(server, { queryClient });
+      const permission = "Acme Community doesn’t let Traycer add bots";
+      await screen.findByText(permission);
+
+      discord.setCommunityBot("lost");
+      await act(() => queryClient.invalidateQueries());
+      await waitFor(() => expect(screen.queryByText(permission)).toBeNull());
+      act(() => setBotServiceNeeds(EPIC_ID, []));
+
+      expect(screen.queryByText(/Reconnecting since/)).toBeNull();
+      expect(screen.queryByText("Acme HQ already has @Reviewer")).toBeNull();
+      expect(screen.queryByText(/Removed from Acme/)).toBeNull();
+    },
+  );
+
   it("says nothing of a service that ended its access, beside the other stops", () => {
     seedRows(
       [
@@ -771,7 +796,7 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     expect(screen.queryByText("Needs new permissions in Slack")).toBeNull();
   });
 
-  it("clears a local dismissal when permissions are no longer needed", async () => {
+  it("unmounts the Slack permission line once the bot is connected", async () => {
     const queryClient = createAppQueryClient();
     const server = new SlackChatServer(CONNECTED);
     server.service = { ...server.service, permissions: "refused" };
@@ -779,12 +804,52 @@ describe("BotServiceLines for a chat service that keeps the bot out", () => {
     mountBotLines(server, { queryClient });
     await screen.findByText("Needs new permissions in Slack");
 
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    const slack = queryClient.getQueryCache().find({
+      queryKey: ["bot-connector-settings", "slack-app"],
+      exact: false,
+    });
+    expect(slack?.getObserversCount()).toBeGreaterThan(0);
+    server.service = { ...server.service, permissions: null };
+    act(() => setBotServiceNeeds(EPIC_ID, []));
+    await act(() => queryClient.invalidateQueries());
+
+    await waitFor(() => expect(slack?.getObserversCount()).toBe(0));
     expect(screen.queryByText("Needs new permissions in Slack")).toBeNull();
 
-    act(() => setBotServiceNeeds(EPIC_ID, []));
-    needsPermissions(BOT, "slack");
-    await screen.findByText("Needs new permissions in Slack");
+    server.base.state.slackApp = {
+      state: "waiting",
+      installKey: CONNECTED.installKey,
+    };
+    await act(() => queryClient.invalidateQueries());
+    expect(slack?.getObserversCount()).toBe(0);
+    expect(screen.queryByText("Waiting for approval")).toBeNull();
+  });
+
+  it("clears a local dismissal when the Teams reason changes directly", async () => {
+    const queryClient = createAppQueryClient();
+    const { server } = mountTeamsLine(NO_TEAM, { queryClient });
+    const approved = statusLine("Approved for Teams · not in a team yet");
+    await screen.findByText(approved);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(approved)).toBeNull();
+
+    async function changeReason(
+      app: TeamsAppState,
+      reason: "approved" | "turned_down",
+    ): Promise<void> {
+      server.base.state.teamsApp = app;
+      await act(() => queryClient.invalidateQueries());
+      act(() => {
+        setBotServiceNeeds(EPIC_ID, [
+          { epicId: EPIC_ID, chatId: BOT, provider: "teams", reason },
+        ]);
+      });
+    }
+
+    await changeReason(TEAMS_PAGE_STATES.declined.app, "turned_down");
+    await screen.findByText(statusLine("Request turned down"));
+    await changeReason(NO_TEAM, "approved");
+    await screen.findByText(approved);
   });
 
   const APP = TEAMS_PAGE_STATES.on.app;
