@@ -1,7 +1,26 @@
-import { runningTurn } from "./windowed-session-fixtures";
+import { stampOf } from "./request-test-support";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { blockTargets } from "../segment-block-ids";
+import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { locateTranscriptRowOrdinal } from "@traycer/protocol/persistence/chat-transcript/locate-row";
+import {
+  mountChat,
+  scene,
+  installOldHistoryEnvironment,
+  cleanUpOldHistoryEnvironment,
+  settle,
+} from "@/components/chat/__tests__/chat-messages-old-history-helpers";
+import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
+import { runningTurn, waitingInterview } from "./windowed-session-fixtures";
 import { findAssistantImageResolution } from "@/lib/images/assistant-image-resolution";
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   AssistantMarkdownImageNode,
@@ -391,55 +410,503 @@ describe("useRenderedMessages assistant image echo dedup", () => {
           ),
         ).toBe(1);
       });
-      it("keeps each worker's own answer and local navigation target", () => {
-        const messages = ["a", "b"].map((id, i) =>
-          record(id, [
-            {
-              type: "subagent",
-              agentType: null,
-              blockId: "agent-1",
-              name: id,
-              task: "task",
-              progressUpdates: [],
-              result: null,
-              status: "completed",
-              timestamp: 101 + 10 * i,
-              startedAt: 100,
-              spawnToolCallId: null,
-              stopped: false,
-              workflowMeta: null,
-            },
-            {
-              ...textBlock("p", 102 + 10 * i, "answer " + id),
-              parentBlockId: "agent-1",
-            },
-          ]),
-        );
-        const { result } = renderRenderedMessages({ recordView, messages });
-        const { landing } = link(result.current, "p");
-        if (!landing?.blockId) throw new Error("missing child");
-        const workers = result.current[0].segments;
-        expect(workers).toMatchObject([
-          { children: [{ markdown: "answer a" }] },
-          { children: [{ markdown: "answer b" }] },
+      const steer: ContentBlock = {
+        type: "steer",
+        blockId: "steer",
+        status: "completed",
+        timestamp: 103,
+        queueItemId: "queue",
+        messageId: "prompt",
+        mode: "safe_point",
+        sender: null,
+        content: CONTENT,
+      };
+
+      const workerBlock = (
+        blockId: string,
+        id: string,
+        timestamp: number,
+      ): ContentBlock => ({
+        type: "subagent",
+        agentType: null,
+        blockId,
+        name: id,
+        task: "task",
+        progressUpdates: [],
+        result: null,
+        status: "completed",
+        timestamp,
+        startedAt: 100,
+        spawnToolCallId: null,
+        stopped: false,
+        workflowMeta: null,
+      });
+      const answer = (
+        id: string,
+        parentBlockId: string,
+        timestamp: number,
+      ): ContentBlock => ({
+        ...textBlock("p", timestamp, "answer " + id),
+        parentBlockId,
+      });
+      it.each([false, true])(
+        "keeps each worker's answer and local navigation target (steer %s)",
+        (split) => {
+          const messages = ["a", "b"].map((id, i) =>
+            record(id, [
+              ...(split && i === 1 ? [steer] : []),
+              workerBlock("agent-1", id, 101 + i * 10),
+              answer(id, "agent-1", 102 + i * 10),
+            ]),
+          );
+          const { result } = renderRenderedMessages({ recordView, messages });
+          const { landing } = link(result.current, "p");
+          if (!landing?.blockId) throw new Error("missing child");
+          const workers = result.current.flatMap((row) =>
+            row.segments.filter((segment) => segment.kind === "subagent"),
+          );
+          expect(workers).toMatchObject([
+            { children: [{ markdown: "answer a" }] },
+            { children: [{ markdown: "answer b" }] },
+          ]);
+          const view = render(
+            <QueryClientProvider client={new QueryClient()}>
+              {workers.map((worker) => (
+                <SubagentConversation
+                  key={worker.sourceMessageId}
+                  entries={worker.children}
+                  isStreaming={false}
+                />
+              ))}
+            </QueryClientProvider>,
+          );
+          expect(
+            queryMountedChatBlock(view.container, landing.blockId)?.textContent,
+          ).toContain("answer b");
+        },
+      );
+
+      it("homes a continuation after a steer under the sole worker", () => {
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [
+            record("a", [workerBlock("agent-1", "a", 101)]),
+            record("b", [steer, answer("b", "agent-1", 110)]),
+          ],
+        });
+        expect(result.current[0].segments).toMatchObject([
+          {
+            sourceMessageId: "a",
+            children: [{ sourceMessageId: "b", markdown: "answer b" }],
+          },
         ]);
-        const view = render(
-          <QueryClientProvider client={new QueryClient()}>
-            {workers.map(
-              (worker) =>
-                worker.kind === "subagent" && (
-                  <SubagentConversation
-                    key={worker.sourceMessageId}
-                    entries={worker.children}
-                    isStreaming={false}
-                  />
-                ),
-            )}
-          </QueryClientProvider>,
+      });
+      function call(
+        blockId: string,
+        toolName: string,
+      ): Extract<ContentBlock, { type: "tool_call" }> {
+        if (picture.type !== "tool_call") throw new Error("expected tool");
+        return { ...picture, blockId, toolName, imageResults: [] };
+      }
+      it("keeps the spawn address on the worker and the question call on its answer", () => {
+        const worker = workerBlock("worker", "child", 102);
+        if (worker.type !== "subagent") throw new Error("expected worker");
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [
+            record("b", [
+              call("spawn", "Task"),
+              { ...worker, spawnToolCallId: "spawn" },
+              call("ask", "AskUserQuestion"),
+              {
+                ...waitingInterview,
+                blockId: "ask:interview",
+                status: "completed",
+                outcome: "answered",
+                timestamp: 104,
+              },
+            ]),
+          ],
+        });
+        const { segments } = result.current[0];
+        const addresses = (kind: MessageSegment["kind"]) =>
+          segments.filter((s) => s.kind === kind).flatMap(blockTargets);
+        expect(addresses("subagent")).toContain('part:["b","tool","spawn"]');
+        expect(addresses("interview")).toContain('part:["b","tool","ask"]');
+      });
+      it("lands both edit addresses on the one permission request", () => {
+        const files: ContentBlock[] = ["a", "b"].map((path, i) => ({
+          type: "file_change",
+          blockId: "edit:file-change:" + path,
+          filePath: path,
+          operation: "edit",
+          diffSource: "snapshot",
+          beforeHash: "a".repeat(64),
+          afterHash: "b".repeat(64),
+          additions: 1,
+          deletions: 1,
+          reason: "snapshot",
+          request: i === 0 ? stampOf("req", null, null) : null,
+          status: "completed",
+          timestamp: 105 + i,
+        }));
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [record("b", files)],
+        });
+        const edits = result.current[0].segments.filter(
+          (s) => s.kind === "file_change",
         );
+        expect(edits).toHaveLength(1);
+        const secondary = 'part:["b","file_change","edit:file-change:b"]';
+        expect(blockTargets(edits[0])).toContain(secondary);
         expect(
-          queryMountedChatBlock(view.container, landing.blockId)?.textContent,
-        ).toContain("answer b");
+          link(result.current, "edit:file-change:b").landing?.blockId,
+        ).toBe(secondary);
+      });
+      describe("mounted blocks", () => {
+        beforeEach(installOldHistoryEnvironment);
+        afterEach(() => {
+          cleanup();
+          cleanUpOldHistoryEnvironment();
+          vi.restoreAllMocks();
+        });
+        if (recordView === "detailed") {
+          it("keeps only the expanded worker open when a sibling enters and leaves the window", async () => {
+            const records = ["Alpha", "Bravo"].map((id, i) => {
+              const at = 100 + i * 10;
+              return {
+                ...assistantMessage(id, at),
+                blocks: [
+                  workerBlock("repeat", id, at),
+                  answer(id, "repeat", at + 1),
+                ],
+              };
+            });
+            const rows = (messages: Message[]) =>
+              renderRenderedMessages({ recordView, messages }).result.current;
+            const first = rows(records.slice(0, 1));
+            const both = rows(records);
+            const second = rows(records.slice(1));
+            const chat = mountChat(
+              { ...scene(null, first), courierSkin: false },
+              "agent",
+            );
+            const advance = async () => {
+              await settle();
+              await act(async () => advanceLegendListTime(300));
+              await settle();
+            };
+            await advance();
+            const toggle = (name: string) =>
+              Array.from(
+                document.querySelectorAll<HTMLElement>("[aria-expanded]"),
+              ).find((el) => el.textContent.includes(name));
+            const alpha = toggle("Alpha");
+            if (!alpha) throw new Error("Missing Alpha");
+            fireEvent.click(alpha);
+            await advance();
+            expect(document.body.textContent).toContain("answer Alpha");
+            chat.update({ messages: both });
+            await advance();
+            expect(toggle("Alpha")?.getAttribute("aria-expanded")).toBe("true");
+            expect(document.body.textContent).toContain("answer Alpha");
+            expect(toggle("Bravo")?.getAttribute("aria-expanded")).toBe(
+              "false",
+            );
+            chat.update({ messages: second });
+            await advance();
+            expect(toggle("Bravo")?.getAttribute("aria-expanded")).toBe(
+              "false",
+            );
+            expect(document.body.textContent).not.toContain("answer Bravo");
+            chat.update({ messages: first });
+            await advance();
+            expect(toggle("Alpha")?.getAttribute("aria-expanded")).toBe("true");
+            fireEvent.click(toggle("Alpha") ?? alpha);
+          });
+        }
+
+        it("highlights the reply alone when it also draws a connector caption", async () => {
+          const id = "traycer_reply:00000000-0000-4000-8000-000000000002";
+          const source = record("b", [
+            {
+              ...call(id, "traycer_reply"),
+              agentMessageSend: {
+                receiverAgentId: COURIER_PERSON_RECIPIENT,
+                message: "Sentry triage was deleted.",
+                responseId: null,
+                expectReply: false,
+              },
+              connectorLine: {
+                kind: "receiver",
+                provider: "sentry",
+                receiver: null,
+              },
+            },
+          ]);
+          const { result } = renderRenderedMessages({
+            recordView,
+            messages: [source],
+          });
+          const chat = mountChat(
+            {
+              ...scene(null, result.current),
+              courierSkin: recordView === "focused",
+            },
+            "agent",
+          );
+          await settle();
+          const { landing } = link(result.current, id);
+          if (!landing?.blockId) throw new Error("missing reply");
+          chat.update({
+            scrollRequest: {
+              kind: "message",
+              messageId: landing.rowId,
+              blockId: landing.blockId,
+              requestId: 7,
+            },
+          });
+          await settle();
+          await act(async () => advanceLegendListTime(300));
+          await settle();
+          expect(document.body.textContent).toContain("Old bot");
+          const highlighted = document.querySelectorAll(
+            "[data-navigation-highlighted=true]",
+          );
+          expect(highlighted).toHaveLength(1);
+          expect(highlighted[0].textContent).toContain(
+            "Sentry triage was deleted.",
+          );
+        });
+        it("finds the send by its stored tool address even as a text bubble", async () => {
+          const messages = ["a", "b"].map((id) =>
+            record(id, [
+              {
+                ...call("send", "mcp__traycer_a2a__traycer_send_message"),
+                agentMessageSend: {
+                  receiverAgentId: COURIER_PERSON_RECIPIENT,
+                  message: "sent by " + id,
+                  responseId: "response-" + id,
+                  expectReply: false,
+                },
+              },
+            ]),
+          );
+          const { result } = renderRenderedMessages({ recordView, messages });
+          mountChat(
+            {
+              ...scene(null, result.current),
+              courierSkin: recordView === "focused",
+            },
+            "agent",
+          );
+          await settle();
+          await act(async () => advanceLegendListTime(500));
+          await settle();
+          const landing = landingOfJumpTarget({
+            messages: result.current,
+            transcriptWindow: Object.assign(emptyTranscriptWindow(), {
+              turns: {},
+            }),
+            target: {
+              kind: "person-reply",
+              messageId: "a",
+              snippet: "sent by a",
+              at: 0,
+            },
+            located: { status: "waiting" },
+            locateGivenUp: false,
+          });
+          if (!landing?.blockId) throw new Error("missing send");
+          expect(landing.blockId).toBe('part:["a","tool","send"]');
+          const bubble = queryMountedChatBlock(document, landing.blockId);
+          expect(bubble).not.toBeNull();
+          if (recordView === "focused")
+            expect(bubble?.textContent).toContain("sent by a");
+        });
+        it.each(["worker", "img"])(
+          "keeps the picture link when the worker id is %s",
+          async (id) => {
+            const source = "/workspace/chart.png";
+            const hash = "a".repeat(64);
+            const { result } = renderRenderedMessages({
+              recordView,
+              messages: [
+                {
+                  ...assistantMessage("t", 100),
+                  messageId: "a",
+                  blocks: [
+                    toolCallWithImages({
+                      blockId: "img",
+                      timestamp: 101,
+                      imageResults: [imageResult({ attachmentHash: hash })],
+                    }),
+                    textBlock("text", 102, "![chart](" + source + ")"),
+                  ],
+                  imageResolutions: [resolvedEntry(source, hash, {})],
+                },
+                record("b", [workerBlock(id, "b", 110), answer("b", id, 113)]),
+              ],
+            });
+            const segments = result.current[0].segments;
+            const target =
+              textSegmentContext(segments)?.deduplicatedTargetsBySource.get(
+                source,
+              );
+            if (!target) throw new Error("missing target");
+            mountChat(
+              { ...scene(null, result.current), courierSkin: false },
+              "agent",
+            );
+            await settle();
+            await act(async () => advanceLegendListTime(500));
+            await settle();
+            expect(
+              Array.from(
+                document.querySelectorAll<HTMLElement>(
+                  "[data-image-generation-card]",
+                ),
+                (e) => e.dataset.imageGenerationCard,
+              ),
+            ).toContain(target.toolBlockId);
+            expect(
+              heldRowOfBlock(
+                result.current,
+                target.toolBlockId,
+                Object.assign(emptyTranscriptWindow(), { turns: {} }),
+              ),
+            ).toBe("assistant:t");
+            expect(segments[0].kind).toBe("tool");
+          },
+        );
+      });
+      it("follows the host locator when a named picture moves to another turn", () => {
+        const current = [
+          record("a", [textBlock("x", 101, "moved")]),
+          {
+            ...assistantMessage("second", 200),
+            messageId: "b",
+            blocks: [picture],
+          },
+        ];
+        const rows = projectTranscriptRows({
+          messages: current,
+          activeTurnId: null,
+          chatId: "chat-1",
+          events: [],
+        });
+        const messages = renderRenderedMessages({
+          recordView,
+          messages: current,
+        }).result.current;
+        const input = {
+          target: { kind: "block" as const, messageId: "a", blockId: "img" },
+          messages,
+          transcriptWindow: Object.assign(emptyTranscriptWindow(), {
+            turns: {},
+            rowCount: rows.length,
+            skeleton: rows,
+            skeletonComplete: true,
+          }),
+          pendingInterviewBlockId: null,
+          locateGivenUp: false,
+        };
+        const locator = hostLocatorForJumpTarget(input);
+        if (!locator) throw new Error("missing locator");
+        expect(locator).toEqual({ kind: "block", blockId: "img" });
+        const ordinal = locateTranscriptRowOrdinal(
+          { rows, messages: current },
+          locator,
+        );
+        if (ordinal === null) throw new Error("missing host answer");
+        expect(ordinal).toBe(1);
+        const rowId = rows[ordinal].rowId;
+        const located = {
+          status: "found" as const,
+          ordinal,
+          row: recordView === "detailed" ? null : { rowId, blockId: "img" },
+        };
+        expect(landingOfJumpTarget({ ...input, located })).toEqual({
+          rowId,
+          blockId: 'image:["b","img"]',
+        });
+      });
+      it("waits for the host to choose between two loaded copies of an external block", () => {
+        const messages = renderRenderedMessages({
+          recordView,
+          messages: [
+            record("a", [picture]),
+            {
+              ...assistantMessage("other", 200),
+              messageId: "b",
+              blocks: [picture],
+            },
+          ],
+        }).result.current;
+        const input = {
+          target: { kind: "block" as const, blockId: "img" },
+          messages,
+          transcriptWindow: Object.assign(emptyTranscriptWindow(), {
+            turns: {},
+          }),
+          pendingInterviewBlockId: null,
+          locateGivenUp: false,
+        };
+        expect(hostLocatorForJumpTarget(input)).toEqual(input.target);
+        expect(
+          landingOfJumpTarget({ ...input, located: { status: "waiting" } }),
+        ).toBeNull();
+        const rowId = "assistant:other";
+        expect(
+          landingOfJumpTarget({
+            ...input,
+            located: {
+              status: "found",
+              ordinal: 1,
+              row: { rowId, blockId: "img" },
+            },
+          }),
+        ).toEqual({ rowId, blockId: 'image:["b","img"]' });
+      });
+      it("does not hide a tool in another record as a worker spawn", () => {
+        const worker = workerBlock("worker", "worker", 110);
+        if (worker.type !== "subagent") throw new Error("expected worker");
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [
+            record("a", [picture]),
+            record("b", [{ ...worker, spawnToolCallId: "img" }]),
+          ],
+        });
+        expect(result.current[0].segments).toMatchObject([
+          { kind: "tool", sourceMessageId: "a" },
+          { kind: "subagent", sourceMessageId: "b" },
+        ]);
+      });
+      it("stamps only the last record's error for recovery across a steer", () => {
+        const error: ContentBlock = {
+          type: "error",
+          blockId: "fault",
+          message: "failed",
+          code: null,
+          recoverable: true,
+          failure: null,
+          status: "completed",
+          timestamp: 101,
+        };
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [
+            record("a", [error]),
+            record("b", [steer, { ...error, timestamp: 110 }]),
+          ],
+        });
+        expect(
+          result.current.flatMap((row) =>
+            row.manualRungAnchorId ? [row.manualRungAnchorId] : [],
+          ),
+        ).toEqual(['part:["b","error","fault"]']);
       });
       it("cuts at the text of b even when a has a tool with its id", () => {
         const { result } = renderRenderedMessages({
@@ -480,17 +947,6 @@ describe("useRenderedMessages assistant image echo dedup", () => {
         ]);
       });
       it("follows a moved picture across a steer in its own turn", () => {
-        const steer: ContentBlock = {
-          type: "steer",
-          blockId: "steer",
-          status: "completed",
-          timestamp: 103,
-          queueItemId: "queue",
-          messageId: "prompt",
-          mode: "safe_point",
-          sender: null,
-          content: CONTENT,
-        };
         const { result } = renderRenderedMessages({
           recordView,
           messages: [

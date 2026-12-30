@@ -1,9 +1,21 @@
 import {
+  isKnownInterviewDisplayToolName,
+  toolUseIdFromInterviewBlockId,
+} from "@traycer/protocol/host/agent/gui/interview-tools";
+import {
   useMessageIndex,
   type TurnDraft,
   type TurnMessageUpdate,
 } from "@/components/courier/use-focused-live-message";
-import { imageCardId, segmentKey } from "./segment-block-ids";
+import {
+  blockKey,
+  segmentSources,
+  setSegmentSource,
+  type BlockKey,
+  segmentBlockKey,
+  imageCardId,
+  segmentKey,
+} from "./segment-block-ids";
 import type { TranscriptWindow } from "@/stores/chats/transcript-window";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
@@ -4140,8 +4152,14 @@ function recordedUsageCost(usage: OpenAssistantMessage["usage"]): {
 }
 
 // Map only the previous record's blocks, before advancing the owner.
-function indexPreviousRecord(existing: AssistantTurnAccumulator) {
-  const sendRecordIds = existing.sendRecordIds ?? new Map<string, string>();
+function indexPreviousRecord(
+  existing: AssistantTurnAccumulator,
+  records: boolean,
+) {
+  // On the records line each send carries its source even if IDs repeat.
+  const sendRecordIds = records
+    ? null
+    : (existing.sendRecordIds ?? new Map<string, string>());
   for (
     let index = existing.sendRecordIndexedBlocks;
     index < existing.blocks.length;
@@ -4149,14 +4167,18 @@ function indexPreviousRecord(existing: AssistantTurnAccumulator) {
   ) {
     const block = existing.blocks[index];
     // Tool ids can collide with a reaction target in another message.
-    // Each result array belongs to the record that supplied it.
+    // A segment with an explicit source takes priority over this fallback.
     if (block.type === "tool_call" && block.imageResults.length) {
       (existing.imageRecordIds ??= new Map()).set(
         block.imageResults,
         existing.messageId,
       );
     }
-    if (isPersonSendBlock(block) && !sendRecordIds.has(block.blockId)) {
+    if (
+      sendRecordIds &&
+      isPersonSendBlock(block) &&
+      !sendRecordIds.has(block.blockId)
+    ) {
       sendRecordIds.set(block.blockId, existing.messageId);
     }
   }
@@ -4175,7 +4197,7 @@ function addAssistantMessageToAccumulator(
   const profileLabel = input.profileLabelsByTurnKey.get(turnKey) ?? null;
   const existing = turnAccumulator.get(turnKey);
   if (existing !== undefined) {
-    indexPreviousRecord(existing);
+    indexPreviousRecord(existing, records);
     existing.turnMessageIds = [
       ...(existing.turnMessageIds ?? [existing.messageId]),
       message.messageId,
@@ -4656,16 +4678,20 @@ interface AssistantTurnRenderInput {
 /** Infer legacy placement before steer boundaries split a turn into rows. */
 function resolveResumeDeliveryPlacements(
   blocks: ReadonlyArray<OpenContentBlock>,
+  owners: Map<OpenContentBlock, string> | null,
 ): ReadonlyArray<OpenContentBlock> {
   let hasAssistantWork = false;
   return blocks.map((block) => {
     if (block.type === "autonomous_resume") {
       const placement = block.deliveryPlacement ?? null;
       if (placement !== null) return block;
-      return {
+      const placed: OpenContentBlock = {
         ...block,
         deliveryPlacement: hasAssistantWork ? "in_turn" : "turn_start",
       };
+      const owner = owners?.get(block);
+      if (owner !== undefined) owners?.set(placed, owner);
+      return placed;
     }
     // Use the renderer's existing block vocabulary and visibility rules.
     // Steer markers map to null; notifications were handled above and do not
@@ -4731,9 +4757,13 @@ function activityInputs(
 function renderAssistantTurnRows(
   input: AssistantTurnRenderInput,
 ): ReadonlyArray<ChatMessageModel> {
-  const blocks = resolveResumeDeliveryPlacements(input.acc.blocks);
+  const blocks = resolveResumeDeliveryPlacements(
+    input.acc.blocks,
+    input.acc.blockOwners,
+  );
   const plan = planAssistantTurnRows(blocks);
-  const homedSlices = sliceBlockIndicesHomedToCards(plan, blocks);
+  const cards = indexTurnCards(blocks, input.acc.blockOwners);
+  const homedSlices = sliceBlockIndicesHomedToCards(plan, blocks, cards);
   const rowIdByBlockId = assistantRowIdsByBlockId(
     plan,
     homedSlices,
@@ -4819,6 +4849,7 @@ function renderAssistantTurnRows(
       rowAnchorAt: input.rowAnchorAt,
       elapsedStartedAt: input.elapsedStartedAt,
       rowIdByBlockId,
+      parentKey: cards.parentKey,
     });
     const visible = input.hideMovedEnding
       ? {
@@ -4946,7 +4977,7 @@ function withManualRungAnchor(
   return rows.map((row) => {
     if (
       row.role !== "assistant" ||
-      !row.segments.some((segment) => segment.id === anchorId)
+      !row.segments.some((segment) => segmentKey(segment) === anchorId)
     ) {
       return row;
     }
@@ -5073,6 +5104,7 @@ const NO_HOMED_SLICES: ReadonlyMap<number, ReadonlyArray<number>> = new Map();
 function sliceBlockIndicesHomedToCards(
   plan: AssistantTurnRowPlan,
   blocks: ReadonlyArray<OpenContentBlock>,
+  cards: TurnCards,
 ): ReadonlyMap<number, ReadonlyArray<number>> {
   if (!plan.split) return NO_HOMED_SLICES;
   const sliceByIndex = new Map<number, number>();
@@ -5084,39 +5116,69 @@ function sliceBlockIndicesHomedToCards(
       sliceByIndex.set(index, entry.chunkIndex);
     }
   }
-  const cardIndexById = cardBlockIndexById(blocks);
   let moved = false;
   for (let index = 0; index < blocks.length; index += 1) {
     const own = sliceByIndex.get(index);
     if (own === undefined) continue;
     const home =
-      sliceByIndex.get(rootCardBlockIndex(blocks, cardIndexById, index)) ?? own;
+      sliceByIndex.get(rootCardBlockIndex(blocks, cards, index)) ?? own;
     if (home !== own) moved = true;
     homed.get(home)?.push(index);
   }
   return moved ? homed : NO_HOMED_SLICES;
 }
 
-/**
- * Blocks a child can name as its card: a rendered subagent block, or a tool
- * call (a tool row that owns children draws as a card - see
- * `withToolCardParents`). A subagent wins an id it shares with a tool call.
- */
-function cardBlockIndexById(
-  blocks: ReadonlyArray<OpenContentBlock>,
-): ReadonlyMap<string, number> {
-  const byId = new Map<string, number>();
+type ParentKey = (
+  sourceMessageId: string | undefined,
+  parentId: string,
+) => BlockKey | undefined;
+interface TurnCards {
+  readonly parentKey: ParentKey;
+  readonly indexOfParent: (
+    block: OpenContentBlock,
+    parentId: string,
+  ) => number | undefined;
+}
+
+/** Resolve parents once over the whole turn, before splitting it. A child
+ * may continue a worker from another record only if the reference is
+ * unambiguous. Splitting first could make two candidates look unique. */
+function indexTurnCards(
+  blocks: readonly OpenContentBlock[],
+  owners: ReadonlyMap<OpenContentBlock, string> | null,
+): TurnCards {
+  if (!blocks.some((block) => (block.parentBlockId ?? null) !== null))
+    return { parentKey: blockKey, indexOfParent: () => undefined };
+  const indices = new Map<BlockKey, number>();
+  const unique = new Map<string, BlockKey | null>();
   blocks.forEach((block, index) => {
-    if (block.type === "subagent" && isRenderableSubAgentBlock(block)) {
-      byId.set(block.blockId, index);
-    }
+    if (
+      block.type !== "tool_call" &&
+      !(block.type === "subagent" && isRenderableSubAgentBlock(block))
+    )
+      return;
+    const key = blockKey(owners?.get(block), block.blockId);
+    // A subagent wins over its tool in the same record.
+    if (block.type === "subagent" || !indices.has(key)) indices.set(key, index);
+    if (owners === null) return;
+    const prior = unique.get(block.blockId);
+    unique.set(
+      block.blockId,
+      prior === undefined || prior === key ? key : null,
+    );
   });
-  blocks.forEach((block, index) => {
-    if (block.type === "tool_call" && !byId.has(block.blockId)) {
-      byId.set(block.blockId, index);
-    }
-  });
-  return byId;
+  const parentKey: ParentKey = (source, id) => {
+    const key = blockKey(source, id);
+    if (owners === null || indices.has(key)) return key;
+    return unique.get(id) ?? undefined;
+  };
+  return {
+    parentKey,
+    indexOfParent(block, id) {
+      const key = parentKey(owners?.get(block), id);
+      return key === undefined ? undefined : indices.get(key);
+    },
+  };
 }
 
 /**
@@ -5126,7 +5188,7 @@ function cardBlockIndexById(
  */
 function rootCardBlockIndex(
   blocks: ReadonlyArray<OpenContentBlock>,
-  cardIndexById: ReadonlyMap<string, number>,
+  cards: TurnCards,
   start: number,
 ): number {
   const seen = new Set<number>([start]);
@@ -5137,7 +5199,7 @@ function rootCardBlockIndex(
       ? (block.parentBlockId ?? null)
       : null;
     const parentIndex =
-      parentId === null ? undefined : cardIndexById.get(parentId);
+      parentId === null ? undefined : cards.indexOfParent(block, parentId);
     if (parentIndex === undefined || seen.has(parentIndex)) return current;
     seen.add(parentIndex);
     current = parentIndex;
@@ -5178,11 +5240,14 @@ function assistantRowIdsByBlockId(
     const indices = homedSlices.get(entry.chunkIndex) ?? entry.blockIndices;
     for (const index of indices) {
       const block = blocks[index];
+      if (
+        acc.blockOwners &&
+        (block.type !== "tool_call" || block.toolName !== "image_generation")
+      )
+        continue;
       const owner = acc.blockOwners?.get(block);
       const id =
-        owner !== undefined && block.type === "tool_call"
-          ? imageCardId(owner, block.blockId)
-          : block.blockId;
+        owner === undefined ? block.blockId : imageCardId(owner, block.blockId);
       rowIdByBlockId.set(id, rowId);
     }
   }
@@ -5207,6 +5272,7 @@ interface AssistantTurnSliceRenderInput {
   readonly epicId: string;
   readonly chatId: string;
   readonly rowIdByBlockId: ReadonlyMap<string, string>;
+  readonly parentKey: ParentKey;
 }
 
 function renderAssistantTurnSlice(
@@ -5263,6 +5329,7 @@ function renderAssistantTurnSlice(
         resolutions: input.acc.imageResolutions,
         imageCardsByHash: input.acc.imageCardsByHash,
         rowIdByBlockId: input.rowIdByBlockId,
+        parentKey: input.parentKey,
       },
     ),
     structuredContent: null,
@@ -5405,6 +5472,7 @@ function attachRunStateToTrailingAssistantSlice(
       rowAnchorAt: createdAt,
       elapsedStartedAt: input.elapsedStartedAt,
       rowIdByBlockId,
+      parentKey: blockKey,
     }),
   ];
 }
@@ -6389,13 +6457,42 @@ function placeObjectArtifactCards(
   return ordered;
 }
 
-function setSegmentSource(
-  segment: MessageSegment,
-  sourceMessageId: string,
+// A card can stand in for a call that the activity timeline hides. Attach
+// the call before nesting or filtering, while these segments are still private.
+function addressRepresentedCalls(rows: readonly MessageSegment[]): void {
+  if (!rows.some((row) => row.kind === "subagent" || row.kind === "interview"))
+    return;
+  const cards = new Map<BlockKey, MessageSegment>();
+  const questions = new Map<string, MessageSegment>();
+  for (const row of rows) {
+    if (row.kind === "subagent" && row.spawnToolCallId !== null)
+      cards.set(blockKey(row.sourceMessageId, row.spawnToolCallId), row);
+    if (row.kind !== "interview" || row.sourceMessageId === undefined) continue;
+    const id = toolUseIdFromInterviewBlockId(row.id);
+    if (id !== null) cards.set(blockKey(row.sourceMessageId, id), row);
+    if (row.toolName !== null && isKnownInterviewDisplayToolName(row.toolName))
+      questions.set(row.sourceMessageId, row);
+  }
+  attachRepresentedCalls(rows, cards, questions);
+}
+
+function attachRepresentedCalls(
+  rows: readonly MessageSegment[],
+  cards: ReadonlyMap<BlockKey, MessageSegment>,
+  questions: ReadonlyMap<string, MessageSegment>,
 ): void {
-  segment.sourceMessageId = sourceMessageId;
-  if (segment.kind === "tool" && segment.toolName === "image_generation")
-    segment.imageCardId = imageCardId(sourceMessageId, segment.id);
+  for (const row of rows) {
+    if (row.kind !== "tool" || row.sourceMessageId === undefined) continue;
+    const card =
+      cards.get(segmentBlockKey(row)) ?? questions.get(row.sourceMessageId);
+    if (
+      !card ||
+      (card.kind === "interview" &&
+        !isKnownInterviewDisplayToolName(row.toolName))
+    )
+      continue;
+    Object.assign(card, segmentSources(card, [row]));
+  }
 }
 
 function buildAssistantSegments(
@@ -6414,6 +6511,7 @@ function buildAssistantSegments(
     >;
     readonly imageCardsByHash: ReadonlyMap<string, ImageCards>;
     readonly rowIdByBlockId: ReadonlyMap<string, string>;
+    readonly parentKey: ParentKey;
   },
 ): ReadonlyArray<MessageSegment> {
   const flat: MessageSegment[] = [];
@@ -6444,9 +6542,8 @@ function buildAssistantSegments(
         imageProjection.retryTurnEnded,
       ) === "active"
     ) {
-      flat.push({
+      const notice: MessageSegment = {
         id: block.blockId,
-        ...(sourceMessageId === undefined ? {} : { sourceMessageId }),
         kind: "provider_notice",
         status: "streaming",
         noticeKind: "harness_message",
@@ -6457,7 +6554,10 @@ function buildAssistantSegments(
         details: [{ label: "Reported by Codex", value: block.message }],
         receipt: null,
         parentId: block.parentBlockId ?? null,
-      });
+      };
+      if (sourceMessageId !== undefined)
+        setSegmentSource(notice, sourceMessageId);
+      flat.push(notice);
       continue;
     }
     const segment = blockToSegment(block);
@@ -6486,7 +6586,10 @@ function buildAssistantSegments(
     });
   }
   const { rows, folded } = dedupeAndFoldRequestRows(flat);
-  const nested = suppressRedundantResumeMarkers(nestSubagentChildren(rows));
+  if (imageProjection.blockOwners !== null) addressRepresentedCalls(rows);
+  const nested = suppressRedundantResumeMarkers(
+    nestSubagentChildren(rows, imageProjection.parentKey),
+  );
   // Auth errors (`code: "auth"`) deliberately render as normal error segments:
   // suppressing them made a headless (A2A-triggered) auth failure completely
   // invisible after the transient re-auth banner cleared. Like rate-limit
@@ -6572,12 +6675,15 @@ function subagentChildParentId(segment: SubagentChildSegment): string | null {
  */
 function withToolCardParents(
   flat: ReadonlyArray<MessageSegment>,
+  parentKey: ParentKey,
 ): ReadonlyArray<MessageSegment> {
-  const ownerIds = new Set<string>();
+  const ownerIds = new Set<BlockKey>();
   for (const segment of flat) {
     if (!isSubagentChildSegment(segment)) continue;
     const parentId = subagentChildParentId(segment);
-    if (parentId !== null) ownerIds.add(parentId);
+    if (parentId === null) continue;
+    const owner = parentKey(segment.sourceMessageId, parentId);
+    if (owner !== undefined) ownerIds.add(owner);
   }
   if (ownerIds.size === 0) return flat;
   let promoted = false;
@@ -6587,7 +6693,7 @@ function withToolCardParents(
   const failures: MessageSegment[] = [];
   const out: MessageSegment[] = [];
   for (const segment of flat) {
-    if (segment.kind !== "tool" || !ownerIds.has(segment.id)) {
+    if (segment.kind !== "tool" || !ownerIds.has(segmentBlockKey(segment))) {
       out.push(segment);
       continue;
     }
@@ -6607,9 +6713,7 @@ function withToolCardParents(
  */
 function toolCardParent(tool: ToolSegment): SubagentSegment {
   return {
-    ...(tool.sourceMessageId === undefined
-      ? {}
-      : { sourceMessageId: tool.sourceMessageId }),
+    ...segmentSources(tool, []),
     id: tool.id,
     kind: "subagent",
     toolImageResults: tool.imageResults,
@@ -6651,24 +6755,6 @@ function toolCardFailure(tool: ToolSegment): MessageSegment | null {
   };
 }
 
-function indexSubagents(flat: readonly MessageSegment[]): {
-  subagentSegmentsById: ReadonlyMap<string, SubagentSegment>;
-  owners: ReadonlyMap<string, ReadonlyMap<string | undefined, string>>;
-} {
-  const subagentSegmentsById = new Map<string, SubagentSegment>();
-  const owners = new Map<string, Map<string | undefined, string>>();
-  for (const segment of flat) {
-    if (segment.kind !== "subagent") continue;
-    const key = segmentKey(segment);
-    subagentSegmentsById.set(key, segment);
-    const records =
-      owners.get(segment.id) ?? new Map<string | undefined, string>();
-    records.set(segment.sourceMessageId, key);
-    owners.set(segment.id, records);
-  }
-  return { subagentSegmentsById, owners };
-}
-
 /**
  * Fold subagent-owned segments into the `children` of their owning subagent
  * segment so the renderer nests them under that block - RECURSIVELY, since a
@@ -6681,24 +6767,26 @@ function indexSubagents(flat: readonly MessageSegment[]): {
  */
 function nestSubagentChildren(
   input: ReadonlyArray<MessageSegment>,
+  parentKey: ParentKey,
 ): ReadonlyArray<MessageSegment> {
-  const flat = withToolCardParents(input);
-  const { subagentSegmentsById, owners } = indexSubagents(flat);
+  const flat = withToolCardParents(input, parentKey);
+  const subagentSegmentsById = new Map<BlockKey, SubagentSegment>();
+  for (const segment of flat) {
+    if (segment.kind === "subagent")
+      subagentSegmentsById.set(segmentBlockKey(segment), segment);
+  }
   if (subagentSegmentsById.size === 0) return flat;
 
-  const childrenByParent = new Map<string, SubagentChildSegment[]>();
+  const childrenByParent = new Map<BlockKey, SubagentChildSegment[]>();
   const topLevel: MessageSegment[] = [];
   for (const segment of flat) {
     if (isSubagentChildSegment(segment)) {
       const parentId = subagentChildParentId(segment);
-      const candidates = parentId === null ? undefined : owners.get(parentId);
-      // A record can continue a worker from a previous record. A bare
-      // parent id is enough only when it identifies exactly one worker.
       const key =
-        candidates?.size === 1
-          ? candidates.values().next().value
-          : candidates?.get(segment.sourceMessageId);
-      if (key !== undefined) {
+        parentId === null
+          ? undefined
+          : parentKey(segment.sourceMessageId, parentId);
+      if (key !== undefined && subagentSegmentsById.has(key)) {
         const bucket = childrenByParent.get(key);
         if (bucket) bucket.push(segment);
         else childrenByParent.set(key, [segment]);
@@ -6716,16 +6804,16 @@ function nestSubagentChildren(
   // would otherwise vanish silently. Walk reachability from the real
   // top-level subagents first, then surface any subagent left unreached as
   // its own top-level fallback.
-  const reached = new Set<string>();
-  const markReached = (id: string): void => {
+  const reached = new Set<BlockKey>();
+  const markReached = (id: BlockKey): void => {
     if (reached.has(id)) return;
     reached.add(id);
     for (const child of childrenByParent.get(id) ?? []) {
-      if (child.kind === "subagent") markReached(segmentKey(child));
+      if (child.kind === "subagent") markReached(segmentBlockKey(child));
     }
   };
   for (const segment of topLevel) {
-    if (segment.kind === "subagent") markReached(segmentKey(segment));
+    if (segment.kind === "subagent") markReached(segmentBlockKey(segment));
   }
   const fallback = [...subagentSegmentsById.entries()].flatMap(
     ([id, segment]) => (reached.has(id) ? [] : [segment]),
@@ -6748,10 +6836,10 @@ function nestSubagentChildren(
  */
 function resolveSubagentChildren(
   segment: SubagentSegment,
-  childrenByParent: ReadonlyMap<string, ReadonlyArray<SubagentChildSegment>>,
-  ancestors: ReadonlySet<string>,
+  childrenByParent: ReadonlyMap<BlockKey, ReadonlyArray<SubagentChildSegment>>,
+  ancestors: ReadonlySet<BlockKey>,
 ): SubagentSegment {
-  const key = segmentKey(segment);
+  const key = segmentBlockKey(segment);
   if (ancestors.has(key)) return segment;
   const rawChildren = childrenByParent.get(key);
   if (rawChildren === undefined) return segment;
@@ -6837,10 +6925,10 @@ function coalesceSubagentActivityRun(
  */
 function rejectToolSegments<T extends MessageSegment>(
   segments: ReadonlyArray<T>,
-  shouldDrop: (toolSegmentId: string) => boolean,
+  shouldDrop: (tool: ToolSegment) => boolean,
 ): ReadonlyArray<T> {
   return segments.filter(
-    (segment) => segment.kind !== "tool" || !shouldDrop(segment.id),
+    (segment) => segment.kind !== "tool" || !shouldDrop(segment),
   );
 }
 
@@ -6866,11 +6954,13 @@ function suppressRedundantResumeMarkers(
   nested: ReadonlyArray<MessageSegment>,
 ): ReadonlyArray<MessageSegment> {
   return nested.flatMap((segment, index): MessageSegment[] => {
-    if (segment.kind !== "autonomous_resume") return [segment];
-    const previousId = index > 0 ? (nested.at(index - 1)?.id ?? null) : null;
-    if (previousId === null) return [segment];
+    if (segment.kind !== "autonomous_resume" || index === 0) return [segment];
+    const previous = nested[index - 1];
+    const previousKey = segmentBlockKey(previous);
     const triggers = segment.triggers.filter(
-      (trigger) => trigger.kind === "wakeup" || trigger.blockId !== previousId,
+      (trigger) =>
+        trigger.kind === "wakeup" ||
+        blockKey(segment.sourceMessageId, trigger.blockId) !== previousKey,
     );
     if (triggers.length === segment.triggers.length) return [segment];
     if (triggers.length === 0) return [];
@@ -6889,13 +6979,18 @@ function suppressRedundantResumeMarkers(
 function suppressEditToolCalls<T extends MessageSegment>(
   flat: ReadonlyArray<T>,
 ): ReadonlyArray<T> {
-  const fileChangeIds = flat.flatMap((segment) =>
-    segment.kind === "file_change" ? [segment.id] : [],
-  );
-  if (fileChangeIds.length === 0) return flat;
-  return rejectToolSegments(flat, (toolId) =>
-    fileChangeIds.some((id) => id.startsWith(`${toolId}:`)),
-  );
+  const changes = flat.filter((segment) => segment.kind === "file_change");
+  if (changes.length === 0) return flat;
+  return rejectToolSegments(flat, (tool) => {
+    const edit = changes.find(
+      (change) =>
+        change.sourceMessageId === tool.sourceMessageId &&
+        change.id.startsWith(`${tool.id}:`),
+    );
+    if (!edit) return false;
+    Object.assign(edit, segmentSources(edit, [tool]));
+    return true;
+  });
 }
 
 /**
@@ -6917,17 +7012,19 @@ function suppressSubagentSpawnToolCalls(
 ): ReadonlyArray<MessageSegment> {
   const spawnToolCallIds = collectSpawnToolCallIds(flat);
   if (spawnToolCallIds.size === 0) return flat;
-  const shouldDrop = (toolId: string): boolean => spawnToolCallIds.has(toolId);
+  const shouldDrop = (tool: ToolSegment): boolean =>
+    spawnToolCallIds.has(segmentBlockKey(tool));
   return dropSpawnToolCallsRecursively(flat, shouldDrop);
 }
 
 function collectSpawnToolCallIds(
   segments: ReadonlyArray<MessageSegment>,
-): ReadonlySet<string> {
-  const ids = new Set<string>();
+): ReadonlySet<BlockKey> {
+  const ids = new Set<BlockKey>();
   for (const segment of segments) {
     if (segment.kind !== "subagent") continue;
-    if (segment.spawnToolCallId !== null) ids.add(segment.spawnToolCallId);
+    if (segment.spawnToolCallId !== null)
+      ids.add(blockKey(segment.sourceMessageId, segment.spawnToolCallId));
     for (const id of collectSpawnToolCallIds(segment.children)) ids.add(id);
   }
   return ids;
@@ -6935,7 +7032,7 @@ function collectSpawnToolCallIds(
 
 function dropSpawnToolCallsRecursively<T extends MessageSegment>(
   flat: ReadonlyArray<T>,
-  shouldDrop: (toolSegmentId: string) => boolean,
+  shouldDrop: (tool: ToolSegment) => boolean,
 ): ReadonlyArray<T> {
   return rejectToolSegments(flat, shouldDrop).map((segment) =>
     segment.kind === "subagent" && segment.children.length > 0
@@ -7033,13 +7130,13 @@ function isParsedCheckpointManifest(
 
 function groupFileChangeRuns(
   flat: ReadonlyArray<MessageSegment>,
-  folded: ReadonlyMap<string, ReadonlyArray<FileChangeSegment>>,
+  folded: ReadonlyMap<BlockKey, ReadonlyArray<FileChangeSegment>>,
   checkpointView: CheckpointManifestView | null,
   turnComplete: boolean,
 ): ReadonlyArray<MessageSegment> {
   const files = flat
     .flatMap(fileChangesFromSegment)
-    .flatMap((file) => [file, ...(folded.get(file.id) ?? [])]);
+    .flatMap((file) => [file, ...(folded.get(segmentBlockKey(file)) ?? [])]);
   // Artifact rows come from the manifest's tagged entries (no inline
   // file_change segments exist for artifacts), so a turn that only touched
   // artifacts still gets a "Changes" group.
@@ -7114,6 +7211,7 @@ function mergeFileChangesByPath(
     }
     byPath.set(file.filePath, {
       ...file,
+      ...segmentSources(file, [existing]),
       id: `${existing.id}+${file.id}`,
       // The merged row spans the path's earliest before → latest after (the
       // `...file` spread already carries `afterHash`); keep the first snapshot's
@@ -7339,7 +7437,7 @@ function fileEditApprovalPrefix(blockId: string): string | null {
  */
 function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
   readonly rows: ReadonlyArray<MessageSegment>;
-  readonly folded: ReadonlyMap<string, ReadonlyArray<FileChangeSegment>>;
+  readonly folded: ReadonlyMap<BlockKey, ReadonlyArray<FileChangeSegment>>;
 } {
   // A block a request can stamp can reach the list from the saved record and
   // the live turn at once while the turn runs, with the stamp on one copy only;
@@ -7374,8 +7472,8 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
   });
   // The rows folded into each stamped row, by its approval's prefix and, for
   // the Changes group, by the stamped row's id.
-  const byPrefix = new Map<string, FileChangeSegment[]>();
-  const folded = new Map<string, ReadonlyArray<FileChangeSegment>>();
+  const byPrefix = new Map<BlockKey, FileChangeSegment[]>();
+  const folded = new Map<BlockKey, ReadonlyArray<FileChangeSegment>>();
   for (const segment of flat) {
     if (segment.kind !== "file_change" || segment.request === undefined) {
       continue;
@@ -7383,8 +7481,8 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
     const prefix = fileEditApprovalPrefix(segment.id);
     if (prefix === null) continue;
     const into: FileChangeSegment[] = [];
-    byPrefix.set(prefix, into);
-    folded.set(segment.id, into);
+    byPrefix.set(blockKey(segment.sourceMessageId, prefix), into);
+    folded.set(segmentBlockKey(segment), into);
   }
   if (byPrefix.size === 0) return { rows: flat, folded };
   const kept = flat.filter((segment) => {
@@ -7392,7 +7490,10 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
       return true;
     }
     const prefix = fileEditApprovalPrefix(segment.id);
-    const into = prefix === null ? undefined : byPrefix.get(prefix);
+    const into =
+      prefix === null
+        ? undefined
+        : byPrefix.get(blockKey(segment.sourceMessageId, prefix));
     if (into === undefined) return true;
     into.push(segment);
     return false;
@@ -7401,11 +7502,12 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
     if (segment.kind !== "file_change" || segment.request === undefined) {
       return segment;
     }
-    const rest = folded.get(segment.id) ?? [];
+    const rest = folded.get(segmentBlockKey(segment)) ?? [];
     return rest.length === 0
       ? segment
       : {
           ...segment,
+          ...segmentSources(segment, rest),
           request: {
             ...segment.request,
             paths: [

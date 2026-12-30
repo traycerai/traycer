@@ -1,3 +1,4 @@
+import { localBlockTarget } from "@/stores/chats/segment-block-ids";
 import {
   courierFailuresOf,
   rowsFoldedIntoFailure,
@@ -25,6 +26,15 @@ export function drawnChatBlock(
     const { id, segments } = message;
     if (courierIncidentsOf(message)?.messageIds.has(named.messageId) === true)
       return { messageId: id, blockId: null };
+    if (
+      named.blockId !== null &&
+      segments.some((segment) =>
+        segment.blockAddresses?.some(
+          (address) => address.target === named.blockId,
+        ),
+      )
+    )
+      return { messageId: id, blockId: named.blockId };
     const line = segments.find((segment) =>
       courierSkillChangesOf(segment)?.some(
         ({ blockId }) => blockId === named.blockId,
@@ -54,7 +64,7 @@ function failureHolding(
       ? folded.some(({ id }) => id === messageId)
       : courierFailuresOf(drawn)?.some(
           ({ error, settled }) =>
-            error.id === blockId || settled?.id === blockId,
+            localBlockTarget(error) === blockId || settled?.id === blockId,
         );
-  return holds === true ? drawn.id : null;
+  return holds === true ? localBlockTarget(drawn) : null;
 }

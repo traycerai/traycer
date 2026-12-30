@@ -18,6 +18,7 @@ import {
   checkCompatibility,
   isRpcErrorCode,
   schemaVersionSchema,
+  UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY,
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   type ConnectionManifest,
   type FatalErrorDetails,
@@ -96,6 +97,7 @@ import {
   HostRequestAbortedError,
   HostRpcError,
   HostTransportFailureError,
+  IdempotencyKeyUnsupportedError,
   markMayHaveReachedHost,
   markRequestNotSent,
   markUpdateRestartRefusedBeforeEntry,
@@ -103,7 +105,6 @@ import {
   negotiatedVersionMeetsRequirement,
   remoteTerminalRpcErrorCode,
   selectUnaryPeerVersion,
-  transportFailureBeforeSend,
   RetryableTransportError,
   SESSION_CLOSE_REQUEST_ID,
   type RequestOfMethod,
@@ -2935,11 +2936,9 @@ export class RemoteSession<
       // attempt's uncertainty is the retry messenger's wrapper, which engages
       // because these details are non-null.
       return Promise.reject(
-        transportFailureBeforeSend({
-          message: `Remote session cannot honour the idempotency key a replay of '${method}' requires`,
-          requestId,
-          method,
-        }),
+        markRequestNotSent(
+          new IdempotencyKeyUnsupportedError({ requestId, method }),
+        ),
       );
     }
     const streamId = this.allocateStreamId();
@@ -5484,9 +5483,9 @@ export class RemoteSession<
     connection.cloudVerdictUpdateSupported = parsed.data.capabilities.includes(
       SESSION_CAPABILITY_CLOUD_VERDICT_UPDATE,
     );
-    connection.idempotencyKeySupported = parsed.data.capabilities.includes(
-      UNARY_CAPABILITY_IDEMPOTENCY_KEY,
-    );
+    connection.idempotencyKeySupported =
+      parsed.data.capabilities.includes(UNARY_CAPABILITY_IDEMPOTENCY_KEY) ||
+      parsed.data.capabilities.includes(UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY);
     connection.bodyCompressionSupported =
       this.dial.kind !== "local" &&
       parsed.data.capabilities.includes(SESSION_CAPABILITY_BODY_COMPRESSION);

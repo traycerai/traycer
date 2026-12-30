@@ -9595,6 +9595,23 @@ describe("useRenderedMessages: a bot's messages and reactions", () => {
     expect(row().persistentMessageId).toBe("send");
   });
 
+  it("keeps both picture sources when two records share one result array and tool ID", () => {
+    const { first, images } = pictureAndSend("a".repeat(64));
+    const second = record("second", 2400, first.blocks);
+    const { result } = renderRenderedMessages({
+      recordView: "detailed",
+      messages: [first, second],
+    });
+    const row = result.current[0];
+    expect(row.imageRecordIds?.get(images)).toBe("chart");
+    const tools = row.segments.filter((s) => s.kind === "tool");
+    expect(tools.map((tool) => tool.sourceMessageId)).toEqual([
+      "chart",
+      "second",
+    ]);
+    for (const tool of tools) expect(tool.imageResults).toBe(images);
+  });
+
   it("keeps the image owner separate from a later reaction target with the same id", () => {
     const { first, second, images } = pictureAndSend("a".repeat(64));
     const { result } = renderRenderedMessages({ messages: [first, second] });

@@ -30,6 +30,7 @@ import {
   HOST_RESTARTING_FATAL_CODE,
   HOST_STOPPING_FATAL_CODE,
   CURRENT_CLIENT_COMPATIBILITY_EPOCH,
+  UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY,
   UNARY_CAPABILITY_IDEMPOTENCY_KEY,
   type FatalErrorDetails,
   type VersionedRpcRegistry,
@@ -95,6 +96,7 @@ import {
 import { loopbackTunnelOpenForSessionV10 } from "@traycer/protocol/host/loopback-tunnel";
 import {
   isTargetAnswer,
+  IdempotencyKeyUnsupportedError,
   wasRequestNotSent,
   wasUpdateRestartRefusedBeforeEntry,
 } from "@traycer/protocol/host-transport/remote/rpc-types";
@@ -8748,6 +8750,12 @@ describe("RemoteSession unary idempotency negotiation", () => {
       "requested-key",
       RetryableTransportError,
     ],
+    [
+      "host idempotency-capable openAck",
+      [UNARY_CAPABILITY_HOST_IDEMPOTENCY_KEY],
+      "requested-key",
+      RetryableTransportError,
+    ],
   ])(
     "%s sends the negotiated key and classifies a post-send drop consistently with local transport",
     async (_label, capabilities, expectedKey, expectedError) => {
@@ -8842,6 +8850,8 @@ describe("RemoteSession unary idempotency negotiation", () => {
         if (!(error instanceof HostTransportFailureError)) {
           throw new Error("expected the unkeyed replay refusal");
         }
+        expect(error).toBeInstanceOf(IdempotencyKeyUnsupportedError);
+        expect(wasRequestNotSent(error)).toBe(true);
         expect(error.fatalDetails).not.toBeNull();
         // The refusal is the assertion. The relay auto-responds here (no
         // `skipUnaryAutoRespond`), so a dispatched frame would have RESOLVED

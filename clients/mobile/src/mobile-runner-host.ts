@@ -88,6 +88,7 @@ import { createSecureStorageHostTokenPersistence } from "@traycer-clients/shared
 import { forgetHostTokensOnSignOut } from "@traycer-clients/shared/auth/host-token-sign-out";
 import { mintHostTokenViaHttp } from "@traycer-clients/shared/host-transport/remote/grant-client";
 import {
+  type AuthTokenRefreshResult,
   credentialsIdentityFromAuthenticatedUser,
   refreshOnceAbortable,
   validateAuthTokenIdentityAccessOnceAbortable,
@@ -2388,19 +2389,8 @@ class MobileTokenStore implements ITokenStore {
       current !== null &&
       current.user.id === stored.user.id &&
       current.token === stored.token;
-    const rotationCode = await this.prepareSpend(
-      stored.refreshToken,
-      stillStored,
-    );
-    if (rotationCode === null) return this.overtakenRotation(expected.userId);
-    const refreshed = await refreshOnceAbortable({
-      authnBaseUrl: this.authnBaseUrl,
-      token: stored.token,
-      refreshToken: stored.refreshToken,
-      rotationCode,
-      clientKind: null,
-      signal: null,
-    });
+    const refreshed = await this.refreshUnlessRefused(stored, stillStored);
+    if (refreshed === null) return this.overtakenRotation(expected.userId);
     if (refreshed.kind === "network-error") {
       return {
         outcome: "refresh-network",
@@ -2468,20 +2458,43 @@ class MobileTokenStore implements ITokenStore {
     };
   }
 
-  /**
-   * The rotation code for a spend of `refreshToken`, saved before the request
-   * leaves; `null` when `guard` rejects the stored value. On the chain, so that
-   * two refreshes of one token send one code, and so that a login already
-   * replaced is not spent and its successor's code is not overwritten.
-   */
-  private prepareSpend(
-    refreshToken: string,
+  // Keep network I/O outside the storage chain. An explicit refusal belongs
+  // only to the attempted credential, even if sign-in won during the request.
+  private async refreshUnlessRefused(
+    pair: StoredAuthTokens,
     guard: (current: StoredCredentials | null) => boolean,
-  ): Promise<string | null> {
-    return this.serialize(async () => {
+  ): Promise<AuthTokenRefreshResult | null> {
+    const intent = await this.serialize(async () => {
       if (!guard(await this.get())) return null;
-      return this.rotationCodes.loadOrCreate(refreshToken);
+      return this.rotationCodes.loadOrCreate(pair.refreshToken);
     });
+    if (intent === null) return null;
+    if (intent.refused !== undefined) {
+      return {
+        kind: "rejected",
+        rejection: { kind: "credential", revocation: intent.refused },
+      };
+    }
+    const result = await refreshOnceAbortable({
+      authnBaseUrl: this.authnBaseUrl,
+      token: pair.token,
+      refreshToken: pair.refreshToken,
+      rotationCode: intent.rotationCode,
+      clientKind: null,
+      signal: null,
+    });
+    if (
+      result.kind === "rejected" &&
+      result.needsReauth &&
+      result.rejection.kind === "credential"
+    ) {
+      const { revocation } = result.rejection;
+      await this.serialize(async () => {
+        if (guard(await this.get()))
+          await this.rotationCodes.refuse(intent.rotationCode, revocation);
+      });
+    }
+    return result;
   }
 
   delete(expectedToken: string | null | undefined): Promise<"kept" | void> {
@@ -2622,19 +2635,8 @@ class MobileTokenStore implements ITokenStore {
     // store empty.
     const stillEmpty = (current: StoredCredentials | null): boolean =>
       current === null && this.commitSeq === start.seq;
-    const rotationCode = await this.prepareSpend(
-      legacy.refreshToken,
-      stillEmpty,
-    );
-    if (rotationCode === null) return "file-wins";
-    const refreshed = await refreshOnceAbortable({
-      authnBaseUrl: this.authnBaseUrl,
-      token: legacy.token,
-      refreshToken: legacy.refreshToken,
-      rotationCode,
-      clientKind: null,
-      signal: null,
-    });
+    const refreshed = await this.refreshUnlessRefused(legacy, stillEmpty);
+    if (refreshed === null) return "file-wins";
     if (refreshed.kind === "network-error") return "retryable";
     if (refreshed.kind === "rejected") return "terminal-dead";
     const written = await this.write(
