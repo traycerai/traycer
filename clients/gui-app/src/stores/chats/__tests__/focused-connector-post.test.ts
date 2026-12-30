@@ -157,9 +157,17 @@ it.each(["before", "after"])(
         [],
         asListed,
       );
-      expect([...lines.values()]).toMatchObject([
-        { count: 2, active: 0, answered: 2 },
-      ]);
+      expect([...lines.values()]).toMatchObject([{ count: 2, active: 0 }]);
+      const [line] = lines.values();
+      const parts = line.conversations.flatMap((group) => group.parts);
+      for (const [blockId, answers] of [
+        [checking.blockId, first.messageId],
+        ["69", second.messageId],
+      ]) {
+        expect(
+          parts.find(({ post }) => post?.blockId === blockId)?.post,
+        ).toMatchObject({ status: "posted", answers });
+      }
     } finally {
       harness.handle.dispose();
     }

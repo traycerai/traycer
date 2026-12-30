@@ -9,7 +9,7 @@ import {
 import type { FocusedTurn } from "./focused-replies";
 import type { ProviderUsage } from "@traycer/protocol/host/agent/gui/agent-runtime";
 import { updateRequestDraft } from "@/stores/composer/request-drafts";
-import { activityReplyReads } from "./activity-reply-reads";
+import { checkingPostReads } from "./checking-post-reads";
 import { getEpicSessionHostId } from "@/lib/registries/epic-session-registry";
 import {
   activityPictures,
@@ -3056,10 +3056,7 @@ export interface ChatSessionState extends ChatEventFacts {
    * if it comes. A newest row the host called incomplete is asked for again too.
    */
   askAgainForMissingRows: () => void;
-  watchActivityReplies: (
-    after: number,
-    targets: readonly string[],
-  ) => () => void;
+  watchCheckingPosts: (after: number, targets: readonly string[]) => () => void;
   /**
    * Asks for the next page of older rows of a Focused index ahead of the person,
    * while the loaded rows take less than `limitBytes`. It sends nothing while
@@ -10133,7 +10130,7 @@ function buildChatSessionStore(
       readonly speculative: boolean;
       readonly fillingSilentTail?: boolean;
       readonly foldedOpening?: boolean;
-      readonly backgroundAnswer?: boolean;
+      readonly backgroundPostCheck?: boolean;
     }
     let inFlightHydrationRequest: HydrationRequest | null = null;
     // A required row can temporarily take over the wait for the final row.
@@ -10236,8 +10233,8 @@ function buildChatSessionStore(
       readonly connectionEpoch: number;
       readonly viewportRead: boolean;
       readonly offeredTurn?: HeldTurnOffer;
-      backgroundAnswer: boolean;
-      readonly answerSearchEnd: number | null;
+      backgroundPostCheck: boolean;
+      readonly postSearchEnd: number | null;
       /**
        * Whether a running turn caused this read. Told when it is sent: the turn
        * can add rows, or end, while the answer is on its way.
@@ -10858,14 +10855,14 @@ function buildChatSessionStore(
         ? recovery.range(id)
         : undefined;
 
-    // An answer search occupies a transport slot but cannot apply pressure
+    // A post check occupies a transport slot but cannot apply pressure
     // to a viewport, suppress a scroll read or hold the first screen.
     const readerHydrationEntry = (
       id: string,
       mark: HydrationRequestMark,
       now: number,
     ): RecoveryRangeEntry | undefined =>
-      mark.backgroundAnswer ? undefined : liveHydrationEntry(id, mark, now);
+      mark.backgroundPostCheck ? undefined : liveHydrationEntry(id, mark, now);
 
     const hasLiveHydrationRequests = (now: number): boolean => {
       for (const [id, mark] of hydrationRequestMarks) {
@@ -11458,7 +11455,7 @@ function buildChatSessionStore(
       request: HydrationRequest,
       range: OrdinalRange,
     ): boolean =>
-      request.backgroundAnswer ||
+      request.backgroundPostCheck ||
       (request.foldedOpening &&
         visibleTranscriptRange?.openingEpoch === request.epoch)
         ? request.range.fromOrdinal <= range.fromOrdinal &&
@@ -11478,7 +11475,7 @@ function buildChatSessionStore(
         const { write, wait } = mark;
         if (
           wait !== null &&
-          (mark.backgroundAnswer ||
+          (mark.backgroundPostCheck ||
             ((!writing || wait.foldedOpening) && !wait.speculative)) &&
           wait.epoch === epoch &&
           coversDemand(wait, range) &&
@@ -11490,8 +11487,8 @@ function buildChatSessionStore(
             servedCount: range.toOrdinal - range.fromOrdinal,
           })
         ) {
-          if (mark.backgroundAnswer) {
-            mark.backgroundAnswer = false;
+          if (mark.backgroundPostCheck) {
+            mark.backgroundPostCheck = false;
             mark.wait = { ...wait, speculative: false };
           }
           awaitHydration(mark.wait ?? wait);
@@ -12255,7 +12252,7 @@ function buildChatSessionStore(
     const reusableHydrationWait = (
       request: HydrationRequest,
     ): HydrationRequest | null =>
-      request.backgroundAnswer ||
+      request.backgroundPostCheck ||
       request.foldedOpening ||
       writingTurnId() === null
         ? request
@@ -12274,8 +12271,8 @@ function buildChatSessionStore(
         !mark.chargedTurnRounds &&
         passive === null &&
         !request.foldedOpening &&
-        !request.backgroundAnswer &&
-        mark.answerSearchEnd === null &&
+        !request.backgroundPostCheck &&
+        mark.postSearchEnd === null &&
         !mark.followsRunningTurn &&
         declaration === null
           ? heldTurns.offer(
@@ -12337,10 +12334,10 @@ function buildChatSessionStore(
         sentAt: performance.now(),
         connectionEpoch,
         viewportRead,
-        backgroundAnswer: request.backgroundAnswer === true,
-        answerSearchEnd:
-          request.backgroundAnswer ||
-          replyReads.claimContinuation(transcriptWindow, next)
+        backgroundPostCheck: request.backgroundPostCheck === true,
+        postSearchEnd:
+          request.backgroundPostCheck ||
+          postReads.claimContinuation(transcriptWindow, next)
             ? next.toOrdinal
             : null,
         followsRunningTurn:
@@ -12423,8 +12420,8 @@ function buildChatSessionStore(
           ...requestMark,
           seq: ++mintedRangeSeq,
           viewportRead: evictedViewportRead,
-          backgroundAnswer: false,
-          answerSearchEnd: null,
+          backgroundPostCheck: false,
+          postSearchEnd: null,
           followsRunningTurn: evictedFollowTurn,
           sentAt: performance.now(),
           chargedTurnRounds: null,
@@ -12649,7 +12646,7 @@ function buildChatSessionStore(
       if (requestId === olderPage?.request.requestId) set({});
     };
 
-    const replyReads = activityReplyReads(() => {
+    const postReads = checkingPostReads(() => {
       const client = hydrationClient();
       const { transcriptWindow, snapshotLoaded, transcriptReadsSettled } =
         get();
@@ -12662,7 +12659,7 @@ function buildChatSessionStore(
         hydrationRequestMarks.size >= MAX_OUTSTANDING_HYDRATION_REQUESTS - 2
       )
         return;
-      const range = replyReads.next(transcriptWindow, connectionEpoch);
+      const range = postReads.next(transcriptWindow, connectionEpoch);
       if (range) {
         const request: HydrationRequest = {
           requestId: uuidv4(),
@@ -12670,7 +12667,7 @@ function buildChatSessionStore(
           range,
           deadline: performance.now() + HYDRATION_REQUEST_TIMEOUT_MS,
           speculative: true,
-          backgroundAnswer: true,
+          backgroundPostCheck: true,
         };
         awaitHydration(request);
         sendHydrationRequest(client, request, null, false);
@@ -12678,31 +12675,31 @@ function buildChatSessionStore(
     });
 
     // Promotion changes the need for a body, never the original search.
-    // Both lines account for a cut and its credits once, after validation.
-    function creditReplySearch(
+    // Both lines account for checking posts and page cuts once, after validation.
+    function acceptPostSearch(
       window: TranscriptWindow,
       mark: HydrationRequestMark | undefined,
       current: OpenChatRangeResponse,
     ): TranscriptWindow {
-      if (!mark || mark.answerSearchEnd === null) return window;
-      return replyReads.accept(
+      if (!mark || mark.postSearchEnd === null) return window;
+      return postReads.accept(
         window,
         current,
         options.chatId,
-        mark.answerSearchEnd,
+        mark.postSearchEnd,
       );
     }
 
     // A promoted read follows normal seating and eviction. An idle search
-    // needs only the answer facts, never a second cache of transcript bodies.
-    const takeBackgroundAnswer = (
+    // needs only checking post targets, never a second cache of transcript bodies.
+    const takeBackgroundPostCheck = (
       mark: HydrationRequestMark | undefined,
       current: OpenChatRangeResponse,
     ): boolean => {
       const previous = get().transcriptWindow;
-      const transcriptWindow = creditReplySearch(previous, mark, current);
+      const transcriptWindow = acceptPostSearch(previous, mark, current);
       if (transcriptWindow !== previous) set({ transcriptWindow });
-      if (!mark?.backgroundAnswer) return false;
+      if (!mark?.backgroundPostCheck) return false;
       retireObservedTurnWrites();
       settleRangeRecordCache(
         rangeRecordCache.settle(get().transcriptWindow.records),
@@ -13011,7 +13008,7 @@ function buildChatSessionStore(
       const planned =
         ordinary ?? passive?.range ?? planOlderHistory(transcriptWindow);
       if (planned === null) {
-        replyReads.schedule();
+        postReads.schedule();
         return;
       }
       const requiredRead = required.all.some(
@@ -13390,7 +13387,9 @@ function buildChatSessionStore(
 
     const retireRangeAnswerMark = (response: OpenChatRangeResponse) => {
       const receivedAt = performance.now();
-      const reason = rangeRejection(response);
+      // Tagged ranges are judged once by TurnSession after the request
+      // coordinates have been translated across any retained prefix.
+      const reason = session ? null : rangeRejection(response);
       const current =
         reason === null ? response : currentPartOfRejected(response, reason);
       const sentUnderMark = takeHydrationRequestMark(response.requestId);
@@ -17684,19 +17683,7 @@ function buildChatSessionStore(
       frame: Parameters<ChatStreamCallbacks["onRange"]>[0],
     ) {
       if (takeOpeningRange(frame) || offWindowedLine(frame)) return null;
-      if (!session) return admitRangeAnswer(frame.range);
-      // The reducer checks the original wire offer and its pins. Restore
-      // the complete page for the row-by-row verdict and search only.
-      const { range } = frame;
-      if (!range.omitted?.length) return range;
-      const declaration = recovery.range(range.requestId)?.declaration;
-      return (
-        validateRangeAnswer(
-          range,
-          declaration ?? null,
-          declaration?.line ?? null,
-        ) ?? range
-      );
+      return session ? frame.range : admitRangeAnswer(frame.range);
     }
 
     // A range can still offer exact tagged bodies after an index rewrite.
@@ -17724,72 +17711,80 @@ function buildChatSessionStore(
       answered: RecoveryRangeEntry,
       mark: HydrationRequestMark | undefined,
     ): TranscriptWindow {
-      // A late offer may have lost to a different tag. Only the selected
-      // records may count as replies or change an outstanding decision.
-      const messages = current.messages.filter(({ messageId }) => {
-        const entry = window.records.messages.get(messageId);
-        return entry && entry.tag === current.recordTags?.messages[messageId];
-      });
-      const selected = { ...current, messages };
-      const credited = creditReplySearch(window, mark, selected);
-      if (mark?.backgroundAnswer) return credited;
-      waitingTriggers.observe(messages, false);
+      const checked = acceptPostSearch(window, mark, current);
+      if (mark?.backgroundPostCheck) return checked;
+      waitingTriggers.observe(current.messages, false);
       setObservedInterviewEpoch(window.epoch);
       // The record reducer's clock is independent of the window clock.
       // Selection by exact tag is the evidence of currency here.
-      rememberSeatedInterviewProgress(selected, window, 0, undefined);
-      if (current.fromOrdinal !== answered.range.fromOrdinal) {
+      rememberSeatedInterviewProgress(current, window, 0, undefined);
+      const missing = new Set(current.incompleteRowIds);
+      if (
+        current.fromOrdinal !== answered.range.fromOrdinal ||
+        missing.has(current.rowIds[0])
+      ) {
         reconsiderPassiveRead(answered);
-        return credited;
+        return checked;
       }
       settlePassiveFollowReply({
         request: answered,
         response: current,
         window,
         sentUnderMark: mark?.body,
-        unconfirmedInterviewRows: new Set(),
+        unconfirmedInterviewRows: new Set(
+          current.rowIds.flatMap((id, i) =>
+            missing.has(id) ? [current.fromOrdinal + i] : [],
+          ),
+        ),
       });
-      return credited;
+      return checked;
     }
 
     function offerTurnRange(
       records: TurnSession,
       range: OpenChatRangeResponse,
       answered: RecoveryRangeEntry | undefined,
-      {
-        current,
-        sentUnderMark,
-      }: {
-        current: OpenChatRangeResponse | null;
-        sentUnderMark: HydrationRequestMark | undefined;
-      },
+      sentUnderMark: HydrationRequestMark | undefined,
     ) {
-      // A range is only an offer. Its proof covers the original request,
-      // never a sliced response or a remapped ordinal in another epoch.
+      const window = get().transcriptWindow;
       if (
-        answered &&
-        (answered.requestedEpoch ?? answered.epoch) === range.epoch &&
-        answered.epoch === get().transcriptWindow.epoch &&
-        range.fromOrdinal >= answered.range.fromOrdinal &&
-        range.fromOrdinal + range.rowIds.length <= answered.range.toOrdinal
+        !answered ||
+        (answered.requestedEpoch ?? answered.epoch) !== range.epoch ||
+        answered.epoch !== window.epoch ||
+        range.fromOrdinal < answered.range.fromOrdinal ||
+        range.fromOrdinal + range.rowIds.length > answered.range.toOrdinal
       ) {
-        const next = records.range(
-          get().transcriptWindow,
-          currentDenials(range, answered),
-          answered.declaration ?? null,
+        reconsiderPassiveRead(answered);
+        tellRefusedOlderPage(range.requestId);
+        return requestPlannedHydration();
+      }
+      // Only reads retained through every prefix bridge have a translated
+      // epoch. The original tags and declaration still govern the offer.
+      const current = currentDenials(
+        { ...range, epoch: answered.epoch },
+        answered,
+      );
+      const result = records.range(
+        window,
+        current,
+        answered.declaration ?? null,
+      );
+      if (!result) return recheckRecords();
+      let next = result.window;
+      if (result.accepted.size) {
+        next = acceptedRecordRange(
+          next,
+          result.response,
+          answered,
+          sentUnderMark,
         );
-        if (!next) return recheckRecords();
-        const credited = current
-          ? acceptedRecordRange(next, current, answered, sentUnderMark)
-          : next;
-        if (!current) reconsiderPassiveRead(answered);
-        rememberRangePrefix(range, credited);
-        publishSeatedRange(evictAroundReader(credited));
+        rememberRangePrefix(result.response, next);
+        retireObservedTurnWrites();
       } else {
         reconsiderPassiveRead(answered);
         tellRefusedOlderPage(range.requestId);
       }
-      retireObservedTurnWrites();
+      if (next !== window) publishSeatedRange(evictAroundReader(next));
       requestPlannedHydration();
     }
 
@@ -18601,6 +18596,13 @@ function buildChatSessionStore(
           // outstanding replaces the slot, so the first answer back is already
           // one this store has moved on from.
           if (tracked !== null) clearInFlightHydration();
+          if (session)
+            return offerTurnRange(
+              session,
+              frame.range,
+              answered,
+              sentUnderMark,
+            );
           if (current !== frame.range) {
             noteStaleRange(frame.range);
             retainDiscardedInterviewProgress(
@@ -18609,11 +18611,6 @@ function buildChatSessionStore(
               sentUnderMark,
             );
           }
-          if (session)
-            return offerTurnRange(session, incoming.range, answered, {
-              current,
-              sentUnderMark,
-            });
           if (current === null) {
             reconsiderPassiveRead(answered);
             retireObservedTurnWrites();
@@ -18631,7 +18628,7 @@ function buildChatSessionStore(
             tellRefusedOlderPage(frame.range.requestId);
             return;
           }
-          if (takeBackgroundAnswer(sentUnderMark, current)) return;
+          if (takeBackgroundPostCheck(sentUnderMark, current)) return;
           const beforeWindow = get().transcriptWindow;
           const beforeClock = beforeWindow.clock;
           const unconfirmedInterviewRows = new Set<number>();
@@ -21140,10 +21137,10 @@ function buildChatSessionStore(
         applyVisibleTranscriptRange(range);
       },
       askAgainForMissingRows,
-      watchActivityReplies: (after, targets) => {
-        const release = replyReads.watch(after, targets);
+      watchCheckingPosts: (after, targets) => {
+        const release = postReads.watch(after, targets);
         const previous = get().transcriptWindow;
-        const transcriptWindow = replyReads.reveal(previous, targets);
+        const transcriptWindow = postReads.reveal(previous, targets);
         if (transcriptWindow !== previous) set({ transcriptWindow });
         return release;
       },

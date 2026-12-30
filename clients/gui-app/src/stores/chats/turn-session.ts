@@ -27,6 +27,64 @@ type Opening = Pick<
   "turns" | "liveTurnIds" | "tail" | "openingRows"
 >;
 type Request = ReadTurnFrame | ReleaseTurnFrame;
+interface RangeResult {
+  readonly window: TranscriptWindow;
+  readonly accepted: ReadonlySet<string>;
+  readonly response: OpenChatRangeResponse;
+}
+
+// An offer can be valid without satisfying a single current target. Only
+// count rows selected by this subscription, with this answer's exact tags.
+function acceptedRows(
+  window: TranscriptWindow,
+  response: OpenChatRangeResponse,
+): RangeResult {
+  const accepted = new Set<string>();
+  if (window.invalidated) return { window, accepted, response };
+  const messages = new Set<string>();
+  const events = new Set<string>();
+  const unavailable = new Set(response.incompleteRowIds);
+  const tags = response.recordTags;
+  const turns = window.turns;
+  const matched = new Map<string, boolean>();
+  function matches(turnId: string) {
+    const known = matched.get(turnId);
+    if (known !== undefined) return known;
+    if (!tags || !turns || turns.frozen.has(turnId)) return false;
+    const order = turns.published.get(turnId)?.manifest.order;
+    if (!order?.length) return false;
+    const same = order.every(
+      ({ kind, id, tag }) =>
+        (kind === "message" ? tags.messages : tags.events)[id] === tag,
+    );
+    matched.set(turnId, same);
+    if (same) {
+      for (const { kind, id } of order)
+        (kind === "message" ? messages : events).add(id);
+    }
+    return same;
+  }
+  for (const { turnId, rowId, ordinal } of window.turnLayout?.rows ?? []) {
+    if (
+      ordinal !== null &&
+      response.rowIds[ordinal - response.fromOrdinal] === rowId &&
+      !unavailable.has(rowId) &&
+      matches(turnId)
+    )
+      accepted.add(rowId);
+  }
+  return {
+    window,
+    accepted,
+    response: {
+      ...response,
+      messages: response.messages.filter((m) => messages.has(m.messageId)),
+      events: response.events.filter((e) => events.has(e.eventId)),
+      incompleteRowIds: response.rowIds.filter((id) => !accepted.has(id)),
+    },
+  };
+}
+
 export interface TurnSession {
   snapshot(window: TranscriptWindow, snapshot: Opening): TranscriptWindow;
   frame(
@@ -37,7 +95,7 @@ export interface TurnSession {
     window: TranscriptWindow,
     range: OpenChatRangeResponse,
     decl: RangeDeclaration | null,
-  ): TranscriptWindow | null;
+  ): RangeResult | null;
   declare(
     window: TranscriptWindow,
     range: OrdinalRange,
@@ -178,23 +236,25 @@ export function createTurnSession(
     window: TranscriptWindow,
     range: OpenChatRangeResponse,
     decl: RangeDeclaration | null,
-  ): TranscriptWindow | null {
-    if (reconnect) return window;
+  ): RangeResult | null {
+    if (reconnect) return { window, accepted: new Set(), response: range };
     const verified = validateTurnRange(range, decl);
     if (!verified) return null;
     let next = apply(window, { kind: "offer", bodies: verified.bodies });
     if (verified.entries.length)
       next = apply(next, { kind: "offerPinned", entries: verified.entries });
-    if (!range.incompleteRowIds?.length) return next;
-    const incomplete = new Set(range.incompleteRowIds);
-    return withUnavailableTurnRows(
-      next,
-      range.rowIds.flatMap((rowId, offset) =>
-        incomplete.has(rowId)
-          ? [{ rowId, ordinal: range.fromOrdinal + offset, hidden: false }]
-          : [],
-      ),
-    );
+    if (range.incompleteRowIds?.length) {
+      const incomplete = new Set(range.incompleteRowIds);
+      next = withUnavailableTurnRows(
+        next,
+        range.rowIds.flatMap((rowId, offset) =>
+          incomplete.has(rowId)
+            ? [{ rowId, ordinal: range.fromOrdinal + offset, hidden: false }]
+            : [],
+        ),
+      );
+    }
+    return acceptedRows(next, verified.complete);
   }
   function groups(window: TranscriptWindow, range: OrdinalRange): Set<string> {
     const ids = new Set<string>();

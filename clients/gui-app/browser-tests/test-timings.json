@@ -55,7 +55,7 @@
   "browser-tests/chat-artifact-card.spec.ts": 175.6,
   "browser-tests/chat-cold-highlight.spec.ts": 5.2,
   "browser-tests/chat-composer-focus-row.spec.ts": 126.8,
-  "browser-tests/chat-distant-answer.spec.ts": 48.4,
+  "browser-tests/chat-distant-checking-post.spec.ts": 48.4,
   "browser-tests/chat-dock-chips-one-list.spec.ts": 42.7,
   "browser-tests/chat-dock-joined-pill.spec.ts": 83.6,
   "browser-tests/chat-dock-list-makes-room.spec.ts": 31.1,

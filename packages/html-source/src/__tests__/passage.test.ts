@@ -279,7 +279,7 @@ describe("locatePassage on a page edited since", () => {
   const LONG = "the kitchen closes at eleven on Sunday";
   const CHANGED = { before: EDITED_BEFORE, after: EDITED_AFTER };
 
-  it("finds a long quote that is there once, whatever stands beside it", () => {
+  it("finds a long quote unique on both the saved and edited page", () => {
     const page = `<p>${ENOUGH}${LONG}${AFTER}</p>`;
     const passage = { quote: LONG, ...CHANGED };
 
@@ -287,6 +287,48 @@ describe("locatePassage on a page edited since", () => {
     expect(find(page, passage, "told")).toBeNull();
     expect(locate(page, { quote: LONG.slice(1), ...CHANGED })).toBeNull();
     expect(locate(page + page, passage)).toBeNull();
+  });
+
+  it.each([
+    {
+      why: "the first copy is outside the saved words",
+      quote: LONG,
+      first: `<p>At the airport ${LONG} during the summer.</p><p>${"More details. ".repeat(6)}</p>`,
+      before: "At the station ",
+      after: " throughout the year.",
+    },
+    {
+      why: "both copies have the same words after them",
+      quote: "Order",
+      first: `<p>First: Order${AFTER}</p>`,
+      before: "Second: ",
+      after: AFTER,
+    },
+  ])(
+    "does not move a comment to the remaining copy when $why",
+    ({ quote, first, before, after }) => {
+      const second = `<p>${before}${quote}${after}</p>`;
+      const page = first + second;
+      const saved = find(page, { quote, before, after }, "told");
+      if (saved === null) throw new Error("the second quote was not found");
+
+      expect(locate(page, saved.passage)?.offset).toBe(page.lastIndexOf(quote));
+      const edited = first + second.replace(quote, "closed");
+      expect(locate(edited, saved.passage)).toBeNull();
+      expect(locate(first, saved.passage)).toBeNull();
+    },
+  );
+
+  it("requires both sides when later copies could be beyond the saved text", () => {
+    const after = ` ${"x".repeat(64)}`;
+    const passage = { quote: "Order", before: ENOUGH, after };
+    const first = `<p>${ENOUGH}Order${after}</p>`;
+    const second = `<p>${ENOUGH}Order tomorrow</p>`;
+
+    expect(locate(first + second, passage)?.offset).toBe(
+      first.indexOf("Order"),
+    );
+    expect(locate(second, passage)).toBeNull();
   });
 
   const JOINED = "sold goods in the shop window stay on show";

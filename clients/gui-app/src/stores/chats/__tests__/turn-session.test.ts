@@ -265,7 +265,7 @@ it("marks only missing rows of a partial range and clears the pair on publicatio
     rowIds,
     incompleteRowIds: rowIds,
   };
-  const result = h.adapter.range(h.window, range, null);
+  const result = h.adapter.range(h.window, range, null)?.window;
   expect(result?.unavailableRowIds).toEqual(["assistant:y"]);
   expect(result?.unavailableRowOrdinals).toEqual([1]);
   if (!result) throw new Error("Missing window");
@@ -277,7 +277,7 @@ it("marks only missing rows of a partial range and clears the pair on publicatio
       incompleteRowIds: [],
     },
     null,
-  );
+  )?.window;
   expect(next?.unavailableRowIds).toEqual([]);
   expect(next?.unavailableRowOrdinals).toEqual([]);
 });
@@ -308,7 +308,7 @@ it("never releases a held turn when a range beats its read, even when demand mov
     }),
     rowIds: ["assistant:x"],
   };
-  const next = h.adapter.range(h.window, range, null);
+  const next = h.adapter.range(h.window, range, null)?.window;
   if (!next) throw new Error("Missing range");
   expect(next.turns?.published.has("t/x")).toBe(true);
   h.adapter.plan(next, visible, null, []);
