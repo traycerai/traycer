@@ -9054,11 +9054,16 @@ export function createOpenEpicStore(
               ? null
               : oldestArtifactCopy(pages.cache, artifactId);
           },
-          destinationLags: (parentId, committedSeq) => {
+          destinationLags: (parentId, committedSeq, folderPath) => {
             const pages = artifactPages?.store.getState();
             return (
               pages !== undefined &&
-              artifactDestinationLags(pages.cache, parentId, committedSeq)
+              artifactDestinationLags(
+                pages.cache,
+                parentId,
+                committedSeq,
+                folderPath,
+              )
             );
           },
           scheduler: bodyScheduler,
