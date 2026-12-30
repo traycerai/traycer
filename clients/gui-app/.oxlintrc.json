@@ -290,7 +290,6 @@
         "@tanstack/query/no-rest-destructuring": "warn",
         "@tanstack/query/stable-query-client": "error",
         "@tanstack/query/no-unstable-deps": "error",
-        "@tanstack/query/no-void-query-fn": "error",
         "@tanstack/query/prefer-query-options": "warn",
         "@tanstack/query/infinite-query-property-order": "error",
         "@tanstack/query/mutation-property-order": "error",

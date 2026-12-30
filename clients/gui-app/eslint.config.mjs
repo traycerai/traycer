@@ -2133,7 +2133,7 @@ export default tseslint.config(
       "@tanstack/query/no-rest-destructuring": "warn",
       "@tanstack/query/stable-query-client": "error",
       "@tanstack/query/no-unstable-deps": "error",
-      "@tanstack/query/no-void-query-fn": "error",
+      // no-void-query-fn needs a TypeScript program (59 s and 5.2 GB for the query files alone).
       "@tanstack/query/prefer-query-options": "warn",
       "@tanstack/query/infinite-query-property-order": "error",
       "@tanstack/query/mutation-property-order": "error",
