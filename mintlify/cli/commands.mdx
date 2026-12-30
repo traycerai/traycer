@@ -338,7 +338,7 @@ Agents use these to work with the other agents in their Task. Most need [agent c
 | `traycer agent send --to <id> --message <text>` | Send a message. |
 | `traycer agent transcript --agent-id <id>` | Print an agent's conversation. |
 | `traycer agent rename <id> <name>` | Rename an agent on this host. |
-| `traycer agent stop --agent-id <id>` | Stop the current turn. `--cascade` also stops the agents it delegated to. |
+| `traycer agent stop --agent-id <id>` | Stop an agent's current turn and background work. A later message wakes it. `--cascade` also stops the agents it delegated to. |
 | `traycer agent archive --agent-id <id>` | Archive an agent that isn't working. `--unarchive` brings it back. |
 | `traycer agent selection-guide` | Print the [guide](/settings/agents) for choosing a coding agent and model. |
 | `traycer agent list-harnesses` | List the coding agents turned on for this host. |
@@ -346,7 +346,7 @@ Agents use these to work with the other agents in their Task. Most need [agent c
 | `traycer agent list-profiles <harness>` | List a coding agent's accounts with their last known limits. |
 | `traycer agent profile-rate-limits <harness> --profile <profile>` | Read an account's current limits. |
 
-Use full agent IDs. Only `agent fork` accepts a shortened one.
+Use full agent IDs.
 
 ### Create, fork, and configure options
 
@@ -364,7 +364,11 @@ Use full agent IDs. Only `agent fork` accepts a shortened one.
 | `--workspace-path <path>` | `create`, `fork` | Another folder the agent can use. Repeatable. |
 | `--workspace-entry <source>=<run>` | `create`, `fork` | Use a worktree in place of a folder. Repeatable. |
 
-A new agent takes what you leave out from the agent that creates it, where that applies. A fork keeps the source agent's account, speed and folders.
+A new agent gets its creator's coding agent and folders, unless you set others. With the same coding agent, it also gets the model and reasoning effort. Its account is `ambient` and its speed is normal unless you set them. With `--host`, set its folders yourself; its account is that computer's default.
+
+A fork keeps the source agent's account, speed and folders.
+
+An agent that isn't in `full_access` itself can only give `auto`.
 
 <Warning>
   `agent configure` resets the options you leave out: no reasoning effort, normal speed, and `full_access`. Pass every one you want to keep.
@@ -374,7 +378,7 @@ A new agent takes what you leave out from the agent that creates it, where that 
 
 | Option | Purpose |
 | --- | --- |
-| `--expect-reply` | Ask for a reply. Without it, the other agent never reports back. |
+| `--expect-reply` | Ask for a reply. Without it, you hear back only if the other agent's turn fails. |
 | `--response-id <id>` | Answer a request you received. |
 | `--workspace <path>` | A folder for the other agent to work in, if it has none yet. |
 
