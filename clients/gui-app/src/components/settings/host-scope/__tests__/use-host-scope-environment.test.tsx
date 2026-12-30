@@ -58,7 +58,11 @@ vi.mock(
   }),
 );
 vi.mock("@/components/settings/host-scope/use-settings-host-entry", () => ({
-  useSettingsHostEntry: () => ({ failed: false, retry: () => undefined }),
+  useSettingsHostEntry: () => ({
+    failed: false,
+    retry: () => undefined,
+    placedOutsidePersonal: (hostId: string) => hostId === "host-c",
+  }),
 }));
 vi.mock("@/lib/host", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host")>();
@@ -246,6 +250,23 @@ describe("Settings host scope membership", () => {
     });
     rerender();
     expect(result.current.hostId).toBe("host-c");
+  });
+
+  it("allows an explicit pick while Personal is showing its default for a moved computer", () => {
+    installHosts();
+    useSettingsHostScopeStore.getState().selectHost(PERSONAL_PICK, {
+      hostId: "host-c",
+      name: "Moved computer",
+    });
+    const { result } = renderHookWithQueryClient(() => useHostScope());
+    expect(result.current.hostId).toBe("host-b");
+    act(() => {
+      result.current.setHostId("host-a");
+    });
+    expect(result.current.hostId).toBe("host-a");
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment.personal?.hostId,
+    ).toBe("host-a");
   });
 
   it("keeps the named host vanished when membership no longer includes it", () => {

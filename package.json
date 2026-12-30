@@ -58,7 +58,7 @@
     "oxlint": "1.80.0",
     "oxlint-tsgolint": "7.0.2001",
     "postject": "^1.0.0-alpha.6",
-    "tsrs": "0.20.1-ts7.1.0-beta",
+    "tsrs": "7.1.0",
     "typescript-eslint": "catalog:",
     "vitest": "^5.1.2",
     "wait-on": "^9.5.1",

@@ -614,9 +614,21 @@ function IndexedSwitcherTreeItem(
         active={false}
         expanded={undefined}
       >
-        <div className="flex min-h-11 items-center" aria-hidden="true">
-          <Skeleton className="h-4 w-24" />
-        </div>
+        {row.kind === "pending" ? (
+          <div role="status" className="flex min-h-11 items-center gap-2">
+            <AgentSpinningDots
+              className="shrink-0"
+              testId={undefined}
+              variant={undefined}
+              tone="muted"
+            />
+            <span className="truncate">{row.name}</span>
+          </div>
+        ) : (
+          <div className="flex min-h-11 items-center" aria-hidden="true">
+            <Skeleton className="h-4 w-24" />
+          </div>
+        )}
       </SwitcherTreeRow>
     );
   }
