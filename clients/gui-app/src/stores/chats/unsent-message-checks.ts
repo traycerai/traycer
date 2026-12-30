@@ -26,6 +26,7 @@ import {
 import type { ChatStreamClientHandle } from "./chat-session-store";
 import {
   readUnsentMessage,
+  dropUnsentMessages,
   unsentOfferCurrent,
   useUnsentMessageStore,
   type UnsentMessage,
@@ -125,6 +126,21 @@ export class UnsentMessageChecks {
       if (taken) this.cancel(id);
       else if (request.presses === 0) request.resume?.();
     };
+  }
+
+  confirmHistory(message: UnsentMessage): void {
+    const id = message.messageId;
+    const request = this.requests.get(id);
+    if (request?.presses) {
+      // Let the person finish taking the offer. If the press is refused,
+      // the actual message in history also settles a silent or unknown check.
+      request.resume = () => this.confirmHistory(message);
+      return;
+    }
+    if (unsentOfferCurrent(message)) {
+      this.cancel(id);
+      dropUnsentMessages([id]);
+    }
   }
 
   revoke(): void {

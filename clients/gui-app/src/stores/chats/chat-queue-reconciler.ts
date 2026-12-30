@@ -186,6 +186,11 @@ export type ReconcileQueuePatch = {
  * needed to reconcile pending actions against a newly-received snapshot.
  */
 export type ReconcileSnapshotInput = {
+  /** An absent retry already has a recovery offer for this exact send. */
+  readonly hasSavedRetry?: (
+    messageId: string,
+    clientActionId: string,
+  ) => boolean;
   /** A replacement stream can settle the old send even when access was lost. */
   readonly mayResend?: boolean;
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
@@ -1656,6 +1661,8 @@ function reconcileAcceptedSends(
       if (!absenceIsLoss(accepted, input)) return next;
       const settledAcceptedActionIds = new Set(next.settledAcceptedActionIds);
       settledAcceptedActionIds.add(accepted.clientActionId);
+      if (input.hasSavedRetry?.(accepted.messageId, accepted.clientActionId))
+        return { ...next, settledAcceptedActionIds };
       if (accepted.restore === null) {
         return {
           ...next,
@@ -1760,6 +1767,7 @@ function lostSpeechIn(
  * which optimistic pending user messages can no longer materialize.
  */
 export type ReconcileTurnSettledInput = {
+  readonly hasSavedRetry?: ReconcileSnapshotInput["hasSavedRetry"];
   readonly pendingActions: Readonly<Record<string, PendingChatAction>>;
   /**
    * Action ids whose send is being silently RECOVERED - the host refused a
@@ -1919,7 +1927,10 @@ export function reconcileTurnSettled(
   // message stays in the chat as "Not sent" (`lostSends`).
   const handedBack = stranded.filter(
     (message): message is PendingUserMessage & { restore: ChatSendRestore } =>
-      message.restore !== null,
+      message.restore !== null &&
+      // Drop the optimistic row so the saved offer can be checked. Restoring
+      // it as well would leave a second copy in the editor after a receipt.
+      !input.hasSavedRetry?.(message.messageId, message.clientActionId),
   );
   const restorable = handedBack.find(
     (message) => !confirmedMessageIds.has(message.messageId),
