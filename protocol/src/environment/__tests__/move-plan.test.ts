@@ -1528,6 +1528,26 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
           url: "https://mcp.sentry.io",
           enabledByHarness: { claude: true },
         },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "host-only",
+          sourceLabel: "host_override",
+          transport: "stdio",
+          command: "/usr/local/bin/host-only-mcp",
+          args: [],
+          enabled: false,
+        },
+        {
+          scope: "machine_only",
+          harnessId: "claude",
+          name: "native-only",
+          sourceLabel: "native_config",
+          transport: "stdio",
+          command: "/usr/local/bin/native-only-mcp",
+          args: [],
+          enabled: true,
+        },
       ],
       modelProviders: [
         {
@@ -1562,8 +1582,21 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       }),
     );
     expect(onlinePlan.rows.filter((r) => r.category === "depart").length).toBe(
-      5,
+      6,
     );
+    expect(onlinePlan.rows).toContainEqual(
+      expect.objectContaining({
+        category: "depart",
+        settingKind: "machine_connector",
+        key: "xconn:claude::host-only",
+        label: "Claude Code · host-only",
+        before: "Off",
+        after: null,
+      }),
+    );
+    expect(
+      onlinePlan.rows.some((r) => r.key === "xconn:claude::native-only"),
+    ).toBe(false);
     expect(onlinePlan.operations).toEqual([
       {
         op: "delete_all_host_overrides",
@@ -1627,7 +1660,7 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
                 value: {
                   transport: "http",
                   url: "http://127.0.0.1:4000",
-                  enabled: true,
+                  enabled: false,
                 },
               },
             ],
@@ -1649,7 +1682,8 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       expect.objectContaining({
         category: "depart",
         key: "xconn:claude::host-only",
-        before: "On",
+        label: "Claude Code · host-only",
+        before: "Off",
       }),
     );
     expect(offlineWithStored.operations).toContainEqual({
@@ -2638,8 +2672,15 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
 
     // Installed CLI selection remains host-local across Off -> On.
     expect(plan.rows.some((r) => r.key === "cli:opencode")).toBe(true);
-    expect(plan.rows.some((r) => r.key === "penv:opencode::OC_VAR")).toBe(
-      false,
+    expect(
+      plan.rows.find((r) => r.key === "penv:opencode::OC_VAR"),
+    ).toMatchObject({
+      category: "replaced",
+      before: "1",
+      after: "Not in Acme",
+    });
+    expect(plan.choosableRowIds).not.toContain(
+      "replaced:penv:opencode::OC_VAR",
     );
   });
 
@@ -3958,4 +3999,64 @@ describe("choice hashing, toggled providers, and unmanaged CLI telemetry", () =>
       );
     },
   );
+});
+
+describe("provider variables lost when the destination turns on a provider", () => {
+  const source = makeDeclarative({
+    providerEnabled: { claude: false },
+    providerEnvOverrides: { claude: { TEAM_ONLY: "configured" } },
+  });
+
+  it("shows a source-only value lost when a provider turns on for Team without offering a keep choice", () => {
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        makeCloudSnapshot({
+          kind: "team",
+          label: "Team",
+          teamId: "team-a",
+          items: [
+            {
+              kind: "provider_enabled",
+              key: "claude",
+              os: "any",
+              value: { enabled: true },
+            },
+          ],
+        }),
+        makeContext({ direction: "local_to_team" }),
+      ),
+    );
+    expect(
+      plan.rows.find((row) => row.key === "penv:claude::TEAM_ONLY"),
+    ).toMatchObject({
+      category: "replaced",
+      before: "configured",
+      after: "Not in Team",
+    });
+    expect(plan.choosableRowIds).toEqual([]);
+  });
+
+  it("shows a source-only value lost from Team to Personal without offering a keep choice", () => {
+    const plan = parsePlan(
+      computeMovePlan(
+        source,
+        makeCloudSnapshot({ kind: "personal", label: "Personal" }),
+        makeContext({
+          direction: "team_to_personal",
+          sourceEnvironmentId: "env-team-source",
+          sourceEnvironmentLabel: "Team",
+          sourceTeamId: "team-a",
+        }),
+      ),
+    );
+    expect(
+      plan.rows.find((row) => row.key === "penv:claude::TEAM_ONLY"),
+    ).toMatchObject({
+      category: "replaced",
+      before: "configured",
+      after: "Not in Personal",
+    });
+    expect(plan.choosableRowIds).toEqual([]);
+  });
 });
