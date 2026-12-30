@@ -9,34 +9,37 @@ Use this guide to run bots on a workstation or build box while you work from you
 
 - Traycer Desktop is installed and signed in on this computer. See [Install](/install).
 - The code is checked out on the other computer.
+- You use the same Traycer account on both.
 
 ## Set up and use the second machine
 
 <Steps>
   <Step title="Add the other computer">
-    On this computer, open **Settings › Hosts** and click **Add a host**. Run the commands it lists on the other computer. When the dialog shows **Host connected**, click **Set up host**. See [Remote hosts](/concepts/hosts/remote-hosts) for each command.
+    In Settings, choose **Personal** in the environment picker, open **Hosts** and click **Add a host**. Run the commands it lists on the other computer, and sign in there with the same account. Wait for **Host connected**. See [Remote hosts](/concepts/hosts/remote-hosts) for each command.
   </Step>
   <Step title="Share your setup">
-    With both computers on **Personal**, they use the same provider accounts, and a bot can move from one to the other. On this computer, open **Settings › Getting started** and use **Move this computer to Personal**. For the other one, click **Manage** in the environment picker, find the computer and click **Move to Personal…**. See [Profile sync](/sandboxes-and-cloud/profile-sync#move-a-computer-to-personal).
+    With both computers in Personal, they share the provider accounts you keep there, and a bot can move from one to the other. Click **Manage** next to **Environment** in Settings, find each computer and click **Move to Personal…**. Both have to be online. See [Profile sync](/sandboxes-and-cloud/profile-sync#move-a-computer-to-personal).
+
+    If you'd rather keep them separate, sign in to a coding agent on the other computer before you run a bot there.
   </Step>
   <Step title="Start a Task there">
     Start a new Task, pick the other computer in the computer picker, click **Add folder** and choose a folder on it. Write the prompt and send.
 
-    For a shell there, click **New terminal** in the Terminals panel and pick the same computer.
+    For a shell there, click **New terminal** in the Terminals panel, pick the same computer and a folder, and click **Launch**.
   </Step>
   <Step title="Open its dev server here">
-    Ask the bot to "forward the dev server to my laptop". The forward appears in the bot's **Background** panel. Click **Open localhost:&lt;port&gt; in the browser**. See [Port forwarding](/concepts/hosts/port-forwarding).
+    Ask the bot to "forward the dev server to my laptop". The forward appears in the bot's **Background** panel. Hover it and click **Open localhost:&lt;port&gt; in the browser**. See [Port forwarding](/concepts/hosts/port-forwarding).
   </Step>
   <Step title="Let bots use both">
     A bot can run a command on your other computer, start a worker there, or copy files between the two. Ask for it in the prompt. See [Agent-to-agent](/concepts/agent-to-agent).
   </Step>
   <Step title="Keep going when one is offline">
-    You can still read a bot's published conversation. Click **Change host** to continue it on your other computer. Files and uncommitted changes stay where they were, so push your work first when you can. See [Sync and offline](/concepts/sync-and-offline).
+    You can still read a bot's published conversation. Click **Change host** to continue it on your other computer, if that one is in Personal. Files and uncommitted changes stay where they were, so push your work first when you can. See [Sync and offline](/concepts/sync-and-offline).
   </Step>
 </Steps>
 
 You can also follow work on both computers from your phone. See [Mobile app](/account/mobile-app).
 
 <Tip>
-  Each host updates separately. Turn on **Auto-update** on each computer's **Updates** tab in [Settings › Hosts](/settings/host#updates).
+  Each host updates separately, and automatic updates are off until you turn them on. The switch is on each computer's **Updates** tab in [Settings › Hosts](/settings/host#updates).
 </Tip>

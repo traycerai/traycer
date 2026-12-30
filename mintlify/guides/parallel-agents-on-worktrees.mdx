@@ -9,25 +9,27 @@ You need a Task with a git repository as a folder.
 
 <Steps>
   <Step title="Add a setup script (optional)">
-    If a fresh checkout needs dependencies installed, click the gear on the folder's row in the folder picker, enter a **Setup script** such as `bun install`, and save it. Then commit `.traycer/environment.json`. See [Setup and teardown scripts](/concepts/worktrees/scripts).
+    A new worktree has only the files in git, so installed dependencies and ignored files such as `.env` are missing. To add them for every bot, set the folder's run location to **Local** in the folder picker and click the gear on its row. Enter a **Setup script** such as `bun install`, click **Save**, and commit `.traycer/environment.json`. With **New worktree** chosen, the script is saved for that one worktree only. See [Setup and teardown scripts](/concepts/worktrees/scripts).
   </Step>
   <Step title="Start a bot on a new worktree">
-    Choose **New bot** in the command palette. Set the folder's run location to **New worktree**, write the prompt and send it. The bot starts once the worktree is ready.
+    Click **Add a bot** (+) in the **Bots** panel. Set the folder's run location to **New worktree**, write the prompt and send it. The bot starts once the worktree is ready.
+
+    The new branch starts from the folder's current branch, without your uncommitted changes. To start from something else, see [Name a new branch](/concepts/worktrees#name-a-new-branch).
   </Step>
   <Step title="Start the others">
-    Repeat for each change, choosing **New worktree** every time. To put a reviewer on a bot's work, choose **Existing worktree** and pick that bot's worktree.
+    Repeat for each change, and choose **New worktree** every time: a new bot can otherwise start in the worktree of the Task's latest bot, thread or worker. To put a reviewer on a bot's work, choose **Existing worktree** and pick that bot's worktree.
   </Step>
   <Step title="Or let one bot split the work">
-    Ask for it in the prompt, for example "Split this into three workers, each on its own new worktree." See [Agent-to-agent](/concepts/agent-to-agent). To be asked before agents create worktrees, change [Agent worktrees](/settings/worktrees#agent-worktrees).
+    Ask for it in the prompt, for example "Split this into three workers, each on its own new worktree." See [Agent-to-agent](/concepts/agent-to-agent). To be asked before agents create worktrees, set [Agent worktrees](/settings/worktrees#agent-worktrees) to **Ask first**.
   </Step>
   <Step title="Keep them in view">
     Drag a tab to the edge of a group to see several bots side by side. See [Work side by side](/panels#work-side-by-side).
   </Step>
   <Step title="Review each branch">
-    In [Git Diff](/panels/git-diff), pick a worktree to see its changes. When a branch is ready, ask its bot to push it and open a pull request, then follow it in [Pull Requests](/panels/pull-requests).
+    In [Git Diff](/panels/git-diff), pick a worktree to see its uncommitted changes. When a branch is ready, ask its bot to push it and open a pull request, then follow it in [Pull Requests](/panels/pull-requests), which needs the GitHub CLI signed in on that computer.
   </Step>
   <Step title="Clean up">
-    Once the work has landed, open **More** (**…**) by the Task's title and choose **Clean up worktrees**. [Sweep](/concepts/sweep) preselects the ones that are safe to remove. The branches are kept.
+    Once the work has landed, open **More** (**…**) by the Task's title and choose **Clean up worktrees**. [Sweep](/concepts/sweep) preselects the ones that are safe to remove. The branches are kept, but uncommitted and ignored files in a removed worktree are lost.
   </Step>
 </Steps>
 
