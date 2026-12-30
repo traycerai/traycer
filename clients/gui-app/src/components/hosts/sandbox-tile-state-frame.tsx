@@ -1,3 +1,5 @@
+import { withListTrigger } from "@/lib/list-reads";
+import { useQueryClient } from "@tanstack/react-query";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import {
@@ -324,6 +326,7 @@ function SandboxTileListRetry({
   readonly retry: () => Promise<unknown>;
 }): ReactNode {
   // Track fetching only while the button is visible. Mounting it must not retry.
+  const queryClient = useQueryClient();
   const { isFetching } = useSandboxList(false);
   return (
     <>
@@ -334,7 +337,11 @@ function SandboxTileListRetry({
         variant="outline"
         disabled={isFetching}
         data-testid="sandbox-tile-overlay-retry-list"
-        onClick={() => void retry()}
+        onClick={() =>
+          void withListTrigger(queryClient, "sandbox-query:user-action", () =>
+            retry(),
+          )
+        }
       >
         {isFetching ? (
           <AgentSpinningDots
