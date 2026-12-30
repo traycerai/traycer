@@ -34,7 +34,7 @@ description: "Remove the worktrees of a Task you're done with, and keep the Task
   </Step>
 </Steps>
 
-If a worktree changes after you confirm in a way the review didn't cover, nothing is removed. An example is a safe worktree that gained uncommitted changes. A "Sweep needs your confirmation." notification offers **Review sweep**.
+After you confirm, Sweep checks the selection once more. If a worktree changed in a way the review didn't cover, such as a safe one that gained uncommitted changes, nothing is removed. A "Sweep needs your confirmation." notification offers **Review sweep**. Changes made after that check aren't noticed, so don't work in a worktree while Sweep is removing it.
 
 <Warning>
   If you confirmed removing a worktree that is in use and has work that may be lost, that also covers new work on the same branch. Sweep removes it without asking again.

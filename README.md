@@ -101,7 +101,7 @@ See our [Sharing docs](https://docs.traycer.ai/panels/sharing) for details on te
 
 ## Privacy
 
-Your code is processed in-memory and never stored or used for training. Prompts and conversations follow **Privacy Mode** (default on for Team plans, opt-in for individuals); with it off, prompts may be logged to help improve our Services.
+Your code is processed in-memory and never stored or used for training. Conversations and artifacts are saved to Traycer's cloud so they sync across your devices and the people you share them with.
 
 Agent requests for the CLI providers you configure go directly to that provider; Traycer's own inference is served by Traycer. Crash reporting (Sentry) and analytics (PostHog) may be enabled in release builds.
 
