@@ -50,7 +50,16 @@ export function directoryOf(entry: HostDirectoryEntry): HostDirectoryService {
     hasConcludedDiscovery: () => true,
     awaitsFirstListing: () => false,
     hasFailedDiscovery: () => false,
-  });
+    refreshAfterJoinedMiss: () => undefined,
+  } satisfies Pick<
+    HostDirectoryService,
+    | "findById"
+    | "onChange"
+    | "hasConcludedDiscovery"
+    | "awaitsFirstListing"
+    | "hasFailedDiscovery"
+    | "refreshAfterJoinedMiss"
+  >);
 }
 
 /**
