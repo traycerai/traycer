@@ -87,7 +87,10 @@ if (dsn) {
       scrubSentrySpanInPlace(span);
       return span;
     }),
-    integrations: [
+    integrations: (defaults) => [
+      // Modules searches for a package.json above the user's working
+      // directory. Dedupe drops independent reports with the same stack.
+      ...defaults.filter(({ name }) => name !== "Modules" && name !== "Dedupe"),
       Sentry.onUncaughtExceptionIntegration({
         exitEvenIfOtherHandlersAreRegistered: false,
       }),

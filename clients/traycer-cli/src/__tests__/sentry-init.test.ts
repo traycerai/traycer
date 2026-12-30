@@ -367,8 +367,15 @@ describe("CLI Sentry init", () => {
     const repeated = "a".repeat(32);
 
     try {
-      client.captureEvent({ event_id: repeated, message: "first" });
-      client.captureEvent({ event_id: repeated, message: "second" });
+      expect(
+        client.getClient()?.getIntegrationByName("Modules"),
+      ).toBeUndefined();
+      expect(
+        client.getClient()?.getIntegrationByName("Dedupe"),
+      ).toBeUndefined();
+      for (let i = 0; i < 2; i++) {
+        client.captureEvent({ event_id: repeated, message: "same failure" });
+      }
       await client.flush(5_000);
     } finally {
       await client.close(2_000);
