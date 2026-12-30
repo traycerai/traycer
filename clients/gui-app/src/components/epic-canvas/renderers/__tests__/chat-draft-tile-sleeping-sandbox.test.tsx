@@ -70,6 +70,11 @@ let row: SandboxSummary;
 
 beforeEach(() => {
   startDraftTileCase();
+  row = sandboxSummaryFixture({
+    hostId: SANDBOX,
+    displayName: "build-box",
+    environmentId: "env-personal",
+  });
   vi.spyOn(AuthService.prototype, "listSandboxes").mockImplementation(() =>
     Promise.resolve({ kind: "ok", response: { sandboxes: [row] } }),
   );
@@ -80,12 +85,7 @@ afterEach(() => {
 });
 
 async function mountOnSandbox(state: SandboxSummary["state"], text: string) {
-  row = sandboxSummaryFixture({
-    hostId: SANDBOX,
-    displayName: "build-box",
-    environmentId: "env-personal",
-    state,
-  });
+  row = { ...row, state };
   const rig = await mountDraftTileRig({
     thread: null,
     remoteHosts: [sandboxEntry(state)],
@@ -171,5 +171,43 @@ describe("a New bot tab whose sandbox is not awake", () => {
     expect(run.mock.calls.map(([id, verb]) => [id, verb])).toEqual([
       [row.id, "resume"],
     ]);
+  });
+
+  it("offers Resume in an empty box once the start that typing asked for failed", async () => {
+    const run = vi
+      .spyOn(AuthService.prototype, "runSandboxVerb")
+      .mockResolvedValue({ kind: "network-error", detail: "offline" });
+    await mountOnSandbox("suspended", "");
+    await untilClockless(
+      () =>
+        bodySeam.latestProps?.workspaceDisabledHint ===
+        "You can send once build-box is awake.",
+    );
+
+    act(() => bodySeam.latestProps?.onAuthoredDocumentChange?.());
+
+    expect(await screen.findByRole("button", { name: "Resume" })).toBeTruthy();
+    expect(screen.queryByText(/resumes when you type/)).toBeNull();
+    expect(run).toHaveBeenCalled();
+  });
+
+  it("says that it checks whose credits a sleeping sandbox uses, and typing does not wake it", async () => {
+    const run = vi.spyOn(AuthService.prototype, "runSandboxVerb");
+    row = {
+      ...row,
+      environmentId: "env-unread-team",
+      createdBy: { userId: "user-other", displayName: "Other" },
+    };
+    await mountOnSandbox("suspended", "");
+
+    expect(
+      await screen.findByText(
+        "build-box is suspended. Checking whose credits it uses before it can resume.",
+      ),
+    ).toBeTruthy();
+    act(() => bodySeam.latestProps?.onAuthoredDocumentChange?.());
+
+    expect(run).not.toHaveBeenCalled();
+    expect(bodySeam.latestProps?.canSubmit).toBe(false);
   });
 });

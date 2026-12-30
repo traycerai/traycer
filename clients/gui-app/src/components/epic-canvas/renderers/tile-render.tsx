@@ -263,8 +263,8 @@ function opensAsleep(node: EpicCanvasTileRef): boolean {
 
 /**
  * Whether the tile stays readable and usable while its sandbox is not awake: a
- * conversation, or the box that starts one. Each says the sandbox's state in
- * its own place.
+ * conversation, or the box that starts one. Each that sends to the sandbox says
+ * its state in its own place.
  */
 function staysOpenWhileAsleep(node: EpicCanvasTileRef): boolean {
   return (

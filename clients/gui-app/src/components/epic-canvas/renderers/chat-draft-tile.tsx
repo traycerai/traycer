@@ -54,6 +54,7 @@ import {
 } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import { OpeningWorkspaceControls } from "@/components/epic-canvas/renderers/chat-tile-opening-body";
 import { ChatSandboxFooter } from "@/components/chat/chat-sandbox-footer";
+import { chatSandboxStateLine } from "@/components/epic-canvas/renderers/chat-sandbox-state-line";
 import {
   useDraftSandbox,
   type DraftSandbox,
@@ -2300,20 +2301,40 @@ function canSendFromBox(
  */
 function draftHostSays(
   sandbox: DraftSandbox,
-  box: { readonly hasPicker: boolean; readonly empty: boolean },
+  draft: ChatDraft,
+  content: JsonContent,
   unavailable: boolean,
 ): {
   readonly notice: boolean;
   readonly line: ChatSandboxLine | null;
   readonly typingStarts: boolean;
 } {
-  const typingStarts = sandbox.canWake && box.empty;
-  const quiet = box.hasPicker && (sandbox.pickerSays || typingStarts);
+  const typingStarts = sandbox.canWake && !hasSomethingToSend(draft, content);
+  const quiet = choosesPlace(draft) && (sandbox.pickerSays || typingStarts);
   return {
     notice: unavailable && sandbox.line === null,
     line: quiet ? null : sandbox.line,
     typingStarts,
   };
+}
+
+/** The sandbox's line under the box, also while whose credits it uses is unknown. */
+function DraftSandboxLine(props: {
+  readonly line: ChatSandboxLine | null;
+  readonly typingStarts: boolean;
+}): ReactNode {
+  const unbilled = chatSandboxStateLine(props.line, null);
+  if (unbilled === null)
+    return <ChatSandboxFooter {...props} changeHost={null} />;
+  return (
+    <div
+      data-chat-sandbox-footer=""
+      className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground"
+    >
+      <p className="min-w-0 flex-1">{unbilled.line}</p>
+      {unbilled.actions}
+    </div>
+  );
 }
 
 function DraftEditor(props: {
@@ -2372,10 +2393,8 @@ function DraftEditor(props: {
   const sandbox = useDraftSandbox(draft, activeHostId);
   const hostSays = draftHostSays(
     sandbox,
-    {
-      hasPicker: choosesPlace(draft),
-      empty: !contentIsSubmittable(local.content),
-    },
+    draft,
+    local.content,
     poolUnavailable,
   );
   const [start] = useState(() => editorStart(initial, local.content));
@@ -2514,7 +2533,7 @@ function DraftEditor(props: {
   const canSubmit = readyToSend({
     draft,
     content: local.content,
-    held: held || pending,
+    held: [held, pending, sandbox.sendHint !== null].some(Boolean),
     problem,
     mayLaunch,
   });
@@ -2869,10 +2888,9 @@ function DraftEditor(props: {
         />
       }
       footer={
-        <ChatSandboxFooter
+        <DraftSandboxLine
           line={hostSays.line}
           typingStarts={hostSays.typingStarts}
-          changeHost={null}
         />
       }
     >
@@ -3232,6 +3250,10 @@ function readyToSend({
   // start a chat with doesn't hold it.
   if (draft.submission === null && !mayLaunch) return false;
   if (draft.issue) return draft.issue.retryable;
+  return hasSomethingToSend(draft, content);
+}
+
+function hasSomethingToSend(draft: ChatDraft, content: JsonContent): boolean {
   return contentIsSubmittable(content) || draft.browserAnnotations.length > 0;
 }
 

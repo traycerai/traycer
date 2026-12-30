@@ -10,13 +10,17 @@ import {
   type ChatSandboxLine,
   type ChatSandboxState,
 } from "@/lib/sandboxes/chat-sandbox-state";
+import { sleepWasAsked } from "@/stores/chats/asked-chat-sleeps";
 
 export interface DraftSandbox {
   /** The line under the message box, as the chat it becomes says it. */
   readonly line: ChatSandboxLine | null;
   /** Why Send waits for the sandbox, or `null` when it does not. */
   readonly sendHint: string | null;
-  /** Asleep with its credits in order, and nothing is waking it: typing does. */
+  /**
+   * Typing wakes it: asleep with its credits in order, and nothing asked to
+   * end this sleep yet. After a start that failed, Resume does.
+   */
   readonly canWake: boolean;
   /** A plain move, which the box's computer picker names as well. */
   readonly pickerSays: boolean;
@@ -95,7 +99,10 @@ export function useDraftSandbox(
           },
       "none",
     ),
-    canWake: box.kind === "resting" && !box.sandbox.frozen,
+    canWake:
+      box.kind === "resting" &&
+      !box.sandbox.frozen &&
+      !sleepWasAsked(chat, box.sandbox),
     pickerSays,
     startOnUse,
   };
