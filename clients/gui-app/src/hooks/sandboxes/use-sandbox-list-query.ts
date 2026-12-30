@@ -872,7 +872,6 @@ export function selectNewestSandboxRowAnswer(
 }
 
 interface SingleSandboxRowFetchInput {
-  readonly singleOnly: boolean;
   readonly request: Promise<unknown> | undefined;
   readonly client: QueryClient;
   readonly auth: SandboxRowReadAuth;
@@ -881,18 +880,20 @@ interface SingleSandboxRowFetchInput {
   readonly signal: AbortSignal;
 }
 
+type RowTarget = Pick<
+  SingleSandboxRowFetchInput,
+  "client" | "auth" | "userId" | "sandboxId"
+>;
+
 function applySingleSandboxRowAnswer(
-  input: SingleSandboxRowFetchInput,
+  input: RowTarget,
+  source: "ordinary" | "probe",
   row: SandboxSummary,
-  read: {
-    readonly sequence: number;
-    readonly sameLifetime: () => boolean;
-    readonly current: () => boolean;
-  },
-): void {
+  read: RowProbe["read"],
+): boolean {
   const { client, auth, userId, sandboxId } = input;
-  if (!setup.recordSetupRowRead(row, read.sequence)) return;
-  if (!read.current() || userId !== signedInUserId()) return;
+  if (!setup.recordSetupRowRead(row, read.sequence)) return false;
+  if (!read.current() || userId !== signedInUserId()) return false;
   releaseAnsweredDestroyCoveredByRow(row, read.sequence);
   recordListedDestroys([row]);
   if (row.state === "destroyed") {
@@ -908,7 +909,7 @@ function applySingleSandboxRowAnswer(
   }
   recordSandboxWakes([row]);
   recordListedSandboxState(row);
-  if (input.singleOnly) return;
+  if (source === "probe") return true;
   scheduleSandboxListCatchUp({
     client,
     auth,
@@ -917,6 +918,110 @@ function applySingleSandboxRowAnswer(
     sequence: read.sequence,
     sameLifetime: read.sameLifetime,
   });
+  return true;
+}
+
+interface RowProbe {
+  readonly read: {
+    readonly sequence: number;
+    readonly sameLifetime: () => boolean;
+    readonly current: () => boolean;
+  };
+  readonly sentAt: number;
+  readonly result: Promise<SandboxSummary | null>;
+}
+
+const probes = new WeakMap<QueryClient, Map<string, RowProbe>>();
+
+function startOrJoinProbe(
+  { client, sandboxId, userId }: RowTarget,
+  queryHash: string,
+  getSandbox: AuthService["getSandbox"],
+) {
+  const active = probes.get(client) ?? new Map<string, RowProbe>();
+  probes.set(client, active);
+  const pending = active.get(queryHash);
+  if (pending?.read.current()) return pending;
+  const probe: RowProbe = {
+    read: setup.beginSandboxRowRead(userId, sandboxId),
+    sentAt: Date.now(),
+    result: getSandbox(sandboxId)
+      .then((reply) => (reply.kind === "ok" ? reply.sandbox : null))
+      .catch(() => null)
+      .finally(() => {
+        if (active.get(queryHash) === probe) active.delete(queryHash);
+      }),
+  };
+  active.set(queryHash, probe);
+  return probe;
+}
+
+/** A probe shares only other probes. An ordinary read can always start,
+ * superseding the probe through beginSandboxRowRead, including on failure.
+ * Never give a failed probe a cache entry or an ordinary query's retryer. */
+export async function probeSandboxRow(
+  target: RowTarget & {
+    readonly hostId: string;
+    readonly current: () => boolean;
+  },
+  onDispatch: (sequence: number) => void,
+): Promise<SandboxSingleRowAnswer | null> {
+  const { client, auth, userId, sandboxId, hostId } = target;
+  if (!auth.getSandbox || userId !== signedInUserId() || !target.current())
+    return null;
+  const key = sandboxQueryKeys.row(auth, userId, sandboxId);
+  const { queryHash } = client.defaultQueryOptions({ queryKey: key });
+  const { read, sentAt, result } = startOrJoinProbe(
+    target,
+    queryHash,
+    auth.getSandbox.bind(auth),
+  );
+  onDispatch(read.sequence);
+  const reply = await result;
+  if (
+    !read.current() ||
+    !target.current() ||
+    userId !== signedInUserId() ||
+    reply === null ||
+    reply.id !== sandboxId ||
+    reply.hostId !== hostId
+  )
+    return null;
+  const answer: SandboxSingleRowAnswer = {
+    kind: "row",
+    row: reply,
+    sentAt,
+    sequence: read.sequence,
+  };
+  if (!isLatestSandboxRow(target, answer)) return null;
+  const cached = client.getQueryData<SandboxSingleRowAnswer | null>(key);
+  if (cached?.sequence === read.sequence) return cached;
+  if (!applySingleSandboxRowAnswer(target, "probe", reply, read)) return null;
+  if (!read.current() || !target.current()) return null;
+  client.setQueryData(key, answer);
+  return answer;
+}
+
+export function isLatestSandboxRow(
+  target: RowTarget,
+  answer: SandboxSingleRowAnswer,
+) {
+  const { client, auth, userId, sandboxId } = target;
+  const cached = client.getQueryData<SandboxSingleRowAnswer | null>(
+    sandboxQueryKeys.row(auth, userId, sandboxId),
+  );
+  if ((cached?.sequence ?? -1) > (answer.sequence ?? -1)) return false;
+  const list = client.getQueryData<SandboxListResponse | null>(
+    sandboxQueryKeys.list(auth, userId),
+  );
+  return (
+    selectNewestSandboxRowAnswer(
+      sandboxId,
+      answer,
+      list,
+      sandboxListReadSentAt,
+    ) === answer
+  );
 }
 
 async function tryReadSingleSandboxRow(
@@ -943,7 +1048,7 @@ async function tryReadSingleSandboxRow(
     return "fallback";
   if (signal.aborted || !read.current()) return null;
   if (userId === signedInUserId()) {
-    applySingleSandboxRowAnswer(input, result.sandbox, read);
+    applySingleSandboxRowAnswer(input, "ordinary", result.sandbox, read);
   }
   return {
     kind: "row",
@@ -1042,7 +1147,6 @@ export function sandboxRowQueryOptions(
       const sameLifetime = setup.captureSandboxSetupLifetime();
       const listBoundaryBefore = sandboxListReadBoundary();
       const fetchInput: SingleSandboxRowFetchInput = {
-        singleOnly: context.meta?.singleOnly === true,
         request: cachedSandboxQuery(context.client, context.queryKey)?.promise,
         client: context.client,
         auth,
@@ -1052,7 +1156,6 @@ export function sandboxRowQueryOptions(
       };
       const direct = await tryReadSingleSandboxRow(fetchInput, sameLifetime);
       if (direct !== "fallback") return direct;
-      if (fetchInput.singleOnly) return null;
       return fallbackSandboxRowFromList(
         fetchInput,
         listBoundaryBefore,

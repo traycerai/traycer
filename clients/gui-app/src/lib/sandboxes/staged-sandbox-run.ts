@@ -65,6 +65,7 @@ import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutatio
 import {
   fetchSandboxListObservation,
   sandboxListFailureSequence,
+  probeSandboxRow,
   sandboxListQueryOptions,
   sandboxListReadBoundary,
   followSandboxDispatch,
@@ -1889,7 +1890,7 @@ async function settle(
 }
 
 interface ArrivalWatch {
-  beginRead(): void;
+  beginRead(trigger: RowTrigger): SandboxSingleRowAnswer | null;
   readonly dispatched: (sequence: number) => void;
   race(
     row: SandboxSummary | null | undefined,
@@ -1900,11 +1901,8 @@ interface ArrivalWatch {
 
 /** A ring is an invalidation, never a lifecycle answer. Joining a fetch
  * already in progress cannot spend a ring that might be newer than it. */
-function watchArrival({
-  started,
-  deps,
-  surfaceKey,
-}: SandboxSettlement): ArrivalWatch {
+function watchArrival(input: SandboxSettlement): ArrivalWatch {
+  const { started, deps, surfaceKey } = input;
   let boundary: number | null = null;
   let immediate = false;
   let wake: (() => void) | null = null;
@@ -1916,11 +1914,12 @@ function watchArrival({
         wake?.();
       })
     : null;
-  const proof = started.newSend ? watchProof(started, deps) : null;
+  const proof = started.newSend ? watchProof(input) : null;
   return {
-    beginRead() {
+    beginRead(trigger) {
       wake = null;
       immediate = false;
+      return proof?.take(trigger) ?? null;
     },
     dispatched(sequence) {
       // A failed fresh single still spent the ring, even if its fallback
@@ -1938,7 +1937,11 @@ function watchArrival({
       if (immediate && isDocumentVisible()) return Promise.resolve("recovered");
       const ring = Promise.withResolvers<RowTrigger>();
       wake = () => ring.resolve("recovered");
-      return Promise.race([proof?.pause(poll) ?? poll(), ring.promise]);
+      const ordinary = poll();
+      const extra = proof?.listen();
+      return Promise.race(
+        extra ? [ordinary, ring.promise, extra] : [ordinary, ring.promise],
+      );
     },
     stop() {
       stop?.();
@@ -1964,70 +1967,126 @@ function proofRow(
     : null;
 }
 
-/** Only new Sends own this timer. A mounted reader can open the same
- * window, but never starts a second cadence. A list-only host keeps its
- * ordinary fallback. Nothing here authorizes using the observed row. */
-function watchProof(started: StartedSandbox, deps: StagedSandboxRunDeps) {
-  const options = sandboxRowQueryOptions(
-    deps.auth,
-    deps.userId,
-    started.sandboxId,
-    true,
+function endsProbeWindow(row: SandboxSummary) {
+  return (
+    row.phase === "ready" ||
+    row.frozen ||
+    row.capacityWait ||
+    row.rateLimit ||
+    row.guestConfigured === false ||
+    settleVerdict(row)?.kind === "failure"
   );
+}
+
+/** The ordinary round owns its deadline. Probe only between rounds and
+ * let that same deadline win even if a single is still on the wire. */
+function watchProof({
+  started,
+  deps,
+  surfaceKey,
+  clientRequestId,
+}: SandboxSettlement) {
+  const { queryClient: client, auth, userId } = deps;
+  const { sandboxId, hostId } = started;
+  const { queryKey } = sandboxRowQueryOptions(auth, userId, sandboxId, true);
   let until: number | null = null;
-  let waiting: (() => void) | null = null;
-  const stop = deps.queryClient.getQueryCache().subscribe((event) => {
+  let timer: number | null = null;
+  let waiting: PromiseWithResolvers<RowTrigger> | null = null;
+  let sequence: number | null = null;
+  let progress: SandboxSingleRowAnswer | null = null;
+  let probing = false;
+
+  function clearTimer() {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  }
+  function schedule() {
+    clearTimer();
+    if (
+      !waiting ||
+      until === null ||
+      performance.now() + PROOF_POLL.interval > until ||
+      !isDocumentVisible()
+    )
+      return;
+    timer = window.setTimeout(() => void probe(), PROOF_POLL.interval);
+  }
+  async function probe() {
+    timer = null;
+    const round = waiting;
+    const current = () =>
+      waiting === round &&
+      isDocumentVisible() &&
+      stillCurrent(surfaceKey, clientRequestId);
+    if (!round || until === null || performance.now() > until || !current())
+      return;
+    if (probing || client.getQueryState(queryKey)?.fetchStatus === "fetching")
+      return;
+    probing = true;
+    const answer = await probeSandboxRow(
+      { client, auth, userId, sandboxId, hostId, current },
+      (sent) => {
+        sequence = sent;
+      },
+    );
+    probing = false;
+    if (!answer && waiting === round) {
+      until = 0;
+      clearTimer();
+    }
+  }
+  const off = client.getQueryCache().subscribe((event) => {
     if (
       event.type !== "updated" ||
       event.action.type !== "success" ||
-      !matchQuery({ queryKey: options.queryKey, exact: true }, event.query)
+      !matchQuery({ queryKey, exact: true }, event.query)
     )
       return;
-    const answer = deps.queryClient.getQueryData(options.queryKey);
+    const answer = client.getQueryData(queryKey);
     const row = proofRow(answer, started);
-    if (!row) return;
-    if (
-      row.phase === "ready" ||
-      row.frozen ||
-      row.capacityWait ||
-      row.rateLimit ||
-      row.guestConfigured === false ||
-      settleVerdict(row)?.kind === "failure"
-    ) {
+    if (!row || !answer) return;
+    if (endsProbeWindow(row)) {
       until = 0;
+      if (answer.sequence === sequence && waiting) {
+        progress = answer;
+        waiting.resolve("probe");
+      }
     } else if (
       until === null &&
       row.phase !== null &&
       ["proving", "attaching", "proxy-reachable"].includes(row.phase)
     ) {
-      until = deps.now() + PROOF_POLL.window;
-      waiting?.();
-    }
-  });
-  function pause(poll: () => Promise<void>): Promise<RowTrigger | void> {
-    waiting = null;
-    if (until === 0) return poll();
-    const due = Promise.withResolvers<RowTrigger | void>();
-    const schedule = () => {
-      if (
-        until === null ||
-        !isDocumentVisible() ||
-        deps.now() + PROOF_POLL.interval > until
-      )
-        return;
-      void deps.sleep(PROOF_POLL.interval).then(() => {
-        if (until !== null && isDocumentVisible() && deps.now() <= until)
-          due.resolve("probe");
-      });
-    };
-    if (until === null) {
-      waiting = schedule;
-      return Promise.race([poll(), due.promise]);
+      until = performance.now() + PROOF_POLL.window;
     }
     schedule();
-    return Promise.race([deps.sleep(POLL_INTERVAL_MS), due.promise]);
+  });
+  function reset() {
+    clearTimer();
+    waiting = null;
+    sequence = null;
+    progress = null;
   }
-  return { pause, stop };
+  return {
+    listen() {
+      if (until !== null && performance.now() >= until) return null;
+      waiting = Promise.withResolvers<RowTrigger>();
+      schedule();
+      return waiting.promise;
+    },
+    take(trigger: RowTrigger) {
+      const answer =
+        trigger === "probe" || trigger === "stamp" ? progress : null;
+      reset();
+      return answer &&
+        client.getQueryData(queryKey)?.sequence === answer.sequence
+        ? answer
+        : null;
+    },
+    stop() {
+      reset();
+      off();
+    },
+  };
 }
 
 /** A retained sandbox can be in a wake even when its original pick was New. */
@@ -2239,6 +2298,37 @@ function handOffReadySandbox(
   return "finished";
 }
 
+async function readOrdinaryRow(
+  { started, deps }: SandboxSettlement,
+  arrival: ArrivalWatch,
+) {
+  const options = sandboxRowQueryOptions(
+    deps.auth,
+    deps.userId,
+    started.sandboxId,
+    true,
+  );
+  const pending = deps.queryClient.fetchQuery({ ...options, staleTime: 0 });
+  const stop = followSandboxDispatch(
+    deps.queryClient,
+    options.queryKey,
+    arrival.dispatched,
+  );
+  // Invalidation can make this await adopt another dispatch. A revert can
+  // erase the outcome, so also keep the original start or join evidence.
+  try {
+    const answer = await pending;
+    if (answer && answer.sequence !== null) arrival.dispatched(answer.sequence);
+    return answer;
+  } catch (error) {
+    const sequence = sandboxListFailureSequence(error);
+    if (sequence !== null) arrival.dispatched(sequence);
+    return undefined;
+  } finally {
+    stop();
+  }
+}
+
 /**
  * Reads the sandbox's row, `null` when current evidence proves it absent,
  * or `undefined` when the evidence does not establish its state.
@@ -2251,34 +2341,9 @@ async function readRow(
   const { started, deps, surfaceKey } = input;
   const before = readStagedSandbox(surfaceKey);
   const { sandboxId } = started;
-  const options = sandboxRowQueryOptions(
-    deps.auth,
-    deps.userId,
-    sandboxId,
-    true,
-  );
-  arrival.beginRead();
-  const pending = deps.queryClient.fetchQuery({
-    ...options,
-    staleTime: 0,
-    meta: { ...options.meta, singleOnly: trigger === "probe" },
-  });
-  const stop = followSandboxDispatch(
-    deps.queryClient,
-    options.queryKey,
-    arrival.dispatched,
-  );
-  // Invalidation can make this await adopt a different dispatch. Count its
-  // outcome before selecting newer cache data. A revert can erase the outcome,
-  // so keep the dispatch evidence from starting or joining the original read.
-  const answer = await pending.catch((error: unknown) => {
-    const sequence = sandboxListFailureSequence(error);
-    if (sequence !== null) arrival.dispatched(sequence);
-    return undefined;
-  });
-  stop();
+  const probe = arrival.beginRead(trigger);
+  const answer = probe ?? (await readOrdinaryRow(input, arrival));
   if (answer === null || answer === undefined) return undefined;
-  if (answer.sequence !== null) arrival.dispatched(answer.sequence);
   const selected = selectNewestSandboxRowAnswer(
     sandboxId,
     answer,
@@ -2292,7 +2357,7 @@ async function readRow(
   if (
     row?.hostId === started.hostId &&
     setup.needsSetup(row) &&
-    started.newSend?.awake(row, trigger, selected.kind)
+    started.newSend?.awake(row, probe ? "probe" : trigger, selected.kind)
   ) {
     deps.directory.refreshAfterJoinedMiss(
       () =>

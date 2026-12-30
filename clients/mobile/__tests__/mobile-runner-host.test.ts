@@ -2587,6 +2587,17 @@ describe("MobileRunnerHost", () => {
     ]);
   });
 
+  it("labels a Send arrival on the phone directory request", async () => {
+    const { host } = await signedInOverRegistry([]);
+    const joined = vi.fn();
+    await host.listRegisteredHosts("access-token", { joined });
+    const [, init] = vi.mocked(fetch).mock.calls.at(-1) ?? [];
+    expect(new Headers(init?.headers).get("x-traycer-list-read")).toBe(
+      "registry-directory:ring",
+    );
+    expect(joined).not.toHaveBeenCalled();
+  });
+
   it("sends the list-read header for sandbox directory reads", async () => {
     const { host } = await signedInOverRegistry([]);
     await host.listSandboxes("access-token", "phone-directory:focus");

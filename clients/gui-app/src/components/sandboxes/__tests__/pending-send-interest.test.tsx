@@ -15,6 +15,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useHostBinding } from "@/lib/host";
 import { waitingSends } from "@/lib/host/send-interest";
+import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import { readStagedSandbox } from "@/stores/composer/staged-sandbox-store";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -185,4 +186,21 @@ it("listens during a waking handoff after the staged runner has left", async () 
   expect(mocks.listSandboxes).toHaveBeenCalledTimes(lists);
   mounted.unmount();
   expect(rings.getSnapshot()).toEqual([]);
+});
+
+it("drops the connected listener and dial demand while the window is hidden", async () => {
+  const session = vi
+    .spyOn(remote, "hasReadyRemoteSession")
+    .mockReturnValue(true);
+  onTestFinished(() => session.mockRestore());
+  const { client, wanted } = await mountWaitingSend();
+  const holds = ringHoldsFor(client);
+  expect(holds.getSnapshot()).toContain(SANDBOX_HOST);
+  onTestFinished(() => setDesktopWindowOnScreen(true));
+  act(() => setDesktopWindowOnScreen(false));
+  expect.soft(holds.getSnapshot()).not.toContain(SANDBOX_HOST);
+  expect(wanted()).toBe(false);
+  act(() => setDesktopWindowOnScreen(true));
+  expect(holds.getSnapshot()).toContain(SANDBOX_HOST);
+  expect(wanted()).toBe(true);
 });

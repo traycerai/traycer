@@ -1526,7 +1526,7 @@ export function registerAuthIpc(
       if (!session.verified || session.token !== bearerToken)
         return { kind: "network-error" };
       const pending = arrivals.get(session);
-      if (pending) return pending;
+      if (pending) return { ...(await pending), joined: true as const };
       const request = readWindowHosts(bearerToken, read);
       arrivals.set(session, request);
       try {

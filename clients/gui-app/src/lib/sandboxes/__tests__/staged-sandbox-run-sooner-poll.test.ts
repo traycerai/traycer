@@ -975,5 +975,157 @@ it("opens one proof window from a mounted answer and spaces requests from comple
   await vi.advanceTimersByTimeAsync(100);
   await mounted;
   await vi.advanceTimersByTimeAsync(10000);
-  expect(times).toEqual(Array.from({ length: 21 }, (_, i) => 500 * i));
+  // The mounted read runs at 0. Each ordinary round still starts 2 s
+  // after its predecessor settles. Only the probes wait 100 + 400 ms.
+  const ordinary = [2000, 4100, 6200, 8300];
+  expect(times).toEqual([
+    0,
+    500,
+    1000,
+    1500,
+    ...ordinary
+      .flatMap((at) => [0, 500, 1000, 1500, 2000].map((offset) => at + offset))
+      .filter((at) => at <= 10100),
+  ]);
+});
+
+const provingRow = () => row({ state: "creating", phase: "proving" });
+
+it.each([
+  ["ordinary", 2],
+  ["failed probe", 3],
+  ["unsupported", 1],
+] as const)(
+  "keeps the ordinary 2 s list fallback and cached row (%s)",
+  async (mode, singles) => {
+    const { base, getSandbox, asleep, run } = startRun({
+      answers: [mode === "ordinary" ? waitingRow() : provingRow()],
+    });
+    onTestFinished(holdHandoffOwner(surfaceKey, null, ownerGoneOnUnmount));
+    vi.spyOn(base.directory, "findById").mockReturnValue(DIALABLE);
+    const list = vi
+      .spyOn(base.auth, "listSandboxes")
+      .mockResolvedValue(listOf(confirmedRow()));
+    await asleep;
+    const key = sandboxRowQueryOptions(
+      base.auth,
+      null,
+      SANDBOX_ID,
+      true,
+    ).queryKey;
+    const cached = base.deps.queryClient.getQueryState(key);
+    expect(cached?.data?.row?.phase).toBe(
+      mode === "ordinary" ? null : "proving",
+    );
+    if (mode === "unsupported")
+      Object.defineProperty(base.auth, "getSandbox", {
+        value: undefined,
+        configurable: true,
+      });
+    getSandbox.mockRejectedValue(new Error("single unavailable"));
+    await vi.advanceTimersByTimeAsync(1999);
+    expect.soft(base.deps.queryClient.getQueryState(key)).toBe(cached);
+    expect
+      .soft(getSandbox)
+      .toHaveBeenCalledTimes(mode === "failed probe" ? 2 : 1);
+    expect(list).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stageOf().phase).toBe("handoff");
+    await run;
+    expect(getSandbox).toHaveBeenCalledTimes(singles);
+    expect(list).toHaveBeenCalledOnce();
+  },
+);
+
+it("ignores a late ready probe after the ordinary deadline and still answers a newer ring", async () => {
+  const { base, getSandbox, asleep, readSettings } = startRun({
+    answers: [provingRow()],
+  });
+  await asleep;
+  const held = Promise.withResolvers<void>();
+  const client = base.deps.queryClient;
+  const key = sandboxRowQueryOptions(
+    base.auth,
+    null,
+    SANDBOX_ID,
+    true,
+  ).queryKey;
+  getSandbox
+    .mockImplementationOnce(async () => {
+      await held.promise;
+      return { kind: "ok", sandbox: confirmedRow() };
+    })
+    .mockResolvedValue({ kind: "ok", sandbox: waitingRow() });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(getSandbox).toHaveBeenCalledTimes(3);
+  const newer = client.getQueryState(key);
+  expect(newer?.data?.row?.phase).toBeNull();
+  held.resolve();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(client.getQueryState(key)).toBe(newer);
+  expect(readSettings).not.toHaveBeenCalled();
+  expect(setup.setupFor(NEW_HOST_ID)?.stamp).toBeFalsy();
+  expect(getSandbox).toHaveBeenCalledTimes(3);
+  ringCloudRecoveryHolds(client, NEW_HOST_ID);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(getSandbox).toHaveBeenCalledTimes(4);
+});
+
+it("lets a mounted ordinary reader fall back during a held probe", async () => {
+  const { base, getSandbox, asleep } = startRun({ answers: [provingRow()] });
+  await asleep;
+  const held = Promise.withResolvers<void>();
+  const list = vi
+    .spyOn(base.auth, "listSandboxes")
+    .mockResolvedValue(listOf(waitingRow()));
+  getSandbox
+    .mockImplementationOnce(async () => {
+      await held.promise;
+      return { kind: "ok", sandbox: confirmedRow() };
+    })
+    .mockRejectedValue(new Error("ordinary single failed"));
+  await vi.advanceTimersByTimeAsync(401);
+  const opts = sandboxRowQueryOptions(base.auth, null, SANDBOX_ID, true);
+  const ordinary = base.deps.queryClient.fetchQuery({ ...opts, staleTime: 0 });
+  held.resolve();
+  expect((await ordinary)?.kind).toBe("list");
+  expect(list).toHaveBeenCalledOnce();
+});
+
+it("does not extend the ten-second window when wall time goes backwards", async () => {
+  const { getSandbox, asleep } = startRun({ answers: [provingRow()] });
+  await asleep;
+  getSandbox.mockResolvedValue({ kind: "ok", sandbox: provingRow() });
+  await vi.advanceTimersByTimeAsync(1000);
+  vi.setSystemTime(Date.now() - 5000);
+  await vi.advanceTimersByTimeAsync(9000);
+  const reads = getSandbox.mock.calls.length;
+  expect(reads).toBeLessThanOrEqual(31);
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(getSandbox).toHaveBeenCalledTimes(reads);
+});
+
+it("does not open a proof window for the same id on a different host", async () => {
+  const { getSandbox, asleep } = startRun({
+    answers: [{ ...provingRow(), hostId: "other-host" }],
+  });
+  await asleep;
+  await vi.advanceTimersByTimeAsync(1999);
+  expect(getSandbox).toHaveBeenCalledOnce();
+});
+
+it("preserves the applying pause after the proof window expires", async () => {
+  const { getSandbox, asleep } = startRun({ answers: [provingRow()] });
+  await asleep;
+  getSandbox.mockResolvedValue({ kind: "ok", sandbox: provingRow() });
+  await vi.advanceTimersByTimeAsync(10000);
+  getSandbox.mockResolvedValue({
+    kind: "ok",
+    sandbox: row({ state: "awake", phase: "attaching", guestConfigured: true }),
+  });
+  await vi.advanceTimersByTimeAsync(2000);
+  const reads = getSandbox.mock.calls.length;
+  expect(stageOf().step).toBe("applying");
+  await vi.advanceTimersByTimeAsync(250);
+  expect(getSandbox).toHaveBeenCalledTimes(reads + 1);
 });

@@ -97,6 +97,7 @@ import {
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
+import { isSandboxWaitingToStart } from "@/lib/sandboxes/sandbox-host-away";
 import { readHostOwner } from "@/lib/host/host-owner";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { readFileBytes } from "@/lib/composer/file-attachment-upload";
@@ -2288,11 +2289,26 @@ function canSendFromBox(
   return sent ? !held && contentIsSubmittable(content) : canSendOpening;
 }
 
-function useDraftSendInterest(draft: ChatDraft, activeHostId: string) {
+function draftSendInterest(
+  draft: ChatDraft,
+  hostId: string,
+  sendingTo: string | null,
+) {
+  return sendingTo === hostId ? (
+    <DraftSendInterest draft={draft} hostId={hostId} />
+  ) : null;
+}
+
+function DraftSendInterest({
+  draft,
+  hostId,
+}: {
+  readonly draft: ChatDraft;
+  readonly hostId: string;
+}) {
   const { userId, epicId } = draft;
-  const [sendingTo, setSendingTo] = useState<string | null>(null);
   useSendInterest({
-    hostId: sendingTo === activeHostId ? sendingTo : null,
+    hostId,
     userId,
     sendId: draft.id,
     observation: "eligible",
@@ -2300,11 +2316,11 @@ function useDraftSendInterest(draft: ChatDraft, activeHostId: string) {
   usePendingTaskStatus({
     epicId,
     userId,
-    hostId: sendingTo === activeHostId ? sendingTo : null,
+    hostId,
     waiting: draft.files.length > 0 && draft.submission === null,
     admission: null,
   });
-  return setSendingTo;
+  return null;
 }
 
 function DraftEditor(props: {
@@ -2347,7 +2363,7 @@ function DraftEditor(props: {
   const steerFollowUps = useDraftSteering(sentTo, draft.chatId);
   const slot = useWriteSlot<"send">();
   const pending = slot.holder !== null;
-  const setSendingTo = useDraftSendInterest(draft, activeHostId);
+  const [sendingTo, setSendingTo] = useState<string | null>(null);
   useFollowNewBotHost({
     draft,
     content: local.content,
@@ -2753,20 +2769,27 @@ function DraftEditor(props: {
           : "Couldn't confirm the send. Try again.",
       );
     let held = false;
+    let following = false;
     void withChatLock(draft.id, { ifAvailable: true }, async (granted) => {
       held = granted;
       if (!held) {
         setProblem("This draft is already being sent.");
         return;
       }
-      if (currentTarget(activeHostId)) setSendingTo(activeHostId);
+      if (
+        isSandboxWaitingToStart(activeHostId) &&
+        currentTarget(activeHostId)
+      ) {
+        following = true;
+        setSendingTo(activeHostId);
+      }
       await submitDraft().catch(sendFailed);
       if (preparing !== null)
         await restoreUnsentDraft(preparing).catch(saveFailed);
     })
       .catch(sendFailed)
       .finally(() => {
-        setSendingTo(null);
+        if (following) setSendingTo(null);
         started?.close();
         if (held && preparing === null) settleSentDraft(draft, saveFailed);
         else returnSentText(draft.id);
@@ -2958,6 +2981,7 @@ function DraftEditor(props: {
     <DraftBoxScope hostId={activeHostId} newBot={rule !== null}>
       {frame}
       {sentDraftAdoption(draft, paste.isIngestingImages, sendingFollowUps)}
+      {draftSendInterest(draft, activeHostId, sendingTo)}
     </DraftBoxScope>
   );
 }

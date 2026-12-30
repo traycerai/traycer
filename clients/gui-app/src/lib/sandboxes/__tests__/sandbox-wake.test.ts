@@ -1302,6 +1302,79 @@ describe("startSandboxWake joins only a wake that can still answer for it", () =
     },
   );
 
+  it.each(["another host", "newer list", "joined other host"])(
+    "ignores the ring answer for %s",
+    async (source) => {
+      signInForWakeTerms();
+      const binding = createFakeSandboxBinding();
+      mocks.binding = binding;
+      const waking: SandboxSummary = {
+        ...resting,
+        state: "resuming",
+        wakeOperationId: OPERATION_B,
+      };
+      scriptRows(binding, [
+        waking,
+        { ...awakeB, wakeOperationId: OPERATION_A },
+      ]);
+      vi.spyOn(remote, "hasReadyRemoteSession").mockReturnValue(true);
+      const pending = deferred<void>();
+      binding.auth.getSandbox.mockImplementation(async () => {
+        await pending.promise;
+        return {
+          kind: "ok",
+          sandbox:
+            source !== "newer list" ? { ...awakeB, hostId: "another" } : awakeB,
+        };
+      });
+      const wake = startSandboxWake(
+        queryClient,
+        liveBinding(),
+        HOST_ID,
+        "send",
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      ringCloudRecoveryHolds(queryClient, HOST_ID);
+      const joined =
+        source === "joined other host"
+          ? queryClient.fetchQuery(
+              sandboxRowQueryOptions(
+                liveBinding().auth,
+                WAKE_TERMS_VIEWER,
+                resting.id,
+                true,
+              ),
+            )
+          : null;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(binding.auth.getSandbox).toHaveBeenCalledOnce();
+      if (source === "newer list") {
+        await queryClient.fetchQuery({
+          ...sandboxListQueryOptions(
+            liveBinding().auth,
+            WAKE_TERMS_VIEWER,
+            true,
+          ),
+          staleTime: 0,
+        });
+      }
+      pending.resolve();
+      await vi.advanceTimersByTimeAsync(1800);
+      expect(await wake).toEqual({
+        kind: "failed",
+        detail: "another operation replaced the sandbox wake",
+      });
+      const key = sandboxRowQueryOptions(
+        liveBinding().auth,
+        WAKE_TERMS_VIEWER,
+        resting.id,
+        true,
+      ).queryKey;
+      if (joined) expect((await joined)?.row?.hostId).toBe("another");
+      else expect(queryClient.getQueryData(key)).toBeUndefined();
+    },
+  );
+
   it("joins the older single, then observes one fresh row without spending a list or accepting a replaced operation", async () => {
     signInForWakeTerms();
     const binding = createFakeSandboxBinding();

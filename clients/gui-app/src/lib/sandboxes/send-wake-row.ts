@@ -2,6 +2,8 @@ import type { QueryClient } from "@tanstack/react-query";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import {
   followSandboxDispatch,
+  isLatestSandboxRow,
+  probeSandboxRow,
   sandboxListReadBoundary,
   sandboxRowQueryOptions,
 } from "@/hooks/sandboxes/use-sandbox-list-query";
@@ -30,35 +32,47 @@ export function watchSendWakeRow(input: {
     if (boundary !== null && sequence > boundary) boundary = null;
   };
 
+  const target = {
+    client,
+    auth,
+    userId,
+    sandboxId: row.id,
+    hostId: row.hostId,
+    current: active,
+  };
+  async function readAfterRing(observe: (sequence: number) => void) {
+    if (client.getQueryState(options.queryKey)?.fetchStatus !== "fetching") {
+      return probeSandboxRow(target, observe);
+    }
+    const pending = client.fetchQuery({ ...options, staleTime: 0 });
+    const stop = followSandboxDispatch(client, options.queryKey, observe);
+    try {
+      return await pending;
+    } finally {
+      stop();
+    }
+  }
+
   async function read(): Promise<void> {
     // Coalesce frames in this turn. A later frame during the request can
     // still require a trailing read if this one doesn't settle the wake.
     await Promise.resolve();
     while (boundary !== null && active()) {
       const before = boundary;
-      const pending = client.fetchQuery({
-        ...options,
-        staleTime: 0,
-        meta: { ...options.meta, singleOnly: true },
-      });
       const joined = { older: false };
-      const stop = followSandboxDispatch(
-        client,
-        options.queryKey,
-        (sequence) => {
-          joined.older = sequence <= before;
-          dispatched(sequence);
-        },
-      );
-      const answer = await pending.catch(() => null);
-      stop();
+      const observe = (sequence: number) => {
+        joined.older = sequence <= before;
+        dispatched(sequence);
+      };
+      const answer = await readAfterRing(observe).catch(() => null);
       if (!active()) break;
       if (answer && answer.sequence !== null) dispatched(answer.sequence);
       if (
         answer?.kind === "row" &&
         answer.sequence !== null &&
         answer.sequence > before &&
-        answer.row?.hostId === row.hostId
+        answer.row?.hostId === row.hostId &&
+        isLatestSandboxRow(target, answer)
       ) {
         offer(answer.row);
       }
