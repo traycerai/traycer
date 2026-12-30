@@ -9,6 +9,7 @@ import { expect, it, vi } from "vitest";
 import { mockRemoteHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { configurationMcpServersKey } from "@/hooks/environment/team/use-mcp-servers";
 import { withRouter } from "@/__tests__/connector-router";
+import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
 import { listActivity } from "@/lib/list-reads";
 import { providersNativeQueryKeys } from "@/lib/query-keys/providers-native-query-keys";
 import {
@@ -340,8 +341,11 @@ function capturePolls() {
   const original = intervals.startVisibleInterval;
   vi.spyOn(intervals, "startVisibleInterval").mockImplementation((options) => {
     if (options.intervalMs !== 800) return original(options);
+    // Drive ticks explicitly, keeping the real catch-up on show.
+    const stop = original({ ...options, intervalMs: 60_000 });
     ticks.add(options.tick);
     return () => {
+      stop();
       ticks.delete(options.tick);
     };
   });
@@ -447,6 +451,85 @@ function coldCommand() {
   };
   return { command, cold, ready };
 }
+
+it.each(["codex", "antigravity"])(
+  "starts native %s discovery from Tools when the provider catalog fails",
+  async (provider) => {
+    negotiateMethods(methods);
+    const { command, cold, ready } = coldCommand();
+    const ticks = capturePolls();
+    const hostServers: ProviderMcpServer[] = [{ ...cold, discoveryId: "cmd" }];
+    const item = {
+      key: "docs",
+      revision: 1,
+      toolToggles: {},
+      offFor: offFor(
+        ORDERED_PROVIDERS.map((p) => p.providerId).filter(
+          (id) => id !== provider,
+        ),
+      ),
+    };
+    const requests = handlers({
+      servers: () => [{ ...command, item }],
+      hostServers,
+    });
+    const list = requests["providers.list"];
+    if (!list) throw new Error("missing list");
+    const reads: string[] = [];
+    const harness = mountSignedInTeamPage(poolSource("editor"), {
+      ...requests,
+      "providers.list": (request) => {
+        const native = request.native;
+        if (!native) throw new Error("catalog unavailable");
+        reads.push(native.kind);
+        if (native.kind !== "mcp" && native.kind !== "mcpDiscover")
+          throw new Error("unexpected action");
+        if (native.providerId !== provider)
+          throw new Error("unexpected provider");
+        if (provider === "antigravity") {
+          if (native.account !== null)
+            throw new Error("expected accountless read");
+          if (native.kind === "mcpDiscover" && native.forceRefresh)
+            hostServers[0] = { ...ready, discoveryId: "cmd" };
+        } else if (
+          native.kind === "mcp" &&
+          !("account" in native) &&
+          hostServers[0].status === "config_only"
+        ) {
+          hostServers[0] = { ...cold, discoveryPending: true };
+        }
+        return list(request);
+      },
+    });
+    render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+    await settled(harness);
+    expect(reads).toEqual([]);
+    await press("docs", "Tools");
+    await settled(harness);
+    if (provider === "codex") {
+      expect(reads).toEqual(["mcp"]);
+      expect(screen.getByText("Connecting…")).toBeTruthy();
+      hostServers[0] = ready;
+      act(() => {
+        for (const tick of [...ticks]) tick();
+      });
+    }
+    expect(await screen.findByText("Fetch")).toBeTruthy();
+    expect(reads).toEqual(
+      provider === "codex" ? ["mcp", "mcp"] : ["mcp", "mcpDiscover", "mcp"],
+    );
+    if (provider === "antigravity") {
+      await setupConnectorUser().click(
+        screen.getByRole("button", { name: "Close" }),
+      );
+      await press("docs", "Tools");
+      expect(await screen.findByText("Fetch")).toBeTruthy();
+      await settled(harness);
+      expect(reads.filter((kind) => kind === "mcpDiscover")).toHaveLength(1);
+    }
+    expect(ticks.size).toBe(0);
+  },
+);
 
 async function openColdCommand(start: "cold" | "failed" | "running") {
   negotiateMethods(methods);
@@ -709,7 +792,7 @@ it("observes a queued 35 s discovery after the older command takes 40 s", async 
   expect(ticks.size).toBe(0);
 });
 
-it.each(["Try again", "provider event", "show"])(
+it.each(["third tick", "Try again", "provider event", "show"])(
   "resumes the same pending listing after two failed reads and %s",
   async (via) => {
     const {
@@ -727,8 +810,16 @@ it.each(["Try again", "provider event", "show"])(
     await pollAt(31);
     await screen.findByRole("button", { name: "Try again" });
     await pollAt(32);
-    await waitFor(() => expect(ticks.size).toBe(0));
     expect(recovery.reads).toBe(2);
+    if (via === "third tick") {
+      hostServers[0] = ready;
+      await pollAt(33);
+      expect(recovery.reads).toBe(3);
+      expect(await screen.findByText("Fetch")).toBeTruthy();
+      expect(discoverServer).toHaveBeenCalledOnce();
+      expect(ticks.size).toBe(0);
+      return;
+    }
     clock.mockReturnValue(arrival + 35_000);
     if (via === "show") {
       setDesktopWindowOnScreen(false);
