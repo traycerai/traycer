@@ -662,6 +662,7 @@ import {
   useShownChatSession,
 } from "@/hooks/chats/use-shown-chat-session";
 import {
+  useReachedBeforeOpening,
   useSandboxArrival,
   type SandboxArrival,
 } from "@/hooks/sandboxes/use-sandbox-arrival";
@@ -1409,6 +1410,28 @@ function computerAway(
   );
 }
 
+/**
+ * The arrival a chat says it waits for. A dropped chat is read from the cloud,
+ * so nothing arrives for it. One opened over the session waits for its sandbox
+ * only once refused for now, and until the cloud's copy leaves the tile: its
+ * message box may hold a word being composed.
+ */
+function useShownArrival(
+  tile: {
+    readonly arrival: SandboxArrival;
+    readonly reachedBeforeOpening: boolean;
+  },
+  opensForDropped: boolean,
+  arriving: boolean,
+  handle: ChatSessionStoreHandle | null,
+): SandboxArrival {
+  const [refused, setRefused] = useState(arriving);
+  const waits = arriving || (refused && handle?.servingHostId === POOL_HOST_ID);
+  if (waits !== refused) setRefused(waits);
+  if (opensForDropped) return null;
+  return tile.reachedBeforeOpening && !waits ? null : tile.arrival;
+}
+
 function useChatTileTranscript(
   node: EpicNodeRef,
   servingKey: ChatServingKey,
@@ -1417,6 +1440,7 @@ function useChatTileTranscript(
     readonly parked: boolean;
     readonly composing: boolean;
     readonly arrival: SandboxArrival;
+    readonly reachedBeforeOpening: boolean;
   },
 ) {
   const { hostId, chatId } = servingKey;
@@ -1496,6 +1520,7 @@ function useChatTileTranscript(
     cannotOpen,
     handle,
   });
+  const shownArrival = useShownArrival(tile, opensForDropped, arriving, handle);
   const streamEvidence = useChatTileStreamEvidence(handle, servingKey);
   const retryLiveAcquisition = useCallback(
     (beginWait: () => void) => {
@@ -1529,6 +1554,7 @@ function useChatTileTranscript(
       hostRefuses: hostRefuses && !arriving,
     },
     hostCannotOpen: cannotOpen,
+    shownArrival,
     ownerRead,
     ...streamEvidence,
   };
@@ -2322,6 +2348,7 @@ function LiveChatTile(props: ChatTileProps) {
     };
   }, [node.instanceId, composition.composing]);
   const arrival = useSandboxArrival(tabHostId);
+  const reachedBeforeOpening = useReachedBeforeOpening(tabHostId);
   const {
     handle,
     snapshotLoaded,
@@ -2337,6 +2364,7 @@ function LiveChatTile(props: ChatTileProps) {
     ownerHandle,
     eviction,
     hostCannotOpen,
+    shownArrival,
     ownerRead,
     identityMismatch,
     hostLetsAct,
@@ -2348,6 +2376,7 @@ function LiveChatTile(props: ChatTileProps) {
     parked,
     composing: useComposedWordHolds(composition.composing),
     arrival,
+    reachedBeforeOpening,
   });
   const unrecordedChat = useUnrecordedChat({
     epicId,
@@ -2400,8 +2429,7 @@ function LiveChatTile(props: ChatTileProps) {
     node,
     handle,
     snapshotLoaded,
-    // A dropped chat is read from the cloud, so nothing arrives for it.
-    arrival: eviction.served ? null : arrival,
+    arrival: shownArrival,
     hostCannotOpen,
     ownerRead,
     tabHostId,
@@ -6212,7 +6240,13 @@ function useStartSideChatFromComposer(tile: {
         startAsleepSandbox();
         return false;
       }
-      const side = sideConversationOf(epicId, chatId, hostId);
+      const sourceOwnerUserId = chat?.userId ?? null;
+      const side = sideConversationOf(
+        epicId,
+        chatId,
+        hostId,
+        sourceOwnerUserId,
+      );
       if (side.kind === "refused") {
         toast.error(side.message);
         return false;
@@ -6231,7 +6265,7 @@ function useStartSideChatFromComposer(tile: {
         userId: profile.userId,
         sourceChatId: chatId,
         sourceChatTitle: chat?.title ?? "",
-        sourceOwnerUserId: chat?.userId ?? null,
+        sourceOwnerUserId,
         command: input.command,
         browserAnnotations: input.browserAnnotations,
         content: input.content,

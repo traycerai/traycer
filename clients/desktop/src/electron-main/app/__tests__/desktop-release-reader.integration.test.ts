@@ -179,7 +179,7 @@ afterEach(async ({ task }) => {
   vi.doUnmock("../../../config");
 });
 
-describe("desktop release reader against electron-updater 6.8.9", () => {
+describe("desktop release reader against electron-updater 6.8.12", () => {
   async function prepareInstaller(
     multiple: boolean,
     status: FixtureState["lastRangeStatus"],
