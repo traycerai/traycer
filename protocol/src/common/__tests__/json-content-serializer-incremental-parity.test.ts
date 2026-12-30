@@ -91,8 +91,8 @@ const ESCAPE_DIGESTS = {
   paragraph: "828f6537914232d516dd0f367c53dbbcba93efb546a6c8576eb294c0693d3535",
   "paragraph with bold text behind it":
     "cb8b408b9c899df19d96155393ef862f004e30915f76c7d73af33ab71a640300",
-  // Link labels also escape the opening parenthesis of a nested destination.
-  link: "2a365303457a35418094afa14ddc8f38deff2ab4c4915cb716593610f5f17029",
+  // Link labels also escape each opening parenthesis directly after a closing bracket.
+  link: "3d52b3bb300ebafe6a9377501c7b3da6bfea46d96aa846461afa64a3d1f686ed",
   code: "f8251f2f8ab4d0b819001b29fde54a7dab647edd9d0de7d27809bb260f30a7c8",
   heading: "36a2c05aced22337024ff4eb7506274b10eaccebfcc2040f67e3e940fc086dbf",
   "list item":
