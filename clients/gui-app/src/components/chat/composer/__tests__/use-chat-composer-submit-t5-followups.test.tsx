@@ -655,35 +655,33 @@ describe("R4 (3, drive-red): cancelling the steer dialog cancels its re-inline c
 describe("R4 (4): repeated confirmation is single-flighted", () => {
   it("starts exactly one read and sends exactly once", async () => {
     const taskId = "chat-r4-4-double-confirm";
-    let release: (() => void) | null = null;
-    resolveMocks.resolveDraftImageBytes.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          release = () => resolve(new Uint8Array([1, 2, 3, 4]));
-        }),
-    );
-    setHostHeldImageHashes(taskId, null, [HASH_A]);
+    const read = Promise.withResolvers<Uint8Array>();
+    const hash = await seedConfirmedHash();
+    resolveMocks.resolveDraftImageBytes.mockReturnValue(read.promise);
+    let bridgeSupported = true;
     const editor = mutableFakeEditor(
-      docWith(paragraph("hello"), hashOnlyImageNode(HASH_A)),
+      docWith(paragraph("hello"), hashOnlyImageNode(hash)),
     );
     const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
     const { result } = mountSteerConflict({
       taskId,
       editor: editor.handle,
       onSubmitMessage: submit,
+      bridgeSupported: () => bridgeSupported,
     });
 
     openSteerConflict(result);
-
+    bridgeSupported = false;
     act(() => {
       result.current.steerConflict.onRestart();
       result.current.steerConflict.onRestart();
     });
     expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalledTimes(1);
+    expect(submit).not.toHaveBeenCalled();
 
     await act(async () => {
-      release?.();
-      await Promise.resolve();
+      read.resolve(new Uint8Array([1, 2, 3, 4]));
+      await read.promise;
     });
     await waitFor(() => {
       expect(submit).toHaveBeenCalledTimes(1);

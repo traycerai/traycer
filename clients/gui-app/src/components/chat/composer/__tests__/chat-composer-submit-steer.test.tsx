@@ -16,6 +16,8 @@ import {
   type ChatComposerSubmitResult,
 } from "../use-chat-composer-submit";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import { toast } from "sonner";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { appLogger } from "@/lib/logger";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import type { Attachment } from "@/lib/composer/types";
@@ -298,38 +300,72 @@ describe("useChatComposerSubmit steer drift gate", () => {
     expect(result.current.steerConflict.open).toBe(false);
   });
 
-  it("keeps a newer draft from another window when confirming an old steering question", () => {
-    installBrowserDraftOwner("user-1");
-    const address = epic1Chat("task-steer-1");
-    const draft = useComposerDraftStore.getState();
-    draft.setSnapshot(address, DIRTY, null);
-    const editor = editorHandle(DIRTY);
-    const clear = vi.spyOn(editor, "clear");
-    const onSubmitMessage = vi.fn(acceptSubmit);
-    const { result } = mountSubmit({
-      activeTurn: MATCHING_TURN,
-      onSubmitMessage,
-      modelSlug: "claude-opus",
-      permission: null,
-      editorRef: { current: editor },
-      steerCapable: true,
-      steerProtocolSupported: null,
-    });
+  it.each([
+    { change: "new revision", answer: "Restart" },
+    { change: "same revision", answer: "Restart" },
+    { change: "pending projection", answer: "Wait" },
+    { change: "new identity", answer: "Restart" },
+  ])(
+    "quietly keeps a replacement draft on $answer ($change)",
+    ({ change, answer }) => {
+      const notice = vi.spyOn(toast, "info").mockReturnValue("notice");
+      installBrowserDraftOwner("user-1");
+      const address = epic1Chat("task-steer-1");
+      const draft = useComposerDraftStore.getState();
+      draft.setSnapshot(address, DIRTY, null);
+      const editor = editorHandle(DIRTY);
+      const clear = vi.spyOn(editor, "clear");
+      const onSubmitMessage = vi.fn(acceptSubmit);
+      const { result } = mountSubmit({
+        activeTurn: MATCHING_TURN,
+        onSubmitMessage,
+        modelSlug: "claude-opus",
+        permission: null,
+        editorRef: { current: editor },
+        settingsEndTurn: answer === "Wait",
+        steerCapable: true,
+        steerProtocolSupported: null,
+      });
 
-    act(() => result.current.submitDraft("mod-enter"));
-    expect(result.current.steerConflict.open).toBe(true);
-    const newer = textDocument("keep this instead");
-    act(() => {
-      draft.setSnapshot(address, newer, null);
-      vi.spyOn(editor, "getJSON").mockReturnValue(newer);
-    });
-    act(() => result.current.steerConflict.onRestart());
+      act(() => result.current.submitDraft("mod-enter"));
+      expect(result.current.steerConflict.open).toBe(true);
+      const staged = readComposerDraftSnapshot(address);
+      const newer =
+        change === "new identity" ? DIRTY : textDocument("keep this instead");
+      act(() => {
+        if (change === "new revision") {
+          draft.setSnapshot(address, newer, null);
+        } else {
+          // A desktop projection can carry another writer's edit at the same revision.
+          useComposerDraftStore.setState({
+            drafts: {
+              [chatDraftKey(address)]: {
+                ...staged,
+                draftId:
+                  change === "new identity" ? "another-draft" : staged.draftId,
+                content: newer,
+              },
+            },
+          });
+        }
+        if (change !== "pending projection") {
+          vi.spyOn(editor, "getJSON").mockReturnValue(newer);
+        }
+      });
+      const confirm =
+        answer === "Wait"
+          ? result.current.steerConflict.onWait
+          : result.current.steerConflict.onRestart;
+      if (confirm === null) throw new Error("Expected a steering choice");
+      act(confirm);
 
-    expect(onSubmitMessage).not.toHaveBeenCalled();
-    expect(result.current.steerConflict.open).toBe(false);
-    expect(clear).not.toHaveBeenCalled();
-    expect(readComposerDraftSnapshot(address).content).toEqual(newer);
-  });
+      expect(onSubmitMessage).not.toHaveBeenCalled();
+      expect(result.current.steerConflict.open).toBe(false);
+      expect(clear).not.toHaveBeenCalled();
+      expect(readComposerDraftSnapshot(address).content).toEqual(newer);
+      expect(notice).not.toHaveBeenCalled();
+    },
+  );
 
   it("dismisses the staged conflict without sending when the dialog closes", () => {
     const onSubmitMessage = vi.fn(acceptSubmit);
@@ -727,7 +763,8 @@ describe("useChatComposerSubmit steer drift gate", () => {
     expect(mount.result.current.steerConflict.open).toBe(false);
   });
 
-  it("logs the refusal when the confirm is dismissed because sending became disabled", () => {
+  it("reports the refusal when the confirm is dismissed because sending became disabled", () => {
+    const notice = vi.spyOn(toast, "info").mockReturnValue("notice");
     const info = vi.spyOn(appLogger, "info");
     const onSubmitMessage = vi.fn(acceptSubmit);
     const base: MountSubmitInput = {
@@ -757,6 +794,7 @@ describe("useChatComposerSubmit steer drift gate", () => {
     });
 
     expect(onSubmitMessage).not.toHaveBeenCalled();
+    expect(notice).toHaveBeenCalledOnce();
     expect(info).toHaveBeenCalledWith(
       "[composer] submit refused: send disabled",
       {
