@@ -62,7 +62,6 @@ const NEEDS_YOU_ASK: Readonly<Record<NeedsYouReason, string>> = {
   sign_in: "sign in again",
   access_ended: "reconnect a service",
   permissions: "allow new permissions",
-  removed: "add it again",
   approved: "finish adding it",
   turned_down: "request turned down",
 };

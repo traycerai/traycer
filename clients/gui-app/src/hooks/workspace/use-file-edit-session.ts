@@ -287,18 +287,22 @@ export function useFileEditSession(props: {
     };
     await runtime.resolveKeepMine(disk);
   }, []);
+  const conflictRevision =
+    state?.status === "conflict" ? state.contentRevision : null;
   const resolveUseDisk = useCallback(
     async (diskContent: string) => {
-      const runtime = attachmentRef.current?.runtime;
-      if (runtime === undefined) return;
-      const disk: FileEditDiskSnapshot = {
-        content: diskContent,
-        revision: await fileContentRevision(diskContent),
-      };
-      runtime.resolveUseDisk(disk);
-      runtime.releaseOwnership(props.surfaceId);
+      if (activeAttachment === null || conflictRevision === null) return;
+      const { runtime } = activeAttachment;
+      const revision = await fileContentRevision(diskContent);
+      // A pending read can outlive the draft the person chose to discard.
+      if (
+        attachmentRef.current !== activeAttachment ||
+        runtime.store.getState().contentRevision !== conflictRevision
+      )
+        return;
+      runtime.resolveUseDisk({ content: diskContent, revision });
     },
-    [props.surfaceId],
+    [activeAttachment, conflictRevision],
   );
   const reportConflictResolutionError = useCallback((error: string): void => {
     attachmentRef.current?.runtime.setConflictResolutionError(error);
