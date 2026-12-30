@@ -607,13 +607,14 @@ describe("mounted manifest timeline", () => {
   });
 
   it.each([false, true])(
-    "keeps one history entry per place across 300 reconnects with isFinal=%s",
+    "bounds history across 300 reconnects with isFinal=%s",
     (isFinal) => {
       let window = frame(
         [group("anchor", [["anchor", 2]])],
         ["a", "b", "anchor"],
       );
-      let gaps = publishedRowGaps(window, null);
+      const base = publishedRowGaps(window, null);
+      let gaps = base;
       for (let epoch = 1; epoch <= 300; epoch++) {
         const id = "replacement-" + epoch;
         window = applySkeletonChunk(rebuildAtEpoch(window, 3, epoch), {
@@ -632,34 +633,139 @@ describe("mounted manifest timeline", () => {
         gaps = publishedRowGaps(window, gaps);
         expect(window.invalidated).toBe(false);
         expect(window.skeletonComplete).toBe(isFinal);
-        expect(gaps?.history).toEqual(
-          new Map([
-            [id, 0],
-            ["b", 1],
-            ["anchor", 2],
-          ]),
-        );
+        if (!isFinal) {
+          expect(gaps?.history).toBe(base?.history);
+          expect(gaps?.working).toEqual(new Map([[id, 0]]));
+        } else {
+          expect(gaps?.history.size).toBe(3);
+          expect(gaps?.history.get(id)).toBe(0);
+          expect(gaps?.working).toBeNull();
+        }
       }
+      if (!isFinal) {
+        window = applySkeletonChunk(window, {
+          epoch: 300,
+          recordIndexRevision: 300,
+          fromOrdinal: 1,
+          isFinal: true,
+          entries: ["b", "anchor"].map(skeletonEntry),
+        });
+        gaps = publishedRowGaps(window, gaps);
+      }
+      expect(gaps?.history).toEqual(
+        new Map([
+          ["replacement-300", 0],
+          ["b", 1],
+          ["anchor", 2],
+        ]),
+      );
+      expect(gaps?.working).toBeNull();
     },
   );
 
-  it("keeps moved IDs and drops out-of-range positions in a shorter partial index", () => {
-    const start = frame([], ["old", "moved", "tail", "gone"]);
+  it.each([1, 2, 3])(
+    "keeps both cold placeholders when the index swaps them across cut %i",
+    (cut) => {
+      const start = frame([group("d", [["d", 3]])], ["a", "b", "c", "d"]);
+      const ids = ["b", "a", "c", "d"];
+      const before = publishedRowGaps(start, null);
+      const partial = applySkeletonChunk(rebuild(start, 4), {
+        epoch: 1,
+        recordIndexRevision: 1,
+        fromOrdinal: 0,
+        isFinal: false,
+        entries: ids.slice(0, cut).map(skeletonEntry),
+      });
+      const during = publishedRowGaps(partial, before);
+      const complete = applySkeletonChunk(partial, {
+        epoch: 1,
+        recordIndexRevision: 1,
+        fromOrdinal: cut,
+        isFinal: true,
+        entries: ids.slice(cut).map(skeletonEntry),
+      });
+      const last = publishedRowGaps(complete, during);
+      expect(draw(complete, [model("d")], last).map((row) => row.key)).toEqual(
+        ids,
+      );
+      expect(during?.history).toBe(before?.history);
+      expect(last?.waiting.size).toBe(0);
+      expect(last?.working).toBeNull();
+    },
+  );
+
+  it("drops a temporary refusal on a new stream or epoch and keeps it through completion on the same stream", () => {
+    const start = frame([a], ["a"]);
     const partial = applySkeletonChunk(rebuild(start, 3), {
       epoch: 1,
       recordIndexRevision: 1,
       fromOrdinal: 0,
       isFinal: false,
-      entries: ["moved", "old"].map(skeletonEntry),
+      entries: ["a", "new"].map(skeletonEntry),
     });
-    const gaps = publishedRowGaps(partial, publishedRowGaps(start, null));
-    expect(gaps?.history).toEqual(
-      new Map([
-        ["moved", 0],
-        ["old", 1],
-        ["tail", 2],
-      ]),
+    const denied = publishedRowGaps(
+      { ...partial, unavailableRowIds: ["new"], unavailableRowOrdinals: [1] },
+      publishedRowGaps(start, null),
     );
+    const same = publishedRowGaps(partial, denied);
+    expect(same?.waiting.has(1)).toBe(false);
+    for (const restarted of [
+      rebuild(partial, 3),
+      rebuildAtEpoch(partial, 3, 2),
+    ]) {
+      const fresh = applySkeletonChunk(restarted, {
+        epoch: restarted.epoch,
+        recordIndexRevision: restarted.epoch,
+        fromOrdinal: 0,
+        isFinal: false,
+        entries: ["a", "new"].map(skeletonEntry),
+      });
+      expect(publishedRowGaps(fresh, same)?.waiting.has(1)).toBe(true);
+    }
+    const complete = applySkeletonChunk(partial, {
+      epoch: 1,
+      recordIndexRevision: 1,
+      fromOrdinal: 2,
+      isFinal: true,
+      entries: [skeletonEntry("next")],
+    });
+    expect(publishedRowGaps(complete, same)?.history.get("new")).toBe(1);
+  });
+
+  it("keeps opening history independent for tiles opened before and after a live append", () => {
+    const start = frame([group("a", [["a", 1]])], ["old", "a"]);
+    const next = applyIndexChange(
+      { ...start, skeletonStreamCoveredThrough: 2 },
+      {
+        epoch: 0,
+        indexRevision: 1,
+        rowCount: 4,
+        activeTurnId: null,
+        changes: [{ type: "appended", entries: ["b", "c"].map(skeletonEntry) }],
+      },
+    );
+    const early = publishedRowGaps(next, publishedRowGaps(start, null));
+    const late = publishedRowGaps(next, null);
+    const keys = (window: TranscriptWindow, gaps: PublishedGaps | null) =>
+      draw(window, [model("a")], gaps).map((row) => row.key);
+    expect(keys(next, early)).toEqual(["old", "a"]);
+    expect(keys(next, late)).toEqual(["old", "a", "b", "c"]);
+    const denied = {
+      ...next,
+      unavailableRowIds: ["c"],
+      unavailableRowOrdinals: [3],
+    };
+    expect(keys(denied, publishedRowGaps(denied, early))).toEqual([
+      "old",
+      "a",
+      "c",
+    ]);
+    expect(keys(denied, publishedRowGaps(denied, late))).toEqual([
+      "old",
+      "a",
+      "b",
+      "c",
+    ]);
   });
 
   it("forgets removed IDs once a new epoch is complete and starts a fresh tile from its own index", () => {
