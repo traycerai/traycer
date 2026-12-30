@@ -50,6 +50,8 @@ export interface IndexWrites extends PendingFieldWrites {
   readonly awaitingPublication: ReadonlyMap<string, number>;
   readonly deletedIds: ReadonlyMap<string, number>;
   readonly deletedFrom: ReadonlyMap<string, HeldDelete>;
+  readonly movePaths: ReadonlyMap<string, string | null>;
+  readonly folderChildChanges: readonly FolderChildChange[];
   readonly created: ReadonlyMap<string, HeldCreate>;
 
   /**
@@ -78,7 +80,25 @@ export interface HeldCreate {
 
 export interface HeldDelete {
   readonly parentId: string | null;
+  readonly relativePath: string | null | undefined;
   readonly committedSeq: number;
+}
+
+/**
+ * Changes inside a plain folder affect its parent's row count only when the
+ * folder becomes empty or gains its first child at the copy's publication.
+ */
+export type FolderChildChange = readonly [
+  parentId: string,
+  folder: string,
+  before: number,
+  publication: number,
+  committedSeq: number | null,
+  delta: -1 | 1,
+];
+
+export function plainFolderPath(relativePath: string | null): string {
+  return relativePath?.split("/").slice(0, -1).join("/") ?? "";
 }
 
 export const NO_INDEX_WRITES: IndexWrites = {
@@ -86,6 +106,8 @@ export const NO_INDEX_WRITES: IndexWrites = {
   awaitingPublication: new Map(),
   deletedIds: new Map(),
   deletedFrom: new Map(),
+  movePaths: new Map(),
+  folderChildChanges: [],
   created: new Map(),
   confirmed: new Map(),
   identities: new Map(),
@@ -229,7 +251,7 @@ function listedPosition(
     parentId === null
       ? ({ kind: "root" } as const)
       : ({ kind: "artifact", artifactId: parentId } as const);
-  const folder = relativePath?.split("/").slice(0, -1).join("/") ?? "";
+  const folder = plainFolderPath(relativePath);
   return folder === "" ? parent : { kind: "folder", parent, path: folder };
 }
 
@@ -351,18 +373,28 @@ export function publishedChildDelta(
   artifactId: string,
   publication: number | null,
   writes: IndexWrites,
+  includePendingFolders: boolean,
 ): number {
   let delta = 0;
-  for (const { parentId, committedSeq } of writes.deletedFrom.values())
+  for (const {
+    parentId,
+    relativePath,
+    committedSeq,
+  } of writes.deletedFrom.values())
     if (
       parentId === artifactId &&
+      relativePath !== undefined &&
+      plainFolderPath(relativePath) === "" &&
       !artifactPublicationCovers(publication, committedSeq)
     )
       delta -= 1;
   for (const [id, move] of writes.overlay) {
     const sequence = writes.awaitingPublication.get(id);
+    const path = writes.movePaths.get(id);
     if (
       move.kind !== "reparent" ||
+      path === undefined ||
+      plainFolderPath(path) !== "" ||
       sequence === undefined ||
       artifactPublicationCovers(publication, sequence)
     )
@@ -370,6 +402,42 @@ export function publishedChildDelta(
     if (move.baseline === artifactId) delta -= 1;
     if (move.parentId === artifactId) delta += 1;
   }
+
+  return (
+    delta +
+    publishedFolderDelta(
+      artifactId,
+      publication,
+      writes.folderChildChanges,
+      includePendingFolders,
+    )
+  );
+}
+
+function publishedFolderDelta(
+  artifactId: string,
+  publication: number | null,
+  changes: readonly FolderChildChange[],
+  includePending: boolean,
+): number {
+  const folders = new Map<string, { before: number; delta: number }>();
+  for (const [parentId, folder, before, basis, sequence, by] of changes) {
+    if (
+      parentId !== artifactId ||
+      basis !== publication ||
+      (sequence === null
+        ? !includePending
+        : artifactPublicationCovers(publication, sequence))
+    )
+      continue;
+    const found = folders.get(folder);
+    if (found === undefined) folders.set(folder, { before, delta: by });
+    else found.delta += by;
+  }
+  let delta = 0;
+  for (const folder of folders.values())
+    delta +=
+      Number(folder.before + folder.delta > 0) - Number(folder.before > 0);
   return delta;
 }
 
@@ -383,7 +451,7 @@ function drawnIndexChildCount(
     0,
     raw +
       (writes.childDeltas.get(artifactId) ?? 0) +
-      publishedChildDelta(artifactId, publication, writes),
+      publishedChildDelta(artifactId, publication, writes, true),
   );
 }
 
@@ -480,7 +548,12 @@ function insertedRows(
       continue;
     const drawsOn = writesOn(pinned.artifact, writes, publication);
     if (!reparentedIds(drawsOn.overlay).has(id)) continue;
-    const parentId = movedParent(id, pinned, drawsOn);
+    // A cached level may still lag even after the pin has reached the move.
+    const pinnedPublication = artifactCopyPublication(pinned.artifact);
+    const placement = writesOn(pinned.artifact, writes, pinnedPublication);
+    const parentId = reparentedIds(placement.overlay).has(id)
+      ? movedParent(id, pinned, placement)
+      : pinned.artifact.parentId;
     if (parentId === undefined) continue;
     const position = listedPosition(parentId, pinned.artifact.relativePath);
     if (!samePosition(position, level.key.position)) continue;
@@ -501,7 +574,7 @@ function insertedRows(
         childCount: drawnIndexChildCount(
           id,
           pinned.childCount,
-          artifactCopyPublication(pinned.artifact),
+          pinnedPublication,
           writes,
         ),
       },

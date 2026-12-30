@@ -36,10 +36,18 @@ import type {
   EpicIndexReadResponse,
 } from "@traycer/protocol/host/epic/index-read";
 import { epicIndexReadResponseSchema } from "@traycer/protocol/host/epic/index-read";
-import { compareEpicIndexArtifacts } from "@traycer/protocol/host/epic/index-order";
-import type { EpicIndexArtifact } from "@traycer/protocol/host/epic/index-shapes";
+import {
+  compareEpicIndexArtifacts,
+  compareEpicIndexFolders,
+} from "@traycer/protocol/host/epic/index-order";
+import type {
+  EpicIndexArtifact,
+  EpicIndexLevelRow,
+  EpicIndexSort,
+} from "@traycer/protocol/host/epic/index-shapes";
 import { createArtifactRecordPort } from "@/lib/registries/artifact-record-port";
 import { createArtifactPageReaders } from "@/stores/epics/artifact-index/artifact-page-readers";
+import { artifactIndexFolderKey } from "@/stores/epics/artifact-index/artifact-index-tree";
 import { useArtifactPageTree } from "@/stores/epics/artifact-index/use-artifact-page-tree";
 import {
   createOpenEpicStore,
@@ -86,6 +94,39 @@ const isAbove = (truth: Truth, one: string | null, top: string): boolean =>
   one !== null &&
   (one === top || isAbove(truth, truth.get(one)?.parentId ?? null, top));
 
+function levelRows(
+  truth: Truth,
+  parentId: string | null,
+  folder: string,
+  sort: EpicIndexSort,
+): EpicIndexLevelRow[] {
+  const paths = new Set<string>();
+  const artifacts: Row[] = [];
+  const prefix = folder === "" ? "" : `${folder}/`;
+  for (const row of under(truth, parentId)) {
+    const path = row.relativePath?.split("/").slice(0, -1).join("/") ?? "";
+    if (path === folder) artifacts.push(row);
+    else if (path.startsWith(prefix))
+      paths.add(`${prefix}${path.slice(prefix.length).split("/")[0]}`);
+  }
+  const folders = [...paths].map((path) => ({
+    row: "folder" as const,
+    path,
+    name: path.split("/").at(-1) ?? path,
+    childCount: levelRows(truth, parentId, path, sort).length,
+  }));
+  return [
+    ...folders.sort((a, b) => compareEpicIndexFolders(a, b, sort)),
+    ...artifacts
+      .sort((a, b) => compareEpicIndexArtifacts(a, b, sort))
+      .map((artifact) => ({
+        row: "artifact" as const,
+        artifact,
+        childCount: levelRows(truth, artifact.id, "", sort).length,
+      })),
+  ];
+}
+
 /** Everything the pool would answer from one published state. */
 function serve(
   request: EpicIndexReadRequest,
@@ -94,13 +135,23 @@ function serve(
 ): EpicIndexReadResponse {
   const ancestors: EpicIndexReadResponse["ancestors"][number][] = [];
   const placed = new Map<string, number>();
+  const folders = (row: Row, parent: number | null): number | null => {
+    const dirs = row.relativePath?.split("/").slice(0, -1) ?? [];
+    let path = "";
+    for (const name of dirs) {
+      path = path === "" ? name : `${path}/${name}`;
+      ancestors.push([{ step: "folder", path, name }, parent]);
+      parent = ancestors.length - 1;
+    }
+    return parent;
+  };
   const chain = (id: string | null): number | null => {
     if (id === null) return null;
     const known = placed.get(id);
     if (known !== undefined) return known;
     const row = truth.get(id);
     if (row === undefined) return null;
-    const parent = chain(row.parentId);
+    const parent = folders(row, chain(row.parentId));
     ancestors.push([
       {
         step: "artifact",
@@ -108,7 +159,7 @@ function serve(
         kind: row.kind,
         title: row.title,
         folderName: row.folderName,
-        relativePath: null,
+        relativePath: row.relativePath,
       },
       parent,
     ]);
@@ -120,26 +171,23 @@ function serve(
     revision,
     windows: request.windows.map(
       ({ position, sort, offset, limit, points }) => {
-        const all =
-          position.kind === "folder"
-            ? []
-            : under(
-                truth,
-                position.kind === "root" ? null : position.artifactId,
-              ).sort((a, b) => compareEpicIndexArtifacts(a, b, sort));
+        const parent = position.kind === "folder" ? position.parent : position;
+        const all = levelRows(
+          truth,
+          parent.kind === "root" ? null : parent.artifactId,
+          position.kind === "folder" ? position.path : "",
+          sort,
+        );
         return {
           total: all.length,
-          folderCount: 0,
-          rows: all.slice(offset, offset + limit).map((artifact) => ({
-            row: "artifact",
-            artifact,
-            childCount: under(truth, artifact.id).length,
-          })),
+          folderCount: all.filter((row) => row.row === "folder").length,
+          rows: all.slice(offset, offset + limit),
           points: (points ?? []).map((point) => {
-            const at =
+            const at = all.findIndex((row) =>
               point.row === "artifact"
-                ? all.findIndex(({ id }) => id === point.artifactId)
-                : -1;
+                ? row.row === "artifact" && row.artifact.id === point.artifactId
+                : row.row === "folder" && row.path === point.path,
+            );
             return at < 0 ? null : at;
           }),
         };
@@ -154,8 +202,8 @@ function serve(
             result: "live",
             row: {
               artifact,
-              childCount: under(truth, artifactId).length,
-              parent: chain(artifact.parentId),
+              childCount: levelRows(truth, artifactId, "", SORT_BY_NAME).length,
+              parent: folders(artifact, chain(artifact.parentId)),
               refs: null,
             },
           };
@@ -180,15 +228,21 @@ type Intent =
   | { kind: "update-artifact-status"; status: 0 | 1 | 2 };
 
 function task(
-  rows: { id: string; title?: string; parentId?: string | null }[],
+  rows: {
+    id: string;
+    title?: string;
+    parentId?: string | null;
+    relativePath?: string;
+  }[],
 ) {
   const history: Truth[] = [
     new Map(
-      rows.map(({ id, title, parentId }) => {
+      rows.map(({ id, title, parentId, relativePath }) => {
         const { artifact } = entryOf(id, {
           kind: "ticket",
           title: title ?? id,
           parentId: parentId ?? null,
+          relativePath: relativePath ?? null,
         });
         return [id, artifact];
       }),
@@ -1078,4 +1132,279 @@ it("clears an offscreen create when its level publishes with an older page still
   await s.window(0, 30);
   await t.settle();
   expect(s.row(artifact.id)?.title).toBe(artifact.title);
+});
+
+it("draws an acknowledged move as soon as its cached destination is reopened", async () => {
+  const t = task([
+    { id: "folder" },
+    { id: "existing", parentId: "folder" },
+    { id: "moved" },
+  ]);
+  const before = await sidebar(t, ["folder"]);
+  expect(before.row("existing")?.parent).toBe("folder");
+  before.unmount();
+  const closed = await sidebar(t, []);
+
+  const sequence = await t.change("moved", {
+    kind: "reparent-artifact",
+    parentId: "folder",
+  });
+  await t.publish(sequence);
+  await t.settle();
+  expect(t.accepted).toBe(sequence);
+  expect(closed.row("folder")?.children).toBe(2);
+  closed.unmount();
+
+  const reopened = mountSidebar(t, ["folder"]);
+  expect(reopened.row("moved")?.parent).toBe("folder");
+  await reopened.window(0, 30);
+  await t.settle();
+  expect(reopened.rows().filter(({ id }) => id === "moved")).toEqual([
+    expect.objectContaining({ parent: "folder" }),
+  ]);
+  expect(t.handle.store.getState().indexWrites.awaitingPublication.size).toBe(
+    0,
+  );
+});
+
+it("draws a moved artifact when its cached path folder is reopened before it publishes", async () => {
+  const t = task([
+    { id: "parent" },
+    { id: "existing", parentId: "parent", relativePath: "docs/existing.md" },
+    { id: "remaining", relativePath: "docs/remaining.md" },
+    { id: "moved", relativePath: "docs/moved.md" },
+  ]);
+  const rootDocs = artifactIndexFolderKey({ kind: "root" }, "docs");
+  const targetDocs = artifactIndexFolderKey(
+    { kind: "artifact", artifactId: "parent" },
+    "docs",
+  );
+  const opened = await sidebar(t, [rootDocs, "parent", targetDocs]);
+  expect(opened.row("existing")?.id).toBe("existing");
+  expect(opened.row("moved")?.id).toBe("moved");
+  opened.unmount();
+
+  const collapsed = await sidebar(t, [rootDocs, "parent"]);
+  const sequence = await t.change("moved", {
+    kind: "reparent-artifact",
+    parentId: "parent",
+  });
+  await t.publish(sequence);
+  await t.settle();
+  expect(t.accepted).toBe(sequence);
+  expect(collapsed.row("moved")).toBeUndefined();
+  expect(collapsed.row("remaining")?.id).toBe("remaining");
+  collapsed.unmount();
+
+  const reopened = mountSidebar(t, [rootDocs, "parent", targetDocs]);
+  expect(reopened.rows().filter(({ id }) => id === "moved")).toHaveLength(1);
+  await reopened.window(0, 30);
+  await t.settle();
+  expect(reopened.rows().filter(({ id }) => id === "moved")).toHaveLength(1);
+  expect(t.handle.store.getState().indexWrites.awaitingPublication.size).toBe(
+    0,
+  );
+});
+
+it("clears a waiting create on a numbered delete before its destination publishes", async () => {
+  const t = task([{ id: "folder" }, { id: "existing", parentId: "folder" }]);
+  const before = await sidebar(t, ["folder"]);
+  const { artifact } = entryOf("created", {
+    title: "New child",
+    parentId: "folder",
+  });
+  const sequence = t.peer((truth) => truth.set(artifact.id, artifact));
+  await t.run(() => {
+    holdCreatedArtifact(t.handle, EPOCH, sequence, {
+      artifactId: artifact.id,
+      title: artifact.title,
+      parentId: artifact.parentId,
+    });
+  });
+  expect(before.waiting()).toEqual([[1, artifact.title]]);
+  before.unmount();
+
+  const closed = await sidebar(t, []);
+  const deleted = await t.removeOwn(artifact.id);
+  closed.unmount();
+  const reopened = mountSidebar(t, ["folder"]);
+  expect(reopened.waiting()).toEqual([]);
+  await reopened.window(0, 30);
+  await t.publish(deleted);
+  await t.settle();
+  expect(reopened.row(artifact.id)).toBeUndefined();
+  expect(reopened.waiting()).toEqual([]);
+});
+
+it.each([
+  { caseName: "back to the root", parentId: null },
+  { caseName: "on to another folder", parentId: "other" },
+])(
+  "keeps a peer move $caseName when the former destination is reopened",
+  async ({ parentId }) => {
+    const t = task([
+      { id: "folder" },
+      { id: "existing", parentId: "folder" },
+      { id: "other" },
+      { id: "other-child", parentId: "other" },
+      { id: "moved" },
+    ]);
+    const before = await sidebar(t, ["folder", "other"]);
+    expect(before.row("existing")?.parent).toBe("folder");
+    before.unmount();
+    const closed = await sidebar(t, ["other"]);
+
+    const sequence = await t.change("moved", {
+      kind: "reparent-artifact",
+      parentId: "folder",
+    });
+    await t.publish(sequence);
+    await t.settle();
+    expect(t.handle.store.getState().indexWrites.awaitingPublication.size).toBe(
+      1,
+    );
+
+    const later = t.peer((truth) => {
+      const artifact = truth.get("moved");
+      if (artifact === undefined) throw new Error("Missing moved artifact");
+      truth.set(artifact.id, { ...artifact, parentId });
+    });
+    await t.publish(later);
+    await t.settle();
+    expect(closed.row("moved")?.parent).toBe(parentId);
+    closed.unmount();
+
+    const reopened = mountSidebar(t, ["folder", "other"]);
+    const parents = () =>
+      reopened
+        .rows()
+        .filter(({ id }) => id === "moved")
+        .map(({ parent }) => parent);
+    expect(parents()).toEqual([parentId]);
+    await reopened.window(0, 30);
+    await t.settle();
+    expect(parents()).toEqual([parentId]);
+  },
+);
+
+const DOCS_UNDER_PARENT = artifactIndexFolderKey(
+  { kind: "artifact", artifactId: "parent" },
+  "docs",
+);
+
+it.each([true, false])(
+  "counts the folder of a numbered delete with another child present = %s",
+  async (hasSibling) => {
+    const t = task([
+      { id: "parent" },
+      { id: "one", parentId: "parent", relativePath: "docs/one.md" },
+      ...(hasSibling
+        ? [{ id: "two", parentId: "parent", relativePath: "docs/two.md" }]
+        : []),
+    ]);
+    const opened = await sidebar(t, ["parent", DOCS_UNDER_PARENT]);
+    expect(opened.row("one")?.id).toBe("one");
+    opened.unmount();
+    const closed = await sidebar(t, []);
+    expect(closed.row("parent")?.children).toBe(1);
+    expect(closed.row("one")).toBeUndefined();
+
+    const receipt = await t.removeOwn("one");
+    expect(closed.row("parent")?.children).toBe(hasSibling ? 1 : 0);
+    await t.publish(receipt);
+    await t.settle();
+    expect(closed.row("parent")?.children).toBe(hasSibling ? 1 : 0);
+  },
+);
+
+it.each([
+  { fromFolder: true, hasSibling: true, expected: 1 },
+  { fromFolder: true, hasSibling: false, expected: 0 },
+  { fromFolder: false, hasSibling: true, expected: 1 },
+  { fromFolder: false, hasSibling: false, expected: 1 },
+])(
+  "counts the collapsed parent after a move (out: $fromFolder, sibling: $hasSibling)",
+  async ({ fromFolder, hasSibling, expected }) => {
+    const t = task([
+      { id: "parent" },
+      {
+        id: "one",
+        parentId: fromFolder ? "parent" : null,
+        relativePath: "docs/one.md",
+      },
+      ...(hasSibling
+        ? [{ id: "two", parentId: "parent", relativePath: "docs/two.md" }]
+        : []),
+    ]);
+    const rootDocs = artifactIndexFolderKey({ kind: "root" }, "docs");
+    const opened = await sidebar(t, ["parent", DOCS_UNDER_PARENT, rootDocs]);
+    expect(opened.row("one")?.id).toBe("one");
+    opened.unmount();
+    const closed = await sidebar(t, []);
+    expect(closed.row("parent")?.children).toBe(
+      fromFolder || hasSibling ? 1 : 0,
+    );
+
+    const command = await t.write("one", {
+      kind: "reparent-artifact",
+      parentId: fromFolder ? null : "parent",
+    });
+    expect(closed.row("parent")?.children).toBe(expected);
+    t.commit(command);
+    const receipt = await t.answer(command);
+    expect(closed.row("parent")?.children).toBe(expected);
+    await t.publish(receipt);
+    await t.settle();
+    expect(closed.row("parent")?.children).toBe(expected);
+  },
+);
+
+it("keeps the server count when a collapsed parent's folder has not been read", async () => {
+  const t = task([
+    { id: "parent" },
+    { id: "existing", parentId: "parent", relativePath: "docs/existing.md" },
+    { id: "one", relativePath: "docs/one.md" },
+  ]);
+  const rootDocs = artifactIndexFolderKey({ kind: "root" }, "docs");
+  const collapsed = await sidebar(t, [rootDocs]);
+  expect(collapsed.row("parent")?.children).toBe(1);
+  const receipt = await t.change("one", {
+    kind: "reparent-artifact",
+    parentId: "parent",
+  });
+  expect(collapsed.row("parent")?.children).toBe(1);
+  await t.publish(receipt);
+  await t.settle();
+  expect(collapsed.row("parent")?.children).toBe(1);
+});
+
+it("counts a new folder once its acknowledged create's pin supplies the path", async () => {
+  const t = task([{ id: "parent" }, { id: "existing", parentId: "parent" }]);
+  const opened = await sidebar(t, ["parent"]);
+  expect(opened.row("existing")?.id).toBe("existing");
+  opened.unmount();
+  const collapsed = mountSidebar(t, []);
+  expect(collapsed.row("parent")?.children).toBe(1);
+
+  const { artifact } = entryOf("created", {
+    parentId: "parent",
+    relativePath: "docs/new.md",
+  });
+  const receipt = t.peer((truth) => truth.set(artifact.id, artifact));
+  await t.run(() => {
+    holdCreatedArtifact(t.handle, EPOCH, receipt, {
+      artifactId: artifact.id,
+      parentId: "parent",
+      title: artifact.title,
+    });
+    t.readers.acquirePin(artifact.id, "row");
+  });
+  expect(collapsed.row("parent")?.children).toBe(1);
+  await t.publish(receipt);
+  await t.settle();
+  expect(collapsed.row("parent")?.children).toBe(2);
+
+  await collapsed.window(0, 30);
+  await t.settle();
+  expect(collapsed.row("parent")?.children).toBe(2);
 });

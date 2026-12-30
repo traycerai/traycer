@@ -708,6 +708,7 @@ function useArtifactHasChildren(artifactId: string): boolean {
           artifactId,
           artifactCopyPublication(artifact),
           indexWrites,
+          false,
         ) >
       0
     );
