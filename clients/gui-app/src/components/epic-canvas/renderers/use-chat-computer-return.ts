@@ -3,7 +3,12 @@ import { useBoundedOwnerRead } from "./use-chat-tile-load-wait";
 import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { chatEditorRecovery, type EditorWait } from "./chat-editor-recovery";
 import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
-import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useStoreWithEqualityFn } from "zustand/traditional";
+import {
+  sameRecoveries,
+  useSelectionAuthorityStore,
+  selectionAuthorityReader,
+} from "@/stores/host/selection-authority-store";
 import { useStore } from "zustand";
 import type { QueuedMessageStages } from "@/components/chat/queued-message-stages";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
@@ -81,7 +86,13 @@ export function useRecoveringComputer(
     leaseReady: useHostLease(hostId)?.status === "ready",
     sessionOpen,
     allowed: !removed && (door === null || !doorStateRefusesForGood(door.kind)),
-    recoveries: useSelectionAuthorityStore((state) => state.editorRecoveries),
+    // Keep every deadline in order: a tile can still be pinned to an earlier loss.
+    recoveries: useStoreWithEqualityFn(
+      selectionAuthorityReader,
+      (state) =>
+        state.editorRecoveries.filter((entry) => entry.hostId === hostId),
+      sameRecoveries,
+    ),
   });
   const { held, local } = result;
   if (held !== wait.held || local !== wait.local) setWait({ held, local });

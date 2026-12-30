@@ -118,8 +118,8 @@ describe("account sandbox usage scope", () => {
       };
       const visibleStatus = visibleStatusByCase[expected];
       const status = await screen.findByText(visibleStatus);
-      const sandboxSection = status.closest("section");
-      if (sandboxSection === null) throw new Error("missing sandbox summary");
+      const sandboxSection = chargesSection();
+      expect(sandboxSection.contains(status)).toBe(true);
       if (expected !== "empty") {
         expect(
           within(sandboxSection).queryByText(
@@ -128,9 +128,15 @@ describe("account sandbox usage scope", () => {
         ).toBeNull();
       }
       if (expected === "unavailable") {
-        expect(
-          screen.queryByRole("button", { name: "Retry sandbox usage" }),
-        ).toBeNull();
+        if (failed) {
+          expect(
+            screen.queryByRole("button", { name: "Retry sandbox usage" }),
+          ).toBeNull();
+        } else {
+          expect(
+            screen.getByRole("button", { name: "Retry sandbox usage" }),
+          ).toBeDefined();
+        }
       }
       if (expected === "empty") {
         expect(
@@ -138,7 +144,8 @@ describe("account sandbox usage scope", () => {
         ).toBeNull();
         expect(within(sandboxSection).queryByRole("table")).toBeNull();
       }
-      expect(within(sandboxSection).queryByText("$0.00")).toBeNull();
+      // Only a confirmed empty period is a zero.
+      expect(chargesTotal() === "$0.00").toBe(expected === "empty");
     },
   );
 
@@ -180,7 +187,7 @@ describe("account sandbox usage scope", () => {
     expect(screen.queryByText("$0.75")).toBeNull();
     const sandboxSection = chargesSection();
     const reportRow = within(sandboxSection).getByRole("row", {
-      name: /Unavailable/,
+      name: /^Sandbox 35m/,
     });
     expect(within(reportRow).getByText("$1.25")).toBeDefined();
     // With no name there is nothing to pick, so nothing asks for a pick.
@@ -251,6 +258,7 @@ describe("account sandbox usage scope", () => {
           settledAmountMc: 1250,
           awakeMinutes: 35,
           suspendedMinutes: 8,
+          label: null,
           lifetimeAwakeMinutes: 900,
           days: [],
         },
@@ -375,6 +383,7 @@ describe("account sandbox usage scope", () => {
       settledAmountMc: 1250,
       awakeMinutes: 35,
       suspendedMinutes: 8,
+      label: null,
       lifetimeAwakeMinutes: 900,
       days: [],
     };
@@ -383,6 +392,7 @@ describe("account sandbox usage scope", () => {
       settledAmountMc: 500,
       awakeMinutes: null,
       suspendedMinutes: null,
+      label: null,
       lifetimeAwakeMinutes: null,
       days: [],
     };
@@ -456,6 +466,7 @@ describe("account sandbox usage scope", () => {
               settledAmountMc: 2500,
               awakeMinutes: 35,
               suspendedMinutes: 8,
+              label: null,
               lifetimeAwakeMinutes: 900,
               days: [],
             },
@@ -523,6 +534,7 @@ describe("account sandbox usage scope", () => {
               settledAmountMc: 2500,
               awakeMinutes: 35,
               suspendedMinutes: 8,
+              label: null,
               lifetimeAwakeMinutes: 900,
               days: [],
             },
@@ -586,6 +598,7 @@ describe("account sandbox usage scope", () => {
               settledAmountMc: 2500,
               awakeMinutes: 35,
               suspendedMinutes: 8,
+              label: null,
               lifetimeAwakeMinutes: 900,
               days: [],
             },
@@ -605,6 +618,7 @@ describe("account sandbox usage scope", () => {
               settledAmountMc: 99000,
               awakeMinutes: 35,
               suspendedMinutes: 8,
+              label: null,
               lifetimeAwakeMinutes: 900,
               days: [],
             },
@@ -753,9 +767,7 @@ describe("account sandbox usage scope", () => {
     await screen.findByTestId("usage-cost-figure");
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(screen.queryByRole("tablist", { name: "Usage" })).toBeNull();
-    expect(
-      screen.queryByRole("heading", { name: "Sandbox charges" }),
-    ).toBeNull();
+    expect(screen.queryByTestId("usage-sandboxes-figures")).toBeNull();
     expect(sandboxRequests).toEqual([]);
     expect(fixture.resourceRequests).toEqual([]);
   });

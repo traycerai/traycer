@@ -104,6 +104,7 @@ export function registerSelectionAuthorityIpc(bridge: RunnerIpcBridge): void {
     publishRegistryResponse: createRegisteredHostsPublisher(bridge),
     now: () => Date.now(),
     log: authorityLog,
+    reportListActivity: (counts) => log.info("[list reads]", counts),
   });
   const { hostController } = bridge.options;
   const localOutage = new DesktopLocalHostOutageSignal({

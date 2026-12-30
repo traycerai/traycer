@@ -101,6 +101,7 @@ onBothLists("words said while the chat is away ($list)", ({ focused }) => {
     await dialLive(CALL);
     hearVoiceWithLevelDetection();
     openHolding([question("r1")]);
+    await say("what’s waiting");
     await hear();
   }
 

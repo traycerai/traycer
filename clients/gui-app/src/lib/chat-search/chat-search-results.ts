@@ -47,6 +47,7 @@ export function conversationSearchFilters(
   if (!servesReplies || role === "human") {
     return { tiers: ["user"], roleFilter: "human" };
   }
+  if (role === "event") return { tiers: ["user"], roleFilter: "event" };
   return {
     tiers: role === "assistant" ? ["reply"] : ["user", "reply"],
     roleFilter: "person",

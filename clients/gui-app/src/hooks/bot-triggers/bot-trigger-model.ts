@@ -1,4 +1,8 @@
 import {
+  connectorCatalogueIdForProvider,
+  connectorOffered,
+} from "@traycer/protocol/environment/connector-catalogue";
+import {
   connectorBindingWriteSchema,
   type ConnectorBindingDetails,
   type ConnectorBindingRead,
@@ -160,6 +164,17 @@ export function serviceLabels(service: BotTriggerServiceAdvertisement) {
       : "";
   const serviceName = account === "" ? provider : `${provider} (${account})`;
   return { provider, account, serviceName };
+}
+
+/** A saved trigger can still need Reconnect when a new one can't be added. */
+export function canAddTrigger({
+  provider,
+  connected,
+}: BotTriggerServiceAdvertisement): boolean {
+  return (
+    connected ||
+    connectorOffered(connectorCatalogueIdForProvider(provider) ?? provider)
+  );
 }
 
 /** A disconnected service can show the rows it retained. */

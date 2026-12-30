@@ -46,6 +46,7 @@ import {
   type ChatOriginalComputerRetry,
   type ChatPreContentInput,
   type ChatPreContentView,
+  type ChatSandboxWait,
   type ChatTileFatalDetails,
   type ChatTilePreContentFrame,
 } from "./chat-pre-content";
@@ -54,7 +55,7 @@ import {
   chatLoadElapsedStart,
   useChatLoadDeadline,
 } from "./use-chat-tile-load-wait";
-import { ChatStateLineContext } from "./chat-state-line";
+import { ChatStateLineContext, type ChatStateLine } from "./chat-state-line";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { HostUpdateAction } from "@/components/settings/host-scope/host-update-required-action";
 import { useChatTitleKind } from "@/lib/bots-in-tasks/use-chat-title-kind";
@@ -109,35 +110,15 @@ export function ChatTilePreContent(props: {
   const { input, tabHostId, waitBeganAt, sandboxEnded } =
     useChatPreContentInput(props.chatId, frame, session);
   const stateLine = useContext(ChatStateLineContext);
-  // A sandbox's state precedes the wait: its line is the body, and a resting
-  // or unreachable one leaves the body to its footer. Neither is an offline
-  // host or a failed load.
-  if (stateLine !== null) {
-    return (
-      <PreContentLayer overTranscript={overTranscript}>
-        <div
-          data-testid={props.testId}
-          data-arm="sandbox-state"
-          role="status"
-          className="flex min-h-0 w-full flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center"
-        >
-          <p className="max-w-md text-ui-sm text-muted-foreground">
-            {stateLine.line}
-          </p>
-          {stateLine.actions === null ? null : (
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              {stateLine.actions}
-            </div>
-          )}
-        </div>
-      </PreContentLayer>
-    );
-  }
-  if (frame.sandboxFooter) {
-    // The footer says it; a drawn transcript keeps the body.
-    if (overTranscript) return null;
-    return <div data-testid={props.testId} className="min-h-0 flex-1" />;
-  }
+  const sandboxWait = sandboxWaitOf(frame, overTranscript);
+  const saidBySandbox = sandboxBody({
+    testId: props.testId,
+    sandbox: frame.sandbox,
+    wait: sandboxWait,
+    stateLine,
+    overTranscript,
+  });
+  if (saidBySandbox !== undefined) return saidBySandbox;
   const closed = closedNotFailed(session, sandboxEnded);
   if (closed === "sandbox-ended") return null;
   if (closed === "set-aside")
@@ -147,6 +128,8 @@ export function ChatTilePreContent(props: {
       </PreContentLayer>
     );
   const view = describeChatPreContent(input);
+  if (sandboxWait !== null && calmWait(input, view))
+    return <SandboxWaitBody testId={props.testId} line={sandboxWait.line} />;
   const onTryAgain = view.offersTryAgain
     ? chatPreContentRetry(frame, session)
     : null;
@@ -192,6 +175,75 @@ export function ChatTilePreContent(props: {
         actions={actions}
       />
     </ChatWaitLayer>
+  );
+}
+
+/** The sandbox's wait that the body says; over a transcript the footer or the box does. */
+function sandboxWaitOf(
+  frame: ChatTilePreContentFrame,
+  overTranscript: boolean,
+): ChatSandboxWait | null {
+  return overTranscript || frame.sandbox === "footer" ? null : frame.sandbox;
+}
+
+/**
+ * The body where the sandbox's state precedes the wait, or `undefined`: its
+ * line is the body, and a resting or unreachable one leaves the body to its
+ * footer. Neither is an offline host or a failed load.
+ */
+function sandboxBody(input: {
+  readonly testId: string;
+  readonly sandbox: ChatTilePreContentFrame["sandbox"];
+  readonly wait: ChatSandboxWait | null;
+  readonly stateLine: ChatStateLine | null;
+  readonly overTranscript: boolean;
+}): ReactNode {
+  const { testId, sandbox, wait, stateLine, overTranscript } = input;
+  if (wait?.hostAnswers === false)
+    return <SandboxWaitBody testId={testId} line={wait.line} />;
+  if (stateLine !== null && (sandbox === null || sandbox === "footer")) {
+    return (
+      <PreContentLayer overTranscript={overTranscript}>
+        <div
+          data-testid={testId}
+          data-arm="sandbox-state"
+          role="status"
+          className="flex min-h-0 w-full flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center"
+        >
+          <p className="max-w-md text-ui-sm text-muted-foreground">
+            {stateLine.line}
+          </p>
+          {stateLine.actions === null ? null : (
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {stateLine.actions}
+            </div>
+          )}
+        </div>
+      </PreContentLayer>
+    );
+  }
+  if (sandbox === "footer" || sandbox?.hostAnswers === false) {
+    // The footer or the box says it; a drawn transcript keeps the body.
+    if (overTranscript) return null;
+    return <div data-testid={testId} className="min-h-0 flex-1" />;
+  }
+  return undefined;
+}
+
+function SandboxWaitBody(props: {
+  readonly testId: string;
+  readonly line: ChatStateLine;
+}): ReactNode {
+  return (
+    <div
+      data-testid={props.testId}
+      data-arm="sandbox-wait"
+      role="status"
+      className="flex min-h-0 w-full flex-1 flex-col items-center justify-center gap-3 px-6 py-8 text-center"
+    >
+      <WaitHeadline>{props.line.line}</WaitHeadline>
+      {props.line.actions}
+    </div>
   );
 }
 

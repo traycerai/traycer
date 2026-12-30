@@ -17,17 +17,18 @@ function legacyProviderSignedOutMessage(providerId: ProviderId): string {
   return `${PROVIDER_DISPLAY_NAMES[providerId]} is signed out. Reconnect to continue.`;
 }
 
+// Kiro's managed catalog auth error crosses listModels as RPC_ERROR. Its
+// exact message identifies a profile sign-in, never the default terminal.
+export const MANAGED_KIRO_SIGN_IN =
+  "Open Settings → Providers, select this Kiro account, and sign in again or update its API key.";
+
 /**
- * Whether a model-list failure is the host's "signed out" verdict for this
- * provider, as opposed to a spawn failure, a timeout, or a rejected config.
+ * Whether a model-list failure is the host's default-account sign-out verdict
+ * for this provider, as opposed to a spawn failure, a timeout, or a rejected config.
  *
- * The host raises that verdict as `HarnessCatalogAuthError`, which crosses the
- * wire as a plain error with no code - the MESSAGE is the only discriminator,
- * and `providerSignedOutMessage` is its single producer on both sides of the
- * wire (the host builds the error from it, the reauth banner renders it). An
- * exact match against that same helper is therefore a contract, not a text
- * heuristic; it just has to be kept in step if the host ever starts sending a
- * code, at which point this becomes the code check.
+ * The host sends `HarnessCatalogAuthError` under the generic RPC_ERROR code.
+ * Match the default-account sentence exactly so a managed account's refusal
+ * cannot send the person to the default terminal.
  */
 export function isProviderSignedOutCatalogError(
   providerId: ProviderId,

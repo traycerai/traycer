@@ -1,3 +1,4 @@
+import { useHostSelectionKey } from "@/components/settings/environment/configuration-source";
 import type { ReactNode } from "react";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderNativeScope } from "@traycer/protocol/host/provider-native-schemas";
@@ -12,7 +13,7 @@ import { useProviderNativeScope } from "@/components/settings/panels/use-provide
 import { usePersonalHostScope } from "@/components/settings/host-scope/use-host-scope";
 import { Button } from "@/components/ui/button";
 import { providerDisplayName } from "@/lib/provider-ordering";
-import { openHostPage } from "@/stores/settings/hosts-page-store";
+import { openHostSettings } from "@/stores/settings/hosts-page-store";
 import { AddToConfigurationButton } from "./add-to-configuration-button";
 import {
   onHostOnlyHeading,
@@ -176,6 +177,7 @@ export function OnHostOnlyServersLine(props: {
   readonly providers: readonly ProviderId[];
   readonly environmentNames: readonly string[];
 }): ReactNode {
+  const scopeKey = useHostSelectionKey();
   const scope = useTeamViewingHost();
   const windowHostId = usePersonalHostScope().hostId;
   const name = useConfigurationName();
@@ -234,18 +236,16 @@ export function OnHostOnlyServersLine(props: {
         variant="link"
         size="inline-xs"
         onClick={() => {
-          openHostPage({
+          openHostSettings({
+            scopeKey,
+            hostName: hostNameFromLabel(host.hostLabel, host.hostId),
+            section: "providers",
             hostId: host.hostId,
-            tab: "providers",
-            providerId,
-            segment: "connectors",
-            focusKey: null,
-            returnTo: {
-              section: "mcp-servers",
-              label: "Connectors",
+            hostField: {
+              providerId,
+              segment: "connectors",
+              environmentTab: null,
             },
-            hostFilter: null,
-            hostFilterLabel: null,
           });
         }}
       >

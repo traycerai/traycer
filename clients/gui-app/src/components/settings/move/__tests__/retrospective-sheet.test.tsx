@@ -16,9 +16,12 @@ import {
   type SharedInUseItem,
   type StillLocalRow,
 } from "@/components/settings/move/retrospective-sheet";
-import { useProvidersFocusStore } from "@/stores/settings/providers-focus-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
+const openProvider = vi.hoisted(() => vi.fn());
+vi.mock("@/stores/tabs/system-tab-modal-bridge", () => ({
+  getSystemTabModalApi: () => ({ openSettings: openProvider }),
+}));
 const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/settings-navigation", () => ({
   navigateToSettingsSection: (section: string): void => {
@@ -29,9 +32,8 @@ vi.mock("@/lib/settings-navigation", () => ({
 afterEach(() => {
   cleanup();
   navigateMock.mockReset();
+  openProvider.mockReset();
   useSettingsEnvironmentPickStore.setState({ pick: null });
-  useProvidersFocusStore.getState().clearFocusHarnessId();
-  useProvidersFocusStore.getState().clearFocusTab();
 });
 
 const OCT_14 = Date.UTC(2026, 9, 14, 12, 0, 0);
@@ -325,8 +327,15 @@ describe("RetrospectiveSheet", () => {
       fireEvent.click(screen.getByText(label));
     }
 
-    expect(navigateMock.mock.calls).toEqual([["providers"]]);
-    expect(useProvidersFocusStore.getState().focusTab).toBe("mcp");
+    expect(openProvider.mock.calls).toMatchObject([
+      [
+        {
+          section: "providers",
+          hostId: null,
+          provider: { tab: "mcp" },
+        },
+      ],
+    ]);
   });
 
   it("shows a plain group's names to the keyboard under a Local pick", async () => {

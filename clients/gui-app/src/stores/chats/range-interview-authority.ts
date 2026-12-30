@@ -168,7 +168,7 @@ type InterviewOpening = Pick<
   "blockId" | "toolName" | "questions" | "settlement"
 >;
 
-function matchesRangeInterview(
+export function matchesRangeInterview(
   left: InterviewOpening,
   right: InterviewOpening,
 ): boolean {
@@ -263,7 +263,7 @@ type InterviewLifecycleFacts = Pick<
 >;
 
 /** Compare lifecycle facts independently of the record supplying the other blocks. */
-function mergeInterviewFact<Block extends ReducibleInterviewBlock>(
+export function mergeInterviewFact<Block extends ReducibleInterviewBlock>(
   block: Block,
   peer: InterviewLifecycleFacts | undefined,
 ): Block {

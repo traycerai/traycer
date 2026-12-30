@@ -53,6 +53,7 @@ function ThreadChatMenu(
         const anchor = [
           data.page,
           data.artboard,
+          data.board,
           data.elementId,
           data.noteId,
           threadQuotedText(props.artifactKind, thread),

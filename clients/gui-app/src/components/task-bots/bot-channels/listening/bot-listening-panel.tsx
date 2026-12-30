@@ -263,15 +263,18 @@ function Places(
           row={row}
           dense={dense}
         >
-          <ListeningLevelSelect
-            bot={bot}
-            provider={props.provider}
-            installKey={props.installKey}
-            mentionsOnly={props.mentionsOnly}
-            row={row}
-            offered={row.thread === null ? levels.place : levels.thread}
-            locked={props.locked}
-          />
+          {/* Every message of a direct chat reaches the bot at any level. */}
+          {row.kind === "direct" ? null : (
+            <ListeningLevelSelect
+              bot={bot}
+              provider={props.provider}
+              installKey={props.installKey}
+              mentionsOnly={props.mentionsOnly}
+              row={row}
+              offered={row.thread === null ? levels.place : levels.thread}
+              locked={props.locked}
+            />
+          )}
         </ListeningRow>
       ))}
       {props.children}
@@ -495,7 +498,7 @@ function PlaceNames(props: {
   return (
     <span className="min-w-0 truncate">
       {names.length === 0
-        ? counted(props.count, "group", "groups")
+        ? counted(props.count, "chat", "chats")
         : `In ${firstNames(names, props.count)}`}
     </span>
   );

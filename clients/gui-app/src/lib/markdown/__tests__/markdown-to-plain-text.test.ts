@@ -46,6 +46,19 @@ describe("markdownToPlainText", () => {
     expect(markdownToPlainText("- one\n- two")).toBe("one · two");
   });
 
+  it.each([
+    ["42. That is it.", "42. That is it."],
+    ["42.", "42."],
+    ["  007. **Bond**", "007. Bond"],
+    [
+      "8) **Eight** legs.\n\nSpiders have them.",
+      "8) Eight legs. · Spiders have them.",
+    ],
+    ["1. one\n2. two", "one · two"],
+  ])("keeps the number of %j only without a second item", (markdown, plain) => {
+    expect(markdownToPlainText(markdown)).toBe(plain);
+  });
+
   it("keeps image alt text and drops the source", () => {
     expect(markdownToPlainText("![a diagram](./x.png)")).toBe("a diagram");
   });

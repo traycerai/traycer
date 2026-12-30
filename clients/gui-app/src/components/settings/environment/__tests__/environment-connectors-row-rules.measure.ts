@@ -9,13 +9,13 @@ import {
   GITHUB_STATES,
   SERVER_STATES,
   SERVICE_ONLY,
-  WITH_BOTS,
   describeState,
   expectNoBrokenRows,
   expectRulesWithReadFailed,
   githubStateAt,
   githubSummary,
   mountSweep,
+  offeredTo,
   readRows,
   renderSweepPage,
   renderWithReadFailed,
@@ -45,15 +45,17 @@ beforeEach(() => {
 function servicesDrawn(server: ServerState, variant: SummaryVariant): number {
   const serviceOnly = variant.events === null ? 0 : SERVICE_ONLY.length;
   if (server.signIn !== null) return CATALOGUE.length + serviceOnly;
-  if (variant.tools !== null) {
-    // One that takes only the apps on its own list has no tile to connect it.
-    const shown =
-      variant.tools.status === "disconnected"
-        ? CATALOGUE.filter(({ id }) => connectorOffered(id))
-        : CATALOGUE;
-    return shown.length + serviceOnly;
-  }
-  return variant.events === null ? 0 : WITH_BOTS.length + serviceOnly;
+  const shown = CATALOGUE.filter(({ id }) => {
+    const parts = offeredTo(id, variant);
+    const statuses = [parts.tools, parts.events].flatMap((part) =>
+      part === null ? [] : [part.status],
+    );
+    // A closed service has no tile to connect it, only a row once connected.
+    return connectorOffered(id)
+      ? statuses.length > 0
+      : statuses.some((status) => status !== "disconnected");
+  });
+  return shown.length + serviceOnly;
 }
 
 const SWEEP_CASE_LIMIT = 90_000;

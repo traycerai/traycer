@@ -1,3 +1,6 @@
+import { lanePresence } from "./return-wait-stream-artifact-presence";
+import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { createArtifactPageReaders } from "@/stores/epics/artifact-index/artifact-page-readers";
 import { discardChatMovesForTask } from "@/lib/chats/chat-live-move-state";
 import { setEpicDraftHeld } from "@/lib/epics/epic-draft-guard";
 import { retireNewTaskOpening } from "@/stores/epics/initial-chat-handoff-store";
@@ -8,6 +11,7 @@ import {
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { usePendingCommentStore } from "@/stores/comments/pending-comment-store";
 import { usePendingThreadChangeStore } from "@/stores/comments/pending-thread-change-store";
+import { clearThreadDrafts } from "@/components/comments/thread-drafts";
 import { clearCommentIds } from "@/lib/comments/board-file-order";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
 /**
@@ -176,6 +180,8 @@ import {
 } from "@traycer-clients/shared/host-transport/remote";
 import { opensReleasedWay } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useEndedSandboxesStore } from "@/stores/sandboxes/listed-sandbox-states-store";
+import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { TITLE_GENERATION_PENDING_TIMEOUT_MS } from "@/stores/epics/canvas/canvas-title-timers";
@@ -198,6 +204,7 @@ import {
   handleHostIds,
   handleStreamClients,
   isEpicSessionHandleDead,
+  isEpicSessionLive,
   readEpicSessionTransportCloseTrigger,
   subscribeEpicOwnershipReleased,
   type EpicSessionPresentationState,
@@ -213,12 +220,12 @@ import {
 import {
   indexLaneOn,
   openArtifactIndexSession,
+  openArtifactPageReaders,
   type ArtifactIndexLaneSource,
 } from "@/lib/registries/artifact-index-seam";
 import { createArtifactRecordPort } from "./artifact-record-port";
 import {
   decidedPresence,
-  lanePresence,
   pinnedPresence,
   projectedPresence,
   type ReturnArtifactPresence,
@@ -251,7 +258,6 @@ import { isRealEpicTitle } from "@/lib/display-title";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   attachEpicSessionWriteThroughs,
-  isEpicSessionLive,
   type EpicSessionWriteThroughs,
 } from "@/lib/registries/epic-session-write-throughs";
 
@@ -1045,7 +1051,8 @@ function createEpicSessionController(): EpicSessionController {
     let stood = false;
     const acquiring = (state: ArtifactIndexState): boolean =>
       serving &&
-      mode?.pair === "state2Index1" &&
+      mode?.pair !== "state1" &&
+      mode !== null &&
       !stood &&
       indexCanAnswerLanding(state) &&
       state.authorityEpoch === null;
@@ -1085,40 +1092,68 @@ function createEpicSessionController(): EpicSessionController {
       entry.tabSnapshots = new Map();
       emit();
     };
-    const attachLane = (): void => {
-      lane = openArtifactIndexSession(
-        entry.epicId,
-        source.streamClientFor(client),
-        handleArtifactIndexAccounts.get(held) ?? null,
-      );
+    const attachLane = (readPages: boolean): void => {
+      const account = handleArtifactIndexAccounts.get(held) ?? null;
+      const pages = held.artifactPages ?? null;
+      lane =
+        readPages && pages !== null
+          ? openArtifactPageReaders(entry.epicId, pages, account)
+          : openArtifactIndexSession(
+              entry.epicId,
+              source.streamClientFor(client),
+              account,
+              pages,
+            );
       stopStanding = lane.store.subscribe((state, previous) => {
         if (entry.artifactIndex !== next) return;
         const acquisitionChanged = acquiring(state) !== acquiring(previous);
         if (syncStanding() || acquisitionChanged) notify();
       });
     };
+    const selectsPages = (
+      current: OpenEpicState["artifactRecordMode"],
+    ): boolean => current?.pair === "state2Read1";
+
+    const preservesDisplay = (
+      current: OpenEpicState["artifactRecordMode"],
+      sameSelection: boolean,
+      revoked: boolean,
+      changeReader: boolean,
+    ): boolean =>
+      TASK_STATE_SELECTION_SUPPORTED &&
+      stood &&
+      !revoked &&
+      !changeReader &&
+      (current === null || sameSelection);
+
     const decide = (): boolean | null => {
       const state = held.store.getState();
-      const served = source.serves(client, state);
       const current = state.artifactRecordMode;
+      const sameSelection = sameArtifactIndexMode(current, mode);
+      const readPages = selectsPages(current);
+      const served = readPages ? true : source.serves(client, state);
       const revoked =
         TASK_STATE_SELECTION_SUPPORTED &&
         (state.accessLost || state.epicDeleted !== null);
-      const sameSelection = sameArtifactIndexMode(current, mode);
-      const keepDisplayedLane =
-        TASK_STATE_SELECTION_SUPPORTED &&
-        stood &&
-        !revoked &&
-        (current === null || sameSelection);
+      const changeReader =
+        current !== null &&
+        lane !== null &&
+        readPages !== (lane.pages !== undefined);
+      const keepDisplayedLane = preservesDisplay(
+        current,
+        sameSelection,
+        revoked,
+        changeReader,
+      );
       serving = served === true && !revoked;
       if (keepDisplayedLane) {
         mode = current ?? mode;
         lane?.setTaskSelectionHeld(!serving);
       } else {
-        if (!serving || !sameSelection) releaseLane();
+        if (!serving || !sameSelection || changeReader) releaseLane();
         mode = current;
       }
-      if (serving && lane === null) attachLane();
+      if (serving && lane === null) attachLane(readPages);
       return served;
     };
     const initial = decide();
@@ -1150,7 +1185,12 @@ function createEpicSessionController(): EpicSessionController {
               stopSupport?.();
           })
         : null;
+    const stopManifest =
+      held.artifactPages === undefined
+        ? null
+        : subscribeNegotiatedManifests(refresh);
     next.stopDeciding = () => {
+      stopManifest?.();
       stopMode?.();
       stopSupport?.();
       releaseLane();
@@ -1162,7 +1202,15 @@ function createEpicSessionController(): EpicSessionController {
    * the seam decides it: `null` while its transport cannot say. A handle with
    * no stream client of its own reads its projection.
    */
+  function canReadArtifactPages(handle: OpenEpicStoreHandle): boolean {
+    return (
+      handle.artifactPages !== undefined &&
+      handle.store.getState().artifactRecordMode?.pair === "state2Read1"
+    );
+  }
+
   function readsThroughLane(handle: OpenEpicStoreHandle): boolean | null {
+    if (canReadArtifactPages(handle)) return true;
     const client = handleStreamClients.get(handle);
     return client === undefined
       ? false
@@ -1202,6 +1250,23 @@ function createEpicSessionController(): EpicSessionController {
       if (source === null || !served) return projectedPresence(handle);
       const attached = entry.artifactIndex;
       if (attached?.handle !== handle) {
+        if (
+          handle.artifactPages !== undefined &&
+          canReadArtifactPages(handle)
+        ) {
+          const readers = createArtifactPageReaders(
+            entry.epicId,
+            handle.artifactPages,
+          );
+          const presence = pinnedPresence(readers, onChange);
+          return {
+            ...presence,
+            close() {
+              presence.close();
+              readers.dispose();
+            },
+          };
+        }
         return lanePresence(
           entry.epicId,
           indexLaneOn(source.streamClientFor(client)),
@@ -1226,6 +1291,10 @@ function createEpicSessionController(): EpicSessionController {
       (listener) => {
         const stop = client.subscribeMethodSupport(listener);
         if (!TASK_STATE_SELECTION_SUPPORTED) return stop;
+        const stopManifest =
+          handle.artifactPages === undefined
+            ? null
+            : subscribeNegotiatedManifests(listener);
         const stopMode = handle.store.subscribe((state, previous) => {
           if (
             state.artifactRecordMode !== previous.artifactRecordMode ||
@@ -1237,6 +1306,7 @@ function createEpicSessionController(): EpicSessionController {
         return () => {
           stop();
           stopMode();
+          stopManifest?.();
           listeners.delete(listener);
         };
       },
@@ -1246,6 +1316,7 @@ function createEpicSessionController(): EpicSessionController {
             const attached = entry.artifactIndex;
             if (attached?.handle === handle && attached.session !== null)
               return attached.session;
+            if (canReadArtifactPages(handle)) return handle.artifactPages;
             const state = handle.store.getState();
             return state.artifactRecordMode ?? state.installedArm;
           }
@@ -1947,6 +2018,7 @@ function createEpicSessionController(): EpicSessionController {
     useAnchoredDraftStore.getState().clearDrafts();
     usePendingCommentStore.getState().clear();
     usePendingThreadChangeStore.getState().clear();
+    clearThreadDrafts();
     clearCommentIds();
     for (const entry of Array.from(entries.values())) {
       cancelRun(entry);
@@ -2409,8 +2481,7 @@ function createEpicSessionController(): EpicSessionController {
       publishSnapshots(entry);
     };
     const observe = (): void => {
-      // Observed only: the title is WRITTEN by the session's write-throughs,
-      // the one tab-name writer. `end` flushes them before it lets go.
+      // `end` flushes the live session's title before releasing the hold.
       if (!sessionTitleIsWritable(handle)) return;
       end();
     };
@@ -2583,10 +2654,45 @@ function createEpicSessionController(): EpicSessionController {
     }, ESTABLISHING_DEADLINE_MS);
   }
 
+  // A sandbox can serve a new task while another computer serves the window.
+  // Losing that sandbox need never change the window's serving peer.
+  function retireDestroyedSeed(
+    entry: ControllerEntry,
+    peer: string | null,
+  ): void {
+    const session = entry.session;
+    if (
+      !entry.seededCreateHost ||
+      session === null ||
+      session.hostId !== entry.requestedHostId ||
+      peer === null ||
+      peer === session.hostId ||
+      !surfaceIsSeen(entry.epicId) ||
+      !useEndedSandboxesStore.getState().hostIds.has(session.hostId)
+    )
+      return;
+    const { handle } = session;
+    const auth = useAuthStore.getState();
+    const state = handle.store.getState();
+    if (
+      registry.peek(entry.epicId) !== handle ||
+      auth.status !== "signed-in" ||
+      handle.userId !== signedInUserId() ||
+      handle.userId !== readUserId() ||
+      !state.snapshotFetchError?.hostAccessRevoked ||
+      state.accessLost ||
+      state.epicDeleted !== null
+    )
+      return;
+    entry.seededCreateHost = false;
+    entry.requestedHostId = null;
+  }
+
   /** Everything one reconcile pass reads, taken once so its arms agree. */
   function readReconcileInputs(entry: ControllerEntry): ReconcileInputs {
     const selection = useSelectionAuthorityStore.getState();
     const servingHostId = servingPeerHostIdOf(selection.servingPeer);
+    retireDestroyedSeed(entry, servingHostId);
     observeServingPeerMove(entry, servingHostId);
     const targetHostId = readTargetHostId(entry);
     const sessionOrTargetHostId = entry.session?.hostId ?? targetHostId;
@@ -2901,6 +3007,27 @@ function createEpicSessionController(): EpicSessionController {
       session.hostId === POOL_HOST_ID &&
       readTargetHostId(entry) !== POOL_HOST_ID;
     let stopUnservedLift: (() => void) | null = null;
+    let stopWatchingSeed: (() => void) | null = null;
+    if (entry.seededCreateHost) {
+      const checkEnd = () => {
+        if (
+          entry.seededCreateHost &&
+          session.handle.store.getState().snapshotFetchError
+            ?.hostAccessRevoked &&
+          useEndedSandboxesStore.getState().hostIds.has(session.hostId)
+        )
+          requestReconcile(entry.epicId);
+      };
+      const stopEnds = useEndedSandboxesStore.subscribe(checkEnd);
+      const stopClose = session.handle.store.subscribe((state, previous) => {
+        if (state.snapshotFetchError !== previous.snapshotFetchError)
+          checkEnd();
+      });
+      stopWatchingSeed = () => {
+        stopEnds();
+        stopClose();
+      };
+    }
     const unsubscribe = session.handle.store.subscribe((state, previous) => {
       if (state.poolTaskStatus === previous.poolTaskStatus) return;
       if (state.poolTaskStatus === "unserved" && canLeaveUnservedPool()) {
@@ -2936,6 +3063,7 @@ function createEpicSessionController(): EpicSessionController {
       }
     });
     entry.unsubscribeSessionReplacement = () => {
+      stopWatchingSeed?.();
       unsubscribe();
       stopUnservedLift?.();
     };
@@ -2995,7 +3123,15 @@ function createEpicSessionController(): EpicSessionController {
         artifactRecordsFor: (client) =>
           createArtifactRecordPort({
             readsThroughLane: () =>
-              clientReadsThroughLane(client, built?.store.getState() ?? null),
+              built !== null &&
+              (canReadArtifactPages(built) ||
+                (entry.artifactIndex?.handle === built &&
+                  entry.artifactIndex.session?.pages !== undefined))
+                ? true
+                : clientReadsThroughLane(
+                    client,
+                    built?.store.getState() ?? null,
+                  ),
             session: () =>
               built !== null && entry.artifactIndex?.handle === built
                 ? entry.artifactIndex.session
@@ -4744,7 +4880,9 @@ function createEpicSessionController(): EpicSessionController {
   function onWindowVisibilityChanged(): void {
     if (!isWindowOnScreen()) return;
     for (const entry of Array.from(entries.values())) {
-      if (!entry.suspended || surfaceCount(entry.epicId) === 0) continue;
+      // A sandbox can end while the pane is still attached, before parking.
+      if (!entry.suspended && !entry.seededCreateHost) continue;
+      if (surfaceCount(entry.epicId) === 0) continue;
       if (isEpicParked(entry.epicId)) continue;
       entry.suspended = false;
       requestReconcile(entry.epicId);

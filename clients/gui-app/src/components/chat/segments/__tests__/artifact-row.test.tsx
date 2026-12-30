@@ -1332,6 +1332,9 @@ describe("<ArtifactRow />", () => {
 
     it("moves to the version the reader picks, and Download and Open in panel follow it", async () => {
       serveChangedSinceCapture();
+      // A pick is the version's page alone: what the list says about it stays
+      // with the list.
+      historyMocks.page = historyOf([V3, { ...V2, shownInChat: true }, V1]);
       renderTaskRow(makeArtifactReadClient(neverRespond));
 
       await pickFromVersionMenu(userEvent.setup(), /Version 2/);
@@ -1342,11 +1345,10 @@ describe("<ArtifactRow />", () => {
         OTHER_SHA,
       );
       fireEvent.click(screen.getByRole("button", { name: "Open in panel" }));
-      expect(lastOpenedIntent().node).toMatchObject({
-        htmlVersion: {
-          manifest: { files: { "index.html": { sha256: OTHER_SHA } } },
-          entryPath: "index.html",
-        },
+      expect(lastOpenedIntent().node).toHaveProperty("htmlVersion", {
+        manifest: V2.manifest,
+        entryPath: V2.entryPath,
+        versionNumber: V2.versionNumber,
       });
       expect(commentsButton(raiseCard()).disabled).toBe(true);
     });

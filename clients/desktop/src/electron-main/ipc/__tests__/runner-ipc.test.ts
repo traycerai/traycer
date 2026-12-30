@@ -987,6 +987,9 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.updateSandboxVersionPolicy,
           // The sandbox control plane, for traycer-server's CORS reason.
           RunnerHostInvoke.listSandboxes,
+          RunnerHostInvoke.prepareSandboxList,
+          RunnerHostInvoke.sendSandboxList,
+          RunnerHostInvoke.finishSandboxList,
           RunnerHostInvoke.listEnvironments,
           RunnerHostInvoke.saveAutoPolicy,
           RunnerHostInvoke.attachTaskEnvironment,
@@ -1152,6 +1155,9 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.traycerFreePortAndRestart,
           RunnerHostInvoke.traycerFreePortAndRestartIfIdle,
           RunnerHostInvoke.traycerCliManifestRead,
+          RunnerHostInvoke.traycerHostStartStatus,
+          RunnerHostInvoke.traycerHostStartStopped,
+          RunnerHostInvoke.traycerHostOpenLoginItems,
           RunnerHostInvoke.traycerHostRestartIfIdle,
           // The lifecycle card's idle-gated SERVICE restart (host-lifecycle-
           // modes), registered by the same call.
@@ -2232,7 +2238,11 @@ describe("RunnerIpcBridge", () => {
       destroyAfterRestingMinutes: null,
     };
     const calls: ReadonlyArray<readonly [string, Mock, readonly unknown[]]> = [
-      [RunnerHostInvoke.listSandboxes, listSandboxesViaHttpMock, []],
+      [
+        RunnerHostInvoke.listSandboxes,
+        listSandboxesViaHttpMock,
+        ["sandbox-page:user-action"],
+      ],
       [RunnerHostInvoke.getSandboxCosts, fetchSandboxCostsViaHttpMock, [null]],
       [
         RunnerHostInvoke.getSandboxCost,
@@ -2289,6 +2299,9 @@ describe("RunnerIpcBridge", () => {
         IAP_PROXY_TOKEN,
       ]);
     }
+    expect(listSandboxesViaHttpMock.mock.calls[0]?.[3]).toBe(
+      "sandbox-page:user-action",
+    );
     bridge.dispose();
   });
 
@@ -6396,6 +6409,20 @@ exit 1
     ).toEqual([]);
     await replyFreshSnapshot(freshResponseHandler, readyWindow, 101, []);
     await expect(drainPromise).resolves.toEqual([]);
+
+    for (const lastWindow of [false, true]) {
+      if (lastWindow) await registry.closeById("window-unready");
+      readyWindow.sentMessages.length = 0;
+      const close = bridge.requestWindowUnsyncedSnapshots("window-ready", 300, {
+        reviewOnly: false,
+      });
+      expect(readyWindow.sentMessages.at(-1)?.payload).toEqual({
+        requestId: expect.any(String),
+        ...(lastWindow ? {} : { saveFileEdits: true }),
+      });
+      await replyFreshSnapshot(freshResponseHandler, readyWindow, 101, []);
+      await close;
+    }
     bridge.dispose();
   });
 

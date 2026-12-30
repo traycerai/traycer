@@ -11,10 +11,8 @@ import {
   indexStreamClientFactory,
   markerOf,
 } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
-import {
-  createArtifactIndexSession,
-  type ArtifactIndexSession,
-} from "../artifact-index-session";
+import { createArtifactIndexSession } from "../artifact-index-stream-session";
+import type { ArtifactIndexSession } from "../artifact-index-session";
 import { ArtifactIndexSessionContext } from "../artifact-index-session-context";
 import { useArtifactPin } from "../use-artifact-pin";
 

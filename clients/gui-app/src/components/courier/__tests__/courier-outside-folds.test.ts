@@ -289,11 +289,9 @@ describe("outside activity intervals", () => {
     expect(lines(drawn)).toMatchObject([
       {
         count: 1,
-        answered: 1,
-        unanswered: 0,
         active: 0,
         failed: 0,
-        counts: ["1 message", "1 answered"],
+        counts: ["1 message"],
       },
     ]);
     expect(summaries(drawn.rows)).toHaveLength(1);
@@ -311,10 +309,7 @@ describe("outside activity intervals", () => {
       outsideRow(priya("next", DAY_ONE + 5)),
     ]);
 
-    expect(lines(drawn)).toMatchObject([
-      { count: 2, answered: 2 },
-      { count: 1, answered: 0 },
-    ]);
+    expect(lines(drawn)).toMatchObject([{ count: 2 }, { count: 1 }]);
     for (const [question, answer] of [
       ["first", "reply-one"],
       ["second", "reply-two"],
@@ -520,8 +515,6 @@ describe("outside activity intervals", () => {
     expect(lines(drawn)).toMatchObject([
       {
         count: 1,
-        answered: 0,
-        unanswered: 0,
         failed: 1,
         counts: ["1 message", "1 not sent"],
       },
@@ -810,14 +803,13 @@ describe("outside activity intervals", () => {
     const secondDay = new Date(DAY_TWO);
     secondDay.setHours(0, 0, 0, 0);
     expect(
-      lines(drawn).map(({ day, count, answered }) => ({
+      lines(drawn).map(({ day, count }) => ({
         day,
         count,
-        answered,
       })),
     ).toEqual([
-      { day: firstDay.getTime(), count: 1, answered: 1 },
-      { day: secondDay.getTime(), count: 0, answered: 0 },
+      { day: firstDay.getTime(), count: 1 },
+      { day: secondDay.getTime(), count: 0 },
     ]);
   });
 
@@ -861,8 +853,6 @@ describe("outside activity intervals", () => {
       expect([...lines.values()]).toMatchObject([
         {
           active: 0,
-          answered: 0,
-          unanswered: 0,
           conversations: [
             { active: 0, resolved: category === "incident" ? 1 : 0 },
           ],
@@ -885,7 +875,7 @@ describe("outside activity intervals", () => {
       draw([trigger, turn("answer", DAY_ONE + 1, [pending])]),
       0,
     );
-    expect(line).toMatchObject({ active: 1, answered: 0, unanswered: 0 });
+    expect(line).toMatchObject({ active: 1 });
   });
 
   it.each([
@@ -1265,7 +1255,7 @@ describe("outside activity intervals", () => {
     expect(line.counts).toEqual([`${formatCount(count)} issues`]);
   });
 
-  it("groups 300 arrivals across three services and counts 100 confirmed answers", () => {
+  it("groups 300 arrivals across three services with posts in the first batch", () => {
     const services = [
       { provider: "slack", placeId: "C-eng", name: "#eng" },
       { provider: "github", placeId: "repo-1", name: "acme/web" },
@@ -1309,15 +1299,14 @@ describe("outside activity intervals", () => {
     const drawn = draw(messages);
 
     expect(
-      lines(drawn).map(({ count, answered, providers }) => ({
+      lines(drawn).map(({ count, providers }) => ({
         count,
-        answered,
         services: providers.length,
       })),
     ).toEqual([
-      { count: 100, answered: 100, services: 3 },
-      { count: 100, answered: 0, services: 3 },
-      { count: 100, answered: 0, services: 3 },
+      { count: 100, services: 3 },
+      { count: 100, services: 3 },
+      { count: 100, services: 3 },
     ]);
   });
 
@@ -1326,7 +1315,7 @@ describe("outside activity intervals", () => {
       eventRow("incident", DAY_ONE, { title: "Checkout", reference: "INC-7" }),
     ]);
 
-    expect(lines(drawn)).toMatchObject([{ count: 1, unanswered: 0 }]);
+    expect(lines(drawn)).toMatchObject([{ count: 1 }]);
     expect(lines(drawn)[0].conversations).toHaveLength(1);
   });
 
@@ -1408,32 +1397,144 @@ describe("outside activity intervals", () => {
 
     expect(drawn.closedOver.size).toBe(1);
   });
+});
 
-  it("counts a confirmed posted external copy as an answer", () => {
-    const postedCopy: ExternalReplyStamp = {
-      sendId: "posted-copy",
-      status: "posted",
-    };
-    const send: ContentBlock = {
-      ...reply("posted-copy", DAY_ONE + 1, "ask"),
-      reading: "skippable",
-      externalReply: postedCopy,
-    };
-    const drawn = drawRun(
-      [
-        outsideRow(priya("ask", DAY_ONE)),
-        turn("posted-turn", DAY_ONE + 1, [send]),
-      ],
-      {
-        events: [event("turn.started", "posted-turn", "ask", DAY_ONE + 1)],
-        activeTurn: null,
+it.each([
+  ["linear", "issue#root", "comment-id", "1 comment"],
+  ["linear", "issue/session", "session", "1 event"],
+  ["jira", "42", "issue:42", "1 issue"],
+  ["jira", "42", "assigned:42:23", "1 issue"],
+  ["jira", "42", "asked:42:call", "1 event"],
+  ["jira", "42", "comment:123", "1 comment"],
+  ["github", "#42", "issue-42", "1 event"],
+  ["github", "#42", "discussion-42", "1 event"],
+  ["github", "#42", "#42/pullrequestreview-1", "1 event"],
+  ["github", "#42", "issuecomment-42", "1 comment"],
+  ["github", "#42", "discussion_r42", "1 comment"],
+  ["github", "#42", "discussioncomment-DC_kw", "1 comment"],
+])(
+  "counts %s %s %s by the post it represents",
+  (provider, thread, id, expected) => {
+    const post = priya(id, DAY_ONE);
+    const row = outsideRow({
+      ...post,
+      provider,
+      place: { ...post.place, thread },
+    });
+    expect(lineAt(draw([row]), 0).counts).toEqual([expected]);
+  },
+);
+
+it("names alerts and comments on their cards and combines them as events", () => {
+  const trigger = (provider: string, fact: string) => {
+    const row = eventRow(provider, DAY_ONE, {
+      title: "Checkout",
+      reference: "PAY-42",
+    });
+    const { message } = row;
+    if (message.kind !== "external" || !message.event)
+      throw new Error("Expected an event");
+    return {
+      ...row,
+      message: {
+        ...message,
+        sender: { ...message.sender, provider },
+        event: { ...message.event, facts: [fact] },
       },
-      [],
-      asListed,
-    );
+    };
+  };
+  const alert = trigger("sentry", "Alert triggered");
+  const comment = trigger("jira", "Comment mention");
+  expect(lineAt(draw([trigger("sentry", "Issue created")]), 0).counts).toEqual([
+    "1 issue",
+  ]);
+  expect(
+    lineAt(draw([trigger("linear", "Session started")]), 0).counts,
+  ).toEqual(["1 event"]);
+  const line = lineAt(draw([alert, comment]), 0);
+  expect(line.counts).toEqual(["2 events"]);
+  expect(previewConversations(line).map((card) => card.counts)).toEqual([
+    ["1 alert"],
+    ["1 comment"],
+  ]);
+});
 
-    expect(lines(drawn)).toMatchObject([
-      { count: 1, answered: 1, unanswered: 0 },
-    ]);
+describe("indexed service counts", () => {
+  function indexedCounts(messages: Message[], loadLast: boolean) {
+    const skeleton = buildRowSkeleton(
+      { messages, events: [], activeTurnId: null, chatId: "chat" },
+      transcriptPreviewProjection,
+      null,
+    );
+    const rows = coldRows(skeleton);
+    const listed = loadLast
+      ? [...rows.slice(0, -1), ...draw(messages.slice(-1)).listed]
+      : rows;
+    const { lines } = foldOutsideActivity({
+      rows: listed,
+      skeleton,
+      turnEvents: new Map(),
+      opened: new Set(),
+    });
+    return [...lines.values()].map((line) => line.counts);
+  }
+
+  it.each([
+    ["github", "#42", "issuecomment-123", "1 comment"],
+    ["github", "#42", "issue-42", "1 comment"],
+    ["jira", "42", "comment:123", "1 comment"],
+    ["linear", "issue/session", "session", "1 event"],
+  ])(
+    "counts an unloaded %s post in %s (%s)",
+    (provider, thread, id, expected) => {
+      const post = priya(id, DAY_ONE);
+      const message = outsideRow({
+        ...post,
+        provider,
+        place: { ...post.place, thread },
+      });
+      expect(indexedCounts([message], false)).toEqual([[expected]]);
+    },
+  );
+
+  it.each(["github", "jira"])(
+    "keeps 100 %s comments when only the last is loaded",
+    (provider) => {
+      const messages = Array.from({ length: 100 }, (_, index) => {
+        const post = priya(
+          provider === "github"
+            ? `issuecomment-${String(index + 1)}`
+            : `comment:${String(index + 1)}`,
+          DAY_ONE + index,
+        );
+        return outsideRow({
+          ...post,
+          provider,
+          place: {
+            ...post.place,
+            thread: provider === "github" ? "#42" : "42",
+          },
+        });
+      });
+      expect(indexedCounts(messages, true)).toEqual([["100 comments"]]);
+    },
+  );
+
+  it("keeps the indexed issue count until the alert kind loads", () => {
+    const sentry = eventRow("alert", DAY_ONE, {
+      title: "Error rate above 2%",
+      reference: "WEB-152",
+    });
+    const { message } = sentry;
+    if (message.kind !== "external" || !message.event)
+      throw new Error("Expected an event");
+    const alert = {
+      ...sentry,
+      message: {
+        ...message,
+        event: { ...message.event, facts: ["Alert triggered"] },
+      },
+    };
+    expect(indexedCounts([alert], false)).toEqual([["1 issue"]]);
   });
 });

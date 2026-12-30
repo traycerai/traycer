@@ -1,5 +1,4 @@
 import {
-  EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH,
   epicIndexSelectionPositionKey,
   type EpicIndexSelection,
 } from "@traycer/protocol/host/epic/index-questions";
@@ -43,10 +42,6 @@ export interface ArtifactIndexSelectionState {
   readonly selection: EpicIndexSelection;
 }
 
-export type OnlySelectedArtifact =
-  | { readonly artifactId: string }
-  | { readonly position: EpicIndexPosition };
-
 export type ArtifactIndexSelectionAction =
   | { readonly type: "enter" }
   | { readonly type: "cancel" }
@@ -75,21 +70,14 @@ const EMPTY_LAYOUT: ArtifactSelectionLayout = {
 };
 
 const utf8 = new TextEncoder();
-// A JSON-escaped code unit can occupy six bytes. The actual envelope includes
-// the quotes and every other field in the request.
-const LARGEST_CURSOR = "\0".repeat(EPIC_INDEX_MAX_OPAQUE_VALUE_LENGTH);
-
 function selectionFits(epicId: string, selection: EpicIndexSelection): boolean {
-  const summary = { epicId, selection, cursor: LARGEST_CURSOR };
   const exportOpen = {
     epicId,
     selection: { kind: "selection", selection, includeNested: false },
   };
   return (
-    utf8.encode(JSON.stringify(summary)).length <=
-      EPIC_INDEX_PIN_FRAME_TARGET_BYTES &&
     utf8.encode(JSON.stringify(exportOpen)).length <=
-      EPIC_INDEX_PIN_FRAME_TARGET_BYTES
+    EPIC_INDEX_PIN_FRAME_TARGET_BYTES
   );
 }
 
@@ -142,23 +130,6 @@ export function artifactIndexAllSelected(
     state.selection.exclude.length === 0 &&
     [...state.layout.levels.keys()].every((key) => state.positions.has(key))
   );
-}
-
-export function artifactIndexOnlySelected(
-  state: ArtifactIndexSelectionState,
-  selectedCount: number,
-): OnlySelectedArtifact | null {
-  if (selectedCount !== 1) return null;
-  if (state.selection.include.length === 1) {
-    return { artifactId: state.selection.include[0] };
-  }
-  // A position hint names the first artifact offset. With exclusions the
-  // surviving row can be elsewhere, so the summary resolves its id.
-  if (state.selection.exclude.length > 0) return null;
-  for (const level of state.positions.values()) {
-    if (level.artifactCount === 1) return { position: level.position };
-  }
-  return null;
 }
 
 function withSelection(
@@ -270,7 +241,7 @@ function togglePick(
  * Without the rows picked one by one that have ended. The other picks, the
  * levels selected whole and the selection mode stay.
  */
-export function withoutEndedArtifactPicks(
+function withoutEndedArtifactPicks(
   state: ArtifactIndexSelectionState,
   ended: ReadonlySet<string>,
 ): ArtifactIndexSelectionState {

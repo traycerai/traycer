@@ -230,7 +230,7 @@ vi.mock("@/hooks/providers/use-providers-mcp-mutate-mutation", () => ({
 
 vi.mock("@/hooks/providers/use-providers-mcp-discover-mutation", () => ({
   useProvidersMcpDiscover: () => ({
-    mutate: mcpMocks.discoverMutate,
+    mutateAsync: mcpMocks.discoverMutate,
     isPending: false,
   }),
 }));
@@ -428,7 +428,7 @@ describe("<ProviderMcpTab />", () => {
     mcpMocks.projectListResult = emptyListQueryMock();
     mcpMocks.mutate.mockReset();
     mcpMocks.mutateAsync.mockReset();
-    mcpMocks.discoverMutate.mockReset();
+    mcpMocks.discoverMutate.mockReset().mockResolvedValue(undefined);
     mcpMocks.authMutate.mockReset();
     mcpMocks.openLink.mockReset();
     mcpMocks.mutateIsPending = false;
@@ -1281,7 +1281,7 @@ describe("<ProviderMcpTab />", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "Disable tool search_docs" }),
     );
-    expect(mcpMocks.mutate).toHaveBeenCalledWith(
+    expect(mcpMocks.mutateAsync).toHaveBeenCalledWith(
       expect.objectContaining({
         mutation: {
           action: "toggleTool",
@@ -1291,7 +1291,6 @@ describe("<ProviderMcpTab />", () => {
         },
         suppressToast: true,
       }),
-      expect.anything(),
     );
   });
 
@@ -1317,7 +1316,7 @@ describe("<ProviderMcpTab />", () => {
     expect(screen.queryByText("Enable all")).toBeNull();
     const chip = screen.getByRole("button", { name: "search_docs" });
     fireEvent.click(chip);
-    expect(mcpMocks.mutate).not.toHaveBeenCalled();
+    expect(mcpMocks.mutateAsync).not.toHaveBeenCalled();
   });
 
   it("rejects duplicate names in the add modal", () => {

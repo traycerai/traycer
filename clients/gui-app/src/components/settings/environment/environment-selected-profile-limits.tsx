@@ -9,7 +9,10 @@ import {
   EmbeddedProviderRateLimitForProvider,
   ProviderRateLimitForProvider,
 } from "@/components/settings/panels/provider-rate-limit-section";
-import { providerSupportsManagedProfiles } from "@/components/settings/panels/provider-settings-tabs";
+import {
+  providerSupportsManagedProfiles,
+  providerSupportsPersonalProfileSignIn,
+} from "@/components/settings/panels/provider-settings-tabs";
 import {
   isRateLimitCapableProvider,
   isRateLimitProfileFetchEligible,
@@ -292,7 +295,7 @@ function profileRateLimitSignInAction(input: {
     return null;
   if (source.configuration === "personal") {
     return mayChangeConfiguration(source.effectiveRole) &&
-      providerSupportsManagedProfiles(providerId)
+      providerSupportsPersonalProfileSignIn(providerId)
       ? () => onSignInProfile(selectedRowKey, viewingHostId)
       : null;
   }

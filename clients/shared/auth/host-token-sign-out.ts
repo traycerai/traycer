@@ -12,6 +12,9 @@ export function forgetHostTokensOnSignOut(
   signedIn: SignedInWatch,
   hostTokens: HostTokenSource,
 ): () => void {
+  // Session stores retire the captured family at credential commit. A delayed
+  // user-only notification could otherwise retire that person's next login.
+  if (hostTokens.sessionScoped === true) return () => undefined;
   let held: string | null = null;
   let initialReadSettled = false;
   let disposed = false;

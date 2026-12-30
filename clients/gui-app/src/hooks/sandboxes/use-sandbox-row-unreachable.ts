@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { withListTrigger } from "@/lib/list-reads";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffectEvent, useEffect, useState } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { hostUnavailability } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
@@ -59,9 +61,13 @@ export function useSandboxRowUnreachable(
     setObservation(current);
   }
 
+  const client = useQueryClient();
+  const reread = useEffectEvent((start: () => Promise<unknown>) =>
+    withListTrigger(client, "sandbox-query:reconcile", start),
+  );
   useEffect(() => {
     if (observation.unavailable && observation.userId !== null) {
-      void refetchList({ cancelRefetch: false });
+      void reread(() => refetchList({ cancelRefetch: false }));
     }
   }, [observation, refetchList]);
 

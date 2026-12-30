@@ -115,6 +115,35 @@ async function expectFirstMessage(profileId: string | null): Promise<void> {
 }
 
 describe("the first account check on the landing composer", () => {
+  it("keeps an already connected computer Send on its single epic.create request", async () => {
+    reportAccounts("authenticated", "authenticated", false);
+    mountComposer(null, null);
+    typeComposerContent();
+
+    const calls: string[] = [];
+    const record = (method: string) => {
+      calls.push(method);
+      return Promise.resolve({});
+    };
+    host.originClient = {
+      getRequestContextUserId: () =>
+        useAuthStore.getState().profile?.userId ?? null,
+      request: record,
+      requestWithSignalRequiringHostMethodVersion: record,
+    };
+    const create = createEpic.getMockImplementation();
+    if (!create) throw new Error("Missing task host");
+    createEpic.mockImplementation((input) => {
+      calls.push("epic.create");
+      return create(input);
+    });
+    await expectFirstMessage(null);
+    expect(calls).toEqual(["epic.create"]);
+    expect(host.createDispatchHostIds).toEqual([HOST_ID]);
+    expect(readStagedSandbox(LANDING_SURFACE)).toBeNull();
+    expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+  });
+
   it.each([
     ["unauthenticated", WORK_PROFILE],
     ["authenticated", null],

@@ -416,6 +416,71 @@ describe("a task's sandboxes", () => {
     expect(line.textContent).toBe("Sandboxes $9.00, charged separately");
   });
 
+  /** Sandbox 2's row of the answer, under this name. */
+  function labelSandboxTwo(label: string | null): void {
+    host.sandboxes = (answer) => ({
+      ...answer,
+      sandboxes: answer.sandboxes.map((row) =>
+        row.sandboxId === "sandbox-2" ? { ...row, label } : row,
+      ),
+    });
+  }
+
+  it.each([
+    { label: "Old box", shown: "Old box" },
+    { label: null, shown: "Sandbox" },
+    { label: "   ", shown: "Sandbox" },
+  ])(
+    "name a destroyed one $shown in plain text for the label $label",
+    async ({ label, shown }) => {
+      charge([2, 7]);
+      mocks.sandboxRows = mocks.sandboxRows.filter(
+        (row) => row.id !== "sandbox-2",
+      );
+      labelSandboxTwo(label);
+      openDashboard([tabOf("usage", [SANDBOX_TABLE])]);
+
+      const row = await screen.findByTestId("dashboard-sandbox-row-sandbox-2");
+      expect(within(row).getByText(shown)).toBeDefined();
+      expect(within(row).queryByRole("button")).toBeNull();
+    },
+  );
+
+  it("name a renamed one as it is named now", async () => {
+    charge([2, 7]);
+    labelSandboxTwo("Earlier name");
+    openDashboard([tabOf("usage", [SANDBOX_TABLE])]);
+
+    expect(await sandboxButton("Box 2")).toBeDefined();
+    expect(screen.queryByText("Earlier name")).toBeNull();
+  });
+
+  it("list what a task with no computers created, and open the one still there", async () => {
+    const user = userEvent.setup();
+    charge([2, 7]);
+    mocks.taskHosts = [];
+    mocks.sandboxRows = mocks.sandboxRows
+      .filter((row) => row.id === "sandbox-2")
+      .map((row) => ({ ...row, createdByTaskId: DASHBOARD_EPIC_ID }));
+    host.sandboxes = (answer) => ({
+      ...answer,
+      sandboxes: answer.sandboxes.map((row) =>
+        row.sandboxId === "sandbox-7" ? { ...row, label: "Old box" } : row,
+      ),
+    });
+    openDashboard([tabOf("usage", [SANDBOX_TABLE])]);
+
+    const destroyed = await screen.findByTestId(
+      "dashboard-sandbox-row-sandbox-7",
+    );
+    expect(within(destroyed).getByText("Old box")).toBeDefined();
+    expect(within(destroyed).queryByRole("button")).toBeNull();
+
+    await user.click(await sandboxButton("Box 2"));
+
+    expect(await screen.findByTestId("dashboard-sandbox-detail")).toBeDefined();
+  });
+
   it("say nothing was charged in a table, and draw no line", async () => {
     const query = { sortBy: "charge" as const, limit: 10 };
     openDashboard([

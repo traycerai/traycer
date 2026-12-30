@@ -364,8 +364,15 @@ jobs:
             .trim()
             .split("\n")
             .map(normalize);
-          const installIndex = lines.indexOf("bun install --frozen-lockfile");
-          if (installIndex === -1) continue;
+          const installIndices = lines
+            .map((line, index) =>
+              line === "bun install --frozen-lockfile" ||
+              line.startsWith("bun install --frozen-lockfile ")
+                ? index
+                : -1,
+            )
+            .filter((index) => index !== -1);
+          if (installIndices.length === 0) continue;
 
           const electronIndex = lines.indexOf(
             "bun run --cwd clients/desktop install-electron",
@@ -373,9 +380,20 @@ jobs:
           const executedIndex = lines.indexOf(
             'echo "executed=true" >> "$GITHUB_OUTPUT"',
           );
-          expect(electronIndex, `${fileName} dependency install`).toBe(
-            installIndex + 1,
-          );
+          const lastInstallIndex = Math.max(...installIndices);
+          if (
+            installIndices.length === 1 &&
+            lines[lastInstallIndex] === "bun install --frozen-lockfile"
+          ) {
+            expect(electronIndex, `${fileName} dependency install`).toBe(
+              lastInstallIndex + 1,
+            );
+          } else {
+            expect(
+              electronIndex,
+              `${fileName} filtered dependency install`,
+            ).toBeGreaterThan(lastInstallIndex);
+          }
           expect(
             executedIndex,
             `${fileName} acquisition marker`,
@@ -384,7 +402,7 @@ jobs:
         }
       }
     }
-    expect(installSteps).toBeGreaterThan(0);
+    expect(installSteps).toBe(6);
   });
 
   it("limits the cold bootstrap proof to explicit dispatch across every platform and origin", () => {

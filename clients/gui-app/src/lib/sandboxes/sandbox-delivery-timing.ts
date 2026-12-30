@@ -19,6 +19,10 @@ type SandboxDeliveryStep =
   | "settings"
   | "agents"
   | "providers"
+  | "executable"
+  | "accountWaitStart"
+  | "hint1"
+  | "hint2"
   | "agent"
   | "model"
   | "prepare"
@@ -55,7 +59,18 @@ export function recordStartTiming(
     starts.set(stagedSandboxLineage(stage), timing);
 }
 
+export type AgentGate =
+  | "pending-executable"
+  | "waiting"
+  | "expiry"
+  | "account-positive"
+  | "other";
+
 interface SandboxDelivery {
+  previousGate?: AgentGate;
+  agentRelease?:
+    | "executable"
+    | Exclude<AgentGate, "waiting" | "pending-executable">;
   start?: StartTiming;
   readonly startedAt: number;
   /** When each step was first reached, in ms since the start. */
@@ -95,10 +110,34 @@ export function markSandboxDelivery(
     delivery.reached.set(step, Math.round(now - delivery.startedAt));
 }
 
+function markAgentGate(
+  pendingId: string,
+  delivery: SandboxDelivery,
+  gate: AgentGate,
+  ready: boolean,
+): void {
+  const previous = delivery.previousGate;
+  delivery.previousGate = gate;
+  if (gate === "pending-executable") return;
+  markSandboxDelivery(pendingId, "executable");
+  if (gate === "waiting") {
+    markSandboxDelivery(pendingId, "accountWaitStart");
+    return;
+  }
+  // A login already visible when launch becomes possible didn't hold it up.
+  if (ready)
+    delivery.agentRelease =
+      gate === "expiry" || previous === "waiting" ? gate : "executable";
+}
+
 export function markSandboxDeliveryReadiness(
   pendingId: string,
   facts: Pick<PendingSendFacts, "settingsReady" | "agentReady" | "modelReady">,
-  answered: { readonly agents: boolean; readonly providers: boolean },
+  answered: {
+    readonly agents: boolean;
+    readonly providers: boolean;
+    readonly gate?: AgentGate;
+  },
   stage: StagedSandbox,
 ): void {
   markSandboxDelivery(pendingId, "handoff");
@@ -112,6 +151,8 @@ export function markSandboxDeliveryReadiness(
   if (facts.settingsReady) markSandboxDelivery(pendingId, "settings");
   if (answered.agents) markSandboxDelivery(pendingId, "agents");
   if (answered.providers) markSandboxDelivery(pendingId, "providers");
+  if (delivery && answered.gate !== undefined && !delivery.reached.has("agent"))
+    markAgentGate(pendingId, delivery, answered.gate, facts.agentReady);
   if (facts.agentReady) markSandboxDelivery(pendingId, "agent");
   if (facts.modelReady) markSandboxDelivery(pendingId, "model");
 }
@@ -143,6 +184,16 @@ export function finishSandboxDelivery(
     pendingId,
     outcome,
     ...delivery.start,
+    ...(delivery.previousGate === undefined
+      ? {}
+      : {
+          hintAttempts:
+            Number(delivery.reached.has("hint1")) +
+            Number(delivery.reached.has("hint2")),
+          ...(delivery.agentRelease === undefined
+            ? {}
+            : { agentRelease: delivery.agentRelease }),
+        }),
     totalMs: Math.round(readNow() - delivery.startedAt),
     ...Object.fromEntries(
       [...delivery.reached].map(([step, ms]) => [`${step}Ms`, ms]),

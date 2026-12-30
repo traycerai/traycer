@@ -162,7 +162,7 @@ interface ArtifactIndexReveal {
 }
 
 export function useArtifactIndexReveal(
-  session: ArtifactIndexSession,
+  session: ArtifactIndexSession | null,
   sort: EpicIndexSort,
   tabId: string,
   expand: (position: EpicIndexPosition) => void,
@@ -182,7 +182,8 @@ export function useArtifactIndexReveal(
     setRequestAttempt((previous) => previous + 1);
   }, []);
   useEffect(() => {
-    if (nodeId === null) return;
+    if (session === null || nodeId === null) return;
+    const attachedSession = session;
     const controller = new AbortController();
     const purpose = `sidebar:${tabId}`;
     const holds: IndexLevelHold[] = [];
@@ -198,11 +199,11 @@ export function useArtifactIndexReveal(
         revealRequest !== null && steps.length < EPIC_INDEX_MAX_LEVELS;
       for (const [index, step] of steps.entries()) {
         const level = { position: step.position, sort };
-        const hold = session.holdLevel(level);
+        const hold = attachedSession.holdLevel(level);
         holds.push(hold);
         hold.setWindow({ start: step.offset, end: step.offset + 1 });
         const row = await readOffset(
-          session,
+          attachedSession,
           hold,
           step.offset,
           controller.signal,
@@ -225,7 +226,7 @@ export function useArtifactIndexReveal(
       let rejectedStep: string | null = null;
       const cancelled = (): boolean => controller.signal.aborted;
       while (!cancelled()) {
-        const outcome = await session.locate(purpose, target, sort);
+        const outcome = await attachedSession.locate(purpose, target, sort);
         if (cancelled() || outcome.kind !== "answer") return false;
         if (outcome.answer.result !== "found") {
           if (revealRequest !== null)
@@ -233,10 +234,12 @@ export function useArtifactIndexReveal(
           return false;
         }
         const steps = outcome.answer.steps;
-        const { authorityEpoch } = session.store.getState();
+        const { authorityEpoch } = attachedSession.store.getState();
         const rejection = await checkPath(steps, target);
         if (cancelled()) return false;
-        if (session.store.getState().authorityEpoch !== authorityEpoch) {
+        if (
+          attachedSession.store.getState().authorityEpoch !== authorityEpoch
+        ) {
           release();
           continue;
         }
@@ -244,7 +247,7 @@ export function useArtifactIndexReveal(
           const last = steps.at(-1);
           if (revealRequest !== null && last !== undefined) {
             setReveal({
-              session,
+              session: attachedSession,
               level: { position: last.position, sort },
               offset: last.offset,
               request: revealRequest,
@@ -267,7 +270,7 @@ export function useArtifactIndexReveal(
     });
     return () => {
       controller.abort();
-      session.cancelLocate(purpose);
+      attachedSession.cancelLocate(purpose);
       release();
     };
   }, [session, sort, tabId, expand, nodeId, revealRequest, requestAttempt]);

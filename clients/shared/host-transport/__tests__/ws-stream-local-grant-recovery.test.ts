@@ -14,6 +14,7 @@ import { MutableBearerLease } from "../../auth/bearer-source";
 import type { StreamAuthRevalidator } from "../../auth/bearer-revalidator";
 import { resetNegotiatedStreamVersions } from "../negotiated-stream-version-registry";
 import { resetStreamMethodSupportMemo } from "../stream-method-support-registry";
+import type { StreamEarlyExit } from "../stream-early-exit";
 import {
   createLocalGrantStreamSocketFactory,
   parseLocalGrantStreamText,
@@ -38,6 +39,7 @@ function makeClient(
   localOpenAuth: LocalOpenAuth,
   bearer: MutableBearerLease,
   auth: StreamAuthRevalidator | null,
+  onEarlyExit: ((fields: StreamEarlyExit) => void) | null,
 ): WsStreamClient<typeof hostStreamRpcRegistry> {
   return new WsStreamClient({
     clientIdentity: TEST_CLIENT_IDENTITY,
@@ -47,6 +49,7 @@ function makeClient(
     endpoint: () => host,
     bearer: () => bearer,
     localOpenAuth,
+    ...(onEarlyExit === null ? {} : { onEarlyExit }),
     auth,
     clock: null,
     hostCredentialMint: null,
@@ -132,6 +135,49 @@ describe("WsStreamClient local grant recovery", () => {
     resetStreamMethodSupportMemo();
   });
 
+  it("reports the scheduled backoff for a pre-ACK session-grant refusal", async () => {
+    vi.useFakeTimers();
+    const { factory, nextSocket } = createLocalGrantStreamSocketFactory();
+    const bearer = new MutableBearerLease("user-bearer", userId);
+    const localOpenAuth = new LocalOpenAuth({
+      provisionMember: null,
+      mintSessionGrant: () =>
+        Promise.resolve({ kind: "ok", token: "one-use-grant" } as const),
+    });
+    localOpenAuth.noteSessionGrantRequired(host.hostId);
+    const diagnostic = deferred<StreamEarlyExit>();
+    const client = makeClient(
+      factory,
+      localOpenAuth,
+      bearer,
+      null,
+      diagnostic.resolve,
+    );
+    const firstSocketPromise = nextSocket();
+    const session = client.subscribe(method, {
+      initialAttentionLimit: 50,
+      initialRecentLimit: 50,
+    });
+    const socket = await firstSocketPromise;
+    const openWait = socket.waitForFrame(
+      (frame) => frame.kind === "open",
+      undefined,
+    );
+    socket.fireOpen();
+    expect((await openWait).token).toBe("one-use-grant");
+    socket.fireText(changedDoorFatal());
+
+    const exit = await diagnostic.promise;
+    expect(exit).toMatchObject({
+      attempt: 1,
+      closeClass: "auth",
+      rung: 1,
+      delayMs: 10,
+    });
+    session.close();
+    client.close("test-teardown");
+  });
+
   it("hands an expired user bearer to the cached-path grant mint with no refresh before it", async () => {
     vi.useFakeTimers();
     const { factory, nextSocket } = createLocalGrantStreamSocketFactory();
@@ -154,7 +200,13 @@ describe("WsStreamClient local grant recovery", () => {
       },
     });
     localOpenAuth.noteSessionGrantRequired(host.hostId);
-    const client = makeClient(factory, localOpenAuth, expiredBearer, auth);
+    const client = makeClient(
+      factory,
+      localOpenAuth,
+      expiredBearer,
+      auth,
+      null,
+    );
     const socketPromise = nextSocket();
     const session = client.subscribe(method, {
       initialAttentionLimit: 50,
@@ -195,7 +247,7 @@ describe("WsStreamClient local grant recovery", () => {
       mintSessionGrant,
     });
     localOpenAuth.noteSessionGrantRequired(host.hostId);
-    const client = makeClient(factory, localOpenAuth, bearer, null);
+    const client = makeClient(factory, localOpenAuth, bearer, null, null);
     const session = client.subscribe(method, {
       initialAttentionLimit: 50,
       initialRecentLimit: 50,
@@ -231,7 +283,7 @@ describe("WsStreamClient local grant recovery", () => {
       provisionMember: null,
       mintSessionGrant,
     });
-    const client = makeClient(factory, localOpenAuth, bearer, null);
+    const client = makeClient(factory, localOpenAuth, bearer, null, null);
     const session = client.subscribe(method, {
       initialAttentionLimit: 50,
       initialRecentLimit: 50,
@@ -325,7 +377,7 @@ describe("WsStreamClient local grant recovery", () => {
       mintSessionGrant,
     });
     const bearer = new MutableBearerLease("user-bearer", userId);
-    const client = makeClient(factory, localOpenAuth, bearer, null);
+    const client = makeClient(factory, localOpenAuth, bearer, null, null);
     const session = client.subscribe(method, {
       initialAttentionLimit: 50,
       initialRecentLimit: 50,
@@ -399,7 +451,7 @@ describe("WsStreamClient local grant recovery", () => {
       mintSessionGrant,
     });
     const bearer = new MutableBearerLease("user-bearer", userId);
-    const client = makeClient(factory, localOpenAuth, bearer, null);
+    const client = makeClient(factory, localOpenAuth, bearer, null, null);
     const session = client.subscribe(method, {
       initialAttentionLimit: 50,
       initialRecentLimit: 50,

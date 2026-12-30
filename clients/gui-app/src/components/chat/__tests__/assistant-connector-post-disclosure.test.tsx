@@ -84,7 +84,7 @@ describe("a connector post in Detailed view", () => {
     { status: "failed", dismissed: false, label: "Not sent to #eng" },
     { status: "failed", dismissed: true, label: "Dismissed #eng" },
   ])(
-    "shows $label and the first words, then opens the full post",
+    "shows $label and what it says on one line, then opens the full post",
     ({ status, dismissed, label }) => {
       renderPost({ ...POST, status, dismissed });
 
@@ -93,9 +93,8 @@ describe("a connector post in Detailed view", () => {
       });
       expect(disclosure.getAttribute("aria-expanded")).toBe("false");
       expect(disclosure.textContent).toContain(
-        "The deployment completed successfully.",
+        "The deployment completed successfully. · I have posted the release notes.",
       );
-      expect(screen.queryByText(/release notes/)).toBeNull();
 
       fireEvent.click(disclosure);
 
@@ -106,4 +105,16 @@ describe("a connector post in Detailed view", () => {
       ).toContain("I have posted the release notes.");
     },
   );
+
+  it.each([
+    ["## **Aphids**\nSpray them.", "Aphids · Spray them."],
+    ["1. Deep teal\n2. Indigo", "Deep teal · Indigo"],
+    ["![](a.png) ![](b.png)", "![](a.png) ![](b.png)"],
+  ])("previews %j as %s", (text, shown) => {
+    renderPost({ ...POST, text });
+
+    expect(
+      screen.getByRole("button", { name: /Sent to #eng/ }).textContent,
+    ).toBe(`Sent to #eng${shown}`);
+  });
 });

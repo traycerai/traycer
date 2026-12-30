@@ -349,6 +349,11 @@ export interface PendingSubmittedDraftDelete {
 
 type RetirementTarget = string | null | PendingSubmittedDraftDelete;
 
+export interface ComposerDraftFork {
+  readonly previousId: string;
+  readonly draftId: string;
+}
+
 interface ComposerDraftStore {
   /**
    * Keyed by `chatDraftKey`: a row belongs to one chat in one task, and its
@@ -428,7 +433,9 @@ interface ComposerDraftStore {
    * the ancestor's cloud row, and the ancestor's owner tombstones (or
    * re-mints) its local row from there.
    */
-  readonly detachDraftIdentity: (address: ChatDraftAddress) => void;
+  readonly detachDraftIdentity: (
+    address: ChatDraftAddress,
+  ) => ComposerDraftFork | null;
   /**
    * Retiring a host identity alone keeps the document and selection.
    * An accepted send or list deletion also clears the observed document,
@@ -1202,13 +1209,13 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       },
       detachDraftIdentity: (address) => {
         const key = writableChatDraftKey(address);
-        if (key === null) return;
+        if (key === null) return null;
         // The replacement id is minted here, not on the next edit: the dirty
         // sweep skips a row with no id and the edit listener routes by id, so
         // a detach that left `draftId` null would keep the content local
         // until the user typed again.
         const previousId = ensureDraft(get().drafts, key).draftId;
-        if (previousId === null) return;
+        if (previousId === null) return null;
         const draftId = mintDraftId();
         set((state) => {
           const current = ensureDraft(state.drafts, key);
@@ -1220,6 +1227,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           };
         });
         notifyDraftLocalEdit(draftId);
+        return { previousId, draftId };
       },
       fenceAndDetachSubmittedDraft: (address, draftId, request) => {
         const key = writableChatDraftKey(address);

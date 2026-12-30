@@ -18,6 +18,8 @@ import {
   type LaneWriteStanding,
 } from "@/stores/epics/open-epic/runtime/epic-write-command";
 import { bindTaskStreams } from "@/lib/perf/open-timing";
+import { hostClientUnavailableError } from "@/hooks/host/use-host-query";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { createLateBoundProjectionTarget } from "@/stores/epics/open-epic/runtime/worker/late-bound-projection-target";
 import type { EpicRuntimeProjection } from "@/stores/epics/open-epic/runtime/epic-runtime-projection";
 import {
@@ -411,8 +413,11 @@ export function createEpicSessionHandle(
             .laneWriteStanding(commandId, narrowed, fieldValues);
         const standsNow = standing();
         if (standsNow !== "send") throw stoppedUnsent(standsNow);
+        const mode = created.store.getState().artifactRecordMode;
+        const writeAuthority =
+          mode?.pair === "state2Read1" ? mode.authorityEpoch : null;
         // The dispatch sends only as `userId`, the account that queued it.
-        const sent = await dispatchEpicWriteCommand(
+        const { committedSeq, ...sent } = await dispatchEpicWriteCommand(
           {
             epicId,
             requester: requesterForHandleHost,
@@ -433,9 +438,18 @@ export function createEpicSessionHandle(
           commandId,
           narrowed,
         );
-        const lane = created.store
-          .getState()
-          .laneWriteApplied(commandId, attempt);
+        const state = created.store.getState();
+        const lane = state.laneWriteApplied(commandId, attempt);
+        if (
+          lane !== null ||
+          (narrowed.kind === "delete-artifact" && sent.deleted === true)
+        )
+          state.noteArtifactWriteReceipt(
+            commandId,
+            narrowed,
+            writeAuthority,
+            committedSeq,
+          );
         return { ok: true, ...sent, lane };
       } catch (cause: unknown) {
         return created.store
@@ -550,6 +564,18 @@ export function createEpicSessionHandle(
       // whether the activity plane speaks for this session.
       hostId,
       accounting,
+      readArtifactPage: (request, signal, current) => {
+        const method = "epic.index.read";
+        const requester = requesterForHandleHost();
+        if (requester === null) throw hostClientUnavailableError(method);
+        return requester.requestWithOptions(method, request, {
+          idempotencyKey: null,
+          requiredHostMethodVersion: null,
+          responseTimeoutMs: null,
+          signal,
+          dispatchSignal: guardHostDispatch(signal, current),
+        });
+      },
       readDocumentStreamMinor: () =>
         wsStreamClient.getMethodSchemaVersion(ARTIFACT_SUBSCRIBE_METHOD)
           ?.minor ?? null,

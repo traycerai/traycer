@@ -7,7 +7,10 @@ import {
 } from "@/lib/drafts/__tests__/draft-listing-test-support";
 import { setMobileApp } from "@/lib/mobile-app";
 import { landingDraftKey } from "@/lib/persist";
-import { resetDraftMirrorCoordinatorForTests } from "@/lib/drafts/draft-mirror-coordinator";
+import {
+  settleLandingAppliesForTests,
+  resetDraftMirrorCoordinatorForTests,
+} from "@/lib/drafts/draft-mirror-coordinator";
 import { listDraftInventory } from "@/lib/drafts/draft-inventory";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -664,6 +667,22 @@ describe("several landing draft tabs", () => {
       OTHER_HOST,
     );
 
+    await settleLandingAppliesForTests();
+    expect(tabIds()).toEqual(["successor"]);
+    expect(openIds()).toEqual(["successor"]);
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    await listDraftsOnHost(
+      [
+        {
+          ...landingDocument("successor", 2, "same words in both drafts"),
+          supersedes: "ancestor",
+          workspace: sameWorkspace,
+        },
+      ],
+      ["ancestor"],
+      THIRD_HOST,
+    );
+    await settleLandingAppliesForTests();
     expect(tabIds()).toEqual(["successor"]);
     expect(openIds()).toEqual(["successor"]);
     expect(useLandingDraftStore.getState().drafts.map(({ id }) => id)).toEqual([

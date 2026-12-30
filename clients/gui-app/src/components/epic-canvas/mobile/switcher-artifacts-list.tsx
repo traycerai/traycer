@@ -314,7 +314,6 @@ function IndexedSwitcherArtifacts(
   const renderHit = (
     hit: Pick<ArtifactTypeHit, "artifactId" | "kind" | "title" | "status">,
     rowBaseline: LaneWriteBaseline | undefined,
-    nameUnconfirmed: boolean,
   ) => (
     <IndexedSwitcherArtifactRow
       key={hit.artifactId}
@@ -331,8 +330,6 @@ function IndexedSwitcherArtifacts(
       openArtifact={openArtifact}
       openDisabled={openDisabled || searchQuery !== debouncedQuery}
       pressOpensMenu={props.pressOpensMenu}
-      // The index answers a Type result's title. It does not answer a search.
-      nameUnconfirmed={nameUnconfirmed}
       rowBaseline={rowBaseline}
     />
   );
@@ -340,9 +337,7 @@ function IndexedSwitcherArtifacts(
     return (
       <ArtifactTypePage page={page}>
         <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overscroll-contain p-1 pb-safe-bottom">
-          {page.results.map((hit) =>
-            renderHit(hit, renameBaselineOf(hit), !page.resultsAnswered),
-          )}
+          {page.results.map((hit) => renderHit(hit, renameBaselineOf(hit)))}
         </div>
       </ArtifactTypePage>
     );
@@ -362,7 +357,7 @@ function IndexedSwitcherArtifacts(
   const hits = search.results;
   return (
     <SwitcherArtifactSearchResults search={search} resultCount={hits.length}>
-      {hits.map((hit) => renderHit(hit, undefined, true))}
+      {hits.map((hit) => renderHit(hit, undefined))}
     </SwitcherArtifactSearchResults>
   );
 }
@@ -619,9 +614,21 @@ function IndexedSwitcherTreeItem(
         active={false}
         expanded={undefined}
       >
-        <div className="flex min-h-11 items-center" aria-hidden="true">
-          <Skeleton className="h-4 w-24" />
-        </div>
+        {row.kind === "pending" ? (
+          <div role="status" className="flex min-h-11 items-center gap-2">
+            <AgentSpinningDots
+              className="shrink-0"
+              testId={undefined}
+              variant={undefined}
+              tone="muted"
+            />
+            <span className="truncate">{row.name}</span>
+          </div>
+        ) : (
+          <div className="flex min-h-11 items-center" aria-hidden="true">
+            <Skeleton className="h-4 w-24" />
+          </div>
+        )}
       </SwitcherTreeRow>
     );
   }
@@ -677,8 +684,6 @@ function IndexedSwitcherTreeItem(
             }
             onSelect={() => props.openArtifact(row.row.artifact.id)}
             rowBaseline={renameBaselineOf(row.row.artifact)}
-            // Delete reads its title from a present answer.
-            nameUnconfirmed
           />
         )}
       </SwitcherTreeRow>
@@ -1155,7 +1160,6 @@ interface SwitcherArtifactRowProps {
   readonly onSelect: () => void;
   readonly openDisabled: boolean;
   readonly pressOpensMenu: boolean;
-  readonly nameUnconfirmed?: boolean;
   readonly rowBaseline?: LaneWriteBaseline;
 }
 
@@ -1208,7 +1212,6 @@ function SwitcherArtifactRow(props: SwitcherArtifactRowProps) {
                 nodeId={record.id}
                 name={record.name}
                 artifactType={record.type}
-                nameUnconfirmed={props.nameUnconfirmed}
                 rowBaseline={props.rowBaseline}
                 pressHandle={pressOpensMenu ? menuRef : null}
               />

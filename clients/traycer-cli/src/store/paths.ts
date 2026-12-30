@@ -201,11 +201,6 @@ export function cliTaskCreateKeysDir(environment: Environment): string {
   return join(cliHomeDir(environment), "task-create-keys");
 }
 
-/** What each `traycer notifications follow` has shown (`store/notification-cursors.ts`). */
-export function cliNotificationCursorsDir(environment: Environment): string {
-  return join(cliHomeDir(environment), "notification-cursors");
-}
-
 export function cliManifestPath(environment: Environment): string {
   return sharedCliManifestPath(environment);
 }

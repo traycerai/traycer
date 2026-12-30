@@ -1,4 +1,4 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { MIGRATION_COORDINATOR_LOCK_FILENAME } from "@traycer/protocol/config/data-migration-admission";
@@ -317,6 +317,47 @@ describe.skipIf(process.platform === "win32")(
         expect(outcome.message).toContain("already set");
         expect(readLocation(harness.bootstrapDir)).toEqual(locationBefore);
         expect(await pathExists(second)).toBe(false);
+      });
+
+      it("keeps a replacement destination when location record initialization fails", async () => {
+        const harness = await scope.create();
+        await emptyHome(harness);
+        const deps = enabled(harness, {});
+        const originalEngine = deps.engine;
+        const swapping: DataCommandDeps = {
+          ...deps,
+          engine: (input) => {
+            const engineDeps = originalEngine(input);
+            const prepare = engineDeps.destination.prepare;
+            return {
+              ...engineDeps,
+              destination: {
+                ...engineDeps.destination,
+                prepare: async (request) => {
+                  const prepared = await prepare(request);
+                  await rename(
+                    harness.destinationRoot,
+                    `${harness.destinationRoot}-original`,
+                  );
+                  await mkdir(harness.destinationRoot, { mode: 0o700 });
+                  await writeFile(
+                    join(harness.bootstrapDir, "location.json"),
+                    "{ incomplete",
+                    { mode: 0o600 },
+                  );
+                  return prepared;
+                },
+              },
+            };
+          },
+        };
+
+        const outcome = errorOf(
+          await dataInit(swapping, { to: harness.destinationRoot, yes: true }),
+        );
+
+        expect(outcome.code).toBe(CLI_ERROR_CODES.DATA_MIGRATION_BLOCKED);
+        expect(await pathExists(harness.destinationRoot)).toBe(true);
       });
 
       it("refuses while a live Traycer process is admitted", async () => {

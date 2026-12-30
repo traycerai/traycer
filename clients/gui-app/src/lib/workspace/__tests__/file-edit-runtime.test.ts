@@ -477,14 +477,19 @@ describe("FileEditRuntimeRegistry", () => {
     await registryOne.teardown();
 
     const registryTwo = makeRegistry(journal);
+    const writer = vi.fn<FileEditWriter>(() =>
+      Promise.resolve(savedResponse("unexpected")),
+    );
     const reopened = registryTwo.attach({
       identity: IDENTITY,
       initialDisk,
       surfaceId: "surface-b",
-      writer: null,
+      writer,
     });
     await reopened.runtime.whenRecovered();
 
+    await registryTwo.flushForWindowClose(IDENTITY.userId);
+    expect(writer).not.toHaveBeenCalled();
     expect(reopened.runtime.store.getState()).toMatchObject({
       baselineContent: "base",
       draftContent: "recovered draft",

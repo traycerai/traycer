@@ -176,7 +176,8 @@ describe("Slack without a user group", () => {
     {
       refusal: "admin_usergroups_required",
       handle: "scout",
-      guidance: "Ask a Slack admin to allow managing user groups.",
+      guidance:
+        "A Slack admin can allow user groups in Workspace settings, under Roles & permissions.",
       phone: false,
     },
     {
@@ -330,7 +331,7 @@ describe("adding Slack", () => {
     ["paid_plan_required", "A paid Slack plan is required."],
     [
       "admin_usergroups_required",
-      "Ask a Slack admin to allow managing user groups.",
+      "A Slack admin can allow user groups in Workspace settings, under Roles & permissions.",
     ],
   ] as const)("says why Slack refused with %s", async (code, line) => {
     const server = createServer({
@@ -507,7 +508,7 @@ describe("adding Slack", () => {
     ["paid_plan_required", "A paid Slack plan is required."],
     [
       "admin_usergroups_required",
-      "Ask a Slack admin to allow managing user groups.",
+      "A Slack admin can allow user groups in Workspace settings, under Roles & permissions.",
     ],
   ] as const)(
     "keeps Slack's %s guidance visible through a reread on window focus",

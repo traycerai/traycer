@@ -31,10 +31,9 @@ interface OnboardingState {
   readonly setupReminderDismissed: boolean;
   readonly dismissSetupReminder: () => void;
   /**
-   * The Start page's invitation to move this computer to Personal has been
-   * answered (its action, Later or ×). Its own flag rather than
-   * `setupReminderDismissed`, which most people who used the app before the
-   * invitation existed answered long ago: they are still asked once.
+   * Move, Later and × dismiss both prompts in one edit across windows.
+   * People who dismissed the setup reminder before the invitation existed
+   * still get the invitation once.
    */
   readonly moveInvitationAnswered: boolean;
   readonly answerMoveInvitation: () => void;
@@ -78,7 +77,8 @@ export const useOnboardingStore = create<OnboardingState>()(
       setupReminderDismissed: false,
       dismissSetupReminder: () => set({ setupReminderDismissed: true }),
       moveInvitationAnswered: false,
-      answerMoveInvitation: () => set({ moveInvitationAnswered: true }),
+      answerMoveInvitation: () =>
+        set({ moveInvitationAnswered: true, setupReminderDismissed: true }),
       setupProgress: emptySetupProgress,
       completeSetup: (id) =>
         set({

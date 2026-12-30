@@ -23,7 +23,6 @@ import {
 } from "@/components/ui/notice-clearance";
 import { ProgressToastIcon } from "@/components/ui/progress-toast-icon";
 import { cn } from "@/lib/utils";
-import { MOVE_INVITATION_TOAST_ID } from "@/lib/toast/onboarding-reminder-toast";
 import { isMobileApp } from "@/lib/mobile-app";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import { APP_HEADER_HEIGHT } from "@/components/layout/header/app-header-height";
@@ -198,9 +197,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
       // The invitation can outlive the Start page. Keep timed notices readable
       // beside it, whichever arrived first, until the invitation leaves.
       setMoveInvitationVisible(
-        section.querySelector(
-          `[data-action-toast-id="${MOVE_INVITATION_TOAST_ID}"]`,
-        ) !== null,
+        section.querySelector("[data-move-invitation]") !== null,
       );
       setOfferHidden(
         section.querySelector('[data-offer-behind="true"]') !== null,
@@ -224,6 +221,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
     <DismissableLayer.Branch
       data-slot="toaster-branch"
       onClick={activateNotificationToastSurface}
+      onMouseDown={keepFocusOffPressedToastButton}
       onPointerDownCapture={allowErrorToastTextSelection}
     >
       <Sonner
@@ -273,6 +271,18 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // the drawer's own task list raises notices with buttons to press (`overMenu`).
   return mobileApp ? createPortal(toaster, document.body) : toaster;
 };
+
+// A pressed button takes focus and then leaves with its toast, and Sonner hands
+// focus back only once no toast is left. Someone who clicks Undo goes on typing
+// where they were.
+function keepFocusOffPressedToastButton(
+  event: React.MouseEvent<HTMLDivElement>,
+): void {
+  const target = event.target;
+  if (target instanceof Element && target.closest("button") !== null) {
+    event.preventDefault();
+  }
+}
 
 function allowErrorToastTextSelection(
   event: React.PointerEvent<HTMLDivElement>,

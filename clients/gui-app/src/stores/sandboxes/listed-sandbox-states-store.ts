@@ -9,6 +9,8 @@ import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 type SandboxState = SandboxSummary["state"];
 
 interface ListedSandboxStates {
+  /** Lookup hints only. A destroyed sandbox disappears from the next list. */
+  readonly sandboxIds: ReadonlyMap<string, string>;
   /**
    * What the sandbox list last said of each sandbox, by its host id. `null`
    * until the list has been read, and while it cannot be.
@@ -19,13 +21,23 @@ interface ListedSandboxStates {
 /** For routing that runs outside a component, where no query can be read. */
 export const useListedSandboxStatesStore = create<ListedSandboxStates>(() => ({
   byHostId: null,
+  sandboxIds: new Map(),
 }));
+
+export function rememberSandboxIds(rows: readonly SandboxSummary[]): void {
+  const { sandboxIds } = useListedSandboxStatesStore.getState();
+  if (rows.every((row) => sandboxIds.get(row.hostId) === row.id)) return;
+  const next = new Map(sandboxIds);
+  for (const row of rows) next.set(row.hostId, row.id);
+  useListedSandboxStatesStore.setState({ sandboxIds: next });
+}
 
 /** Takes in a whole answer of the list. */
 export function recordListedSandboxStates(
   rows: readonly SandboxSummary[],
 ): void {
   for (const row of rows) recordListedEnd(row);
+  rememberSandboxIds(rows);
   useListedSandboxStatesStore.setState({
     byHostId: Object.fromEntries(rows.map((row) => [row.hostId, row.state])),
   });
@@ -33,6 +45,7 @@ export function recordListedSandboxStates(
 
 /** Takes in the one row a lifecycle request answered with. */
 export function recordListedSandboxState(row: SandboxSummary): void {
+  rememberSandboxIds([row]);
   recordListedEnd(row);
   const { byHostId } = useListedSandboxStatesStore.getState();
   if (byHostId === null) return;
@@ -46,7 +59,12 @@ export function forgetListedSandboxStates(): void {
   useListedSandboxStatesStore.setState({ byHostId: null });
 }
 
-clearOnAccountChange(forgetListedSandboxStates);
+clearOnAccountChange(() =>
+  useListedSandboxStatesStore.setState({
+    byHostId: null,
+    sandboxIds: new Map(),
+  }),
+);
 
 interface Attribution {
   readonly name: string;

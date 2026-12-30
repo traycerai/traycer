@@ -14,6 +14,8 @@
  * duplicate of, the canvas-level integration test.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createElement, type ReactNode } from "react";
+import { ChatOpenStoreScopeProvider } from "../open-store-scope";
 import { act, renderHook } from "@testing-library/react";
 import {
   evictChatTabState,
@@ -53,6 +55,7 @@ import {
   useToolOpenStore,
 } from "@/stores/chats/tool-open-store";
 import {
+  useSubagentOpenPreference,
   evictSubagentOpenStoresForEpic,
   promoteSubagentOpenToDurable,
   subagentOpenDurableCache,
@@ -147,7 +150,7 @@ function clearEpicDurableStateForTests(epicId: string): void {
 
 beforeEach(() => {
   useToolOpenStore.setState({ openIds: new Set() });
-  useSubagentOpenStore.setState({ openIds: new Set() });
+  useSubagentOpenStore.setState({ openIds: new Set(), saveAs: new Map() });
   useTileFindStore.getState().resetForTests();
 });
 
@@ -191,7 +194,7 @@ afterEach(() => {
   clearEpicDurableStateForTests("epic-other");
   clearEpicDurableStateForTests("epic-t15-close-order");
   useToolOpenStore.setState({ openIds: new Set() });
-  useSubagentOpenStore.setState({ openIds: new Set() });
+  useSubagentOpenStore.setState({ openIds: new Set(), saveAs: new Map() });
   useTileFindStore.getState().resetForTests();
 });
 
@@ -839,13 +842,78 @@ describe("ticket 15 dual-key registries (round 3: sweep-simulated promotion)", (
     ).toBe(true);
   });
 
+  it.each([1, 2])(
+    "restores one bare preference to the first of %i mounted workers only",
+    (count) => {
+      const original = chatIdIdentity("original-workers");
+      const reopened = chatIdIdentity("new-workers");
+      const saved = "promoted:worker";
+      const ids = [
+        'promoted:part:["alpha","subagent","worker"]',
+        'promoted:part:["bravo","subagent","worker"]',
+      ].slice(0, count);
+      const mount = (scope: string, id: string) =>
+        renderHook(() => useSubagentOpenPreference(id, saved), {
+          wrapper: ({ children }: { children: ReactNode }) =>
+            createElement(
+              ChatOpenStoreScopeProvider,
+              { value: scope },
+              children,
+            ),
+        });
+      subagentOpenInitializedScopes.add(original.tileInstanceId);
+      for (const id of ids) {
+        const card = mount(original.tileInstanceId, id);
+        act(() =>
+          useSubagentOpenStore
+            .getState()
+            .setOpen(original.tileInstanceId, id, true),
+        );
+        card.unmount();
+      }
+      promoteSubagentOpenToDurable(original);
+      expect(subagentOpenDurableCache.get(original)).toEqual(new Set([saved]));
+      useSubagentOpenStore.getState().reset(original.tileInstanceId);
+      subagentOpenInitializedScopes.delete(original.tileInstanceId);
+      renderHook(() =>
+        useChatScopedOpenStoreDualKeySeed(
+          useSubagentOpenStore,
+          reopened,
+          subagentOpenDurableCache,
+          subagentOpenInitializedScopes,
+        ),
+      );
+      const first = mount(reopened.tileInstanceId, ids[0]);
+      first.unmount();
+      if (count === 2) mount(reopened.tileInstanceId, ids[1]);
+      const prefix = reopened.tileInstanceId + "\0";
+      const open = useSubagentOpenStore.getState().openIds;
+      expect([...open].filter((key) => key.startsWith(prefix))).toEqual([
+        prefix + ids[0],
+      ]);
+      act(() => useSubagentOpenStore.getState().reset(reopened.tileInstanceId));
+      subagentOpenInitializedScopes.delete(reopened.tileInstanceId);
+      expect(useSubagentOpenStore.getState().saveAs.has(prefix + ids[0])).toBe(
+        false,
+      );
+    },
+  );
+
   it("subagent open: reopen-after-close restores segment ids via the sweep's promotion", () => {
     const closed = chatIdIdentity("reg-sub");
     useSubagentOpenStore
       .getState()
       .setOpen(closed.tileInstanceId, "sub-seg", true);
+    useSubagentOpenStore
+      .getState()
+      .setOpen(
+        closed.tileInstanceId,
+        'promoted:part:["a","subagent","worker"]',
+        true,
+      );
     subagentOpenInitializedScopes.add(closed.tileInstanceId);
     promoteSubagentOpenToDurable(closed);
+    expect(subagentOpenDurableCache.get(closed)).toEqual(new Set(["sub-seg"]));
     useSubagentOpenStore.getState().reset(closed.tileInstanceId);
     subagentOpenInitializedScopes.delete(closed.tileInstanceId);
 

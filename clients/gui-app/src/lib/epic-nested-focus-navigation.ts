@@ -15,6 +15,7 @@ import { requestNestedRoutePrimaryEditorFocus } from "@/lib/nested-route-dom-foc
 import {
   beginNestedFocusNavigation,
   markExplicitNestedFocusIntent,
+  nameExplicitlyChosenTile,
 } from "@/lib/nested-focus-navigation-intent";
 
 export interface NestedFocusLocation {
@@ -117,6 +118,9 @@ function navigateNestedFocusWithDomRestore(
     markExplicitNestedFocusIntent(epicId, tabId);
   }
   const target = prepare();
+  if (provenance === "user" && target !== null) {
+    nameExplicitlyChosenTile(epicId, tabId, target);
+  }
   const controller = getHistoryController(router.history);
   // Prune older visits even when a background tile closes without moving
   // focus. The controller keeps the current entry, which we repair below.

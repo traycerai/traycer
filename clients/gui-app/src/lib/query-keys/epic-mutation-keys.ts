@@ -4,7 +4,6 @@ export const epicMutationKeys = {
   closeMigrationLesson: () => ["epic.closeMigrationLesson"] as const,
   findTask: () => ["epic.getTaskContexts"] as const,
   batchDelete: () => ["epic.batchDelete"] as const,
-  discardCreated: () => ["epic.discardCreated"] as const,
   sweepWorktrees: () => ["epic.sweepWorktrees"] as const,
   setPinned: () => ["epic.setPinned"] as const,
   reorderPinned: () => ["epic.reorderPinned"] as const,
