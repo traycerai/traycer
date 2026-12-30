@@ -94,6 +94,8 @@ export function OnePlanMoveReviewView(props: {
     onConfirm,
   } = props;
   const cannotConfirm = confirmPending || confirmDisabled;
+  const hasDescription = review.subtitle !== null || review.intro.length > 0;
+  const FooterNote = hasDescription ? "span" : DialogDescription;
 
   return (
     <>
@@ -104,7 +106,7 @@ export function OnePlanMoveReviewView(props: {
         <DialogTitle size="lg" className="wrap-anywhere">
           {review.title}
         </DialogTitle>
-        {review.subtitle !== null || review.intro.length > 0 ? (
+        {hasDescription ? (
           <DialogDescription className="wrap-anywhere text-pretty">
             {[review.subtitle, ...review.intro].filter(Boolean).join(" ")}
           </DialogDescription>
@@ -145,24 +147,13 @@ export function OnePlanMoveReviewView(props: {
       {/* The phone footer paints through the bottom corners of the sheet. */}
       <div className="contents max-[28rem]:block max-[28rem]:shrink-0 max-[28rem]:bg-popover">
         <DialogFooter className="flex-col sm:items-center sm:justify-between max-[28rem]:rounded-b-none">
-          {/* One line, once: it describes the dialog when no subtitle does. */}
-          {review.subtitle === null && review.intro.length === 0 ? (
-            <DialogDescription
-              className="sm:mr-auto"
-              data-testid="one-plan-move-footer-note"
-            >
-              {footerWarning}
-              {review.footer}
-            </DialogDescription>
-          ) : (
-            <span
-              className="text-ui-xs text-muted-foreground sm:mr-auto"
-              data-testid="one-plan-move-footer-note"
-            >
-              {footerWarning}
-              {review.footer}
-            </span>
-          )}
+          <FooterNote
+            className="text-ui-xs text-muted-foreground sm:mr-auto"
+            data-testid="one-plan-move-footer-note"
+          >
+            {footerWarning}
+            {review.footer}
+          </FooterNote>
           <div className="flex min-w-0 items-center justify-end gap-2 max-[28rem]:pb-safe-bottom">
             <Button
               type="button"

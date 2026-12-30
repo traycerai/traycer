@@ -304,3 +304,25 @@ test("choice variables are named radio groups and respond to keyboard input", as
     "VISUAL",
   ]);
 });
+
+test("move footer note keeps a consistent computed size and remains the dialog description", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const fontSizes: string[] = [];
+  for (const screen of [3, 15, 16]) {
+    await page.goto(`${fixture("one-plan-move")}?screen=${screen}`);
+    const dialog = page.getByRole("dialog");
+    const note = dialog.getByTestId("one-plan-move-footer-note");
+    await expect(note).toBeVisible();
+    fontSizes.push(
+      await note.evaluate((node) => getComputedStyle(node).fontSize),
+    );
+    if (screen === 16) {
+      await expect(dialog).toHaveAccessibleDescription(
+        "You can move it back later.",
+      );
+    }
+  }
+  expect(new Set(fontSizes).size).toBe(1);
+});
