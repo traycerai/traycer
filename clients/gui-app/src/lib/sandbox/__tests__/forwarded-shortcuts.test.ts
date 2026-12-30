@@ -34,4 +34,13 @@ describe("sandboxForwardedShortcuts", () => {
       isForwardedShortcut(forwarded, { ...press("KeyX", true), shift: true }),
     ).toBe(true);
   });
+
+  it("forwards both physical number keys for a palette digit binding", () => {
+    const bindings = { ...getDefaultBindings(), "app.palette.open": "mod+1" };
+    const forwarded = sandboxForwardedShortcuts(bindings, true);
+
+    expect(isForwardedShortcut(forwarded, press("Digit1", true))).toBe(true);
+    expect(isForwardedShortcut(forwarded, press("Numpad1", true))).toBe(true);
+    expect(isForwardedShortcut(forwarded, press("Numpad2", true))).toBe(false);
+  });
 });

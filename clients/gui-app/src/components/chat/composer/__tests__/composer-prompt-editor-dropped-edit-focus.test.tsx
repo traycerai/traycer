@@ -8,6 +8,7 @@
 import { useState, type ReactNode } from "react";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { MentionAttachment } from "@/lib/composer/types";
 import {
   ComposerPromptEditor,
@@ -102,6 +103,27 @@ function focusIsInEditor(): boolean {
 }
 
 describe("an edit dropped into a box that was not focused", () => {
+  it("does not commit pending paths into a replacement draft", async () => {
+    const handle = await unfocusedEditor();
+    const commit = handle.beginPathInsertion();
+    if (commit === null) throw new Error("Expected a path insertion commit");
+    const replacement: JsonContent = {
+      type: "doc",
+      content: [
+        { type: "paragraph", content: [{ type: "text", text: "replacement" }] },
+      ],
+    };
+    act(() => handle.setContent(replacement, null));
+
+    let committed: boolean | null = null;
+    act(() => {
+      committed = commit([{ text: "old/path.ts", droppedPath: null }]);
+    });
+
+    expect(committed).toBe(false);
+    expect(handle.getJSON()).toEqual(replacement);
+  });
+
   it("has the box focused as soon as a mention is inserted, before any frame", async () => {
     const handle = await unfocusedEditor();
 
