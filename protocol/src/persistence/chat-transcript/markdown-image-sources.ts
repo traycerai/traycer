@@ -1,10 +1,5 @@
-import MarkdownIt from "markdown-it";
-
-type MarkdownImageToken = {
-  readonly type: string;
-  readonly children: readonly MarkdownImageToken[] | null;
-  attrGet(name: string): string | null;
-};
+import { markdownAttribute } from "@traycer/protocol/common/markdown-attribute";
+import MarkdownIt, { type Token } from "markdown-it";
 
 // `html: true` keeps raw-HTML regions (including `<!-- -->` comments) as
 // opaque html tokens, so image syntax inside them stays inert. Extraction
@@ -19,10 +14,10 @@ IMAGE_MARKDOWN_PARSER.validateLink = (url) =>
 
 export function extractMarkdownImageSources(markdown: string): string[] {
   const sources: string[] = [];
-  const visit = (tokens: readonly MarkdownImageToken[]): void => {
+  const visit = (tokens: readonly Token[]): void => {
     for (const token of tokens) {
       if (token.type === "image") {
-        const source = token.attrGet("src");
+        const source = markdownAttribute(token, "src");
         if (source !== null) sources.push(source);
       }
       if (token.children !== null) visit(token.children);

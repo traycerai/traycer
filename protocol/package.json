@@ -232,7 +232,7 @@
     "@noble/post-quantum": "0.7.1",
     "async-mutex": "^0.5.0",
     "fflate": "^0.8.3",
-    "markdown-it": "14.3.4",
+    "markdown-it": "15.3.0",
     "tldts": "7.4.10",
     "uuid": "catalog:",
     "y-utility": "^0.1.4",
@@ -240,7 +240,6 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/markdown-it": "14.2.0",
     "@types/node": "catalog:",
     "@typescript-eslint/eslint-plugin": "catalog:",
     "@typescript-eslint/parser": "catalog:",
