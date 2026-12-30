@@ -20,6 +20,7 @@ import {
   stampOf,
   type RequestSession,
 } from "@/stores/chats/__tests__/request-test-support";
+import { placeholderRowHeight } from "../chat-transcript-placeholder-height";
 import { publishedReadingRecord } from "../chat-reader-anchor";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import {
@@ -37,6 +38,7 @@ import {
   settle,
 } from "./chat-messages-old-history-helpers";
 import {
+  setLegendListViewportSize,
   advanceLegendListTime,
   setLegendListMessageRowHeightOverrides,
   setLegendListScrollContainerScrollHeightOverride,
@@ -46,6 +48,7 @@ import {
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 import {
+  applyIndexChange,
   applySkeletonChunk,
   applyWindowedSnapshot,
   emptyTranscriptWindow,
@@ -58,6 +61,8 @@ import type {
 } from "@/stores/chats/turn-records";
 import {
   transcriptListRows,
+  includeWaitingRows,
+  publishedRowGaps,
   type OldHistoryFold,
 } from "@/stores/chats/transcript-list-rows";
 import {
@@ -955,79 +960,308 @@ describe("mounted manifest timeline", () => {
     },
   );
 
-  it("holds the reader when a hidden run above it publishes and jumps to the new end", async () => {
-    const messages = Array.from({ length: 24 }, (_, i) =>
-      proseRow(i, "reply " + i, 1000 + i * 10, false),
+  it("keeps history scrollable and requests a long live run until publication or denial", () => {
+    const first = group("first", [["first", 1]]);
+    const start = frame([first], ["cold", "first"]);
+    const appended = Array.from({ length: 100 }, (_, i) => "live-" + i);
+    const next = applyIndexChange(
+      { ...start, skeletonStreamCoveredThrough: 2 },
+      {
+        epoch: 0,
+        indexRevision: 1,
+        rowCount: 102,
+        activeTurnId: null,
+        changes: [{ type: "appended", entries: appended.map(skeletonEntry) }],
+      },
     );
+    const waiting = publishedRowGaps(next, publishedRowGaps(start, null));
+    expect(waiting?.waiting.size).toBe(100);
+    expect(publishedRowGaps(next, null)?.waiting.size).toBe(0);
+    expect(publishedRowGaps(next, waiting)).toBe(waiting);
+    const visible = { fromOrdinal: 1, toOrdinal: 2 };
+    expect(includeWaitingRows(visible, waiting)).toEqual({
+      ...visible,
+      toOrdinal: 102,
+    });
+    const elsewhere = { fromOrdinal: 0, toOrdinal: 1 };
+    expect(includeWaitingRows(elsewhere, waiting)).toEqual(elsewhere);
+    // The first new row now separates the other arrivals from the old screen.
+    const one = group("new", [[appended[0], 2]]);
+    one.manifest.placement.indexRevision = 1;
+    const partial = installTurnPublication(next, publish([first, one], []));
+    const remaining = publishedRowGaps(partial, waiting);
+    expect(remaining?.waiting.size).toBe(99);
+    const denied = {
+      ...partial,
+      unavailableRowIds: [appended[1]],
+      unavailableRowOrdinals: [3],
+    };
+    const gaps = publishedRowGaps(denied, remaining);
+    const shown = transcriptListRows({
+      window: denied,
+      gaps,
+      rendered: [model("first"), model(appended[0])],
+      splitLongTurns: true,
+      oldHistory: null,
+    });
+    expect(shown.map((r) => r.key)).toEqual([
+      "cold",
+      "first",
+      appended[0],
+      appended[1],
+    ]);
+    expect(shown.at(-1)).toMatchObject({
+      kind: "placeholder",
+      unavailable: true,
+      ordinal: 3,
+    });
+    const all = group(
+      "new",
+      appended.map((id, i) => [id, i + 2]),
+    );
+    all.manifest.placement.indexRevision = 1;
+    const ready = installTurnPublication(denied, publish([first, all], []));
+    const done = publishedRowGaps(ready, gaps);
+    expect(done?.waiting.size).toBe(0);
+    expect(
+      transcriptListRows({
+        window: ready,
+        gaps: done,
+        rendered: ["first", ...appended].map(model),
+        splitLongTurns: true,
+        oldHistory: null,
+      }).map((row) => row.key),
+    ).toEqual(["cold", "first", ...appended]);
+  });
+
+  it("keeps the last screen still between the revision 8 append and the second steer body", async () => {
+    // Installed Detailed trace, frames 467–470. Retain the three painted
+    // rows and the index coordinates, stand in prose for the old history.
+    const history = Array.from({ length: 78 }, (_, i) =>
+      proseRow(i, "history", 1000 + i, false),
+    );
+    const steps = [
+      { ...proseRow(78, "step 1", 2000, false), id: "412" },
+      { ...userRow(79, "steer 1", 2001), id: "413" },
+      { ...proseRow(80, "step 2", 2002, true), id: "448" },
+    ];
+    const messages = [...history, ...steps];
     const ids = messages.map((m) => m.id);
-    const groups = ids.map((id, i) => group(id, [[id, i]]));
-    const start = frame(groups, ids);
-    const height = (window: TranscriptWindow, models: ChatMessage[]) =>
-      draw(window, models, null).length * ITEM_HEIGHT_PX + 80;
-    setLegendListScrollContainerScrollHeightOverride(height(start, messages));
+    function selection(names: string[], indexRevision: number) {
+      const turn = group(
+        "reply",
+        names.map((id, i) => [id, i]),
+      );
+      turn.manifest.placement.epoch = 1;
+      turn.manifest.placement.indexRevision = indexRevision;
+      return turn;
+    }
+    const start = installTurnPublication(
+      {
+        ...emptyTranscriptWindow(),
+        epoch: 1,
+        indexRevision: 7,
+        rowCount: 81,
+        skeletonComplete: true,
+        skeletonStreamCoveredThrough: 81,
+        skeleton: ids.map(skeletonEntry),
+      },
+      publish([selection(ids, 7)], []),
+    );
+    const steer = {
+      ...skeletonEntry("470"),
+      role: "user" as const,
+      byteLength: 1322,
+    };
+    expect(placeholderRowHeight(steer)).toBe(320);
+    setLegendListViewportSize(800, 701);
+    setLegendListMessageRowHeightOverrides(
+      new Map([
+        ["412", 116],
+        ["413", 92],
+        ["448", 180],
+        ["470", 92],
+      ]),
+    );
+    const height = history.length * ITEM_HEIGHT_PX + 80 + 116 + 92 + 180;
+    setLegendListScrollContainerScrollHeightOverride(height);
+    const onVisibleOrdinalRangeChange = vi.fn();
     const mounted = mountChat(
-      { ...scene(null, messages), courierSkin: false, transcriptWindow: start },
+      {
+        ...scene(null, messages),
+        courierSkin: false,
+        transcriptWindow: start,
+        onVisibleOrdinalRangeChange,
+      },
       "agent",
     );
     await tick();
     const node = screen.getByTestId("chat-messages-scroll");
-    await act(async () => {
-      fireEvent.wheel(node, { deltaY: -300 });
-      node.scrollTop -= 300;
-      fireEvent.scroll(node);
-      await advanceLegendListTime(150);
-    });
-    await tick();
-    const readTop = () => rowOf(ids[16])?.getBoundingClientRect().top;
-    const before = readTop();
-    expect(before).toBeGreaterThan(0);
-    expect(before).toBeLessThan(node.clientHeight);
-    const oldHeight = node.scrollHeight;
-    const oldOffset = node.scrollTop;
-    const added = [
-      userRow(30, "new message", 1091),
-      userRow(31, "second message", 1092),
-    ];
-    const next = messages.toSpliced(10, 0, ...added);
-    const frozen = installTurnPublication(
-      start,
-      publish(groups, ["t/" + ids[9]]),
+    const picture = () =>
+      steps.map((m) => rowOf(m.id)?.getBoundingClientRect().top);
+    const initial = picture();
+    expect(initial.every((y) => y !== undefined && y >= 0 && y < 701)).toBe(
+      true,
     );
-    const indexed = applySkeletonChunk(rebuild(frozen, next.length), {
+    const offset = node.scrollTop;
+    const changed = applyIndexChange(start, {
       epoch: 1,
-      recordIndexRevision: 1,
-      fromOrdinal: 0,
-      isFinal: true,
-      entries: next.map((m) => skeletonEntry(m.id)),
+      indexRevision: 8,
+      rowCount: 82,
+      activeTurnId: "reply",
+      changes: [
+        { type: "appended", entries: [steer] },
+        {
+          type: "updated",
+          entries: [78, 80].map((ordinal) => ({
+            ordinal,
+            entry: { ...skeletonEntry(ids[ordinal]), bodyDigest: "updated" },
+          })),
+        },
+      ],
     });
-    setLegendListScrollContainerScrollHeightOverride(height(indexed, messages));
-    mounted.update({ transcriptWindow: indexed });
-    await tick();
-    expect(node.scrollHeight).toBe(oldHeight);
-    expect(node.scrollTop).toBe(oldOffset);
-    expect(readTop()).toBe(before);
-    const ready = next.map(({ id }, i) => {
-      const g = group(id, [[id, i]]);
-      g.manifest.placement.epoch = 1;
-      g.manifest.placement.indexRevision = 1;
-      return g;
-    });
-    const published = installTurnPublication(indexed, publish(ready, []));
-    setLegendListScrollContainerScrollHeightOverride(height(published, next));
-    mounted.update({ transcriptWindow: published, messages: next });
-    await tick();
-    expect(node.scrollHeight - oldHeight).toBe(added.length * ITEM_HEIGHT_PX);
-    expect(readTop()).toBe(before);
-    expect(node.scrollTop - oldOffset).toBe(added.length * ITEM_HEIGHT_PX);
-    expect(node.dataset.scrollMode).toBe("free-scrolling");
-    fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
-    await tick();
-    expect(node.dataset.scrollMode).toBe("following-end");
-    expect(node.scrollTop).toBe(node.scrollHeight - node.clientHeight);
-    expect(rowOf(ids[23])?.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-      node.clientHeight,
+    const snapshot = applyWindowedSnapshot(
+      changed,
+      {
+        epoch: 1,
+        indexRevision: 8,
+        recordIndexRevision: 8,
+        rowCount: 82,
+        tail: { fromOrdinal: 82, messages: [], events: [] },
+      },
+      "reply",
+      null,
     );
+    for (const window of [changed, snapshot]) {
+      mounted.update({ transcriptWindow: window });
+      await tick();
+      expect(positions().map(([id]) => id)).not.toContain("gap");
+      expect(picture()).toEqual(initial);
+      expect(node.scrollTop).toBe(offset);
+      expect(onVisibleOrdinalRangeChange).toHaveBeenLastCalledWith(
+        expect.objectContaining({ toOrdinal: 82 }),
+      );
+    }
+    const ready = installTurnPublication(
+      snapshot,
+      publish([selection([...ids, "470"], 8)], []),
+    );
+    setLegendListScrollContainerScrollHeightOverride(height + 92);
+    mounted.update({
+      transcriptWindow: ready,
+      messages: [...messages, { ...userRow(81, "steer 2", 2003), id: "470" }],
+    });
+    await tick();
+    expect(rowOf("470")).not.toBeNull();
+    expect(node.scrollTop - offset).toBe(92);
+    expect(picture()).toEqual(initial.map((y) => Number(y) - 92));
   });
+
+  it.each([false, true])(
+    "holds the reader through insertion and jumps to the new end with frozen=%s",
+    async (freeze) => {
+      const messages = Array.from({ length: 24 }, (_, i) =>
+        proseRow(i, "reply " + i, 1000 + i * 10, false),
+      );
+      const ids = messages.map((m) => m.id);
+      const groups = ids.map((id, i) => group(id, [[id, i]]));
+      const start = frame(groups, ids);
+      const height = (window: TranscriptWindow, models: ChatMessage[]) =>
+        draw(window, models, null).length * ITEM_HEIGHT_PX + 80;
+      setLegendListScrollContainerScrollHeightOverride(height(start, messages));
+      const mounted = mountChat(
+        {
+          ...scene(null, messages),
+          courierSkin: false,
+          transcriptWindow: start,
+        },
+        "agent",
+      );
+      await tick();
+      const node = screen.getByTestId("chat-messages-scroll");
+      await act(async () => {
+        fireEvent.wheel(node, { deltaY: -300 });
+        node.scrollTop -= 300;
+        fireEvent.scroll(node);
+        await advanceLegendListTime(150);
+      });
+      await tick();
+      const readTop = () => rowOf(ids[16])?.getBoundingClientRect().top;
+      const before = readTop();
+      expect(before).toBeGreaterThan(0);
+      expect(before).toBeLessThan(node.clientHeight);
+      const oldHeight = node.scrollHeight;
+      const oldOffset = node.scrollTop;
+      const added = [
+        userRow(30, "new message", 1091),
+        userRow(31, "second message", 1092),
+      ];
+      const next = messages.toSpliced(10, 0, ...added);
+      const frozen = installTurnPublication(
+        start,
+        publish(groups, freeze ? ["t/" + ids[9]] : []),
+      );
+      const indexed = applySkeletonChunk(rebuild(frozen, next.length), {
+        epoch: 1,
+        recordIndexRevision: 1,
+        fromOrdinal: 0,
+        isFinal: true,
+        entries: next.map((m) => skeletonEntry(m.id)),
+      });
+      const gaps = publishedRowGaps(indexed, publishedRowGaps(start, null));
+      expect(gaps?.waiting.size).toBe(2);
+      expect(
+        includeWaitingRows(
+          {
+            fromOrdinal: 12,
+            toOrdinal: 14,
+            runs: [{ fromOrdinal: 12, toOrdinal: 14 }],
+          },
+          gaps,
+        )?.runs,
+      ).toEqual([{ fromOrdinal: 10, toOrdinal: 14 }]);
+      mounted.update({ transcriptWindow: indexed });
+      await tick();
+      expect(positions().map(([id]) => id)).not.toContain("gap");
+      expect(node.scrollHeight).toBe(oldHeight);
+      expect(node.scrollTop).toBe(oldOffset);
+      expect(readTop()).toBe(before);
+      const ready = next.map(({ id }, i) => {
+        const g = group(id, [[id, i]]);
+        g.manifest.placement.epoch = 1;
+        g.manifest.placement.indexRevision = 1;
+        return g;
+      });
+      const published = installTurnPublication(indexed, publish(ready, []));
+      setLegendListScrollContainerScrollHeightOverride(height(published, next));
+      mounted.update({ transcriptWindow: published, messages: next });
+      await tick();
+      expect(node.scrollHeight - oldHeight).toBe(added.length * ITEM_HEIGHT_PX);
+      expect(readTop()).toBe(before);
+      expect(node.scrollTop - oldOffset).toBe(added.length * ITEM_HEIGHT_PX);
+      expect(node.dataset.scrollMode).toBe("free-scrolling");
+      const tail = applyIndexChange(published, {
+        epoch: 1,
+        indexRevision: 2,
+        rowCount: next.length + 1,
+        activeTurnId: null,
+        changes: [
+          { type: "appended", entries: [skeletonEntry("waiting-tail")] },
+        ],
+      });
+      mounted.update({ transcriptWindow: tail });
+      await tick();
+      expect(readTop()).toBe(before);
+      fireEvent.click(screen.getByRole("button", { name: "Scroll to end" }));
+      await tick();
+      expect(positions().map(([id]) => id)).not.toContain("gap");
+      expect(node.dataset.scrollMode).toBe("following-end");
+      expect(node.scrollTop).toBe(node.scrollHeight - node.clientHeight);
+      expect(
+        rowOf(ids[23])?.getBoundingClientRect().bottom,
+      ).toBeLessThanOrEqual(node.clientHeight);
+    },
+  );
 
   it.each([true, false])(
     "preserves the row top through a repair with follow=%s",
