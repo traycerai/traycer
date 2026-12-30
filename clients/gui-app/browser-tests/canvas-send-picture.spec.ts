@@ -216,6 +216,11 @@ async function commentOn(page: Page, part: Box): Promise<void> {
     await press(page, "first", part);
     await expect(commentBox(page)).toBeVisible({ timeout: 3000 });
   }).toPass();
+  await writeComment(page);
+}
+
+/** Writes about what the comment box, just opened, is on. */
+async function writeComment(page: Page): Promise<void> {
   const field = commentBox(page).getByRole("textbox");
   await expect(field).toBeFocused();
   await page.keyboard.insertText(COMMENT);
@@ -1318,10 +1323,17 @@ test.describe("on a screen of two pixels for one", () => {
     await expectSentWithoutPicture(page);
   });
 
-  /** A board that was played is kept loaded, and hidden on another page. */
-  async function pickAndTurnAway(page: Page): Promise<void> {
+  /**
+   * A board that was played is kept loaded, and hidden on another page. The
+   * comment box stays open there with its Send, which the Select toolbar does
+   * not. It is opened from that toolbar, since Comment mode puts the page list
+   * away.
+   */
+  async function commentAndTurnAway(page: Page): Promise<void> {
     await playAndStop(page, "first");
     await pick(page, PROFILES);
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await writeComment(page);
     await turnTo(page, "Second");
     await expect(
       page.locator('.react-flow__node[data-id="board:boards/first.html"]'),
@@ -1332,9 +1344,9 @@ test.describe("on a screen of two pixels for one", () => {
     page,
   }) => {
     await open(page, "?paged");
-    await pickAndTurnAway(page);
+    await commentAndTurnAway(page);
 
-    await sendPicked(page);
+    await send(page);
 
     await expectSentDrawn(page);
   });
@@ -1343,9 +1355,9 @@ test.describe("on a screen of two pixels for one", () => {
     page,
   }) => {
     await open(page, "?paged&undrawable");
-    await pickAndTurnAway(page);
+    await commentAndTurnAway(page);
 
-    await sendPicked(page);
+    await send(page);
 
     await expectSentWithoutPicture(page);
   });
