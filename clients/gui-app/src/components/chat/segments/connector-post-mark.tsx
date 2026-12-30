@@ -10,8 +10,6 @@ import {
 } from "lucide-react";
 import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
-import { firstLineOf } from "./tool-row-display";
-import { markdownToPlainTextBlocks } from "@/lib/markdown/markdown-to-plain-text";
 import { useCourierDisclosure } from "@/components/courier/use-courier-disclosure";
 import {
   useCardFind,
@@ -31,6 +29,7 @@ import {
   postFindUnitId,
   postPlaceName,
   postPlaceNumber,
+  postPreview,
 } from "@/components/chat/segments/connector-post-words";
 import { NumberedPlace } from "@/components/chat/numbered-place";
 import { useCanEditProposals } from "@/components/chat/segments/trigger-proposal-context";
@@ -52,14 +51,8 @@ function deliveryLabel(post: ConnectorPostStamp): string {
   }
 }
 
-function firstWords(post: ConnectorPostStamp): string {
-  const text = post.text ?? "";
-  // Text with no words of its own, such as an image alone, shows as written.
-  return (
-    firstLineOf(markdownToPlainTextBlocks(text).join("\n"))?.slice(0, 160) ??
-    (post.files.join(", ") || text.slice(0, 160))
-  );
-}
+/** More than the widest row shows. */
+const PREVIEW_MAX = 400;
 
 export function ConnectorPostDisclosure(props: {
   readonly blockId: string;
@@ -76,7 +69,7 @@ export function ConnectorPostDisclosure(props: {
   const posted = post.status === "posted";
   const url = posted ? post.url : null;
   const Chevron = open ? ChevronDown : ChevronRight;
-  const preview = firstWords(post);
+  const preview = postPreview(post).slice(0, PREVIEW_MAX);
   return (
     <div className="flex min-w-0 flex-col items-start gap-1">
       <Button

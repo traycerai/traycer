@@ -84,8 +84,6 @@ const READERS: Readonly<Record<string, string>> = {
  * that back until the task's own list has them.
  */
 const ACTS: Readonly<Record<string, string>> = {
-  "components/chat/segments/connector-proposal-live.tsx":
-    "the computer sends no text ahead for a chat that has such a card",
   "components/courier/use-courier-chat.ts":
     "a chat counts as seen from its snapshot on",
   "components/epic-canvas/canvas/use-rename-canvas-tab.ts":
