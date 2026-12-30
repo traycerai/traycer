@@ -44,6 +44,8 @@ import {
   EMPTY_CHATS_SLICE,
   EMPTY_RECORD_STAND_INS,
 } from "@/stores/epics/open-epic/types";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { indexedDbFileEditRecoveryJournal } from "@/lib/workspace/file-edit-recovery-store";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
@@ -154,6 +156,7 @@ function buildHandle(epicId: string, title: string): FakeHandle {
 }
 
 interface FreshRequest {
+  readonly saveFileEdits?: boolean;
   readonly requestId: string;
   readonly reviewOnly?: boolean;
 }
@@ -867,6 +870,104 @@ describe("QuitInterceptBridge", () => {
       }),
     ]);
   });
+
+  it.each(["close", "quit", "sign out", "switch account"])(
+    "only a non-last close saves the current person's active file before replying (%s)",
+    async (action) => {
+      const fake = installAppLifecycleFake();
+      const previous = useAuthStore.getState();
+      const userId = "author";
+      previous.setSignedIn(
+        { userId, userName: "Author", email: "author@example.com" },
+        { userId, username: "Author" },
+        [],
+      );
+      vi.spyOn(indexedDbFileEditRecoveryJournal, "load").mockResolvedValue(
+        null,
+      );
+      vi.spyOn(indexedDbFileEditRecoveryJournal, "save").mockResolvedValue(
+        undefined,
+      );
+      vi.spyOn(indexedDbFileEditRecoveryJournal, "remove").mockResolvedValue(
+        undefined,
+      );
+      const writerStarted = Promise.withResolvers<void>();
+      const publish = Promise.withResolvers<void>();
+      const { runtime } = fileEditRuntimeRegistry.attach({
+        identity: {
+          userId,
+          hostId: "host",
+          workspacePath: "/repo",
+          filePath: "a",
+        },
+        surfaceId: "tile",
+        initialDisk: { content: "before", revision: "base" },
+        writer: async (request) => {
+          writerStarted.resolve();
+          await publish.promise;
+          return {
+            workspacePath: request.workspacePath,
+            filePath: request.filePath,
+            status: "saved",
+            revision: "new",
+          };
+        },
+      });
+      try {
+        await runtime.whenRecovered();
+        expect(runtime.claimOwnership("tile")).toBe(true);
+        runtime.setDraft("tile", "after");
+        if (action === "sign out") useAuthStore.getState().setSignedOut();
+        if (action === "switch account")
+          useAuthStore.getState().setSignedIn(
+            {
+              userId: "other",
+              userName: "Other",
+              email: "other@example.com",
+            },
+            { userId: "other", username: "Other" },
+            [],
+          );
+        render(<QuitInterceptBridge />);
+        const reply = Promise.withResolvers<void>();
+        fake.respondFreshUnsyncedSnapshot.mockImplementation(() => {
+          reply.resolve();
+          return Promise.resolve();
+        });
+        act(() =>
+          fake.emitFreshQuery(
+            action === "quit"
+              ? { requestId: action }
+              : { requestId: action, saveFileEdits: true },
+          ),
+        );
+        const first = await Promise.race([
+          writerStarted.promise.then(() => "writer"),
+          reply.promise.then(() => "reply"),
+        ]);
+        if (action !== "close") {
+          expect(first).toBe("reply");
+          expect(runtime.store.getState()).toMatchObject({
+            status: "dirty",
+            recoveryStatus: "persisted",
+          });
+          return;
+        }
+        expect(fake.respondFreshUnsyncedSnapshot).not.toHaveBeenCalled();
+        publish.resolve();
+        await reply.promise;
+        expect(runtime.store.getState()).toMatchObject({
+          status: "clean",
+          baselineContent: "after",
+          baselineRevision: "new",
+        });
+      } finally {
+        publish.resolve();
+        await fileEditRuntimeRegistry.teardown();
+        useAuthStore.setState(previous, true);
+      }
+    },
+  );
 
   it("defers the fresh-snapshot reply until file recovery persistence completes", async () => {
     const fake = installAppLifecycleFake();

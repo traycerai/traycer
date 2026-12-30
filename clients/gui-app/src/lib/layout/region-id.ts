@@ -24,10 +24,8 @@ export type ToolbarRegionId =
  * The six rows above the message box, which share one order.
  *
  * Each obeys ONE rule - Full row, Chip or Hidden, reorderable in the dock, a
- * pill in the compact strip. The Message queue is deliberately NOT one of them
- * (staging round 2, G1-G2): queued messages are the user's own pending sends,
- * so the queue is never a pill, never hidden and never reordered - it sits in
- * a fixed slot directly above the composer whenever it holds anything.
+ * pill in the compact strip. The Message queue is not one of them: it has a
+ * size, but it is never hidden and never reordered (`messageQueue` below).
  */
 export type DockRegionId =
   | "runningAgents"
@@ -75,6 +73,11 @@ export type RegionId =
   | "minimap"
   | "contextUsage"
   | ChatDisplayRegionId
+  /**
+   * The chat's queued messages, above the message box whenever it holds any:
+   * the first chip, or as a full row the one directly on the box.
+   */
+  | "messageQueue"
   | DockRegionId
   | ToolbarRegionId
   | RailRegionId;

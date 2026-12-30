@@ -270,6 +270,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -289,6 +290,19 @@ describe("ClaudeSessionNameGroup", () => {
     expect(
       screen.getByTestId("claude-session-name-preview").textContent,
     ).toContain("my-app-x");
+  });
+
+  it("samples the new date and time when the template is edited after midnight", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 31, 23, 59));
+    await renderReady("{date}", ANSWERS_EVERYTHING);
+
+    vi.setSystemTime(new Date(2027, 0, 1, 0, 1));
+    fireEvent.change(templateInput(), { target: { value: "{date} {time}" } });
+
+    expect(
+      screen.getByTestId("claude-session-name-preview").textContent,
+    ).toContain("2027-01-01 00-01");
   });
 
   it("sends exactly one set with the edited template when the field is blurred", async () => {

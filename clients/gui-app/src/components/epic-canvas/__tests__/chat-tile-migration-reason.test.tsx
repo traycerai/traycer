@@ -26,6 +26,7 @@ import {
   liveHandle,
   emitHostVerdict,
 } from "./chat-tile-migration-reason-harness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 // A chat that carries a reason while the task's chats are updated takes no
 // person's message, closed at the same points as an agent's chat; a chat set
@@ -33,6 +34,8 @@ import {
 // carries while it is updated; the lane's named chats, the question and the
 // set-aside card are in `chat-tile-migration-reason-lane.test.tsx`, and which
 // computer a chat lives on in `chat-tile-migration-reason-computers.test.tsx`.
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   resetQueueEditTileTest();

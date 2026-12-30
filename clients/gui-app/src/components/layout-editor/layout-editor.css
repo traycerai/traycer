@@ -547,7 +547,6 @@
 }
 
 [data-layout-editing="1"] [data-layout-region][data-layout-anchor~="hover"],
-[data-layout-editing="1"] [data-layout-cue][data-layout-anchor~="hover"],
 [data-layout-editing="1"] [data-layout-setting][data-layout-anchor~="hover"],
 [data-layout-editing="1"] [data-layout-surface][data-layout-anchor~="hover"] {
   anchor-name: --layout-hover-region;

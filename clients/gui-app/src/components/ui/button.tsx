@@ -58,6 +58,11 @@ const ON_STATE =
 const DEFAULT_BUTTON_SIZE =
   "h-8 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2";
 
+const INPUT_GROUP_BUTTON_SIZE = cn(
+  DEFAULT_BUTTON_SIZE,
+  "flex items-center gap-2 text-ui-sm shadow-none",
+);
+
 const buttonVariants = cva(
   `group/button inline-flex shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding text-ui-sm font-medium whitespace-nowrap ${CONTROL_TRANSITION} outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-disabled:active:bg-none aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4`,
   {
@@ -247,6 +252,19 @@ const buttonVariants = cva(
           "h-auto min-w-0 max-w-full shrink gap-1 p-0 text-left text-ui-xs font-normal whitespace-normal [&_svg:not([class*='size-'])]:size-3",
         // `inline` for a card's headline number, which opens what it counts.
         "inline-figure": "h-auto p-0 text-title-lg font-semibold tabular-nums",
+        "input-xs": cn(
+          INPUT_GROUP_BUTTON_SIZE,
+          "h-6 gap-1 rounded-xs px-1.5 [&>svg:not([class*='size-'])]:size-3.5",
+        ),
+        "input-sm": INPUT_GROUP_BUTTON_SIZE,
+        "input-icon-xs": cn(
+          INPUT_GROUP_BUTTON_SIZE,
+          "size-6 rounded-xs p-0 has-[>svg]:p-0",
+        ),
+        "input-icon-sm": cn(
+          INPUT_GROUP_BUTTON_SIZE,
+          "size-8 p-0 has-[>svg]:p-0",
+        ),
         icon: "size-8",
         "icon-xs":
           "size-6 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",
