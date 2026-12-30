@@ -123,6 +123,15 @@ function requestNativeDialogClose(dialog: MaybeCloseableDialog): void {
 function isOverlayAbove(baseNode: Element, candidateNode: Element): boolean {
   if (candidateNode === baseNode) return false;
   if (baseNode.contains(candidateNode)) return true;
+  // A nested portal mounted in the same commit can precede its dialog
+  // in document.body. Its trigger still identifies the child overlay.
+  if (
+    candidateNode.id &&
+    baseNode.querySelector(
+      `[aria-expanded="true"][aria-controls~="${CSS.escape(candidateNode.id)}"]`,
+    )
+  )
+    return true;
   return (
     (baseNode.compareDocumentPosition(candidateNode) &
       Node.DOCUMENT_POSITION_FOLLOWING) !==
@@ -211,12 +220,9 @@ function shouldDismissAfterCallerHandler(
 /**
  * Bridges the mount-to-arm window in Radix's `DismissableLayer`.
  *
- * When another `DismissableLayer` is already present (e.g. a fading tooltip or
- * an outer dialog), `DismissableLayer` registers its capture-phase `Escape`
- * listener only on its third commit (`ref` -> `setNode` -> `context.layers.add`
- * + `dispatchUpdate` -> `isHighestLayer` effect), whereas `FocusScope` focuses
- * the dialog before that third commit. A key pressed in between would either be
- * dropped or caught by an already-armed outer dialog.
+ * Radix installs a capture listener per layer in a passive effect. Focus
+ * can enter a dialog earlier, during layout. An Escape at that point would
+ * be lost or handled by an already-armed outer dialog.
  *
  * This hook attaches a bubble-phase `keydown` fallback synchronously on content
  * mount, tracks active pre-arm dialogs so an already-armed outer dialog
