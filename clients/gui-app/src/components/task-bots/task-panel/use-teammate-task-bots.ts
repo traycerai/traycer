@@ -21,7 +21,10 @@ import type {
 } from "@/stores/epics/open-epic/types";
 import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import {
+  useMaybeEpicStore,
+  useMaybeEpicStoreWhen,
+} from "@/hooks/use-epic-store";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import {
   chatOnHostKey,
@@ -124,10 +127,13 @@ function makeRecordedChatKeysReader(
   };
 }
 
-/** The same set until a chat is added or removed: a new title makes no new one. */
+/**
+ * The same set until a chat is added or removed: a new title makes no new one.
+ * With no task it follows no chats.
+ */
 function useRecordedChatKeys(taskId: string): ReadonlySet<string> {
   const select = useMemo(() => makeRecordedChatKeysReader(taskId), [taskId]);
-  return useMaybeEpicStore(select, NO_KEYS);
+  return useMaybeEpicStoreWhen(select, NO_KEYS, taskId.length > 0);
 }
 
 export function useTaskCloudChats(
@@ -157,6 +163,23 @@ export const TeammateThreadsOfOwnBotsContext =
 export const TaskSearchCloudChatsContext = createContext<
   ReadonlyArray<CloudChatSummaryV14>
 >([]);
+
+/**
+ * What an incomplete list means to a reader that waits for it: `waiting`
+ * while an answer is on its way, `unreadable` once something went wrong.
+ * Neither where the list cannot be asked for at all.
+ */
+function unansweredList(list: {
+  readonly signedIn: boolean;
+  readonly served: boolean;
+  readonly status: BotListStatus;
+  readonly troubled: boolean;
+}): { readonly waiting: boolean; readonly unreadable: boolean } {
+  if (!list.signedIn || !list.served || list.status === "complete")
+    return { waiting: false, unreadable: false };
+  const waiting = list.status === "pending" && !list.troubled;
+  return { waiting, unreadable: !waiting };
+}
 
 // A missing answer is different from an empty list. Read the rows and
 // their status together, including the independently arriving team arm.
@@ -205,6 +228,12 @@ export function useRailTeammates(
     (pool ? poolRows !== null : query.isSuccess || legacy)
   )
     status = "complete";
+  const { waiting, unreadable } = unansweredList({
+    signedIn: authorized && viewer.length > 0,
+    served: pool || client !== null,
+    status,
+    troubled: team.interrupted === true || (!pool && query.failureCount > 0),
+  });
   // A disabled query or a refused refresh can retain the previous data.
   // The team arm is separately authorized and can answer before the viewer.
   const rows = useMemo(() => {
@@ -233,5 +262,5 @@ export function useRailTeammates(
     () => teammateThreadsOfOwnBots(rows, recorded),
     [rows, recorded],
   );
-  return { bots, threads, status, rows };
+  return { bots, threads, status, rows, waiting, unreadable };
 }

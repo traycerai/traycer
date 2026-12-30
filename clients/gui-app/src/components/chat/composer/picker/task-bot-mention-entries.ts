@@ -14,14 +14,28 @@ import {
   taskChatCensus,
   type TaskChatCensusState,
 } from "@/lib/bots-in-tasks/task-chat-census";
+import type { TeammateTaskBot } from "@/components/task-bots/task-panel/teammate-task-chats";
+import type { ThreadsOfOwnBots } from "@/components/task-bots/task-panel/use-teammate-task-bots";
+import {
+  ownBotRankKey,
+  teammateBotRankKey,
+  type BotRank,
+} from "@/lib/bots-in-tasks/bot-order";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { EpicChatMentionEntry } from "@/lib/composer/types";
 import { displayTitle } from "@/lib/display-title";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
 /** The open task's chats as the @-menu's Bots, Threads and Workers rows. */
 export interface TaskBotMentionEntries {
-  /** As the Bots tab lists them: live bots, in the order they were added. */
+  /**
+   * As the Bots tab lists them with no order served: live bots of the task's
+   * records, then the team's bots only the cloud list has, each in the order
+   * they were added.
+   */
   readonly bots: ReadonlyArray<EpicChatMentionEntry>;
+  /** Where the person's Bots order places each of `bots`, by chat id. */
+  readonly botRanks: ReadonlyMap<string, BotRank>;
   /**
    * As the Bots tab lists them under All threads: grouped under their bot in
    * the Bots tab's order, newest first within a bot.
@@ -43,10 +57,17 @@ export interface TaskBotMentionEntries {
 
 export const NO_TASK_BOT_MENTION_ENTRIES: TaskBotMentionEntries = {
   bots: [],
+  botRanks: new Map(),
   threads: [],
   unlisted: [],
   workers: [],
 };
+
+/** The Bots tab's rows that the task's records do not hold. */
+export interface CloudOnlyTaskChats {
+  readonly bots: ReadonlyArray<TeammateTaskBot>;
+  readonly threads: ThreadsOfOwnBots;
+}
 
 /**
  * The open task's chats, for the @-menu's Bots, Threads and Workers
@@ -56,31 +77,97 @@ export const NO_TASK_BOT_MENTION_ENTRIES: TaskBotMentionEntries = {
  * `currentChatId` is the chat whose composer the menu belongs to: the chat
  * itself is not offered to it. `null` where there is no chat yet (a new task
  * or a new conversation).
+ *
+ * Of `cloudOnly`, only a team's chats are offered: a teammate's own computer
+ * takes no message from another person's agent, so a mention of a chat there
+ * could not be answered. A chat id the records hold is not offered twice.
  */
 export function taskBotMentionEntries(input: {
   readonly state: TaskChatCensusState;
   readonly epicId: string;
   readonly epicTitle: string;
   readonly currentChatId: string | null;
+  readonly cloudOnly: CloudOnlyTaskChats;
 }): TaskBotMentionEntries {
-  const { state, epicId, epicTitle, currentChatId } = input;
-  if (state.chats.allIds.length === 0) return NO_TASK_BOT_MENTION_ENTRIES;
+  const { state, epicId, epicTitle, currentChatId, cloudOnly } = input;
+  if (state.chats.allIds.length === 0 && cloudOnly.bots.length === 0)
+    return NO_TASK_BOT_MENTION_ENTRIES;
   const bots: EpicChatMentionEntry[] = [];
+  const botRanks = new Map<string, BotRank>();
   const threads: EpicChatMentionEntry[] = [];
+  const offered = new Set<string>();
+  const offerCloudChat = (
+    chat: CloudChatSummaryV14,
+    naming: { readonly label: string; readonly description: string },
+  ): EpicChatMentionEntry | null => {
+    const { chatId, ownerUserId } = chat.identity;
+    if (
+      !ownerUserId.startsWith("env_") ||
+      offered.has(chatId) ||
+      chatRow(state.chats.byId, chatId) !== null ||
+      !chatMentionableInBox(chatId, currentChatId)
+    )
+      return null;
+    offered.add(chatId);
+    return chatMentionEntry(
+      {
+        id: chatId,
+        parentId: chat.parentChatId,
+        updatedAt: chat.metadataUpdatedAt,
+        archivedAt: null,
+      },
+      { epicId, epicTitle, ...naming },
+    );
+  };
+  const addCloudThreads = (
+    rows: ReadonlyArray<CloudChatSummaryV14>,
+    description: string,
+  ): void => {
+    for (const chat of rows) {
+      const label = displayTitle(chat.title ?? "", "thread");
+      const entry = offerCloudChat(chat, { label, description });
+      if (entry !== null) threads.push(entry);
+    }
+  };
   // Each thread follows its bot in the list, and names it as its description
   // even where the box may not mention the bot itself.
-  let botTitle = "";
+  let bot: { readonly id: string; readonly title: string } | null = null;
+  const endBot = (): void => {
+    if (bot !== null)
+      addCloudThreads(cloudOnly.threads.get(bot.id) ?? [], bot.title);
+  };
   for (const { chat, kind, title } of taskPanelBotsAndThreads(state)) {
-    if (kind === "bot") botTitle = title;
+    if (kind === "bot") {
+      endBot();
+      bot = { id: chat.id, title };
+    }
     if (!chatMentionableInBox(chat.id, currentChatId)) continue;
     const entry = chatMentionEntry(chat, {
       epicId,
       epicTitle,
       label: title,
-      description: kind === "bot" ? epicTitle : botTitle,
+      description: kind === "bot" ? epicTitle : (bot?.title ?? ""),
     });
-    if (kind === "bot") bots.push(entry);
-    else threads.push(entry);
+    if (kind === "bot") {
+      bots.push(entry);
+      botRanks.set(chat.id, {
+        rankKey: ownBotRankKey(chat.id),
+        createdAt: chat.createdAt,
+      });
+    } else threads.push(entry);
+  }
+  endBot();
+  for (const { chat, threads: ofBot } of cloudOnly.bots) {
+    const label = displayTitle(chat.title ?? "", "bot");
+    const entry = offerCloudChat(chat, { label, description: epicTitle });
+    if (entry !== null) {
+      bots.push(entry);
+      botRanks.set(entry.chatId, {
+        rankKey: teammateBotRankKey(entry.chatId),
+        createdAt: chat.createdAt,
+      });
+    }
+    addCloudThreads(ofBot, label);
   }
   const census = taskChatCensus(state);
   const listed = new Set([...bots, ...threads].map((entry) => entry.chatId));
@@ -104,6 +191,7 @@ export function taskBotMentionEntries(input: {
   });
   return {
     bots,
+    botRanks,
     threads,
     unlisted: unlisted.map(({ entry }) => entry),
     workers: unlisted
@@ -243,7 +331,7 @@ export function appendTracyBotEntry(
  * Bots, Threads and Workers categories all insert this one mention.
  */
 function chatMentionEntry(
-  chat: ChatProjection,
+  chat: Pick<ChatProjection, "id" | "parentId" | "updatedAt" | "archivedAt">,
   naming: {
     readonly epicId: string;
     readonly epicTitle: string;
