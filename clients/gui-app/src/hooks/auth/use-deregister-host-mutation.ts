@@ -112,6 +112,14 @@ export function useDeregisterHostFromAccount(
       if (context.auth === null) {
         return;
       }
+      queryClient.removeQueries({
+        queryKey: authQueryKeys.claimPlacement(
+          context.auth,
+          context.userId,
+          hostId,
+        ),
+        exact: true,
+      });
       void invalidateListAfterMutation(queryClient, {
         queryKey: authQueryKeys.registeredHosts(context.auth, context.userId),
       });
