@@ -1172,18 +1172,54 @@ test.describe("the box's label", () => {
 
     await page.getByRole("button", { name: "Back to canvas" }).click();
 
-    // Full view turns no page: the canvas is on the one it was opened from.
-    const pages = page.getByRole("button", { name: "Pages", exact: true });
-    await expect(pages).toHaveText("Page 2");
-    await expect.poll(() => lineSays(commentBox(page))).toEqual(ANOTHER_PAGE);
-
-    await label(page).click();
-
-    await expect(pages).toHaveText("Page");
+    // The press turned the canvas to the board's page too.
+    await expect(
+      page.getByRole("button", { name: "Pages", exact: true }),
+    ).toHaveText("Page");
     await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
     await expect.poll(() => offElement(page, NAME)).toBeLessThanOrEqual(1);
     await expect(field(page)).toHaveText(WORDS);
   });
+
+  // A board stepped to in full view can be on a page the canvas underneath has
+  // not turned to, and the press has less to do, or nothing, in full view.
+  for (const element of [
+    { stands: "in view", scrolledBy: 0 },
+    { stands: "scrolled out of it", scrolledBy: 800 },
+  ])
+    test(`turns the canvas underneath to the comment's page as the line is pressed in full view, its element ${element.stands}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 1400, height: 500 });
+      await openTwoPagedCanvas(page);
+      await page.getByRole("button", { name: "Play A fullscreen" }).click();
+      await page.getByRole("button", { name: "Next board" }).click();
+      await expect(
+        page.getByRole("button", { name: "Choose board" }),
+      ).toHaveText("B");
+      await page.getByRole("button", { name: "Fill width" }).click();
+      await commentsToggle(page).first().click();
+      await pickOnBoard(page, page, "B", NAME);
+      await writeWords(page);
+      await page.mouse.move(1300, 450);
+      await wheelsDelivered(
+        page,
+        [{ deltaX: 0, deltaY: element.scrolledBy }],
+        0,
+      );
+      await expect
+        .poll(async () => (await lineSays(commentBox(page))).notice)
+        .toBe(element.scrolledBy === 0 ? null : "Out of view");
+
+      await label(page).click();
+
+      await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+      await page.getByRole("button", { name: "Back to canvas" }).click();
+      // The canvas is on the second page, B's: A, on the first, is not drawn.
+      await expect(page.locator('iframe[title="B"]')).toBeVisible();
+      await expect(page.locator('iframe[title="A"]')).toBeHidden();
+      await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
+    });
 
   // The first comment on an element with no id writes one into its live page,
   // and a board that is not on show has none: the comment waits for the person.
@@ -1396,18 +1432,42 @@ test.describe("the box's label", () => {
     expect(asked).toHaveLength(2);
   });
 
-  // A canvas page turned under full view moves the frames of the boards it has
-  // run, and a moved frame loads again and cannot.
-  test("shows the comment's board again from another page's, pressed after full view has walked both pages", async ({
+  /** Each load of a board's page writes a token of its own into it. */
+  function tokenOn(page: Page, title: string): Locator {
+    return board(page, title).locator('[data-tid="token"]');
+  }
+
+  /** How far the box is from standing under the name on board C. */
+  async function offNameOnC(page: Page): Promise<number> {
+    const box = await boxOf(commentBox(page));
+    const on = await boxOnBoard(page, "C", NAME);
+    return Math.max(
+      Math.abs(box.x - on.x),
+      Math.abs(box.y - (on.y + on.height + GAP)),
+    );
+  }
+
+  /** The canvas is on the first page, A's: B, on the second, is not drawn. */
+  async function expectFirstPage(page: Page): Promise<void> {
+    await expect(page.locator('iframe[title="A"]')).toBeVisible();
+    await expect(page.locator('iframe[title="B"]')).toBeHidden();
+  }
+
+  // Full view turns the canvas to the comment's page too, so that closing it
+  // leaves the reader with the comment. That moves no board's frame: a moved one
+  // loads again, and cannot.
+  test("shows the comment's board again from another page's, pressed after full view has walked both pages, and turns the canvas to its page", async ({
     page,
   }) => {
     await walkBothPagesInFullView(page);
     await commentsToggle(page).first().click();
     await pickOnBoard(page, page, "C", NAME);
     await writeWords(page);
-    // Each load of a page writes a token of its own into it.
-    const token = board(page, "C").locator('[data-tid="token"]');
-    const loaded = await token.innerText();
+    const loaded = {
+      a: await tokenOn(page, "A").innerText(),
+      b: await tokenOn(page, "B").innerText(),
+      c: await tokenOn(page, "C").innerText(),
+    };
     await page.getByRole("button", { name: "Next board" }).click();
     await expect.poll(() => lineSays(commentBox(page))).toEqual(ANOTHER_PAGE);
 
@@ -1416,18 +1476,78 @@ test.describe("the box's label", () => {
     await expect(page.getByRole("button", { name: "Choose board" })).toHaveText(
       "C",
     );
-    await expect(token).toHaveText(loaded);
+    await expect(tokenOn(page, "C")).toHaveText(loaded.c);
     await expect.poll(() => lineSays(commentBox(page))).toEqual(IN_VIEW);
-    await expect
-      .poll(async () => {
-        const box = await boxOf(commentBox(page));
-        const on = await boxOnBoard(page, "C", NAME);
-        return Math.max(
-          Math.abs(box.x - on.x),
-          Math.abs(box.y - (on.y + on.height + GAP)),
-        );
-      })
-      .toBeLessThanOrEqual(1);
+    await expect.poll(() => offNameOnC(page)).toBeLessThanOrEqual(1);
+
+    await page.getByRole("button", { name: "Back to canvas" }).click();
+
+    await expectFirstPage(page);
+    await expect.poll(() => offNameOnC(page)).toBeLessThanOrEqual(1);
+    expect(await lineSays(commentBox(page))).toEqual(IN_VIEW);
+    await expect(tokenOn(page, "A")).toHaveText(loaded.a);
+    await expect(tokenOn(page, "B")).toHaveText(loaded.b);
+    await expect(tokenOn(page, "C")).toHaveText(loaded.c);
+    await expect(
+      page.getByText("Couldn't load this page from its host."),
+    ).toHaveCount(0);
+  });
+
+  // Every page turned by hand stops play, so what became of the board is looked
+  // for on the page full view turned to, where it is kept out of sight.
+  test("stops a board playing in place on the page that a press on the line in full view turns the canvas from", async ({
+    page,
+  }) => {
+    await openTwoPagedCanvas(page);
+    await openOnSecondPage(page);
+    await pickOnBoard(page, page, "B", NAME);
+    await page.getByRole("button", { name: "Comment", exact: true }).click();
+    await writeWords(page);
+    await turnTo(page, "Page");
+    await page.getByRole("button", { name: "Play A on canvas" }).click();
+    await expect(
+      page.getByRole("button", { name: "Stop A (Escape)" }),
+    ).toHaveCount(1);
+    await page.getByRole("button", { name: "Play A fullscreen" }).click();
+
+    await label(page).click();
+
+    await expect(page.getByRole("button", { name: "Choose board" })).toHaveText(
+      "B",
+    );
+    await page.getByRole("button", { name: "Back to canvas" }).click();
+    await expect(
+      page.getByRole("button", { name: "Pages", exact: true }),
+    ).toHaveText("Page 2");
+    await expect(
+      page.getByRole("button", {
+        name: "Play A on canvas",
+        includeHidden: true,
+      }),
+    ).toHaveCount(1);
+  });
+
+  test("turns the canvas to a board's page as its saved comment is opened from the list in full view", async ({
+    page,
+  }) => {
+    // Full view is left on board C, over a canvas on the second page.
+    await walkBothPagesInFullView(page);
+    await page.evaluate(() =>
+      (window as ProbeWindow).__playProbe?.showCommentsSidebar(true),
+    );
+
+    // Board A's, on the first page.
+    await page
+      .getByRole("complementary", { name: "Comments sidebar" })
+      .locator('[data-slot="comment-thread-toggle"]')
+      .first()
+      .click();
+
+    await expect(page.getByRole("button", { name: "Choose board" })).toHaveText(
+      "A",
+    );
+    await page.getByRole("button", { name: "Back to canvas" }).click();
+    await expectFirstPage(page);
   });
 
   test("stands under an element of another page's board, picked in full view", async ({

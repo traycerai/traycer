@@ -40,7 +40,7 @@
   "browser-tests/browser-peek-pane.spec.ts": 3.9,
   "browser-tests/browser-touch-bar-placement.spec.ts": 49.4,
   "browser-tests/canvas-board-pictures.spec.ts": 51.7,
-  "browser-tests/canvas-comment-box.spec.ts": 420,
+  "browser-tests/canvas-comment-box.spec.ts": 440,
   "browser-tests/canvas-comment-return.spec.ts": 166,
   "browser-tests/canvas-inline-text.spec.ts": 5.3,
   "browser-tests/canvas-note-fit.spec.ts": 8.4,
