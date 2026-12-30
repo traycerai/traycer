@@ -14,19 +14,18 @@ Use this guide to run bots on a workstation or build box while you work from you
 ## Set up and use the second machine
 
 <Steps>
-  <Step title="Move this computer to Personal">
-    Open **Settings › Getting started** and use **Move this computer to Personal**. Check what will move, then confirm. Computers in Personal share the provider accounts you keep there, and a bot can move from one to the other.
-  </Step>
   <Step title="Add the other computer">
-    Open **Settings › Hosts** and click **Add a host**. If the page is called **Host** and has no such button, choose **Personal** in the environment picker first. Run the commands it lists on the other computer, and sign in there with the same account. Wait for **Host connected**. See [Remote hosts](/concepts/hosts/remote-hosts) for each command.
+    In Settings, choose **Personal** in the environment picker, open **Hosts** and click **Add a host**. Run the commands it lists on the other computer, and sign in there with the same account. Wait for **Host connected**. See [Remote hosts](/concepts/hosts/remote-hosts) for each command.
   </Step>
-  <Step title="Move it to Personal too">
-    A computer you add keeps its own settings until you move it. While it's online, click **Manage** next to **Environment** in Settings, find the computer and click **Move to Personal…**. See [Profile sync](/sandboxes-and-cloud/profile-sync#move-a-computer-to-personal).
+  <Step title="Share your setup">
+    With both computers in Personal, they share the provider accounts you keep there, and a bot can move from one to the other. Click **Manage** next to **Environment** in Settings, find each computer and click **Move to Personal…**. Both have to be online. See [Profile sync](/sandboxes-and-cloud/profile-sync#move-a-computer-to-personal).
+
+    If you'd rather keep them separate, sign in to a coding agent on the other computer before you run a bot there.
   </Step>
   <Step title="Start a Task there">
     Start a new Task, pick the other computer in the computer picker, click **Add folder** and choose a folder on it. Write the prompt and send.
 
-    For a shell there, click **New terminal** in the Terminals panel and pick the same computer.
+    For a shell there, click **New terminal** in the Terminals panel, pick the same computer and a folder, and click **Launch**.
   </Step>
   <Step title="Open its dev server here">
     Ask the bot to "forward the dev server to my laptop". The forward appears in the bot's **Background** panel. Hover it and click **Open localhost:&lt;port&gt; in the browser**. See [Port forwarding](/concepts/hosts/port-forwarding).
