@@ -1,3 +1,4 @@
+import { ClaimPlacementRow } from "@/components/settings/team/claim-placement-row";
 import { useHostSelectionKey } from "@/components/settings/environment/configuration-source";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { OwnSettingsLabel } from "@/components/settings/environment/host-value-source";
@@ -469,6 +470,12 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
     }
   }
 
+  const content = (
+    <>
+      <span className="min-w-0 wrap-anywhere">{statusText}</span>
+      {control}
+    </>
+  );
   return (
     <div className="shrink-0" data-testid="host-settings-source">
       <HostOverviewRow
@@ -482,8 +489,11 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
           />
         }
       >
-        <span className="min-w-0 wrap-anywhere">{statusText}</span>
-        {control}
+        {props.isLocalSettingsHost && !props.isSandbox ? (
+          <ClaimPlacementRow hostId={props.hostId}>{content}</ClaimPlacementRow>
+        ) : (
+          content
+        )}
       </HostOverviewRow>
     </div>
   );

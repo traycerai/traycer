@@ -1,3 +1,8 @@
+import {
+  claimForPersonal,
+  personalClaimOffer,
+  claimPlacement,
+} from "@traycer-clients/shared/environment/team-computer-claim";
 import { refreshComputerPlacementReads } from "@/hooks/environment/environment-host-list-key";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { TeamComputerFailure } from "@traycer-clients/shared/host-client/team-computers";
@@ -69,6 +74,77 @@ export function useTeamComputers(environmentId: string) {
   return { read, claim };
 }
 
+export type ClaimChoice =
+  | string
+  | {
+      readonly hostId: string;
+      readonly personalAt: number;
+    };
+
+export function useClaimOffer(hostId: string | null, environmentId: string) {
+  const auth = useHostBinding()?.auth ?? null;
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  return useQuery(
+    queryOptions({
+      queryKey: authQueryKeys.claimOffer(auth, userId, hostId, environmentId),
+      meta: signInReadMeta(userId, null),
+      enabled: hostId !== null && auth !== null && userId !== null,
+      gcTime: 0,
+      retry: false,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      queryFn: () =>
+        auth === null || hostId === null
+          ? null
+          : personalClaimOffer(auth.environmentCloud(), hostId, environmentId),
+    }),
+  );
+}
+
+export function useClaimPlacement(hostId: string) {
+  const binding = useHostBinding();
+  const auth = binding?.auth ?? null;
+  const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
+  const queryClient = useQueryClient();
+  const queryKey = authQueryKeys.claimPlacement(auth, userId, hostId);
+  const read = useQuery(
+    queryOptions({
+      queryKey,
+      meta: signInReadMeta(userId, null),
+      enabled: auth !== null && userId !== null,
+      gcTime: 0,
+      retry: false,
+      refetchInterval: (q) =>
+        q.state.data?.state === "wanted" ? 10000 : false,
+      queryFn: () =>
+        auth === null
+          ? null
+          : claimPlacement(auth.environmentCloud(), hostId, null),
+    }),
+  );
+  const keep = usePressCapturedMutation<void, Error, number, WritePress>(
+    useWritePress(),
+    {
+      mutationKey: authMutationKeys.keepLocal(hostId),
+      retry: false,
+      mutationFn: (generation, pressed) =>
+        failedOnPress(pressed, "teamComputer.keepLocal", null, async () => {
+          if (auth === null)
+            throw new Error("Sign in to keep this computer local.");
+          await sendOnPress(pressed, "teamComputer.keepLocal", null, () =>
+            claimPlacement(auth.environmentCloud(), hostId, generation),
+          );
+        }),
+      onSettled: () => {
+        void queryClient.invalidateQueries({ queryKey });
+        refreshComputerPlacementReads(queryClient, hostId);
+        void binding?.directory.refresh();
+      },
+    },
+  );
+  return { placement: read.data, keep };
+}
+
 const CLAIM_METHOD = "teamComputer.claim";
 
 /**
@@ -92,15 +168,23 @@ export function useTeamComputerClaim(
   const queryClient = useQueryClient();
   const auth = binding?.auth ?? null;
   const press = useWritePress();
-  return usePressCapturedMutation<void, Error, string, WritePress>(press, {
+  return usePressCapturedMutation<void, Error, ClaimChoice, WritePress>(press, {
     mutationKey: authMutationKeys.claimTeamComputer(environmentId),
     retry: false,
-    mutationFn: (hostId, pressed) =>
+    mutationFn: (choice, pressed) =>
       failedOnPress(pressed, CLAIM_METHOD, null, async () => {
         if (auth === null || userId === null)
           throw new Error("Sign in to claim this computer.");
+        const hostId = typeof choice === "string" ? choice : choice.hostId;
         const result = await sendOnPress(pressed, CLAIM_METHOD, null, () =>
-          auth.releaseTeamComputer(hostId, environmentId),
+          typeof choice === "string"
+            ? auth.releaseTeamComputer(hostId, environmentId)
+            : claimForPersonal(
+                auth.environmentCloud(),
+                hostId,
+                environmentId,
+                choice.personalAt,
+              ),
         );
         if (result.kind === "ok") {
           noteHostMembershipChanged(hostId);
@@ -121,7 +205,11 @@ export function useTeamComputerClaim(
         );
       }),
     onSuccess: onClaimed,
-    onSettled: (_data, _error, hostId) => {
+    onSettled: (_data, _error, choice) => {
+      const hostId = typeof choice === "string" ? choice : choice.hostId;
+      void queryClient.invalidateQueries({
+        queryKey: authQueryKeys.claimPlacement(auth, userId, hostId),
+      });
       void queryClient.invalidateQueries({
         queryKey: authQueryKeys.teamComputers(auth, userId, environmentId),
       });

@@ -476,6 +476,58 @@ afterEach(() => {
 });
 
 describe("<HostOverviewSettingsCard />", () => {
+  it("lets the owner cancel the pending join at the generation shown", async () => {
+    let wanted = true;
+    authnFixture = fakeEnvironmentCloud((req) => {
+      if (req.method === "POST") wanted = false;
+      return {
+        status: 200,
+        body: { state: wanted ? "wanted" : "local", generation: 8 },
+      };
+    });
+    renderCard(
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
+      {},
+    );
+    await screen.findByText("Joins Personal when it's back online");
+    expect(screen.queryByText("Move to Personal…")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Keep it local" }));
+    await screen.findByText("Move to Personal…");
+    expect(
+      authnFixture.requests.filter((req) => req.method === "POST"),
+    ).toMatchObject([
+      {
+        url: "https://authn.test/api/v3/hosts/old/team-release/keep-local",
+        body: { generation: 8 },
+      },
+    ]);
+  });
+  it("returns a refused join to the ordinary Personal move", async () => {
+    authnFixture = fakeEnvironmentCloud({
+      status: 200,
+      body: { state: "refused", generation: 8 },
+    });
+    renderCard(
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
+      {},
+    );
+    await screen.findByText(
+      "This computer is yours, but it couldn't join Personal. It's local for now.",
+    );
+    fireEvent.click(screen.getByText("Move to Personal…"));
+    expect(useOnePlanMoveStore.getState().request).toMatchObject({
+      hostId: "old",
+      from: "local",
+      to: { kind: "personal" },
+    });
+  });
+
   it("shows the host name and its detail while awaiting, and Move to Personal opens the move dialog", () => {
     renderCard(
       environmentStatusFixture({

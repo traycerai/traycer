@@ -36,6 +36,17 @@ export const authQueryKeys = {
     read.statusAnsweredAt,
   ],
   hostOwnershipAll: (): readonly unknown[] => ["auth", "host-ownership"],
+  claimOffer: (
+    auth: object | null,
+    userId: string | null,
+    hostId: string | null,
+    environmentId: string,
+  ) => ["auth", "claim-offer", auth, userId, hostId, environmentId] as const,
+  claimPlacement: (
+    auth: object | null,
+    userId: string | null,
+    hostId: string,
+  ) => ["auth", "claim-placement", auth, userId, hostId] as const,
   teamComputers: (
     auth: object | null,
     userId: string | null,

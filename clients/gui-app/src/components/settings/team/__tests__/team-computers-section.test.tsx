@@ -33,7 +33,10 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
-import { dashboardRunnerHost } from "@/components/settings/host-scope/__tests__/host-access-test-support";
+import {
+  fakeEnvironmentCloud,
+  dashboardRunnerHost,
+} from "@/components/settings/host-scope/__tests__/host-access-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { RunnerHostContext } from "@/providers/runner-host-context";
@@ -434,6 +437,49 @@ describe("TeamComputersSection", () => {
 
     const row = await screen.findByRole("listitem");
     expect(within(row).getByText(hostName)).toBeTruthy();
+  });
+
+  it("offers Personal by default and claims only the generation on offer", async () => {
+    const { harness } = mountSection(
+      ENVIRONMENT_ID,
+      "editor",
+      `handle-${ENVIRONMENT_ID}`,
+    );
+    const cloud = fakeEnvironmentCloud((req) =>
+      req.method === "GET"
+        ? { status: 200, body: { personalAt: 7 } }
+        : { status: 204, body: null },
+    );
+    vi.spyOn(harness.auth, "environmentCloud").mockReturnValue(cloud.cloud);
+    const user = userEvent.setup();
+    await screen.findByRole("button", { name: "Claim this computer" });
+    const dialog = await openClaimDialog(user);
+    expect(
+      await within(dialog).findByRole("radio", {
+        name: /^Personal/,
+        checked: true,
+      }),
+    ).toBeTruthy();
+    await user.click(within(dialog).getByRole("radio", { name: /^Local/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    const reopened = await openClaimDialog(user);
+    await within(reopened).findByRole("radio", {
+      name: /^Personal/,
+      checked: true,
+    });
+    await user.click(
+      within(reopened).getByRole("button", { name: "Claim this computer" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(cloud.requests.filter((req) => req.method === "POST")).toMatchObject(
+      [
+        {
+          url: "https://authn.test/api/v3/hosts/host-computer-a/team-release",
+          body: { environmentId: ENVIRONMENT_ID, personalAt: 7 },
+        },
+      ],
+    );
+    expect(releaseTeamComputer).not.toHaveBeenCalled();
   });
 
   it("lets a team member claim a computer after confirming", async () => {
