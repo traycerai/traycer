@@ -399,7 +399,7 @@ describe("Settings - Layout", () => {
         ).length;
         // The fixed Message queue is said by the list it sits under.
         queued += panel.queryAllByText(
-          "Drag to reorder, here or on the canvas. The message queue stays next to the message box.",
+          "Drag to reorder, here or on the canvas. The message queue keeps its own place.",
         ).length;
         // The pinned-right note belongs to the Toolbar-right LIST, so it is
         // part of that list header's one line rather than a footnote under

@@ -7,6 +7,7 @@ import {
 } from "./closed-reading-rows";
 import type { LegendListRef, LegendListState } from "@legendapp/list/react";
 import {
+  assistantRowId,
   assistantRowTurnKey,
   assistantSliceRowId,
 } from "@traycer/protocol/persistence/chat-transcript/row-projection";
@@ -169,6 +170,50 @@ function publishedBlockRow(
   return fallback.length === 1 ? { rowId: fallback[0], target: blockId } : null;
 }
 
+// A first steer renames the start of the turn. Keep the fallback offset
+// if that first row still holds the scoped block but the exact element
+// disappears (for example, an image replaces its error).
+function keepsTurnStart(
+  messages: readonly ChatMessageModel[],
+  reading: NonNullable<ChatTimelineReaderAnchorCapture["reading"]>,
+  {
+    mappedKey,
+    target,
+    splitLongTurns,
+  }: {
+    mappedKey: string;
+    target: string | null;
+    splitLongTurns: boolean;
+  },
+): boolean {
+  const { rowId, segmentId } = reading.row;
+  const { localBlockId } = reading;
+  if (segmentId !== null || !localBlockId || mappedKey === rowId) return false;
+  const turn = assistantRowTurnKey(rowId);
+  if (
+    turn === null ||
+    rowId !== assistantRowId(turn) ||
+    mappedKey !== assistantSliceRowId(turn, 0, true)
+  )
+    return false;
+  if (target === localBlockId) return true;
+  const first = messages.find(({ id }) => id === mappedKey);
+  // Before the record is assigned, a bare id can also name a block
+  // drawn in another list row of this same message.
+  if (
+    !first?.segments.some((part) => segmentContainsBlockId(part, localBlockId))
+  )
+    return false;
+  return (
+    chatTimelineRowKeyForBlock(
+      [first],
+      mappedKey,
+      localBlockId,
+      splitLongTurns,
+    ) === mappedKey
+  );
+}
+
 function readingCandidates(
   reading: ChatTimelineReaderAnchorCapture["reading"],
   messages: readonly ChatMessageModel[],
@@ -204,7 +249,12 @@ function readingCandidates(
   // supplied a better identity. A guessed segment can map to its unsplit owner.
   const choices =
     reading.blockId === null ? [savedKey, mappedKey] : [mappedKey, savedKey];
-  return { savedKey, choices };
+  const sameStart = keepsTurnStart(messages, reading, {
+    mappedKey,
+    target,
+    splitLongTurns,
+  });
+  return { savedKey, choices, sameStart };
 }
 
 // During an automatic change keep the actual paragraph, even when clipped.
@@ -317,7 +367,9 @@ export function placeChatReaderAnchor(
         key,
         captureKey: preferred.savedKey,
         offsetInRow:
-          key === preferred.savedKey || reading.row.activity !== undefined
+          key === preferred.savedKey ||
+          preferred.sameStart === true ||
+          reading.row.activity !== undefined
             ? reading.offsetInRow
             : 0,
         screenOffset: reading.screenOffset,

@@ -25,6 +25,7 @@ import {
 } from "./a2a-send-delivery";
 import type {
   SegmentEndState,
+  AssistantMarkdownImageContext,
   ToolSegment as ToolSegmentData,
 } from "@/stores/composer/chat-store";
 import { deriveA2ASendCollapsibleKey } from "@/components/chat/chat-collapsible-key";
@@ -46,6 +47,8 @@ import { AgentHeaderLink } from "./agent-header-link";
 import { a2aSendRefusalSentence } from "./a2a-send-refusal";
 import { AgentMessageBody } from "./agent-message-body";
 import { AgentReferenceMarkdown } from "./agent-reference-markdown";
+import { ASSISTANT_IMAGE_COMPONENTS } from "./assistant-image-components";
+import { AssistantMarkdownImageProvider } from "./assistant-markdown-image";
 import { SPOKEN_TEXT_ATTR } from "@/lib/speech/spoken-reply-dom";
 import { ReplyExpectedIcon, ReplyExpectedNote } from "./reply-expected";
 import { ProposalRequestShell } from "./request-shell";
@@ -99,6 +102,7 @@ import {
 import type { ExternalReplyStamp } from "@traycer/protocol/persistence/epic/content-blocks";
 
 interface ToolSegmentProps {
+  assistantImageContext?: ToolSegmentData["assistantImageContext"];
   sourceMessageId?: string;
   imageCardId?: string;
   id: string;
@@ -1177,6 +1181,7 @@ function PersonMessageSegment(
   );
   return (
     <PersonMessageText
+      imageContext={props.assistantImageContext ?? null}
       message={send.message}
       bodyFindUnitId={chatFindA2ASendBodyUnitId(id)}
       isStreaming={isStreaming}
@@ -1254,6 +1259,7 @@ function externalReplyBadge(
  * refused, the error, and that a reply is expected.
  */
 function PersonMessageText(props: {
+  readonly imageContext: AssistantMarkdownImageContext | null;
   readonly message: string;
   readonly bodyFindUnitId: string;
   readonly isStreaming: boolean;
@@ -1285,13 +1291,20 @@ function PersonMessageText(props: {
         {...{ [SPOKEN_TEXT_ATTR]: "" }}
         className="text-ui leading-7 text-foreground"
       >
-        <AgentReferenceMarkdown
-          isStreaming={props.isStreaming}
-          markdown={props.message}
-          proseSize="normal"
-          quotable
-          components={null}
-        />
+        <AssistantMarkdownImageProvider context={props.imageContext}>
+          <AgentReferenceMarkdown
+            isStreaming={props.isStreaming}
+            markdown={props.message}
+            proseSize="normal"
+            quotable
+            imageRendering={
+              props.imageContext === null ? "standard" : "assistant"
+            }
+            components={
+              props.imageContext === null ? null : ASSISTANT_IMAGE_COMPONENTS
+            }
+          />
+        </AssistantMarkdownImageProvider>
       </div>
       {props.nextSteps}
       {statusLine}

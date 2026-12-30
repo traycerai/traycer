@@ -201,6 +201,7 @@ function DockHarnessWithBackground(props: {
             queue={EMPTY_QUEUE}
             folded={new Set(PILL_SECTIONS)}
             dockOrder={DOCK_ORDER}
+            queueRegion={{ hotspotRef: null, editing: false, folded: false }}
             hotspots={{
               filesChanged: hotspot(true),
               activeAgents: hotspot(true),

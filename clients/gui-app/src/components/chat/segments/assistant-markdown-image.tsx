@@ -318,7 +318,7 @@ function AssistantMarkdownImage(props: AssistantMarkdownImageProps): ReactNode {
   }
   const resolution = findAssistantImageResolution(
     props.context.resolutions,
-    source.src,
+    props.src.trim(),
     (resolution) => resolution.entry,
   );
   if (source.kind === "https") {

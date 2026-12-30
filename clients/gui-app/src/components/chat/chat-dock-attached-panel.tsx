@@ -21,7 +21,7 @@ import {
   cancelActiveDockPanelResize,
   registerDockPanelResize,
 } from "@/components/chat/chat-dock-panel-resize";
-import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import { escapeCancelsDrag } from "@/components/chat/chat-dock-row-drag";
 import {
   CHAT_DOCK_SECTION_NAME,
   type ChatDockPanel,
@@ -703,7 +703,7 @@ export function ChatDockAttachedPanelSlot(props: {
         event.preventDefault();
         return;
       }
-      if (useEpicDndStore.getState().activeSource !== null) return;
+      if (escapeCancelsDrag()) return;
       event.preventDefault();
       onEscape();
     };

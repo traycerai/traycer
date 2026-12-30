@@ -14,14 +14,15 @@ import type { HostDirectoryService } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const currentAuthEra = vi.fn<() => AuthEra>();
-const fetchRegisteredHosts =
-  vi.fn<(era: AuthEra) => Promise<HostListResponse | null>>();
-
-const auth = { currentAuthEra, fetchRegisteredHosts } as Pick<
-  AuthService,
-  "currentAuthEra" | "fetchRegisteredHosts"
->;
-const directory = {} as Pick<HostDirectoryService, never>;
+const fetchRegisteredHosts = vi.fn<AuthService["fetchRegisteredHosts"]>();
+const deregisterHostFromAccount =
+  vi.fn<AuthService["deregisterHostFromAccount"]>();
+const auth = {
+  currentAuthEra,
+  fetchRegisteredHosts,
+  deregisterHostFromAccount,
+};
+const directory = { refresh: vi.fn<HostDirectoryService["refresh"]>() };
 
 // Mutable so the binding can be swapped between renders, mirroring the
 // deregister-mutation test's approach to driving `useHostBinding`.
@@ -30,8 +31,12 @@ const bindingRef: { value: unknown } = { value: { auth, directory } };
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => bindingRef.value,
 }));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHost: () => ({ refreshHostFleet: vi.fn() }),
+}));
 
 import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
+import { useDeregisterHostFromAccount } from "@/hooks/auth/use-deregister-host-mutation";
 
 function wrapperFor(queryClient: QueryClient) {
   return ({ children }: { readonly children: ReactNode }) => (
@@ -74,6 +79,8 @@ describe("useRegisteredHosts", () => {
   beforeEach(() => {
     currentAuthEra.mockReset();
     fetchRegisteredHosts.mockReset();
+    deregisterHostFromAccount.mockReset();
+    directory.refresh.mockReset().mockResolvedValue([]);
     bindingRef.value = { auth, directory };
     useAuthStore.setState({
       status: "signed-out",
@@ -174,5 +181,50 @@ describe("useRegisteredHosts", () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(result.current.data).toEqual(userAHosts);
+  });
+
+  it("attributes the registry refetch after a failed read and real deregister", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: userAProfile,
+      contextMetadata: { userId: "user-a", username: "a" },
+    });
+    currentAuthEra.mockReturnValue({
+      identity: "user-a",
+      credentialGeneration: 1,
+    });
+    fetchRegisteredHosts
+      .mockResolvedValueOnce({ hosts: [hostItem("host-b")] })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({ hosts: [] });
+    deregisterHostFromAccount.mockResolvedValue({ kind: "ok" });
+    const { result } = renderHook(
+      () => ({
+        hosts: useRegisteredHosts(),
+        remove: useDeregisterHostFromAccount("host-b"),
+      }),
+      { wrapper: wrapperFor(queryClient) },
+    );
+    await waitFor(() =>
+      expect(result.current.hosts.data?.hosts).toHaveLength(1),
+    );
+    await act(async () => {
+      const failed = await result.current.hosts.refetch();
+      expect(failed.isError).toBe(true);
+    });
+    await act(async () => {
+      await result.current.remove.mutateAsync();
+    });
+    expect(fetchRegisteredHosts.mock.calls.map(([, read]) => read)).toEqual([
+      "registry-query:cold-start",
+      "registry-query:user-action",
+      "registry-query:mutation",
+    ]);
   });
 });

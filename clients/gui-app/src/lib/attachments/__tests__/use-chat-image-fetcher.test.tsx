@@ -824,16 +824,24 @@ describe("a sent picture published after its message", () => {
     vi.useRealTimers();
   });
 
-  it("recovers on its own after the first four reads miss", async () => {
+  it("stays loading while the picture is on its way, then shows it", async () => {
     const thumb = mount("late");
     await advance(1800);
     expect(request).toHaveBeenCalledTimes(4);
-    expect(thumb.result.current.status).toBe("unavailable");
+    expect(thumb.result.current.status).toBe("loading");
     publish();
     await advance(2000);
     expect(thumb.result.current.status).toBe("ready");
     await advance(60_000);
     expect(request).toHaveBeenCalledTimes(5);
+  });
+
+  it("says a picture is unavailable once it is missing for 16 seconds", async () => {
+    const thumb = mount("gone");
+    await advance(15_000);
+    expect(thumb.result.current.status).toBe("loading");
+    await advance(1_000);
+    expect(thumb.result.current.status).toBe("unavailable");
   });
 
   it("stops the timer and releases the listener when the thumbnail leaves", async () => {
@@ -877,7 +885,7 @@ describe("a sent picture published after its message", () => {
     publish();
     await advance(60_000);
     expect(request).toHaveBeenCalledTimes(4);
-    expect(thumb.result.current.status).toBe("unavailable");
+    expect(thumb.result.current.status).not.toBe("ready");
   });
 
   it("stops asking for a gone image, but wakes when the viewer finds it in the same chat", async () => {

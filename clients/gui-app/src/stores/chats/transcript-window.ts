@@ -69,10 +69,7 @@ import { assistantTurnKey } from "@traycer/protocol/persistence/chat-transcript/
 import { isInterviewBlockSettled } from "@traycer/protocol/host/agent/gui/interview-settlement";
 import { courierGreetingEndRowId } from "@/lib/bots-in-tasks/bot-greeting-row";
 import { isTransientLiveAssistantMessageId } from "@/lib/chat/transient-live-assistant-message-id";
-import {
-  decodedLocalImageSource,
-  findAssistantImageResolution,
-} from "@/lib/images/assistant-image-resolution";
+import { findAssistantImageResolution } from "@/lib/images/assistant-image-resolution";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import {
   interviewBlockIdIsRepeated,
@@ -11136,12 +11133,11 @@ function siblingInImageContext(
     );
   return sources.every((source) => {
     if (/%(?![0-9a-f]{2})/iu.test(source)) return false;
-    // The renderer decodes local paths before matching a resolution and uses
-    // the authored URL for remote images.
-    const lookupSource = decodedLocalImageSource(source) ?? source;
+    // Match the renderer. Decoding before lookup would turn a literal
+    // percent escape into another file's name.
     return jsonValuesEqual(
-      resolution(message, lookupSource),
-      resolution(other, lookupSource),
+      resolution(message, source),
+      resolution(other, source),
     );
   })
     ? sibling

@@ -138,14 +138,25 @@ export function useEpicIndexArtifactDelete(
     ): Promise<IndexArtifactDeleteResult> => {
       if (!current()) return { outcome: "unknown" };
       try {
-        const { deleted } = await mutation.mutateAsync({
+        const key = crypto.randomUUID();
+        const { deleted, committedSeq } = await mutation.mutateAsync({
           epicId: session.epicId,
           artifactId,
           requester: deleteRequester,
-          key: crypto.randomUUID(),
+          key,
           signal,
           press,
         });
+        if (deleted && committedSeq !== null && acceptsReceipt()) {
+          handle.store
+            .getState()
+            .noteArtifactWriteReceipt(
+              key,
+              { kind: "delete-artifact", artifactId },
+              before.authorityEpoch,
+              committedSeq,
+            );
+        }
         if (!current()) {
           return {
             outcome: deleted && acceptsReceipt() ? "deleted" : "unknown",

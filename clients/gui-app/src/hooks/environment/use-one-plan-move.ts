@@ -1,3 +1,4 @@
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useCallback, useEffect } from "react";
 import {
   queryOptions,
@@ -639,7 +640,7 @@ function useRefreshAfterMove(): (hostId: string) => void {
   return useCallback(
     (hostId: string) => {
       noteHostMembershipChanged(hostId);
-      void queryClient.invalidateQueries({
+      void invalidateListAfterMutation(queryClient, {
         queryKey: authQueryKeys.registeredHostsAll(),
       });
       void queryClient.invalidateQueries({

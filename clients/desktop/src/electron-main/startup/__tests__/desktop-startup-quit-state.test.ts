@@ -95,6 +95,11 @@ it.each(["cancelled at its question", "taken over before it commits"])(
 
 it("answers synchronous calls from both closing windows until will-quit", async () => {
   const { a, b } = await bootTwoWindows([WORDS], []);
+  const { listVolume } = await import("@traycer/protocol/common/list-volume");
+  const header = () => listVolume.header("desktop-fleet:timer", true);
+  expect(header()).toContain(";idle;");
+  shell.focused = true;
+  expect(header()).toContain(";active;");
   const owners = RunnerHostSync.connectorReturnOwners;
   const channels = new Map(shell.syncListeners);
   expect([...channels.keys()]).toEqual(
@@ -137,5 +142,6 @@ it("answers synchronous calls from both closing windows until will-quit", async 
   }
   expect(shell.ipcHandlers.size).toBe(0);
   for (const listener of shell.appListeners.get("will-quit") ?? []) listener();
+  expect(header()).toBe("desktop-fleet:timer");
   expect(shell.syncListeners).toEqual(new Map([["unrelated", unrelated]]));
 }, 30_000);

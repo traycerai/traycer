@@ -1838,6 +1838,14 @@ Only a row the list drew can be selected, so a key is never taken for removed by
 a list that never named it. Focus goes from the bar to the header's Select or
 Select all, else to the first row left.
 
+**Environment ▸ Moving a computer.** The review names GitHub connections
+using the account shown on Connectors, for example `GitHub (orbit-user)`.
+It shows `GitHub` while the account name is unavailable. Each provider's
+account list takes one line and counts repeated names, as in
+`Accounts: Acorn (5), Birch`. The sign-in rows under **Accounts that stay on
+this computer** follow the same provider order, then account name. Each
+folder still has its own actions.
+
 **Environment ▸ Retrospective sheet and Stop using Personal.** On a 1.1
 host, Overview shows `Shared by an earlier version` / `This computer stopped
 using Personal on …` / `This computer went back to your own settings.`
@@ -2066,7 +2074,7 @@ name so failover leaves the order unchanged.
 Settings keeps one host view selection per environment pick, in the window's
 non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
 host options through `useHostsRunningConfiguration` membership (or the one
-Local host), defaulting to the first member only when no selection exists.
+Local host), defaulting to the first member when no selection applies.
 Personal counts this computer once its own status has answered. With no
 route to its host there is nothing to ask, so Personal's host list decides,
 as it does for every other computer that is away. A status read that failed
@@ -2076,9 +2084,13 @@ its sidebar count, the Environments page), marked "Can't reach", and has no
 Local row in the Environment dropdown. The row stays through a Try again
 (`statusReadStandsFailed`). Choosing it shows its account row with Try
 again; a pending entry's request is never displaced by that choice.
-An explicit selection that leaves membership stays vanished, with its picked
-name and a Forget control; loading or failed membership selects nothing. On a
-team it is never vanished and never replaced by another member while
+When Personal no longer lists the saved computer and its status places it
+under Still local or on a team, Settings shows the first Personal member,
+if any. The saved choice applies again when the computer returns.
+A named editor or a confirmed move into Personal stays on its computer.
+An unexplained absence keeps the saved name and Forget control.
+Loading or failed membership selects nothing.
+On a team the selection stays in place without a vanished notice while
 unconfirmed: the page holds ("connecting", or the lists-failed notice with
 Retry when the team's list cannot be read) until the team's list, asked again,
 answers. Only the content of a successful answer given after the page asked
@@ -3158,7 +3170,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     `text`. A Chip style a person picked is kept whatever Default draws: the
     delta is what they picked, not what differs (L-133).
   - **Two option sets, and they are not interchangeable.** `Row / Chip` for
-    anything that carries a verb with no other home - the four dock rows own
+    anything that carries a verb with no other home - the dock rows own
     Stop all / Review all / Undo all, and the Access pill reports the
     permission the next send runs under. `Chip` is their floor: a row folds to
     a pill in the row that sits above the composer, on its LEFT edge, as the
@@ -3207,22 +3219,26 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     The pill stays on screen while its panel is showing (`aria-pressed`)
     because it is the only way back, and a pill rings once when the thing it
     stands for arrives, never when it drains (L-150(6)).
-  - **The Message queue is never a pill, and is not a region** (G1-G2).
-    Queued messages are the user's own pending sends, so hiding them behind a
-    pill hides a primary action. While the queue holds anything it is the
-    joined frame's last member, directly on the composer, with its rows, their
-    actions and Pause, under the pill row and every other row. It has no
-    Size, no Shown and no dock position; stale stored values for it are
-    dropped on rehydrate. It empties to nothing, leaving no gap.
-    Its fold is remembered per host and chat in `chat-dock-open-store.ts`
+  - **The Message queue is a region with a size and nothing else**
+    (`messageQueue`: `Full row / Chip`, no Hidden, no dock position). Default
+    and Compact draw the chip, Detailed the full row. The chip is always the
+    first one: the queue's icon and how many messages wait. Queued messages
+    are the user's own pending sends, so a closed list still says what the
+    person must act on: the count takes the attention tone while the queue is
+    paused or a send could not be confirmed, and the chip rings for each
+    message a person queues. Its open panel is the list, with Resume in the
+    chip row. The full row is the joined frame's last member, directly on the
+    composer, under the pill row and every other row. Either way it empties to
+    nothing, leaving no gap.
+    The full row's fold is remembered per host and chat in `chat-dock-open-store.ts`
     (#2441), because the panel unmounts whenever the queue drains and a fold
     kept in the panel came back open with the next queued message; chat ids
     are host-minted, so the host is part of the key. A received agent row is
     one line (its sender chip and the message as plain text, ellipsized; a
     held reason waits for the unfold) until its text is clicked, and the
     header splits the count: `2 messages · 12 from agents`.
-  - **Received A2A queue rows stay in the message queue**, which is never a
-    chip: the Workers chip counts workers only.
+  - **Received A2A queue rows stay in the message queue**: the Workers chip
+    counts workers only.
   - **`model.style`** (`text` / `bars` / `bars-text`) shows the thinking effort
     as its name, as a signal-bars glyph (`pickers/reasoning-bars-glyph.tsx`),
     or both. The picker derives the position (`reasoningStep` in

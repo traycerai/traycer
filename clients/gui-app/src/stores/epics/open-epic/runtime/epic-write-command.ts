@@ -630,6 +630,8 @@ export function readWriteCommandIntent(
 export interface EpicWriteCommandSendReceipt {
   readonly hostId: string;
   readonly deleted?: boolean;
+  /** The Records sequence for a durable artifact write on the pool. */
+  readonly committedSeq?: number;
 }
 
 /** The host's receipt for a send, with main's sighting for a lane write. */

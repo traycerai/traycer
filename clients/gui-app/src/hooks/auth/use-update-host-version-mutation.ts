@@ -1,3 +1,4 @@
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import type {
   HostVersionPolicyResult,
@@ -143,10 +144,10 @@ export function useUpdateHostVersionPolicy(
       if (context === undefined || context.auth === null) {
         return;
       }
-      void queryClient.invalidateQueries({
+      void invalidateListAfterMutation(queryClient, {
         queryKey: authQueryKeys.registeredHosts(context.auth, context.userId),
       });
-      void queryClient.invalidateQueries({
+      void invalidateListAfterMutation(queryClient, {
         queryKey: sandboxQueryKeys.list(context.auth, context.userId),
       });
     },

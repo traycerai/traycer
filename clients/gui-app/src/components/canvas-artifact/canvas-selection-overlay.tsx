@@ -504,7 +504,9 @@ export function CanvasSelectionOverlay(props: {
         hideAction={
           Boolean(props.hideAction) || (pointerDown && !props.concealAction)
         }
-        concealAction={Boolean(props.concealAction)}
+        // Every view has the one selection, and the bar stands over the whole
+        // canvas: a view that has the board out of sight must not offer it.
+        concealAction={Boolean(props.concealAction) || !isOnShow}
         capturing={capturing}
         scope={props.scope}
         actionControls={props.actionControls}

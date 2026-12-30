@@ -47,6 +47,7 @@ import {
   besideTheSend,
   disposeBridges,
   pendingSaves,
+  canvasCommentView,
   canvasElement,
   drawingOf,
   quotedSelection,
@@ -177,6 +178,17 @@ function boardFrame(): HTMLIFrameElement {
   frame.getBoundingClientRect = () =>
     frame.isConnected ? new DOMRect(0, 0, frameWidth, 360) : new DOMRect();
   return frame;
+}
+
+/** A canvas view on `page`, for a canvas that places the board on its first. */
+function viewOfPage(page: string) {
+  return {
+    ...canvasCommentView(false, () => undefined, []),
+    page,
+    placedBoards: new Map([
+      [BOARD_PATH, { page: "first", frame: { x: 0, y: 0, w: 1, h: 1 } }],
+    ]),
+  };
 }
 
 function mountOverlay() {
@@ -552,6 +564,15 @@ describe("attaching a selected range to a chat", () => {
       expect(screen.queryByRole("menuitem", { name: "Chat one" })).toBeNull();
     });
   }
+  /** Puts each card in its chat's draft, where the app looks for one unsent. */
+  function attachIntoDrafts(): void {
+    outside.attach.mockImplementation((input) => {
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(input.address, input.record);
+      return Promise.resolve(input.record);
+    });
+  }
   function attachedRecord(): CanvasAnnotationRecord {
     expect(outside.attach).toHaveBeenCalledOnce();
     return outside.attach.mock.calls[0][0].record;
@@ -601,12 +622,7 @@ describe("attaching a selected range to a chat", () => {
     // The attached card lives in the chat's composer draft; the bar remembers
     // it so a second send moves the card instead of adding another. Working in
     // the draft box (a press outside the bar) must not make the bar forget.
-    outside.attach.mockImplementation((input) => {
-      useComposerDraftStore
-        .getState()
-        .addBrowserAnnotation(input.address, input.record);
-      return Promise.resolve(input.record);
-    });
+    attachIntoDrafts();
     mountOverlay();
     select(LITERAL);
     await screen.findByRole("button", SEND_TO_CHAT_ONE);
@@ -695,6 +711,24 @@ describe("attaching a selected range to a chat", () => {
     );
     expect(captureRegion).not.toHaveBeenCalled();
     expect(selectionHidden).not.toHaveBeenCalled();
+  });
+
+  // The bar is only hidden meanwhile: it alone knows where the card went.
+  it("still knows where it sent the card once the board has gone off show and come back", async () => {
+    attachIntoDrafts();
+    mountOverlay();
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    await addToChat();
+
+    act(() => registry.setView(viewOfPage("second")));
+    act(() => registry.setView(viewOfPage("first")));
+    await chooseChatOneFromList();
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledTimes(2);
+    });
+    expect(outside.attach).toHaveBeenCalledOnce();
   });
 
   it("screenshots the window only once the list is gone and the selection chrome is hidden", async () => {

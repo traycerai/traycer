@@ -184,6 +184,7 @@ function writesOf(
   pinnedRows: ReadonlyMap<string, EpicIndexPinnedRow>,
 ): IndexWrites {
   return {
+    ...NO_INDEX_WRITES,
     overlay: new Map(
       mutations.map((mutation) => [mutation.requestId, mutation]),
     ),
@@ -197,8 +198,6 @@ function writesOf(
       ]),
     ),
     pinnedRows,
-    confirmed: new Map(),
-    childDeltas: new Map(),
   };
 }
 
@@ -510,6 +509,30 @@ describe("a write drawn only on the artifact it was made on", () => {
     };
 
     expect(artifactAt(rig.layout(writes), 0).title).toBe("base");
+  });
+
+  it("hides a deleted subtree from the drawn offsets without changing the served rows", () => {
+    const rig = openRig([
+      holder("parent", null),
+      entryOf("child", { parentId: "parent" }),
+      entryOf("other", {}),
+    ]);
+    rig.load(ROOT_LEVEL, 0, 10);
+    rig.load(under("parent"), 0, 10);
+    const shown = rig.layout(
+      {
+        ...NO_INDEX_WRITES,
+        deletedIds: new Map([
+          ["parent", 2],
+          ["child", 2],
+        ]),
+      },
+      "parent",
+    );
+    expect(outline(shown)).toEqual(["other"]);
+    expect(outline(rig.layout(NO_INDEX_WRITES, "parent")).join(" ")).toContain(
+      "child",
+    );
   });
 
   it("hides a moved row from its level, and draws it in the destination, only for the artifact it was made on", () => {
