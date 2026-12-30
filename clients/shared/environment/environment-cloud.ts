@@ -1,7 +1,3 @@
-import {
-  LIST_READ_HEADER,
-  type ListRead,
-} from "@traycer/protocol/common/list-read";
 // The transport the environment calls share: one call on the person's bearer, its
 // answer, and each outcome's error. Nothing here logs.
 import { GITHUB_ACCOUNT_COPY } from "@traycer/protocol/environment/connector-installs";
@@ -280,10 +276,6 @@ async function sendWithHeaders(
           Authorization: `Bearer ${bearer}`,
           Accept: "application/json",
           ...(sentBody === null ? {} : { "Content-Type": "application/json" }),
-          ...(method === "GET" &&
-            path.split("?", 1)[0] === "api/v3/hosts" && {
-              [LIST_READ_HEADER]: "cli-config:user-action" satisfies ListRead,
-            }),
           ...extraHeaders,
         },
         body: sentBody,

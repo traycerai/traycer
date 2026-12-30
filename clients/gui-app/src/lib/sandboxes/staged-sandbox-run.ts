@@ -1,4 +1,3 @@
-import { invalidateListAfterMutation, noteListJoin } from "@/lib/list-reads";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import {
@@ -63,7 +62,6 @@ import { couldntStartLine } from "@/lib/sandboxes/sandbox-strings";
 import { sandboxCreateFailureMessage } from "@/hooks/sandboxes/sandbox-failure-copy";
 import { SandboxCreateError } from "@/hooks/sandboxes/use-sandbox-create-mutation";
 import {
-  fetchSandboxListObservation,
   sandboxListQueryOptions,
   sandboxListReadBoundary,
   sandboxListReadSequence,
@@ -1117,18 +1115,14 @@ async function listProvesGone(
   hostId: string,
   boundary: number,
 ): Promise<boolean> {
-  const options = sandboxListQueryOptions(
-    deps.auth,
-    deps.userId,
-    true,
-    "sandbox-destroy:reconcile",
-  );
-  await deps.queryClient.cancelQueries({ queryKey: options.queryKey });
-  noteListJoin(deps.queryClient, options.queryKey, "sandbox-destroy:reconcile");
-  const response = await fetchSandboxListObservation(
-    deps.queryClient,
-    options,
-  ).catch(() => undefined);
+  const { queryKey } = sandboxListQueryOptions(deps.auth, deps.userId, true);
+  await deps.queryClient.cancelQueries({ queryKey });
+  const response = await deps.queryClient
+    .fetchQuery({
+      ...sandboxListQueryOptions(deps.auth, deps.userId, true),
+      staleTime: 0,
+    })
+    .catch(() => undefined);
   if (response === undefined || response === null) return false;
   const sequence = sandboxListReadSequence(response);
   if (sequence === null || sequence <= boundary) return false;
@@ -1501,7 +1495,7 @@ function createSandbox(
       onSettled: (result) => {
         if (!sandboxSessionCurrent(run.session, auth)) return;
         void directory.refresh();
-        void invalidateListAfterMutation(queryClient, {
+        void queryClient.invalidateQueries({
           queryKey: authQueryKeys.registeredHostsAll(),
         });
         if (
@@ -2482,7 +2476,7 @@ function stopOrphan(
 function refreshAfterStopSettled(deps: StagedSandboxRunDeps): void {
   void deps.directory.refresh();
   deps.refreshFleet();
-  void invalidateListAfterMutation(deps.queryClient, {
+  void deps.queryClient.invalidateQueries({
     queryKey: authQueryKeys.registeredHostsAll(),
   });
   refreshSandboxCostQueries(deps.queryClient, sandboxQueryKeys.costsAll());

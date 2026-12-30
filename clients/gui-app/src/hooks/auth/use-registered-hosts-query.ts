@@ -1,4 +1,3 @@
-import { listQueryRead, listOnMount, listOnFocus } from "@/lib/list-reads";
 import {
   queryOptions,
   useQuery,
@@ -48,23 +47,14 @@ function registeredHostsQueryOptions(
   }
   return queryOptions<RegisteredHostList | null>({
     queryKey: authQueryKeys.registeredHosts(auth, userId),
-    meta: {
-      ...signInReadMeta(userId, null),
-      listRead:
-        pollMs === false
-          ? "registry-query:user-action"
-          : "registry-query:timer",
-    },
+    meta: signInReadMeta(userId, null),
     // An ambient reader: this query runs on a poll, on focus, and on mount,
     // never from inside an auth transition, so the live era IS the era it is
     // asking about. Read at call time rather than closed over, so a refetch
     // after a rotation asks under the era it is actually running in.
-    queryFn: async ({ client, queryKey, meta }) => {
+    queryFn: async () => {
       const era = auth.currentAuthEra();
-      const response = await auth.fetchRegisteredHosts(
-        era,
-        listQueryRead(client, queryKey, meta),
-      );
+      const response = await auth.fetchRegisteredHosts(era);
       if (response === null && era.identity !== null) {
         // Same classification `buildDefaultRemoteFetcher` applies for the
         // directory: a refresh issued for a signed-in era can only read
@@ -81,8 +71,7 @@ function registeredHostsQueryOptions(
     },
     enabled,
     refetchInterval: enabled ? pollMs : false,
-    refetchOnMount: listOnMount,
-    refetchOnWindowFocus: listOnFocus,
+    refetchOnWindowFocus: true,
   });
 }
 

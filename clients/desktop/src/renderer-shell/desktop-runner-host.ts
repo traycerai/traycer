@@ -1,5 +1,3 @@
-import type { SandboxListTransport } from "@traycer-clients/shared/host-client/sandbox-control";
-import type { ListRead } from "@traycer/protocol/common/list-read";
 import type {
   RemoteMcpLoginRequest,
   RemoteMcpLoginResult,
@@ -297,10 +295,7 @@ export interface DesktopPreloadBridge {
   validateAuthTokenIdentity(
     token: string,
   ): Promise<AuthIdentityValidationResult>;
-  listRegisteredHosts(
-    bearerToken: string,
-    read: ListRead | void,
-  ): Promise<DesktopHostListFetchResult>;
+  listRegisteredHosts(bearerToken: string): Promise<DesktopHostListFetchResult>;
   updateHostVersionPolicy(
     bearerToken: string,
     hostId: string,
@@ -334,11 +329,7 @@ export interface DesktopPreloadBridge {
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
   cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
-  readonly sandboxListTransport?: SandboxListTransport;
-  listSandboxes(
-    bearerToken: string,
-    read: ListRead | void,
-  ): Promise<SandboxListFetchResult>;
+  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   saveAutoPolicy(
     bearerToken: string,
@@ -1049,7 +1040,6 @@ export interface DesktopRunnerHostOptions {
  * process environment, so it is already a plain string when we read it here.
  */
 export class DesktopRunnerHost implements IRunnerHost {
-  readonly sandboxListTransport?: SandboxListTransport;
   readonly remoteMcpLogin?: (
     request: RemoteMcpLoginRequest,
   ) => Promise<RemoteMcpLoginResult>;
@@ -1130,8 +1120,6 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   constructor(options: DesktopRunnerHostOptions) {
     this.bridge = options.bridge;
-    if (this.bridge.sandboxListTransport)
-      this.sandboxListTransport = this.bridge.sandboxListTransport;
     if (options.bridge.remoteMcpLogin)
       this.remoteMcpLogin = options.bridge.remoteMcpLogin;
     this.signInUrl = options.signInUrl;
@@ -1401,12 +1389,9 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.platform.hostKeyPin.verify(hostId, code);
   }
 
-  async listRegisteredHosts(
-    bearerToken: string,
-    read: ListRead | void,
-  ): Promise<HostListFetchResult> {
+  async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
     const fence = this.adoptedListingFenceSeq;
-    const result = await this.bridge.listRegisteredHosts(bearerToken, read);
+    const result = await this.bridge.listRegisteredHosts(bearerToken);
     if (result.kind !== "ok") return result;
     if (typeof result.adoptedInFleetRevision === "number") {
       this.adoptedListings.set(result.response, {
@@ -1602,11 +1587,8 @@ export class DesktopRunnerHost implements IRunnerHost {
       turnOnCount,
     );
 
-  listSandboxes(
-    bearerToken: string,
-    read: ListRead | void,
-  ): Promise<SandboxListFetchResult> {
-    return this.bridge.listSandboxes(bearerToken, read);
+  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
+    return this.bridge.listSandboxes(bearerToken);
   }
 
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult> {
