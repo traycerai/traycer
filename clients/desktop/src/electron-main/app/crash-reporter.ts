@@ -1,3 +1,4 @@
+import { withStaticSpan } from "@sentry/core";
 import { app, BrowserWindow, crashReporter } from "electron";
 import * as SentryElectron from "@sentry/electron/main";
 import { config } from "../../config";
@@ -7,6 +8,7 @@ import { desktopSentryBeforeSend } from "./crash-reporter-guest-scope";
 import { reduceConsoleBreadcrumbInPlace } from "@traycer-clients/shared/platform/console-breadcrumb";
 import {
   scrubSentryBreadcrumbInPlace,
+  clientSentryPrivacy,
   scrubSentrySpanInPlace,
   scrubSentryTransactionInPlace,
 } from "@traycer-clients/shared/platform/sentry-scrub";
@@ -111,8 +113,7 @@ export function initCrashReporter(): void {
     environment,
     release: app.getVersion(),
     tracesSampleRate: sampleRate,
-    profilesSampleRate: sampleRate,
-    // ERROR sample rate, distinct from the trace/profile rates above, which
+    // ERROR sample rate, distinct from the trace rate above, which
     // never applied to events. It was absent - i.e. 100% - and one machine
     // in an error storm can spend the whole org's DSN quota, which is how a
     // user's bug report earns a 429 it had nothing to do with (the RCA's
@@ -144,9 +145,7 @@ export function initCrashReporter(): void {
       queuePath: sentryOfflineQueuePath(app.getPath("userData")),
     },
     attachStacktrace: true,
-    // Stated, not inherited: the SDK default is already false, but "no PII
-    // off this machine" is the policy every Traycer Sentry init writes down.
-    sendDefaultPii: false,
+    ...clientSentryPrivacy,
     // No renderer minidump uploads at all. `sentryMinidumpIntegration` loads
     // every pending dump in the crashpad directory and captures each one
     // under the identity of whichever renderer crashed just now, so a browser
@@ -170,10 +169,10 @@ export function initCrashReporter(): void {
       scrubSentryTransactionInPlace(event);
       return event;
     },
-    beforeSendSpan: (span) => {
+    beforeSendSpan: withStaticSpan((span) => {
       scrubSentrySpanInPlace(span);
       return span;
-    },
+    }),
   });
   installSupportReportSizeGuard();
   installSentryRateLimitObserver();

@@ -29,7 +29,7 @@ interface CapturedInitOptions {
   ) => ClientSentryEvent | null;
   transport?: NodeOptions["transport"];
   tracesSampleRate?: number;
-  profilesSampleRate?: number;
+  profileSessionSampleRate?: number;
 }
 
 const captured: CapturedInitOptions[] = [];
@@ -273,7 +273,7 @@ describe("CLI Sentry init", () => {
 
       expect(captured).toHaveLength(1);
       expect(captured[0]?.tracesSampleRate).toBe(0);
-      expect(captured[0]?.profilesSampleRate).toBe(0);
+      expect(captured[0]?.profileSessionSampleRate).toBeUndefined();
       const spool = await import("@traycer/protocol/config/crash-report-spool");
       sentry.selectSandboxReportSpool(config.environment);
       await sendThroughCapturedTransport();
