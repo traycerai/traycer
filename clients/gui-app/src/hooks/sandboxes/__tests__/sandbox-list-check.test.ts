@@ -20,6 +20,7 @@ import { followPressedWake } from "@/lib/sandboxes/sandbox-wake";
 import { listingDirectory } from "@/lib/sandboxes/__tests__/sandbox-listing-fixture";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { hashAppQueryKey } from "@/lib/query/query-key-hash";
 import {
   offlineSandboxHost,
@@ -133,14 +134,19 @@ async function reader() {
     kind: "ok",
     response: sandboxListResponseSchema.parse(seed),
   });
+  let rotations = 0;
   const rotate = async () => {
+    rotations++;
     const rotated = Promise.withResolvers<void>();
     const stop = service
       .getRequestContextProvider()
       .onBearerRotated(() => rotated.resolve());
     try {
       await host.tokenStore.signIn(
-        { token: "rotated", refreshToken: "refresh-2" },
+        {
+          token: rotations === 1 ? "rotated" : "rotated-again",
+          refreshToken: `refresh-${rotations + 1}`,
+        },
         DEFAULT_IDENTITY,
       );
       await rotated.promise;
@@ -476,7 +482,7 @@ it.each([401, 403, 429, 503, 307])(
 );
 
 it.each(["answer", "recovery", "backoff"])(
-  "keeps the last list and the next dock timer when credentials rotate during %s",
+  "keeps the last list and replaces the dock read immediately when credentials rotate during %s",
   async (phase) => {
     const { client, options, start, send, prepare, rotate, finish } =
       await reader();
@@ -524,33 +530,114 @@ it.each(["answer", "recovery", "backoff"])(
         return response(unchanged, null);
       });
     }
+    const next = Promise.withResolvers<SandboxListExchange>();
+    send.mockReturnValueOnce(next.promise);
     await vi.advanceTimersByTimeAsync(5000);
     if (phase === "backoff") {
       expect(client.getQueryState(options.queryKey)?.fetchFailureCount).toBe(1);
       await rotate();
       await vi.advanceTimersByTimeAsync(1000);
     }
+    expect(send).toHaveBeenCalledTimes(3);
     expect(client.getQueryData(options.queryKey)).toBe(initial);
     expect(client.getQueryState(options.queryKey)).toEqual({
       ...previous,
+      fetchStatus: "fetching",
       isInvalidated: phase !== "backoff",
     });
     expect(finish).toHaveBeenCalledWith(2, "discard");
     if (phase === "recovery") expect(finish).toHaveBeenCalledWith(3, "discard");
-    expect(send).toHaveBeenCalledTimes(2);
-    send.mockResolvedValueOnce(response(seed, "sandboxes/1"));
-    await vi.advanceTimersByTimeAsync(5000);
     expect(send.mock.calls[2][1]).toMatchObject({
       body: null,
       bearer: "rotated",
       fallback: false,
-      read: "chat-dock:timer",
+      read: "account-refresh:retry",
     });
+    const accepted = client
+      .getQueryCache()
+      .find({ queryKey: options.queryKey })?.promise;
+    next.resolve(response(seed, "sandboxes/1"));
+    await accepted;
     expect(client.getQueryState(options.queryKey)).toMatchObject({
       dataUpdatedAt: Date.now(),
       dataUpdateCount: 2,
       isInvalidated: false,
     });
+  },
+);
+
+it("shares one fresh read per rotation across active observers, including two rotations in succession", async () => {
+  const { client, options, start, send, rotate, finish } = await reader();
+  vi.useFakeTimers();
+  await start();
+  const first = new QueryObserver(client, options);
+  const second = new QueryObserver(client, options);
+  const published = Promise.withResolvers<void>();
+  onTestFinished(first.subscribe(() => undefined));
+  onTestFinished(
+    second.subscribe((result) => {
+      if (result.data?.sandboxes.length === 1 && !result.isFetching)
+        published.resolve();
+    }),
+  );
+  const interrupted = async () => {
+    await rotate();
+    return response(seed, "sandboxes/1");
+  };
+  send
+    .mockImplementationOnce(interrupted)
+    .mockImplementationOnce(interrupted)
+    .mockResolvedValueOnce(response({ sandboxes: [row] }, "sandboxes/1"));
+  await first.refetch();
+  await published.promise;
+  expect(send.mock.calls.map(([, request]) => request.bearer)).toEqual([
+    "initial",
+    "initial",
+    "rotated",
+    "rotated-again",
+  ]);
+  expect(finish.mock.calls.map(([, result]) => result)).toEqual([
+    "accept",
+    "discard",
+    "discard",
+    "accept",
+  ]);
+  expect(second.getCurrentResult().data?.sandboxes).toEqual([row]);
+});
+
+it.each(["sign-out", "another account", "new sign-in"])(
+  "does not replace an active list read after %s",
+  async (change) => {
+    const { client, service, options, start, send, rotate, finish } =
+      await reader();
+    await start();
+    const observer = new QueryObserver(client, options);
+    onTestFinished(observer.subscribe(() => undefined));
+    send.mockImplementationOnce(async () => {
+      await rotate();
+      if (change === "new sign-in") {
+        const chosen = service.chosenSignIn();
+        vi.spyOn(service, "chosenSignIn").mockReturnValue({
+          ...chosen,
+          identityGeneration: chosen.identityGeneration + 1,
+        });
+        vi.spyOn(service, "signInCurrent").mockImplementation(
+          (signIn) => signIn.identityGeneration !== chosen.identityGeneration,
+        );
+      } else {
+        useAuthStore.setState({
+          contextMetadata:
+            change === "sign-out"
+              ? null
+              : { userId: "other", username: "other" },
+        });
+      }
+      return response({ sandboxes: [] }, "sandboxes/1");
+    });
+    await observer.refetch();
+    expect(finish).toHaveBeenLastCalledWith(2, "discard");
+    expect(client.isFetching()).toBe(0);
+    expect(send).toHaveBeenCalledTimes(2);
   },
 );
 

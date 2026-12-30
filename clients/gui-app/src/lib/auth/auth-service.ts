@@ -5385,10 +5385,11 @@ export class AuthService
     const stored = transport.inProcess?.capture(userId, initial);
     const chosen = this.chosenSignIn();
     const credentialGeneration = this.getCredentialGeneration();
+    const sameSignIn = () =>
+      userId === chosen.userId && this.signInCurrent(chosen);
     const current = () =>
       (stored === undefined || stored()) &&
-      userId === chosen.userId &&
-      this.signInCurrent(chosen) &&
+      sameSignIn() &&
       this.getCredentialGeneration() === credentialGeneration &&
       this.cloudBearer() !== null;
     return {
@@ -5396,6 +5397,8 @@ export class AuthService
       userId,
       credentialGeneration,
       current,
+      rotated: () =>
+        sameSignIn() && this.getCredentialGeneration() > credentialGeneration,
       prepare: () => transport.prepare(),
       send: (id: number, request: Omit<SandboxListSend, "bearer">) => {
         const bearer = this.cloudBearer();
