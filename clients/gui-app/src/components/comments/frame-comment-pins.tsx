@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { HtmlSource, PassagePlace } from "@traycer/html-source";
-import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
@@ -169,7 +168,6 @@ export function FrameCommentPins(props: {
   const flash = usePinFlash(epicId);
   const pendingStatuses = usePendingCommentStatuses(epicId, props.artifactId);
   const activeThreadId = useActiveThreadId(epicId);
-  const capturing = useCanvasSelectionStore((state) => state.capturing);
   // A resolved thread selected in the sidebar still needs its pin. A pending
   // comment's element has its id in the live page before the text does.
   const present = useMemo(
@@ -252,10 +250,7 @@ export function FrameCommentPins(props: {
   return (
     <div
       ref={layer}
-      className={cn(
-        "pointer-events-none absolute inset-0 z-30",
-        capturing && "invisible",
-      )}
+      className="pointer-events-none absolute inset-0 z-30"
       data-slot="frame-comment-pins"
     >
       {bridge === null || frame === null

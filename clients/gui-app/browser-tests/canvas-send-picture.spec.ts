@@ -90,14 +90,7 @@ const selected = (page: Page, board: string) =>
   outlines(page, board).and(page.locator(".ring-1"));
 
 /** What the fixture is opened with. */
-type Query =
-  | ""
-  | "?undrawable"
-  | "?commented"
-  | "?photos"
-  | "?chart"
-  | "?whole"
-  | "?huge";
+type Query = "" | "?undrawable" | "?photos" | "?chart" | "?whole" | "?huge";
 
 /** What the first board's element also holds, by that query. */
 const ALSO_HELD: Partial<Record<Query, string>> = {
@@ -394,31 +387,6 @@ async function zoomFarOut(page: Page): Promise<void> {
   await zoom.click();
   await page.getByRole("menuitem", { name: "25%", exact: true }).click();
   await expect(zoom).toHaveText("25%");
-}
-
-/** The colour of one pixel of a picture, as `#rrggbb`. */
-function pixelColour(
-  page: Page,
-  base64: string,
-  at: { readonly x: number; readonly y: number },
-): Promise<string> {
-  return page.evaluate(
-    async ({ png, x, y }) => {
-      const image = new Image();
-      image.src = `data:image/png;base64,${png}`;
-      await image.decode();
-      const context = new OffscreenCanvas(image.width, image.height).getContext(
-        "2d",
-      );
-      if (context === null) throw new Error("no 2d context");
-      context.drawImage(image, 0, 0);
-      const { data } = context.getImageData(x, y, 1, 1);
-      return `#${Array.from(data.slice(0, 3))
-        .map((part) => part.toString(16).padStart(2, "0"))
-        .join("")}`;
-    },
-    { png: base64, ...at },
-  );
 }
 
 /** How many pixels of a picture have the right panel's colour. */
@@ -774,38 +742,6 @@ test.describe("on a screen of two pixels for one", () => {
     await send(page);
 
     await expectSentPhotographed(page);
-  });
-
-  test("an element with an earlier comment is photographed without its pin, which shows again after", async ({
-    page,
-  }) => {
-    await open(page, "?commented");
-    const pin = page.locator("[data-comment-pin]");
-    await expect(pin).toBeVisible();
-    // It hangs from the element's top right corner, over it.
-    const over = await boxOf(pin);
-    const element = await elementOnScreen(page, "first");
-    const middle = {
-      x: over.x + over.width / 2,
-      y: over.y + over.height / 2,
-    };
-    expect(middle.x).toBeLessThan(element.x + element.width);
-    expect(middle.x).toBeGreaterThan(element.x + element.width - over.width);
-    expect(middle.y).toBeGreaterThan(element.y);
-    expect(middle.y).toBeLessThan(element.y + over.height);
-    await commentOnElement(page);
-
-    await send(page);
-
-    await expectSentPhotographed(page);
-    const [{ rect, base64 }] = (await sent(page)).captures;
-    expect(
-      await pixelColour(page, base64, {
-        x: Math.round((middle.x - rect.x) * 2),
-        y: Math.round((middle.y - rect.y) * 2),
-      }),
-    ).toBe(DRAWN.inside);
-    await expect(pin).toBeVisible();
   });
 
   test("an element in full view is drawn when the window gives no photograph", async ({

@@ -7,7 +7,6 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { createRendererContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type { EpicReadArtifactObjectRequest } from "@traycer/protocol/host/epic/artifact-objects";
-import type { CommentThreadWire } from "@traycer/protocol/host/epic/unary-schemas";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type {
   SandboxArtifactBridge,
@@ -83,15 +82,12 @@ const pathOf = (name: string): string => `boards/${name}.html`;
  */
 const query = new URLSearchParams(window.location.search);
 const isUndrawable = query.has("undrawable");
-/** With `?commented`, the first board's element has a comment already. */
-const isCommented = query.has("commented");
 /** With `?whole`, the boards have round corners, as some devices' do. */
 const boardRadius = query.has("whole") ? 24 : 0;
 
 function boardHtml({ name, colour }: (typeof BOARDS)[number]): string {
   const video = isUndrawable && name === "first" ? "<video></video>" : "";
-  const tid = isCommented && name === "first" ? ` data-tid="profiles"` : "";
-  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #fff;background:${colour}}video{position:absolute;right:16px;bottom:16px;width:40px;height:30px}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section${tid} aria-label="Profiles">Profiles${video}</section><footer>${name}</footer></body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{font:14px sans-serif;background:#111;color:#eee}section{position:absolute;left:238px;top:256px;width:583px;height:200px;box-sizing:border-box;padding:16px;border:1px solid #fff;background:${colour}}video{position:absolute;right:16px;bottom:16px;width:40px;height:30px}footer{position:absolute;left:24px;bottom:8px}</style></head><body><section aria-label="Profiles">Profiles${video}</section><footer>${name}</footer></body></html>`;
 }
 
 interface ServedFile {
@@ -207,22 +203,6 @@ epicHandle.store.setState({
     },
   },
 });
-const EARLIER_COMMENT: CommentThreadWire = {
-  threadId: "earlier",
-  resolved: false,
-  createdAt: 1,
-  comments: [],
-  data: {
-    createdByUserId: "user-1",
-    anchorKind: "element",
-    artboard: pathOf("first"),
-    elementId: "profiles",
-  },
-};
-if (isCommented)
-  epicHandle.store.setState({
-    commentThreads: { byArtifactId: { [ARTIFACT_ID]: [EARLIER_COMMENT] } },
-  });
 recordNegotiatedHostManifest(HOST_ID, {
   "epic.createCommentThread": { major: 1, minor: 3 },
 });
