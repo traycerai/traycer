@@ -8,6 +8,7 @@ import {
   connectorProviderLabel,
   savedWriterName,
 } from "@traycer/protocol/environment/connector-provider-labels";
+import { isWrittenByPerson } from "@traycer/protocol/persistence/chat-transcript/outside-activity";
 import type {
   OutsideArrival,
   OutsidePost,
@@ -317,9 +318,9 @@ function priority(group: Conversation): number {
   return group.active || group.held ? 1 : 2;
 }
 
-// A channel post can answer a message even when direct replies are unavailable.
+// A post can answer a message or comment even without a direct reply route.
 export function canHaveCheckingPost(arrival: OutsideArrival): boolean {
-  return arrival.replyable || arrival.category === "message";
+  return arrival.replyable || isWrittenByPerson(arrival.category);
 }
 
 function countActiveMessages(
