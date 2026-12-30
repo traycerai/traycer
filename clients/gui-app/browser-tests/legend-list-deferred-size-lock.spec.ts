@@ -1343,6 +1343,12 @@ test.describe("a resize under a command at the end of the list", () => {
               end: limit(),
               waiting: view()?.framePending,
             };
+            // Measure in capture so Chrome has reached its first limit
+            // and the list receives the report with a newer model.
+            if (scenario.order === "browser clamp then shrink again")
+              measure(55, 20);
+            if (scenario.order === "browser clamp then shrink another row")
+              measure(54, 80);
           };
           const moved = () => {
             writes.push(node.scrollTop);
@@ -1373,12 +1379,6 @@ test.describe("a resize under a command at the end of the list", () => {
               measure(58, scenario.height);
             measure(scenario.shrink, 40);
             if (scenario.plain) need(window.__plainListLayout)();
-            // The DOM can reach its first limit while the model already
-            // includes another shrink that has yet to be laid out.
-            if (scenario.order === "browser clamp then shrink again")
-              measure(55, 20);
-            if (scenario.order === "browser clamp then shrink another row")
-              measure(54, 80);
             if (scenario.order === "browser clamp at lock expiry")
               need(window.__expireListLock)();
             if (scenario.growLast) measure(59, 130);
