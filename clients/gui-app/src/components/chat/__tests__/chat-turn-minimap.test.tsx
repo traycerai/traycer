@@ -107,6 +107,7 @@ function renderMinimap(
   const atEndRef: RefObject<boolean> = { current: false };
   render(
     <ChatTurnMinimap
+      picture={null}
       bottomInset={0}
       inViewRefreshRef={refreshRef}
       listStartRef={{ current: options.listStart ?? 0 }}
@@ -158,6 +159,7 @@ function renderRegisteredMinimap(input: {
   const tree = (messages: ReadonlyArray<ChatMessageModel>) => (
     <TileMinimapScope tileInstanceId="tile-1">
       <ChatTurnMinimap
+        picture={null}
         bottomInset={0}
         inViewRefreshRef={{ current: () => undefined }}
         listStartRef={{ current: 0 }}
@@ -464,6 +466,7 @@ function MinimapInsideItsContainer(): ReactNode {
       }}
     >
       <ChatTurnMinimap
+        picture={null}
         bottomInset={0}
         inViewRefreshRef={{ current: () => undefined }}
         listStartRef={{ current: 0 }}
@@ -492,6 +495,7 @@ describe("ChatTurnMinimap at the end of its list", () => {
   function atEnd(turnCount: number): ReactNode {
     return (
       <ChatTurnMinimap
+        picture={null}
         bottomInset={0}
         inViewRefreshRef={{ current: () => undefined }}
         listStartRef={{ current: 0 }}
@@ -562,6 +566,7 @@ describe("ChatTurnMinimap publication under a hidden rail", () => {
     render(
       <TileMinimapScope tileInstanceId="tile-1">
         <ChatTurnMinimap
+          picture={null}
           bottomInset={0}
           inViewRefreshRef={{ current: () => undefined }}
           listStartRef={{ current: 0 }}

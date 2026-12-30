@@ -1,7 +1,10 @@
 import type { ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { MoreHorizontal, Pencil } from "lucide-react";
-import { HostIdentityCard } from "@/components/settings/host-scope/host-identity-card";
+import {
+  HostIdentityCard,
+  HostTag,
+} from "@/components/settings/host-scope/host-identity-card";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { HostOverviewDetails } from "@/components/settings/panels/host-overview-details";
 import type { InstallationDetailsRecord } from "@/components/settings/panels/host-settings-installation-details";
@@ -75,6 +78,45 @@ export function HostCard(props: { readonly failed: boolean }): ReactElement {
   );
 }
 
+/** A short name with a detail and its remedy, against the long names above. */
+function OfflineComputerCard(): ReactElement {
+  const host = hostScopeOptionFixture({
+    hostId: "fixture-offline",
+    name: "old-laptop",
+    isLocalMachine: false,
+    platform: "darwin-arm64",
+    health: {
+      state: "offline",
+      label: "Offline",
+      detail: "Last seen 72d ago, while it was downloading an update",
+      tone: "idle",
+    },
+  });
+  return (
+    <div data-testid={host.hostId}>
+      <HostIdentityCard
+        host={host}
+        displayName={host.name}
+        nameExtra={<HostTag label="Local" tone="muted" />}
+        version={host.version}
+        nameAction={null}
+        nameInput={null}
+        busy={false}
+        busySessionCount={null}
+        busyBreakdown={null}
+        actions={null}
+        healthAction={
+          <Button type="button" size="sm">
+            Update now
+          </Button>
+        }
+      >
+        <div className="px-5 pb-4">Host settings</div>
+      </HostIdentityCard>
+    </div>
+  );
+}
+
 function InstallationFacts(): ReactElement {
   const record: InstallationDetailsRecord = {
     version:
@@ -117,6 +159,7 @@ if (container !== null) {
     <main className="w-full space-y-4">
       <HostCard failed={false} />
       <HostCard failed />
+      <OfflineComputerCard />
       <InstallationFacts />
     </main>,
   );

@@ -13,7 +13,7 @@ import {
   hostNotificationEntrySchema,
   hostNotificationEntrySchemaV21,
   hostNotificationEntrySchemaV22,
-  hostNotificationCloudEntrySchemaV216,
+  hostNotificationCloudEntrySchemaV217,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV10,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV11,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV12,
@@ -34,6 +34,7 @@ import {
   hostNotificationsCloudFeedSubscribeV114,
   hostNotificationsCloudFeedSubscribeV115,
   hostNotificationsCloudFeedSubscribeV116,
+  hostNotificationsCloudFeedSubscribeV117,
   hostNotificationsFeedSubscribeV10,
   hostNotificationsFeedSubscribeV11,
   hostNotificationsFeedSubscribeV12,
@@ -423,10 +424,13 @@ describe("registry wiring", () => {
     expect(Object.keys(line.versions)).toEqual(["0"]);
   });
 
-  it("advertises cloud feed @1.16 with the prior minors installed for older peers", () => {
+  it("advertises cloud feed @1.17 with the prior minors installed for older peers", () => {
     const line =
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1];
-    expect(line.latestMinor).toBe(16);
+    expect(line.latestMinor).toBe(17);
+    expect(line.versions[17].contract).toBe(
+      hostNotificationsCloudFeedSubscribeV117,
+    );
     expect(line.versions[16].contract).toBe(
       hostNotificationsCloudFeedSubscribeV116,
     );
@@ -653,6 +657,7 @@ describe("negotiated-version visibility projection", () => {
           "bot.told",
           "connector.approved",
           "connector.request.ended",
+          "team.computer.claimed",
         ]);
       }
     }
@@ -661,7 +666,7 @@ describe("negotiated-version visibility projection", () => {
   it("keeps a fully-capable caller's exclusion to the retired kinds", () => {
     const hidden = hiddenHostNotificationKinds(
       { method: "host.notifications.cloudFeed.subscribe" },
-      { major: 1, minor: 16 },
+      { major: 1, minor: 17 },
     );
     expect([...hidden].sort()).toEqual(
       [...RETIRED_HOST_NOTIFICATION_KINDS].sort(),
@@ -669,7 +674,7 @@ describe("negotiated-version visibility projection", () => {
   });
 
   it("covers every kind the entry unions can carry", () => {
-    const armKinds = hostNotificationCloudEntrySchemaV216.options.map(
+    const armKinds = hostNotificationCloudEntrySchemaV217.options.map(
       (option) => option.shape.kind.value,
     );
     expect([...ALL_HOST_NOTIFICATION_KINDS].sort()).toEqual(

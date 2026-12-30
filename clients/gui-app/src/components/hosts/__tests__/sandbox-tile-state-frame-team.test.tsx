@@ -143,7 +143,7 @@ function renderFrame(beside: ReactNode): void {
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <SandboxTileStateFrame chat={null}>
+      <SandboxTileStateFrame staysOpen={false}>
         <textarea data-testid="tile-body" />
       </SandboxTileStateFrame>
       {beside}

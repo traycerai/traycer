@@ -173,11 +173,8 @@ const capacitorArgs = [
   "run",
   "ios",
   ...(target === null ? [] : ["--target", target]),
-  "--live-reload",
-  "--host",
-  lanIp,
-  "--port",
-  String(port),
+  "--url",
+  `http://${lanIp}:${port}`,
 ];
 // Without --target Capacitor lists simulators AND cable-connected devices and
 // prompts; pick the physical phone there, or pass --target <udid> (find it

@@ -2098,7 +2098,7 @@ interface UserMessageCourierInput {
   readonly author: string;
   /** The send time Message details names; differs from `at` only for an external message. */
   readonly shownSentAt: number;
-  /** The bubble's frame, beside which its actions stand. */
+  /** The bubble's frame anchors its actions. */
   readonly bubble: HTMLElement | null;
 }
 
@@ -2386,7 +2386,11 @@ function ShowMoreToggle({
   return (
     // The time in a bot's conversation takes its own line after it, and the
     // room the text keeps for the time stays whether it is drawn or not.
-    <div data-courier-stamp-skip="" className="mt-1 flex justify-center">
+    <div
+      data-courier-stamp-skip=""
+      data-courier-capsule-stop=""
+      className="mt-1 flex justify-center"
+    >
       <Button
         type="button"
         variant="muted"
