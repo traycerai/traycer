@@ -59,30 +59,22 @@ export interface TurnSession {
 
 function missingPlacements(
   window: TranscriptWindow,
-  turnLayout: NonNullable<TranscriptWindow["turnLayout"]>,
+  turns: NonNullable<TranscriptWindow["turns"]>,
   targets: TurnReduction["targets"],
 ) {
-  const index = window.skeletonComplete
-    ? skeletonOrdinalByRowId(window.skeleton)
-    : null;
+  const index = skeletonOrdinalByRowId(window.skeleton);
   const absent = new Map<string, Set<string>>();
-  const seated = turnLayout.preview.size
-    ? new Set(turnLayout.rows.map((row) => row.ordinal))
-    : null;
-  for (const { turnId, rowId, ordinal, at } of turnLayout.rows) {
-    if (turnLayout.preview.has(turnId)) {
-      // Before a replacement body arrives the old one is the only row
-      // drawable here. A smaller count retires out-of-bounds rows at once.
-      if (ordinal !== null || (at < window.rowCount && !seated?.has(at)))
-        continue;
-    } else if (!index || index.has(rowId)) continue;
+  for (const [turnId, selection] of turns.published) {
     // Only targets are from this subscription. A frozen previous host
     // can have a much higher revision at the very same epoch.
     const target = targets.get(turnId)?.manifest.placement;
     if (target && !precedesIndex(target, window)) continue;
-    const rows = absent.get(turnId) ?? new Set<string>();
-    rows.add(rowId);
-    absent.set(turnId, rows);
+    for (const { rowId, ordinal } of selection.manifest.placement.rows) {
+      if (ordinal === null || index.has(rowId)) continue;
+      const rows = absent.get(turnId) ?? new Set<string>();
+      rows.add(rowId);
+      absent.set(turnId, rows);
+    }
   }
   return absent;
 }
@@ -110,14 +102,6 @@ export function createTurnSession(
   function apply(window: TranscriptWindow, input: TurnInput): TranscriptWindow {
     state = reducer.apply(input);
     return installTurnPublication(window, state.publication);
-  }
-  // The body replacing a preview can arrive after its index entry.
-  // A word inside an already seated row cannot change placement.
-  function reconcilePreview(before: TranscriptWindow, next: TranscriptWindow) {
-    return before.turnLayout?.preview.size &&
-      before.turnLayout.rows !== next.turnLayout?.rows
-      ? indexed(next)
-      : next;
   }
   function opening(preview: TranscriptWindow) {
     const held = apply(preview, openingSelection(preview, scope.chatId));
@@ -150,7 +134,6 @@ export function createTurnSession(
     if (pins === null) return null;
     let next = apply(window, frame);
     if (pins.length) next = apply(next, { kind: "offerPinned", entries: pins });
-    next = reconcilePreview(window, next);
     if (frame.kind !== "turn" || frame.answer?.status !== "unavailable")
       return next;
     const id = frame.answer.turnId;
@@ -173,7 +156,6 @@ export function createTurnSession(
     let next = apply(window, { kind: "offer", bodies: verified.bodies });
     if (verified.entries.length)
       next = apply(next, { kind: "offerPinned", entries: verified.entries });
-    next = reconcilePreview(window, next);
     if (!range.incompleteRowIds?.length) return next;
     const incomplete = new Set(range.incompleteRowIds);
     return withUnavailableTurnRows(
@@ -204,6 +186,7 @@ export function createTurnSession(
     targets: TurnReduction["targets"],
   ) {
     const onScreen = groups(window, screen);
+    const replacements = new Set<string>();
     const demand = new Set(onScreen);
     const mustLoad = new Set(required);
     const unplaced = new Set<string>();
@@ -215,6 +198,10 @@ export function createTurnSession(
       for (const row of selection.manifest.placement.rows) {
         if (row.hidden || row.ordinal === null) continue;
         if (intersects(screen, row.ordinal)) {
+          // A covered place awaiting its replacement is the first visible
+          // read, ahead of rechecking frozen bodies already on screen.
+          if (!onScreen.has(id) && !window.turns?.published.has(id))
+            replacements.add(id);
           onScreen.add(id);
           demand.add(id);
           break;
@@ -229,7 +216,12 @@ export function createTurnSession(
       if (old && !onScreen.has(id)) includePlacement(id, old);
     }
     for (const [id, target] of targets) includePlacement(id, target);
-    return { visible: onScreen, all: demand };
+    return {
+      visible: replacements.size
+        ? new Set([...replacements, ...onScreen])
+        : onScreen,
+      all: demand,
+    };
   }
   function plan(
     window: TranscriptWindow,
@@ -265,20 +257,20 @@ export function createTurnSession(
       recordParts,
       epoch,
       indexRevision,
-      turnLayout,
+      turns,
     } = window;
     // A final chunk can end at the opening row count even if a later part
     // was read after an append. Wait for the matching index deltas.
     if (
       !state ||
       reconnect ||
-      !turnLayout ||
-      (!skeletonComplete && !turnLayout.preview.size) ||
+      !turns ||
+      !skeletonComplete ||
       invalidated ||
       recordParts?.length
     )
       return window;
-    const absent = missingPlacements(window, turnLayout, state.targets);
+    const absent = missingPlacements(window, turns, state.targets);
     if (!absent.size) return window;
     const next = apply(window, { kind: "prune", epoch, indexRevision, absent });
     sendReads(

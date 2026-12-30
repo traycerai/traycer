@@ -589,6 +589,113 @@ describe("rows further up, before the first snapshot", () => {
         paint();
         expect(drawn()).toEqual(["message-10", "message-11", ...TEXT]);
       });
+      const shown = () =>
+        transcriptListRows({
+          window: session().transcriptWindow,
+          rendered: session().messages.map((m) => ({
+            ...model(m.messageId),
+            role: "user" as const,
+          })),
+          splitLongTurns: true,
+          oldHistory: null,
+        })
+          .filter((row) => row.kind === "hydrated")
+          .map((row) => row.key);
+      it.each([
+        { early: true, range: false },
+        { early: false, range: false },
+        { early: true, range: true },
+        { early: false, range: true },
+      ])(
+        "seats a staged prefix once (early $early, separate range $range)",
+        ({ early, range }) => {
+          const emit = stream.callbacks.onRecordFrame;
+          if (!emit) throw new Error("Missing callback");
+          const frame = taggedOpening(first, false);
+          const skeleton = [...ROWS.skeleton];
+          skeleton[10] = { ...skeleton[10], rowId: "new-10" };
+          [skeleton[11], skeleton[12]] = [skeleton[12], skeleton[11]];
+          const chat = { ...ROWS, skeleton, focused: view === "focused" };
+          const full = indexOf(ADDRESS, chat);
+          const part = (fromOrdinal: number, to: number) => {
+            const chunk = {
+              ...full.chunk,
+              fromOrdinal,
+              entries: skeleton.slice(fromOrdinal, to),
+              isFinal: to === 40,
+              recordIndexRevision: fromOrdinal === 0 ? 40 : 41,
+            };
+            stream.callbacks.onSkeletonChunk({ ...full, chunk });
+          };
+          const check = (order: string[]) => {
+            expect(shown()).toEqual(order);
+            expect(session().messages.map((m) => m.messageId)).toEqual(order);
+          };
+          emit({
+            ...frame,
+            snapshot: { ...frame.snapshot, indexSuffix: undefined },
+          });
+          if (range) {
+            look(10, 11);
+            session().holdTranscriptOrdinal(10);
+          }
+          const old = ["message-10", "message-11", ...TEXT];
+          check(old);
+          part(0, 9);
+          check(old);
+          part(9, 11);
+          check(old);
+          if (!early) {
+            part(11, 13);
+            check(old);
+          }
+          const request = stream.ranges.at(-1);
+          if (!request) throw new Error("Missing request");
+          const rows = skeleton.slice(10, range ? request.toOrdinal + 1 : 11);
+          const messages = rows.map(({ rowId }) =>
+            rowId === "new-10" ? fresh : ROWS.messages[Number(rowId.slice(8))],
+          );
+          const turns = rows.map(({ rowId: id }, i) => ({
+            ...group(i + 10),
+            turnId: "m/" + id,
+            order: [{ kind: "message" as const, id, tag: "tag-" + id }],
+            placement: {
+              epoch: 1,
+              indexRevision: 41,
+              rows: [
+                { rowId: id, ordinal: i + 10, hidden: false, context: {} },
+              ],
+            },
+          }));
+          const rowIds = rows.map(({ rowId }) => rowId);
+          const bodies = { messages, events: [], recordTags: tags(rowIds) };
+          emit({
+            ...ADDRESS,
+            kind: "turn",
+            hasBinaryPayload: false,
+            turns,
+            answer: null,
+            bodies: range
+              ? { messages: [], events: [], recordTags: tags([]) }
+              : bodies,
+          });
+          if (range) {
+            check(old);
+            expect(request.fromOrdinal).toBe(10);
+            const response = rangeOf(ADDRESS, chat, request);
+            const reply = { ...response.range, ...bodies, rowIds };
+            stream.callbacks.onRange({ ...response, range: reply });
+          }
+          const next = [...rowIds, ...(range ? [] : ["message-11"]), ...TEXT];
+          check(next);
+          if (early) {
+            part(11, 13);
+            check(next);
+          }
+          part(13, 40);
+          check(next);
+        },
+      );
       function replace(shrink: boolean, delayed: boolean, move: boolean) {
         const frame = taggedOpening(first, false);
         const epoch = shrink ? 2 : 1;
@@ -653,18 +760,6 @@ describe("rows further up, before the first snapshot", () => {
         const live = stream.callbacks.onRecordFrame;
         if (!live || parsed.kind !== "snapshot")
           throw new Error("Missing live snapshot");
-        const shown = () =>
-          transcriptListRows({
-            window: session().transcriptWindow,
-            rendered: session().messages.map((m) => ({
-              ...model(m.messageId),
-              role: "user" as const,
-            })),
-            splitLongTurns: true,
-            oldHistory: null,
-          })
-            .filter((row) => row.kind === "hydrated")
-            .map((row) => row.key);
         live(parsed);
         const expected = ["new-10", "message-11", ...(shrink ? [] : TEXT)];
         const held = delayed ? ["message-10", "message-11", ...TEXT] : expected;
@@ -683,8 +778,8 @@ describe("rows further up, before the first snapshot", () => {
         });
         const chunk = { ...full.chunk, recordIndexRevision: 40 };
         stream.callbacks.onSkeletonChunk({ ...full, chunk });
-        expect(shown()).toEqual(held);
-        if (delayed)
+        if (delayed) {
+          expect(shown()).toEqual(expected.slice(1));
           live({
             ...ADDRESS,
             kind: "turn",
@@ -697,11 +792,12 @@ describe("rows further up, before the first snapshot", () => {
               recordTags: tags(["new-10"]),
             },
           });
+        }
         expect(shown()).toEqual(expected);
       }
       it("replaces a covered opening row next to a moved neighbour", () =>
         replace(false, false, true));
-      it("retains the old body until the covered replacement arrives", () =>
+      it("drops the unnamed body at completion if the replacement is still missing", () =>
         replace(false, true, false));
       it("drops out-of-range rows when a shorter tail takes their place", () =>
         replace(true, false, false));

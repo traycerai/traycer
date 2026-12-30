@@ -1,3 +1,9 @@
+import {
+  addOpeningPart,
+  openingRows,
+  type OpeningPart,
+  type PublishedRow,
+} from "./opening-positions";
 import { RecordColumn } from "./turn-slots";
 import type {
   TaggedLedgerEntry,
@@ -216,20 +222,11 @@ interface WindowPublication extends TurnPublication {
   readonly offers?: Iterable<TaggedLedgerEntry>;
 }
 
-interface PublishedRow {
-  readonly turnId: string;
-  readonly rowId: string;
-  readonly ordinal: number | null;
-  /** Insert before this slot while waiting for a current ordinal. */
-  readonly at: number;
-  readonly hidden: boolean;
-}
-
 interface TurnLayout {
   readonly epoch: number;
   readonly generation: number | undefined;
   readonly unchecked: ReadonlySet<string>;
-  readonly preview: ReadonlySet<string>;
+  readonly hasPreview: boolean;
   readonly rows: readonly PublishedRow[];
   readonly messageOwners: ReadonlyMap<string, string>;
   readonly eventOwners: ReadonlyMap<string, string>;
@@ -307,7 +304,7 @@ function placementRevisions(
   const prior = window.turnLayout;
   const epoch = placementEpoch(window, publication);
   const unchecked = new Set<string>();
-  const preview = new Set<string>();
+  let hasPreview = false;
   const revisions = new Map<string, number>();
   const index = window.epoch === epoch ? placementRevision(window) : null;
   let newest = index ?? -1;
@@ -315,7 +312,7 @@ function placementRevisions(
     const { placement } = manifest;
     // A cached opening has no certified coordinates on this subscription.
     if (manifest.order[0]?.tag === "") {
-      preview.add(id);
+      hasPreview = true;
       unchecked.add(id);
     } else if (
       prior &&
@@ -329,30 +326,71 @@ function placementRevisions(
       newest = Math.max(newest, placement.indexRevision);
     }
   }
-  return { epoch, revisions, unchecked, newest, index, preview };
+  return { epoch, revisions, unchecked, newest, index, hasPreview };
 }
 
 function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
-  const { epoch, revisions, unchecked, newest, index, preview } =
-    placementRevisions(window, publication);
+  const placement = placementRevisions(window, publication);
+  const { epoch, unchecked, hasPreview } = placement;
+  const rows = window.openingParts
+    ? openingRows(window.openingParts, publication, window.rowCount)
+    : placedRows(window, publication, placement);
+  return {
+    rows,
+    epoch,
+    unchecked,
+    hasPreview,
+    generation: window.recordGeneration,
+  };
+}
+
+// A completed index can still be ahead of delta replay. Only named
+// opening bodies may remain visible while ordinary retirement waits.
+function completedOpening(window: TranscriptWindow, hasPreview: boolean) {
+  return hasPreview && window.skeletonComplete
+    ? skeletonOrdinalByRowId(window.skeleton)
+    : null;
+}
+
+function placedRows(
+  window: TranscriptWindow,
+  publication: TurnPublication,
+  {
+    revisions,
+    newest,
+    index,
+    hasPreview,
+  }: {
+    revisions: ReadonlyMap<string, number>;
+    newest: number;
+    index: number | null;
+    hasPreview: boolean;
+  },
+) {
   const rows: PublishedRow[] = [];
   const waiting = new Map<string, PublishedRow>();
+  const complete = completedOpening(window, hasPreview);
   for (const [turnId, { manifest }] of publication.published) {
     for (const row of manifest.placement.rows) {
       if (row.ordinal === null) continue;
       const { rowId, hidden } = row;
+      if (complete && manifest.order[0]?.tag === "") {
+        const at = complete.get(rowId);
+        if (at !== undefined)
+          rows.push({ turnId, rowId, hidden, ordinal: at, at });
+        continue;
+      }
       const indexed = index === newest ? indexedOrdinal(window, rowId) : null;
       const ordinal =
         indexed ?? (revisions.get(turnId) === newest ? row.ordinal : null);
-      const provisional = preview.has(turnId);
       const seat = {
         turnId,
         rowId,
         hidden,
         ordinal,
-        at: ordinal ?? (provisional ? row.ordinal : 0),
+        at: ordinal ?? 0,
       };
-      if (ordinal === null && !provisional) waiting.set(rowId, seat);
+      if (ordinal === null) waiting.set(rowId, seat);
       else rows.push(seat);
     }
   }
@@ -362,13 +400,7 @@ function publishedRows(window: TranscriptWindow, publication: TurnPublication) {
     (a, b) =>
       a.at - b.at || Number(a.ordinal !== null) - Number(b.ordinal !== null),
   );
-  return {
-    rows,
-    epoch,
-    unchecked,
-    preview,
-    generation: window.recordGeneration,
-  };
+  return rows;
 }
 
 // Each retained run follows its preceding row. Only a split extends that
@@ -448,6 +480,21 @@ function publishedSpans(
   return spans;
 }
 
+function includeDependencies(
+  turns: TurnPublication,
+  order: Set<string>,
+  charge: (entry: TaggedLedgerEntry) => void,
+) {
+  // Keep unplaced dependencies. A displaced body is still held and
+  // charged, but it must not contribute messages to this projection.
+  for (const [id, selection] of turns.published) {
+    if (order.has(id)) continue;
+    if (selection.manifest.placement.rows.some((row) => row.ordinal !== null)) {
+      for (const entry of selection.entries()) charge(entry);
+    } else order.add(id);
+  }
+}
+
 /** Rebuild only on membership, placement or proof changes, never per token. */
 function seatTurnPublication(
   window: TranscriptWindow,
@@ -456,7 +503,6 @@ function seatTurnPublication(
   const placement = publishedRows(window, turns);
   const { rows } = placement;
   const order = new Set(rows.map((row) => row.turnId));
-  for (const id of turns.published.keys()) order.add(id);
   const messages: OpenMessage[] = [];
   const messageOwners = new Map<string, string>();
   const events: OpenChatEvent[] = [];
@@ -480,6 +526,7 @@ function seatTurnPublication(
     seen.add(entry.record);
     bytes += entry.bytes;
   };
+  includeDependencies(turns, order, charge);
   for (const id of order) {
     const selection = turns.published.get(id);
     if (!selection) continue;
@@ -572,6 +619,32 @@ export function installTurnPublication(
   const { turnId, ref } = change;
   const next = turns.published.get(turnId)?.get(ref);
   if (!next || next.tag !== ref.tag) return seatTurnPublication(window, turns);
+  return updatePublishedEntry(window, layout, turns, { ...change, next });
+}
+
+function updatePublishedEntry(
+  window: TranscriptWindow,
+  layout: TurnLayout,
+  turns: WindowPublication,
+  {
+    turnId,
+    ref,
+    next,
+  }: NonNullable<TurnPublication["changed"]> & { next: TaggedLedgerEntry },
+): TranscriptWindow {
+  // A body displaced during opening is still pinned. Updating it does
+  // not affect the visible columns or require another placement pass.
+  const column =
+    ref.kind === "message" ? layout.messageIndex : layout.eventIndex;
+  if (!column.has(ref.id)) {
+    const held = window.turns?.published.get(turnId)?.get(ref);
+    if (held)
+      return {
+        ...window,
+        turns,
+        hydratedBytes: window.hydratedBytes + next.bytes - held.bytes,
+      };
+  }
   return replaceTurnEntry(window, layout, turns, { ref, next });
 }
 
@@ -977,6 +1050,7 @@ export interface TranscriptWindow {
   readonly turnLayout?: TurnLayout;
   /** Coordinates for record placement, independent of the delta gap detector. */
   readonly recordGeneration?: number | undefined;
+  readonly openingParts?: readonly OpeningPart[] | undefined;
   readonly recordParts?:
     | readonly { readonly from: number; readonly revision: number }[]
     | undefined;
@@ -4331,10 +4405,19 @@ export function applyWindowedSnapshot(
 }
 
 type SnapshotInput = Parameters<typeof applyWindowedSnapshot>[1];
-function recordBaseline(input: SnapshotInput) {
+function recordBaseline(input: SnapshotInput, window: TranscriptWindow) {
   if (input.recordIndexRevision === undefined || input.indexRevision !== null)
     return {};
+  const suffix = input.indexSuffix;
+  let openingParts: readonly OpeningPart[] | undefined;
+  if (window.turnLayout?.hasPreview) {
+    openingParts =
+      suffix?.base === null
+        ? addOpeningPart([], suffix, suffix.indexRevision)
+        : [];
+  }
   return {
+    openingParts,
     recordGeneration: input.recordGeneration,
     recordParts: undefined,
     indexRevision: input.recordIndexRevision,
@@ -4658,7 +4741,7 @@ function seatWindowSnapshot(
         : { ...serve, retained: true, unavailable: new Map() },
     ),
     ...retainSiblingAuthorityAt(window, input),
-    ...recordBaseline(input),
+    ...recordBaseline(input, window),
     emptyPendingTail: emptyPendingTail(base, input),
     positionalIndexUpdates:
       input.indexRevision === null ? undefined : base.positionalIndexUpdates,
@@ -5587,6 +5670,18 @@ export function applySkeletonChunk(
   return seatSkeletonChunk(window, incoming);
 }
 
+function extendOpening(
+  window: TranscriptWindow,
+  chunk: Parameters<typeof applySkeletonChunk>[1],
+) {
+  if (!window.openingParts || chunk.isFinal) return undefined;
+  return addOpeningPart(
+    window.openingParts,
+    chunk,
+    chunk.recordIndexRevision ?? window.indexRevision,
+  );
+}
+
 function seatSkeletonChunk(
   window: TranscriptWindow,
   incoming: Parameters<typeof applySkeletonChunk>[1],
@@ -5653,6 +5748,7 @@ function seatSkeletonChunk(
   if (window.turns)
     return finishIndexTransition(window, {
       ...next,
+      openingParts: extendOpening(window, incoming),
       recordParts: recordParts(window, incoming),
     });
   const toOrdinal = chunk.fromOrdinal + chunk.entries.length;

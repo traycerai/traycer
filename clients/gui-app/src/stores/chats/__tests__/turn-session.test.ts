@@ -100,6 +100,22 @@ function open() {
   };
 }
 
+it("requests the missing visible replacement before checking a frozen row", () => {
+  const h = open();
+  const previous = message("x", "previous");
+  const before = manifest("t/x", previous);
+  before.placement.rows.push({
+    ordinal: 0,
+    rowId: "assistant:x",
+    context: {},
+    hidden: false,
+  });
+  h.reply(turn([before], previous));
+  h.reopen();
+  h.adapter.plan(h.window, { fromOrdinal: 0, toOrdinal: 2 }, null, []);
+  expect(h.requests.map((f) => f.request.turnId)).toEqual(["t/y", "t/x"]);
+});
+
 it("drops the failed read and every unsent sibling when a batch throws", () => {
   const h = open();
   h.link.fail = true;
