@@ -1,8 +1,8 @@
 diff --git a/ios/Sources/KeyboardPlugin/Keyboard.m b/ios/Sources/KeyboardPlugin/Keyboard.m
-index 54a6694fabed1c5ba430ea2514fd26e86a5e933f..c5b80cdb6e6b5bc5773eb450b28d456d8645d592 100644
+index 72cfe2f81d65e4213f2f036c95b7a490961fa7c1..969cc3be0b047b0b2e910824736bb592029c7ed3 100644
 --- a/ios/Sources/KeyboardPlugin/Keyboard.m
 +++ b/ios/Sources/KeyboardPlugin/Keyboard.m
-@@ -53,7 +53,6 @@ NSTimer *hideTimer;
+@@ -54,7 +54,6 @@ NSTimer *hideTimer;
  NSString* UIClassString;
  NSString* WKClassString;
  NSString* UITraitsClassString;
@@ -10,7 +10,7 @@ index 54a6694fabed1c5ba430ea2514fd26e86a5e933f..c5b80cdb6e6b5bc5773eb450b28d456d
  
  #pragma mark - Helpers
  
-@@ -83,11 +82,26 @@ double stageManagerOffset;
+@@ -84,11 +83,26 @@ double stageManagerOffset;
    return ([[UIDevice currentDevice] userInterfaceIdiom] == UIUserInterfaceIdiomPad);
  }
  
@@ -42,7 +42,7 @@ index 54a6694fabed1c5ba430ea2514fd26e86a5e933f..c5b80cdb6e6b5bc5773eb450b28d456d
  }
  
  #pragma mark - Lifecycle
-@@ -229,29 +243,7 @@ double stageManagerOffset;
+@@ -230,29 +244,7 @@ double stageManagerOffset;
    // Force DOM color whenever keyboard shows
    [self updateBackdropColor];
  
@@ -73,7 +73,7 @@ index 54a6694fabed1c5ba430ea2514fd26e86a5e933f..c5b80cdb6e6b5bc5773eb450b28d456d
  
    double duration = [[notification.userInfo valueForKey:UIKeyboardAnimationDurationUserInfoKey] doubleValue]+0.2;
    [self setKeyboardHeight:(int)height delay:duration];
-@@ -265,26 +257,7 @@ double stageManagerOffset;
+@@ -266,26 +258,7 @@ double stageManagerOffset;
  
  - (void)onKeyboardDidShow:(NSNotification *)notification
  {
@@ -101,7 +101,7 @@ index 54a6694fabed1c5ba430ea2514fd26e86a5e933f..c5b80cdb6e6b5bc5773eb450b28d456d
  
    [self resetScrollView];
  
-@@ -299,8 +272,6 @@ double stageManagerOffset;
+@@ -300,8 +273,6 @@ double stageManagerOffset;
    [self.bridge triggerWindowJSEventWithEventName:@"keyboardDidHide"];
    [self notifyListeners:@"keyboardDidHide" data:nil];
    [self resetScrollView];

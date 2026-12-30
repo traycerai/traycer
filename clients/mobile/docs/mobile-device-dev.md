@@ -15,7 +15,7 @@ offline on the phone because the dev host's RPC socket is loopback-only.
    `<mac-lan-ip>:<port>` — the services already bind `0.0.0.0`,
 3. builds `dist/web` and starts a **second** Vite dev server bound to the LAN
    IP (the slot's own loopback server is untouched),
-4. runs `cap run ios --live-reload` pointed at that LAN server, which
+4. runs `cap run ios --url` pointed at that LAN server, which
    installs a **Debug** build over cable.
 
 Debug builds use `ios/App/App/Info-Dev.plist`, which carries the
