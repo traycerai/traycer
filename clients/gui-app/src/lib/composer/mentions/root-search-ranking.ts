@@ -231,13 +231,16 @@ export function rankRootSearchEntries(
     (document) => tierTextFor(document.candidate, trimmedQuery),
   );
   const matchedIndices = new Set(matches.map((match) => match.refIndex));
-  const matched = keepServerOrder([
-    ...matches.map((match) => match.item.candidate),
-    ...candidates.filter(
-      (candidate, index) =>
-        candidate.serverRank !== null && !matchedIndices.has(index),
-    ),
-  ]);
+  const matched = botsAbovePaths(
+    keepServerOrder([
+      ...matches.map((match) => match.item.candidate),
+      ...candidates.filter(
+        (candidate, index) =>
+          candidate.serverRank !== null && !matchedIndices.has(index),
+      ),
+    ]),
+    trimmedQuery,
+  );
   const unmatched = candidates.filter(
     (candidate, index) =>
       candidate.serverRank === null && !matchedIndices.has(index),
@@ -250,6 +253,33 @@ export function rankRootSearchEntries(
     ],
     matchedCount: matched.length,
   };
+}
+
+/**
+ * `matched` with every bot whose name contains each word of the query moved
+ * above the first file or folder, keeping all other order. Paths arrive after
+ * the bots and can match by the hundred, so a bot ranked among them would move
+ * under the highlight or out of view. A bot matched only fuzzily stays where it
+ * ranked, so a typed file name still finds its file first.
+ */
+function botsAbovePaths(
+  matched: ReadonlyArray<RootSearchCandidate>,
+  query: string,
+): ReadonlyArray<RootSearchCandidate> {
+  const firstPath = matched.findIndex(
+    ({ providerId }) => providerId === "files" || providerId === "folders",
+  );
+  if (firstPath === -1) return matched;
+  const words = query.toLowerCase().split(/\s+/);
+  const below = matched.slice(firstPath);
+  const named = ({ providerId, entry }: RootSearchCandidate): boolean =>
+    providerId === "bots" &&
+    words.every((word) => entry.label.toLowerCase().includes(word));
+  return [
+    ...matched.slice(0, firstPath),
+    ...below.filter(named),
+    ...below.filter((candidate) => !named(candidate)),
+  ];
 }
 
 /**

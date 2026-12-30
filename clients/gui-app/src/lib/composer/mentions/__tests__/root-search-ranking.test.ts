@@ -414,6 +414,43 @@ describe("path rows", () => {
   });
 });
 
+describe("bots beside files and folders", () => {
+  it("lists every bot whose name contains the query above them, and no bot that only resembles it", () => {
+    const candidates = [
+      candidate("folders", { id: "d1", label: "debug", path: "src/debug" }),
+      candidate("files", { id: "f1", label: "debug.ts", path: "src/debug.ts" }),
+      candidate("bots", { id: "b1", label: "Debug Agent Routing Failure" }),
+      candidate("bots", { id: "b2", label: "Help debug the relay" }),
+      candidate("bots", { id: "b3", label: "Deb ugly" }),
+    ];
+
+    const labels = rankedLabels(candidates, "debug");
+    expect(labels.slice(0, 4)).toEqual([
+      "Debug Agent Routing Failure",
+      "Help debug the relay",
+      "debug",
+      "debug.ts",
+    ]);
+    expect(labels.at(-1)).toBe("Deb ugly");
+  });
+
+  it("lists a bot above them when its name holds the query's words apart", () => {
+    const candidates = [
+      candidate("files", {
+        id: "f1",
+        label: "debug routing.md",
+        path: "docs/debug routing.md",
+      }),
+      candidate("bots", { id: "b1", label: "Debug Agent Routing Failure" }),
+    ];
+
+    expect(rankedLabels(candidates, "debug routing")).toEqual([
+      "Debug Agent Routing Failure",
+      "debug routing.md",
+    ]);
+  });
+});
+
 describe("search-only text", () => {
   it("counts a row matched only through its search-only text", () => {
     // The author's login lives in no rendered segment, so before

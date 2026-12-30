@@ -56,6 +56,7 @@ function chatEntry(
     parentId: null,
     updatedAt,
     archived: false,
+    cloudRole: null,
   };
 }
 
