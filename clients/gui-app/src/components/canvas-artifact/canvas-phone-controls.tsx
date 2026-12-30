@@ -14,6 +14,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { preserveFocusOnCanvasMenuClose } from "./canvas-model";
 import type { CanvasFrameEvents } from "./canvas-frame";
 import { CanvasShareButtonContext } from "./canvas-surface-context";
 import { CanvasZoomItems, type CanvasZoomModel } from "./canvas-toolbar";
@@ -62,7 +63,11 @@ export function PhoneMoreMenu(props: {
           <MoreHorizontal />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" container={props.container}>
+      <DropdownMenuContent
+        onCloseAutoFocus={preserveFocusOnCanvasMenuClose}
+        align="end"
+        container={props.container}
+      >
         {props.children}
       </DropdownMenuContent>
     </DropdownMenu>
