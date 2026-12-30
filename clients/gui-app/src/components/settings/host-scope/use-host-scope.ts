@@ -649,8 +649,9 @@ function chooseHost(
   pick: EnvironmentPick,
   host: SettingsHostSelection | null,
 ): void {
-  useSettingsEnvironmentPickStore.getState().endFollows();
+  // Use the pending editor's scope before endFollows retires the named entry.
   useSettingsHostScopeStore.getState().selectHost(pick, host);
+  useSettingsEnvironmentPickStore.getState().endFollows();
 }
 
 // A failed read leaves the directory row visible, but it must not create a
