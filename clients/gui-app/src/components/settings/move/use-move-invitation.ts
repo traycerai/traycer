@@ -1,7 +1,10 @@
 import { useState } from "react";
 import { providerSetUp } from "@/components/onboarding/set-up-personal";
 import type { ThisComputer } from "@/components/settings/move/this-computer";
-import { useThisComputersMove } from "@/components/settings/move/use-this-computers-move";
+import {
+  type ThisComputersMove,
+  useThisComputersMove,
+} from "@/components/settings/move/use-this-computers-move";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
 
@@ -21,6 +24,13 @@ export function useMoveInvitation(
   enabled: boolean,
 ): MoveInvitation {
   const move = useThisComputersMove(computer, enabled);
+  return useMoveInvitationForMove(computer, move);
+}
+
+export function useMoveInvitationForMove(
+  computer: ThisComputer,
+  move: ThisComputersMove,
+): MoveInvitation {
   const answered = useOnboardingStore((state) => state.moveInvitationAnswered);
   const waits = move === "not_moved" && !answered;
   const providers = useProvidersListForClient(computer.client, {

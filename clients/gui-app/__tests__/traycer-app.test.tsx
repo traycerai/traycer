@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { toast } from "sonner";
 import {
   installAuthValidationFetch,
   installMockLocalStorage,
@@ -37,7 +38,10 @@ import { collabInviteRow } from "@/stores/notifications/__tests__/collab-invite-
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAppDialogStore } from "@/stores/dialogs/app-dialog-store";
 import { useOnboardingStore } from "@/stores/onboarding/onboarding-store";
-import { getHostBindingSnapshot } from "@/lib/host/runtime";
+import { getHostBindingSnapshot, useHostClient } from "@/lib/host/runtime";
+import { useHostQuery } from "@/hooks/host/use-host-query";
+import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { queryClient } from "@/lib/query-client";
 import { runnerQueryKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
@@ -51,7 +55,6 @@ import {
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
-import { moveInvitationIsOutstanding } from "@/lib/toast/onboarding-reminder-toast";
 import {
   profile,
   provider,
@@ -144,16 +147,18 @@ const localSnapshot: LocalHostSnapshot = {
 };
 const TRAYCER_APP_TEST_TIMEOUT_MS = 30_000;
 
+const localHostOptions = {
+  signInUrl: "https://traycer.ai?redirect_uri=traycer%3A%2F%2Fauth",
+  authnBaseUrl: "http://localhost:5005",
+  localHost: localSnapshot,
+  hosts: [],
+  workspaceFolderPickerPaths: undefined,
+  hasLocalHost: undefined,
+  traycerCli: undefined,
+};
+
 function buildHostWithLocalHost(): MockRunnerHost {
-  return new MockRunnerHost({
-    signInUrl: "https://traycer.ai?redirect_uri=traycer%3A%2F%2Fauth",
-    authnBaseUrl: "http://localhost:5005",
-    localHost: localSnapshot,
-    hosts: [],
-    workspaceFolderPickerPaths: undefined,
-    hasLocalHost: undefined,
-    traycerCli: undefined,
-  });
+  return new MockRunnerHost(localHostOptions);
 }
 
 function resetEpicCanvasStore(): void {
@@ -690,7 +695,13 @@ describe("<TraycerApp />", () => {
   it(
     "shows the move invitation after late local host readiness while a task is open",
     async () => {
-      const host = buildHostWithLocalHost();
+      const remoteId = "remote-host-b";
+      const localId = localSnapshot.hostId;
+      const host = new MockRunnerHost({
+        ...localHostOptions,
+        localHost: null,
+        lastKnownLocalHostId: localId,
+      });
       host.tokenStoreEntries.set("traycer.token", {
         token: "dev-runner-token",
         refreshToken: "dev-runner-token-refresh",
@@ -702,34 +713,50 @@ describe("<TraycerApp />", () => {
         },
       });
 
-      const messengerFactory: MessengerFactory<HostRpcRegistry> = (args) =>
-        new MockHostMessenger<HostRpcRegistry>({
-          registry: args.registry,
-          requestId: () => "move-toast-req",
-          handlers: {
-            "host.status": () => hostStatusResponse(),
-            "environment.status": () =>
-              environmentStatusFixture({
-                principal: null,
-                planes: { records: "local", broker: "local", room: "local" },
-              }),
-            "providers.list": () => ({
-              native: null,
-              providers: [provider("codex", [profile("ambient", "ambient")])],
+      const messenger = new MockHostMessenger<HostRpcRegistry>({
+        registry: hostRpcRegistry,
+        requestId: () => "move-toast-req",
+        handlers: {
+          "host.status": () => hostStatusResponse(),
+          "environment.status": () =>
+            environmentStatusFixture({
+              principal: null,
+              planes: { records: "local", broker: "local", room: "local" },
             }),
-          },
-        });
+          "providers.list": () => ({
+            native: null,
+            providers: [provider("codex", [profile("ambient", "ambient")])],
+          }),
+        },
+      });
+      const callsFor = (hostId: string) =>
+        messenger.calls
+          .filter((call) => call.authority.endpoint.hostId === hostId)
+          .map((call) => call.method);
+      const messengerFactory: MessengerFactory<HostRpcRegistry> = () =>
+        messenger;
 
-      // Keep the app and its hosts mounted across a switch from the task to Start.
       const launchSpy = vi.spyOn(launchRouterModule, "LaunchRouter");
       launchSpy.mockImplementation(function TaskAndStart() {
         const [onStart, setOnStart] = useState(false);
+        const followingClient = useHostClient();
+        const following = useReactiveHostReadiness(followingClient);
+        const status = useHostQuery<HostRpcRegistry, "host.status">({
+          client: followingClient,
+          method: "host.status",
+          params: {},
+          cacheKeyIdentity: undefined,
+          options: { enabled: following.hostId === remoteId },
+        });
         return (
           <main>
+            <span data-testid="followed-host">
+              {status.isSuccess ? following.hostId : ""}
+            </span>
             <FirstTaskChatGuide
               enabled={!onStart}
               rootRef={{ current: null }}
-              hostId="remote"
+              hostId={following.hostId}
               chatId="open-chat"
             />
             <FirstTaskLandingGuide
@@ -748,12 +775,25 @@ describe("<TraycerApp />", () => {
       onTestFinished(() => launchSpy.mockRestore());
 
       onTestFinished(resetNegotiatedManifests);
-      recordNegotiatedHostManifest(localSnapshot.hostId, {});
       render(
         <TraycerApp
           runnerHost={host}
           registry={hostRpcRegistry}
-          remoteFetcher={null}
+          remoteFetcher={() =>
+            Promise.resolve({
+              kind: "hosts",
+              entries: [
+                {
+                  hostId: remoteId,
+                  label: "Remote Host B",
+                  kind: "remote",
+                  websocketUrl: "wss://relay.test.invalid/remote-b",
+                  version: "2.0.0",
+                  transportDialability: "dialable",
+                },
+              ],
+            })
+          }
           messengerFactory={messengerFactory}
         />,
       );
@@ -761,21 +801,67 @@ describe("<TraycerApp />", () => {
       await waitFor(() =>
         expect(useAuthStore.getState().status).toBe("signed-in"),
       );
-      act(() => host.setLocalHost(null));
       const invitation = { name: "Move to Personal" };
-      expect(screen.queryByRole("button", invitation)).toBeNull();
       act(() => {
-        host.setLocalHost({ ...localSnapshot, version: "2.0.1" });
-        recordNegotiatedHostManifest(localSnapshot.hostId, {
-          "environment.status": { major: 1, minor: 1 },
+        mountTestSelectionAuthority({
+          hosts: [
+            {
+              hostId: remoteId,
+              kind: "remote",
+              teamOwned: false,
+              route: "relay",
+            },
+          ],
+          accountId: "user-1",
+          readyComputers: [remoteId],
+          pool: "disabled",
         });
       });
+      const followedHost = screen.getByTestId("followed-host");
+      await waitFor(() => expect(followedHost.textContent).toBe(remoteId));
+      expect(callsFor(remoteId)).toContain("host.status");
+      expect(screen.queryByRole("button", invitation)).toBeNull();
+
+      const updated = { ...localSnapshot, version: "2.0.1" };
+      act(() => host.setLocalHost(updated));
+      await waitFor(() => expect(callsFor(localId)).toContain("host.status"));
+      expect(followedHost.textContent).toBe(remoteId);
+      expect(callsFor(localId)).not.toContain("environment.status");
+      expect(screen.queryByRole("button", invitation)).toBeNull();
+      act(() =>
+        recordNegotiatedHostManifest(localId, {
+          "environment.status": { major: 1, minor: 1 },
+        }),
+      );
       const onTask = await screen.findByRole("button", invitation);
+      expect(followedHost.textContent).toBe(remoteId);
+      expect(callsFor(localId)).toEqual(
+        expect.arrayContaining(["environment.status", "providers.list"]),
+      );
+      expect(callsFor(remoteId)).not.toContain("environment.status");
+      const id = onTask
+        .closest("[data-action-toast-id]")
+        ?.getAttribute("data-action-toast-id");
       act(() => host.setLocalHost(null));
-      expect(moveInvitationIsOutstanding()).toBe(true);
-      act(() => host.setLocalHost({ ...localSnapshot, version: "2.0.1" }));
+      expect(toast.getToasts().some((card) => card.id === id)).toBe(true);
+      expect(screen.getByRole("button", invitation)).toBe(onTask);
+      act(() => host.setLocalHost(updated));
+      expect(screen.getByRole("button", invitation)).toBe(onTask);
       fireEvent.click(start);
       expect(screen.getByRole("button", invitation)).toBe(onTask);
+
+      act(() =>
+        host.setLocalHost({
+          ...localSnapshot,
+          hostId: "unready-local-host",
+          version: "2.0.2",
+        }),
+      );
+      expect(toast.getToasts().some((card) => card.id === id)).toBe(false);
+      await waitFor(() =>
+        expect(screen.queryByRole("button", invitation)).toBeNull(),
+      );
+      expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
     },
     TRAYCER_APP_TEST_TIMEOUT_MS,
   );

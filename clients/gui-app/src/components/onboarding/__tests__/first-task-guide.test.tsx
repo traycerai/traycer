@@ -6,10 +6,12 @@ import {
   cleanup,
   fireEvent,
   render,
+  screen,
   waitFor,
   within,
   type RenderResult,
 } from "@testing-library/react";
+import { toast as sonnerToast } from "sonner";
 import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
@@ -38,27 +40,30 @@ import {
 import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
 import {
   ONBOARDING_REMINDER_TOAST_ID,
-  moveInvitationIsOutstanding,
+  MOVE_INVITATION_TOAST_ID,
   retireOnboardingReminder,
 } from "@/lib/toast/onboarding-reminder-toast";
+import { makeRegisteredHostItem } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import {
   FirstTaskLandingGuide,
   MoveInvitationToastController,
 } from "@/components/onboarding/first-task-guide";
-import { OpenDialogSurface } from "@/components/ui/__tests__/open-dialog-surface";
 import {
   useOnboardingStore,
   ONBOARDING_PERSIST_VERSION,
 } from "@/stores/onboarding/onboarding-store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
+import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { authQueryKeys } from "@/lib/query-keys/auth-query-keys";
 import {
   hostUpdateAttempt,
   parkedHostStatus,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
+import { Toaster } from "@/components/ui/sonner";
 
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -82,11 +87,9 @@ interface ToastOptions {
   readonly onDismiss: (() => void) | undefined;
 }
 
-const MOVE_INVITATION_TOAST_ID = "traycer-move-invitation";
-
 const toastState = vi.hoisted(() => {
   const renderedMessages = new Map<string, HTMLElement>();
-  /** The options each toast was last shown under, by the id it carries. */
+  /** The options each toast was last shown under, by its unique publication id. */
   const byId = new Map<string, ToastOptions>();
   const toast = Object.assign(
     vi.fn((_message: ReactNode, options: ToastOptions) => {
@@ -96,31 +99,33 @@ const toastState = vi.hoisted(() => {
       }
     }),
     {
-      // A dismissed toast is GONE, so the id leaves `byId` with it: that is
-      // what makes `optionsFor` an answer about what is on screen rather than
-      // about what was once shown, and it is what lets a case claim an
-      // invitation is still standing.
       dismiss: vi.fn((id: string) => {
-        const handler = byId.get(id)?.onDismiss;
         byId.delete(id);
-        handler?.();
       }),
-      invokeDismiss: (id: string): void => byId.get(id)?.onDismiss?.(),
-      /** The options of the toast shown under `id`, or `null` for none. */
-      optionsFor: (id: string): ToastOptions | null => byId.get(id) ?? null,
-      invokeActionFor: (id: string): void => {
-        const container = toastState.renderMessage(id);
+      /** Resolve a stable Sonner prefix to the latest unique publication. */
+      optionsFor: (prefix: string): ToastOptions | null =>
+        [...byId.entries()]
+          .filter(([id]) => id === prefix || id.startsWith(`${prefix}:`))
+          .at(-1)?.[1] ?? null,
+      invokeDismiss: (prefix: string): void => {
+        const options = toastState.optionsFor(prefix);
+        if (options?.id !== undefined) byId.delete(options.id);
+        options?.onDismiss?.();
+      },
+      invokeActionFor: (prefix: string): void => {
+        const container = toastState.renderMessage(prefix);
         fireEvent.click(
           within(container).getByRole("button", { name: "Move to Personal" }),
         );
       },
-      invokeCancelFor: (id: string): void => {
-        const container = toastState.renderMessage(id);
+      invokeCancelFor: (prefix: string): void => {
+        const container = toastState.renderMessage(prefix);
         fireEvent.click(
           within(container).getByRole("button", { name: "Later" }),
         );
       },
-      renderMessage: (id: string): HTMLElement => {
+      renderMessage: (prefix: string): HTMLElement => {
+        const id = toastState.optionsFor(prefix)?.id ?? prefix;
         const rendered = renderedMessages.get(id);
         if (rendered !== undefined) return rendered;
         const call = toast.mock.calls.find(([, options]) => options.id === id);
@@ -133,6 +138,7 @@ const toastState = vi.hoisted(() => {
         byId.clear();
         renderedMessages.clear();
       },
+      useReal: false,
     },
   );
   return toast;
@@ -175,13 +181,35 @@ function providersAnswer() {
   };
 }
 
-vi.mock("sonner", () => ({ toast: toastState }));
+vi.mock("sonner", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("sonner")>();
+  return {
+    ...actual,
+    get toast() {
+      return toastState.useReal ? actual.toast : toastState;
+    },
+  };
+});
 vi.mock("@/lib/settings-navigation", () => ({
   navigateToSettingsSection: vi.fn(),
 }));
 
 function renderGuide(): RenderResult {
   return mountGuide().view;
+}
+
+function signInAs(userId: string, email: string): void {
+  useAuthStore.setState({
+    status: "signed-in",
+    profile: { userId, userName: email, email },
+    contextMetadata: { userId, username: email },
+  });
+}
+
+async function advanceSonnerClock(milliseconds: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(milliseconds);
+  });
 }
 
 const authnHolds = vi.hoisted(
@@ -369,6 +397,7 @@ const NOT_MOVED_STATUS = environmentStatusFixture({
 
 describe("FirstTaskLandingGuide getting-started toast", () => {
   beforeEach(() => {
+    toastState.useReal = false;
     agentIsSignedIn.current = true;
     toastState.mockClear();
     toastState.dismiss.mockClear();
@@ -384,19 +413,17 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       moveInvitationAnswered: false,
       setupProgress: { agents: -1, appearance: -1, cookies: -1 },
     });
-    useAuthStore.setState({
-      status: "signed-in",
-      profile: {
-        userId: "user-1",
-        userName: "person@example.test",
-        email: "person@example.test",
-      },
-      contextMetadata: { userId: "user-1", username: "person@example.test" },
-    });
+    signInAs("user-1", "person@example.test");
   });
 
   afterEach(() => {
+    if (toastState.useReal) sonnerToast.dismiss();
     cleanup();
+    if (vi.isFakeTimers()) vi.advanceTimersByTime(48);
+    vi.useRealTimers();
+    setMobileApp(false);
+    setPhoneLayoutOnly(false);
+    toastState.useReal = false;
     retireOnboardingReminder();
     resetNegotiatedManifests();
     resetTeamPageHarness();
@@ -415,6 +442,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     toastState.reset();
     useOnboardingStore.getState().reset();
     useFirstTaskGuideStore.getState().prepare();
+    useOnboardingTourOpenStore.getState().setOpen(false);
     // The launch default: a sign-out that names no account, so a name a
     // previous case's retirement left does not carry into this one.
     useAuthStore.setState({
@@ -436,7 +464,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       "Your setup steps are in Settings.",
     );
     expect(options.action?.label).toBe("Open");
-    act(() => toastState.invokeDismiss("traycer-getting-started"));
+    act(() => toastState.invokeDismiss(ONBOARDING_REMINDER_TOAST_ID));
     expect(useOnboardingStore.getState().setupReminderDismissed).toBe(true);
     expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
 
@@ -444,8 +472,11 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       useOnboardingStore.setState({ setupReminderDismissed: false }),
     );
     expect(toastState).toHaveBeenCalledTimes(2);
+    toastState.dismiss.mockClear();
     view.unmount();
-    expect(toastState.dismiss).toHaveBeenCalledWith("traycer-getting-started");
+    expect(toastState.dismiss).toHaveBeenCalledWith(
+      toastState.mock.calls[1][1].id,
+    );
     expect(useOnboardingStore.getState().setupReminderDismissed).toBe(false);
   });
 
@@ -534,7 +565,6 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     });
     expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(true);
     expect(useOnboardingStore.getState().setupReminderDismissed).toBe(true);
-    expect(moveInvitationIsOutstanding()).toBe(false);
   });
 
   it("says where the move waits after Later", async () => {
@@ -613,6 +643,20 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       ),
     );
     expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
+  });
+
+  it("does not invite an otherwise eligible computer in the installed mobile app", async () => {
+    computerWithStatus(NOT_MOVED_STATUS);
+    const harness = mountAuthn();
+    const view = render(<MoveInvitationToastController />, {
+      wrapper: harness.Wrapper,
+    });
+    await expectMoveInvitation();
+
+    setMobileApp(true);
+    view.rerender(<MoveInvitationToastController />);
+    expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
+    expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
   });
 
   describe("on a phone on its side", () => {
@@ -715,11 +759,41 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       await expectMoveInvitation();
     });
 
+    it("uses the account registry team verdict while this host is not ready", async () => {
+      const harness = mountAuthn();
+      computerWithStatus(NOT_MOVED_STATUS);
+      const view = render(<MoveInvitationToastController />, {
+        wrapper: harness.Wrapper,
+      });
+      const invitation = await expectMoveInvitation();
+      thisComputer.current = { ...thisComputer.current, client: null };
+      view.rerender(<MoveInvitationToastController />);
+      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBe(invitation);
+      harness.queryClient.setQueryData(
+        authQueryKeys.registeredHosts(harness.auth, "user-1"),
+        {
+          hosts: [
+            makeRegisteredHostItem({
+              hostId: "old",
+              displayName: "Old laptop",
+              owner: { kind: "team", id: "team-a", name: "Designers" },
+              connectivity: "connectable",
+            }),
+          ],
+        },
+      );
+      await waitFor(() =>
+        expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull(),
+      );
+      expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
+      view.unmount();
+    });
+
     it("withdraws the invitation when the move finishes", async () => {
       let answer = NOT_MOVED_STATUS;
       computerWhoseStatusChanges(() => answer);
       const { queryClient } = mountGuide();
-      await expectMoveInvitation();
+      const invitation = await expectMoveInvitation();
       toastState.dismiss.mockClear();
 
       answer = environmentStatusFixture({});
@@ -728,9 +802,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       });
 
       await waitFor(() =>
-        expect(toastState.dismiss).toHaveBeenCalledWith(
-          MOVE_INVITATION_TOAST_ID,
-        ),
+        expect(toastState.dismiss).toHaveBeenCalledWith(invitation.id),
       );
       expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBeNull();
       expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
@@ -751,24 +823,69 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       expect(toastState.optionsFor(ONBOARDING_REMINDER_TOAST_ID)).toBeNull();
     });
 
-    it("holds both a new and a visible invitation behind dialogs without answering", async () => {
-      computerWithStatus(NOT_MOVED_STATUS);
-      const first = render(<OpenDialogSurface />);
-      mountGuide();
-      const invitation = await expectMoveInvitation();
-      const card = toastState.renderMessage(MOVE_INVITATION_TOAST_ID);
-      const hidden = () => card.querySelector('[data-offer-behind="true"]');
-      expect(hidden()).not.toBeNull();
-      first.unmount();
-      expect(hidden()).toBeNull();
+    it.each(["tour", "guide"])(
+      "keeps the same invitation through the %s without recording an answer",
+      async (surface) => {
+        computerWithStatus(NOT_MOVED_STATUS);
+        toastState.useReal = true;
+        render(<Toaster />);
+        render(<MoveInvitationToastController />, {
+          wrapper: mountAuthn().Wrapper,
+        });
+        const button = await screen.findByRole("button", {
+          name: "Move to Personal",
+        });
+        const show = (open: boolean) => {
+          if (surface === "tour")
+            useOnboardingTourOpenStore.getState().setOpen(open);
+          else
+            useFirstTaskGuideStore.setState({
+              status: open ? "active" : "inactive",
+            });
+        };
+        vi.useFakeTimers();
+        act(() => show(true));
+        await advanceSonnerClock(48);
+        act(() => show(false));
+        await advanceSonnerClock(250);
+        expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(
+          false,
+        );
+        expect(screen.getByRole("button", { name: "Move to Personal" })).toBe(
+          button,
+        );
+      },
+    );
 
-      const second = render(<OpenDialogSurface />);
-      expect(hidden()).not.toBeNull();
-      second.unmount();
-      expect(hidden()).toBeNull();
-      expect(toastState.optionsFor(MOVE_INVITATION_TOAST_ID)).toBe(invitation);
-      expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
-    });
+    it.each(["Move to Personal", "Getting started"])(
+      "publishes %s while the previous card is exiting without answering it",
+      async (label) => {
+        if (label === "Move to Personal") computerWithStatus(NOT_MOVED_STATUS);
+        toastState.useReal = true;
+        render(<Toaster />);
+        const first = renderGuide();
+        const exiting = (await screen.findByText(label)).closest(
+          "[data-sonner-toast]",
+        );
+        vi.useFakeTimers();
+        first.unmount();
+        // Sonner delivers programmatic dismissals across two animation frames.
+        await advanceSonnerClock(48);
+        expect(exiting?.getAttribute("data-removed")).toBe("true");
+        renderGuide();
+        await advanceSonnerClock(48);
+        expect(exiting?.isConnected).toBe(true);
+        await advanceSonnerClock(200);
+        expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(
+          false,
+        );
+        expect(useOnboardingStore.getState().setupReminderDismissed).toBe(
+          false,
+        );
+        expect(exiting?.isConnected).toBe(false);
+        expect(screen.getByText(label)).toBeTruthy();
+      },
+    );
 
     it("withdraws an outstanding toast when another window answers", async () => {
       computerWithStatus(NOT_MOVED_STATUS);
@@ -840,11 +957,11 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
     it("is dismissed when the invitation controller unmounts", async () => {
       computerWithStatus(NOT_MOVED_STATUS);
       const view = renderGuide();
-      await expectMoveInvitation();
+      const invitation = await expectMoveInvitation();
 
       view.unmount();
 
-      expect(toastState.dismiss).toHaveBeenCalledWith(MOVE_INVITATION_TOAST_ID);
+      expect(toastState.dismiss).toHaveBeenCalledWith(invitation.id);
     });
 
     it("records × after the Start guide unmounts while the controller stays mounted", async () => {
@@ -859,23 +976,13 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(true);
     });
 
-    it("retires the reminder and invalidates its retained action on sign-out after navigation", async () => {
+    it("retires its only outstanding toast and invalidates the retained action on sign-out", async () => {
       computerWithStatus(NOT_MOVED_STATUS);
-      useAuthStore.setState({
-        status: "signed-in",
-        profile: {
-          userId: "user-a",
-          userName: "alice@example.test",
-          email: "alice@example.test",
-        },
-        contextMetadata: {
-          userId: "user-a",
-          username: "alice@example.test",
-        },
-      });
+      signInAs("user-a", "alice@example.test");
       const { view, hideGuide } = mountGuideWithLifecycleBridge();
 
-      await expectMoveInvitation();
+      const invitation = await expectMoveInvitation();
+      const staleMessage = toastState.renderMessage(MOVE_INVITATION_TOAST_ID);
       act(() => hideGuide());
       expect(toastState.dismiss).not.toHaveBeenCalled();
 
@@ -885,16 +992,16 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
         useAuthStore.getState().setSignedOut();
       });
       await waitFor(() =>
-        expect(toastState.dismiss).toHaveBeenCalledWith(
-          MOVE_INVITATION_TOAST_ID,
-        ),
-      );
-      // Both ids go: the retire does not have to know which one was up.
-      expect(toastState.dismiss).toHaveBeenCalledWith(
-        ONBOARDING_REMINDER_TOAST_ID,
+        expect(toastState.dismiss).toHaveBeenCalledWith(invitation.id),
       );
 
-      act(() => toastState.invokeActionFor(MOVE_INVITATION_TOAST_ID));
+      act(() => {
+        fireEvent.click(
+          within(staleMessage).getByRole("button", {
+            name: "Move to Personal",
+          }),
+        );
+      });
       expect(useOnePlanMoveStore.getState().request).toBeNull();
       expect(useOnboardingStore.getState().setupReminderDismissed).toBe(false);
       expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
@@ -907,29 +1014,17 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       // next identity's Start page would hold its reminder back for ever,
       // waiting on an answer to a toast nobody can see.
       computerWithStatus(NOT_MOVED_STATUS);
-      useAuthStore.setState({
-        status: "signed-in",
-        profile: {
-          userId: "user-a",
-          userName: "alice@example.test",
-          email: "alice@example.test",
-        },
-        contextMetadata: {
-          userId: "user-a",
-          username: "alice@example.test",
-        },
-      });
+      signInAs("user-a", "alice@example.test");
       const { view } = mountGuideWithLifecycleBridge();
-      await expectMoveInvitation();
+      const invitation = await expectMoveInvitation();
+      const staleMessage = toastState.renderMessage(MOVE_INVITATION_TOAST_ID);
       // A sign-out retires only the account it names; `setSignedOut` names
       // the profile's account.
       act(() => {
         useAuthStore.getState().setSignedOut();
       });
       await waitFor(() =>
-        expect(toastState.dismiss).toHaveBeenCalledWith(
-          MOVE_INVITATION_TOAST_ID,
-        ),
+        expect(toastState.dismiss).toHaveBeenCalledWith(invitation.id),
       );
       view.unmount();
 
@@ -938,6 +1033,7 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
       toastState.reset();
       toastState.mockClear();
       computerWithStatus(environmentStatusFixture({}));
+      signInAs("user-b", "bob@example.test");
       mountGuide();
 
       await waitFor(() =>
@@ -946,6 +1042,15 @@ describe("FirstTaskLandingGuide getting-started toast", () => {
           expect.anything(),
         ),
       );
+      act(() => {
+        fireEvent.click(
+          within(staleMessage).getByRole("button", {
+            name: "Move to Personal",
+          }),
+        );
+      });
+      expect(useOnePlanMoveStore.getState().request).toBeNull();
+      expect(useOnboardingStore.getState().moveInvitationAnswered).toBe(false);
     });
   });
 });

@@ -1,20 +1,9 @@
-import {
-  lazy,
-  Suspense,
-  useEffect,
-  useSyncExternalStore,
-  type ComponentProps,
-  type RefObject,
-} from "react";
+import { lazy, Suspense, useEffect, type RefObject } from "react";
 import { toast } from "sonner";
 import {
-  captureOnboardingReminderIdentity,
-  markMoveInvitationAnswered,
-  markMoveInvitationShown,
-  moveInvitationIsOutstanding,
+  publishOnboardingToast,
+  useMoveInvitationPublication,
   useMoveInvitationIsOutstanding,
-  MOVE_INVITATION_TOAST_ID,
-  ONBOARDING_REMINDER_TOAST_ID,
 } from "@/lib/toast/onboarding-reminder-toast";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
@@ -29,12 +18,12 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useSessionImportRunStore } from "@/stores/session-import/session-import-run-store";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import { useThisComputer } from "@/components/settings/move/this-computer";
-import { useMoveInvitation } from "@/components/settings/move/use-move-invitation";
-import { GETTING_STARTED } from "@/components/settings/panels/getting-started-settings.definitions";
+import { useThisComputersMove } from "@/components/settings/move/use-this-computers-move";
 import {
-  openDialogSurfaces,
-  subscribeDialogSurfaces,
-} from "@/components/ui/dialog-surfaces";
+  useMoveInvitation,
+  useMoveInvitationForMove,
+} from "@/components/settings/move/use-move-invitation";
+import { GETTING_STARTED } from "@/components/settings/panels/getting-started-settings.definitions";
 import { useHostCapabilityProbe } from "@/hooks/host/use-host-capability-probe";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostSupportsMethod } from "@/hooks/host/use-host-supports-method";
@@ -117,17 +106,10 @@ export function FirstTaskChatGuide(props: {
   );
 }
 
-/** Keep the same offer behind a dialog. Dismissing it would count as ×. */
-function MoveOffer(props: ComponentProps<typeof OfferToastContent>) {
-  const behind = useSyncExternalStore(
-    subscribeDialogSurfaces,
-    () => openDialogSurfaces().length > 0,
-  );
-  return (
-    <div data-offer-behind={behind}>
-      <OfferToastContent {...props} />
-    </div>
-  );
+function useGuideOpen(): boolean {
+  const guide = useFirstTaskGuideStore((state) => state.status === "active");
+  const tour = useOnboardingTourOpenStore((state) => state.open);
+  return guide || tour;
 }
 
 export function MoveInvitationToastController() {
@@ -135,19 +117,15 @@ export function MoveInvitationToastController() {
   const eligible = useOnboardingStore(
     (state) => state.completedAt !== null && !state.moveInvitationAnswered,
   );
-  const guideActive = useFirstTaskGuideStore(
-    (state) => state.status === "active",
-  );
-  const tourOpen = useOnboardingTourOpenStore((state) => state.open);
-  if (userId === null || !eligible || guideActive || tourOpen || isMobileApp())
-    return null;
-  return <MoveInvitationToast key={userId} />;
+  if (userId === null || !eligible || isMobileApp()) return null;
+  return <MoveInvitationToast key={userId} userId={userId} />;
 }
 
-function MoveInvitationToast() {
+function MoveInvitationToast({ userId }: { readonly userId: string }) {
   const computer = useThisComputer();
   const { hostId, client } = computer;
-  const invitation = useMoveInvitation(computer, true);
+  const move = useThisComputersMove(computer, true);
+  const invitation = useMoveInvitationForMove(computer, move);
   const { canExecute } = useReactiveHostReadiness(client);
   const supported = useHostSupportsMethod(hostId, "environment.status");
   const entry = useHostDirectoryEntry(hostId);
@@ -161,36 +139,39 @@ function MoveInvitationToast() {
 
   // A restart retains the local id. Keep an existing offer through the gap,
   // but wait for this computer's answer before putting up a new one.
-  const outstanding = useMoveInvitationIsOutstanding();
-  const show =
-    !canExecute || !supported || invitation === "pending"
-      ? outstanding
-      : invitation === "asked";
+  const publication = useMoveInvitationPublication();
+  const guideOpen = useGuideOpen();
+  const sameComputer =
+    publication?.userId === userId && publication.hostId === hostId;
+  const waiting = !canExecute || !supported || invitation === "pending";
+  // The registry can establish team ownership even while the host is down.
+  const withdrawn = move === "team" || move === "moving" || move === "moved";
+  const show = waiting
+    ? sameComputer && !withdrawn
+    : invitation === "asked" && (!guideOpen || sameComputer);
   const dismiss = useOnboardingStore((state) => state.dismissSetupReminder);
   const answerInvitation = useOnboardingStore(
     (state) => state.answerMoveInvitation,
   );
   useEffect(() => {
     if (!show || hostId === null) return;
-    let mounted = true;
-    markMoveInvitationShown();
-    const identityIsCurrent = captureOnboardingReminderIdentity();
-    const answer = (): void => {
-      if (!moveInvitationIsOutstanding()) return;
-      markMoveInvitationAnswered();
+    const card = publishOnboardingToast("invitation", userId, hostId);
+    const answer = (): boolean => {
+      if (!card.current()) return false;
+      card.retire();
       answerInvitation();
       dismiss();
+      return true;
     };
     toast(
-      <MoveOffer
-        toastId={MOVE_INVITATION_TOAST_ID}
+      <OfferToastContent
+        toastId={card.id}
         eyebrow={null}
         title={GETTING_STARTED.definitions.move.label}
         description={GETTING_STARTED.definitions.move.description ?? ""}
         actionLabel="Move to Personal"
         onAction={() => {
-          if (!mounted || !identityIsCurrent()) return;
-          answer();
+          if (!answer()) return;
           openMoveDialog({
             hostId,
             from: "local",
@@ -198,34 +179,27 @@ function MoveInvitationToast() {
           });
         }}
         onLater={() => {
-          if (!mounted || !identityIsCurrent()) return;
-          answer();
+          if (!answer()) return;
           toast("You can move it later in Settings › Getting started.", {
             id: MOVE_WAITS_TOAST_ID,
           });
         }}
       />,
       {
-        id: MOVE_INVITATION_TOAST_ID,
+        id: card.id,
         description: null,
         duration: Infinity,
         cancel: null,
-        onDismiss: () => {
-          if (mounted && identityIsCurrent()) answer();
-        },
+        onDismiss: answer,
       },
     );
-    return () => {
-      // Sonner calls onDismiss for programmatic removal as well.
-      mounted = false;
-      markMoveInvitationAnswered();
-      toast.dismiss(MOVE_INVITATION_TOAST_ID);
-    };
-  }, [answerInvitation, dismiss, hostId, show]);
+    return card.retire;
+  }, [answerInvitation, dismiss, hostId, show, userId]);
   return null;
 }
 
 function GettingStartedToast() {
+  const userId = useAuthStore(signedInUserId);
   const computer = useThisComputer();
   const completedAt = useOnboardingStore((state) => state.completedAt);
   const invitation = useMoveInvitation(computer, completedAt !== null);
@@ -245,36 +219,36 @@ function GettingStartedToast() {
     if (completedAt === null || dismissed) return;
     if (remaining === 0) return;
     if (invitation !== "not_asked" || outstanding) return;
-    let mounted = true;
-    const id = ONBOARDING_REMINDER_TOAST_ID;
-    const identityIsCurrent = captureOnboardingReminderIdentity();
+    const card = publishOnboardingToast("reminder", userId, computer.hostId);
     toast("Getting started", {
-      id,
-      // `text-pretty` rather than the default: on a phone this line wraps, and
-      // the old sentence left "Getting started." alone on a second line with a
-      // ›-separated path the user cannot tap. Shorter copy, and the wrap is
-      // balanced where it does happen.
+      id: card.id,
       description: (
         <span className="text-pretty">Your setup steps are in Settings.</span>
       ),
       duration: startToastDuration(),
       closeButton: true,
       onDismiss: () => {
-        if (mounted && identityIsCurrent()) dismiss();
+        if (card.current()) dismiss();
       },
       action: {
         label: "Open",
         onClick: () => {
-          if (!identityIsCurrent()) return;
+          if (!card.current()) return;
           dismiss();
           navigateToSettingsSection("getting-started");
         },
       },
     });
-    return () => {
-      mounted = false;
-      toast.dismiss(id);
-    };
-  }, [completedAt, remaining, dismissed, dismiss, invitation, outstanding]);
+    return card.retire;
+  }, [
+    completedAt,
+    remaining,
+    dismissed,
+    dismiss,
+    invitation,
+    outstanding,
+    userId,
+    computer.hostId,
+  ]);
   return null;
 }
