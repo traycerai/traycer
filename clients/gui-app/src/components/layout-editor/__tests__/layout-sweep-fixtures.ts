@@ -23,6 +23,8 @@ import {
 import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { __setAgentActivityStateForTests } from "@/stores/agent-activity-store";
 import { useSideTabStripStore } from "@/stores/layout/side-tab-strip-store";
+import { normalizeArrangement } from "@/lib/layout/arrangement-persist";
+import { resolvePersistedOverrides } from "@/lib/layout/layout-values-persist";
 import {
   DEFAULT_LAYOUT_SNAPSHOT,
   getLayoutSnapshot,
@@ -186,13 +188,25 @@ export const harnessMessengerFactory: MessengerFactory<HostRpcRegistry> = ({
  * readings in the tab strip's bar (the fixture's `readings=both`), so the
  * header draws them and the status bar holds none.
  */
+const SHIPPED_OVERRIDES = resolvePersistedOverrides({
+  resourceMonitor: {
+    cpu: true,
+    memory: true,
+    processes: false,
+    ramShare: true,
+    // Rows ship off; the sweep needs their readings drawn to see these change.
+    agentRows: true,
+  },
+});
+
 const BASE_SNAPSHOT: LayoutSnapshot = {
   ...DEFAULT_LAYOUT_SNAPSHOT,
-  arrangement: {
+  overrides: SHIPPED_OVERRIDES,
+  arrangement: normalizeArrangement({
     ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
     usageHost: "header",
     resourceHost: "header",
-  },
+  }),
 };
 
 /**
@@ -202,16 +216,21 @@ const BASE_SNAPSHOT: LayoutSnapshot = {
  * the delta and the arrangement all return.
  */
 export function resetToShippedLayout(): void {
-  useLayoutStore.getState().replaceAll(BASE_SNAPSHOT);
-  useLayoutStore.getState().setRegionValues("resourceMonitor", {
-    cpu: true,
-    memory: true,
-    processes: false,
-    ramShare: true,
-    // Rows ship off; the sweep needs their readings drawn to see these change.
-    agentRows: true,
-  });
-  useSideTabStripStore.getState().setCollapsed(false);
+  const current = useLayoutStore.getState();
+  if (
+    current.basePreset !== BASE_SNAPSHOT.basePreset ||
+    current.overrides !== BASE_SNAPSHOT.overrides ||
+    current.arrangement !== BASE_SNAPSHOT.arrangement
+  ) {
+    useLayoutStore.setState({
+      basePreset: BASE_SNAPSHOT.basePreset,
+      overrides: BASE_SNAPSHOT.overrides,
+      arrangement: BASE_SNAPSHOT.arrangement,
+    });
+  }
+  if (useSideTabStripStore.getState().collapsed) {
+    useSideTabStripStore.getState().setCollapsed(false);
+  }
 }
 
 // ── Time and motion ─────────────────────────────────────────────────────────
@@ -467,15 +486,15 @@ export interface SweepMount {
   readonly signature: () => string;
   /** The app column's HTML with nothing normalised. */
   readonly rawHtml: () => string;
-  /** Runs `write` inside `act` and lets what it wrote land. */
-  readonly apply: (write: () => void) => Promise<void>;
+  /** Runs `write` inside `act` and lets what it wrote land, returning the settled signature. */
+  readonly apply: (write: () => void) => Promise<string>;
   /**
    * `write` inside `act` and one macrotask, without reading the column: for a
    * warm-up pass, which only needs every render a write causes to have run.
    */
   readonly poke: (write: () => void) => Promise<void>;
   /** Lets pending renders, queries and effects land, until the HTML holds still. */
-  readonly settle: () => Promise<void>;
+  readonly settle: (knownPrevious: string | null) => Promise<string>;
   readonly unmount: () => void;
 }
 

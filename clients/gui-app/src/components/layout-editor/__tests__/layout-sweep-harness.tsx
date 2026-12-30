@@ -1,10 +1,4 @@
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  type RenderResult,
-} from "@testing-library/react";
+import { act, render, screen, type RenderResult } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import {
   createMemoryHistory,
@@ -23,6 +17,7 @@ import {
   useLayoutStore,
 } from "@/stores/layout/layout-store";
 import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance-settings-panel";
+import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 import {
   HARNESS_LOCAL_HOST,
@@ -109,6 +104,9 @@ async function mountSweepTree(
   );
   useLayoutEditorStore.getState().endSession();
   resetToShippedLayout();
+  if (windowKind === "panel") {
+    useAppearancePageStore.getState().setSection("presets");
+  }
   seedTabs(windowKind !== "epic");
   if (windowKind === "epic") seedEpicCanvas();
 
@@ -155,11 +153,7 @@ async function mountSweepTree(
   await sweepAct(async () => {
     await router.load();
   });
-  if (windowKind === "panel") {
-    fireEvent.mouseDown(screen.getByRole("tab", { name: "Layout" }));
-  }
   const container = view.container;
-  // Only Layout's controls are the panel's to list: Look's stay mounted beside.
   const layoutTab =
     windowKind === "panel"
       ? screen.getByRole("tabpanel", { name: "Layout" })
@@ -173,7 +167,7 @@ async function mountSweepTree(
       act(() => {
         write();
       });
-      await mount.settle();
+      return mount.settle(null);
     },
     poke: async (write) => {
       act(() => {
@@ -181,23 +175,24 @@ async function mountSweepTree(
       });
       await tick();
     },
-    settle: async () => {
+    settle: async (knownPrevious: string | null) => {
       if (windowKind === "panel") {
         // The panel is only ever LISTED and operated, never compared, and its
         // HTML is the whole page, so reading it twice per settle is most of
         // the cost of walking it. Two macrotasks let what a write queued land.
         await tick();
         await tick();
-        return;
+        return "";
       }
       // Two reads a macrotask apart that agree: nothing is mid-render.
-      let previous = mount.signature();
+      let previous = knownPrevious ?? mount.signature();
       for (let attempt = 0; attempt < 40; attempt += 1) {
         await tick();
         const next = mount.signature();
-        if (next === previous) return;
+        if (next === previous) return next;
         previous = next;
       }
+      return previous;
     },
     unmount: () => {
       view.unmount();
@@ -206,7 +201,7 @@ async function mountSweepTree(
       __resetAgentActivityStoreForTests();
     },
   };
-  await mount.settle();
+  await mount.settle(null);
   return mount;
 }
 

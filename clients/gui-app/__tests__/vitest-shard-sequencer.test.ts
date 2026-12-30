@@ -113,6 +113,41 @@ describe("VitestShardSequencer", () => {
     );
   });
 
+  it("gives a shard with a heavy top fewer light files while assigning every file once", async () => {
+    const { vitest, alpha } = requireVitest();
+    const lightFiles = Array.from(
+      { length: 20 },
+      (_, index) => `comp-light-${String(index)}.test.ts`,
+    );
+    const specs = ["comp-heavy.test.tsx", ...lightFiles].map((file) =>
+      makeSpec(alpha, file, ""),
+    );
+    const timings: FileTimings = { "comp-heavy.test.tsx": 10 };
+
+    vitest.config.shard = { index: 1, count: 2 };
+    const heavyTopShard = await new TestableShardSequencer(
+      vitest,
+      timings,
+    ).shard(specs);
+    vitest.config.shard = { index: 2, count: 2 };
+    const lightOnlyShard = await new TestableShardSequencer(
+      vitest,
+      timings,
+    ).shard(specs);
+
+    const assigned = [...heavyTopShard, ...lightOnlyShard].map(
+      (spec) => spec.moduleId,
+    );
+    expect(assigned).toHaveLength(specs.length);
+    expect(new Set(assigned)).toEqual(
+      new Set(specs.map((spec) => spec.moduleId)),
+    );
+    expect(heavyTopShard.map((spec) => spec.moduleId)).toContain(
+      join(rootDir, "comp-heavy.test.tsx"),
+    );
+    expect(heavyTopShard.length - 1).toBeLessThan(lightOnlyShard.length);
+  });
+
   it("spreads heavy files longest-first across shards that would collide under path hashing", async () => {
     const { vitest, alpha } = requireVitest();
     const candidates = Array.from(
