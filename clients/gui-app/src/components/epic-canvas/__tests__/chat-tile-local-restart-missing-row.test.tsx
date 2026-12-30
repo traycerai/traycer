@@ -7,6 +7,7 @@ import {
   ADMITTED_SAVED_CREATOR_ACCESS,
   mountPersonalLocalChat,
   openStream,
+  putInComposer,
   streams,
   type ChatSourceFixture,
 } from "./chat-tile-evicted-send-support";
@@ -32,6 +33,11 @@ it.each(["pool ready, no qualified copy", "pool disabled"] as const)(
     const { authority } = await mountPersonalLocalChat(PERSONAL_CHAT, pool);
     const stream = streams[0];
     const editor = screen.getByTestId("composer-editor");
+    putInComposer("Keep this draft during the restart");
+    await settleLegendList();
+    const sendDisabled = () =>
+      screen.getByRole("button", { name: "Send" }).hasAttribute("disabled");
+    expect(sendDisabled()).toBe(false);
     expect(screen.getByText("An earlier message")).toBeTruthy();
 
     // The directory loses its only row first while selection still knows the
@@ -58,6 +64,7 @@ it.each(["pool ready, no qualified copy", "pool disabled"] as const)(
     expect(screen.getByTestId("composer-editor")).toBe(editor);
     expect(screen.getByText("An earlier message")).toBeTruthy();
     expect(screen.getByText(/is offline — sending is paused/)).toBeTruthy();
+    expect(sendDisabled()).toBe(true);
     expect(screen.queryByText(/Waiting for the host to start/)).toBeNull();
     expect(
       screen.queryByText(/Couldn't load this task from the host/),
@@ -96,5 +103,6 @@ it.each(["pool ready, no qualified copy", "pool disabled"] as const)(
     expect(screen.getByTestId("composer-editor")).toBe(editor);
     expect(screen.getByText("An earlier message")).toBeTruthy();
     expect(screen.queryByTestId("chat-composer-offline")).toBeNull();
+    expect(sendDisabled()).toBe(false);
   },
 );
