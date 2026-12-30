@@ -3,7 +3,7 @@ title: "Worktrees"
 description: "See every worktree on a host, delete old ones, choose whether agents may create them, and turn on automatic cleanup."
 ---
 
-**Settings › Worktrees** lists every worktree Traycer created on a host, including ones whose Task was deleted. If you have several hosts, pick one at the top of the page. The host must be online.
+**Settings › Worktrees** lists every worktree Traycer created on a host, including ones whose Task was deleted. If you have several hosts, pick one at the top of the page. The host must be online. On a team's hosts, Viewers can see the list but not delete worktrees or change settings.
 
 To clean up one Task, use [Sweep](/concepts/sweep). For what worktrees are, see [Worktrees](/concepts/worktrees).
 
@@ -14,7 +14,7 @@ To clean up one Task, use [Sweep](/concepts/sweep). For what worktrees are, see 
     Search by repository, branch, path, PR or Task. Filter by status, or by **Last active** to show only worktrees idle for a number of days.
   </Step>
   <Step title="Select them">
-    Check rows, or click **Select all**. It selects the visible worktrees, except those **In use**.
+    Check rows, or click **Select all**. It selects the worktrees you can see, except those **In use**. Worktrees in a collapsed repository aren't selected.
   </Step>
   <Step title="Delete">
     Click **Delete N worktrees** and read the confirmation. It says when uncommitted changes or unpushed commits are at stake.
@@ -32,7 +32,7 @@ Each row shows the branch, its pull requests, when it was last active, and the T
 | Status | Meaning |
 |---|---|
 | **Landed** | The work is merged: a merged PR matches the current commit, or the commits are in the default branch. |
-| **At base commit** | Nothing was committed or changed since the worktree was created. |
+| **At base commit** | Clean, with no commits made here, and its current commit is in the default branch. |
 | **Unreferenced** | Clean, fully pushed, and no Task or agent uses it. |
 | **Review** | Not proven safe to delete, for example because of uncommitted changes or unmerged commits. |
 | **In use** | An agent, or a command it started, is working in it. |
@@ -48,7 +48,7 @@ Agents can create worktrees themselves, for example when a bot splits work acros
 | Setting | What happens |
 |---|---|
 | **Allow** (default) | The agent creates the worktree. |
-| **Ask first** | You are asked first, in that agent's conversation. |
+| **Ask first** | You are asked first, in that agent's conversation. An agent running in a terminal can't ask, so it is refused. |
 | **Never** | Agents keep working in the folder they were given. |
 
 The setting applies to agents running on the selected host, from their next request. Worktrees you create yourself aren't affected.
@@ -64,6 +64,8 @@ The setting applies to agents running on the selected host, from their next requ
 - **Recover** (default): if a worktree is gone, the agent works in its repository folder. Other missing folders are removed from the agent's folders.
 - **Stop:** the agent doesn't run until you fix the folder.
 
+**Recover** works on macOS and Linux hosts, and only when Traycer is sure the folder was deleted. On Windows, or when the folder is on a drive that isn't connected, the agent stops until you fix the folder.
+
 ## Automatic cleanup
 
 Automatic cleanup deletes inactive worktrees on a host without asking. It is off by default, and each host has its own setting.
@@ -71,13 +73,15 @@ Automatic cleanup deletes inactive worktrees on a host without asking. It is off
 1. Click **Cleanup off** and turn on **Automatic cleanup**.
 2. Under **Inactive for**, choose how many days, from 1 to 365. The default is 30.
 
-By default it deletes only worktrees that are **Landed**, **At base commit** or **Unreferenced**. It never deletes one that is in use, open in a terminal, or orphaned.
+By default it deletes only worktrees that are **Landed**, **At base commit** or **Unreferenced**. An **Unreferenced** worktree is deleted only if the host confirms that its branch has no pull request, or that a merged one matches the current commit. The check needs the GitHub CLI (`gh`), signed in on that host.
 
-Two switches let it delete more. Both are off by default:
+It never deletes a worktree that is in use, open in a Traycer terminal, orphaned, or locked with `git worktree lock`. A terminal outside Traycer doesn't protect a worktree.
+
+Two switches let it delete more. Both are off by default, and the second appears once the first is on:
 
 | Switch | What it adds |
 |---|---|
-| **Include worktrees not proven landed** | Worktrees with unmerged or unpushed commits. Their branches and commits stay in the repository. |
+| **Include worktrees not proven landed** | Worktrees with unmerged or unpushed commits, or a pull request that isn't merged. Their branches and commits stay in the repository. |
 | **Even if work is lost** | Worktrees with uncommitted changes, a detached HEAD, or commits that exist only in a submodule. That work is deleted. |
 
 <Warning>
@@ -88,6 +92,6 @@ The host checks about once a day while it is running. You don't need the app ope
 
 ### Cleanup history
 
-Click **Cleanup**, then **History**, to see what each automatic run removed. **No longer eligible** means a worktree was kept because it changed or came into use. **Unconfirmed** means the host stopped before the result was recorded, so check that worktree yourself.
+While cleanup is on, its button shows the number of days, such as **Cleanup · On · 30d**. Click it, then **History**, to see what each automatic run removed. **No longer eligible** means a worktree was kept because it changed or came into use. **Unconfirmed** means the host stopped before the result was recorded, so check that worktree yourself.
 
 History keeps up to 200 runs from the last 90 days. Worktrees you deleted yourself aren't listed.

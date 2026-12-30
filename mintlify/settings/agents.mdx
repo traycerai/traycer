@@ -17,9 +17,11 @@ The [environment you pick](/settings#environments) decides whose guide you edit:
 | **A team** | Agents on every host running the team. |
 | **A local computer** | Agents on that computer. |
 
-For Personal or a team, click **Save** when you are done. For a local computer, the guide saves as you type.
+If there is no guide yet, click **Write one** when it appears. If the page has a **Save** button, click it when you are done. It does for a team, and for Personal when this computer doesn't run Personal. Otherwise the guide saves as you type.
 
-**Reset to default** replaces the guide with the default one. Your changes are lost.
+In a team, only editors and admins can change the guide.
+
+**Reset to default** asks you to confirm, then replaces the guide with the default one. Your changes are lost.
 
 ## Repository guides
 
@@ -29,8 +31,12 @@ To add instructions for one repository, create this file in it:
 <workspace>/.traycer/agent-selection-guide.md
 ```
 
-It adds to the global guide rather than replacing it.
+It adds to the global guide rather than replacing it. If an agent has several workspace folders, the guide in each one counts.
 
-## What it doesn't cover
+## Avatar sheets
+
+For a team, and for Personal when this computer doesn't run Personal, the page also lists **Avatar sheets**: the images your bots' avatars come from. Sheets appear here once you add one from a Task. **Remove** deletes a sheet, and bots using it go back to the default icon.
+
+## What the guide doesn't cover
 
 Subagents that a coding agent starts on its own follow that coding agent's configuration. For the agents a bot starts, see [Threads and workers](/bots/threads-and-workers).

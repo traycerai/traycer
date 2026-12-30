@@ -14,7 +14,7 @@ The [environment you pick](/sandboxes-and-cloud/environments) decides whose sett
 | **A team** | Every host running the team. Viewers can look but not change anything. |
 | **A Local computer** | That computer only. |
 
-In Personal or a team, use **Choose host** to change one host. A setting that differs there shows **Overridden here**; **Use default** goes back to the shared value.
+In Personal or a team, use **Choose host** to change one host. A setting that differs there shows **This host only**. To go back to the shared value, click the button that starts with **Use**, such as **Use Personal's**.
 
 ## Turn a provider on or off
 
@@ -22,14 +22,14 @@ Pick a provider on the left, then use the switch in its header. Only providers t
 
 - Claude Code, Codex and Antigravity start on.
 - Traycer may turn on another provider when the host starts and finds a working sign-in for it. It doesn't change a provider you have already switched on or off.
-- **Traycer Inference** uses Traycer credits, so only you can turn it on.
+- Traycer Inference uses Traycer credits, so on a computer only you can turn it on. A new sandbox can start with it on. In this list it is called **Traycer**.
 - At least one provider must stay on.
 
 If a provider's saved settings can't be read, a warning offers to reset them. Only that provider is reset, and Traycer keeps a copy of the old file. Enter its key and custom settings again afterwards.
 
 ## Provider tabs
 
-You see only the tabs a provider supports.
+The tabs depend on the provider and the environment.
 
 | Tab | What it holds |
 | --- | --- |
@@ -39,14 +39,25 @@ You see only the tabs a provider supports.
 | **Env** | [Environment variables](#environment-variables) for this provider. |
 | **Permissions** | Who reviews this provider's commands in Auto. See [Permissions](/settings/permissions). |
 | **Model Providers** | OpenCode only: the [model providers](#model-providers) it can reach. |
-| **MCP** | [MCP servers and connectors](/settings/providers/mcp-servers) for this provider. |
-| **Plugins** | [Plugins](#plugins) installed in this provider. |
+| **MCP** | Local computer only: this provider's [MCP servers](/settings/providers/mcp-servers). |
+| **Plugins** | [Plugins](#plugins) installed in this provider. In Personal or a team, choose a host first. |
+
+After **Choose host**, you also get **Local sign-in**, the login that host's own terminal uses, and [**Connectors**](/settings/providers/mcp-servers#personal-and-teams).
 
 Skills have their own page: see [Skills](/bots/skills).
 
+## Who can use your keys and accounts
+
+Keys and accounts you add in Personal or a team are shared, and stored encrypted in Traycer's cloud. Before you add one:
+
+- **On computers:** every computer running the environment receives the key. Tools and agents there can read it.
+- **In a team:** everyone, including Viewers, can run agents that use the team's keys and accounts. The usage counts against that account.
+
+To keep a key or account on one computer, add it with **A Local computer** picked. A **Local sign-in** also stays on its computer.
+
 ## API keys
 
-On the **Account** tab, paste a key and click **Save**. The status reads **Not set**, **Key set**, or **From a shell variable** when Traycer found the key in your shell. A saved key is used instead of the one in your shell. **Clear** removes it.
+On the **Account** tab, paste a key and save it. The status reads **Not set** or **Key set**. On a Local computer it can also read **From a shell variable**, when Traycer found the key in your shell. A saved key is used instead of the one in your shell. **Clear** removes it.
 
 | Provider | Shell variable |
 | --- | --- |
@@ -56,30 +67,33 @@ On the **Account** tab, paste a key and click **Save**. The status reads **Not s
 | OpenRouter | `OPENROUTER_API_KEY` |
 | Hugging Face | `HF_TOKEN` |
 | Amp | `AMP_API_KEY` |
+| Antigravity | `GEMINI_API_KEY` |
 
 ## Managed profiles
 
-Claude Code, Codex, Grok, Antigravity and Kiro can hold more than one account. The login you use in a terminal is the **local sign-in**. A managed profile is an extra account next to it.
+Claude Code, Codex, Grok, Antigravity and Kiro can hold more than one account. The login you use in a terminal is the **local sign-in**. A managed profile is an extra account next to it. In Personal or a team, it is [shared](#who-can-use-your-keys-and-accounts).
+
+Add a Kiro account on a Local computer with macOS or Linux, after choosing Kiro CLI 3 under **CLI & Args**. It stays on that computer.
 
 1. Open the provider's **Profiles & Limits** tab (**Profiles** for Antigravity) and click **Add a profile**.
-2. Give it a name and a color.
+2. Give it a name and a color. Kiro asks for a name only.
 3. Sign in to the account it should use. For Kiro, sign in with a device code or save an API key.
 
-Each profile has its own switch. **Edit profile** changes its name, color or account. Choose a profile for a chat in the composer's model picker, which lists them once there are two or more.
+Each profile has its own switch. **Edit profile** changes its name, color or account, and removes the profile. Where it appears, **Open from terminal** there gives you a command that starts the coding agent with that profile. Choose a profile for a chat in the composer's model picker.
 
 Managed profiles keep their sign-in separate. What else they share with the local sign-in depends on the provider:
 
 | Provider | Shared with the local sign-in |
 | --- | --- |
-| Claude Code | Session history, `settings.json`, `CLAUDE.md`, agents, commands and hooks. Skills and plugins too, if you check **Use terminal skills and plugins**. |
+| Claude Code | Session history, `settings.json`, `CLAUDE.md`, agents, commands, hooks and rules. Skills and plugins too, if you leave **Use terminal skills and plugins** checked. |
 | Codex | Sessions, history and skills. Each profile has its own `config.toml`. |
-| Grok | Nothing. |
+| Grok, Antigravity and Kiro | Nothing. |
 
 ## Sign in again
 
 When a provider is signed out, a banner above the composer lets you sign in with your browser, a terminal, or a key, depending on the provider. If your browser shows a code instead of returning to Traycer, paste it into the banner. **Check sign-in status** checks again after you sign in somewhere else.
 
-If a managed profile is signed out, you can also choose **Continue with local sign-in**.
+If a managed profile is signed out and your local sign-in works, you can also choose **Continue with local sign-in**.
 
 ## CLI binary
 
@@ -87,7 +101,7 @@ On **CLI & Args**, choose which binary Traycer runs: the version Traycer manages
 
 Open the managed version's menu to **Download**, **Use** or **Delete** a version. **Use** pins that version, and **Latest** follows new ones again. You can also check for updates and turn automatic downloads on or off.
 
-Traycer doesn't manage Hermes Agent or Command Code. Install those yourself, then pick the detected copy or add its path.
+Traycer doesn't manage Hermes Agent, Command Code or Cursor. Install Hermes Agent and Command Code yourself, then pick the detected copy or add its path. Cursor needs no CLI to chat.
 
 ### OpenCode versions
 
@@ -104,24 +118,28 @@ Which options you see depends on the provider.
 | Option | What it does |
 | --- | --- |
 | **Allow native subagents** | On by default. When off, the agent hands work to [Traycer agents](/bots/threads-and-workers) instead of its own subagents. Some providers only receive this as an instruction. |
-| **Use this provider's memories** | When off, agents neither use nor save the provider's automatic memories. |
+| **Use this provider's memories** | Claude Code and Codex. On by default. When off, agents neither use nor save the provider's automatic memories. |
+| **Use memories in agents started by another agent** | Claude Code. Lets those agents use memories too, while the option above is on. In Personal or a team it reads **Also in agents started by another agent**. |
 | **Allow Claude artifacts** | Claude Code. When off, agents make Traycer artifacts only. |
-| **Use a shorter skill list in agents started by another agent** | Shows those agents fewer skill descriptions. |
-| **Session name template** | Claude Code. Names new Terminal sessions. |
-| **Model list timeout** | How long to wait for the provider's models. The default is 60 seconds. Raise it on a slow computer. |
+| **Use a shorter skill list in agents started by another agent** | Claude Code. Shows those agents fewer skill descriptions and turns off Slack and document skills. On a Local computer it reads **Use a shorter skill list**. |
+| **Model list timeout** | How long to wait for the provider's models. The default is 60 seconds, and you can choose up to 180. Raise it on a slow computer. On a Local computer it applies to every provider, unless you turn off **Same for all providers**. |
 
 ## Environment variables
 
-The **Env** tab sets variables for one provider. **Set** gives a value; **Unset** hides one inherited from your shell. For Cursor, they reach setup commands but not agent turns.
+The **Env** tab sets variables for one provider. **Set** gives a value; **Unset** hides one inherited from your shell. In Personal or a team, you can set a value for one operating system. For Cursor, they reach the connectors Traycer runs for it, but not the agent itself.
 
 For variables every provider gets, see [Variables & shells](/settings/shell).
 
 ## Model providers
 
-OpenCode reaches models through other providers. On its **Model Providers** tab, connect one by signing in or with an API key, or disconnect it. **Add custom provider** adds an OpenAI-compatible endpoint. **Manage Go** opens your OpenCode Go account.
+OpenCode reaches models through other providers. On its **Model Providers** tab, connect one by signing in or with an API key, or disconnect it. On a Local computer, **Custom provider** adds an OpenAI-compatible endpoint.
+
+Your OpenCode Go limits are on **Profiles & Limits**, where **Manage Go** opens your account.
 
 ## Plugins
 
-Click **Add from source**, enter an npm package, path, git URL or `plugin@marketplace`, and click **Install**. Use the picker at the top to choose every folder on the host or one project.
+On a Local computer, click **Add from source**, enter an npm package, path, git URL or `plugin@marketplace`, and click **Install**. If there is a picker at the top, use it to choose every folder on the computer or one project.
+
+In Personal or a team, click **Choose host**, pick a host and open its **Plugins** tab. **Add plugin** adds one for that host.
 
 Traycer tells you after a change whether open agents pick it up with their next message or need a restart.

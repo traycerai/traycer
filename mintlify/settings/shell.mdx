@@ -1,9 +1,9 @@
 ---
 title: "Variables & shells"
-description: "Set the variables your agents start with and the shell they run in, for an environment, one of its hosts, or a local computer."
+description: "Set the variables your agents start with and the shell Traycer uses, for an environment, one of its hosts, or a local computer."
 ---
 
-**Variables & shells** sets the plain variables your agents get and the shell they run in. The [environment you pick](/settings#environments) decides who gets them: every host running Personal or the team, or one local computer.
+**Variables & shells** sets the plain variables your agents get, and the shell Traycer uses for terminals and [to read your environment](#what-the-shell-affects). The [environment you pick](/settings#environments) decides who gets them: every host running Personal or the team, or one local computer.
 
 For values that should stay hidden, use [Secrets](/sandboxes-and-cloud/environments#secrets). Variables for one coding agent are in [Providers](/settings/providers#environment-variables) and take precedence for that agent.
 
@@ -14,23 +14,25 @@ Pick **All operating systems**, or **Linux**, **macOS** or **Windows**. A value 
 - **Variables.** Click **Add a variable**, enter a name, and choose **Set** with a value, or **Unset** to hide a variable agents would otherwise inherit.
 - **Shell.** Enter the shell's path and startup flags, then save.
 
-To change one host only, click **Choose host**.
+To change one host only, click **Choose host**. There you can set variables and the shell's path, but not its flags.
+
+New terminals and newly started agents get the changes. You don't need to restart a host.
 
 ## On a Local computer
 
 ### Shell
 
-**Shell program** picks the shell new terminals start with. **System default** is your login shell. To use another program, enter its path under **Add a shell**. After installing a shell, click **Re-detect shells**.
+**Shell program** picks the shell new terminals start with. **System default** is your login shell on macOS and Linux, and usually cmd on Windows. To use another program, enter its path under **Add a shell**. After installing a shell, click **Re-detect shells**.
 
-**Startup flags** are passed each time a terminal opens. Common shells such as zsh and bash default to `-i -l`, which loads your full shell profile. **Restore default flags** puts them back.
+**Startup flags** are passed each time a terminal opens. On macOS and Linux, common shells such as zsh and bash default to `-i -l`, which loads your full shell profile. **Restore default flags** puts them back.
 
 New terminals pick up changes immediately.
 
 ### Variables
 
-Click **Add a variable** and choose **Set** or **Unset**. Everything the host launches gets them, including agents. Restart the host to apply changes.
+Click **Add a variable** and choose **Set** or **Unset**. Everything the host launches gets them, including agents. New agents can pick up a change right away. Restart the host so that new terminals get it too.
 
-Values are used exactly as written, including spaces.
+Names can use letters, numbers and underscores, and can't start with a number. Values are used exactly as written, including spaces.
 
 ## What the shell affects
 
@@ -47,11 +49,13 @@ On Windows, the shell also decides what agents get:
 | **PowerShell** or **Git Bash** | The Windows environment, plus what that shell's profile sets |
 | **cmd**, **WSL** or any other program | The Windows environment only |
 
+If your tools are set up in a PowerShell profile, choose PowerShell here, because **System default** doesn't load it.
+
 ## Using WSL
 
 Picking WSL as the shell opens terminals inside WSL, but the host and agents keep running on Windows and can't see tools installed in WSL. To run agents with your WSL tools, run Traycer itself inside WSL. See [Windows via WSL](/install#windows-via-wsl).
 
-If terminals won't start:
+If WSL can't start, a message appears under **Shell program**:
 
 | Message | Fix |
 |---|---|

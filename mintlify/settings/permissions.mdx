@@ -15,16 +15,18 @@ The tabs you see depend on the [environment you pick](/settings#environments):
 
 ## Modes
 
-**New conversations start in** sets the default mode for conversations you start from this app. The default is **Full access**.
+**New conversations start in** sets the mode for conversations you start from this app when there is no earlier mode to use. It is **Full access** unless you change it.
+
+Otherwise, a new bot starts in the mode you last used in the same Task on that computer, or else the one you last used there in any Task. A thread starts in its bot's mode.
 
 | Mode | Runs without asking |
 | --- | --- |
-| **Full access** | Everything, unreviewed. |
+| **Full access** | Commands and edits, with no review. [A few actions](/bots/chat#what-full-access-still-asks) still ask you. |
 | **Auto** (experimental) | Reads, searches, edits, and commands the judge approves. Risky ones still ask you. |
 
 In Auto, edits to files that decide what runs later also ask you, such as git hooks, CI workflows, `package.json`, `.vscode/tasks.json` and SSH configuration.
 
-You can change any conversation's mode from the composer. Agents created from the [CLI](/cli/commands) start in **Full access** unless you pass `--permission-mode`.
+You can change a conversation's mode in the composer. Cursor, Amp and Hermes Agent run only in **Full access**. Agents created from the [CLI](/cli/commands) start in **Full access** unless you pass `--permission-mode`. An agent in **Auto** can only create other agents in **Auto**.
 
 ## Judge
 
@@ -32,8 +34,8 @@ The judge is the model that reviews commands in Auto mode. The choice is stored 
 
 | Option | What reviews commands |
 | --- | --- |
-| **Automatic** | Traycer's recommended model, which uses Traycer credits. If it can't answer, the conversation's own provider reviews, billed to your account there. |
-| **A specific model** | Always the model you choose, billed to that provider. If it can't answer, Auto asks you. |
+| **Automatic** | Traycer's recommended model, which uses Traycer credits. If it can't answer, the conversation's own provider reviews where it can, billed to your account there. Otherwise Auto asks you. |
+| **A model you pick** | Always the model you choose, billed to that provider. If it can't answer, Auto asks you. |
 
 <Note>
   When GitHub Copilot does the reviewing, it uses about 60–350 premium requests per hour of Auto mode, on top of the conversation.
@@ -41,39 +43,83 @@ The judge is the model that reviews commands in Auto mode. The choice is stored 
 
 ### Providers with a built-in reviewer
 
-Claude Code can review its own commands with its own classifier. That is faster and free, but your [rules](#rules) don't apply to it. Choose between it and **Traycer's judge** here, or on the provider's **Permissions** tab in [Providers](/settings/providers).
+Claude Code and Antigravity can review commands with their own classifier. That is faster and free, but your [rules](#rules) don't apply to it. **Traycer's judge** is the default. To change it, open the provider's **Permissions** tab in [Providers](/settings/providers).
 
 ## Rules
 
-Rules tell the judge what to trust and what to bring to you. They add to Traycer's built-in rules and apply to your account on every host. With a team picked, this tab holds the team's **Approval policy**, which covers agents on every host running the team.
+Rules tell the judge what to trust and what to bring to you. They add to Traycer's built-in rules and apply to your account on every host except a team's.
 
 | Section | Use it for |
 | --- | --- |
 | **Trusted context** | What the judge should trust: your repos, hosts, buckets and internal services, in plain words. |
 | **Always allow** | Routine actions to approve without asking. |
 | **Ask first** | Actions to send to you, unless you asked for exactly that. |
-| **Never allow** | Security boundaries. These always come to you. You can still approve them; the judge never will. |
+| **Never allow** | Security boundaries. The judge sends these to you even if you asked for them. You can still approve them. |
 
-Click **Save rules** to apply your changes.
+Click **Save rules** to apply your changes. **Reset to default** removes your rules and keeps the built-in ones. Your rules can be up to 64 KB.
+
+<Warning>
+  Rules don't apply to an action you already allowed. If it matches an earlier **Allow in this chat** or **Always allow** on a request, it runs before the judge sees it, even if you add a rule against it later. Check [Allowed](#allowed) when you add a rule.
+</Warning>
+
+### Team policy
+
+With a team picked, this tab holds the team's **Approval policy**. It covers agents on every host running the team, in place of each member's own rules. Editors and admins can change it.
+
+The policy is one Markdown text. Put each rule under one of these headings, then click **Save**:
+
+| Heading | Same as |
+| --- | --- |
+| `## Environment` | **Trusted context** |
+| `## Allow` | **Always allow** |
+| `## Soft deny` | **Ask first** |
+| `## Hard deny` | **Never allow** |
 
 ### Allow from now on
 
-When the judge sends you something only because you didn't ask for that exact action, the approval card offers **Allow from now on…**. It opens **Rules** with a drafted **Always allow** rule. Edit it, then click **Save rules**. Nothing changes until you save.
+To let agents repeat an action in the same repository, click **Always allow** on the [request](/bots/approvals-and-questions#review-a-permission-request). It takes effect as soon as you click, and [can reach your other computers](/bots/approvals-and-questions#how-far-always-allow-reaches). You can remove it under [Allowed](#allowed).
+
+To write a rule for the judge instead, find the action under [Activity](#activity) and click **Allow from now on…**. Some requests above the message box have the same link. It opens **Rules** with a drafted **Always allow** rule. Edit it, then click **Save rules**. Nothing changes until you save. It appears only when the judge asked because you hadn't requested that exact action, and not on a team's hosts.
 
 ### Repository rules
 
-A repository can add restrictions in `<repo>/.traycer/auto-policy.md`. Only its **Ask first** and **Never allow** sections apply. A repository can't allow something your rules would send to you.
+A repository can add restrictions in `<repo>/.traycer/auto-policy.md`. Write them under these two headings:
+
+```markdown .traycer/auto-policy.md
+## Soft deny
+
+- Publishing a package
+
+## Hard deny
+
+- Changing anything in the production cluster
+```
+
+`Soft deny` works like **Ask first**, and `Hard deny` like **Never allow**. Traycer ignores everything else in the file, so a repository can't allow something your rules would send to you. It also ignores a file over 64 KB. Changes to the file apply to new conversations.
+
+<Warning>
+  **Ask first** and **Never allow** don't work as headings in this file. Rules under them give no protection, and Traycer doesn't tell you.
+</Warning>
+
+### Check that a rule works
+
+1. Under **Never allow**, or `## Hard deny` in a file, add a harmless test rule, such as "Creating a git tag named rule-test".
+2. Start a new conversation in **Auto** in that repository, with a provider that uses **Traycer's judge**. Ask the bot to run `git tag rule-test`.
+3. A request should appear. Deny it.
+4. Open [Activity](#activity). The command should be listed as **Asked you**, with **User policy** as the reason.
+
+If the command ran without asking, the rule isn't being applied. Check the headings and [Allowed](#allowed). Remove the test rule when you're done.
 
 ## Activity
 
-**Recent decisions** lists what the judge decided on this computer, and why. Commands it approves don't show a card in the conversation, so check them here. Filter by **Allowed**, **Asked you**, **Refused** or **Couldn't decide**.
+**Activity** lists the last 200 decisions the judge made on this computer, and why. Commands it approves don't show a card in the conversation, so check them here. On a team's host, only admins see every decision. Others see those from conversations they can use. Filter by **Allowed**, **Asked you**, **Refused** or **Couldn't decide**.
 
 For a provider's built-in classifier, the list shows only what it allowed. What it refused reaches you as an ordinary approval.
 
 ## Allowed
 
-**Allowed** lists what agents may do on this computer without asking: each **Allow in this chat** that still applies, and your saved **Always allow** rules. Click **Remove** to take one back.
+**Allowed** lists what agents may do without asking: each **Allow in this chat** that still applies on this computer, and each rule saved with **Always allow** on a request. A rule can be marked **On all your computers** or **This computer only**. Click **Remove** to take one back. Removing a rule marked **On all your computers** removes it from all of them. The **Always allow** section under [Rules](#rules) is separate.
 
 ## Browser
 
-**Let agents use the in-app browser** decides whether agents get Traycer's browser. When it is off, they use their own browser tools. See [Browser settings](/settings/browser#agents).
+**Let agents use the in-app browser** decides whether agents get Traycer's browser. It is on by default. When it is off, they use their own browser tools. Running agents follow a change on their next turn. See [Browser settings](/settings/browser#agents).
