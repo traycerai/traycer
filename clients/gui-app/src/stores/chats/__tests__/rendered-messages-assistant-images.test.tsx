@@ -1,3 +1,6 @@
+import { stampOf } from "./request-test-support";
+import { COURIER_PERSON_RECIPIENT } from "@traycer/protocol/host/courier/constants";
+import { blockTargets } from "../segment-block-ids";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
 import { locateTranscriptRowOrdinal } from "@traycer/protocol/persistence/chat-transcript/locate-row";
 import {
@@ -8,7 +11,7 @@ import {
   settle,
 } from "@/components/chat/__tests__/chat-messages-old-history-helpers";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
-import { runningTurn } from "./windowed-session-fixtures";
+import { runningTurn, waitingInterview } from "./windowed-session-fixtures";
 import { findAssistantImageResolution } from "@/lib/images/assistant-image-resolution";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -498,12 +501,121 @@ describe("useRenderedMessages assistant image echo dedup", () => {
           },
         ]);
       });
-      describe("mounted picture and worker", () => {
+      function call(
+        blockId: string,
+        toolName: string,
+      ): Extract<ContentBlock, { type: "tool_call" }> {
+        if (picture.type !== "tool_call") throw new Error("expected tool");
+        return { ...picture, blockId, toolName, imageResults: [] };
+      }
+      it("keeps the spawn address on the worker and the question call on its answer", () => {
+        const worker = workerBlock("worker", "child", 102);
+        if (worker.type !== "subagent") throw new Error("expected worker");
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [
+            record("b", [
+              call("spawn", "Task"),
+              { ...worker, spawnToolCallId: "spawn" },
+              call("ask", "AskUserQuestion"),
+              {
+                ...waitingInterview,
+                blockId: "ask:interview",
+                status: "completed",
+                outcome: "answered",
+                timestamp: 104,
+              },
+            ]),
+          ],
+        });
+        const { segments } = result.current[0];
+        const addresses = (kind: MessageSegment["kind"]) =>
+          segments.filter((s) => s.kind === kind).flatMap(blockTargets);
+        expect(addresses("subagent")).toContain('part:["b","tool","spawn"]');
+        expect(addresses("interview")).toContain('part:["b","tool","ask"]');
+      });
+      it("lands both edit addresses on the one permission request", () => {
+        const files: ContentBlock[] = ["a", "b"].map((path, i) => ({
+          type: "file_change",
+          blockId: "edit:file-change:" + path,
+          filePath: path,
+          operation: "edit",
+          diffSource: "snapshot",
+          beforeHash: "a".repeat(64),
+          afterHash: "b".repeat(64),
+          additions: 1,
+          deletions: 1,
+          reason: "snapshot",
+          request: i === 0 ? stampOf("req", null, null) : null,
+          status: "completed",
+          timestamp: 105 + i,
+        }));
+        const { result } = renderRenderedMessages({
+          recordView,
+          messages: [record("b", files)],
+        });
+        const edits = result.current[0].segments.filter(
+          (s) => s.kind === "file_change",
+        );
+        expect(edits).toHaveLength(1);
+        const secondary = 'part:["b","file_change","edit:file-change:b"]';
+        expect(blockTargets(edits[0])).toContain(secondary);
+        expect(
+          link(result.current, "edit:file-change:b").landing?.blockId,
+        ).toBe(secondary);
+      });
+      describe("mounted blocks", () => {
         beforeEach(installOldHistoryEnvironment);
         afterEach(() => {
           cleanup();
           cleanUpOldHistoryEnvironment();
           vi.restoreAllMocks();
+        });
+        it("finds the send by its stored tool address even as a text bubble", async () => {
+          const messages = ["a", "b"].map((id) =>
+            record(id, [
+              {
+                ...call("send", "mcp__traycer_a2a__traycer_send_message"),
+                agentMessageSend: {
+                  receiverAgentId: COURIER_PERSON_RECIPIENT,
+                  message: "sent by " + id,
+                  responseId: "response-" + id,
+                  expectReply: false,
+                },
+              },
+            ]),
+          );
+          const { result } = renderRenderedMessages({ recordView, messages });
+          mountChat(
+            {
+              ...scene(null, result.current),
+              courierSkin: recordView === "focused",
+            },
+            "agent",
+          );
+          await settle();
+          await act(async () => advanceLegendListTime(500));
+          await settle();
+          const landing = landingOfJumpTarget({
+            messages: result.current,
+            transcriptWindow: Object.assign(emptyTranscriptWindow(), {
+              turns: {},
+            }),
+            target: {
+              kind: "person-reply",
+              messageId: "a",
+              snippet: "sent by a",
+              at: 0,
+            },
+            located: { status: "waiting" },
+            locateGivenUp: false,
+          });
+          if (!landing?.blockId) throw new Error("missing send");
+          expect(landing.blockId).toBe('part:["a","tool","send"]');
+          const bubble = queryMountedChatBlock(document, landing.blockId);
+          expect(bubble).not.toBeNull();
+          if (recordView === "focused")
+            expect(bubble?.textContent).toContain("sent by a");
         });
         it.each(["worker", "img"])(
           "keeps the picture link when the worker id is %s",

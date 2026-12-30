@@ -1,3 +1,4 @@
+import { type BlockAddress } from "@/stores/chats/segment-block-ids";
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
 import type { WebhookStamp } from "@traycer/protocol/environment/connector-webhooks";
@@ -142,7 +143,7 @@ export interface AssistantMarkdownImageContext {
   >;
 }
 
-export interface FileChangeSegment {
+export interface FileChangeSegment extends SegmentSource {
   id: string;
   kind: "file_change";
   filePath: string;
@@ -184,7 +185,9 @@ export interface SkillChangeWorker {
 }
 
 /** The record supplying this block, absent for legacy and synthetic content. */
-interface SegmentSource {
+export interface SegmentSource {
+  /** The original block first, then any blocks folded into its drawing. */
+  blockAddresses?: readonly BlockAddress[];
   sourceMessageId?: string;
 }
 
@@ -527,7 +530,7 @@ export interface ArtifactSegmentChange {
  * title is available. `kind` is the segment
  * discriminant, so the artifact's own kind is named `artifactKind`.
  */
-export interface ArtifactOperationSegment {
+export interface ArtifactOperationSegment extends SegmentSource {
   id: string;
   kind: "artifact_operation";
   operation: ArtifactOperationAction;
@@ -740,7 +743,7 @@ type SegmentContent =
       isGenesisPin: boolean;
     };
 
-export interface InterviewSegment {
+export interface InterviewSegment extends SegmentSource {
   id: string;
   kind: "interview";
   /** Block status: "streaming" while pending, otherwise resolved/errored. */

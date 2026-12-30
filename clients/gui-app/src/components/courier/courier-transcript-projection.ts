@@ -1,4 +1,4 @@
-import { segmentKey } from "@/stores/chats/segment-block-ids";
+import { segmentKey, segmentSources } from "@/stores/chats/segment-block-ids";
 import {
   isRecoveryReply,
   isReplyBubble,
@@ -518,7 +518,10 @@ function joinedExchangeRows(
     previous: kept,
     // A row the join takes in whole (a message another chat sent, or a turn
     // of nothing but sends) stood between runs; the line keeps it there.
-    next: withOpeningExchange(next, exchange, taken, kept === null),
+    next: withOpeningExchange(next, exchange, taken, {
+      opensRun: kept === null,
+      previous: lineAt(previous, -1),
+    }),
   };
   lineSources.set(lineAt(rows.next, 0), {
     line: lineAt(previous, -1),
@@ -668,7 +671,10 @@ function withOpeningExchange(
   row: ChatMessage,
   exchange: CourierExchange,
   taken: number,
-  opensRun: boolean,
+  {
+    opensRun,
+    previous,
+  }: { readonly opensRun: boolean; readonly previous: DrawnLine },
 ): ChatMessage {
   if (row.role === "user") {
     // A segments array of its own, which the list compares.
@@ -679,7 +685,12 @@ function withOpeningExchange(
   }
   const [first, ...rest] = row.segments;
   const at = courierSegmentTime(first);
-  const line = markCourierExchange({ ...first }, exchange);
+  const sources = rest.slice(0, taken - 1);
+  if ("kind" in previous) sources.push(previous);
+  const line = markCourierExchange(
+    { ...first, ...segmentSources(first, sources) },
+    exchange,
+  );
   if (opensRun || runOpeningLines.has(first)) runOpeningLines.add(line);
   return {
     ...row,
@@ -759,7 +770,10 @@ function joinedChangesLine(
       ? []
       : [
           timed(
-            markCourierDocuments({ ...line }, { documents: joined }),
+            markCourierDocuments(
+              { ...line, ...segmentSources(line, [following]) },
+              { documents: joined },
+            ),
             lineAt,
           ),
         ];
@@ -771,7 +785,15 @@ function joinedChangesLine(
   if (joined === null) return null;
   return joined.length === 0
     ? []
-    : [timed(markCourierSkillChanges({ ...line }, joined), lineAt)];
+    : [
+        timed(
+          markCourierSkillChanges(
+            { ...line, ...segmentSources(line, [following]) },
+            joined,
+          ),
+          lineAt,
+        ),
+      ];
 }
 
 /** The lines that took in a row standing between runs. */
@@ -1105,6 +1127,7 @@ function joinedExchangeLines(
     if (line !== null && next !== null) {
       // A line is a copy this projection made, so it can be marked again.
       line.exchange = next;
+      Object.assign(line.segment, segmentSources(line.segment, [segment]));
       markCourierExchange(line.segment, next);
       continue;
     }
@@ -1130,12 +1153,12 @@ function documentLines(
   let run: ArtifactOperationSegment[] = [];
   const closeRun = (): void => {
     if (run.length === 0) return;
-    const first = run[0];
+    const first = { ...run[0], ...segmentSources(run[0], run.slice(1)) };
     const documents = withDocumentChanges([], run);
     run = [];
     if (documents.length === 0) return;
     lines.push(
-      timed(markCourierDocuments({ ...first }, { documents }), first.changedAt),
+      timed(markCourierDocuments(first, { documents }), first.changedAt),
     );
   };
   for (const segment of segments) {
@@ -1647,8 +1670,7 @@ export function courierAnsweredEvent(segment: MessageSegment): string | null {
 }
 
 function answering<T extends MessageSegment>(segment: T, call: ToolSegment): T {
-  if (call.sourceMessageId !== undefined)
-    segment.sourceMessageId = call.sourceMessageId;
+  Object.assign(segment, segmentSources(call, []));
   const event = stampedEvent(call);
   if (event !== null) answeredEvents.set(segment, event);
   return segment;

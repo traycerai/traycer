@@ -7,7 +7,12 @@ import {
   buildChatActivityTimeline,
   type ChatActivityTimelineItem,
 } from "@/components/chat/chat-activity-groups";
-import { segmentKey } from "@/stores/chats/segment-block-ids";
+import {
+  segmentKey,
+  segmentSources,
+  sourceRecord,
+  sourceId,
+} from "@/stores/chats/segment-block-ids";
 import { assistantTurnPartIndexes } from "@/components/chat/chat-turn-parts";
 import {
   assistantTurnPartCuts,
@@ -552,7 +557,7 @@ export function AssistantMessageBody({
               return <SandboxGroupSegment key={key} segments={item.segments} />;
             }
             if (item.kind === "worker_skills") {
-              return (
+              const skills = (
                 <SkillsLine
                   key={key}
                   lineId={item.id}
@@ -560,6 +565,17 @@ export function AssistantMessageBody({
                   // The row says who accepted, and when.
                   drawsProposal={null}
                 />
+              );
+              const [first, ...rest] = item.segments;
+              if (!first.blockAddresses) return skills;
+              return (
+                <ChatBlockNavigationAnchor
+                  key={key}
+                  blockId={item.id}
+                  segment={{ ...first, ...segmentSources(first, rest) }}
+                >
+                  {skills}
+                </ChatBlockNavigationAnchor>
               );
             }
             if (item.kind === "promoted_subagent") {
@@ -742,7 +758,11 @@ function courierOwnItem(
     ),
   ];
   return (
-    <ChatBlockNavigationAnchor key={key} blockId={segment.id} segment={segment}>
+    <ChatBlockNavigationAnchor
+      key={key}
+      blockId={sourceId(segment)}
+      segment={segment}
+    >
       <FailureRun failures={failures} />
     </ChatBlockNavigationAnchor>
   );
@@ -798,11 +818,11 @@ function courierRequestItem(
       <CourierRequestBubble
         segment={segment}
         blockId={blockId}
-        quotedBlockId={segment.id}
+        quotedBlockId={sourceId(segment)}
         text={request.subject}
       >
         <ProposalRequestShell
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           request={request}
           askedAt={segment.startedAt}
         />
@@ -812,7 +832,7 @@ function courierRequestItem(
       return (
         <DeferredTriggerProposal
           key={itemKey}
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           proposal={segment.deferredTriggerProposal}
           renderRequest={renderRequest}
         />
@@ -822,7 +842,7 @@ function courierRequestItem(
       return (
         <TriggerProposalLive
           key={itemKey}
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           proposal={segment.triggerProposal}
           renderRequest={renderRequest}
         />
@@ -833,7 +853,7 @@ function courierRequestItem(
       return (
         <ChannelRequest
           key={itemKey}
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           catalogueId={connector.catalogueId}
           channel={connector.channel}
           dismissed={connector.dismissed}
@@ -845,7 +865,7 @@ function courierRequestItem(
       return (
         <ConnectorProposalLive
           key={itemKey}
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           catalogueId={connector.catalogueId}
           purpose={connector.purpose}
           dismissed={connector.dismissed}
@@ -880,7 +900,7 @@ function courierRequestItem(
         segment={segment}
         key={itemKey}
         blockId={blockId}
-        quotedBlockId={segment.id}
+        quotedBlockId={sourceId(segment)}
         text={questionReplyText(segment.request.input)}
       >
         <RequestQuestionCard
@@ -896,7 +916,7 @@ function courierRequestItem(
         segment={segment}
         key={itemKey}
         blockId={blockId}
-        quotedBlockId={segment.id}
+        quotedBlockId={sourceId(segment)}
         text={questionReplyText({
           title: null,
           fields: segment.questions.map((question) => ({
@@ -1068,7 +1088,7 @@ function CourierTextItem(props: CourierTextItemProps) {
       segment={segment}
       className="w-fit max-w-full"
     >
-      <ConnectorPostMark blockId={segment.id} post={post} />
+      <ConnectorPostMark blockId={sourceId(segment)} post={post} />
     </ChatBlockNavigationAnchor>
   );
 }
@@ -1108,8 +1128,8 @@ function CourierTextBubble({
         more={[copyText]}
         react={
           <CourierSendReactPicker
-            sourceMessageId={segment.sourceMessageId}
-            blockId={segment.id}
+            sourceMessageId={sourceRecord(segment)}
+            blockId={sourceId(segment)}
           />
         }
         edit={null}
@@ -1120,7 +1140,7 @@ function CourierTextBubble({
           from: "bot",
         }}
         rowId={liftedFrom === null ? messageId : null}
-        quoted={{ kind: "block", blockId: segment.id }}
+        quoted={{ kind: "block", blockId: sourceId(segment) }}
         details={
           <CourierMessageDetailsButton
             details={{
@@ -1153,7 +1173,7 @@ function CourierTextBubble({
     >
       <div className="flex w-full min-w-0 flex-col gap-2">
         <CourierBubbleWithNextSteps
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           nextSteps={nextSteps}
           nextStepActions={nextStepActions}
           pointerBubbles={pointerBubbles}
@@ -1184,7 +1204,7 @@ function CourierTextBubble({
                   imageContext={segment.assistantImageContext}
                 />
                 <ConnectorPostFiles
-                  blockId={segment.id}
+                  blockId={sourceId(segment)}
                   files={segment.connectorPost?.files ?? NO_FILES}
                 />
               </CourierStampedBubble>
@@ -1201,8 +1221,8 @@ function CourierTextBubble({
           inConversation={inConversation}
         />
         <CourierSendReactions
-          sourceMessageId={segment.sourceMessageId}
-          blockId={segment.id}
+          sourceMessageId={sourceRecord(segment)}
+          blockId={sourceId(segment)}
         />
         {scope === null ? null : (
           <CourierThreadChip
@@ -1232,7 +1252,10 @@ function CourierTextDelivery({
       )}
       {segment.connectorPost === undefined ||
       (inConversation && segment.connectorPost.status === "posted") ? null : (
-        <ConnectorPostMark blockId={segment.id} post={segment.connectorPost} />
+        <ConnectorPostMark
+          blockId={sourceId(segment)}
+          post={segment.connectorPost}
+        />
       )}
     </>
   );
@@ -2199,7 +2222,7 @@ function PromotedSubagentItem(props: {
 }) {
   const { id, segment } = props;
   return (
-    <ChatBlockNavigationAnchor blockId={segment.id} segment={segment}>
+    <ChatBlockNavigationAnchor blockId={sourceId(segment)} segment={segment}>
       <SubagentSegment
         id={id}
         cardId={segment.id}
@@ -2332,7 +2355,7 @@ export function AssistantSegment({
       if (past?.kind === "waited")
         return (
           <WaitedEventsCard
-            blockId={segment.id}
+            blockId={sourceId(segment)}
             waited={past}
             readAt={segment.startedAt}
           />
@@ -2340,7 +2363,7 @@ export function AssistantSegment({
       if (past !== null)
         return (
           <PastEventsCard
-            blockId={segment.id}
+            blockId={sourceId(segment)}
             past={past}
             actionHandler={nextStepActions}
           />
@@ -2378,7 +2401,7 @@ export function AssistantSegment({
       if (segment.connectorPost !== undefined)
         return (
           <PostedMessage
-            blockId={segment.id}
+            blockId={sourceId(segment)}
             post={segment.connectorPost}
             findUnitId={findUnitId}
           />
@@ -2406,7 +2429,7 @@ export function AssistantSegment({
           <ToolSegment
             id={segment.id}
             imageCardId={segment.imageCardId}
-            sourceMessageId={segment.sourceMessageId}
+            sourceMessageId={sourceRecord(segment)}
             toolName={segment.toolName}
             inputSummary={segment.inputSummary}
             inputDetail={segment.inputDetail}
@@ -2437,7 +2460,7 @@ export function AssistantSegment({
             personNextSteps={
               segment.nextSteps === undefined ? null : (
                 <ReplyNextSteps
-                  blockId={segment.id}
+                  blockId={sourceId(segment)}
                   steps={segment.nextSteps}
                   actionHandler={nextStepActions}
                   // The Detailed view draws the message as plain text, with no
@@ -2613,7 +2636,7 @@ export function AssistantSegment({
     case "interview":
       return (
         <InterviewSegment
-          blockId={segment.id}
+          blockId={sourceId(segment)}
           status={segment.status}
           questions={segment.questions}
           answers={segment.answers}

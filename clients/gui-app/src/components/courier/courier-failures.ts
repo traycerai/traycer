@@ -1,3 +1,4 @@
+import { segmentSources } from "@/stores/chats/segment-block-ids";
 import { segmentKey } from "@/stores/chats/segment-block-ids";
 import { createContext } from "react";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
@@ -191,7 +192,13 @@ function rowOf(run: ReadonlyArray<ChatMessage>): ChatMessage {
     ...first,
     segments: first.segments.map((segment) => {
       if (segment !== opening) return segment;
-      const error = { ...opening };
+      const error = {
+        ...opening,
+        ...segmentSources(
+          segment,
+          failures.slice(1).map((f) => f.error),
+        ),
+      };
       runs.set(error, failures);
       return error;
     }),

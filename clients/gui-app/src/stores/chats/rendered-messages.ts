@@ -1,10 +1,16 @@
 import {
+  isKnownInterviewDisplayToolName,
+  toolUseIdFromInterviewBlockId,
+} from "@traycer/protocol/host/agent/gui/interview-tools";
+import {
   useMessageIndex,
   type TurnDraft,
   type TurnMessageUpdate,
 } from "@/components/courier/use-focused-live-message";
 import {
   blockKey,
+  segmentSources,
+  setSegmentSource,
   type BlockKey,
   segmentBlockKey,
   imageCardId,
@@ -6430,13 +6436,42 @@ function placeObjectArtifactCards(
   return ordered;
 }
 
-function setSegmentSource(
-  segment: MessageSegment,
-  sourceMessageId: string,
+// A card can stand in for a call that the activity timeline hides. Attach
+// the call before nesting or filtering, while these segments are still private.
+function addressRepresentedCalls(rows: readonly MessageSegment[]): void {
+  if (!rows.some((row) => row.kind === "subagent" || row.kind === "interview"))
+    return;
+  const cards = new Map<BlockKey, MessageSegment>();
+  const questions = new Map<string, MessageSegment>();
+  for (const row of rows) {
+    if (row.kind === "subagent" && row.spawnToolCallId !== null)
+      cards.set(blockKey(row.sourceMessageId, row.spawnToolCallId), row);
+    if (row.kind !== "interview" || row.sourceMessageId === undefined) continue;
+    const id = toolUseIdFromInterviewBlockId(row.id);
+    if (id !== null) cards.set(blockKey(row.sourceMessageId, id), row);
+    if (row.toolName !== null && isKnownInterviewDisplayToolName(row.toolName))
+      questions.set(row.sourceMessageId, row);
+  }
+  attachRepresentedCalls(rows, cards, questions);
+}
+
+function attachRepresentedCalls(
+  rows: readonly MessageSegment[],
+  cards: ReadonlyMap<BlockKey, MessageSegment>,
+  questions: ReadonlyMap<string, MessageSegment>,
 ): void {
-  segment.sourceMessageId = sourceMessageId;
-  if (segment.kind === "tool" && segment.toolName === "image_generation")
-    segment.imageCardId = imageCardId(sourceMessageId, segment.id);
+  for (const row of rows) {
+    if (row.kind !== "tool" || row.sourceMessageId === undefined) continue;
+    const card =
+      cards.get(segmentBlockKey(row)) ?? questions.get(row.sourceMessageId);
+    if (
+      !card ||
+      (card.kind === "interview" &&
+        !isKnownInterviewDisplayToolName(row.toolName))
+    )
+      continue;
+    Object.assign(card, segmentSources(card, [row]));
+  }
 }
 
 function buildAssistantSegments(
@@ -6486,9 +6521,8 @@ function buildAssistantSegments(
         imageProjection.retryTurnEnded,
       ) === "active"
     ) {
-      flat.push({
+      const notice: MessageSegment = {
         id: block.blockId,
-        ...(sourceMessageId === undefined ? {} : { sourceMessageId }),
         kind: "provider_notice",
         status: "streaming",
         noticeKind: "harness_message",
@@ -6499,7 +6533,10 @@ function buildAssistantSegments(
         details: [{ label: "Reported by Codex", value: block.message }],
         receipt: null,
         parentId: block.parentBlockId ?? null,
-      });
+      };
+      if (sourceMessageId !== undefined)
+        setSegmentSource(notice, sourceMessageId);
+      flat.push(notice);
       continue;
     }
     const segment = blockToSegment(block);
@@ -6527,6 +6564,7 @@ function buildAssistantSegments(
     });
   }
   const { rows, folded } = dedupeAndFoldRequestRows(flat);
+  if (imageProjection.blockOwners !== null) addressRepresentedCalls(rows);
   const nested = suppressRedundantResumeMarkers(
     nestSubagentChildren(rows, imageProjection.parentKey),
   );
@@ -6653,9 +6691,7 @@ function withToolCardParents(
  */
 function toolCardParent(tool: ToolSegment): SubagentSegment {
   return {
-    ...(tool.sourceMessageId === undefined
-      ? {}
-      : { sourceMessageId: tool.sourceMessageId }),
+    ...segmentSources(tool, []),
     id: tool.id,
     kind: "subagent",
     toolImageResults: tool.imageResults,
@@ -6923,13 +6959,16 @@ function suppressEditToolCalls<T extends MessageSegment>(
 ): ReadonlyArray<T> {
   const changes = flat.filter((segment) => segment.kind === "file_change");
   if (changes.length === 0) return flat;
-  return rejectToolSegments(flat, (tool) =>
-    changes.some(
+  return rejectToolSegments(flat, (tool) => {
+    const edit = changes.find(
       (change) =>
         change.sourceMessageId === tool.sourceMessageId &&
         change.id.startsWith(`${tool.id}:`),
-    ),
-  );
+    );
+    if (!edit) return false;
+    Object.assign(edit, segmentSources(edit, [tool]));
+    return true;
+  });
 }
 
 /**
@@ -7150,6 +7189,7 @@ function mergeFileChangesByPath(
     }
     byPath.set(file.filePath, {
       ...file,
+      ...segmentSources(file, [existing]),
       id: `${existing.id}+${file.id}`,
       // The merged row spans the path's earliest before → latest after (the
       // `...file` spread already carries `afterHash`); keep the first snapshot's
@@ -7445,6 +7485,7 @@ function dedupeAndFoldRequestRows(rows: ReadonlyArray<MessageSegment>): {
       ? segment
       : {
           ...segment,
+          ...segmentSources(segment, rest),
           request: {
             ...segment.request,
             paths: [

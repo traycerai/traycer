@@ -1,5 +1,5 @@
 /* oxlint-disable react/only-export-components -- store, hooks, and the anchor share one module */
-import { localBlockTarget } from "@/stores/chats/segment-block-ids";
+import { blockTargets } from "@/stores/chats/segment-block-ids";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 import { announceChatTimelineReveal } from "@/components/chat/chat-timeline-follow-latch";
 import {
@@ -154,14 +154,15 @@ export function useRowNavigationHighlightGeneration(
 
 function useNavigationHighlightedBlockGeneration(
   blockId: string,
-  localId: string | undefined,
+  targets: readonly string[] | undefined,
 ): number {
   const store = use(NavigationHighlightStoreContext);
   return useSyncExternalStore(store.subscribe, () => {
     const snapshot = store.getSnapshot();
     if (
       snapshot === null ||
-      (snapshot.blockId !== blockId && snapshot.blockId !== localId)
+      (snapshot.blockId !== blockId &&
+        (snapshot.blockId === null || !targets?.includes(snapshot.blockId)))
     )
       return 0;
     return Math.max(1, snapshot.generation ?? 1);
@@ -425,13 +426,14 @@ export function ChatBlockNavigationAnchor(props: {
   readonly children: ReactNode;
 }): ReactElement {
   const anchorRef = useRef<HTMLDivElement | null>(null);
-  const localId =
+  const targets =
     props.segment?.sourceMessageId === undefined
       ? undefined
-      : localBlockTarget(props.segment);
+      : blockTargets(props.segment);
+  const localId = targets?.[1];
   const highlightGeneration = useNavigationHighlightedBlockGeneration(
     props.blockId,
-    localId,
+    targets,
   );
   const highlighted = highlightGeneration > 0;
   useReplayNavigationHighlight(highlightGeneration, anchorRef);
@@ -443,6 +445,9 @@ export function ChatBlockNavigationAnchor(props: {
     <div
       ref={anchorRef}
       data-block-id={props.blockId}
+      data-block-aliases={
+        targets && targets.length > 2 ? JSON.stringify(targets) : undefined
+      }
       data-local-block-id={localId === props.blockId ? undefined : localId}
       data-current-request={currentRequest ? "" : undefined}
       data-navigation-highlighted={highlighted ? "true" : undefined}

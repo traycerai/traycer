@@ -26,6 +26,15 @@ export function drawnChatBlock(
     const { id, segments } = message;
     if (courierIncidentsOf(message)?.messageIds.has(named.messageId) === true)
       return { messageId: id, blockId: null };
+    if (
+      named.blockId !== null &&
+      segments.some((segment) =>
+        segment.blockAddresses?.some(
+          (address) => address.target === named.blockId,
+        ),
+      )
+    )
+      return { messageId: id, blockId: named.blockId };
     const line = segments.find((segment) =>
       courierSkillChangesOf(segment)?.some(
         ({ blockId }) => blockId === named.blockId,

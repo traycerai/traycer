@@ -38,8 +38,7 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 import {
-  blockKey,
-  segmentBlockKey,
+  sourceRecord,
   isLocalBlockTarget,
   localBlockTarget,
   segmentBlockChildren,
@@ -456,16 +455,21 @@ function namedBlockLanding(
   blockId: string,
   absent: boolean,
 ): LocatedRow | null {
-  const key = blockKey(messageId, blockId);
   const named = messageIdForTranscriptTarget(messages, messageId);
   const turnId = messages.find((row) => row.id === named)?.turnId;
   const candidates: LocatedRow[] = [];
   const siblings: LocatedRow[] = [];
   for (const row of messages) {
     for (const segment of blocksIn(row.segments)) {
-      if (segment.id !== blockId || !("sourceMessageId" in segment)) continue;
-      const landing = { rowId: row.id, blockId: localBlockTarget(segment) };
-      if (segmentBlockKey(segment) === key) return landing;
+      if (!("sourceMessageId" in segment)) continue;
+      const exact = segment.blockAddresses?.find(
+        (a) => a.messageId === messageId && a.blockId === blockId,
+      );
+      if (exact) return { rowId: row.id, blockId: exact.target };
+      const landing = landingOnSegment(segment, row.id, blockId);
+      if (!landing) continue;
+      if (!segment.blockAddresses && sourceRecord(segment) === messageId)
+        return landing;
       if (turnId !== undefined && row.turnId === turnId) siblings.push(landing);
       candidates.push(landing);
     }
@@ -498,6 +502,18 @@ function hostBlockLanding(
   return locatedBlock(messages, rowId, blockId);
 }
 
+function landingOnSegment(
+  segment: Extract<SegmentBlockNode, { kind: string }>,
+  rowId: string,
+  blockId: string,
+): LocatedRow | null {
+  const address = segment.blockAddresses?.find((a) => a.blockId === blockId);
+  if (address) return { rowId, blockId: address.target };
+  return segment.id === blockId
+    ? { rowId, blockId: localBlockTarget(segment) }
+    : null;
+}
+
 function locatedBlock(
   messages: readonly ChatMessageModel[],
   rowId: string | undefined,
@@ -506,8 +522,9 @@ function locatedBlock(
   if (!rowId) return null;
   const row = messages.find((message) => message.id === rowId);
   for (const segment of blocksIn(row?.segments ?? [])) {
-    if (segment.id === blockId && "sourceMessageId" in segment)
-      return { rowId, blockId: localBlockTarget(segment) };
+    if (!("sourceMessageId" in segment)) continue;
+    const landing = landingOnSegment(segment, rowId, blockId);
+    if (landing) return landing;
   }
   return null;
 }
@@ -636,8 +653,8 @@ function personReplyAnchor(
     if (
       "kind" in node &&
       node.kind === "tool" &&
-      (node.sourceMessageId === undefined ||
-        node.sourceMessageId === target.messageId)
+      (sourceRecord(node) === undefined ||
+        sourceRecord(node) === target.messageId)
     ) {
       const message = personMessageOf(node);
       if (message !== null && message.reached) {
