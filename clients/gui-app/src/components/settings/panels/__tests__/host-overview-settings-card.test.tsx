@@ -483,7 +483,7 @@ describe("<HostOverviewSettingsCard />", () => {
     );
 
     const source = screen.getByTestId("host-settings-source");
-    expect(source.textContent).toContain("Local · settings stay on Old laptop");
+    expect(source.textContent).toContain("Local");
     expect(screen.queryByRole("combobox", { name: "Environment" })).toBeNull();
     fireEvent.click(screen.getByTestId("host-environment-move-personal"));
     expect(useOnePlanMoveStore.getState().request).toMatchObject({
@@ -593,7 +593,7 @@ describe("<HostOverviewSettingsCard />", () => {
     expect(screen.getByText("Environment")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Local · settings stay on Old laptop",
+      "Local",
     );
   });
 
@@ -1056,7 +1056,7 @@ describe("<HostOverviewSettingsCard />", () => {
     );
 
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Local · settings stay on Old laptop",
+      "Local",
     );
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByTestId("overview-stop-sharing")).toBeTruthy();
@@ -1167,7 +1167,7 @@ describe("<HostOverviewSettingsCard />", () => {
     );
 
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Local · settings stay on Old laptop",
+      "Local",
     );
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(

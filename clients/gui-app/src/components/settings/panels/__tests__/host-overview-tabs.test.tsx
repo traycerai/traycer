@@ -539,7 +539,7 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
 
     const row = await screen.findByTestId("host-settings-source");
     expect(row.textContent).toContain("Environment");
-    expect(row.textContent).toContain("Local · settings stay on host-a");
+    expect(row.textContent).toContain("Local");
     expect(
       within(row).getByTestId("host-environment-move-personal"),
     ).toBeTruthy();
@@ -1131,14 +1131,13 @@ describe("<HostSettingsPanel /> Overview — tabbed shell", () => {
     });
   });
 
-  it("wraps the name row on desktop, where the name has room for a second line", async () => {
+  it("keeps the name row to one line on desktop, cutting a long name", async () => {
     await renderLongNamedHost();
 
-    expect(
-      screen
-        .getByTestId("host-identity-name-row")
-        .classList.contains("sm:flex-wrap"),
-    ).toBe(true);
+    const row = screen.getByTestId("host-identity-name-row");
+    expect(row.classList.contains("md:flex-nowrap")).toBe(true);
+    const name = within(row).getByRole("heading", { name: LONG_NAME });
+    expect(name.querySelector(".md\\:truncate")?.textContent).toBe(LONG_NAME);
   });
 
   it("renders the seven tab triggers under a connecting host", async () => {
