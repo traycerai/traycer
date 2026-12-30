@@ -21,6 +21,7 @@ import {
   useStagedSandboxStore,
   type StagedSandboxTarget,
   readStagedSandbox,
+  stagedSandboxLineage,
 } from "@/stores/composer/staged-sandbox-store";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
@@ -269,7 +270,7 @@ it("writes the actual start readiness timing on the delivery line after handoff"
     "pending-delivery-timing",
     { settingsReady: true, agentReady: true, modelReady: true },
     { agents: true, providers: true },
-    stage,
+    stagedSandboxLineage(stage),
   );
   finishSandboxDelivery("pending-delivery-timing", "delivered");
 
@@ -340,7 +341,7 @@ it("keeps only the first six settings checks on the delivery line", async () => 
     "pending-settings-checks",
     { settingsReady: true, agentReady: true, modelReady: true },
     { agents: true, providers: true },
-    stage,
+    stagedSandboxLineage(stage),
   );
   finishSandboxDelivery("pending-settings-checks", "delivered");
 

@@ -2139,8 +2139,11 @@ function handOffReadySandbox(
   report(surfaceKey, "delivering", deps.now());
   handOff(surfaceKey, started.hostId, deps, input.lifetime);
   started.newSend?.observation.mark("handoffMs");
-  if (started.newSend)
-    recordStartTiming(readStagedSandbox(surfaceKey), started.newSend.timing);
+  if (started.newSend) {
+    const current = readStagedSandbox(surfaceKey);
+    if (current?.phase === "handoff")
+      recordStartTiming(stagedSandboxLineage(current), started.newSend.timing);
+  }
   return "finished";
 }
 

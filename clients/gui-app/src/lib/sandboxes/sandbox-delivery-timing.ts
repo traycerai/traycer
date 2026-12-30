@@ -3,10 +3,9 @@ import type { LandingWriteMarks } from "@traycer-clients/shared/pending-landing-
 import { appLogger } from "@/lib/logger";
 import type { PendingSendFacts } from "@/lib/sandboxes/pending-sandbox-send-transition";
 import type { StartTiming } from "./new-sandbox-start";
-import {
-  stagedSandboxLineage,
-  type StagedSandbox,
-  type StagedSandboxLineage,
+import type {
+  StagedSandbox,
+  StagedSandboxLineage,
 } from "@/stores/composer/staged-sandbox-store";
 
 /**
@@ -54,11 +53,10 @@ export type SandboxDeliveryOutcome =
 const starts = new WeakMap<StagedSandboxLineage, StartTiming>();
 
 export function recordStartTiming(
-  stage: StagedSandbox | null,
+  lineage: StagedSandboxLineage,
   timing: StartTiming,
 ): void {
-  if (stage?.phase === "handoff")
-    starts.set(stagedSandboxLineage(stage), timing);
+  starts.set(lineage, timing);
 }
 
 export type AgentGate =
@@ -153,11 +151,10 @@ export function markSandboxDeliveryReadiness(
     readonly providers: boolean;
     readonly gate?: AgentGate;
   },
-  stage: StagedSandbox,
+  lineage: StagedSandboxLineage,
 ): void {
   markSandboxDelivery(pendingId, "handoff");
   const delivery = deliveries.get(pendingId);
-  const lineage = stagedSandboxLineage(stage);
   const timing = starts.get(lineage);
   if (delivery && timing) {
     delivery.start = timing;

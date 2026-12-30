@@ -210,6 +210,7 @@ import {
 import {
   readStagedSandbox,
   useStagedSandboxStore,
+  stagedSandboxLineage,
 } from "@/stores/composer/staged-sandbox-store";
 
 const originalResourcesPathDescriptor = Object.getOwnPropertyDescriptor(
@@ -620,12 +621,12 @@ describe("loadMainWindow", () => {
     });
     const stage = readStagedSandbox(surfaceKey);
     if (stage === null) throw new Error("Expected a staged handoff");
-    recordStartTiming(stage, timing);
+    recordStartTiming(stagedSandboxLineage(stage), timing);
     markSandboxDeliveryReadiness(
       "pending-delivery-log",
       { settingsReady: true, agentReady: true, modelReady: true },
       { agents: true, providers: true },
-      stage,
+      stagedSandboxLineage(stage),
     );
 
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
