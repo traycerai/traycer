@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
@@ -17,7 +18,11 @@ import {
 } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useStore } from "zustand";
-import { replaceEqualDeep, type UseQueryResult } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  replaceEqualDeep,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { ListFilter, Search, X } from "lucide-react";
@@ -725,6 +730,7 @@ function useTeamPodAccess(
 }
 
 function SandboxListSection(props: SandboxListSectionProps): ReactNode {
+  const queryClient = useQueryClient();
   const { configurationKey, configuration, configurations } = props;
   const { list, rows, unstartedAutomations, rowCount, total } = props.listed;
   // One reader of the minute clock for every row: a new reader wakes all.
@@ -839,7 +845,11 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
       <SandboxListPending
         failed={list.isError ? (list.data ?? null) === null : false}
         refetching={list.isFetching}
-        onRetry={() => void list.refetch()}
+        onRetry={() =>
+          void withListTrigger(queryClient, "sandbox-query:user-action", () =>
+            list.refetch(),
+          )
+        }
       />
     );
   }
