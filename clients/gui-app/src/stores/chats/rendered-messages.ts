@@ -41,6 +41,7 @@ import type {
 } from "@traycer/protocol/persistence/epic/messages";
 import type {
   BotSendReceipt,
+  ImageGenerationResult,
   ChatRequestStamp,
   ExternalReplyStamp,
   ToolCallPersonReaction,
@@ -3173,6 +3174,7 @@ interface AssistantTurnAccumulator {
    * `ChatMessage.sendRecordIds`.
    */
   sendRecordIds: Map<string, string> | null;
+  imageRecordIds?: Map<readonly ImageGenerationResult[], string>;
   /**
    * How many of `blocks` are already mapped in `sendRecordIds`: each merge
    * maps only the blocks the previous record brought, so a turn of many
@@ -4137,6 +4139,31 @@ function recordedUsageCost(usage: OpenAssistantMessage["usage"]): {
   };
 }
 
+// Map only the previous record's blocks, before advancing the owner.
+function indexPreviousRecord(existing: AssistantTurnAccumulator) {
+  const sendRecordIds = existing.sendRecordIds ?? new Map<string, string>();
+  for (
+    let index = existing.sendRecordIndexedBlocks;
+    index < existing.blocks.length;
+    index += 1
+  ) {
+    const block = existing.blocks[index];
+    // Tool ids can collide with a reaction target in another message.
+    // Each result array belongs to the record that supplied it.
+    if (block.type === "tool_call" && block.imageResults.length) {
+      (existing.imageRecordIds ??= new Map()).set(
+        block.imageResults,
+        existing.messageId,
+      );
+    }
+    if (isPersonSendBlock(block) && !sendRecordIds.has(block.blockId)) {
+      sendRecordIds.set(block.blockId, existing.messageId);
+    }
+  }
+  existing.sendRecordIds = sendRecordIds;
+  existing.sendRecordIndexedBlocks = existing.blocks.length;
+}
+
 function addAssistantMessageToAccumulator(
   turnAccumulator: Map<string, AssistantTurnAccumulator>,
   message: OpenAssistantMessage,
@@ -4148,21 +4175,7 @@ function addAssistantMessageToAccumulator(
   const profileLabel = input.profileLabelsByTurnKey.get(turnKey) ?? null;
   const existing = turnAccumulator.get(turnKey);
   if (existing !== undefined) {
-    // Every send to the person not mapped yet came from the record folded last:
-    // the earlier ones were mapped at their own merge.
-    const sendRecordIds = existing.sendRecordIds ?? new Map<string, string>();
-    for (
-      let index = existing.sendRecordIndexedBlocks;
-      index < existing.blocks.length;
-      index += 1
-    ) {
-      const block = existing.blocks[index];
-      if (isPersonSendBlock(block) && !sendRecordIds.has(block.blockId)) {
-        sendRecordIds.set(block.blockId, existing.messageId);
-      }
-    }
-    existing.sendRecordIds = sendRecordIds;
-    existing.sendRecordIndexedBlocks = existing.blocks.length;
+    indexPreviousRecord(existing);
     existing.turnMessageIds = [
       ...(existing.turnMessageIds ?? [existing.messageId]),
       message.messageId,
@@ -5269,6 +5282,9 @@ function renderAssistantTurnSlice(
     ...(input.acc.turnMessageIds === null
       ? {}
       : { turnMessageIds: input.acc.turnMessageIds }),
+    ...(input.acc.imageRecordIds && {
+      imageRecordIds: input.acc.imageRecordIds,
+    }),
     ...(input.acc.sendRecordIds === null
       ? {}
       : { sendRecordIds: input.acc.sendRecordIds }),
@@ -6461,6 +6477,7 @@ function buildAssistantSegments(
     flat.push({
       ...segment,
       assistantImageContext: {
+        sourceBlockId: block.blockId,
         epicId: imageProjection.epicId,
         chatId: imageProjection.chatId,
         resolutions,
