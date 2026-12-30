@@ -4,10 +4,10 @@ description: "Update every device to Traycer 2.0, see what happens to your chats
 keywords: ['update', 'upgrade', 'migration', '2.0', '1.x', 'terminal agents', 'agents panel', 'downgrade', 'linux update', 'macos 13']
 ---
 
-Your Tasks, chats and history come with you. Update every device you use, because a 1.x app can't open what 2.0 has converted.
+Your Tasks, chats and history come with you. Update every device you use: the 2.0 app can't connect to a computer that still runs 1.x, and a 1.x app can only read a Task that 2.0 has converted, not change it.
 
 <Warning>
-  You can't go back. Once a chat is on 2.0, 1.x can't open it, and reinstalling the old app doesn't convert it back.
+  You can't go back. Once a Task is converted, you can't work in it on 1.x, and reinstalling the old app doesn't convert it back.
 </Warning>
 
 ## Before you update
@@ -15,6 +15,7 @@ Your Tasks, chats and history come with you. Update every device you use, becaus
 - **Finish running work.** Save your files and let agents and commands finish.
 - **Check macOS.** Traycer Desktop needs macOS 13 or later. On macOS 12, upgrade macOS first.
 - **Plan for all your computers.** Update remote computers and WSL along with this one.
+- **Tell your teammates.** Opening a shared Task in 2.0 converts it for everyone. Teammates still on 1.x can then only read it.
 
 ## Update every device
 
@@ -35,11 +36,15 @@ Your Tasks, chats and history come with you. Update every device you use, becaus
 
 ### Update on Linux
 
-If you installed 1.5.4 from the `.deb` or `.rpm` on x86-64, install 2.0 yourself instead of updating in the app. Quit Traycer, download the package from [Install](/install), then run:
+If you installed 1.x from the `.deb` or `.rpm`, install 2.0 yourself, because updating in the app can fail. Quit Traycer, download the package from [Install](/install), then run the command for it in the download folder:
 
 <CodeGroup>
 ```bash Debian / Ubuntu
 sudo apt install ./traycer-desktop-linux-amd64.deb
+```
+
+```bash Debian / Ubuntu (ARM64)
+sudo apt install ./traycer-desktop-linux-arm64.deb
 ```
 
 ```bash Fedora / RHEL
@@ -57,7 +62,7 @@ The first time you open an old Task, Traycer converts it. This usually takes und
 | A chat another agent started | A worker, listed under the bot it works for. |
 | A terminal agent | A chat with its history. New ones can't be created. Your coding agent's terminal interface still runs in a normal [terminal](/panels/terminals). |
 
-To see how your own Task was converted, read **What changed in this task**, which opens after it. If you want a worker as a bot of its own, use **Change to…** on its row there.
+To see how your own Task was converted, read **What changed in this task**, which opens after it. If you want a worker as a bot of its own, use **Change to…** on its row there. To see the explanation again, open **What changed in old tasks** in **Settings › Getting started**.
 
 ## Where things moved
 
@@ -67,6 +72,8 @@ To see how your own Task was converted, read **What changed in this task**, whic
 | **Supervised** and **Auto-accept edits** | **Auto**. See [Permissions](/settings/permissions). |
 | MCP servers | **Settings › Connectors**. On a **Local** computer, still in each provider's [MCP tab](/settings/providers/mcp-servers). |
 | A provider's **Skills** tab | [**Settings › Skills**](/bots/skills) |
+| **Agent selection** settings | [**Settings › Agents**](/settings/agents) |
+| **Shell** settings | [**Settings › Variables & shells**](/settings/shell) |
 | Layout settings | **Settings › Appearance** |
 | Notification and sound settings | **Settings › Alerts** |
 | **Home** tab | The start page |
@@ -84,4 +91,4 @@ Nothing here is required. Each computer keeps its own settings until you change 
 
 - **Share one setup.** [Move each computer to Personal](/sandboxes-and-cloud/profile-sync#move-a-computer-to-personal) to use the same accounts, connectors and skills everywhere.
 - **Work in the cloud.** Start a Task, or only its tests, in a [sandbox](/sandboxes-and-cloud/sandboxes).
-- **Take the tour again.** Open **Settings › Getting started**.
+- **Take the tour again.** Open **Settings › Getting started** and click **Open the tour**.
