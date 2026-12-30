@@ -32,6 +32,7 @@ import {
   createArtifactRequestSchema,
   createArtifactRequestSchemaPreHtml,
   createArtifactResponseSchema,
+  createArtifactResponseSchemaV12,
   createChatRequestSchema,
   createChatRequestSchemaV11,
   createChatRequestSchemaV12,
@@ -56,6 +57,7 @@ import {
   createEpicResponseSchemaV12,
   deleteArtifactRequestSchema,
   deleteArtifactResponseSchema,
+  deleteArtifactResponseSchemaV11,
   deleteChatGroupRequestSchema,
   deleteChatGroupResponseSchema,
   deleteChatRequestSchema,
@@ -117,10 +119,12 @@ import {
   searchArtifactsResponseSchemaPreHtml,
   renameArtifactRequestSchema,
   renameArtifactResponseSchema,
+  renameArtifactResponseSchemaV11,
   renameChatRequestSchema,
   renameChatResponseSchema,
   reparentArtifactRequestSchema,
   reparentArtifactResponseSchema,
+  reparentArtifactResponseSchemaV11,
   reparentChatRequestSchema,
   reparentChatRequestSchemaV10,
   reparentChatResponseSchema,
@@ -150,6 +154,7 @@ import {
   updateArtifactShareResponseSchema,
   updateArtifactStatusRequestSchema,
   updateArtifactStatusResponseSchema,
+  updateArtifactStatusResponseSchemaV11,
   updateChatProfileRequestSchema,
   updateChatProfileResponseSchema,
   updateChatRunSettingsResponseSchema,
@@ -801,11 +806,43 @@ export const epicCreateArtifactUpgradeV10ToV11 = defineUpgradePath<
   upgradeResponse: (response) => response,
 });
 
+export const epicCreateArtifactV12 = defineRpcContract({
+  method: "epic.createArtifact",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: createArtifactRequestSchema,
+  responseSchema: createArtifactResponseSchemaV12,
+});
+export const epicCreateArtifactUpgradeV11ToV12 = defineUpgradePath<
+  typeof epicCreateArtifactV11,
+  typeof epicCreateArtifactV12
+>({
+  from: epicCreateArtifactV11.schemaVersion,
+  to: epicCreateArtifactV12.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, committedSeq: null }),
+});
+
 export const epicDeleteArtifactV10 = defineRpcContract({
   method: "epic.deleteArtifact",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: deleteArtifactRequestSchema,
   responseSchema: deleteArtifactResponseSchema,
+});
+
+export const epicDeleteArtifactV11 = defineRpcContract({
+  method: "epic.deleteArtifact",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: deleteArtifactRequestSchema,
+  responseSchema: deleteArtifactResponseSchemaV11,
+});
+export const epicDeleteArtifactUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicDeleteArtifactV10,
+  typeof epicDeleteArtifactV11
+>({
+  from: epicDeleteArtifactV10.schemaVersion,
+  to: epicDeleteArtifactV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, committedSeq: null }),
 });
 
 export const epicUpdateArtifactStatusV10 = defineRpcContract({
@@ -815,6 +852,22 @@ export const epicUpdateArtifactStatusV10 = defineRpcContract({
   responseSchema: updateArtifactStatusResponseSchema,
 });
 
+export const epicUpdateArtifactStatusV11 = defineRpcContract({
+  method: "epic.updateArtifactStatus",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: updateArtifactStatusRequestSchema,
+  responseSchema: updateArtifactStatusResponseSchemaV11,
+});
+export const epicUpdateArtifactStatusUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicUpdateArtifactStatusV10,
+  typeof epicUpdateArtifactStatusV11
+>({
+  from: epicUpdateArtifactStatusV10.schemaVersion,
+  to: epicUpdateArtifactStatusV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, committedSeq: null }),
+});
+
 export const epicRenameArtifactV10 = defineRpcContract({
   method: "epic.renameArtifact",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -822,11 +875,43 @@ export const epicRenameArtifactV10 = defineRpcContract({
   responseSchema: renameArtifactResponseSchema,
 });
 
+export const epicRenameArtifactV11 = defineRpcContract({
+  method: "epic.renameArtifact",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: renameArtifactRequestSchema,
+  responseSchema: renameArtifactResponseSchemaV11,
+});
+export const epicRenameArtifactUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicRenameArtifactV10,
+  typeof epicRenameArtifactV11
+>({
+  from: epicRenameArtifactV10.schemaVersion,
+  to: epicRenameArtifactV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, committedSeq: null }),
+});
+
 export const epicReparentArtifactV10 = defineRpcContract({
   method: "epic.reparentArtifact",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: reparentArtifactRequestSchema,
   responseSchema: reparentArtifactResponseSchema,
+});
+
+export const epicReparentArtifactV11 = defineRpcContract({
+  method: "epic.reparentArtifact",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: reparentArtifactRequestSchema,
+  responseSchema: reparentArtifactResponseSchemaV11,
+});
+export const epicReparentArtifactUpgradeV10ToV11 = defineUpgradePath<
+  typeof epicReparentArtifactV10,
+  typeof epicReparentArtifactV11
+>({
+  from: epicReparentArtifactV10.schemaVersion,
+  to: epicReparentArtifactV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => ({ ...response, committedSeq: null }),
 });
 
 // Chat mutations - resolver bodies added in subsequent tickets.

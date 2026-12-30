@@ -11,7 +11,11 @@ import {
   identityRowsInSession,
   listedArtifactsInSession,
   readLaggingArtifactCopies,
+  readDrawableArtifactParents,
+  readKnownArtifactParents,
 } from "@/stores/epics/artifact-index/artifact-index-record-rows";
+
+import { artifactPageFolderCount } from "@/stores/epics/artifact-index/artifact-page-cache";
 
 export { readPressedArtifact } from "@/stores/epics/artifact-index/artifact-index-record-rows";
 export { listedArtifactsOf } from "@/stores/epics/artifact-index/artifact-index-stream-records";
@@ -182,6 +186,22 @@ export function createArtifactRecordPort(
       return session === null
         ? null
         : readLaggingArtifactCopies(session, artifactId);
+    },
+    knownParents() {
+      const session = laneSession();
+      return session === null ? new Map() : readKnownArtifactParents(session);
+    },
+    drawableParents() {
+      const session = laneSession();
+      return session === null
+        ? new Map()
+        : readDrawableArtifactParents(session);
+    },
+    folderCountAt(parentId, path, publication) {
+      const pages = laneSession()?.pages?.store.getState();
+      return pages?.scope?.current() === true
+        ? artifactPageFolderCount(pages.cache, parentId, path, publication)
+        : null;
     },
     drawnPin(artifactId) {
       const session = laneSession();

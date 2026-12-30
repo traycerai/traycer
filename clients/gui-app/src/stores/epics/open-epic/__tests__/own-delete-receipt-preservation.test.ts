@@ -627,8 +627,8 @@ it("keeps the affirmative Delete bit from the real dispatcher in a pool receipt"
     registry: hostRpcRegistry,
     requestId: () => "own-delete-dispatch-request",
     handlers: {
-      "epic.renameArtifact": () => ({ updated: true }),
-      "epic.deleteArtifact": () => ({ deleted: true }),
+      "epic.renameArtifact": () => ({ updated: true, committedSeq: null }),
+      "epic.deleteArtifact": () => ({ deleted: true, committedSeq: null }),
     },
   });
   const queryClient = new QueryClient();
