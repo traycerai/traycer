@@ -232,6 +232,15 @@ function combine(
   }
 }
 
+function sameFileChips(left: Row, right: Row): boolean {
+  const before = fileChips(left.content);
+  const after = fileChips(right.content);
+  return (
+    before.size === after.size &&
+    [...before].every(([id, chip]) => equal(chip, after.get(id)))
+  );
+}
+
 // Ordinary concurrent typing retains last-write semantics. Attachments and
 // sidecars require their own recovery when the underlying documents differ.
 export function isConcurrentTyping(base: Row, edit: Row, latest: Row): boolean {
@@ -240,6 +249,7 @@ export function isConcurrentTyping(base: Row, edit: Row, latest: Row): boolean {
     [base, edit, latest].every(
       (row) =>
         equal(row.browserAnnotations, base.browserAnnotations) &&
+        sameFileChips(base, row) &&
         !JSON.stringify(row.content ?? null).includes('"imageAttachment"'),
     )
   );

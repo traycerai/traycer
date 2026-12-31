@@ -994,6 +994,30 @@ describe("a chat's box in two website tabs", () => {
     },
   );
 
+  it("keeps a file added in one tab and the letters typed in one that has not heard of it", async () => {
+    const a = await openTab(true);
+    const b = await openTab(true);
+    await a.type("one");
+    await b.hear();
+    a.store.getState().setSnapshot(ADDRESS, withFile("one"), null);
+    await saved();
+
+    await b.type("one two");
+
+    expect(stored(a)).toContain('"fileAttachment"');
+    // Both pages close, and what one of them wrote over is not in memory.
+    await a.end();
+    await b.end();
+    const c = await openTab(true);
+    expect(c.text()).toContain('"fileAttachment"');
+    // The other text comes back in the box once this one is sent.
+    send(c);
+    c.store.getState().completeSubmittedDraftDelete(c.row()?.draftId ?? "");
+    await saved();
+    const d = await openTab(true);
+    expect(d.text()).toBe(words("one two"));
+  });
+
   it("does not bring back a removed file when its upload ends in another tab", async () => {
     const [a, b] = await behindAnUpload();
     await endUpload(a, "remove");
