@@ -1777,7 +1777,9 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       publishTabRow("1.5.4");
 
       const cover = await screen.findByTestId("window-host-startup-card");
-      expect(within(cover).getByText("Host update needed")).toBeTruthy();
+      expect(
+        within(cover).getByText("Update Traycer on that computer"),
+      ).toBeTruthy();
       await waitFor(() => {
         expect(screen.queryByTestId("tile-canvas-stub")).toBeNull();
       });

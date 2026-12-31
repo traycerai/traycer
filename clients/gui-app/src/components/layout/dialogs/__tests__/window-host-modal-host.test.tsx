@@ -1535,7 +1535,7 @@ describe("<WindowHostModalHost />", () => {
         expect(
           (await screen.findByTestId("window-host-startup-card-title"))
             .textContent,
-        ).toBe("Host update needed");
+        ).toBe("Update Traycer on that computer");
         expect(
           screen.getByTestId("window-host-modal-update-host").textContent,
         ).toBe("Update now");
@@ -2802,7 +2802,7 @@ describe("<WindowHostModalHost />", () => {
       expect(
         (await screen.findByTestId("window-host-startup-card-title"))
           .textContent,
-      ).toBe("Host update needed");
+      ).toBe("Update Traycer on that computer");
       expect(
         screen.getByTestId("window-host-modal-update-host").textContent,
       ).toBe("Update now");
@@ -2907,7 +2907,31 @@ describe("<WindowHostModalHost />", () => {
     expect(surface.getAttribute("data-variant")).toBe("update-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-title").textContent,
-    ).toBe("Host update needed");
+    ).toBe("Update Traycer on label-remote-host");
+    for (const [label, computer] of [
+      ["", "that computer"],
+      [REMOTE_HOST_ID, "that computer"],
+      ["   Studio   ", "Studio"],
+      ["the host", "the host"],
+    ] as const) {
+      await act(async () => {
+        fixture.rows.current = [
+          {
+            ...remoteHostEntry("1.5.4", "current"),
+            label,
+          },
+        ];
+        await fixture.directory.refresh();
+      });
+      expect(
+        within(surface).getByTestId("window-host-startup-card-title")
+          .textContent,
+      ).toBe(`Update Traycer on ${computer}`);
+    }
+    expect(
+      within(surface).getByTestId("window-host-modal-incompatible-detail")
+        .textContent,
+    ).not.toContain("Reason:");
     expect(
       within(surface).getByTestId("window-host-startup-card-description")
         .textContent,
@@ -3097,7 +3121,7 @@ describe("<WindowHostModalHost />", () => {
     expect(surface.getAttribute("data-variant")).toBe("update-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-title").textContent,
-    ).toBe("Host update needed");
+    ).toBe("Update Traycer on label-remote-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-description")
         .textContent,
@@ -3144,7 +3168,7 @@ describe("<WindowHostModalHost />", () => {
     expect(surface.getAttribute("data-variant")).toBe("update-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-title").textContent,
-    ).toBe("Host update needed");
+    ).toBe("Update Traycer on label-remote-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-description")
         .textContent,
@@ -3180,7 +3204,7 @@ describe("<WindowHostModalHost />", () => {
     expect(surface.getAttribute("data-variant")).toBe("update-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-title").textContent,
-    ).toBe("Host update needed");
+    ).toBe("Update Traycer on label-remote-host");
     expect(
       within(surface).getByTestId("window-host-startup-card-description")
         .textContent,
@@ -3554,7 +3578,7 @@ describe("<WindowHostModalHost />", () => {
     expect(card.getAttribute("data-variant")).toBe("update-host");
     expect(
       within(card).getByTestId("window-host-startup-card-title").textContent,
-    ).toBe("Host update needed");
+    ).toBe("Update Traycer on label-remote-host");
     expect(
       within(card).getByTestId("window-host-startup-card-description")
         .textContent,
@@ -5072,7 +5096,7 @@ describe("<WindowHostModalHost />", () => {
       expect(card.getAttribute("data-variant")).toBe("update-host");
       expect(
         within(card).getByTestId("window-host-startup-card-title").textContent,
-      ).toBe("Host update needed");
+      ).toBe("Update Traycer on label-remote-host");
       expect(buttonsOf(card)).toContain("Update now");
       expect(screen.queryByTestId("window-host-modal")).toBeNull();
     });
