@@ -417,7 +417,9 @@ test("the worker's bar has the sentence on one row and its buttons on the next, 
   expect(message.x - (makeBot.x + makeBot.width)).toBeGreaterThan(100);
   expect(stop.x).toBeGreaterThan(message.x + message.width);
   expect(await innerRightOf(bar)).toBeCloseTo(stop.x + stop.width, 0);
-  expect([stop.width, stop.height]).toEqual([32, 32]);
+  // The message box's round Stop, taller than the buttons beside it.
+  expect(stop.width).toBe(stop.height);
+  expect(stop.height).toBeGreaterThan(makeThread.height);
   await pictures(page, testInfo, "worker-bar");
 });
 

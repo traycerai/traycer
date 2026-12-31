@@ -2348,23 +2348,21 @@ function WorkerNotice(props: {
     <ReadOnlyComposerNotice
       notice={AGENT_CHAT_NOTICE}
       actions={
-        <div className="flex basis-full flex-wrap items-center gap-2 not-has-[button]:hidden">
+        <div className="flex shrink-0 basis-full flex-wrap items-center justify-end gap-2 empty:hidden">
           <WorkerRoleButtons chatId={chat.chatId} />
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-2 empty:hidden">
-            <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
-            {turn === null || status === null ? null : (
-              <StopTurnButton
-                stopping={status === "stopping"}
-                disabled={turn.stopDisabled || turn.onStopTurn === null}
-                touchSlop={false}
-                press={{
-                  onClick: () => {
-                    turn.onStopTurn?.();
-                  },
-                }}
-              />
-            )}
-          </div>
+          <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
+          {turn === null || status === null ? null : (
+            <StopTurnButton
+              stopping={status === "stopping"}
+              disabled={turn.stopDisabled || turn.onStopTurn === null}
+              touchSlop={false}
+              press={{
+                onClick: () => {
+                  turn.onStopTurn?.();
+                },
+              }}
+            />
+          )}
         </div>
       }
     />

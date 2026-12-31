@@ -10,8 +10,8 @@ import { displayTitle } from "@/lib/display-title";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 /**
- * Make thread… and Make bot… in the notice of a worker's chat. Nothing for
- * another person's worker, or where its computer cannot do it.
+ * Make thread… and Make bot… at the left of the row under a worker's notice.
+ * Nothing for another person's worker, or where its computer cannot do it.
  */
 export function WorkerRoleButtons(props: {
   readonly chatId: string;
@@ -59,6 +59,7 @@ function Buttons(props: {
         type="button"
         variant="outline"
         size="xs"
+        className="mr-auto"
         onClick={() => {
           setMaking("bot");
         }}
