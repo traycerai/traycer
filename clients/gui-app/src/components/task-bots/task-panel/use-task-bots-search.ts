@@ -14,8 +14,11 @@ import {
   taskSearchResults,
   type TaskSearchMessageHit,
 } from "./task-bots-search-model";
-import { WorkerStatusContext } from "./panel-worker-context";
-import { useOpenTaskChatRows, useOpenTaskCensus } from "./use-task-bots";
+import {
+  WorkerStatusContext,
+  WorkerInventoryContext,
+} from "./panel-worker-context";
+import { useTaskChatRowsWhen, useTaskCensusWhen } from "./use-task-bots";
 import {
   TaskSearchCloudChatsContext,
   TeammateTaskBotsContext,
@@ -62,13 +65,14 @@ function useTitleBots(bots: readonly TaskBotSummary[]) {
   return titleBots;
 }
 
-function useSearchRows(showWorkers: boolean, showArchived: boolean) {
-  const chats = useOpenTaskChatRows();
-  const census = useOpenTaskCensus();
-  const status = showWorkers ? use(WorkerStatusContext) : null;
-  // Never use the early list's parents to place a partial search delta.
-  const workerOrder =
-    status?.chats === chats && status.census === census ? status.order : null;
+function useSearchRows(showArchived: boolean) {
+  const input = use(WorkerInventoryContext);
+  const status = use(WorkerStatusContext);
+  const liveRows = useTaskChatRowsWhen(status === null);
+  const liveCensus = useTaskCensusWhen(status === null);
+  const chats = status?.chats ?? liveRows;
+  const census = status?.census ?? liveCensus;
+  const workerOrder = status?.order ?? null;
   const workers = workerOrder === null ? null : workerOrder.index;
   // With workers enabled an activity change can reveal an archived title.
   const includeArchivedTitles = workers !== null || showArchived;
@@ -78,7 +82,8 @@ function useSearchRows(showWorkers: boolean, showArchived: boolean) {
     workers,
     workerOrder,
     includeArchivedTitles,
-    awaitingWorkers: showWorkers && !workerOrder,
+    awaitingWorkers: input === "pending",
+    isCurrent: status?.isCurrent,
   };
 }
 
@@ -90,7 +95,6 @@ export function useTaskBotsSearch(input: {
   readonly rawQuery: string;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly showArchived: boolean;
-  readonly showWorkers: boolean;
 }) {
   const { epicId, sessionHostId, query, rawQuery, bots, showArchived } = input;
   const cache = useQueryClient();
@@ -102,7 +106,8 @@ export function useTaskBotsSearch(input: {
     workerOrder,
     includeArchivedTitles,
     awaitingWorkers,
-  } = useSearchRows(input.showWorkers, showArchived);
+    isCurrent,
+  } = useSearchRows(showArchived);
   const cloudChats = use(TaskSearchCloudChatsContext);
   const teammates = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
@@ -204,6 +209,8 @@ export function useTaskBotsSearch(input: {
   ]);
   return {
     readers,
+    chats,
+    isCurrent,
     results,
     messages,
     answers,

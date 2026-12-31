@@ -1,6 +1,8 @@
 import { keptRoot, workerListed, workerUrgency } from "./worker-index";
 import {
   KeptBotsContext,
+  WorkerInventoryContext,
+  type WorkerInventory,
   PanelWorkersContext,
   type PanelWorkers,
 } from "./panel-worker-context";
@@ -123,7 +125,7 @@ import {
   type ChatPowers,
 } from "@/lib/bots-in-tasks/chat-powers";
 import { OlderComputerNotice } from "@/components/epic-canvas/renderers/older-computer-notice";
-import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
+
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { isEditableRole } from "@/lib/epic-permissions";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
@@ -244,7 +246,12 @@ import {
 import { BotRowMenuContent, type BotRowMenuTarget } from "./bot-row-menu";
 import { useArchivedBotMenuEntries } from "./use-archived-bot-menu-entries";
 import { useThreadDisplayTitle } from "./use-thread-display-title";
-import { usePanelSetAside } from "./use-panel-set-aside";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
+import {
+  PanelListReaderContext,
+  usePanelRowPowers,
+  usePanelSetAside,
+} from "./use-panel-set-aside";
 import {
   BotOrderListContext,
   useBotOrderCancelClaim,
@@ -348,21 +355,6 @@ function useBotsListShown(listVisible: boolean): boolean {
   );
 }
 
-function useBotArchive(
-  epicId: string,
-  searching: boolean,
-  showWorkers: boolean,
-) {
-  const unfiltered = use(AttentionContext).filter.length === 0;
-  const showArchived =
-    useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived &&
-    unfiltered;
-  const removed = useArchivedTaskBots(
-    !searching && unfiltered && (showArchived || showWorkers),
-  );
-  return { removed, showArchived, unfiltered };
-}
-
 function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   const { query, setQuery, activePanel, showWorkers } = useBotsPanelSearch(
     props.epicId,
@@ -371,14 +363,66 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   const searching = query.trim().length > 0;
   useReportSearching(searching);
   const ahead = use(OpenChatRowsContext);
-  const bots = use(BotsAheadContext) ?? props.bots;
+  const drawn = use(BotsAheadContext) ?? props.bots;
+  const bots = searching ? props.bots : drawn;
+  return (
+    <OpenChatRowsContext value={searching ? null : ahead}>
+      <PanelListReaderContext value={searching ? null : taskAsDrawn}>
+        <WorkerStatusProvider
+          epicId={props.epicId}
+          sessionHostId={props.sessionHostId}
+          enabled={showWorkers}
+          bots={bots}
+          searching={searching}
+        >
+          <BotsPresentation
+            {...props}
+            bots={bots}
+            query={query}
+            setQuery={setQuery}
+            revealActive={activePanel === "bots"}
+          />
+        </WorkerStatusProvider>
+      </PanelListReaderContext>
+    </OpenChatRowsContext>
+  );
+}
+
+function useBotArchive(
+  epicId: string,
+  searching: boolean,
+  inventory: WorkerInventory | null,
+) {
+  const unfiltered = use(AttentionContext).filter.length === 0;
+  const showArchived =
+    useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived &&
+    unfiltered;
+  const ordinary = useArchivedTaskBots(
+    !searching && showArchived && !inventory,
+  );
+  const removed = inventory && unfiltered ? inventory.removed : ordinary;
+  return { showArchived, removed, unfiltered };
+}
+
+function BotsPresentation(
+  props: TaskPanelBotsTabProps & {
+    readonly query: string;
+    readonly setQuery: (value: string) => void;
+    readonly revealActive: boolean;
+  },
+) {
+  const { query, setQuery } = props;
+  const searching = query.trim().length > 0;
+  const input = use(WorkerInventoryContext);
+  const inventory = typeof input === "string" ? null : input;
+  const bots = inventory?.bots ?? props.bots;
   const drafts = useDraftTaskBots(props.epicId, props.tabId, bots);
   const total =
     bots.length + drafts.length + use(TeammateTaskBotsContext).length;
-  const { removed, showArchived, unfiltered } = useBotArchive(
+  const { showArchived, removed, unfiltered } = useBotArchive(
     props.epicId,
     searching,
-    showWorkers,
+    inventory,
   );
   const { count, pending, failed, chatPending } = useBotListPresentation({
     epicId: props.epicId,
@@ -389,15 +433,14 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
   });
   // Discovery can still be pending while workers keep archived roots listed.
   // Keep the virtual list through the last one's departure for focus recovery.
-  const loading = pending && (chatPending || !showWorkers || !unfiltered);
+  const loading = pending && (chatPending || !inventory || !unfiltered);
   const taskShown = useBotsListShown(!searching && !loading);
   const rows = searching ? (
     <TaskBotsSearchList
-      showWorkers={showWorkers}
       epicId={props.epicId}
       sessionHostId={props.sessionHostId}
       query={query}
-      bots={props.bots}
+      bots={bots}
     />
   ) : (
     <BotsListContent
@@ -408,7 +451,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
       showArchived={showArchived}
       pending={pending}
       taskShown={taskShown}
-      revealActive={activePanel === "bots"}
+      revealActive={props.revealActive}
     />
   );
   const body = loading ? <PanelLoadingRows /> : rows;
@@ -428,15 +471,7 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
         />
       )}
       {searching ? null : <TaskBotsOrderSyncNote epicId={props.epicId} />}
-      <OpenChatRowsContext value={searching ? null : ahead}>
-        <WorkerStatusProvider
-          key={props.epicId}
-          epicId={props.epicId}
-          enabled={showWorkers}
-        >
-          {body}
-        </WorkerStatusProvider>
-      </OpenChatRowsContext>
+      {body}
       {failed ? <PanelListFailure list="bots" /> : null}
     </>
   );
@@ -861,15 +896,31 @@ function teammateThreadPanelRows(input: {
 /** A chat a status filter matches that the list has no row for. */
 function HiddenChatLink({ item }: { item: AttentionItem }) {
   const { open } = use(AttentionContext);
-  const chat = useEpicStore((state) =>
-    Object.hasOwn(state.chats.byId, item.id) ? state.chats.byId[item.id] : null,
+  const inventory = use(WorkerInventoryContext);
+  const records = typeof inventory === "string" ? null : inventory.records;
+  const liveChat = useMaybeEpicStoreWhen(
+    (state) =>
+      Object.hasOwn(state.chats.byId, item.id)
+        ? state.chats.byId[item.id]
+        : null,
+    null,
+    !records,
   );
+  const chat =
+    records && Object.hasOwn(records, item.id) ? records[item.id] : liveChat;
   const parentId = chat?.threadOf ?? chat?.parentId;
-  const parentTitle = useEpicStore((state) =>
-    parentId && Object.hasOwn(state.chats.byId, parentId)
-      ? state.chats.byId[parentId].title
-      : null,
+  const liveTitle = useMaybeEpicStoreWhen(
+    (state) =>
+      parentId && Object.hasOwn(state.chats.byId, parentId)
+        ? state.chats.byId[parentId].title
+        : null,
+    null,
+    !records,
   );
+  const parentTitle =
+    records && parentId && Object.hasOwn(records, parentId)
+      ? records[parentId].title
+      : liveTitle;
   if (!chat) return null;
   let source = "Other chat";
   if (chat.archivedAt !== null) source = "Archived";
@@ -1811,7 +1862,7 @@ function ArchivedBotRow(props: {
 }): ReactNode {
   const { epicId, sessionHostId, bot } = props;
   const mobileTarget = use(MobileTileOpenTargetContext);
-  const opens = useChatRowPowers(bot.chat.id, bot.chat.hostId) !== "set-aside";
+  const opens = usePanelRowPowers(bot.chat) !== "set-aside";
   const inFront = useChatInFrontOnCanvas([
     taskChatIdentity(bot.chat, sessionHostId),
   ]);
@@ -2105,7 +2156,7 @@ function TaskBotRow(props: {
   const holdAnchor = use(OverlayAnchorHoldContext);
   const openSkills = use(OpenBotSkillsContext);
   const mobileTarget = use(MobileTileOpenTargetContext);
-  const powers = useChatRowPowers(bot.chat.id, bot.chat.hostId);
+  const powers = usePanelRowPowers(bot.chat);
   const setAside = powers === "set-aside";
   // Opened by a press, and moved by a drag in the list.
   const movable = !setAside && !bot.chat.pendingMove;
@@ -2482,7 +2533,7 @@ function TaskThreadRow(props: {
   const inFront = useChatInFrontOnCanvas([
     taskChatIdentity(thread.chat, props.sessionHostId),
   ]);
-  const powers = useChatRowPowers(thread.chat.id, thread.chat.hostId);
+  const powers = usePanelRowPowers(thread.chat);
   const move = useChatRowMove(props.epicId, thread.chat.id);
   const reason = threadReason(powers, move !== null);
   const inDrawer = useTaskPanelDrawerClose() !== null;
@@ -2836,7 +2887,7 @@ function ArchivedThreadRow(props: {
   const pressOpensMenu = useRowPressOpensMenu();
   const swapsWithMenu = !pressOpensMenu && !inDrawer;
   const menuRoom = threadRowMenuRoom(pressOpensMenu, inDrawer);
-  const powers = useChatRowPowers(thread.id, thread.hostId);
+  const powers = usePanelRowPowers(thread);
   // Set aside: Report is all it offers, archived or not, as a live row.
   if (powers === "set-aside") {
     return (

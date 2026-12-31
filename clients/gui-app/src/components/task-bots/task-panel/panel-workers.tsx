@@ -3,16 +3,14 @@ import "./worker-touch-targets.css";
 import { useWorkerIndex, useWorkerOrder } from "./use-worker-index";
 import { WorkerRowBody } from "../bots-depth/bots-depth-worker-row";
 import { displayTitle } from "@/lib/display-title";
-import {
-  readChatPowers,
-  useChatRowPowers,
-} from "@/lib/bots-in-tasks/use-chat-powers";
+
 import {
   memo,
   createContext,
   use,
   useId,
   useLayoutEffect,
+  useRef,
   useMemo,
   useState,
   type ReactNode,
@@ -28,6 +26,17 @@ import {
 import { PIP_FILL } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useStoreWhen } from "@/hooks/use-store-when";
+import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
+import {
+  TaskSearchCloudChatsContext,
+  TeammateTaskBotsContext,
+  TeammateThreadsOfOwnBotsContext,
+} from "./use-teammate-task-bots";
+import { AttentionContext } from "./task-attention";
+import { usePanelCanOpen, usePanelRowPowers } from "./use-panel-set-aside";
 import { useChatsDrawnAhead } from "@/providers/open-chat-rows-context";
 import { cn } from "@/lib/utils";
 import {
@@ -43,6 +52,7 @@ import {
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import {
   useOpenTaskChatRows,
+  useArchivedTaskBots,
   useOpenTaskCensus,
   useTaskChatFailures,
   useTaskNeedsYou,
@@ -63,6 +73,9 @@ import {
 } from "@/stores/task-bots/worker-pages";
 import {
   WorkerStatusContext,
+  WorkerInventoryContext,
+  PanelMigrationContext,
+  type WorkerInventory,
   ShowWorkersContext,
   KeptBotsContext,
   type WorkerStatus,
@@ -72,7 +85,7 @@ import {
 } from "./panel-worker-context";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import type { PanelTileSource } from "@/stores/task-bots/panel-front-tile";
-import type { TaskChatRow } from "./task-bots-model";
+import type { TaskBotSummary, TaskChatRow } from "./task-bots-model";
 
 interface WorkerActions {
   readonly status: StoreApi<WorkerStatus>;
@@ -83,47 +96,168 @@ interface WorkerActions {
 }
 const Actions = createContext<WorkerActions | null>(null);
 
-export function WorkerStatusProvider(props: {
-  enabled: boolean;
-  epicId: string;
-  children: ReactNode;
-}) {
+interface WorkerSource {
+  readonly epicId: string;
+  readonly searching: boolean;
+  readonly bots: readonly TaskBotSummary[];
+}
+
+export function WorkerStatusProvider(
+  props: WorkerSource & {
+    enabled: boolean;
+    sessionHostId: string;
+    children: ReactNode;
+  },
+) {
+  const { enabled, searching, epicId, sessionHostId, bots } = props;
+  const viewer = useStoreWhen(enabled, useAuthStore, signedInUserId);
+  const scope = enabled
+    ? JSON.stringify([epicId, sessionHostId, viewer, searching])
+    : null;
   const [snapshot, publish] = useState<WorkerStatus | null>(null);
-  const current = props.enabled ? snapshot : null;
-  if (!props.enabled && snapshot) publish(null);
+  const current = snapshot?.scope === scope ? snapshot : null;
+  if (current !== snapshot) publish(null);
+  const inventory = current?.inventory;
   return (
-    <ShowWorkersContext value={props.enabled}>
+    <ShowWorkersContext value={enabled}>
+      {scope !== null ? (
+        <WorkerStatusReader
+          key={scope}
+          epicId={epicId}
+          bots={bots}
+          searching={searching}
+          scope={scope}
+          publish={publish}
+        />
+      ) : null}
       <WorkerStatusContext value={current}>
-        {props.enabled ? (
-          <WorkerStatusReader epicId={props.epicId} publish={publish} />
-        ) : null}
-        <KeptBotsContext value={current?.order.keptBots ?? null}>
-          {props.children}
-        </KeptBotsContext>
+        <WorkerInventoryContext
+          value={inventory ?? (enabled ? "pending" : "off")}
+        >
+          <KeptBotsContext value={current?.order.keptBots ?? null}>
+            <PanelMigrationContext value={inventory?.migration}>
+              <DisplayedInventory inventory={inventory}>
+                {props.children}
+              </DisplayedInventory>
+            </PanelMigrationContext>
+          </KeptBotsContext>
+        </WorkerInventoryContext>
       </WorkerStatusContext>
     </ShowWorkersContext>
   );
 }
 
-// Only the reader subscribes to worker signals. Publish before paint without
-// making the lifetime of search or its pending activation depend on the filter.
-function WorkerStatusReader(props: {
-  epicId: string;
-  publish: (status: WorkerStatus) => void;
+function DisplayedInventory({
+  inventory,
+  children,
+}: {
+  inventory: WorkerInventory | undefined;
+  children: ReactNode;
 }) {
-  const { epicId, publish } = props;
+  const attention = use(AttentionContext);
+  const canOpen = usePanelCanOpen();
+  const displayed = useMemo(() => {
+    if (!inventory) return attention;
+    return {
+      ...inventory.attention,
+      filter: attention.filter,
+      setFilter: attention.setFilter,
+      open(item: Parameters<typeof attention.open>[0]) {
+        if (
+          item.kind === "chat" &&
+          (!Object.hasOwn(inventory.records, item.id) ||
+            !canOpen(inventory.records[item.id]))
+        )
+          return;
+        attention.open(item);
+      },
+    };
+  }, [inventory, attention, canOpen]);
+  return (
+    <AttentionContext value={displayed}>
+      <TeammateTaskBotsContext
+        value={inventory?.teammates ?? use(TeammateTaskBotsContext)}
+      >
+        <TeammateThreadsOfOwnBotsContext
+          value={inventory?.threads ?? use(TeammateThreadsOfOwnBotsContext)}
+        >
+          <TaskSearchCloudChatsContext
+            value={inventory?.cloud ?? use(TaskSearchCloudChatsContext)}
+          >
+            {children}
+          </TaskSearchCloudChatsContext>
+        </TeammateThreadsOfOwnBotsContext>
+      </TeammateTaskBotsContext>
+    </AttentionContext>
+  );
+}
+
+// The subscriber is the only part mounted by the switch. Publish all inputs
+// together so the old view remains usable through a same-scope refresh.
+function WorkerStatusReader(
+  props: WorkerSource & {
+    scope: string;
+    publish: (status: WorkerStatus) => void;
+  },
+) {
+  const { epicId, publish, scope, bots, searching } = props;
   const chats = useOpenTaskChatRows();
   const census = useOpenTaskCensus();
   const index = useWorkerIndex(chats, census);
   const failures = useTaskChatFailures(epicId, chats);
   const needs = useTaskNeedsYou(epicId, chats);
   const activity = useEpicAgentActivity(epicId);
-  const order = useWorkerOrder({ index, failures, needs, activity });
-  const status = useMemo(
-    () => ({ chats, census, failures, needs, activity, order }),
-    [chats, census, failures, needs, activity, order],
+  const attention = use(AttentionContext);
+  const records = useMaybeEpicStore(
+    (state) => state.chats.byId,
+    EMPTY_CHATS_SLICE.byId,
   );
-  useLayoutEffect(() => publish(status), [publish, status]);
+  const migration = useMaybeEpicStore(
+    (state) => state.chatMigration.result,
+    null,
+  );
+  const teammates = use(TeammateTaskBotsContext);
+  const threads = use(TeammateThreadsOfOwnBotsContext);
+  const cloud = use(TaskSearchCloudChatsContext);
+  const removed = useArchivedTaskBots(!searching);
+  const inventory = useMemo(
+    () => ({
+      bots,
+      removed,
+      attention,
+      records,
+      migration,
+      teammates,
+      threads,
+      cloud,
+    }),
+    [bots, removed, attention, records, migration, teammates, threads, cloud],
+  );
+  const order = useWorkerOrder({ index, failures, needs, activity });
+  // Layout can publish a replacement before the previous commit's passive
+  // effects run. They may act only if their own view is still published.
+  const published = useRef<WorkerStatus | null>(null);
+  const status = useMemo(() => {
+    const view: WorkerStatus = {
+      scope,
+      inventory,
+      chats,
+      census,
+      failures,
+      needs,
+      activity,
+      order,
+      isCurrent: () => published.current === view,
+    };
+    return view;
+  }, [scope, inventory, chats, census, failures, needs, activity, order]);
+  useLayoutEffect(() => {
+    published.current = status;
+    publish(status);
+    return () => {
+      published.current = null;
+    };
+  }, [publish, status]);
   return null;
 }
 
@@ -246,6 +380,7 @@ export function PanelWorkerProvider(props: {
   const openTile = useOpenWorkerTile(epicId, tabId);
   const close = useTaskPanelDrawerClose();
   const handle = useMaybeOpenEpicHandle();
+  const canOpen = usePanelCanOpen();
   const ahead = useChatsDrawnAhead();
   const ready = handle !== null && !ahead;
   const actions = useMemo<WorkerActions>(
@@ -255,24 +390,12 @@ export function PanelWorkerProvider(props: {
       status,
       ready,
       open: (worker, event) => {
-        if (!handle || !ready) return;
-        const rows = handle.store.getState().chats.byId;
-        if (!Object.hasOwn(rows, worker.id)) return;
-        const row = rows[worker.id];
-        if (
-          row.pendingMove ||
-          readChatPowers(handle, worker.id, worker.hostId) === "set-aside" ||
-          !sameChatIdentity(
-            taskChatIdentity(worker, sessionHostId),
-            taskChatIdentity(row, handle.hostId),
-          )
-        )
-          return;
+        if (!ready || !canOpen(worker)) return;
         openTile(worker, event);
         close?.();
       },
     }),
-    [tabId, source, status, ready, handle, openTile, close, sessionHostId],
+    [tabId, source, status, ready, canOpen, openTile, close],
   );
   const value = useMemo(
     () => ({
@@ -475,7 +598,7 @@ export const PanelWorkerRow = memo(
   }) {
     const { chat, fold } = props;
     const { state, asking, open, ready } = useWorkerRow(chat, props.archived);
-    const powers = useChatRowPowers(chat.id, chat.hostId);
+    const powers = usePanelRowPowers(chat);
 
     const title = displayTitle(chat.title, "agent");
     return (

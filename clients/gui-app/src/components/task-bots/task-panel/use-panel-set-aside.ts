@@ -1,19 +1,40 @@
-import { useCallback, useMemo } from "react";
+import {
+  useChatRowPowers,
+  readChatPowersFacts,
+  readChatPowersForAddress,
+} from "@/lib/bots-in-tasks/use-chat-powers";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
+import { chatPowers } from "@/lib/bots-in-tasks/chat-powers";
+
+import {
+  ShowWorkersContext,
+  PanelMigrationContext,
+} from "./panel-worker-context";
+import type { OpenChatRows } from "@/providers/open-chat-rows-context";
+import { createContext, use, useCallback, useMemo } from "react";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
 import type { TaskChatRow } from "./task-bots-model";
 
-export type PanelChatIdentity = Pick<TaskChatRow, "hostId" | "id">;
+export type PanelChatIdentity = Pick<TaskChatRow, "hostId" | "id" | "userId">;
 
 /** The lane's set-aside membership, indexed once for a panel's row model. */
 export function usePanelSetAside(): (chat: PanelChatIdentity) => boolean {
   const laneHostId = useEpicSessionHostId();
-  const chats = useMaybeEpicStore(
+  const enabled = use(ShowWorkersContext);
+  const chats = useMaybeEpicStoreWhen(
     (state) => state.chats.byId,
     EMPTY_CHATS_SLICE.byId,
+    !enabled,
   );
-  const result = useMaybeEpicStore((state) => state.chatMigration.result, null);
+  const displayed = use(PanelMigrationContext);
+  const live = useMaybeEpicStoreWhen(
+    (state) => state.chatMigration.result,
+    null,
+    displayed === undefined,
+  );
+  const result = displayed === undefined ? live : displayed;
   const ownersByChat = useMemo(() => {
     const index = new Map<string, Set<string>>();
     for (const entry of result?.setAsideChatIds ?? []) {
@@ -29,6 +50,7 @@ export function usePanelSetAside(): (chat: PanelChatIdentity) => boolean {
       if (chat.hostId === null || chat.hostId !== laneHostId) return false;
       const owners = ownersByChat.get(chat.id);
       if (owners === undefined) return false;
+      if (enabled) return chat.userId === null || owners.has(chat.userId);
       const row = Object.hasOwn(chats, chat.id) ? chats[chat.id] : null;
       const owner =
         row !== null && (row.hostId === chat.hostId || row.hostId === null)
@@ -36,6 +58,63 @@ export function usePanelSetAside(): (chat: PanelChatIdentity) => boolean {
           : null;
       return owner === null || owners.has(owner);
     },
-    [chats, laneHostId, ownersByChat],
+    [chats, enabled, laneHostId, ownersByChat],
+  );
+}
+
+// The row's gate belongs to the displayed record. A new owner in the live
+// slot must neither lock this row nor lift its lock before it is replaced.
+export function usePanelRowPowers(chat: TaskChatRow) {
+  const live = useChatRowPowers(chat.id, chat.hostId);
+  const result = use(PanelMigrationContext);
+  const laneHostId = useEpicSessionHostId();
+  if (result === undefined) return live;
+  const displayed = chatPowers(
+    {
+      chatId: chat.id,
+      hostId: chat.hostId,
+      record: {
+        chatId: chat.id,
+        ownerUserId: chat.userId,
+        chatKind: chat.chatKind,
+        threadOf: chat.threadOf,
+      },
+    },
+    { laneHostId, result },
+    readChatPowersFacts(chat.id, chat.hostId, laneHostId),
+  );
+  return displayed === "unknown" && live === "older" ? live : displayed;
+}
+
+export const PanelListReaderContext = createContext<
+  OpenChatRows["read"] | null
+>(null);
+
+// A retained button can outlive the record that gave it its powers.
+export function usePanelCanOpen() {
+  const enabled = use(ShowWorkersContext);
+
+  const handle = useMaybeOpenEpicHandle();
+  const readList = use(PanelListReaderContext);
+  return useCallback(
+    (chat: PanelChatIdentity) => {
+      if (!enabled) return true;
+      if (!handle) return false;
+      const state = handle.store.getState();
+      const rows = (readList ? readList(state) : state).chats.byId;
+      if (!Object.hasOwn(rows, chat.id)) return false;
+      const current = rows[chat.id];
+      return (
+        !current.pendingMove &&
+        current.userId === chat.userId &&
+        (current.hostId ?? handle.hostId) === (chat.hostId ?? handle.hostId) &&
+        readChatPowersForAddress(handle, {
+          chatId: chat.id,
+          hostId: chat.hostId,
+          ownerUserId: chat.userId,
+        }) !== "set-aside"
+      );
+    },
+    [enabled, handle, readList],
   );
 }
