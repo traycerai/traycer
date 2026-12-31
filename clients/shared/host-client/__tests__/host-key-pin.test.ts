@@ -2565,3 +2565,62 @@ describe("a stored K read by a refresh that goes stale", () => {
     expect(acceptHostPqKeyForDial("host-1", "pk-1", held)).toBe(false);
   });
 });
+it("a pending initial legacy read for X does not delay Y's admission", async () => {
+  const base = memoryStore({}, {}).store;
+  const hold = Promise.withResolvers<string | null>();
+  const x = item("X", staticKeyHex("X"), pqKeyWire("X"));
+  const owner = { kind: "user" as const, id: "user-1" };
+  const y = {
+    ...item("Y", staticKeyHex("Y"), pqKeyWire("Y")),
+    owner,
+    registrationRevision: "11",
+  };
+  installHostKeyPinStore({
+    store: {
+      ...base,
+      read: () => hold.promise,
+      registrations: memoryRegistrations,
+    },
+    onMismatch: vi.fn(),
+    onPinWriteFailed: vi.fn(),
+  });
+  const legacy = applyHostKeyPins([x]);
+  expect(firstHostPqRead(x.hostId, x.publicKey)).not.toBeNull();
+  const current = () => true;
+  const views: DirectoryResult[] = [];
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", async () =>
+    Response.json({ hosts: [{ ...x, owner, registrationRevision: "7" }, y] }),
+  );
+  try {
+    const pending = fetchRegisteredHostsViaHttp(
+      "https://authn.example.test",
+      "jwt",
+      {
+        authority: {
+          userId: "user-1",
+          signal: new AbortController().signal,
+          canAccess: () => true,
+        },
+        current,
+        budgetMs: 50,
+        info: vi.fn(),
+        live: {
+          current,
+          bearer: () => "jwt",
+          changed: (v) => {
+            views.push(v);
+          },
+        },
+      },
+    );
+    await vi.advanceTimersByTimeAsync(50);
+    expect(await pending).toEqual({ kind: "failed", cause: "timeout" });
+    expect(views.flatMap(visibleRows)).toEqual([y]);
+  } finally {
+    hold.resolve(null);
+    await legacy;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

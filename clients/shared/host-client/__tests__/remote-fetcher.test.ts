@@ -1,4 +1,7 @@
-import { hostRegistrationOrderingCases } from "@traycer/protocol/framework/__tests__/host-registration-ordering-cases";
+import {
+  hostRegistrationOrderingCases,
+  hostDirectoryRuleCases,
+} from "@traycer/protocol/framework/__tests__/host-registration-ordering-cases";
 import {
   listAnswerDigest,
   LIST_CHECK_HEADER,
@@ -133,6 +136,167 @@ describe("ordered directory delivery", () => {
   }
   const reply = (...hosts: HostListItem[]) => jsonResponse(200, { hosts });
 
+  it("drops a removed offer at the writer while retaining its independently authorized neighbour", async () => {
+    const { authority, info, current } = reader();
+    const source = { ...authority, coverage: "coherent" as const };
+    const issue = () =>
+      fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+        authority: source,
+        info,
+        current,
+        caller: {},
+      });
+    const x = (revision: string) => ({
+      ...row("7"),
+      registrationRevision: revision,
+    });
+    const y = (revision: string) => ({ ...x(revision), hostId: "Y" });
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(reply(x("7"), y("7")))
+        .mockResolvedValueOnce(reply(row("19"), y("11")))
+        .mockRejectedValueOnce(new Error("offline"))
+        .mockResolvedValueOnce(reply(y("7")))
+        .mockResolvedValueOnce(reply(x("10"), y("7"))),
+    );
+    await issue();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const settle = memoryRegistrations.settle.bind(memoryRegistrations);
+    const writer = vi
+      .spyOn(memoryRegistrations, "settle")
+      .mockImplementationOnce(async (...args) => {
+        entered.resolve();
+        await release.promise;
+        return settle(...args);
+      });
+    const late = issue();
+    try {
+      await entered.promise;
+      await issue();
+      await issue();
+      await issue();
+    } finally {
+      release.resolve();
+      writer.mockRestore();
+    }
+    const result = await late;
+    expect(
+      memoryRegistrations.get(registry, "host-1")?.accepted
+        ?.registrationRevision,
+    ).toBe("10");
+    expect(decision(result, "host-1").kind).toBe("withdrawn");
+    expect(decision(result, "Y")).toMatchObject({
+      kind: "present",
+      row: y("11"),
+    });
+    expect(info).not.toHaveBeenCalled();
+  });
+
+  it("publishes an independent matching positive to its own listener after ordinary rights move", async () => {
+    const { authority, info, current } = reader();
+    const old = Promise.withResolvers<Response>();
+    const other = Promise.withResolvers<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(reply(row("7")))
+        .mockReturnValueOnce(old.promise)
+        .mockReturnValueOnce(other.promise),
+    );
+    const views: DirectoryView[] = [];
+    const caller = {};
+    const issue = () =>
+      fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+        authority,
+        info,
+        current,
+        caller,
+        live: {
+          current,
+          bearer: () => "jwt",
+          changed: (v) => {
+            views.push(v);
+          },
+        },
+      });
+    await issue();
+    const a = issue();
+    const b = fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+      authority,
+      info,
+      current,
+      caller: {},
+    });
+    old.resolve(reply(row("19")));
+    expect(decision(await a, "host-1").kind).toBe("present");
+    other.resolve(reply(row("7")));
+    await b;
+    expect(views.at(-1)?.lookup("host-1")).toMatchObject({
+      kind: "present",
+      row: row("19"),
+    });
+  });
+
+  it("a listener failure during progress cannot fail another computer's save", async () => {
+    const { authority, info, current } = reader();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>().mockResolvedValueOnce(reply(row("7"))),
+    );
+    const settle = memoryRegistrations.settle.bind(memoryRegistrations);
+    const writer = vi
+      .spyOn(memoryRegistrations, "settle")
+      .mockImplementationOnce((registry, offers, log, committed, progress) => {
+        progress?.(new Map());
+        return settle(registry, offers, log, committed, progress);
+      });
+    try {
+      const result = await fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+        authority,
+        info,
+        current,
+        live: {
+          current,
+          bearer: () => "jwt",
+          changed: (v) => {
+            if (v.kind === "partial") throw new Error("listener stopped");
+          },
+        },
+      });
+      expect(decision(result, "host-1")).toMatchObject({
+        kind: "present",
+        row: row("7"),
+      });
+    } finally {
+      writer.mockRestore();
+    }
+  });
+
+  it("a failed refresh leaves a previously earned complete enumeration usable", async () => {
+    const { authority, info, current } = reader();
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(reply(row("7")))
+        .mockRejectedValueOnce(new Error("offline")),
+    );
+    const read = {
+      authority: { ...authority, coverage: "coherent" as const },
+      info,
+      current,
+    };
+    const saved = await fetchRegisteredHostsViaHttp(AUTHN, "jwt", read);
+    if (saved.kind !== "complete") throw new Error("expected complete list");
+    expect((await fetchRegisteredHostsViaHttp(AUTHN, "jwt", read)).kind).toBe(
+      "failed",
+    );
+    expect(saved.enumerate()).toEqual([row("7")]);
+  });
   it("publishes a ready neighbour while the list waits for its strict replacement", async () => {
     const { authority, info } = reader();
     const source = { ...authority, coverage: "coherent" as const };
@@ -926,6 +1090,49 @@ describe("ordered directory delivery", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 
+  it("continues the population's own dispatched check when the foreground action ends", async () => {
+    const { authority, info } = reader();
+    let interested = true;
+    const correcting = Promise.withResolvers<Response>();
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(reply(row("7")))
+      .mockResolvedValueOnce(
+        reply({ ...row("7"), publicKey: staticKeyHex("other") }),
+      )
+      .mockReturnValueOnce(correcting.promise);
+    vi.stubGlobal("fetch", send);
+    const views: DirectoryView[] = [];
+    const list = () =>
+      fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+        authority,
+        info,
+        current: () => interested,
+        live: {
+          current: () => true,
+          bearer: () => "jwt",
+          changed: (v) => {
+            views.push(v);
+          },
+        },
+      });
+    await list();
+    const conflict = await list();
+    expect(send).toHaveBeenCalledTimes(3);
+    interested = false;
+    correcting.resolve(reply(row("15")));
+    await vi.waitFor(() =>
+      expect(views.at(-1)?.lookup("host-1")).toMatchObject({
+        kind: "present",
+        row: row("15"),
+      }),
+    );
+    expect(decision(conflict, "host-1")).toMatchObject({
+      kind: "withheld",
+      reason: "conflict",
+    });
+  });
+
   it("does not let a disposed action publish a corrective result", async () => {
     const { authority, info } = reader();
     let interested = true;
@@ -1482,7 +1689,7 @@ describe("shared directory ordering through HTTP and the real registration store
     let credential = "jwt";
     const conditional = new ListCheckReader({ bytes: 65536, count: 2 });
     const readBase = vi.spyOn(conditional, "read");
-    let unbased = false;
+    let freshDue = false;
     function issue(
       caller: "A" | "B",
       budgetMs: number | undefined,
@@ -1540,7 +1747,11 @@ describe("shared directory ordering through HTTP and the real registration store
           ? { live: { current, bearer: () => credential, changed } }
           : {}),
       });
-      unbased = readBase.mock.calls.length === before;
+      if (freshDue) {
+        expect(readBase.mock.calls.length).toBe(before);
+        expect(send.mock.calls.at(-1)?.[1]?.method).toBe("GET");
+        freshDue = false;
+      }
       return { caller, answer, result };
     }
     function replyRows(rows: readonly Row[]) {
@@ -1699,7 +1910,8 @@ describe("shared directory ordering through HTTP and the real registration store
           );
         if (expected.outcome === "timeout")
           expect(result).toEqual({ kind: "failed", cause: "timeout" });
-        if (expected.freshRequired === false) expect(unbased).toBe(true);
+        if (expected.freshRequired) freshDue = true;
+        if (expected.freshRequired === false) expect(freshDue).toBe(false);
         if (expected.nextDial === "blocked")
           expect(facts?.pending).toBeTruthy();
         if (expected.nextDial === "hybrid")
@@ -1768,6 +1980,7 @@ describe("shared directory ordering through HTTP and the real registration store
             ).toBe(expected.displayX);
         }
       }
+      expect(freshDue).toBe(false);
     } finally {
       controllers.A.abort();
       controllers.B.abort();
@@ -1781,6 +1994,402 @@ describe("shared directory ordering through HTTP and the real registration store
   });
 });
 
+type ScheduleEvent = (typeof hostDirectoryRuleCases)[number]["events"][number];
+type Observation = Extract<ScheduleEvent, { op: "inspect" }>["expect"];
+type Admission = Extract<HostLookup, { kind: "present" }>;
+describe.each([false, true])(
+  "per-host evidence through HTTP (swapped IDs %s)",
+  (swap) => {
+    it.each(hostDirectoryRuleCases)("$name", async ({ events }) => {
+      const registry = hostRegistryUrl(AUTHN);
+      const [x, y] = swap ? ["Y", "X"] : ["X", "Y"];
+      const controller = new AbortController();
+      const authority = {
+        userId: "user-1",
+        signal: controller.signal,
+        canAccess: () => true,
+        coverage: "coherent" as const,
+      };
+      const inventory = {};
+      const info = vi.fn();
+      const reader = new ListCheckReader({ bytes: 65536, count: 2 });
+      const current = () => !controller.signal.aborted;
+      const views = new Map<string, DirectoryView>();
+      const saved = new Map<string, DirectoryView>();
+      const receipts = new Map<string, DirectoryResult>();
+      const handles = new WeakMap<DirectoryView, Map<string, Admission>>();
+      const bodies = new Map<string, HostListItem[]>();
+      const times = new Map<string, number>();
+      const calls = new Map<
+        string,
+        {
+          response: PromiseWithResolvers<Response>;
+          init: RequestInit | undefined;
+        }
+      >();
+      const results = new Map<string, Promise<DirectoryResult>>();
+      const completed = new Set<string>();
+      const checked = Promise.withResolvers<void>();
+      const finish = DirectoryIssue.prototype.finish;
+      const release = vi
+        .spyOn(DirectoryIssue.prototype, "finish")
+        .mockImplementation(function (this: DirectoryIssue) {
+          const demand = finish.call(this);
+          if (this.corrective) checked.resolve();
+          return demand;
+        });
+      let pending: string | undefined;
+      let corrections = 0;
+      let last: DirectoryView | undefined;
+      const owners = new Map<string, string>();
+      let ownerChanges = 0;
+      let xTransitions = 0;
+      const absences = new Map([
+        [x, new Set<HostLookup>()],
+        [y, new Set<HostLookup>()],
+      ]);
+      const y11 = new Set<Admission["status"]>();
+      let reenter: Extract<ScheduleEvent, { op: "reenter" }> | undefined;
+      let nested: Promise<DirectoryResult> | undefined;
+      let publishing = "";
+      let publication: Observation | undefined;
+      const errors: unknown[] = [];
+      const stop = observeHostRegistrations((store, service, ids) => {
+        if (
+          service === registry &&
+          store === memoryRegistrations &&
+          publishing !== "seed" &&
+          ids.includes(x)
+        )
+          xTransitions++;
+      });
+      vi.useFakeTimers();
+      const send = vi.fn<typeof fetch>((_, init) => {
+        if (!pending) corrections++;
+        const response = Promise.withResolvers<Response>();
+        calls.set(pending ?? "C", { response, init });
+        return response.promise;
+      });
+      vi.stubGlobal("fetch", send);
+
+      function capture(view: DirectoryView) {
+        const held = new Map<string, Admission>();
+        for (const id of [x, y]) {
+          const slot = view.lookup(id);
+          if (slot.kind === "present") held.set(id, slot);
+        }
+        handles.set(view, held);
+      }
+      function sample(view: DirectoryView) {
+        for (const id of [x, y]) {
+          const slot = view.lookup(id);
+          if (slot.kind === "absent") absences.get(id)?.add(slot);
+          if (slot.kind !== "present") continue;
+          if (id === y && slot.row.registrationRevision === "11")
+            y11.add(slot.status);
+          const owner = slot.row.owner?.kind;
+          if (owner) {
+            if (owners.has(id) && owners.get(id) !== owner) ownerChanges++;
+            owners.set(id, owner);
+          }
+        }
+      }
+      function verify(
+        result: DirectoryResult | undefined,
+        want: Observation,
+        context: string,
+      ) {
+        if (want.outcome) {
+          expect(result?.kind, context).toBe(want.outcome);
+          return;
+        }
+        if (!result || !("lookup" in result))
+          throw new Error(context + " " + result?.kind);
+        const a = result.lookup(x);
+        const b = result.lookup(y);
+        for (const [id, slot, kind, from, access, usable] of [
+          [x, a, want.x, want.xFrom, want.xAccess, want.xCurrent],
+          [y, b, want.y, want.yFrom, want.yAccess, want.yCurrent],
+        ] as const) {
+          const original = handles.get(result)?.get(id);
+          if (access !== undefined)
+            expect(original?.access(), context + " access " + id).toBe(access);
+          if (usable !== undefined)
+            expect(original?.status(), context + " status " + id).toBe(
+              usable ? "current" : "stale",
+            );
+          if (kind === "unusable")
+            expect(["withheld", "withdrawn"], context).toContain(slot.kind);
+          else if (
+            kind === "unknown-coverage" ||
+            kind === "excluded" ||
+            kind === "disputed"
+          ) {
+            expect(slot, context).toMatchObject({
+              kind: "withheld",
+              reason: kind === "unknown-coverage" ? "unknown" : kind,
+            });
+            if (kind === "excluded")
+              expect(slot, context).not.toHaveProperty("display");
+          } else if (kind) expect(slot.kind, context + " " + id).toBe(kind);
+          if (from) {
+            const display =
+              slot.kind === "present"
+                ? { ...slot.row, observedAt: slot.observedAt }
+                : slot.kind === "withheld"
+                  ? slot.display
+                  : null;
+            const source = bodies.get(from)?.find((row) => row.hostId === id);
+            expect(display, context).toMatchObject({
+              displayName: from,
+              observedAt: times.get(from),
+              owner: source?.owner,
+            });
+          }
+        }
+        if (want.yRevision)
+          expect(b, context).toMatchObject({
+            kind: "present",
+            row: { registrationRevision: want.yRevision },
+          });
+        if (want.owner)
+          expect(a, context).toMatchObject({
+            kind: "present",
+            row: { owner: { kind: want.owner === "team" ? "team" : "user" } },
+          });
+        const fleet = result.kind === "complete" ? result.enumerate() : null;
+        if (want.complete !== undefined)
+          expect(fleet !== null, context).toBe(want.complete);
+        if (want.enumerateFrom)
+          expect(fleet, context).toEqual(bodies.get(want.enumerateFrom));
+        const stored = memoryRegistrations.get(registry, x);
+        if (want.m)
+          expect(
+            (stored?.pending ?? stored?.accepted)?.registrationRevision,
+            context,
+          ).toBe(want.m);
+        if (want.n)
+          expect(stored?.accepted?.registrationRevision, context).toBe(want.n);
+        if (want.yFloor) {
+          const other = memoryRegistrations.get(registry, y);
+          expect(
+            (other?.pending ?? other?.accepted)?.registrationRevision,
+            context,
+          ).toBe(want.yFloor);
+        }
+        if (want.info !== undefined)
+          expect(info, context).toHaveBeenCalledTimes(want.info);
+        if (want.ownerChanges !== undefined)
+          expect(ownerChanges, context).toBe(want.ownerChanges);
+        if (want.xTransitions !== undefined)
+          expect(xTransitions, context).toBe(want.xTransitions);
+        if (want.absenceSamples)
+          expect(
+            { X: absences.get(x)?.size, Y: absences.get(y)?.size },
+            context,
+          ).toEqual(want.absenceSamples);
+        if (want.y11Samples !== undefined)
+          expect(y11.size, context).toBe(want.y11Samples);
+        if (want.corrections !== undefined)
+          expect(corrections, context).toBe(want.corrections);
+        if (want.calls !== undefined)
+          expect(send, context).toHaveBeenCalledTimes(want.calls);
+        if (want.pending)
+          expect(completed.has(want.pending), context).toBe(false);
+        if (want.failure)
+          expect(receipts.get(want.failure)?.kind, context).toBe("failed");
+      }
+      function changed(view: DirectoryView) {
+        const id = publishing;
+        capture(view);
+        sample(view);
+        views.set(id, view);
+        last = view;
+        try {
+          if (publication) verify(view, publication, "inside " + id);
+          if (reenter) {
+            const event = reenter;
+            reenter = undefined;
+            verify(receipts.get(event.prior), event.fenced, "prior handles");
+            verify(view, event.before, "before nested dispatch");
+            nested = issue({
+              op: "issue",
+              demand: "inventory",
+              request: event.request,
+            });
+            respond(event.request, event.rows);
+            verify(view, event.after, "after nested dispatch");
+            verify(view, event.nextListener, "next listener");
+          }
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      function issue(event: Extract<ScheduleEvent, { op: "issue" }>) {
+        pending = event.request;
+        const action = event.demand === "action";
+        const result = fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+          authority,
+          caller: action ? {} : inventory,
+          info,
+          current,
+          budgetMs: event.budgetMs,
+          ...(event.request === "seed" || event.method
+            ? {
+                check: {
+                  reader,
+                  authority: ["fixture", 1],
+                  current,
+                  fallback: vi.fn(),
+                },
+              }
+            : {}),
+          ...(!action
+            ? { live: { current, bearer: () => "jwt", changed } }
+            : {}),
+        });
+        pending = undefined;
+        return result.then((answer) => {
+          completed.add(event.request);
+          return answer;
+        });
+      }
+      function digest(id: string) {
+        return listAnswerDigest(
+          "hosts",
+          { include: "sandboxState,owner,pqKey,registrationRevision" },
+          { hosts: bodies.get(id) },
+        );
+      }
+      function respond(id: string, rows: readonly Row[]) {
+        publishing = id;
+        vi.setSystemTime(Date.now() + 1);
+        times.set(id, Date.now());
+        const hosts = rows.map((row) => ({
+          ...directoryRow(row),
+          hostId: row.id === "X" ? x : y,
+          displayName: id,
+        }));
+        bodies.set(id, hosts);
+        const call = calls.get(id);
+        const response =
+          call?.init?.method === "POST"
+            ? jsonResponse(200, {
+                kind: "patch",
+                rev: 1,
+                base: digest("seed"),
+                digest: digest(id),
+                order: hosts,
+              })
+            : jsonResponse(200, { hosts });
+        if (id === "seed") response.headers.set(LIST_CHECK_HEADER, "hosts/1");
+        call?.response.resolve(response);
+      }
+      try {
+        for (const event of events) {
+          switch (event.op) {
+            case "issue": {
+              if (event.demand !== "check")
+                results.set(event.request, issue(event));
+              const call = calls.get(event.request);
+              expect(call, event.request).toBeDefined();
+              if (event.method)
+                expect(call?.init?.method, event.request).toBe(event.method);
+              if (event.base) {
+                const body: unknown = JSON.parse(String(call?.init?.body));
+                expect(body).toMatchObject({
+                  check: { base: digest(event.base) },
+                });
+              }
+              break;
+            }
+            case "answer": {
+              publication = event.publication;
+              respond(event.request, event.rows);
+              const result = results.get(event.request);
+              if (result) {
+                const delivered = await result;
+                receipts.set(event.request, delivered);
+                if ("lookup" in delivered) capture(delivered);
+                if (errors.length) throw errors[0];
+                if (event.publication)
+                  expect(views.has(event.request), event.request).toBe(true);
+                if (event.expect)
+                  verify(delivered, event.expect, "answer " + event.request);
+              } else await checked.promise;
+              if (last) saved.set(event.request, last);
+              if (nested) await nested;
+              publication = undefined;
+              break;
+            }
+            case "fail":
+            case "expire": {
+              const failure = new TypeError("offline");
+              if (event.op === "expire") {
+                await vi.advanceTimersByTimeAsync(event.deadlineMs - 1);
+                expect(completed.has(event.request)).toBe(false);
+                await vi.advanceTimersByTimeAsync(1);
+              } else calls.get(event.request)?.response.reject(failure);
+              const result = results.get(event.request);
+              if (!result) await checked.promise;
+              else {
+                const answer = await result;
+                receipts.set(event.request, answer);
+                if (event.outcome === "timeout")
+                  expect(answer).toEqual({ kind: "failed", cause: "timeout" });
+                else {
+                  if (answer.kind !== "failed")
+                    throw new Error(
+                      event.request + " failure became " + answer.kind,
+                    );
+                  expect(answer.cause).toMatchObject({ kind: "network-error" });
+                }
+              }
+              expect(send).toHaveBeenCalledTimes(event.calls);
+              break;
+            }
+            case "inspect": {
+              const view =
+                event.source === "cache"
+                  ? last
+                  : event.source === "callback"
+                    ? views.get(event.request)
+                    : event.source === "saved-cache"
+                      ? saved.get(event.request)
+                      : receipts.get(event.request);
+              if (event.source === "cache" && last) sample(last);
+              verify(
+                view,
+                event.expect,
+                event.source + ("request" in event ? " " + event.request : ""),
+              );
+              break;
+            }
+            case "withdraw": {
+              controller.abort();
+              for (const id of event.discard ?? [])
+                expect(await results.get(id)).toEqual({ kind: "discarded" });
+              expect(send).toHaveBeenCalledTimes(event.calls);
+              break;
+            }
+            case "reenter":
+              reenter = event;
+              break;
+          }
+        }
+        expect(errors).toEqual([]);
+        expect(corrections).toBe(
+          events.filter((e) => e.op === "issue" && e.demand === "check").length,
+        );
+      } finally {
+        controller.abort();
+        stop();
+        release.mockRestore();
+        vi.useRealTimers();
+      }
+    });
+  },
+);
 describe("conditional registry transport", () => {
   async function against(response: Response, recovery: Response | void) {
     const seed = jsonResponse(200, envelope());
