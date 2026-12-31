@@ -582,6 +582,10 @@ export interface ChatTimelineFollowLatch {
   /** A commit changed the row shape: automatic correction is held until
    *  `closeStructuralHold`. */
   readonly openStructuralHold: () => void;
+  /** A commit kept the measured last row while the window is voided: both
+   *  holds are lifted until `closeStructuralHold`, so the view follows rows
+   *  inserted above that row before the commit paints. */
+  readonly openRetainedTailPass: () => void;
   /** The frame after that commit's: once the window is not voided either,
    *  the correction the hold kept back is issued once. */
   readonly closeStructuralHold: () => void;
@@ -3154,6 +3158,8 @@ export function useChatTimelineFollowLatch(
   // `openStructuralHold`, `closeStructuralHold`).
   const windowInvalidatedRef = useRef(false);
   const structuralHoldRef = useRef(false);
+  // Lifts both bits for a commit that kept the measured last row.
+  const retainedTailPassRef = useRef(false);
   // A correction the hold kept from being issued, issued once when both bits
   // clear (`flushOwedCorrection`).
   const owedCorrectionRef = useRef(false);
@@ -3223,7 +3229,9 @@ export function useChatTimelineFollowLatch(
   );
 
   const isLayoutHeld = useCallback(
-    (): boolean => windowInvalidatedRef.current || structuralHoldRef.current,
+    (): boolean =>
+      !retainedTailPassRef.current &&
+      (windowInvalidatedRef.current || structuralHoldRef.current),
     [],
   );
 
@@ -5831,17 +5839,26 @@ export function useChatTimelineFollowLatch(
   );
 
   const openStructuralHold = useCallback((): void => {
-    if (structuralHoldRef.current) return;
+    if (structuralHoldRef.current && !retainedTailPassRef.current) return;
+    retainedTailPassRef.current = false;
     structuralHoldRef.current = true;
     holdOpened();
   }, [holdOpened]);
 
+  const openRetainedTailPass = useCallback((): void => {
+    retainedTailPassRef.current = true;
+  }, []);
+
   const closeStructuralHold = useCallback((): void => {
+    if (retainedTailPassRef.current) {
+      retainedTailPassRef.current = false;
+      if (windowInvalidatedRef.current) holdOpened();
+    }
     if (!structuralHoldRef.current) return;
     structuralHoldRef.current = false;
     flushOwedCorrection();
     schedulePassiveRecheckRef.current?.();
-  }, [flushOwedCorrection]);
+  }, [flushOwedCorrection, holdOpened]);
 
   const reconcileTurnAtRest = useCallback((): void => {
     // The strict bottom cannot tell a wheel whose scroll is still coming from
@@ -6888,6 +6905,7 @@ export function useChatTimelineFollowLatch(
       reconcileTurnAtRest,
       setWindowInvalidated,
       openStructuralHold,
+      openRetainedTailPass,
       closeStructuralHold,
       readerAnchor: readerAnchorStore.source,
       noteReaderAnchorSupplied,
@@ -6922,6 +6940,7 @@ export function useChatTimelineFollowLatch(
       captureReaderAnchorIfFree,
       captureBeforeTurnPublication,
       observeLiveGeometry,
+      openRetainedTailPass,
       openStructuralHold,
       readerAnchorStore,
       reconcileTurnAtRest,

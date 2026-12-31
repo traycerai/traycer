@@ -900,8 +900,9 @@ export const ChatTimeline = memo(function ChatTimeline({
   //
   // Hold end writes during a void and while a new tail stands at estimates
   // that WebKit can revert or clamp. Follow insertions above the old end
-  // before paint, even when a newer reply arrived in the same snapshot.
-  // Otherwise the virtualizer can unmount the old last row for a frame.
+  // before paint, even when a newer reply arrived in the same snapshot or
+  // the window was voided again before this commit. Otherwise the virtualizer
+  // can unmount the old last row for a frame.
   // The first requested frame runs before this commit paints; the hold closes
   // in the second, after the replacement has rendered.
   const structuralSettleFrameRef = useRef<number | null>(null);
@@ -911,10 +912,14 @@ export const ChatTimeline = memo(function ChatTimeline({
     if (structuralSettleFrameRef.current !== null) {
       cancelAnimationFrame(structuralSettleFrameRef.current);
     }
-    const holdForRekey =
+    if (retainedTail) {
+      if (isTranscriptWindowInvalidated) followLatch.openRetainedTailPass();
+    } else if (
       isTranscriptWindowInvalidated ||
-      (previousWindowInvalidatedRef.current && !retainedTail);
-    if (holdForRekey) followLatch.openStructuralHold();
+      previousWindowInvalidatedRef.current
+    ) {
+      followLatch.openStructuralHold();
+    }
     structuralCommitUnsettledRef.current = true;
     const readScrollHeight = (): number | null => {
       const node = listRef.current?.getScrollableNode();
