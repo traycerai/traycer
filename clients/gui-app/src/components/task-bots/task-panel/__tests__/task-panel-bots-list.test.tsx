@@ -1,9 +1,11 @@
+import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { moveRow } from "@/lib/chats/__tests__/moving-row-fixture";
 import {
   act,
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -22,7 +24,15 @@ import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/wa
 import { setCloudChats } from "@/components/epic-canvas/sidebar/__tests__/chat-tree-host-mocks";
 import type { ArchivedTaskBot } from "../task-bots-model";
 import * as taskBotsHooks from "../use-task-bots";
-import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
+import {
+  noteNewTaskBot,
+  retireNewTaskBotsOf,
+} from "@/lib/bots-in-tasks/new-task-bot";
+import {
+  __getOpenEpicRegistryForTests,
+  EpicSessionContext,
+  handleHostIds,
+} from "@/lib/registries/epic-session-registry";
 import {
   CHAT_ARCHIVE_VISIBILITY,
   useLeftPanelStore,
@@ -53,6 +63,12 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import * as outlines from "../worker-outline";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import { ShowWorkersContext } from "../panel-worker-context";
+import { taskAsDrawn } from "@/stores/epics/open-epic/chats-ahead";
+import {
+  PanelListReaderContext,
+  usePanelCanOpen,
+} from "../use-panel-set-aside";
 import {
   setGivenPlaces,
   useListeningAgentsStore,
@@ -90,6 +106,7 @@ import {
   HOST,
   mountBotsList,
   mountBotsListAhead,
+  mountBotsBeforeList,
   OWNER,
   PERSIST_KEY,
   resetBotsListBeforeEach,
@@ -4973,4 +4990,139 @@ describe("a first worker view", () => {
     expect(visits).toBe(0);
     expect(screen.queryByTestId("task-panel-archived-bot-row")).toBeNull();
   });
+});
+
+describe("the first bot while its list is delayed", () => {
+  it("focuses its existing tile after workers turn on and another tile was active", async () => {
+    const firstId = "delayed-first-bot";
+    noteNewTaskBot(HOST, EPIC_ID, firstId);
+    onTestFinished(() => retireNewTaskBotsOf(EPIC_ID));
+    const mounted = mountBotsBeforeList([], []);
+    const tabId = botsListState.tabId;
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+    const store = useEpicCanvasStore.getState();
+    const firstTile = {
+      ...makeOpenableNodeRef({
+        id: firstId,
+        instanceId: "delayed-first-bot-original",
+        type: "chat",
+        name: "Bot first",
+        hostId: HOST,
+      }),
+      ownerUserId: OWNER,
+    };
+    const otherTile = {
+      ...makeOpenableNodeRef({
+        id: "other-focus-chat",
+        instanceId: "other-focus-chat-tile",
+        type: "chat",
+        name: "Other chat",
+        hostId: HOST,
+      }),
+      ownerUserId: OWNER,
+    };
+    act(() => {
+      store.openBotsPaneTileInTab(tabId, firstTile);
+      store.openSidePaneTileInTab(tabId, otherTile);
+    });
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (!canvas) throw new Error("the task canvas is missing");
+    const threadsPane = findPaneByRole(canvas.root, "threads");
+    if (!threadsPane) throw new Error("the other tile pane is missing");
+    const selectActive = makeSelectActiveTileRef(tabId);
+    act(() => store.setActiveTilePane(tabId, threadsPane.id));
+    mounted.view.rerender(mounted.panelTree("visible"));
+    expect(selectActive(useEpicCanvasStore.getState())?.instanceId).toBe(
+      otherTile.instanceId,
+    );
+
+    await userEvent
+      .setup()
+      .click(within(botRow(firstId)).getByRole("button", { name: "New bot" }));
+
+    expect(selectActive(useEpicCanvasStore.getState())?.instanceId).toBe(
+      firstTile.instanceId,
+    );
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("the task is no longer open");
+    expect(handle.store.getState().chats.allIds).toEqual([]);
+  });
+});
+
+function mountedTitleGuard(displayed: ChatProjection) {
+  mountBotsList([displayed]);
+  const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+  if (handle === null) throw new Error("the task is not open");
+  const { result } = renderHook(() => usePanelCanOpen("title"), {
+    wrapper: ({ children }) => (
+      <EpicSessionContext value={handle}>
+        <ShowWorkersContext value>
+          <PanelListReaderContext value={taskAsDrawn}>
+            {children}
+          </PanelListReaderContext>
+        </ShowWorkersContext>
+      </EpicSessionContext>
+    ),
+  });
+  const press = result.current;
+  return { handle, press };
+}
+
+it.each(["host", "owner"] as const)(
+  "refuses the displayed title after only its %s changes live",
+  (mismatch) => {
+    const displayed = bot("same-id", 900);
+    const { handle, press } = mountedTitleGuard(displayed);
+    expect(press(displayed, undefined)).toBe(true);
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            [displayed.id]: {
+              ...displayed,
+              hostId: mismatch === "host" ? "other-host" : HOST,
+              userId: mismatch === "owner" ? "other-owner" : OWNER,
+            },
+          },
+        },
+      }));
+    });
+
+    expect(press(displayed, undefined)).toBe(false);
+  },
+);
+
+it("refuses the displayed null-host title for its live set-aside owner", () => {
+  const displayed = { ...bot("same-id", 900), hostId: null };
+  const { handle, press } = mountedTitleGuard(displayed);
+  handleHostIds.set(handle, handle.hostId);
+  expect(press(displayed, undefined)).toBe(true);
+  act(() => {
+    handle.store.setState({
+      chats: {
+        ...handle.store.getState().chats,
+        byId: { [displayed.id]: { ...displayed, hostId: handle.hostId } },
+      },
+      chatMigration: {
+        generation: "generation-mismatch",
+        seq: 1,
+        result: {
+          runId: 1,
+          quiet: false,
+          outcome: "done",
+          reason: null,
+          kindlessAreUpdating: false,
+          chatCreateReadiness: "ready",
+          uncheckedChatIds: [],
+          setAsideChatIds: [{ ownerUserId: OWNER, chatId: displayed.id }],
+          counts: { labelled: 0, unchecked: 0, setAside: 1, waiting: 0 },
+        },
+        lastFinished: null,
+      },
+    });
+  });
+
+  expect(press(displayed, undefined)).toBe(false);
 });
