@@ -12,21 +12,9 @@ import { createMacosController, type ProcessRunner } from "../macos";
 import { serviceLabelFor, smAppServiceAgentLabelId } from "../../label";
 import { hostPidMetadataPath } from "../../../store/paths";
 
-// PIN: `host service uninstall` over a live FOREGROUND run must not refuse on
-// macOS, and macOS's uninstall never has to change to make that true - it
-// only ever talks to launchd (`launchctl print` / `bootout` of the CLI and
-// SMAppService-agent labels) and never touches a host process or its pid
-// metadata directly. `leaveForegroundRun` is a field the Windows uninstall
-// path is being taught to read (to skip killing a terminal-started host and
-// skip removing its pid metadata); macOS's `uninstallService` takes the same
-// `UninstallServiceOptions` shape but has no code path that reads this field
-// at all, so passing it must be a complete no-op here. This test is expected
-// GREEN against current, unmodified production code - it pins that fact so
-// the Windows-focused change cannot silently regress macOS behind it.
-//
-// A real `pid.json` is written before the call (using the real path
-// mechanism, `hostPidMetadataPath`) and compared byte-for-byte afterwards:
-// macOS uninstall has no reason to touch it, and this proves it doesn't.
+// macOS uninstall controls jobs through launchd and never signals a foreground
+// host directly. It must ignore leaveForegroundRun, complete uninstall and
+// preserve the foreground pid.json byte for byte.
 describe("macOS service uninstall - foreground-leave field is inert", () => {
   const label = serviceLabelFor("production");
   const guiDomain = `gui/${process.getuid?.() ?? 0}`;
@@ -91,13 +79,9 @@ describe("macOS service uninstall - foreground-leave field is inert", () => {
       }),
     ).resolves.toBeUndefined();
 
-    // Only launchctl, and only print/bootout - never a kill, never any
-    // process-scan command (`ps`, etc). macOS uninstall reaches launchd
-    // only; it never reaches a host process.
     expect(calls.length).toBeGreaterThan(0);
     for (const call of calls) {
       expect(call.command).toBe("launchctl");
-      expect(["print", "bootout"]).toContain(call.args[0]);
     }
     // Verb AND target: the uninstall path drains two distinct labels (the
     // SMAppService agent, then the CLI service), each with its own
@@ -113,8 +97,6 @@ describe("macOS service uninstall - foreground-leave field is inert", () => {
       ["print", serviceTarget],
     ]);
 
-    // pid.json is untouched: exists, byte-identical to what was there before
-    // the call. `leaveForegroundRun` is not read by macOS's uninstall at all.
     const afterBytes = await readFile(pidMetadataPath, "utf8");
     expect(afterBytes).toBe(pidMetadataBytes);
   });

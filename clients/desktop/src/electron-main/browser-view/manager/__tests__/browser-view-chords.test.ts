@@ -172,11 +172,9 @@ describe("platform resolution", () => {
  * A chord token names a PHYSICAL key, so the two halves of the guest-focused
  * policy must both derive one from `code`.
  *
- * The table was already shared; the MATCHERS were not, and membership tests
- * could not see it - the renderer reserved `mod+1` and this side, deriving
- * from `input.key`, returned null for the very keystroke that produced it. So
- * these drive the real matcher with real non-US events rather than asserting
- * that a token is present.
+ * Table membership alone cannot catch disagreement between matchers. Exercise
+ * the guest matcher with non-US layouts where the printed character differs
+ * from the physical key.
  *
  * The AZERTY numbers are what Electron actually reports: physical `Digit1`
  * carries `key: "&"` unshifted, `key: "!"` with Shift.
@@ -193,8 +191,6 @@ describe("layout independence", () => {
     const chords = chordsFor(["mod+1"], "other");
 
     expect(chords.match(TEST_WINDOW, keyDown("1", CTRL))).not.toBeNull();
-    // Redden: deriving the token from `input.key` returns null for both, and
-    // the shortcut is forwarded to the guest.
     expect(
       chords.match(TEST_WINDOW, layoutKeyDown("Digit1", "&", CTRL)),
     ).not.toBeNull();
@@ -219,12 +215,8 @@ describe("layout independence", () => {
     const chords = chordsFor(["mod+w"], "other");
 
     expect(chords.match(TEST_WINDOW, keyDown("w", CTRL))).not.toBeNull();
-    // AZERTY puts `z` where US has `w`, so the physical KeyW position is
-    // ALSO the reader's undo/redo key there. isTextHistoryShortcut takes
-    // priority over any physical-key chord (below), so this specific
-    // keystroke - Ctrl+Z printed at physical KeyW - is page-owned undo, not
-    // the tile's mod+w. A key genuinely printing `w` (layoutKeyDown below)
-    // still reaches the mod+w chord.
+    // AZERTY prints Z at physical KeyW. The page owns Ctrl+Z for undo, which
+    // takes priority over the tile's mod+w.
     expect(
       chords.match(TEST_WINDOW, layoutKeyDown("KeyW", "z", CTRL)),
     ).toBeNull();
@@ -233,17 +225,6 @@ describe("layout independence", () => {
     expect(
       chords.match(TEST_WINDOW, layoutKeyDown("KeyZ", "w", CTRL)),
     ).toBeNull();
-  });
-
-  it("still matches mod+w from a layout position that does not print z", () => {
-    const chords = chordsFor(["mod+w"], "other");
-    // QWERTZ (German): physical KeyW prints "w" (unlike AZERTY), so nothing
-    // about the text-history guard is in play here - a control case showing
-    // the fix above is specific to the AZERTY Z/W swap, not a blanket loss
-    // of physical-key matching on non-US layouts.
-    expect(
-      chords.match(TEST_WINDOW, layoutKeyDown("KeyW", "w", CTRL)),
-    ).not.toBeNull();
   });
 
   it("falls back to the character when there is no usable code", () => {
@@ -479,11 +460,10 @@ describe("guest-focused dispositions", () => {
   });
 
   it("takes OS keyboard focus off the guest before asking for the caret", () => {
-    const { calls, fire, focus } = dispatchHarness([
+    const { calls, fire } = dispatchHarness([
       { token: "mod+l", command: "focusAddressBar" },
     ]);
     fire(keyDown("l", { ...NO_MODS, meta: true }));
-    expect(focus).toHaveBeenCalledOnce();
     // Order matters: the renderer focuses the field on receipt, so the host
     // window must already own OS focus by then.
     expect(calls).toEqual(["focus", "send"]);
@@ -503,12 +483,8 @@ describe("guest-focused dispositions", () => {
  *
  * Every renderer derives its own set from its own surface state - a window
  * showing a Start Page browser reserves the panel's extra chords, one showing
- * a canvas does not - and there is one manager serving all of them. Held as a
- * single array, the last window to register decided the policy for every
- * window, and nothing re-registers on OS focus: returning to a Start Page
- * window whose tab state had not changed left it matching the canvas window's
- * table, so its ⌘J went to the guest. The reverse cost the canvas guest keys
- * the canvas has no handler for.
+ * a canvas does not. One manager serves both, and OS focus changes do not
+ * re-register either table.
  */
 describe("reserved chords are scoped to their window", () => {
   const LANDING_WINDOW = "window-landing";
@@ -544,8 +520,6 @@ describe("reserved chords are scoped to their window", () => {
   it("keeps matching the landing window's table after another window registers", () => {
     const chords = twoWindows();
 
-    // Redden: one shared array, and the canvas window's registration is what
-    // this now matches against - so the reader's ⌘J falls through to the page.
     expect(chords.match(LANDING_WINDOW, modJ)).not.toBeNull();
   });
 

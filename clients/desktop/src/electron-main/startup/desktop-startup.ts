@@ -1,3 +1,4 @@
+import { automaticUpdatePermission } from "../host/automatic-update-policy";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
 import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -709,7 +710,11 @@ export function runPreReady(state: BootState): void {
     (delivery) => state.connectorReturns.receive(delivery),
     (link) => state.connectorLinks.receive(link),
     (link) => {
-      if (link.kind !== "chatLink" && link.kind !== "connectorLink")
+      if (
+        link.kind !== "taskLink" &&
+        link.kind !== "chatLink" &&
+        link.kind !== "connectorLink"
+      )
         state.connectorAppLinks.receive(link);
       else if (state.openAppLink === null) state.pendingAppLink = link;
       else state.openAppLink(link);
@@ -1244,6 +1249,11 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   // reachability, the renderer-facing snapshot - `hostController` owns every
   // write.
   const hostController = new HostController({
+    mayUpdateAutomatically: automaticUpdatePermission(
+      authSession,
+      config.authnBaseUrl,
+      hostLayout,
+    ),
     environment: config.environment,
     hostLifecycle: host,
     supervisorRun: lifecycleStore,

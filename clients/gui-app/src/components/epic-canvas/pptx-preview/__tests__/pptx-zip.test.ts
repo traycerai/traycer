@@ -164,17 +164,11 @@ describe("openPptxArchive", () => {
   it("decodes UTF-16LE and UTF-16BE BOM XML parts through the parser", async () => {
     const encodeUtf16 = (text: string, endian: "le" | "be"): Uint8Array => {
       const out = new Uint8Array(2 + text.length * 2);
-      out[0] = endian === "le" ? 0xff : 0xfe;
-      out[1] = endian === "le" ? 0xfe : 0xff;
+      const view = new DataView(out.buffer);
+      const littleEndian = endian === "le";
+      view.setUint16(0, 0xfeff, littleEndian);
       for (let i = 0; i < text.length; i++) {
-        const code = text.charCodeAt(i);
-        if (endian === "le") {
-          out[2 + i * 2] = code & 0xff;
-          out[3 + i * 2] = code >> 8;
-        } else {
-          out[2 + i * 2] = code >> 8;
-          out[3 + i * 2] = code & 0xff;
-        }
+        view.setUint16(2 + i * 2, text.charCodeAt(i), littleEndian);
       }
       return out;
     };

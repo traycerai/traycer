@@ -2,13 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildUsageSummaryRequest } from "@/hooks/usage-analytics/use-usage-summary-query";
 import { getViewerTimeZone } from "@/lib/usage-analytics/viewer-timezone";
 
-type ResolvedOptionsStub = Omit<
-  Intl.ResolvedDateTimeFormatOptions,
-  "timeZone"
-> & {
-  timeZone: string | undefined;
-};
-
 const RealDateTimeFormat = Intl.DateTimeFormat;
 
 /**
@@ -18,7 +11,7 @@ const RealDateTimeFormat = Intl.DateTimeFormat;
  */
 function stubResolvedTimeZone(timeZone: string | undefined): void {
   const real = new RealDateTimeFormat().resolvedOptions();
-  const resolved: ResolvedOptionsStub = { ...real, timeZone };
+  const resolved = { ...real, timeZone };
   const formatter = new RealDateTimeFormat();
   vi.spyOn(formatter, "resolvedOptions").mockReturnValue(
     // The stub deliberately violates the lib typing, as V8 does for an

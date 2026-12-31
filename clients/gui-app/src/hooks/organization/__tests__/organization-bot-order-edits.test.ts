@@ -120,11 +120,8 @@ describe("createBotOrderEdits lifecycle", () => {
 
   it("awaits the registered reader and resolves immediately without one", async () => {
     const edits = createBotOrderEdits();
-    let resolveRead: (() => void) | undefined;
-    const readResult = new Promise<void>((resolve) => {
-      resolveRead = resolve;
-    });
-    const read = vi.fn(() => readResult);
+    const readResult = Promise.withResolvers<void>();
+    const read = vi.fn(() => readResult.promise);
     const releaseReader = edits.registerRead(["task-a", "task-b"], read);
     let completed = false;
     const pendingRead = edits.read("task-b").then(() => {
@@ -133,9 +130,7 @@ describe("createBotOrderEdits lifecycle", () => {
 
     expect(read).toHaveBeenCalledOnce();
     expect(completed).toBe(false);
-    const finish = resolveRead;
-    if (finish === undefined) throw new Error("expected read resolver");
-    finish();
+    readResult.resolve();
     await pendingRead;
     expect(completed).toBe(true);
 
@@ -145,11 +140,8 @@ describe("createBotOrderEdits lifecycle", () => {
 
   it("keeps a pending read across reset and ignores its old save release", async () => {
     const edits = createBotOrderEdits();
-    let resolveRead: (() => void) | undefined;
-    const pendingRead = new Promise<void>((resolve) => {
-      resolveRead = resolve;
-    });
-    edits.registerRead(["task-a"], () => pendingRead);
+    const pendingRead = Promise.withResolvers<void>();
+    edits.registerRead(["task-a"], () => pendingRead.promise);
     const oldSave = save("task-a", "command-old");
     edits.shown(["task-a"]);
     edits.begin(oldSave);
@@ -158,9 +150,7 @@ describe("createBotOrderEdits lifecycle", () => {
     edits.reset();
     const current = save("task-a", "command-new");
     edits.begin(current);
-    const finish = resolveRead;
-    if (finish === undefined) throw new Error("expected read resolver");
-    finish();
+    pendingRead.resolve();
     await read;
     edits.release(oldSave);
 

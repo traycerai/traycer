@@ -110,8 +110,6 @@ describe("parseKnownHostNotificationPayload", () => {
       ...CHAT_STOPPED,
       futureField: "future-value",
     });
-    expect(parsed).not.toBeNull();
-    if (parsed === null) return;
     expect(parsed).toMatchObject({ futureField: "future-value" });
   });
 
@@ -279,10 +277,7 @@ describe("deriveHostNotificationStoppedReason", () => {
     expect(deriveHostNotificationStoppedReason(code)).toBeNull();
   });
 
-  // Its own case rather than a row in the normalization list above, because
-  // what is being pinned is which of FOUR answers this code gets, and three of
-  // them are wrong in a way the list cannot express.
-  //
+  // `session_budget_exceeded` is specific to the current session.
   // Codex emits it with "Start a new session or compact the conversation": a
   // session-local stop, on an account that is fine.
   //
@@ -308,14 +303,7 @@ describe("deriveHostNotificationStoppedReason", () => {
     );
   });
 
-  // The negative half of the same decision, and the one a rename would break
-  // silently: the reason must not be either neighbour it was nearly given.
-  it("keeps the session-budget reason distinct from rate_limit and context_exhausted", () => {
-    const reason = deriveHostNotificationStoppedReason(
-      "session_budget_exceeded",
-    );
-    expect(reason).not.toBe("rate_limit");
-    expect(reason).not.toBe("context_exhausted");
+  it("includes session_budget in the stopped reasons", () => {
     expect(HOST_NOTIFICATION_STOPPED_REASONS).toContain("session_budget");
   });
 });

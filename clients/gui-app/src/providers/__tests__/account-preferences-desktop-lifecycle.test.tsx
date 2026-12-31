@@ -254,17 +254,10 @@ class FakeMain implements DesktopPreferenceBridge {
   readonly setPinsCalls: AccountCall[] = [];
   failNextSetItem = false;
   delayClearBroadcast = false;
-  omitLoadKey: string | null = null;
   holdEmailDurability = false;
   private pendingClear: PreferenceChange | null = null;
   /** The device `open` rejects, so the window never reaches the desktop backend. */
   rejectOpen = false;
-  readonly removes: Array<{
-    readonly key: string;
-    readonly accountId: string | null;
-    readonly persistName: string | null;
-  }> = [];
-  persistNameFor: (key: string) => string | null = () => null;
   /** The next load answers stale for this account, then the flag clears. */
   private loadRefusal: { readonly accountId: string | null } | null = null;
 
@@ -537,11 +530,6 @@ class FakeMain implements DesktopPreferenceBridge {
       this.retired.add(`${request.id.key}@${accountId}`);
       this.records.delete(slot(accountId, request.id.key));
     }
-    this.removes.push({
-      key: request.id.key,
-      accountId,
-      persistName: this.persistNameFor(request.id.key),
-    });
     this.revision += 1;
     const result = {
       requestId: request.requestId,
@@ -703,7 +691,6 @@ class FakeMain implements DesktopPreferenceBridge {
     const records: Record<string, PreferenceRecord> = {};
     const retiredKeys: string[] = [];
     for (const key of ACCOUNT_PREFERENCE_KEYS) {
-      if (key === this.omitLoadKey) continue;
       const own =
         request.importReport.kind === "failed" ? null : (ownByKey[key] ?? null);
       const email = emailByKey[key] ?? null;
@@ -793,9 +780,6 @@ class FakeMain implements DesktopPreferenceBridge {
         this.markEmailDecided(emailRetireKey(key, email));
       }
       return existing;
-    }
-    if (this.isRetired(accountId, key)) {
-      return { value: null, revision: this.revision };
     }
     return { value: null, revision: this.revision };
   }
@@ -1004,7 +988,6 @@ async function boot(
     surface,
     github,
   };
-  main.persistNameFor = (key) => persistName(key, session);
   if (signedIn !== null) signIn(session, signedIn.userId, signedIn.email);
   renderAccountApp(bridges, session);
   if (signedIn !== null) await flush();
@@ -1123,46 +1106,6 @@ function CommitProbe(props: { readonly stores: AccountStores }): ReactNode {
       github: stores.github.useGithubMentionFilterStore.getState(),
     });
   });
-  return null;
-}
-
-function persistName(
-  key: string,
-  stores: Pick<
-    Session,
-    "composer" | "harness" | "worktree" | "surface" | "github"
-  >,
-): string | null {
-  if (key === RUN_KEY) {
-    return (
-      stores.composer.useComposerRunSettingsStore.persist.getOptions().name ??
-      null
-    );
-  }
-  if (key === HARNESS_KEY) {
-    return (
-      stores.harness.useComposerHarnessMemoryStore.persist.getOptions().name ??
-      null
-    );
-  }
-  if (key === "traycer-gui-app:worktree-intent-memory") {
-    return (
-      stores.worktree.useWorktreeIntentMemoryStore.persist.getOptions().name ??
-      null
-    );
-  }
-  if (key === PINS_KEY) {
-    return (
-      stores.surface.useSurfaceHostSelectionStore.persist.getOptions().name ??
-      null
-    );
-  }
-  if (key === "traycer-gui-app:github-mention-filters") {
-    return (
-      stores.github.useGithubMentionFilterStore.persist.getOptions().name ??
-      null
-    );
-  }
   return null;
 }
 
@@ -3204,7 +3147,6 @@ describe("account preferences on the desktop", () => {
     await main.bridge.waitForHeldLoadCount(1);
     const oldLoad = main.bridge.heldLoads.at(0);
     if (oldLoad === undefined) throw new Error("A1 load was not held");
-    expect(oldLoad.result.kind).toBe("loaded");
     if (oldLoad.result.kind !== "loaded") throw new Error("A1 was not loaded");
     expect(oldLoad.result.records[RUN_KEY]?.value).toEqual(
       runRecord("model-a1-on-disk"),

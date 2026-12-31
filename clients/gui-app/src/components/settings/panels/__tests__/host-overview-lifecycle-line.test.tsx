@@ -1,6 +1,4 @@
-// Boundary mocks mirroring `host-overview-doctor-fixes.test.tsx`: this suite
-// is about `HostStaysOnRow`'s presence on the Overview tab (its
-// `isLocalMachine` guard), not host scope resolution or streaming, so those stay stood-in the same way.
+// Isolate the Overview guard from scope resolution and streaming.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
@@ -81,9 +79,7 @@ afterEach(() => {
   hostBindingMock.current = null;
 });
 
-function lifecycleView(
-  overrides: Partial<HostLifecycleView>,
-): HostLifecycleView {
+function lifecycleView(): HostLifecycleView {
   return {
     desired: { mode: "linked", rev: 1, updatedBy: null, updatedAt: null },
     applied: {
@@ -92,7 +88,6 @@ function lifecycleView(
       admittedAs: null,
     },
     pending: "none",
-    ...overrides,
   };
 }
 
@@ -132,13 +127,9 @@ function renderOverview(options: { readonly isLocalMachine: boolean }): {
     hostClient: fixture.client,
     directory: overviewHostDirectoryFixture(),
   };
-  // A real `hostLifecycle` on BOTH arms - the row's own suite
-  // (`host-stays-on-row.test.tsx`) already pins its render logic
-  // against `desired.mode`. What is untested is the OVERVIEW's guard around
-  // it, so this fixture always has a lifecycle bridge that WOULD render the
-  // line; only `isLocalMachine` differs between the two tests below.
+  // Give both hosts a working lifecycle bridge to isolate the local guard.
   const runnerHost = createFakeRunnerHost({
-    hostLifecycle: buildLifecycleHost(lifecycleView({})),
+    hostLifecycle: buildLifecycleHost(lifecycleView()),
   });
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -165,12 +156,8 @@ describe("Overview — Stays on's isLocalMachine guard", () => {
     const { queryClient } = renderOverview({ isLocalMachine: false });
 
     await screen.findByTestId("host-identity-name-row");
-    // The lifecycle query itself resolves asynchronously (a promise, then a
-    // commit), so a synchronous `queryByTestId` right after mount would pass
-    // whether or not the guard exists - it just hasn't had a tick to render
-    // yet either way. Wait for every query this render started to settle
-    // BEFORE asserting the negative, so the absence is the guard's doing and
-    // not a timing accident.
+    // Wait for all queries to settle. An immediate absence could simply
+    // mean the lifecycle response has yet to render.
     await waitFor(() => {
       expect(queryClient.isFetching()).toBe(0);
     });

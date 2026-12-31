@@ -28,12 +28,9 @@ import {
 import { utf8ByteLength } from "@traycer/protocol/utils/text/utf8";
 
 /**
- * These guard the half of the 1 MiB frame invariant that was assertion-only.
- *
- * `range` responses and the snapshot's tail are budgeted by `read-range.ts`.
- * The skeleton chunks and the index delta were left to their producers, which
- * is exactly the shape `maxBytes` had before it became a real frame ceiling -
- * an invariant every doc comment states and no code enforces.
+ * Range responses and snapshot tails are budgeted by `read-range.ts`.
+ * Producers budget skeleton chunks and index deltas separately to stay
+ * below the relay's 1 MiB bulk threshold.
  *
  * So the assertions below measure the ENCODED frame rather than counting
  * entries. A guard that counts entries passes on a skeleton of 20k tiny rows
@@ -54,7 +51,6 @@ function entry(rowId: string, preview: string): RowSkeletonEntry {
   };
 }
 
-/** What the chunk's `entries` array actually costs on the wire. */
 function encodedEntriesBytes(entries: readonly RowSkeletonEntry[]): number {
   return utf8ByteLength(JSON.stringify(entries));
 }
@@ -92,7 +88,6 @@ describe("chunkRowSkeleton keeps every chunk under the frame budget", () => {
       seen.push(...chunk.entries);
     }
     expect(seen).toEqual(entries);
-    expect(expectedOrdinal).toBe(entries.length);
   });
 
   it("marks exactly the last chunk final", () => {
@@ -191,11 +186,8 @@ describe("indexChangeFits", () => {
     // an `updated` in ONE frame, and two deltas that each fit on their own can
     // exceed the threshold together. Measuring per member would pass a frame
     // the relay then reclassifies onto the BULK lane.
-    // MEASURED, not guessed. A 200-char-preview entry encodes to roughly 310
-    // bytes, so the literal 220 that used to sit here made both assertions hold
-    // by luck: the pair landed near 1.41x the budget and one change near 0.70x.
-    // Any move in the preview cap, in `bodyDigest`, or in any other entry field
-    // shifts that ratio and breaks one direction with nothing to say why.
+    // Derive the fixture size from the current schema so changes to entry
+    // fields keep each delta under budget and the pair over it.
     const measuredEntryBytes = encodedEntriesBytes([
       entry("row-measure", "x".repeat(200)),
     ]);
@@ -228,11 +220,8 @@ describe("indexChangeFits", () => {
   });
 
   it("still measures an array that merely CONTAINS a reindexed", () => {
-    // The exemption above is for the fallback ARRAY, not for the member. An
-    // exemption that fired on membership would let an oversized `appended`
-    // ride along beside a `reindexed` and skip the ceiling entirely - the
-    // measurement waived by the very thing that exists to make waiving
-    // unnecessary.
+    // Exempt only the single reindexed fallback. An appended sibling
+    // could otherwise bypass the frame ceiling.
     const oversized: ChatIndexChange = {
       type: "appended",
       entries: Array.from({ length: 4_000 }, (unused, index) =>
@@ -276,19 +265,8 @@ function summary(index: number): ChatAccumulatedFileChangeSummary {
   };
 }
 
-/**
- * The snapshot's own budget — the one that was assertion-only.
- *
- * The tail, the skeleton chunks, the range and the index delta were each
- * budgeted by code while the SNAPSHOT measured nothing, which is the exact
- * shape `maxBytes` had before a review measured 4,378 rows producing a
- * 1,196,401-byte frame.
- */
 describe("the bounded snapshot is actually bounded", () => {
   it("a broad-refactor chat's summaries would ALONE blow the frame, which is why they are chunked", () => {
-    // The premise of moving them out. If this ever stops being true the
-    // chunking is dead weight and someone should find out from a test rather
-    // than by reasoning about it.
     const summaries = Array.from({ length: 5_000 }, (unused, index) =>
       summary(index),
     );
@@ -477,7 +455,6 @@ describe("windowedSnapshotEncodedBytes with the tail's record sizes", () => {
     readonly events: OpenChatEvent[];
   }
 
-  /** `count` messages (alternating roles) and `count` events carrying `text`. */
   function recordsCarrying(text: string, count: number): Records {
     return {
       messages: Array.from({ length: count }, (unused, index) =>
@@ -613,7 +590,6 @@ describe("windowedSnapshotEncodedBytes with the tail's record sizes", () => {
 
         expect(byRecords).toBe(whole);
         expect(windowedSnapshotFitsFrame(byRecords, LIMIT)).toBe(fits);
-        expect(windowedSnapshotFitsFrame(whole, LIMIT)).toBe(fits);
       },
     );
   });

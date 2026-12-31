@@ -264,7 +264,6 @@ describe("mintAttachGrantViaHttp", () => {
       sessionGrant: null,
     });
 
-    // POST with the user bearer + a role:"client" body to the T9 endpoint.
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe(
       "https://authn.test/api/v3/hosts/host-1/attach-grant",
@@ -439,7 +438,6 @@ describe("createAttachGrantProvider", () => {
 
 describe("mint failure detail", () => {
   it("carries a 500 body through the provider - the body frequently names the outage", async () => {
-    // The real staging outage body: authn had no attach-grant signing key.
     vi.stubGlobal(
       "fetch",
       vi.fn<typeof fetch>(async () =>
@@ -516,11 +514,8 @@ describe("mint failure detail", () => {
       details.add(result.detail);
       contexts.push(result.context);
     }
-    // One unchanged fault: one unchanged key.
     expect(details.size).toBe(1);
     expect([...details][0]).toContain("ECONNREFUSED");
-    // ...and the address is still REPORTED, just as context rather than as
-    // identity - so a reader can still see which endpoint refused.
     expect(contexts).toEqual([
       "fetch failed: connect ECONNREFUSED 10.0.0.1:443",
       "fetch failed: connect ECONNREFUSED 10.0.0.2:443",
@@ -906,8 +901,6 @@ describe("createSandboxAttachGrantProvider membership outcomes", () => {
       throw new Error("expected terminal membership refusals");
     }
     expect(typedResult.detail).toBe(missingResult.detail);
-    expect(typedResult.fatal.reason).not.toContain("fake-1");
-    expect(missingResult.fatal.reason).not.toContain("fake-2");
   });
 
   it("keeps an unavailable typed membership check retryable and does the same for network and 5xx failures", async () => {

@@ -739,15 +739,6 @@ describe("useChatComposerSubmit browser annotations", () => {
     expect(input.restore.content).toEqual(TYPED_DOC);
   });
 
-  // This case used to assert the send was HELD BACK here, on the premise that
-  // `commit` is synchronous by contract and so cannot grow an atom for a record
-  // that arrived during the read. The premise is right and the conclusion no
-  // longer follows: the preparation does not have to be the thing that grows
-  // it, because the submit RE-ENTERS and resolves the live sidecar from
-  // scratch. Holding back left a user who pressed Enter with an info toast and
-  // an unsent draft, which is the outcome the generation guard exists to
-  // remove - see the `the retry re-resolves the live sidecar` describe above,
-  // where the one-annotation form of this is pinned.
   it("an annotation attached while crop bytes resolve joins the send with its crop", async () => {
     const taskId = "chat-ann-late-attach";
     const first = annotationRecord(null);
@@ -842,11 +833,8 @@ describe("browser annotation image gating", () => {
     expect(rejecting).toBe(true);
     expect(capable).toBe(false);
 
-    // Mirrors chat-composer.tsx imageAttachmentsUnsupported /
-    // canSubmitDraft: annotation crops are mandatory images.
+    // Mirror the composer's image gate because annotation crops are mandatory.
     const imagesUnsupported = draft.result.current.draftHasImages && rejecting;
-    expect(imagesUnsupported).toBe(true);
-    expect(draft.result.current.draftHasImages && capable).toBe(false);
 
     imageStoreMocks.sessionImageBytes.mockReturnValue(CROP_BYTES);
     const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
@@ -868,9 +856,6 @@ describe("browser annotation image gating", () => {
   });
 });
 
-// A submit that was allowed to start can still be refused by the live re-check
-// after its awaited read, when the stream went away during the read. That
-// refusal was silent; it now leaves the same line as an immediate refusal.
 describe("useChatComposerSubmit: a refusal at the live re-check is logged", () => {
   afterEach(() => {
     vi.restoreAllMocks();

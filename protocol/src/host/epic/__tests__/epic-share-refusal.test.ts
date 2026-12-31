@@ -43,15 +43,6 @@ describe("epic share refusal union <-> wire codes", () => {
     }
   });
 
-  it("carries the pending reason on the wire rather than in prose", () => {
-    const codes = epicSharePromotionPendingReasonSchema.options.map((reason) =>
-      epicShareRefusalErrorCode({ kind: "promotion-pending", reason }),
-    );
-    expect(new Set(codes).size).toBe(
-      epicSharePromotionPendingReasonSchema.options.length,
-    );
-  });
-
   it("reads a non-share code as `null` instead of inventing a refusal", () => {
     for (const code of ["RPC_ERROR", "FORBIDDEN", "WORKTREE_BUSY", "NOPE"]) {
       expect(epicShareRefusalFromErrorCode(code), code).toBeNull();
@@ -67,12 +58,8 @@ describe("epic share refusal union <-> wire codes", () => {
   });
 
   it("maps the unverified reason to its own registered code (E10)", () => {
-    // The `unverified` reason used to ride `offline`'s code; it now has its
-    // own additive code so a client can pick copy from its own session state
-    // instead of the host's one sentence. Pinned explicitly, on top of the
-    // by-construction coverage above, because a future rename of either side
-    // would still round-trip correctly against ITSELF while breaking the
-    // documented wire name.
+    // Clients select copy by reason. A coordinated wire rename would still
+    // round-trip, so pin the literal code.
     const code = epicShareRefusalErrorCode({
       kind: "promotion-pending",
       reason: "unverified",

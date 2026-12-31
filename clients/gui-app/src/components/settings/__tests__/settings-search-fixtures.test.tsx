@@ -61,6 +61,7 @@ vi.mock("@/hooks/auth/use-auth-user-query", async (importOriginal) => ({
     typeof import("@/hooks/auth/use-auth-user-query")
   >()),
   useAuthUser: () => ({ data: null }),
+  useAuthUserWhen: () => ({ data: null }),
 }));
 
 vi.mock("@/lib/sandboxes/staged-sandbox-in-window", async (importOriginal) => {

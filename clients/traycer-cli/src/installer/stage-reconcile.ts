@@ -33,6 +33,7 @@ import { renameWithRetry } from "./rename-retry";
 import {
   restoreInstallFromAside,
   type InstallRestoreOutcome,
+  type InstallRecoveryPolicy,
 } from "./restore-install";
 
 // CLI-owned stage reconciliation - Host Update Layer Redesign Tech Plan,
@@ -119,10 +120,12 @@ async function recoverInstallTarget(
   environment: Environment,
   logger: ILogger,
   verifyMutationCapability: () => Promise<void>,
+  policy: InstallRecoveryPolicy,
 ): Promise<InstallRestoreOutcome> {
   const restore = await restoreInstallFromAside(
     environment,
     verifyMutationCapability,
+    policy,
   );
   if (restore.kind === "restored") {
     logger.info("Stage reconcile restored install/ from an aside copy", {
@@ -366,12 +369,14 @@ export async function purgeHostStage(
 async function reconcileHostStageWithVerifier(
   environment: Environment,
   verifyMutationCapability: () => Promise<void>,
+  policy: InstallRecoveryPolicy,
 ): Promise<StageReconcileResult> {
   const logger = createCliLogger(environment);
   const installRestore = await recoverInstallTarget(
     environment,
     logger,
     verifyMutationCapability,
+    policy,
   );
   const targetMissingRecovered = installRestore.kind === "restored";
   const installTrashSwept =
@@ -498,12 +503,21 @@ export async function requireSafeStageMutation(
 export async function reconcileHostStage(
   environment: Environment,
 ): Promise<StageReconcileResult> {
-  return reconcileHostStageWithVerifier(environment, legacyMutationVerifier);
+  return reconcileHostStageWithVerifier(
+    environment,
+    legacyMutationVerifier,
+    "newest-whole",
+  );
 }
 
 export async function reconcileHostStageWithAttempt(
   environment: Environment,
   verifyMutationCapability: () => Promise<void>,
+  policy: InstallRecoveryPolicy,
 ): Promise<StageReconcileResult> {
-  return reconcileHostStageWithVerifier(environment, verifyMutationCapability);
+  return reconcileHostStageWithVerifier(
+    environment,
+    verifyMutationCapability,
+    policy,
+  );
 }

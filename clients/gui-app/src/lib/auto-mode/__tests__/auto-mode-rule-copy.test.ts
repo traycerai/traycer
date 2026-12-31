@@ -196,10 +196,6 @@ describe("autoModeRuleDraftText", () => {
     ).toBe("Force push for `git push --force`");
   });
 
-  // Replaces the old "bare rule name" case: `action` is now REQUIRED and
-  // non-empty (callers derive it with `autoModeRuleDraftAction` first), so a
-  // draft with no for-clause at all no longer exists - even when the action
-  // came from the tool name rather than an input summary.
   it("always includes a for-clause, now that action is mandatory - there is no bare rule name draft", () => {
     expect(
       autoModeRuleDraftText({
@@ -240,11 +236,6 @@ describe("autoModeRuleDraftText", () => {
   });
 });
 
-/**
- * Finding: when the approval has no input summary, the "Allow from now on…"
- * draft must still name an action. The action is `inputSummary ?? toolName`;
- * only when BOTH are missing (null or whitespace-only) does no action exist.
- */
 describe("autoModeRuleDraftAction", () => {
   it("returns the input summary, with whitespace collapsed, when one is present", () => {
     expect(
@@ -284,25 +275,13 @@ describe("autoModeRuleDraftAction", () => {
   // A name that says which tool ran, not what it did: "Force push for `Bash`"
   // would allow the category through that tool everywhere. Driven from the
   // exported set, so a name added there is covered here without a second list.
+  // This includes bare ACP kinds. An untitled request falls back to its
+  // kind, which names an operation class without a command or target.
   it.each([...GENERIC_TOOL_NAMES])(
     "returns null for the generic tool name %s when there is no input summary",
     (toolName) => {
       expect(
         autoModeRuleDraftAction({ inputSummary: null, toolName }),
-      ).toBeNull();
-    },
-  );
-
-  // An untitled ACP request is named by its bare kind (`title ?? kind`), and a
-  // kind is a class of operation even where its word is a verb: "Force push
-  // for `other`" names no command and no target. Driven from the exported
-  // vocabulary, which the describe below pins, so a kind missing from the
-  // generic set fails here by name.
-  it.each([...ACP_TOOL_KINDS])(
-    "returns null for the bare ACP kind %s when there is no input summary",
-    (kind) => {
-      expect(
-        autoModeRuleDraftAction({ inputSummary: null, toolName: kind }),
       ).toBeNull();
     },
   );

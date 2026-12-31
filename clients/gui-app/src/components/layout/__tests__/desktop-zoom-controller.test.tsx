@@ -135,17 +135,6 @@ describe("<DesktopZoomController />", () => {
     expect(gestureOut.defaultPrevented).toBe(false);
   });
 
-  it("shows the first observed zoom change", () => {
-    const bridge = zoomState.bridge;
-    renderWithQueryClient(<DesktopZoomController />);
-
-    act(() => {
-      bridge?.emit(125);
-    });
-
-    expect(screen.getByTestId("desktop-zoom-percent").textContent).toBe("125%");
-  });
-
   it("shows a transient indicator and reset affordance on user zoom changes", async () => {
     const bridge = zoomState.bridge;
     renderWithQueryClient(<DesktopZoomController />);

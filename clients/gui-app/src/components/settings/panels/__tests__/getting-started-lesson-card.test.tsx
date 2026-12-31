@@ -120,6 +120,7 @@ vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
 }));
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: null }),
+  useAuthUserWhen: () => ({ data: null }),
 }));
 vi.mock("@/lib/sandboxes/staged-sandbox-in-window", () => ({
   sandboxIsStagedInThisWindow: () => false,

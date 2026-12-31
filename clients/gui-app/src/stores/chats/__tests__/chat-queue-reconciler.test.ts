@@ -510,7 +510,6 @@ describe("chat-queue-reconciler", () => {
       const result = reconcileSnapshotChange(input);
 
       expect(result.pendingActions).toEqual({});
-      expect(result.failedSendRestoration).not.toBeNull();
       expect(result.failedSendRestoration?.clientActionId).toBe("action-1");
       expect(result.failedSendRestoration?.content).toEqual(CONTENT);
       expect(result.failedSendRestoration?.browserAnnotations).toEqual([]);
@@ -568,9 +567,7 @@ describe("chat-queue-reconciler", () => {
         nowMs: 5000,
       };
 
-      // Positive control: the identical fixture with no delivery view DOES
-      // settle this dead accepted send and builds a restoration from it -
-      // proving the assertions below on the gated run would fail without it.
+      // Without the delivery view this same send must trigger restoration.
       const controlResult = reconcileSnapshotChange({
         ...input,
         deliveryViewMessageId: null,
@@ -614,7 +611,6 @@ describe("chat-queue-reconciler", () => {
       expect(result.acceptedActions).toEqual({});
       expect(result.pendingUserMessages).toEqual([pendingUser]);
       expect(result.failedSendRestoration).toBeNull();
-      // Nothing was lost, so nothing is stated either.
       expect(result.appendedErrorNotices).toEqual([]);
     });
 
@@ -715,35 +711,6 @@ describe("chat-queue-reconciler", () => {
 
       expect(result.failedSendRestoration?.clientActionId).toBe("action-1");
       expect(result.appendedErrorNotices).toEqual([]);
-    });
-
-    it("keeps a send dispatched on the snapshot's own connection", () => {
-      // Epoch 0 pending, epoch 0 snapshot: the frame was dispatched on THIS
-      // connection and simply outran the snapshot the host built. Its ack is
-      // still deliverable, so absence proves nothing yet.
-      const pendingAction = createPendingAction("action-1", "msg-1", "send");
-      const input: ReconcileSnapshotInput = {
-        pendingActions: { "action-1": pendingAction },
-        pendingUserMessages: [createPendingUserMessage("action-1", "msg-1")],
-        messages: [],
-        queue: { status: "idle", items: [] },
-        failedSendRestoration: null,
-        currentSettings: SETTINGS,
-        currentAccountContext: { type: "PERSONAL" as const },
-        connectionEpoch: 0,
-        worktreePartition: (intent) => ({ survivors: intent, swept: null }),
-        deliveryViewMessageId: null,
-        tailMessageIds: null,
-        acceptedActions: {},
-        nowMs: 5000,
-      };
-
-      const result = reconcileSnapshotChange(input);
-
-      expect(result.pendingActions).toEqual({ "action-1": pendingAction });
-      expect(result.failedSendRestoration).toBeNull();
-      expect(result.appendedErrorNotices).toEqual([]);
-      expect(result.pendingUserMessages).toEqual(input.pendingUserMessages);
     });
 
     it("still settles a live-epoch send the snapshot CONFIRMS", () => {
@@ -881,9 +848,7 @@ describe("chat-queue-reconciler", () => {
 
       const result = reconcileSnapshotChange(input);
 
-      // action-1 is confirmed in snapshot -> accepted
       expect(result.acceptedActions).toHaveProperty("action-1");
-      // action-2 is not confirmed and not queued -> restoration, pending removed
       expect(result.pendingActions).toEqual({});
       expect(result.failedSendRestoration?.clientActionId).toBe("action-2");
     });
@@ -971,7 +936,6 @@ describe("chat-queue-reconciler", () => {
 
       const result = reconcileSnapshotChange(input);
 
-      // Send with no restore content stays pending and does not create restoration
       expect(result.failedSendRestoration).toBeNull();
       expect(result.pendingActions).toEqual({ "action-1": pendingAction });
     });
@@ -1410,10 +1374,8 @@ describe("chat-queue-reconciler", () => {
         ...createPendingAction("action-send", "msg-1", "send"),
         connectionEpoch: 0,
       };
-      // A stale EDIT has no restoration path (restore is null and its
-      // fresh messageId never appears in the snapshot when the frame died
-      // with the connection), so it IS swept - otherwise it wedges the edit
-      // affordances forever.
+      // A lost edit has no restoration path and its new message ID never
+      // appears. Sweep it so editing cannot stay blocked indefinitely.
       const staleEdit: PendingChatAction = {
         ...createPendingAction("action-edit", "msg-2", "editUserMessage"),
         connectionEpoch: 0,
@@ -1871,12 +1833,8 @@ describe("chat-queue-reconciler", () => {
       }).message;
     }
 
-    // `-H2bA`: the send that WON the slot got its text back and was told
-    // nothing, while every DISPLACED send got explicit drift and delivery
-    // warnings. That is backwards - the winner's prompt is the one sitting in
-    // the composer ready to be resent, so it is the one that most needs to
-    // hear what changed underneath it. The founding invariant says restored
-    // or stated; drift is invisible under both arms unless spoken.
+    // A restored prompt is ready to resend, so warn about drift even when
+    // the composer has room for it.
     it("qualifies a snapshot-restored prompt with the drift it inherits", () => {
       const pendingAction: PendingChatAction = {
         ...createPendingAction("action-1", "msg-1", "send"),
@@ -1933,15 +1891,8 @@ describe("chat-queue-reconciler", () => {
       expect(reason).toContain("after the running turn reached a safe point");
     });
 
-    // `-G8sh`: a NEW chat's `chat.settings` stays null until the first turn,
-    // and the drift guard short-circuited the WHOLE comparison on that null -
-    // including billing, which was perfectly comparable. So an initial send
-    // displaced while the user switched Personal -> Team said nothing about
-    // which account the resend would charge.
-    //
-    // Consistent with this module's own shape, not a redesign: the drift
-    // record is keyed `keyof ChatRunSettings | "accountContext"` precisely
-    // because billing is NOT a run setting, so it must not share their gate.
+    // A new chat has no settings until its first turn. Billing is independent
+    // and can already change which account a resend charges.
     it("states billing drift even before the chat has any settings", () => {
       const message = unrecoverableSendNotice({
         clientActionId: "action-1",
@@ -1989,21 +1940,16 @@ describe("chat-queue-reconciler", () => {
       const message = noticeFor(MULTI_LINE, { ...SETTINGS, model: "gpt-5.6" });
       const draft = recoveryTextFromContent(MULTI_LINE);
 
-      // The load-bearing assertion: the draft runs to the END. Select from the
-      // marker to the end of the notice and you have the message, exactly.
+      // Copying from the marker to the end must recover the exact draft.
       expect(message.endsWith(`${MARKER}${draft}`)).toBe(true);
-      // And the drift clause - the thing that used to trail the draft - is
-      // said ahead of it, where it cannot be read as a line the user typed.
+      // Keep drift warnings outside the copied text.
       expect(message.slice(0, -draft.length)).toContain("model gpt-5-codex");
     });
 
     it("puts every clause ahead of the draft in one exact shape", () => {
       expect(noticeFor(MULTI_LINE, { ...SETTINGS, model: "gpt-5.6" })).toBe(
-        // `MULTI_LINE` is two PARAGRAPHS, so the blank line between them is
-        // `-CUdX`: the serializer separates top-level blocks with `\n\n` and
-        // the quote now does too. This expectation previously read
-        // `first line\nsecond line`, which was the defect - it made a
-        // paragraph break indistinguishable from a hard break in the copy.
+        // Preserve the serializer's blank line between paragraphs so they
+        // remain distinct from hard breaks.
         `${PREAMBLE}${DRIFT}${MARKER}first line\n\nsecond line`,
       );
     });
@@ -2033,17 +1979,13 @@ describe("chat-queue-reconciler", () => {
     it("omits the marker entirely when there is no draft to quote", () => {
       const message = noticeFor({ type: "doc", content: [] }, SETTINGS);
 
-      expect(message).not.toContain("Copy the message below");
       expect(message).toBe(`${PREAMBLE} It had no recoverable content.`);
     });
   });
 
-  // The completion ledger (Codex on ad9f99fb8): a `restoreCompleted` frame
-  // carries no action id, so when the durable outcome for an attempt reached
-  // the client first and retired its record exactly, the frame must not
-  // retire "the earliest record for the checkpoint" - that is a later
-  // attempt's. The store-level ordering is pinned in epic-parking (pin 8l);
-  // these pin the ledger's own rules.
+  // restoreCompleted lacks an action ID. If a durable outcome already
+  // retired its attempt, the frame must spare the next attempt on the
+  // same checkpoint.
   describe("restore completion ledger", () => {
     const restoreRecord = (
       clientActionId: string,

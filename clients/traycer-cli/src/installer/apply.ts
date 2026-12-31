@@ -362,6 +362,7 @@ export async function applyHost(
   const reconciliation = await reconcileHostStageWithAttempt(
     opts.environment,
     opts.verifyMutationCapability,
+    "newest-whole",
   );
 
   const installed = await readHostInstallRecord(opts.environment);

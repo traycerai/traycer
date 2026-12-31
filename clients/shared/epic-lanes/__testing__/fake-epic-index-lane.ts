@@ -18,14 +18,13 @@
  * `rangeUnchanged`. A row that moves to another effective parent therefore
  * changes the revision of the level it left and of the level it joined.
  *
- * Timing ({@link FakeEpicIndexLaneMode}). In `"sync"` mode a client frame is
- * answered inside `send`, which is also how a test proves the code under test
- * copes with an answer that arrives before its own call returns. In
- * `"queued"` mode client frames wait until {@link FakeEpicIndexLane.flush}, so
- * a test can put a newer coverage frame in front of an older one's answer. In
- * `"delayed"` mode each client frame is answered on a timer, the caller's
- * `ms` after it reaches the fake, in the order sent. Index changes the test
- * makes are published at once in every mode.
+ * Timing ({@link FakeEpicIndexLaneMode}). Outside a held outage, `sync`
+ * tests reentrancy by answering before `sendClientFrame` returns. In
+ * `queued` mode client frames wait until {@link FakeEpicIndexLane.flush},
+ * so a test can put a newer coverage frame in front of an older reply.
+ * In `delayed` mode each client frame is answered on a timer, the caller's
+ * `ms` after it reaches the fake, in the order sent. Index changes publish
+ * immediately in every mode.
  */
 import {
   compareEpicIndexArtifacts,
@@ -73,14 +72,12 @@ import { EPIC_INDEX_SUBSCRIBE_METHOD } from "../../host-transport/epic-index-str
 type ServerFrame = EpicIndexSubscribeServerFrameV10;
 type ClientFrame = EpicIndexSubscribeClientFrameV10;
 
-/** One live artifact the fake index holds. */
 export interface FakeIndexEntry {
   readonly artifact: EpicIndexArtifact;
   /** Confirmed content references, or `null` to answer `unavailable`. */
   readonly content: EpicIndexContentRefs | null;
 }
 
-/** The plain folders an artifact sits in under its parent, as a path. */
 function folderPathOf(artifact: EpicIndexArtifact): string {
   if (artifact.relativePath === null) return "";
   const segments = artifact.relativePath.split("/");
@@ -149,7 +146,6 @@ function hashString(text: string): string {
   return `r${a.toString(36)}${b.toString(36)}${text.length.toString(36)}`;
 }
 
-/** What a level serves one connection at one moment. */
 interface ComputedLevel {
   readonly rows: readonly EpicIndexLevelRow[];
   /** The folder rows at the head of `rows`. */
@@ -278,14 +274,12 @@ class IndexView {
     return chain;
   }
 
-  /** The live artifact that is `entry`'s effective parent; none at the root. */
   parentEntryOf(entry: FakeIndexEntry): FakeIndexEntry | undefined {
     const parentId = this.parentOf(entry);
     return parentId === null ? undefined : this.entries.get(parentId);
   }
 }
 
-/** The folder steps an artifact sits in under its effective parent. */
 function folderSteps(artifact: EpicIndexArtifact): EpicIndexAncestor[] {
   const folder = folderPathOf(artifact);
   if (folder === "") return [];
@@ -297,7 +291,6 @@ function folderSteps(artifact: EpicIndexArtifact): EpicIndexAncestor[] {
   }));
 }
 
-/** A server frame and the subscription it was sent on. */
 interface OutboundFrame {
   readonly frame: ServerFrame;
   readonly connection: ServedConnection;
@@ -305,16 +298,13 @@ interface OutboundFrame {
   readonly recorded: boolean;
 }
 
-/** A client frame waiting out the reply delay of `"delayed"` mode. */
 interface DelayedFrame {
   readonly frame: ClientFrame;
   readonly connection: ServedConnection;
-  /** Whether its delay has run out. */
   due: boolean;
   readonly cancel: () => void;
 }
 
-/** One subscription, as the serving side holds it. */
 class ServedConnection {
   latestGeneration = 0;
   deletionsSent: number | null = null;
@@ -329,7 +319,6 @@ class ServedConnection {
   >();
 }
 
-/** One session on the fake lane, drivable by a test. */
 export class FakeEpicIndexLaneSession implements IStreamSession {
   /** Every client frame the code under test sent, parsed. */
   readonly sentFrames: ClientFrame[] = [];
@@ -390,7 +379,6 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
    */
   private answerAfter(frame: ClientFrame, ms: number): void {
     const connection = this.connection;
-    // As `answer` drops a frame that reaches no subscription.
     if (connection === null) return;
     const handle = setTimeout(() => {
       entry.due = true;
@@ -419,7 +407,6 @@ export class FakeEpicIndexLaneSession implements IStreamSession {
     }
   }
 
-  /** The server forgets the frames it was holding for the reply delay. */
   private forgetDelayed(): void {
     for (const entry of this.delayed.splice(0)) entry.cancel();
   }
@@ -738,7 +725,6 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
 
   // ─── The index, as a test changes it ────────────────────────────────────
 
-  /** Add or replace artifacts, then publish to every connection. */
   upsert(entries: readonly FakeIndexEntry[]): void {
     for (const entry of entries) {
       this.entries.set(entry.artifact.id, entry);
@@ -748,7 +734,6 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     this.publish(false);
   }
 
-  /** Delete artifacts, each by its marker, then publish. */
   remove(markers: readonly EpicIndexDeletedArtifact[]): void {
     for (const marker of markers) {
       this.entries.delete(marker.id);
@@ -1340,7 +1325,6 @@ export class FakeEpicIndexLane implements IStreamClient<HostStreamRpcRegistry> {
     connection: ServedConnection,
     forcePins: boolean,
   ): void {
-    if (session.connection !== connection) return;
     const changed: {
       levelId: string;
       revision: string;

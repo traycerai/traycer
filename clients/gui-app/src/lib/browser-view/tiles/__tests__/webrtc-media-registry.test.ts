@@ -55,12 +55,8 @@ function peerHarness(): PeerHarness {
         answerOffer: (sdp, renewedServers) => {
           peer.offers.push(sdp);
           peer.renewed.push(renewedServers);
-          // Real gathering completing before the answer settles is one of
-          // the two A12 flush triggers; the harness models that as the
-          // common case so pre-existing assertions can read `port.answers`
-          // right after the promise resolves. The dedicated batching tests
-          // below construct a peer that does NOT do this, to exercise the
-          // 500ms deadline and the early-candidate batch instead.
+          // Finish gathering before the answer resolves so tests can read
+          // answers immediately. Batching tests control the RTT-based wait.
           handlers.onIceGatheringComplete();
           return Promise.resolve(`answer-for:${sdp}`);
         },
@@ -573,11 +569,8 @@ describe("webrtc media registry", () => {
   });
 
   /**
-   * The reconnect shape: the stream the round was negotiated over dies, the
-   * tile re-subscribes, and the host's fresh subscription offers a new round
-   * over a NEW reply channel. There is no resume - the registry's whole job
-   * here is that the surviving entry adopts the new round and never answers
-   * back down the dead one.
+   * After reconnect, the subscription restarts negotiation IDs on a fresh
+   * port. The retained entry must never answer on the dead port.
    */
   it("accepts a lower round ID on a fresh port after detaching the old port", async () => {
     const key = nextKey();
@@ -601,8 +594,6 @@ describe("webrtc media registry", () => {
       { negotiationId: 4, state: "live", reason: null, detail: null },
     ]);
 
-    // The old stream is gone. Detach its signaling owner before the retained
-    // registry accepts a fresh subscription that starts its IDs over.
     held.entry.detachPort(deadPort);
     const livePort = recordingPort();
     held.entry.acceptOffer({
@@ -741,8 +732,7 @@ describe("webrtc media registry", () => {
 
     const reliable = fakeChannel("input-reliable");
     const lossy = fakeChannel("input-lossy");
-    // Both channels arrive already closed - `onDataChannel` must not assume
-    // the newly delivered channel is open.
+    // Newly delivered channels can already be closed.
     reliable.open = false;
     lossy.open = false;
     handlers.onDataChannel(reliable);
@@ -798,8 +788,7 @@ describe("webrtc media registry", () => {
     expect(staleReliable.closeCount).toBe(1);
     expect(held.entry.getSnapshot().inputReady).toBe(false);
 
-    // A channel the superseded round negotiates after the fact is dropped on
-    // arrival - the same discipline stale signaling gets.
+    // Drop late channels just like stale signaling.
     const late = fakeChannel("input-reliable");
     stale.onDataChannel(late);
     expect(late.closeCount).toBe(1);
@@ -838,11 +827,7 @@ describe("webrtc media registry", () => {
   });
 
   describe("A12 batched ICE trickle", () => {
-    /**
-     * Unlike `peerHarness()`, this one does NOT signal gathering-complete
-     * from inside `answerOffer` - these tests drive that signal (or the
-     * 500ms deadline) themselves.
-     */
+    /** Trigger gathering completion or let the 150–500 ms deadline flush. */
     function controlledPeerHarness(): PeerHarness {
       const peers: FakePeer[] = [];
       return {
@@ -906,7 +891,7 @@ describe("webrtc media registry", () => {
         sdpMid: "0",
         sdpMLineIndex: 0,
       });
-      // Batched, not trickled - the answer has not shipped yet.
+      // Hold early candidates for the answer batch.
       expect(port.candidates).toEqual([]);
 
       handlers.onIceGatheringComplete();
@@ -922,7 +907,6 @@ describe("webrtc media registry", () => {
       ]);
       expect(port.candidates).toEqual([]);
 
-      // A late candidate after the batch shipped trickles individually.
       handlers.onLocalIceCandidate({
         candidate: "late",
         sdpMid: "0",
@@ -1142,7 +1126,6 @@ describe("webrtc media registry", () => {
       });
       await vi.advanceTimersByTimeAsync(0);
 
-      // No second peer: the existing one renegotiated in place.
       expect(harness.peers).toHaveLength(1);
       expect(harness.peers[0]?.closeCount).toBe(0);
       expect(harness.peers[0]?.offers).toEqual([
@@ -1156,7 +1139,6 @@ describe("webrtc media registry", () => {
           candidates: [],
         },
       ]);
-      // The stream never dropped (no `fail()` ran) - phase stayed streaming.
       expect(held.entry.getSnapshot()).toMatchObject({
         phase: "streaming",
         negotiationId: 5,
@@ -1516,24 +1498,18 @@ interface FakeTrackEvent {
 }
 
 /**
- * jsdom has no `RTCPeerConnection`; stood in as the GLOBAL constructor
- * (`vi.stubGlobal`) so `createBrowserMediaPeer`'s own `new RTCPeerConnection`
- * picks it up. Only what these tests actually drive is modeled: the
- * negotiation methods (for the minor-8 order pin) and `connectionState` +
- * `onconnectionstatechange` (for the blocker-2 grace timer).
+ * Stub the global constructor missing in jsdom so createBrowserMediaPeer
+ * exercises its real negotiation and connection-state handling.
  */
 class FakeConnection {
   readonly calls: string[] = [];
   connectionState = "new";
   localDescription: { sdp: string } | null = null;
   onconnectionstatechange: (() => void) | null = null;
-  /** What `getTransceivers()` answers, for the codec-preference path. */
   transceivers: readonly RTCRtpTransceiver[] = [];
-  /** What `getStats()` resolves to, for the jitter-buffer path. */
   statsReport: RTCStatsReport = new Map();
   ontrack: ((event: FakeTrackEvent) => void) | null = null;
 
-  /** What each `setConfiguration` was given. */
   readonly configurations: RTCConfiguration[] = [];
 
   setConfiguration(configuration: RTCConfiguration): void {
@@ -1551,7 +1527,6 @@ class FakeConnection {
     return this.transceivers;
   }
 
-  /** Mimics the browser delivering an inbound track. */
   emitTrack(kind: string, receiver: RTCRtpReceiver): void {
     this.ontrack?.({
       streams: [fakeStream("inbound-track")],
@@ -1581,7 +1556,6 @@ class FakeConnection {
 
   close(): void {}
 
-  /** Mimics the browser dispatching the event after a state write. */
   setConnectionState(state: string): void {
     this.connectionState = state;
     this.onconnectionstatechange?.();
@@ -1597,7 +1571,6 @@ const NOOP_HANDLERS: MediaPeerHandlers = {
   onFailure: () => {},
 };
 
-/** Stubs the global constructor and returns the instance it will produce. */
 function stubPeerConnection(): FakeConnection {
   const instance = new FakeConnection();
   vi.stubGlobal(
@@ -1681,18 +1654,6 @@ describe("createBrowserMediaPeer connectionState 'failed' grace (blocker 2)", ()
     vi.useRealTimers();
   });
 
-  it("does not report failure the instant connectionState reads 'failed'", () => {
-    const connection = stubPeerConnection();
-    const failures: string[] = [];
-    createBrowserMediaPeer(
-      { ...NOOP_HANDLERS, onFailure: (reason) => failures.push(reason) },
-      [],
-    );
-
-    connection.setConnectionState("failed");
-    expect(failures).toEqual([]);
-  });
-
   it("reports failure only after the grace period elapses with no recovery", () => {
     const connection = stubPeerConnection();
     const failures: string[] = [];
@@ -1702,6 +1663,7 @@ describe("createBrowserMediaPeer connectionState 'failed' grace (blocker 2)", ()
     );
 
     connection.setConnectionState("failed");
+    expect(failures).toEqual([]);
     vi.advanceTimersByTime(GRACE_MS - 1);
     expect(failures).toEqual([]);
 
@@ -1804,11 +1766,8 @@ describe("createBrowserMediaPeer.getStats rejection ownership", () => {
 });
 
 /**
- * A4/F6 media tuning, driven through the peer the registry actually builds:
- * the jitter-buffer target is applied inside `getStats()`, and the codec
- * preference inside `answerOffer()`. Both were exported only so a test could
- * call them; going through `createBrowserMediaPeer` also pins that they are
- * still WIRED, which a direct call never could.
+ * Drive the peer to verify that getStats applies the jitter target and
+ * answerOffer applies codec preferences.
  */
 describe("createBrowserMediaPeer adaptive jitter buffer (A4/F6)", () => {
   afterEach(() => {

@@ -58,9 +58,7 @@ const TRANSACTION: HostUpdateTransactionCapability = {
   authority: "attempt",
 };
 
-// Builds a WIRE observation. Retyped (annotation only — no assertion changed)
-// when `FleetUpdateObservation` became a union: `Partial<union>`
-// does not narrow, so the literal below no longer identified an arm.
+// Restrict overrides to wire fields so they can't select the record source.
 function observation(
   overrides: Partial<FleetUpdateWireObservation>,
 ): FleetUpdateWireObservation {
@@ -100,7 +98,6 @@ describe("projectFleetUpdateView — no observation / operation: null", () => {
       connected: true,
     });
     expect(view.kind).toBe("unknown");
-    expect(view.kind).not.toBe("idle");
   });
 
   it("a STALE operation:null observation is unknown too - not idle, even though it was fresh once", () => {
@@ -191,12 +188,6 @@ describe("projectFleetUpdateView — operation: null + coarse updateProgress (pr
     expect(view.lastKnownKind).toBe("updating");
     expect(view.lastObservedAtMs).toBe(NOW_MS - 5_000);
   });
-
-  // `coarseProgress: null` here still falls through to UNKNOWN_FLEET_UPDATE_VIEW
-  // (never `idle`) — already covered above by "operation: null ... projects
-  // unknown - NEVER idle" and the STALE variant right before this describe,
-  // both of which use the `observation()` fixture's `coarseProgress: null`
-  // default. Not duplicated here.
 
   it("operation: null and operation: {kind:'none'} project IDENTICAL views for the same fresh coarse marker - the two arms share one helper and must not drift", () => {
     const viaOperationNull = projectFleetUpdateView({
@@ -295,8 +286,6 @@ describe("projectFleetUpdateView — the three distinct 'nothing to show' answer
       connected: true,
     });
     expect(view.kind).toBe("unavailable");
-    expect(view.kind).not.toBe("idle");
-    expect(view.kind).not.toBe("failed");
   });
 
   it("operation: null, {kind: 'none'}, and {kind: 'unavailable'} never collapse into the same view kind", () => {
@@ -373,8 +362,7 @@ describe("projectFleetUpdateView — staleness", () => {
   });
 });
 
-// Staleness used to overwrite the
-// observed phase with `unknown` and drop it. `lastKnownKind` is what a surface
+// `lastKnownKind` is what a surface
 // reads to say "last seen preparing v1.2.3" instead of a bare "offline" — and
 // the invariant that makes it SAFE to add beside `kind` is that it can never
 // leak into a gate or a cadence decision: `lastKnownKind !== null` implies
@@ -587,7 +575,6 @@ describe("projectFleetUpdateView — liveness", () => {
       connected: true,
     });
     expect(view.kind).toBe("applying");
-    expect(view.kind).not.toBe("failed");
     expect(view.qualified).toBe(true);
   });
 
@@ -605,7 +592,7 @@ describe("projectFleetUpdateView — liveness", () => {
 });
 
 /**
- * Q11: a refused COMPLETION WRITE must never read as a failed update.
+ * A refused completion write must never read as a failed update.
  *
  * The situation: the CLI's verify loop breaks only on installed AND running
  * both verified at the target, host-home-bound. The completion write happens
@@ -621,10 +608,6 @@ describe("projectFleetUpdateView — liveness", () => {
  * at all, so on the path that needs a code most there is none to be had. The
  * two causes leave the identical shape on disk, which is exactly what lets one
  * rule cover both.
- *
- * Every test here is the difference between "Updated" and "update failed" on a
- * machine that is running perfectly well, so each one names which direction it
- * holds.
  */
 describe("projectFleetUpdateView — a refused completion write is not a failure", () => {
   /** Interrupted in `verifying`, i.e. the executor died after the loop broke. */
@@ -649,7 +632,6 @@ describe("projectFleetUpdateView — a refused completion write is not a failure
       connected: true,
     });
     expect(view.kind).toBe("finalizing-record");
-    expect(view.kind).not.toBe("failed");
     // Nothing failed, so there is no cause to render. A leftover message here
     // would put a failure's worth of alarm into a success card.
     expect(view.errorMessage).toBeNull();
@@ -666,11 +648,6 @@ describe("projectFleetUpdateView — a refused completion write is not a failure
     // the enclosing `liveness === "interrupted"` guard stops the card
     // announcing "Updated … Finalizing the update record." over an operation
     // that is still running and can still fail.
-    //
-    // Hoisting the route above that guard: all 173 stayed
-    // green, because every `finalizing-record` fixture here is interrupted and
-    // every live `verifying` row uses a non-matching version, so "live +
-    // verifying + already at target" existed in neither suite.
     const view = projectFleetUpdateView({
       observation: observation({
         operation: abandonedVerify({ liveness: "active" }),
@@ -680,7 +657,6 @@ describe("projectFleetUpdateView — a refused completion write is not a failure
       connected: true,
     });
     expect(view.kind).toBe("verifying");
-    expect(view.kind).not.toBe("finalizing-record");
     expect(view.qualified).toBe(false);
   });
 
@@ -759,7 +735,6 @@ describe("projectFleetUpdateView — a refused completion write is not a failure
       connected: true,
     });
     expect(view.kind).toBe("finalizing-record");
-    expect(view.kind).not.toBe("updating");
   });
 
   it("an EARLIER phase with a matching version is NOT this state", () => {
@@ -806,9 +781,6 @@ describe("projectFleetUpdateView — a refused completion write is not a failure
     expect(isQuietUpdateView(view)).toBe(false);
   });
 
-  // The `stale` branch used to read only the raw phase,
-  // so a wire that had concluded finalizing-record lost that conclusion the
-  // instant it expired and fell back to the bare `verifying` phase.
   it("a stale wire read that concluded finalizing-record keeps that as its retained kind, not bare verifying", () => {
     const view = projectFleetUpdateView({
       observation: observation({
@@ -821,7 +793,6 @@ describe("projectFleetUpdateView — a refused completion write is not a failure
     });
     expect(view.kind).toBe("unknown");
     expect(view.lastKnownKind).toBe("finalizing-record");
-    expect(view.lastKnownKind).not.toBe("verifying");
     expect(view.qualified).toBe(true);
   });
 
@@ -837,21 +808,19 @@ describe("projectFleetUpdateView — a refused completion write is not a failure
     });
     expect(view.kind).toBe("unknown");
     expect(view.lastKnownKind).toBe("verifying");
-    expect(view.lastKnownKind).not.toBe("finalizing-record");
   });
 });
 
 /**
- * Q19/Q23: a host that came up and REFUSED the CLI's authenticated check.
+ * A host can come up and refuse the authenticated check.
  *
  * The verify leg takes two consecutive UNAUTHORIZED/FORBIDDEN frames from the
  * freshly started target host, stops, and stamps a terminal record with code
  * `host-refuses-rpc`. What is then known: bytes installed at the target, the
  * host answered (a refusal is an answer), verification never completed.
  *
- * Rendering by CODE is right here and was not available to Q11 above: this is a
- * terminal record carrying a named code that means one thing, where Q11's path
- * could not write a code at all.
+ * Use the terminal error code here. A refused completion write can leave no
+ * code to read.
  */
 describe("projectFleetUpdateView — a host that refused the authenticated check", () => {
   /**
@@ -865,13 +834,9 @@ describe("projectFleetUpdateView — a host that refused the authenticated check
    * what makes this an end-to-end assertion rather than an identity check —
    * so a rename of the constant is free and a change to its value reddens.
    *
-   * `error.phase` below is the same class of hazard with no instance yet:
-   * `phase` is a free `string` on the record schema exactly as `code` is, so
-   * nothing but a literal comparison would catch a drift in it either. This
-   * module compares no `error.phase` today. The next literal that appears
-   * beside one of these fields is not a style question — it is an untyped wire
-   * value that needs a named constant on the protocol side and a spelled-out
-   * string on this side, the same pairing as `code`.
+   * `error.phase` is also a free string. If the projector starts comparing it,
+   * pair a protocol constant with an independent literal here to catch wire
+   * drift.
    */
   function refusedAttempt(
     overrides: Partial<Extract<HostStatusUpdateOperation, { kind: "attempt" }>>,
@@ -900,7 +865,6 @@ describe("projectFleetUpdateView — a host that refused the authenticated check
       connected: true,
     });
     expect(view.kind).toBe("verification-refused");
-    expect(view.kind).not.toBe("failed");
     expect(view.qualified).toBe(false);
     expect(view.targetVersion).toBe("2.1.0");
   });
@@ -927,28 +891,9 @@ describe("projectFleetUpdateView — a host that refused the authenticated check
   });
 
   it("survives a WIDENED finalizing-record phase set, at either running version", () => {
-    // What this row actually holds, measured rather than assumed — the title
-    // used to claim it pinned the ORDER, and it does not:
-    //
-    //   - reorder alone (demote this route below Q11's, phase set untouched):
-    //     fully green. Q11's predicate refuses a `failed` phase, so today the
-    //     two cannot collide whichever way round they sit.
-    //   - widen `FINALIZING_RECORD_PHASES` to include `failed`, shipped order
-    //     kept: 1 red, and it is the "DIFFERENT code" row, not this one. The
-    //     shipped order does exactly what the production comment claims — the
-    //     widening cannot reach the refusal case.
-    //   - widen AND demote: this row reddens, on the `2.1.0` iteration.
-    //
-    // So it is CONTINGENT, not vacuous: it fires on the composite of a widened
-    // phase set and a lost ordering, which is precisely the pair the production
-    // comment says the position defends against.
-    //
-    // Both running versions are exercised, and the wider loop is load-bearing:
-    // under widen-and-demote it is the `2.1.0` iteration that fails. The
-    // narrower "target ≠ running" case stays GREEN there, because a mismatched
-    // version cannot reach `finalizing-record` however wide its phase set is.
-    // The non-matching iteration still earns its place — it is the one that
-    // must not fall through to `failed`.
+    // Reordering alone cannot expose a collision because finalizing-record
+    // excludes failed phases. If that set widens, the matching version tests
+    // precedence. A mismatch still needs to show refusal instead of failure.
     for (const runningVersion of ["2.1.0", "2.0.0"]) {
       const view = projectFleetUpdateView({
         observation: observation({
@@ -959,7 +904,6 @@ describe("projectFleetUpdateView — a host that refused the authenticated check
         connected: true,
       });
       expect(view.kind).toBe("verification-refused");
-      expect(view.kind).not.toBe("finalizing-record");
     }
   });
 
@@ -983,15 +927,10 @@ describe("projectFleetUpdateView — a host that refused the authenticated check
   });
 
   it("a STALE read carrying the code is not this state — freshness is a precondition", () => {
-    // Symmetric with the terminal-phase row above, and the same class of gap
-    // Y1 was: the route sits BELOW the stale arm, and nothing held it there.
-    // Hoisted above and all 140/41/41 stayed green.
-    //
-    // Why the position is load-bearing rather than incidental: the sentence
-    // this kind renders says the host **is running** — present tense — and a
-    // read we can no longer refresh does not establish that. Hoisted, a host
-    // that went unreachable after refusing would keep asserting it is up and
-    // serving, unqualified, with no surface able to add "last seen".
+    // Check freshness before refusal. The refusal message says the host
+    // **is running**, which a stale read cannot establish. Checking the
+    // code first would present an unreachable host as still serving
+    // without the "last seen" qualification.
     const view = projectFleetUpdateView({
       observation: observation({
         operation: refusedAttempt({}),
@@ -1002,7 +941,6 @@ describe("projectFleetUpdateView — a host that refused the authenticated check
       connected: true,
     });
     expect(view.kind).toBe("unknown");
-    expect(view.kind).not.toBe("verification-refused");
     expect(view.qualified).toBe(true);
     // The phase survives as history so a surface can still say "last seen".
     expect(view.lastKnownKind).toBe("failed");
@@ -1082,12 +1020,6 @@ describe("projectFleetUpdateView — progress", () => {
       bytes: null,
       totalBytes: null,
     });
-    expect(view.progress).not.toEqual({
-      kind: "determinate",
-      percent: 0,
-      bytes: null,
-      totalBytes: null,
-    });
   });
 
   it("active execution with no progress object at all also projects indeterminate, not none and not 0%", () => {
@@ -1108,8 +1040,7 @@ describe("projectFleetUpdateView — progress", () => {
   // The wire makes `percent`,
   // `bytes` and `totalBytes` independently nullable, so an active operation
   // with no percentage can still have MEASURED bytes — a host streaming an
-  // unsized body. The first shape of `projectProgress` discarded them the
-  // moment `percent` was null, leaving a bar with no counters beside it.
+  // unsized body. Keep those counters even on the indeterminate arm.
   it("active execution with bytes measured but percent: null carries the bytes on the INDETERMINATE arm — never dropped", () => {
     const view = projectFleetUpdateView({
       observation: observation({
@@ -1146,24 +1077,6 @@ describe("projectFleetUpdateView — progress", () => {
     expect(view.progress).toEqual({
       kind: "indeterminate",
       bytes: 80_000_000,
-      totalBytes: null,
-    });
-  });
-
-  it("no bytes measured at all (percent, bytes and totalBytes all null) carries null bytes on the indeterminate arm — never fabricated", () => {
-    const view = projectFleetUpdateView({
-      observation: observation({
-        operation: attemptOperation({
-          execution: "active",
-          progress: { percent: null, bytes: null, totalBytes: null },
-        }),
-      }),
-      nowMs: NOW_MS,
-      connected: true,
-    });
-    expect(view.progress).toEqual({
-      kind: "indeterminate",
-      bytes: null,
       totalBytes: null,
     });
   });
@@ -1277,9 +1190,6 @@ describe("warrantsFastPoll", () => {
   );
 });
 
-// Direct `holdsLifecycleGate` unit coverage, independently of any banner
-// or Overview seam — the finding-7 gap was that the only proof lived behind an
-// interaction test that could not fail for the right reason.
 describe("holdsLifecycleGate — direct unit coverage", () => {
   function viewOf(kind: FleetUpdateView["kind"]): FleetUpdateView {
     return { ...UNKNOWN_FLEET_UPDATE_VIEW, kind };
@@ -1335,10 +1245,7 @@ describe("holdsLifecycleGate — direct unit coverage", () => {
  *
  * `preferLiveOverRecord` takes a wire instant and a record instant because
  * production has two different clocks to offer it (see `LocalUpdateClock`).
- * A test whose subject is ordering, not clock choice, has no reason to
- * separate them, and every case in THIS file is such a test. The pins that do
- * separate the two instants live with the helper that routes them,
- * `__tests__/local-update-projection.test.ts`.
+ * See `local-update-projection.test.ts` for cases where the clocks differ.
  */
 function sameClock(nowMs: number): LocalUpdateClock {
   return { wireNowMs: nowMs, recordNowMs: nowMs };
@@ -1370,20 +1277,14 @@ function recordObservation(
 
 describe("projectFleetUpdateView — the durable-record arm (host-down window)", () => {
   it("a FAILED record projects unknown + lastKnownKind:'failed', never a live failure", () => {
-    // End to end: the read boundary now lets `failed` through
-    // (it used to be dropped with every terminal phase), and this asserts what
-    // it becomes: the retained-phase channel, not a live `kind`.
-    //
+    // A failed record needs separate current and retained kinds.
     // Both halves matter. `kind` must stay `unknown` because every gate and
     // cadence decision reads it, so a host we cannot reach must hold no gate
     // and earn no active poll; `lastKnownKind` must be `failed` so a surface
     // can say "last seen failed" instead of rendering a blank offline badge for
     // the one outcome a person needs to act on.
-    // Composed through the REAL read boundary, not a hand-built observation
-    // literal. Building the observation directly would bypass
-    // `recordObservationFromLocalAttempt` entirely, so the assertion would hold
-    // whether or not `failed` is admitted there - which is exactly what an
-    // ablation caught this test doing on its first draft.
+    // Use the real read boundary so dropping failed records there also fails
+    // this test.
     const observed = recordObservationFromLocalAttempt({
       hostId: "host-1",
       localAttempt: {
@@ -1419,8 +1320,6 @@ describe("projectFleetUpdateView — the durable-record arm (host-down window)",
 
     expect(view.kind).toBe("unknown");
     expect(view.lastKnownKind).toBe("failed");
-    // The invariant the retained-phase field documents.
-    expect(view.lastKnownKind !== null && view.kind === "unknown").toBe(true);
     // It must not earn the acceleration or hold a lifecycle gate.
     expect(warrantsFastPoll(view)).toBe(false);
     expect(holdsLifecycleGate(view)).toBe(false);
@@ -1463,9 +1362,7 @@ describe("projectFleetUpdateView — the durable-record arm (host-down window)",
 
     expect(view.attemptId).toBe("attempt-1");
     expect(view.targetVersion).toBe("2.0.0");
-    // NOT fabricated: a record says nothing about progress, busy sessions or
-    // errors, so none of them may appear. A synthesized `operation` would have
-    // had to invent all three.
+    // This preparing record supplies no progress, busy counts or error.
     expect(view.progress).toEqual({ kind: "none" });
     expect(view.blockingSessionCount).toBeNull();
     expect(view.blockingBreakdown).toBeNull();
@@ -1485,11 +1382,8 @@ describe("projectFleetUpdateView — the durable-record arm (host-down window)",
   });
 
   it("maps `restarting` to `reconnecting` — reading the record IS the disconnected vantage", () => {
-    // This is the pin-4 detector. A second, local copy of the phase->kind
-    // mapping would almost certainly return "restarting" here, because the
-    // vantage split is the one rule that is easy to omit when copying a switch.
-    // It also proves `connected: true` from the caller cannot leak in: the host
-    // is not answering, which is why we are reading a file about it.
+    // Without live proof, use the disconnected perspective even if the caller
+    // passes `connected: true`.
     const view = projectFleetUpdateView({
       observation: recordObservation({ phase: "restarting" }),
       nowMs: NOW_MS,
@@ -1911,6 +1805,7 @@ describe("projectFleetUpdateView — coarse updateProgress beside {kind:'none'}"
       observation: observation({
         operation: { kind: "none" },
         coarseProgress: null,
+        legacyFacts: null,
       }),
       nowMs: NOW_MS,
       connected: true,
@@ -1980,13 +1875,8 @@ describe("isQuietUpdateView", () => {
 
 // ---- record-derived parks (legacyFacts) — Ticket beside 07 -----------------
 //
-// `legacyFactsView` is consulted in BOTH the `operation === null` arm and the
-// `operation.kind === "none"` arm, AFTER the coarse `updateProgress` marker
-// and BEFORE `unknown`/`idle`. See the module's own doc on `legacyFactsView`
-// for the full precedence story; these tests pin it end to end through
-// `projectFleetUpdateView` rather than calling the (unexported) helper
-// directly, so a precedence regression shows up exactly where a surface would
-// see it.
+// For both null and none operations, check coarse progress first, then
+// record-derived parks before falling back to unknown or idle.
 
 describe("projectFleetUpdateView — record-derived parks (legacyFacts)", () => {
   it("activation debt under operation:{kind:'none'} projects waiting-to-activate, targetVersion = installed, unqualified, no blocking count", () => {
@@ -2191,33 +2081,16 @@ describe("projectFleetUpdateView — record-derived parks (legacyFacts)", () => 
     expect(isQuietUpdateView(debtView)).toBe(false);
     expect(isQuietUpdateView(stagedView)).toBe(false);
   });
-
-  // Regression pin: with `legacyFacts: null` (the fixture default) and no
-  // coarse marker, `{kind:"none"}` must still fall through to plain `idle` -
-  // exactly the pre-legacyFacts behaviour. Falsification: a bug that made
-  // `legacyFactsView` return a non-null park for `legacyFacts: null` would
-  // turn this into `waiting-to-activate` or `waiting-for-work`.
-  it("legacyFacts: null with kind:'none' and no coarse marker still projects idle - unchanged from before this feature", () => {
-    const view = projectFleetUpdateView({
-      observation: observation({
-        operation: { kind: "none" },
-        legacyFacts: null,
-      }),
-      nowMs: NOW_MS,
-      connected: true,
-    });
-    expect(view.kind).toBe("idle");
-  });
 });
 
 /**
- * D-49: a TERMINAL, non-`failed` attempt yields the operation slot to the
+ * A terminal, non-failed attempt yields the operation slot to the
  * record-derived parks — and yields it for the CHOICE only, falling back to
  * its own arm when the records say nothing.
  *
- * The rule exists for D-47's settlement: another actor delivered the version,
- * the host is not running it, the executor writes `superseded` with no error.
- * The attempt has nothing to say; `install.json` and the runtime do.
+ * If another actor delivers the version without activating it, the executor can
+ * write `superseded` without an error. The install record and runtime still
+ * reveal the outstanding restart.
  */
 describe("projectFleetUpdateView — terminal attempts yield to the record parks (D-49)", () => {
   const DEBT_FACTS = {
@@ -2319,10 +2192,7 @@ describe("projectFleetUpdateView — terminal attempts yield to the record parks
     // `legacyPark` answers for both parks, and D-49's decision is about the
     // record parks rather than about the debt one: a terminal attempt does
     // not make a stage stop waiting any more than it makes an install stop
-    // needing a restart. Falsification: narrow the fall-back to
-    // `facts.activationDebt !== null` and this reddens while pin (1) stays
-    // green — which is exactly the asymmetry flagged as
-    // unpinned.
+    // needing a restart.
     const view = projectFleetUpdateView({
       observation: observation({
         operation: attemptOperation({
@@ -2388,13 +2258,11 @@ describe("projectFleetUpdateView — terminal attempts yield to the record parks
 });
 
 /**
- * P1 window A: the view carries WHICH POSITION of the attempt it describes.
+ * Carry the observed attempt position in the view.
  *
  * The bound dispatch sends this as `expected` so the host can refuse a Force
- * that names a park the user was never shown. The renderer had been truncating
- * the ordering key exactly as the wire request did — `attemptId` and neither of
- * `generation`/`sequence` — so the request could not have carried it even once
- * the protocol gained the field.
+ * that names a park the user was never shown. The attempt ID alone cannot
+ * distinguish positions within an attempt. Include generation and sequence.
  *
  * ## Why the pairing is pinned rather than the null arm
  *
@@ -2402,9 +2270,6 @@ describe("projectFleetUpdateView — terminal attempts yield to the record parks
  * `expected`. Through the panel that state does not exist: `deriveAttemptControl`
  * returns no offer unless `view.attemptId !== null`, and every site that builds
  * a view sets the two together — so a null position never reaches a dispatch.
- * Pinning "no identity → no key" through the UI would therefore be a row whose
- * premise cannot occur, which is the mistitled-unreachable-state trap this file
- * has already been corrected for once.
  *
  * What IS falsifiable is the invariant the unreachability rests on. Pinned at
  * all three sites that build a view, because "they are set together" is only

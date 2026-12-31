@@ -66,14 +66,8 @@ type InvokeHandler = (
   ...args: unknown[]
 ) => unknown | Promise<unknown>;
 
-type SyncHandler = (
-  event: { returnValue: unknown },
-  ...args: unknown[]
-) => void;
-
 const ipcMainState = {
   handlers: new Map<string, InvokeHandler>(),
-  syncListeners: new Map<string, Set<SyncHandler>>(),
 };
 
 interface SentMessage {
@@ -134,17 +128,8 @@ vi.mock("electron", () => ({
     removeHandler: (channel: string): void => {
       ipcMainState.handlers.delete(channel);
     },
-    on: (channel: string, listener: SyncHandler): void => {
-      let set = ipcMainState.syncListeners.get(channel);
-      if (set === undefined) {
-        set = new Set();
-        ipcMainState.syncListeners.set(channel, set);
-      }
-      set.add(listener);
-    },
-    removeListener: (channel: string, listener: SyncHandler): void => {
-      ipcMainState.syncListeners.get(channel)?.delete(listener);
-    },
+    on: (): void => {},
+    removeListener: (): void => {},
   },
 }));
 
@@ -254,7 +239,6 @@ class TestWindow implements IpcManagedWindow {
 class TestRegistry implements IpcWindowRegistry {
   private readonly recordsById = new Map<string, IpcWindowRecord>();
   private mru: string | null = null;
-  private readonly listeners = new Set<() => void>();
 
   add(windowId: string, webContentsId: number, window: IpcManagedWindow): void {
     this.recordsById.set(windowId, {
@@ -316,12 +300,8 @@ class TestRegistry implements IpcWindowRegistry {
   mostRecentlyFocusedId(): string | null {
     return this.mru;
   }
-  on(_event: "change" | "geometry", listener: () => void): void {
-    this.listeners.add(listener);
-  }
-  off(_event: "change" | "geometry", listener: () => void): void {
-    this.listeners.delete(listener);
-  }
+  on(): void {}
+  off(): void {}
 }
 
 function sender(webContentsId: number): {
@@ -499,13 +479,8 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 20; i += 1) await Promise.resolve();
 }
 
-// The previous version raced `promise.then(...)` (a NEW promise, always
-// at least one microtask tick behind `promise` itself) against an
-// already-resolved sentinel - so the sentinel always won, even when `promise`
-// had ALREADY settled. That made `settlesWithin` a tautological `false`.
-// Racing `promise` itself against the sentinel lets an already-settled `promise`
-// win (its reaction job was queued first, at race-call time); a `catch` covers
-// a `promise` that settles by REJECTING - that is still "settled".
+// Race the original promise first so its reaction wins if already settled.
+// Chaining then would delay it by a microtask. Rejection counts as settled.
 async function settlesWithin(promise: Promise<unknown>): Promise<boolean> {
   const sentinel = Symbol("pending");
   try {
@@ -532,7 +507,6 @@ describe("settlesWithin correctly distinguishes settled from pending", () => {
 
 beforeEach(() => {
   ipcMainState.handlers.clear();
-  ipcMainState.syncListeners.clear();
 });
 
 afterEach(() => {
@@ -984,16 +958,9 @@ describe("quit transaction over the real bridge: the native fallback", () => {
   });
 });
 
-// The trusted-sender guard (`RunnerIpcBridge.isTrustedIpcSender`) is
-// `handleInvoke`'s job, so every channel registered through it inherits the
-// check "for free" - but nothing proved that for these channels
-// specifically. Registering one with a raw `ipcMain.handle` at its call site
-// would bypass the guard entirely and stay green everywhere else, because
-// FakeBridge (used by `host-lifecycle-ipc.test.ts` and
-// `host-quit-bridge.test.ts`'s own fixtures above) has no guard, and every
-// other case here only ever exercises windows that ARE registered. These
-// tests go through the REAL bridge with an id `TestRegistry` never
-// registered.
+// Use the real bridge with an unregistered sender. FakeBridge lacks the
+// sender check in handleInvoke, so it would miss a raw ipcMain.handle
+// registration that bypasses the guard.
 const LIFECYCLE_VIEW: HostLifecycleView = {
   desired: { mode: "ask", rev: 1, updatedBy: "desktop", updatedAt: null },
   applied: {
@@ -1121,10 +1088,7 @@ describe("untrusted sender rejection through the real bridge", () => {
   });
 });
 
-// The unsynced-edits prompt (`requestQuitDecision`) must show and focus
-// a hidden MRU window before asking it - the same as `requestHostQuitDecision`
-// already does. On head it does not: it sends straight to `safeSendToWindow`
-// with no `focusById` first, so a hidden MRU window is asked while invisible.
+// Reveal and focus the hidden MRU window before prompting for unsynced edits.
 describe("requestQuitDecision shows and focuses a hidden MRU window", () => {
   it("w1 hidden and MRU, app-lifecycle ready: show, focus, THEN send quitRequested", async () => {
     const fixture = await newFixture(false);
@@ -1152,10 +1116,7 @@ describe("requestQuitDecision shows and focuses a hidden MRU window", () => {
   });
 });
 
-// An ack (or a respond) must match BOTH the window that owns
-// the pending request and its requestId - a stale/foreign one must never be
-// mistaken for the real answer. These stay green on head; only
-// `settlesWithin`'s tautology (fixed above) was hiding them.
+// Match both window and request ID to exclude stale or foreign answers.
 describe("an ack/respond must match window AND requestId", () => {
   it("host quit prompt: an ack from the WRONG window (w1's requestId acked as window-2) is ignored - still rejects after the ack budget", async () => {
     vi.useFakeTimers();

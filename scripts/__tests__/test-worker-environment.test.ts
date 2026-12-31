@@ -392,7 +392,6 @@ function assertUnambiguousPolicyObject(
   label: string,
 ): void {
   if (object === undefined) return;
-  const seen = new Set<string>();
   const spreads: Array<{ index: number; expression: ts.Expression }> = [];
   const propertyIndexes = new Map<string, number>();
   const importedNames = importedVitestBaseNames(source);
@@ -404,10 +403,9 @@ function assertUnambiguousPolicyObject(
     if (!ts.isPropertyAssignment(property)) return;
     const propertyName = nameOf(property.name);
     if (propertyName === undefined || !keys.has(propertyName)) return;
-    if (seen.has(propertyName)) {
+    if (propertyIndexes.has(propertyName)) {
       throw new Error(`${configLabel}: duplicate ${label}.${propertyName}`);
     }
-    seen.add(propertyName);
     propertyIndexes.set(propertyName, index);
   });
   let inheritedBaseSpreadSeen = false;
@@ -448,10 +446,7 @@ function assertUnambiguousPolicyObject(
     const canSetUnvalidatedPolicy = [...spreadKeys].some(
       (key) => keys.has(key) && !laterDirectKeys.includes(key),
     );
-    if (
-      unresolvedKeys.some((key) => spreadKeys.has(key)) ||
-      canSetUnvalidatedPolicy
-    ) {
+    if (canSetUnvalidatedPolicy) {
       throw new Error(`${configLabel}: spread can override ${label} policy`);
     }
   }
@@ -516,23 +511,8 @@ function booleanValue(
   source: ts.SourceFile,
   declarations: Map<string, ts.Expression>,
 ): boolean {
-  const current =
-    expression === undefined
-      ? undefined
-      : resolveExpression(expression, source, declarations);
+  const current = resolveExpression(expression, source, declarations);
   return current?.kind === ts.SyntaxKind.TrueKeyword;
-}
-
-function sequenceUsesList(
-  testObject: ts.ObjectLiteralExpression | undefined,
-  source: ts.SourceFile,
-  declarations: Map<string, ts.Expression>,
-): boolean {
-  return sequenceExpressionUsesList(
-    objectProperty(testObject, "sequence"),
-    source,
-    declarations,
-  );
 }
 
 function sequenceExpressionUsesList(
@@ -705,7 +685,11 @@ function assertConfigSetups(
     }
 
     const rootSequenceExpressionRaw = objectProperty(testConfig, "sequence");
-    const rootSequenceOk = sequenceUsesList(testConfig, source, declarations);
+    const rootSequenceOk = sequenceExpressionUsesList(
+      rootSequenceExpressionRaw,
+      source,
+      declarations,
+    );
     if (rootSequenceExpressionRaw !== undefined && !rootSequenceOk) {
       throw new Error(`${repoRelative}: sequence.setupFiles must be list`);
     }
@@ -713,7 +697,7 @@ function assertConfigSetups(
       throw new Error(`${repoRelative}: sequence.setupFiles must be list`);
     }
     const rootSequenceExpression = resolveExpression(
-      objectProperty(testConfig, "sequence"),
+      rootSequenceExpressionRaw,
       source,
       declarations,
     );
@@ -786,23 +770,14 @@ function assertConfigSetups(
         repoRelative,
         "project.sequence",
       );
-      const projectSequenceSetupFiles =
-        projectSequence === undefined
-          ? undefined
-          : objectProperty(projectSequence, "setupFiles");
       if (
         projectSequence !== undefined &&
-        (projectSequenceSetupFiles === undefined ||
-          !sequenceExpressionUsesList(projectSequence, source, declarations))
+        !sequenceExpressionUsesList(projectSequence, source, declarations)
       )
         throw new Error(
           `${repoRelative}: project sequence override must set setupFiles list`,
         );
-      if (
-        !extendsRoot &&
-        (projectSequence === undefined ||
-          projectSequenceSetupFiles === undefined)
-      ) {
+      if (!extendsRoot && projectSequence === undefined) {
         throw new Error(
           `${repoRelative}: non-inheriting project missing sequence.setupFiles list`,
         );
@@ -828,36 +803,28 @@ function assertConfigSetups(
 function sourceWithFirstSetupRemoved(filePath: string): string {
   const text = readFileSync(filePath, "utf8");
   const source = parse(text, filePath);
-  let setupProperty: ts.PropertyAssignment | undefined;
+  let array: ts.ArrayLiteralExpression | undefined;
   const visit = (node: ts.Node): void => {
     if (
-      setupProperty === undefined &&
+      array === undefined &&
       ts.isPropertyAssignment(node) &&
-      nameOf(node.name) === "setupFiles" &&
-      ts.isArrayLiteralExpression(unwrap(node.initializer))
+      nameOf(node.name) === "setupFiles"
     ) {
-      setupProperty = node;
+      const value = unwrap(node.initializer);
+      if (ts.isArrayLiteralExpression(value)) array = value;
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  if (setupProperty === undefined)
+  if (array === undefined)
     throw new Error("control config has no setupFiles array");
-  const arrayExpression = unwrap(setupProperty.initializer);
-  if (!ts.isArrayLiteralExpression(arrayExpression)) {
-    throw new Error("control config setupFiles is not an array");
-  }
-  const array = arrayExpression;
   const first = array.elements[0];
   if (first === undefined)
     throw new Error("control config has no first setup entry");
-  const replacement =
-    array.elements.length === 1
-      ? "[]"
-      : `[${array.elements
-          .slice(1)
-          .map((entry) => entry.getText(source))
-          .join(", ")}]`;
+  const replacement = `[${array.elements
+    .slice(1)
+    .map((entry) => entry.getText(source))
+    .join(", ")}]`;
   return `${text.slice(0, array.getStart(source))}${replacement}${text.slice(array.end)}`;
 }
 

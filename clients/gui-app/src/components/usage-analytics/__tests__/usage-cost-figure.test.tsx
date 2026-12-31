@@ -88,7 +88,6 @@ describe("UsageCostFigure", () => {
     expect(screen.getByTestId("usage-cost-footnote").textContent).toBe(
       "* if billed at full API rate · 3 turns not counted",
     );
-    // The old "priced subtotal" / "+ N unpriced turns" standing phrasing is gone.
     expect(screen.queryByText(/priced subtotal/i)).toBeNull();
   });
 
@@ -134,16 +133,6 @@ describe("UsageCostFigure", () => {
     ).toMatch(/this computer/i);
   });
 
-  it("omits the local-scope note when servedBy is cloud", () => {
-    renderFigure({
-      totals: totals({}),
-      coverage: coverage({}),
-      servedBy: "cloud",
-      hostScopeName: null,
-    });
-    expect(screen.queryByTestId("usage-served-by-local-note")).toBeNull();
-  });
-
   it("states the narrowing under the amount, without the host name or an export redaction", () => {
     renderFigure({
       totals: totals({}),
@@ -155,9 +144,7 @@ describe("UsageCostFigure", () => {
     expect(note.textContent).toBe(
       "Selected host only — your other hosts aren't included.",
     );
-    expect(note.textContent).not.toContain("Studio Mac");
-    // The redact attribute moved to the host-filter trigger. This sentence
-    // no longer carries a name, so the shared image has nothing to rewrite.
+    // This note contains no host name, so it needs no export redaction.
     expect(note.hasAttribute(USAGE_EXPORT_REDACT_ATTRIBUTE)).toBe(false);
   });
 

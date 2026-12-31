@@ -5257,7 +5257,7 @@ describe("the chats that came ahead of the task's own list of them", () => {
     const bot = botRow("botA");
     const thread = screen.getByTestId("task-panel-thread-row");
     const archivedBot = screen.getByTestId("task-panel-archived-bot-row");
-    expect(screen.queryByRole("button", { name: "More for bots" })).toBeNull();
+    const more = screen.getByRole("button", { name: "More for bots" });
 
     answer();
 
@@ -5268,7 +5268,7 @@ describe("the chats that came ahead of the task's own list of them", () => {
     expect(botRow("botA")).toBe(bot);
     expect(screen.getByTestId("task-panel-thread-row")).toBe(thread);
     expect(screen.getByTestId("task-panel-archived-bot-row")).toBe(archivedBot);
-    expect(screen.getByRole("button", { name: "More for bots" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "More for bots" })).toBe(more);
   });
 
   it("are not met before it is in", () => {

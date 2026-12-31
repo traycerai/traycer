@@ -4,14 +4,8 @@
  * stale-anchor nearest-neighbor. Component-level streaming / composer-resize
  * / restore-first pins live in chat-messages.test.tsx.
  *
- * Mandated simplification: the durable COMMIT
- * moved from per-hook/component unmounts to the canvas close sweep's
- * promotion choke point (store.ts - see its own tests in
- * `store-scroll-anchor-eviction.test.ts` for the end-to-end path through
- * the REAL sweep). This file's "reopen-after-close" pins simulate that
- * promotion directly via each registry's own `promoteXToDurable` function
- * (unit-level, no canvas store involved) - complementary to, not a
- * duplicate of, the canvas-level integration test.
+ * Reopen cases promote registry state directly. The close-order case
+ * drives two real canvas sweeps to test promotion before eviction.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createElement, type ReactNode } from "react";
@@ -949,8 +943,7 @@ describe("ticket 15 dual-key registries (round 3: sweep-simulated promotion)", (
     useTileFindStore.getState().setQuery(closedId, "needle");
     useTileFindStore.getState().openForTile(closedId);
     // Production order: the canvas sweep's promotion (reading
-    // `uiByTileInstanceId` directly - the design dropped the
-    // `targetsByTileInstanceId` dependency of the earlier design) runs
+    // `uiByTileInstanceId` directly) runs
     // BEFORE `evictTileFindUi`, which itself runs BEFORE the adapter's own
     // `unregister()` (React unmount, fires last).
     promoteTileFindUiToDurable(chatIdIdentity(closedId));
@@ -1167,8 +1160,6 @@ describe("ticket 15 review round 3: useChatScopedOpenStoreDualKeySeed (F2)", () 
       useToolOpenStore.getState().setOpen(viewB.tileInstanceId, "b", true);
     });
 
-    // A has only 'a', not 'b'; B has only 'b', not 'a' - no cross-pollution
-    // while both stay live.
     expect(
       useToolOpenStore.getState().openIds.has(`${viewA.tileInstanceId}\0a`),
     ).toBe(true);
@@ -1182,13 +1173,7 @@ describe("ticket 15 review round 3: useChatScopedOpenStoreDualKeySeed (F2)", () 
       useToolOpenStore.getState().openIds.has(`${viewB.tileInstanceId}\0a`),
     ).toBe(false);
 
-    // A "switches away" (its own scope is left untouched - only a real
-    // close resets it, which does not happen here).
-    expect(
-      useToolOpenStore.getState().openIds.has(`${viewA.tileInstanceId}\0a`),
-    ).toBe(true);
-
-    // THEN B genuinely closes - the sweep promotes B's state, overwriting
+    // Switching away leaves A live. Closing B promotes its state, overwriting
     // the shared durable chat-key entry with 'b' (last-writer-wins is
     // correct: B's close really is the most recent event).
     promoteToolOpenToDurable(viewB);
@@ -1263,18 +1248,8 @@ describe("ticket 15 review round 3: useChatScopedOpenStoreDualKeySeed (F2)", () 
   });
 });
 
-// The earlier version of this test
-// invoked each registry's `promoteXToDurable` MANUALLY, in the order the
-// sweep is supposed to call them - it proved every registry's own
-// last-write-wins property, but never actually drove the canvas's real
-// close action, so it could not catch a regression that severed the
-// canvas-to-promotion link (e.g. the sweep silently dropping its promotion
-// loop, or reordering it after eviction - see `store.ts`'s own comment on
-// why promotion must run BEFORE eviction). This version drives
-// `useEpicCanvasStore.getState().closeTabsForEpics(...)` - the SAME action
-// a real tab close uses - twice, at genuinely different times, so "B
-// closes, A closes LAST" is two separate sweep invocations, not two
-// promotions manually ordered by the test.
+// Close B and then A in separate sweeps. Manual promotions cannot detect
+// a missing promotion or one that runs after eviction.
 function closeOrderChatRef(instanceId: string, chatId: string): EpicNodeRef {
   return {
     id: chatId,
@@ -1402,10 +1377,7 @@ describe("ticket 15 review round 4: real close order drives the canvas sweep (F3
       ),
     );
     act(() => {
-      // Same restore-first inheritance as A2A/activity-group above - A's
-      // fresh seed inherits B's just-promoted "tool-b"/"sub-b" segments, so
-      // proving A's own close wins means explicitly closing what it
-      // inherited before opening its own.
+      // A inherited B's promoted segments. Close them before opening A's own.
       useToolOpenStore
         .getState()
         .setOpen(viewA.tileInstanceId, "tool-b", false);
@@ -1431,9 +1403,6 @@ describe("ticket 15 review round 4: real close order drives the canvas sweep (F3
 
     useEpicCanvasStore.getState().closeTabsForEpics([epicId]);
 
-    // A's own final promotion - driven by the REAL canvas close action, not
-    // a manual promote call - wins on every registry, not B's, even though
-    // B ALSO wrote and closed.
     const reopenedA = identity("close-order-reopen", epicId, chatId);
     expect(
       restoreChatTabState(

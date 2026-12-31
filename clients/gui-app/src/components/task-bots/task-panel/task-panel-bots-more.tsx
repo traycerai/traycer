@@ -41,21 +41,12 @@ export function BotsMore(props: {
   tabId: string;
   showWorkers: boolean;
   size: "icon-sm" | "icon-xs" | "icon-sm-touch";
-  shown: boolean;
 }) {
   const placement = useHeaderMenuPlacement();
   const close = useTaskPanelDrawerClose();
   const { openTile } = useEpicTileNavigation();
-  const { epicId, tabId, size, shown } = props;
+  const { epicId, tabId, size } = props;
   const rail = size === "icon-sm";
-  // Keep the neighbouring controls still while the task opens or recovers.
-  if (!shown) {
-    return (
-      <Button asChild size={size} className="invisible">
-        <span aria-hidden="true" />
-      </Button>
-    );
-  }
   const open = (
     makeRef: typeof makeBotsDepthTileRef | typeof makeCommGraphTileRef,
   ) => {

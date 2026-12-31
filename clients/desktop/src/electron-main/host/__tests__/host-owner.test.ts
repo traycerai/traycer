@@ -109,10 +109,7 @@ function expectUnknown(
   owner: HostServiceOwner,
   cause: Extract<HostServiceOwner, { kind: "unknown" }>["cause"],
 ): void {
-  expect(owner.kind).toBe("unknown");
-  if (owner.kind === "unknown") {
-    expect(owner.cause).toBe(cause);
-  }
+  expect(owner).toMatchObject({ kind: "unknown", cause });
 }
 
 function expectOwned(
@@ -120,11 +117,7 @@ function expectOwned(
   substrate: "smappservice" | "raw-fallback",
   from: "service-label" | "substrate",
 ): void {
-  expect(owner.kind).toBe("owned");
-  if (owner.kind === "owned") {
-    expect(owner.substrate).toBe(substrate);
-    expect(owner.from).toBe(from);
-  }
+  expect(owner).toMatchObject({ kind: "owned", substrate, from });
 }
 
 describe("projectHostServiceOwner - precedence matrix", () => {
@@ -439,22 +432,13 @@ describe("readHostServiceOwner", () => {
   });
 });
 
-// A SETTLED transition is history, not a veto (cold-review finding 5).
-//
-// Terminal journals are retained as durable audit/governor history and
-// `TransitionJournalStore` has no removal operation - so treating every
-// decodable journal as in-flight excluded the machine PERMANENTLY. The
-// substrate backfill defers on the same cause, so nothing could repair it.
-//
-// The invariant, from the transition model's author: persisted history never
-// GRANTS ownership by itself, but completed history never permanently BLOCKS
-// it either; only an in-flight transition vetoes.
+// Settled journals stay on disk for audit and recovery. Treating them as
+// in-flight would block ownership and substrate backfill indefinitely.
+// History alone cannot grant ownership either.
 describe("projectHostServiceOwner - terminal journals do not veto", () => {
   it.each(["done", "failed", "compensated"] as const)(
     "a settled %s journal falls through to the durable substrate and GRANTS ownership",
     (phase) => {
-      // The cold review's exact failing probe: complete terminal journal plus a
-      // positive smappservice substrate.
       expect(
         projectHostServiceOwner({
           transition: terminalTransitionBytes(phase),

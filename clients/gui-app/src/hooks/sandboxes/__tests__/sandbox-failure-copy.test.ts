@@ -42,7 +42,6 @@ describe("sandboxFailureMessage", () => {
       detail: "the request never completed (TypeError)",
     });
     expect(message).toBe("Couldn't reach Traycer. Try again in a moment.");
-    expect(message).not.toContain("TypeError");
   });
 
   it("words a rename authn cannot take as a retry, not the generic refusal", () => {
@@ -301,7 +300,6 @@ describe("sandboxFailureMessage", () => {
     expect(message).toBe(
       "That operating system isn't offered for new sandboxes any more.",
     );
-    expect(message).not.toBe("Traycer refused that request.");
   });
 
   it("shows a full team's server sentence verbatim, and a fallback when it sends none", () => {
@@ -371,7 +369,6 @@ describe("sandboxFailureMessage", () => {
       refused("something_from_the_future", NO_DETAIL),
     );
     expect(message).toBe("Traycer refused that request.");
-    expect(message).not.toContain("something_from_the_future");
   });
 });
 

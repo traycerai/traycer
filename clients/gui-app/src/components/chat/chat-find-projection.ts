@@ -154,6 +154,7 @@ import {
   questionAnswerWords,
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
+import { drawnAnswerText } from "@/components/chat/segments/answer-mention-doc";
 import { skillsLineNames } from "@/components/chat/segments/skills-line-find";
 import type { AgentSkillChange } from "@/components/chat/segments/skill-change-standing";
 import { workerSkillChanges } from "@/components/chat/segments/worker-skills";
@@ -968,7 +969,7 @@ function questionCardTexts(
               option.label,
               option.description ?? "",
             ]),
-            typed ?? "",
+            drawnAnswerText(typed ?? ""),
             field.pick?.text ?? "",
           ].join("\n"),
         },

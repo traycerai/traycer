@@ -74,18 +74,14 @@ describe("AttachmentStrip", () => {
     );
 
     const dialog = await screen.findByRole("dialog");
-    expect(
-      within(dialog).getByRole("status", { name: "Image 1 of 3" }),
-    ).toBeTruthy();
+    within(dialog).getByRole("status", { name: "Image 1 of 3" });
     expect(within(dialog).getByRole("img").getAttribute("src")).toBe(
       "data:image/png;base64,img-1",
     );
 
     fireEvent.keyDown(dialog, { key: "ArrowRight" });
 
-    expect(
-      within(dialog).getByRole("status", { name: "Image 2 of 3" }),
-    ).toBeTruthy();
+    within(dialog).getByRole("status", { name: "Image 2 of 3" });
     expect(within(dialog).getByRole("img").getAttribute("src")).toBe(
       "data:image/png;base64,img-2",
     );

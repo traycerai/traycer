@@ -64,7 +64,7 @@ import {
  *   the shared success-only path and leave the center closed. A V1 click
  *   acknowledges its correlated row on success; a legacy click has no feed
  *   identity to acknowledge.
- * - A chat link: `useChatLinkOpening` takes it.
+ * - A task or chat link: `useChatLinkOpening` takes it.
  * - A connector link: `useConnectorLinkOpening` takes it.
  * - Anything left (unknown payload, or a known payload with nowhere to
  *   route) opens the center so the user can inspect it there instead.
@@ -99,10 +99,10 @@ export function NotificationFocusBridge(): null {
     (state) => state.contextMetadata?.userId ?? null,
   );
   const isForSignedIn = isPushForAccount(press, signedInUserId);
-  const { chatLink, connectorLink, parsed } = splitPress(
+  const { taskOrChat, connectorLink, parsed } = splitPress(
     isForSignedIn === false ? UNKNOWN_PRESS : press,
   );
-  useChatLinkOpening(notificationEvent, chatLink, activate);
+  useChatLinkOpening(notificationEvent, taskOrChat, activate);
   useConnectorLinkOpening(notificationEvent, connectorLink, activate);
   // Read unconditionally at the top level (Rules of Hooks) even though it is
   // only consulted on the origin-mismatch branch below.
@@ -227,13 +227,11 @@ export function NotificationFocusBridge(): null {
 
 /** A link opens through its own hook; `parsed` holds any other press. */
 function splitPress(press: ParsedNotificationActivationPayload | null) {
+  const link = press !== null && "link" in press ? press.link : null;
   return {
-    chatLink: press?.kind === "chatLink" ? press.link : null,
-    connectorLink: press?.kind === "connectorLink" ? press.link : null,
-    parsed:
-      press?.kind === "chatLink" || press?.kind === "connectorLink"
-        ? null
-        : press,
+    taskOrChat: link?.kind === "connectorLink" ? null : link,
+    connectorLink: link?.kind === "connectorLink" ? link : null,
+    parsed: press !== null && "link" in press ? null : press,
   };
 }
 

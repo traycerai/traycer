@@ -1,5 +1,7 @@
 import { useLayoutEffect, useRef } from "react";
 import { useSettingsHostScopeStore } from "./settings-host-scope-store";
+import type { CreditsDestination } from "@/stores/tabs/system-overlay-types";
+import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 import { create } from "zustand";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type { ProviderTabKey } from "@/components/settings/panels/provider-settings-tabs";
@@ -17,6 +19,7 @@ export interface ScopedProviderLocation {
 
 /** Navigation is independent of the host selection. */
 interface SettingsScopeState {
+  readonly credits: CreditsDestination | null;
   readonly location: {
     readonly key: string;
     readonly provider: ScopedProviderLocation;
@@ -32,6 +35,7 @@ interface SettingsScopeState {
 }
 
 export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
+  credits: null,
   location: null,
   handoffPending: false,
   opens: { providers: 0, shell: 0 },
@@ -45,9 +49,12 @@ export const useSettingsScopeStore = create<SettingsScopeState>()((set) => ({
   endHandoff: () => set({ handoffPending: false }),
   reset: () => {
     useSettingsHostScopeStore.getState().editEnvironment();
-    set({ location: null, handoffPending: false });
+    set({ credits: null, location: null, handoffPending: false });
   },
 }));
+
+// Signing out removes the shell before its visit hook can observe the change.
+clearOnAccountChange(() => useSettingsScopeStore.setState({ credits: null }));
 
 /** Only the window knows when a visit ends. A retained pane can outlive
  * a phone route, and an evicted pane can die before its desktop tab. */

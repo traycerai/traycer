@@ -69,15 +69,6 @@ describe("buildArtifactDisplayPathIndex", () => {
     });
   });
 
-  it("fails closed on a two-way collision - the shared path resolves to nothing", () => {
-    const { tree, artifacts } = slices([
-      { id: "a", folderName: "dup", title: "A", parentId: null },
-      { id: "b", folderName: "dup", title: "B", parentId: null },
-    ]);
-    const index = buildArtifactDisplayPathIndex(tree, artifacts);
-    expect(index.has("dup")).toBe(false);
-  });
-
   it("is order-independent: a reversed allIds order still fails closed", () => {
     const forward = slices([
       { id: "a", folderName: "dup", title: "A", parentId: null },

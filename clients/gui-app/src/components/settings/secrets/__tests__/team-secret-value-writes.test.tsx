@@ -115,10 +115,7 @@ interface Held<Response> {
 }
 
 function held<Response>(): Held<Response> {
-  let release: (response: Response) => void = () => undefined;
-  const promise = new Promise<Response>((resolve) => {
-    release = resolve;
-  });
+  const { promise, resolve: release } = Promise.withResolvers<Response>();
   return { promise, release };
 }
 

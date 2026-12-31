@@ -1,5 +1,5 @@
 import { ChatStickyOffsetContext } from "@/components/chat/chat-sticky-offset-context";
-import { useArtifactExpansion } from "@/components/artifacts/artifact-expanded-context";
+import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { TileFindBarPlace } from "@/components/epic-canvas/tile-find/tile-find-bar-place";
 import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
@@ -185,8 +185,8 @@ function useHtmlScrollRestore(options: {
 }
 
 /**
- * A preview shows the top of its page, so one that was raised over the chat and
- * read further down goes back there once it is cut short again.
+ * A phone's preview shows the top of its page, so one that was raised over the
+ * chat and read further down goes back there once it is cut short again.
  */
 function useCutPageAtTop(options: {
   readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
@@ -589,21 +589,23 @@ export interface ArtifactPagePreview {
   readonly open: (() => void) | null;
 }
 
-/** The iframe fills the room left by the caption and toolbar. Only its
- * document can tell us how much room the content would take. */
+/**
+ * The iframe fills the room left by the caption and toolbar, and only its
+ * document can tell how much room the content would take. On a computer a
+ * longer page scrolls inside that room. A phone's preview cuts it short, so a
+ * swipe on it moves the chat.
+ */
 function usePageDisplay(
   preview: ArtifactPagePreview | undefined,
   standingIn: boolean,
 ) {
-  const expansion = useArtifactExpansion();
-  const expanded = expansion?.expanded === true;
+  const expanded = useArtifactExpanded();
   const inline = preview !== undefined && !expanded;
-  const phone = useIsMobileViewport();
-  const press = phone ? preview?.open : expansion?.expand;
+  const cuts = useIsMobileViewport() && inline;
   const room = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState<"whole" | "cut" | HTMLIFrameElement>("whole");
   useLayoutEffect(() => {
-    if (!inline || typeof fit === "string") return;
+    if (!cuts || typeof fit === "string") return;
     // Moving directly between iframes gives the parent no focus event.
     // Only an overflowing page that has the keyboard needs this check.
     let pending: number;
@@ -614,13 +616,13 @@ function usePageDisplay(
     };
     pending = requestAnimationFrame(check);
     return () => cancelAnimationFrame(pending);
-  }, [inline, fit]);
+  }, [cuts, fit]);
   return {
     room,
     expanded,
     fills: !inline,
-    cut: inline && !standingIn && fit === "cut",
-    onPress: press ?? null,
+    cut: cuts && !standingIn && fit === "cut",
+    onPress: preview?.open ?? null,
     onSize: (size: SandboxSize) => {
       if (!preview || size.overflows === undefined) return;
       const well = room.current;
@@ -643,7 +645,7 @@ const CUT_PAGE_FADE =
   "[&>iframe]:[-webkit-mask-image:linear-gradient(to_bottom,black_65%,transparent)] [&>iframe]:[mask-image:linear-gradient(to_bottom,black_65%,transparent)]";
 
 /**
- * A page that its height cuts short: it fades out at its lower edge and
+ * A page that a phone's preview cuts short: it fades out at its lower edge and
  * answers nothing itself, so a swipe on it moves the chat around it, and a
  * press anywhere goes to `onPress`. A raised surface shows the page whole, and
  * a stand-in has its own button.
