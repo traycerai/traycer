@@ -93,7 +93,7 @@ function SwitcherEmbeddedBody(props: SwitcherPanelEmbedProps): ReactNode {
     case "sharing":
       return (
         <div className="h-full overflow-y-auto overscroll-contain will-change-transform">
-          <SharingPanel epicId={epicId} />
+          <SharingPanel epicId={epicId} sidebarTabId={null} />
         </div>
       );
   }

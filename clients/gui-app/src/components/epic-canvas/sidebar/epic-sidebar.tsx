@@ -1954,7 +1954,7 @@ function fileTreePanelBody(input: {
 }
 
 function SharingPanelBody(props: LeftPanelBodyProps) {
-  return <SharingPanel epicId={props.epicId} />;
+  return <SharingPanel epicId={props.epicId} sidebarTabId={props.tabId} />;
 }
 
 // The active tile's display title: an artifact's under its kind; a chat falls

@@ -51,8 +51,11 @@ import { reportableErrorToast } from "@/lib/reportable-error-toast";
 import { inviteProblemsMessage } from "./invite-problems";
 import {
   authorizesCloudCapability,
+  signedInUserId,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { useMainPanelCollapsed } from "@/stores/epics/left-panel-store";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 
 const EMPTY_DIRECT_USERS: ReadonlyArray<EpicCollaboratorView> = [];
 const EMPTY_TEAMS: ReadonlyArray<EpicTeamCollaboratorView> = [];
@@ -60,8 +63,9 @@ const EMPTY_TEAMS: ReadonlyArray<EpicTeamCollaboratorView> = [];
 const NO_INVITED_EMAILS: ReadonlyArray<string> = [];
 const NO_INVITE_KEYS: ReadonlySet<string> = new Set();
 
-/** The invite notices one account's panel on one task has raised. */
+/** The missed-invite notices raised by a panel that is on screen. */
 interface InviteNotices {
+  readonly epicId: string;
   readonly shown: Array<string | number>;
 }
 
@@ -127,6 +131,7 @@ export interface SharingPanelController {
 
 export function useEpicSharingPanelController(
   epicId: string,
+  sidebarTabId: string | null,
 ): SharingPanelController {
   const currentRole = useEpicPermissionRole();
   // Every affordance below is a CLOUD grant operation - `epic.grantAccess`,
@@ -220,24 +225,30 @@ export function useEpicSharingPanelController(
       batchUpdateRoles.isPending ||
       revokeCollaborator.isPending,
   });
-  // The notice names the people one account tried to invite to one task, so
-  // it is shown only to that account while this task's panel is open.
-  const viewerUserId = useAuthStore((s) => s.contextMetadata?.userId);
-  const inviteNotices = useRef<InviteNotices>({ shown: [] });
+  // A missed-invite notice names the people one account tried to invite to one
+  // task, so it is shown only to that account while this task's panel is on
+  // screen. A collapsed sidebar and a hidden task pane both stay mounted.
+  const viewerUserId = useAuthStore(signedInUserId);
+  const paneVisible = usePaneVisible();
+  const sidebarCollapsed = useMainPanelCollapsed(sidebarTabId ?? "");
+  const onScreen = paneVisible && (sidebarTabId === null || !sidebarCollapsed);
+  const inviteNotices = useRef<InviteNotices | null>(null);
   useEffect(() => {
-    const notices = inviteNotices.current;
+    if (!onScreen || viewerUserId === null) return;
+    const notices: InviteNotices = { epicId, shown: [] };
+    inviteNotices.current = notices;
     return () => {
-      inviteNotices.current = { shown: [] };
+      inviteNotices.current = null;
       notices.shown.forEach((id) => toast.dismiss(id));
     };
-  }, [epicId, viewerUserId]);
+  }, [epicId, onScreen, viewerUserId]);
 
   const handleSendInvites = async (
     queuedInvites: ReadonlyArray<QueuedInvite>,
   ): Promise<ReadonlySet<string>> => {
     if (!readCloudAuthorizedNow()) return NO_INVITE_KEYS;
 
-    const notices = inviteNotices.current;
+    const senderUserId = signedInUserId(useAuthStore.getState());
     let result;
     try {
       result = await sendInvites.mutateAsync({
@@ -246,6 +257,10 @@ export function useEpicSharingPanelController(
         existingByInviteKey: buildExistingInviteIndex(directUsers),
       });
     } catch {
+      return NO_INVITE_KEYS;
+    }
+    // The answer belongs to the account that sent the invites.
+    if (signedInUserId(useAuthStore.getState()) !== senderUserId) {
       return NO_INVITE_KEYS;
     }
 
@@ -262,11 +277,8 @@ export function useEpicSharingPanelController(
     });
 
     const problems = inviteProblemsMessage(result);
-    if (
-      problems !== null &&
-      notices === inviteNotices.current &&
-      viewerUserId === useAuthStore.getState().contextMetadata?.userId
-    ) {
+    const notices = inviteNotices.current;
+    if (problems !== null && notices?.epicId === epicId) {
       notices.shown.push(
         reportableErrorToast(
           problems,

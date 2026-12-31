@@ -26,11 +26,17 @@ import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtur
 import { createHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
+import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { epicCollaboratorsQueryKey } from "@/hooks/epics/epic-collaborators-query-key";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
+import {
+  DEFAULT_LAYOUT_SNAPSHOT,
+  useLayoutStore,
+} from "@/stores/layout/layout-store";
 import { SharingPanel } from "../panel";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { markMayHaveReachedHost } from "@traycer/protocol/host-transport/remote/rpc-types";
@@ -57,6 +63,8 @@ const EPIC_ID = "synthetic-pool-sharing-task";
 const VIEWER_ID = "synthetic-pool-sharing-viewer";
 const OTHER_ID = "synthetic-pool-sharing-other";
 const TEAM_ID = "synthetic-pool-sharing-team";
+const REMAINING_OWNER_ID = "synthetic-sharing-remaining-owner";
+const SIDEBAR_TAB_ID = "synthetic-pool-sharing-tab";
 
 it.each(["role", "grant", "revoke"] as const)(
   "keeps a %s result after its independent old pool read arrives first",
@@ -220,7 +228,7 @@ it.each(["role", "grant", "revoke"] as const)(
       <EpicSessionHostClientContext.Provider value={client}>
         <QueryClientProvider client={queryClient}>
           <TooltipProvider>
-            <SharingPanel epicId={EPIC_ID} />
+            <SharingPanel epicId={EPIC_ID} sidebarTabId={null} />
           </TooltipProvider>
         </QueryClientProvider>
       </EpicSessionHostClientContext.Provider>,
@@ -431,7 +439,7 @@ it("discards each held pool Sharing read after its grant, role, or revoke settle
     <EpicSessionHostClientContext.Provider value={client}>
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
-          <SharingPanel epicId={EPIC_ID} />
+          <SharingPanel epicId={EPIC_ID} sidebarTabId={null} />
         </TooltipProvider>
       </QueryClientProvider>
     </EpicSessionHostClientContext.Provider>,
@@ -661,7 +669,7 @@ it("keeps a queued invitation after the pool returns an unknown RPC_ERROR", asyn
     <EpicSessionHostClientContext.Provider value={client}>
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
-          <SharingPanel epicId={EPIC_ID} />
+          <SharingPanel epicId={EPIC_ID} sidebarTabId={null} />
         </TooltipProvider>
       </QueryClientProvider>
     </EpicSessionHostClientContext.Provider>,
@@ -814,7 +822,7 @@ it("presents a marked TASK_READ_UNAVAILABLE as unknown and reconciles only pool 
     <EpicSessionHostClientContext.Provider value={client}>
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
-          <SharingPanel epicId={EPIC_ID} />
+          <SharingPanel epicId={EPIC_ID} sidebarTabId={null} />
         </TooltipProvider>
       </QueryClientProvider>
     </EpicSessionHostClientContext.Provider>,
@@ -873,7 +881,8 @@ it("presents a marked TASK_READ_UNAVAILABLE as unknown and reconciles only pool 
 
 interface PoolSharingInviteHarness {
   readonly view: RenderResult;
-  readonly renderPanel: () => ReactElement;
+  readonly renderPanel: (paneVisible: boolean) => ReactElement;
+  readonly sendSettled: () => Promise<void>;
   readonly dispose: () => void;
 }
 
@@ -881,7 +890,8 @@ async function mountInviteSharingPanel(
   grantHandler: () =>
     | GrantEpicAccessResponse
     | Promise<GrantEpicAccessResponse>,
-  initialList: ListEpicCollaboratorsResponse | undefined,
+  roleUpdateHandler: () => ListEpicCollaboratorsResponse,
+  sidebarTabId: string | null,
 ): Promise<PoolSharingInviteHarness> {
   vi.mocked(toast).mockClear();
   vi.mocked(toast.error).mockClear();
@@ -905,26 +915,25 @@ async function mountInviteSharingPanel(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  const listResponse =
-    initialList ??
-    poolCollaboratorsResponse(
-      [
-        poolCollaborator(VIEWER_ID, "Synthetic Owner", "owner", VIEWER_ID),
-        poolCollaborator(
-          "synthetic-sharing-remaining-owner",
-          "Synthetic Remaining Owner",
-          "owner",
-          VIEWER_ID,
-        ),
-      ],
-      true,
-    );
+  const listResponse = poolCollaboratorsResponse(
+    [
+      poolCollaborator(VIEWER_ID, "Synthetic Owner", "owner", VIEWER_ID),
+      poolCollaborator(
+        REMAINING_OWNER_ID,
+        "Synthetic Remaining Owner",
+        "owner",
+        VIEWER_ID,
+      ),
+    ],
+    true,
+  );
   const messenger = new MockHostMessenger({
     registry: hostRpcRegistry,
     requestId: () => "pool-sharing-invite-test",
     handlers: {
       "epic.listCollaborators": () => listResponse,
       "epic.grantAccess": grantHandler,
+      "epic.batchUpdateRoles": roleUpdateHandler,
     },
   });
   const following = new HostClient<HostRpcRegistry>({
@@ -955,27 +964,45 @@ async function mountInviteSharingPanel(
     }),
   );
   const client = following.createRequesterForHostId(poolEntry.hostId);
-  const renderPanel = () => (
+  const renderPanel = (paneVisible: boolean) => (
     <EpicSessionHostClientContext.Provider value={client}>
       <QueryClientProvider client={queryClient}>
         <TooltipProvider>
-          <SharingPanel epicId={EPIC_ID} />
+          <PaneVisibilityContext.Provider value={paneVisible}>
+            <SharingPanel epicId={EPIC_ID} sidebarTabId={sidebarTabId} />
+          </PaneVisibilityContext.Provider>
         </TooltipProvider>
       </QueryClientProvider>
     </EpicSessionHostClientContext.Provider>
   );
-  const view = render(renderPanel());
+  const view = render(renderPanel(true));
   await screen.findByText("Synthetic Remaining Owner");
   return {
     view,
     renderPanel,
+    // The panel decides on its notices in the promise callbacks that follow
+    // the send's last state change. `waitFor` returns on a later timer turn,
+    // so they have run by then.
+    sendSettled: () => waitFor(() => expect(queryClient.isMutating()).toBe(0)),
     dispose: () => {
       view.unmount();
       queryClient.clear();
       following.dispose();
-      useAuthStore.setState({ status: "signed-out" });
+      useAuthStore.setState(useAuthStore.getInitialState(), true);
+      useLeftPanelStore.setState({ mainCollapsedByTabId: {} });
+      useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
     },
   };
+}
+
+function refuseRoleUpdate(): never {
+  throw new Error("Unexpected role update");
+}
+
+function setSidebarCollapsed(collapsed: boolean): void {
+  act(() => {
+    useLeftPanelStore.getState().setMainCollapsed(SIDEBAR_TAB_ID, collapsed);
+  });
 }
 
 function queueAndSendInvites(identifiers: readonly string[]): void {
@@ -995,7 +1022,8 @@ it("shows the missed-email error, raises no Invited success toast, and keeps the
       collaboratorsAvailable: false,
       missedInviteIndices: [0],
     }),
-    undefined,
+    refuseRoleUpdate,
+    null,
   );
   try {
     queueAndSendInvites(["person@example.com"]);
@@ -1043,7 +1071,8 @@ it("drops a found invite with Invited 1 person while keeping the missed invite q
       collaboratorsAvailable: true,
       missedInviteIndices: [1],
     }),
-    undefined,
+    refuseRoleUpdate,
+    null,
   );
   try {
     queueAndSendInvites(["found@example.com", "missing@example.com"]);
@@ -1064,16 +1093,39 @@ it("drops a found invite with Invited 1 person while keeping the missed invite q
   }
 });
 
-it("raises no error notice when the account changes before the grant answers", async () => {
+it("says nothing about an invite batch to an account that signed in before its grant answered", async () => {
   const grantStarted = Promise.withResolvers<void>();
   const heldGrant = Promise.withResolvers<GrantEpicAccessResponse>();
-  const harness = await mountInviteSharingPanel(() => {
-    grantStarted.resolve();
-    return heldGrant.promise;
-  }, undefined);
+  const updateRoles = vi.fn(() =>
+    poolCollaboratorsResponse(
+      [
+        poolCollaborator(VIEWER_ID, "Synthetic Owner", "owner", VIEWER_ID),
+        poolCollaborator(
+          REMAINING_OWNER_ID,
+          "Synthetic Remaining Owner",
+          "editor",
+          VIEWER_ID,
+        ),
+      ],
+      true,
+    ),
+  );
+  const harness = await mountInviteSharingPanel(
+    () => {
+      grantStarted.resolve();
+      return heldGrant.promise;
+    },
+    updateRoles,
+    null,
+  );
   try {
-    queueAndSendInvites(["found@example.com", "person@example.com"]);
+    queueAndSendInvites([
+      `@${REMAINING_OWNER_ID}`,
+      "found@example.com",
+      "person@example.com",
+    ]);
     await grantStarted.promise;
+    expect(updateRoles).toHaveBeenCalledTimes(1);
 
     act(() => {
       useAuthStore.getState().setSignedIn(
@@ -1092,11 +1144,147 @@ it("raises no error notice when the account changes before the grant answers", a
       missedInviteIndices: [1],
     });
 
-    // The same pass of the send handler raises this and then decides on the
-    // error notice, so the notice is settled once this is seen.
+    await harness.sendSettled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  } finally {
+    harness.dispose();
+  }
+});
+
+it("says nothing about an invite batch whose grant answers while a sign-in is under way", async () => {
+  const grantStarted = Promise.withResolvers<void>();
+  const heldGrant = Promise.withResolvers<GrantEpicAccessResponse>();
+  const harness = await mountInviteSharingPanel(
+    () => {
+      grantStarted.resolve();
+      return heldGrant.promise;
+    },
+    refuseRoleUpdate,
+    null,
+  );
+  try {
+    queueAndSendInvites(["found@example.com", "person@example.com"]);
+    await grantStarted.promise;
+
+    act(() => {
+      useAuthStore.getState().setSigningIn("device");
+    });
+    heldGrant.resolve({
+      collaborators: [],
+      collaboratorsAvailable: false,
+      missedInviteIndices: [1],
+    });
+
+    await harness.sendSettled();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+  } finally {
+    harness.dispose();
+  }
+});
+
+it("raises the missed-invite notice in a sidebar expanded again before the answer and dismisses it on collapse", async () => {
+  const grantStarted = Promise.withResolvers<void>();
+  const heldGrant = Promise.withResolvers<GrantEpicAccessResponse>();
+  const harness = await mountInviteSharingPanel(
+    () => {
+      grantStarted.resolve();
+      return heldGrant.promise;
+    },
+    refuseRoleUpdate,
+    SIDEBAR_TAB_ID,
+  );
+  try {
+    queueAndSendInvites(["person@example.com"]);
+    await grantStarted.promise;
+
+    setSidebarCollapsed(true);
+    setSidebarCollapsed(false);
+    heldGrant.resolve({
+      collaborators: [],
+      collaboratorsAvailable: false,
+      missedInviteIndices: [0],
+    });
+
+    await harness.sendSettled();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.dismiss).not.toHaveBeenCalled();
+
+    setSidebarCollapsed(true);
+    expect(toast.dismiss).toHaveBeenCalledTimes(1);
+    expect(toast.dismiss).toHaveBeenCalledWith("notice-1");
+  } finally {
+    harness.dispose();
+  }
+});
+
+it("raises the missed-invite notice in the phone's drawer when sidebars start collapsed and dismisses it with the pane", async () => {
+  const harness = await mountInviteSharingPanel(
+    () => ({
+      collaborators: [],
+      collaboratorsAvailable: false,
+      missedInviteIndices: [0],
+    }),
+    refuseRoleUpdate,
+    null,
+  );
+  try {
+    act(() => {
+      useLayoutStore.setState({
+        ...DEFAULT_LAYOUT_SNAPSHOT,
+        arrangement: {
+          ...DEFAULT_LAYOUT_SNAPSHOT.arrangement,
+          sidebarStartCollapsed: true,
+        },
+      });
+    });
+    queueAndSendInvites(["person@example.com"]);
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+    expect(toast.dismiss).not.toHaveBeenCalled();
+
+    harness.view.rerender(harness.renderPanel(false));
+    expect(toast.dismiss).toHaveBeenCalledTimes(1);
+    expect(toast.dismiss).toHaveBeenCalledWith("notice-1");
+  } finally {
+    harness.dispose();
+  }
+});
+
+it("says Invited 1 person but raises no missed-invite notice while the sidebar stays collapsed", async () => {
+  const grantStarted = Promise.withResolvers<void>();
+  const heldGrant = Promise.withResolvers<GrantEpicAccessResponse>();
+  const harness = await mountInviteSharingPanel(
+    () => {
+      grantStarted.resolve();
+      return heldGrant.promise;
+    },
+    refuseRoleUpdate,
+    SIDEBAR_TAB_ID,
+  );
+  try {
+    queueAndSendInvites(["found@example.com", "person@example.com"]);
+    await grantStarted.promise;
+
+    setSidebarCollapsed(true);
+    heldGrant.resolve({
+      collaborators: [],
+      collaboratorsAvailable: false,
+      missedInviteIndices: [1],
+    });
+
+    await harness.sendSettled();
     await waitFor(() =>
-      expect(toast.success).toHaveBeenCalledWith("Invited 1 person"),
+      expect(
+        screen
+          .getAllByTestId("invite-queue-item")
+          .map((item) => item.textContent),
+      ).toEqual(["person@example.com"]),
     );
+    expect(toast.success).toHaveBeenCalledWith("Invited 1 person");
     expect(toast.error).not.toHaveBeenCalled();
   } finally {
     harness.dispose();
@@ -1110,7 +1298,8 @@ it("keeps an invite error notice across a same-account re-render and dismisses i
       collaboratorsAvailable: false,
       missedInviteIndices: [0],
     }),
-    undefined,
+    refuseRoleUpdate,
+    null,
   );
   try {
     queueAndSendInvites(["person@example.com"]);
@@ -1118,7 +1307,7 @@ it("keeps an invite error notice across a same-account re-render and dismisses i
     await waitFor(() => {
       expect(toast.error).toHaveBeenCalledTimes(1);
     });
-    harness.view.rerender(harness.renderPanel());
+    harness.view.rerender(harness.renderPanel(true));
     expect(toast.dismiss).not.toHaveBeenCalled();
 
     harness.view.unmount();
