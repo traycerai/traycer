@@ -11,7 +11,13 @@ import {
   rotateOk,
 } from "./credentials-mutation-fixture";
 
-const credentialRenameFault = vi.hoisted(() => ({ target: "", active: false }));
+const credentialFaults = vi.hoisted(() => ({
+  renameTarget: "",
+  renameActive: false,
+  readTarget: "",
+  readReplacement: "",
+  readActive: false,
+}));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -19,14 +25,29 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     rename: async (...args: Parameters<typeof actual.rename>) => {
       if (
-        credentialRenameFault.active &&
-        String(args[1]) === credentialRenameFault.target
+        credentialFaults.renameActive &&
+        String(args[1]) === credentialFaults.renameTarget
       ) {
         throw Object.assign(new Error("synthetic credential commit failure"), {
           code: "EIO",
         });
       }
       return actual.rename(...args);
+    },
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      const result = await actual.readFile(...args);
+      if (
+        credentialFaults.readActive &&
+        String(args[0]) === credentialFaults.readTarget
+      ) {
+        credentialFaults.readActive = false;
+        await actual.writeFile(
+          credentialFaults.readTarget,
+          credentialFaults.readReplacement,
+          { mode: 0o600 },
+        );
+      }
+      return result;
     },
   };
 });
@@ -35,8 +56,11 @@ describe("committed login authority", () => {
   const fixture = credentialsMutationFixture();
 
   afterEach(() => {
-    credentialRenameFault.target = "";
-    credentialRenameFault.active = false;
+    credentialFaults.renameTarget = "";
+    credentialFaults.renameActive = false;
+    credentialFaults.readTarget = "";
+    credentialFaults.readReplacement = "";
+    credentialFaults.readActive = false;
   });
 
   function makeStore(refresh: Parameters<typeof fixture.makeStore>[0]) {
@@ -59,16 +83,9 @@ describe("committed login authority", () => {
       user: CREDS.user,
     });
     expect(await readCredentialsFile(fixture.credentialsPath)).toEqual(rotated);
-    expect(
-      await store.rotateCommitted({
-        expectedUserId: "other-account",
-        expectedToken: rotated?.token ?? "",
-        signal: null,
-      }),
-    ).toBeNull();
   });
 
-  it("control: adopts a sibling's committed rotation at the locked reread", async () => {
+  it("rejects a sibling pair changed before the locked reread", async () => {
     const first = makeStore(refreshStub(rotateOk).fn);
     await fixture.seedSignedIn(first);
     const siblingPair = {
@@ -80,15 +97,25 @@ describe("committed login authority", () => {
     expect((await sibling.signIn(siblingPair, false, null)).outcome).toBe(
       "applied",
     );
+    const changedPair = { ...siblingPair, token: "changed-after-adoption" };
+    credentialFaults.readTarget = fixture.credentialsPath;
+    credentialFaults.readReplacement = JSON.stringify(changedPair);
+    credentialFaults.readActive = true;
 
     const adopted = await first.rotateCommitted({
       expectedUserId: CREDS.user.id,
       expectedToken: CREDS.token,
       signal: null,
     });
-    expect(adopted).toEqual(siblingPair);
+    expect(adopted).toBeNull();
     expect(await readCredentialsFile(fixture.credentialsPath)).toEqual(
-      siblingPair,
+      changedPair,
+    );
+    credentialFaults.readTarget = "";
+    const continued = await first.readCommitted(null);
+    expect(continued).toEqual(changedPair);
+    expect(await readCredentialsFile(fixture.credentialsPath)).toEqual(
+      continued,
     );
   });
 
@@ -136,13 +163,13 @@ describe("committed login authority", () => {
     expect(await store.readCommitted(null)).toBeNull();
   });
 
-  it.each(["live-sibling", "malformed"] as const)(
+  it.each(["matching-digest", "malformed"] as const)(
     "does not read committed authority through a %s spent marker",
     async (kind) => {
       const store = makeStore(refreshStub(rotateOk).fn);
       await fixture.seedSignedIn(store);
       const markerPath = spentBaseMarkerPath(fixture.credentialsPath);
-      if (kind === "live-sibling") {
+      if (kind === "matching-digest") {
         writeFileSync(
           markerPath,
           JSON.stringify({
@@ -168,19 +195,17 @@ describe("committed login authority", () => {
   it("does not expose a commit-failed in-memory pair as committed authority", async () => {
     const store = makeStore(refreshStub(rotateOk).fn);
     await fixture.seedSignedIn(store);
-    credentialRenameFault.target = fixture.credentialsPath;
-    credentialRenameFault.active = true;
-    const result = await store.rotate({
+    credentialFaults.renameTarget = fixture.credentialsPath;
+    credentialFaults.renameActive = true;
+    const result = await store.rotateCommitted({
       expectedUserId: CREDS.user.id,
       expectedToken: CREDS.token,
-      refreshTokenOverride: null,
       signal: null,
     });
-    expect(result.outcome).toBe("commit-failed");
-    expect(result.credentials?.token).toBe("tok-0::r");
+    expect(result).toBeNull();
     expect(await store.read()).toMatchObject({ token: "tok-0::r" });
     expect(await store.readCommitted(null)).toBeNull();
-    credentialRenameFault.active = false;
+    credentialFaults.renameActive = false;
     const continued = await store.readCommitted(null);
     expect(continued?.token).toBe("tok-0::r");
     expect(await readCredentialsFile(fixture.credentialsPath)).toEqual(

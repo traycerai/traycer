@@ -216,6 +216,9 @@ describe("host recovery observations on fatal frames", () => {
     expect(fatalPayloadSchema.parse({ details })).toMatchObject({
       details: { recovery },
     });
+    expect(
+      hostResponseErrorSchema.parse({ ...RESPONSE_ERROR, recovery }),
+    ).toMatchObject({ recovery });
   });
 
   it.each([

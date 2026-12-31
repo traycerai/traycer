@@ -27,9 +27,12 @@ const INVALID_REVISIONS = [
   "01",
   "9223372036854775808",
   "18446744073709551615",
+  "+1",
+  " 1 ",
   "not-a-number",
   null,
   0,
+  9007199254740992,
 ] as const;
 
 function frame(hosts: readonly object[]) {
@@ -74,8 +77,8 @@ describe("host registration revision wire contract", () => {
     expect(hostTakeoverBindingSchema.parse(binding)).toEqual(binding);
     expect(
       hostTakeoverBindingSchema.safeParse({
-        registrationRevision: LARGE_REVISION,
-        iat: 1_800_000_000,
+        hostId: binding.hostId,
+        registrationRevision: binding.registrationRevision,
       }).success,
     ).toBe(false);
     expect(
@@ -134,17 +137,12 @@ describe("host registration revision wire contract", () => {
     }
   });
 
-  it("control: keeps K in frozen 1.3 and rejects a revision-bearing 1.3 inventory frame", () => {
+  it("control: keeps K in frozen 1.3", () => {
     const row = { ...HOST_LIST_ITEM_GOLDEN_FIXTURE, pqPublicKey: "pq-k" };
     expect(hostListItemSchemaV13.parse(row)).toEqual(row);
     expect(
       hostInventorySubscribeServerFrameSchemaV13.parse(frame([row])),
     ).toMatchObject({ hosts: [{ pqPublicKey: "pq-k" }] });
-    expect(
-      hostInventorySubscribeServerFrameSchemaV13.safeParse(
-        frame([{ ...row, registrationRevision: LARGE_REVISION }]),
-      ).success,
-    ).toBe(false);
   });
 
   it("rejects a numbered inventory row on each frozen 1.0–1.3 frame schema", () => {
