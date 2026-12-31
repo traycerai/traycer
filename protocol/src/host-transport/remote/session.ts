@@ -2188,7 +2188,15 @@ export class RemoteSession<
   private finishDial(): void {
     this.dialInProgress = false;
     this.waitingForPermit = false;
-    this.dialDemand?.release?.();
+    this.releaseDialDemand();
+  }
+
+  private releaseDialDemand(): void {
+    try {
+      this.dialDemand?.release?.();
+    } catch {
+      // A failed permit release must not leave a suspended connection alive.
+    }
   }
 
   private onDialDemandChanged(): void {
@@ -2199,7 +2207,7 @@ export class RemoteSession<
       // The ordinary view has taken ownership. A queued socket moves in
       // place, so a chat joining the feed does not mint a second grant.
       this.connection?.socket.setQueuedPriority(priority);
-      demand.release?.();
+      this.releaseDialDemand();
     } else if (this.dialInProgress) {
       if (this.isParkedBeforeReady()) {
         this.suspendAbsentFeed();
@@ -2227,7 +2235,7 @@ export class RemoteSession<
     ) {
       // A new feed can adopt an existing leg while it waits for its host.
       // Only a relink needs admission for a new socket in the ready phase.
-      demand.release?.();
+      this.releaseDialDemand();
     }
     if (priority === "waiting") return;
     if (
@@ -5592,7 +5600,7 @@ export class RemoteSession<
     this.phase = "ready";
     connection.admitted = true;
     this.reattachMarks.openAckAt = Date.now();
-    this.takeDoorAdmission()?.();
+    releaseAdmission(this.takeDoorAdmission());
     this.doorAdmission = this.options.auth.door?.admitted() ?? null;
     // The host accepted the `open{bearer}`: any prior UNAUTHORIZED episode is
     // over, so a later one starts its no-progress bound from a clean slate.
@@ -8068,7 +8076,7 @@ export class RemoteSession<
     const finalStop = this.reportFinalStopIfMatched(connection, details);
     // Every session fatal ends this connection: it is no longer admitted when
     // its own refusal is reported.
-    if (this.isCurrent(generation)) this.takeDoorAdmission()?.();
+    if (this.isCurrent(generation)) releaseAdmission(this.takeDoorAdmission());
     this.options.auth.door?.refused(details);
     // Classified BEFORE the retryable arm, and that order is the whole point.
     // `retryable` says how to RECOVER; it says nothing about what the failure
@@ -8971,7 +8979,7 @@ export class RemoteSession<
     this.waitingForPermit = this.dialDemand?.read() === "waiting";
     if (this.waitingForPermit) return;
     this.dialInProgress = true;
-    if (this.dialDemand?.read() === "interactive") this.dialDemand.release?.();
+    if (this.dialDemand?.read() === "interactive") this.releaseDialDemand();
     // `beginConnect` allocates its generation SYNCHRONOUSLY, before its first
     // await, so reading the counter immediately after the call names the
     // generation this attempt owns - not the one it superseded.
@@ -10552,11 +10560,7 @@ export class RemoteSession<
       // A failed loss observer cannot strand the park, admission or waiters.
     }
     this.endPark(parkId);
-    try {
-      release?.();
-    } catch {
-      // The release belongs only to the retired admission.
-    }
+    releaseAdmission(release);
     if (connection !== null && connection.hostManifest !== null) {
       this.notifyMethodSupportListeners();
     }
@@ -10903,6 +10907,14 @@ export class RemoteSession<
 // -----------------------------------------------------------------------------
 // Module helpers
 // -----------------------------------------------------------------------------
+
+function releaseAdmission(release: (() => void) | null): void {
+  try {
+    release?.();
+  } catch {
+    // The admission has ended. Its observer cannot suppress the host's verdict.
+  }
+}
 
 /**
  * The most chunks of credential updates the resume ledger can hold at once:
