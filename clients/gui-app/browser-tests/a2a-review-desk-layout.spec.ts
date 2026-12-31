@@ -1,6 +1,3 @@
-import { mkdir } from "node:fs/promises";
-import { homedir } from "node:os";
-import path from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
@@ -37,14 +34,8 @@ const VIEWPORTS = [
 ] as const;
 
 /** Example screenshots of the real dialog, for the people comparing it with the proposal. */
-const SHOTS_DIRECTORY = path.join(
-  homedir(),
-  ".traycer/epics/e3372b79-387c-4d16-8de3-abc731a609ca/scratch/review-desk-shots",
-);
-
 async function shoot(dialog: Locator, name: string): Promise<void> {
-  await mkdir(SHOTS_DIRECTORY, { recursive: true });
-  await dialog.screenshot({ path: path.join(SHOTS_DIRECTORY, name) });
+  await dialog.screenshot({ path: test.info().outputPath(name) });
 }
 
 const OVER_LIMIT_COMMENT = "A long comment about this message. ".repeat(160);

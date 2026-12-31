@@ -487,6 +487,55 @@ test("a restored empty conversation can open without measuring a message", async
   await expect(page.getByText("Sonnet", { exact: true })).toBeVisible();
 });
 
+test("Stop stays under the pointer while a narrow chat links its folder", async ({
+  page,
+}) => {
+  await page.goto(
+    fixture("chat-unlabelled-closed") + "?restore&inherit&running",
+  );
+  await page.addStyleTag({ content: "#root { width: 285px }" });
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  await page.evaluate(() => window.__restoreChat?.arrive());
+  const folder = page.getByTestId("workspace-summary-trigger");
+  const stop = page.getByTestId("chat-stop-button");
+  await expect(folder).toBeVisible();
+  await expect(folder).toHaveAttribute("aria-busy", "true");
+  await expect(folder).toContainText("Linking folder");
+  await expect(stop).toBeVisible();
+  await expect(stop).toBeEnabled();
+  await installFrameReader(page);
+  const recording = await stop.evaluateHandle((button) => {
+    const start = button.getBoundingClientRect();
+    const x = start.x + start.width / 2;
+    const y = start.y + start.height / 2;
+    const frames: Array<{ dx: number; dy: number; hit: boolean }> = [];
+    const finish = window.__inEveryFrame((_, finalLayout) => {
+      if (!finalLayout) return;
+      const rect = button.getBoundingClientRect();
+      frames.push({
+        dx: rect.x - start.x,
+        dy: rect.y - start.y,
+        hit: button.contains(document.elementFromPoint(x, y)),
+      });
+    });
+    return { finish, frames };
+  });
+  await nextFrames(page, 2);
+  await page.evaluate(() => window.__restoreChat?.bindings());
+  await expect(folder).toContainText("project");
+  await expect(folder).toHaveAttribute("aria-busy", "false");
+  await nextFrames(page, 2);
+  const frames = await recording.evaluate(({ finish, frames }) => {
+    finish();
+    return frames;
+  });
+  expect(frames.length).toBeGreaterThan(1);
+  for (const { dx, dy, hit } of frames) {
+    expect(Math.max(Math.abs(dx), Math.abs(dy))).toBeLessThan(1);
+    expect(hit).toBe(true);
+  }
+});
+
 test("shows the draft while inherited folders still block Send", async ({
   page,
 }) => {

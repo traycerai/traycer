@@ -164,7 +164,7 @@ export interface AuthBridgeSurface {
   ): Promise<AuthIdentityValidationResult>;
   listRegisteredHosts(
     bearerToken: string,
-    read: ListRead | void,
+    read: ListRead | "arrival" | void,
   ): Promise<DesktopHostListFetchResult>;
   listUserSessions(bearerToken: string): Promise<ListUserSessionsFetchResult>;
   revokeUserSession(

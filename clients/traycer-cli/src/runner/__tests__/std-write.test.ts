@@ -1,6 +1,12 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
 
 // Regression coverage for the `host available --include-pre-releases`
 // truncation (Settings -> Host -> "Pick a different version" reporting

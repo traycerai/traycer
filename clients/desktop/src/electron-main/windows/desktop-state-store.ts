@@ -31,7 +31,7 @@ import type {
 import {
   parseJsonRecord,
   parseJsonValue,
-  parseLandingDrafts,
+  parseSavedLandingDrafts,
 } from "../../ipc-contracts/window-state-parsers";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import {
@@ -3915,7 +3915,7 @@ function parsePerWindowSnapshot(value: unknown): PerWindowSnapshot {
     return emptyPerWindowSnapshot();
   }
   const obj = value as Record<string, unknown>;
-  const landingDrafts = parseLandingDrafts(obj.landingDrafts);
+  const landingDrafts = parseSavedLandingDrafts(obj.landingDrafts);
   const activeLandingDraftId =
     typeof obj.activeLandingDraftId === "string"
       ? obj.activeLandingDraftId

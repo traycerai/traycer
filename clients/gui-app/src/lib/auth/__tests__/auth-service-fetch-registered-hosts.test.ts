@@ -177,7 +177,11 @@ describe("AuthService.fetchRegisteredHosts — in-flight coalescing", () => {
     });
 
     const callA = service.fetchRegisteredHosts(service.currentAuthEra());
-    const callB = service.fetchRegisteredHosts(service.currentAuthEra());
+    const joined = vi.fn();
+    const callB = service.fetchRegisteredHosts(service.currentAuthEra(), {
+      joined,
+    });
+    expect(joined).toHaveBeenCalledOnce();
 
     expect(hostsCalls).toBe(1);
     pending.resolve?.(okWithHosts());

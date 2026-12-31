@@ -14,6 +14,12 @@ import {
 import { validateAuthTokenIdentityAccessOnly } from "../../../../shared/auth/auth-validation";
 import { createAuthenticatedUserFixture } from "../../../../shared/test-fixtures/authenticated-user";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // `traycer login` (interactive device flow) migrated to §7: after the device
 // poll mints a pair, validate it ACCESS-ONLY (no refresh — a minted token that
 // fails is a genuine rejection) and persist through the locked store's `signIn`.

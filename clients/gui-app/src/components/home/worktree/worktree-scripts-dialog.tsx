@@ -12,6 +12,7 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostQuery } from "@/hooks/host/use-host-query";
+import { rowsByRequestedPath } from "@/lib/worktree/worktree-path-match";
 import { useWorktreeHostListingForClient } from "@/hooks/worktree/use-worktree-host-listing";
 import { useWorktreeSetRepoScriptsFor } from "@/hooks/worktree/use-worktree-set-repo-scripts-mutation";
 import { ScriptsReviewDialog } from "@/components/workspaces/scripts-review-dialog";
@@ -158,10 +159,9 @@ function WorktreeScriptsDialogBody(props: {
   );
   const worktreeOwnScripts = useMemo<RepoScriptsSeed | null>(() => {
     if (resolved.kind !== "existing-worktree") return null;
-    const match = hostWorktrees.worktrees.find(
-      (entry) => entry.worktreePath === resolved.worktreePath,
-    );
-    return match?.scripts ?? null;
+    const { worktreePath } = resolved;
+    const rows = rowsByRequestedPath([worktreePath], hostWorktrees.worktrees);
+    return rows.get(worktreePath)?.[0]?.scripts ?? null;
   }, [hostWorktrees.worktrees, resolved]);
 
   // A new/checkout worktree forks from a SOURCE ref, so it inherits that ref's

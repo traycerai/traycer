@@ -591,6 +591,42 @@ describe("<CanvasBoardFrame /> reloads", () => {
     ).toBeNull();
   });
 
+  // The frame hears of each crash. The board draws itself again for the first of
+  // these two only, so nothing else draws the frame before the press.
+  it("mounts the board again on Retry after its page stopped answering and was then turned away", async () => {
+    const onStatus = vi.fn<CanvasFrameEvents["onStatus"]>();
+    render(
+      tree(
+        artifactSource("entry-1", "sibling-1", {}),
+        { ...events, onStatus },
+        undefined,
+        EDITING,
+      ),
+    );
+    await flush();
+    const page = pageIn(onScreen(TITLE));
+    page.open();
+    await advance(PING_TIMEOUT_MS);
+    expect(
+      screen.queryByText("Couldn't load this page from its host."),
+    ).not.toBeNull();
+    // It loads something else, which it was not asked to.
+    page.load();
+    await flush();
+    expect(
+      onStatus.mock.calls.filter(([, status]) => status === "crashed"),
+    ).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await flush();
+
+    expect(page.iframe.isConnected).toBe(false);
+    expect(iframesIn(document.body)).toEqual([onScreen(TITLE)]);
+    expect(
+      screen.queryByText("Couldn't load this page from its host."),
+    ).toBeNull();
+  });
+
   it("shows the stand-in when the replacement crashes, and Retry mounts the board again", async () => {
     const { show } = await mountBoard(
       artifactSource("entry-1", "sibling-1", {}),

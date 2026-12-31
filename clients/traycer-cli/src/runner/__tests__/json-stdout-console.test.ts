@@ -1,6 +1,12 @@
 import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
 
 // In `--json` mode every stdout line must be one NDJSON event. The shared
 // client libraries the CLI bundles log through `console.log` / `info` /

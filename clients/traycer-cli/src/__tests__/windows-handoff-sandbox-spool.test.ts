@@ -10,6 +10,12 @@ import type {
   WindowsHandoffRequest,
 } from "../service/windows-handoff-record";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const DSN = "https://public@sentry.invalid/1";
 const WORKER_ID = "77777777-7777-4777-8777-777777777777";
 

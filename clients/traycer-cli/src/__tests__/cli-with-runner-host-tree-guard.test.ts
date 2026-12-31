@@ -16,6 +16,12 @@ import { hostHomeDir, hostPidMetadataPath } from "../store/paths";
 import * as processIdentity from "../store/process-identity";
 import { makeCtx } from "../commands/__tests__/command-test-helpers";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 async function run(...argv: string[]): Promise<void> {
   const program = buildProgram();
   await program.exitOverride().parseAsync(["host", ...argv], { from: "user" });
