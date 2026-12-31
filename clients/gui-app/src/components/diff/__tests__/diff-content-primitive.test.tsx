@@ -641,6 +641,8 @@ function createEditAdapter(): DiffClickToEditAdapter {
     editorOptions: {},
     onKeyDownCapture: vi.fn(),
     onPointerDownCapture: vi.fn(),
+    onFocusCapture: vi.fn(),
+    awaitsSecondClick: false,
     cancelPendingActivation: vi.fn(),
     activateEmptyOrigin: vi.fn(),
     attached: false,

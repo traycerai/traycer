@@ -4,6 +4,7 @@ import {
   useEffectEvent,
   useId,
   useMemo,
+  type FocusEvent,
   type KeyboardEvent,
   type PointerEvent,
   type ReactNode,
@@ -112,6 +113,7 @@ export interface DiffContentFrameProps {
   readonly onScroll: ((event: UIEvent<HTMLDivElement>) => void) | null;
   readonly onKeyDownCapture?: (event: KeyboardEvent<HTMLDivElement>) => void;
   readonly onPointerDownCapture?: (event: PointerEvent<HTMLDivElement>) => void;
+  readonly onFocusCapture?: (event: FocusEvent<HTMLDivElement>) => void;
   readonly editorBoundary?: boolean;
   /**
    * Stable file identity for cross-surface find/navigation and exact-host
@@ -145,6 +147,7 @@ export function DiffContentFrame(props: DiffContentFrameProps): ReactNode {
       data-bundle-diff-file-id={props.fileIdentity?.bundleFindFileId}
       onKeyDownCapture={props.onKeyDownCapture}
       onPointerDownCapture={props.onPointerDownCapture}
+      onFocusCapture={props.onFocusCapture}
     >
       {banner}
       <div

@@ -20,6 +20,7 @@ function noop(): void {}
 export function PlainCopy() {
   const [search, setSearch] = useState(false);
   const editAdapter = useDiffClickToEdit({
+    clickedText: null,
     surfaceId: "plain-copy",
     enabled: false,
     active: false,

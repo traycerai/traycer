@@ -51,6 +51,15 @@ export function GitDiffEditStatusContent(props: {
           appearance={props.appearance}
         />
       ) : null}
+      {editing.editAdapter.awaitsSecondClick ? (
+        <FileStatusPill
+          label="Text is back. Click to type."
+          description="Your unsaved text is back. Click where you want to go on typing."
+          tone="active"
+          busy={false}
+          appearance={props.appearance}
+        />
+      ) : null}
       <FileAutosaveStatus
         appearance={props.appearance}
         state={editing.state}

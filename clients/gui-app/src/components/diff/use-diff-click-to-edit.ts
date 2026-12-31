@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type FocusEvent as ReactFocusEvent,
   type KeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from "react";
@@ -82,17 +83,29 @@ export interface DiffClickToEditAdapter {
   readonly onPointerDownCapture: (
     event: ReactPointerEvent<HTMLElement>,
   ) => void;
+  readonly onFocusCapture: (event: ReactFocusEvent<HTMLElement>) => void;
   readonly cancelPendingActivation: () => void;
   /** Activates at `{lineNumber: 1, character: 0}` with no click-target required - a surface (e.g. an empty file) with no rendered line/token to click routes through this instead. */
   readonly activateEmptyOrigin: () => void;
   /** True once `editorOptions.onAttach` has actually fired for the live session - distinct from `active`, which flips as soon as ownership is claimed, before the real editable surface exists. */
   readonly attached: boolean;
+  /** The editor opened with other text than the clicked file, so it has no caret yet. */
+  readonly awaitsSecondClick: boolean;
 }
+
+const withLf = (text: string): string => text.replace(/\r\n?/g, "\n");
+
+const isInEditorText = (event: Event): boolean =>
+  event
+    .composedPath()
+    .some((node) => node instanceof HTMLElement && node.isContentEditable);
 
 export function useDiffClickToEdit(props: {
   readonly surfaceId: string;
   readonly enabled: boolean;
   readonly active: boolean;
+  /** The file as clicked; `null` where the caret always follows the click. */
+  readonly clickedText: string | null;
   readonly onActivate: (
     request: DiffEditActivationRequest,
   ) => Promise<DiffEditActivationResult>;
@@ -117,6 +130,8 @@ export function useDiffClickToEdit(props: {
   const unregisterEditorRef = useRef<(() => void) | null>(null);
   const attachedEditorRef = useRef<AttachedEditor | null>(null);
   const [attached, setAttached] = useState(false);
+  const [awaitsSecondClick, setAwaitsSecondClick] = useState(false);
+  const openingRef = useRef(false);
   // Render-phase reset (React's documented "storing information from
   // previous renders" pattern - not an effect body, avoiding the
   // `react-hooks/set-state-in-effect` cascading-render concern, and not a
@@ -133,6 +148,7 @@ export function useDiffClickToEdit(props: {
     setWasActive(props.active);
     if (props.active) setSession((value) => value + 1);
     if (!props.active && attached) setAttached(false);
+    if (!props.active) setAwaitsSecondClick(false);
   }
 
   const cancelPendingActivation = useCallback((): void => {
@@ -151,6 +167,7 @@ export function useDiffClickToEdit(props: {
     const generation = generationRef.current + 1;
     generationRef.current = generation;
     pendingCaretRef.current = { generation, caret };
+    openingRef.current = true;
     const request: DiffEditActivationRequest = {
       caret,
       isCurrent: () => generationRef.current === generation,
@@ -297,6 +314,22 @@ export function useDiffClickToEdit(props: {
             pending !== null &&
             pending.generation === generationRef.current
           ) {
+            const { clickedText } = propsRef.current;
+            const text = withLf(editor.getText());
+            const opening = openingRef.current;
+            openingRef.current = false;
+            // The clicked line can stand elsewhere, or nowhere, in a recovered
+            // draft. Don't guess: the focus stays where the click left it. An
+            // empty draft has only one place.
+            if (
+              opening &&
+              clickedText !== null &&
+              text !== "" &&
+              text !== withLf(clickedText)
+            ) {
+              setAwaitsSecondClick(true);
+              return;
+            }
             focusDiffEditor(editor, pending.caret);
             return;
           }
@@ -304,6 +337,7 @@ export function useDiffClickToEdit(props: {
         });
       },
       onChange: ({ file }) => {
+        setAwaitsSecondClick(false);
         propsRef.current.onChange(file.contents);
       },
       onBlur: () => {
@@ -347,6 +381,7 @@ export function useDiffClickToEdit(props: {
   );
   const onPointerDownCapture = useCallback(
     (event: ReactPointerEvent<HTMLElement>): void => {
+      if (isInEditorText(event.nativeEvent)) setAwaitsSecondClick(false);
       if (
         propsRef.current.enabled &&
         event.button === 0 &&
@@ -361,6 +396,19 @@ export function useDiffClickToEdit(props: {
     [],
   );
 
+  // Tab brings the focus into the text without a caret, and keys need one.
+  const onFocusCapture = useCallback(
+    (event: ReactFocusEvent<HTMLElement>): void => {
+      if (!awaitsSecondClick || !isInEditorText(event.nativeEvent)) return;
+      setAwaitsSecondClick(false);
+      attachedEditorRef.current?.focus({
+        lineNumber: "first-visible",
+        preventScroll: true,
+      });
+    },
+    [awaitsSecondClick],
+  );
+
   return {
     fileOptions,
     diffOptions,
@@ -368,8 +416,10 @@ export function useDiffClickToEdit(props: {
     editorOptions,
     onKeyDownCapture,
     onPointerDownCapture,
+    onFocusCapture,
     cancelPendingActivation,
     activateEmptyOrigin,
     attached,
+    awaitsSecondClick,
   };
 }

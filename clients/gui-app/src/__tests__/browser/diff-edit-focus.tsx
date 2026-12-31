@@ -1,4 +1,6 @@
 import type { DiffEditorOptions } from "@/components/diff/use-diff-click-to-edit";
+import { indexedDbFileEditRecoveryJournal as journal } from "@/lib/workspace/file-edit-recovery-store";
+import { fileEditIdentityKey } from "@/lib/workspace/file-edit-runtime";
 import {
   useLayoutEffect,
   useMemo,
@@ -43,8 +45,10 @@ const untracked = params.has("untracked");
 const blankLineFixture = params.has("blank");
 const FILE_NAME = blankLineFixture ? "notes.txt" : "src/wrapped-lines.ts";
 const RUNNING_DIR = "/work/repo";
-const OLD_CONTENT = createFileContents(false);
-const NEW_CONTENT = createFileContents(true);
+const NEW_CONTENT = params.has("empty") ? "" : createFileContents(true);
+const OLD_CONTENT = params.has("insertion")
+  ? NEW_CONTENT.replace("const editedValue = 'new value';\n", "")
+  : createFileContents(false);
 const PATCH = createTwoFilesPatch(
   FILE_NAME,
   FILE_NAME,
@@ -73,7 +77,7 @@ const FILE: GitChangedFile = {
   status: untracked ? "untracked" : "modified",
   stage: untracked ? "untracked" : "unstaged",
   insertions: 1,
-  deletions: 1,
+  deletions: params.has("insertion") ? 0 : 1,
   isBinary: false,
   sizeBytes: NEW_CONTENT.length,
   stagedOid: "staged",
@@ -95,6 +99,50 @@ function createFileContents(changed: boolean): string {
     return `const value${lineNumber} = ${lineNumber};`;
   }).join("\n");
 }
+
+async function stageRecovery(draft: string | undefined) {
+  await journal.save(fileEditIdentityKey(identity), {
+    version: 2,
+    identity,
+    baselineRevision: await fileContentRevision(
+      params.has("insertion") ? OLD_CONTENT : NEW_CONTENT,
+    ),
+    contentRevision: 1,
+    draftContent:
+      draft ??
+      NEW_CONTENT.replace("value30", "restored30").replace(
+        "value50",
+        "restored50",
+      ),
+  });
+  document
+    .querySelector("#test-state")
+    ?.setAttribute("data-recovery-ready", "true");
+}
+
+if (params.has("recover")) {
+  // Hold the real journal read until the recovering render has committed.
+  const load = journal.load;
+  const gate = new Promise<void>((resolve) =>
+    window.addEventListener("read-recovery", () => resolve(), { once: true }),
+  );
+  Object.assign(journal, {
+    load: async (key: string) => {
+      await gate;
+      return load(key);
+    },
+  });
+}
+
+// Keep the recovery entry available until the test has read it back.
+const writeGate =
+  params.has("recover") && params.has("insertion")
+    ? new Promise<void>((resolve) =>
+        window.addEventListener("release-write", () => resolve(), {
+          once: true,
+        }),
+      )
+    : undefined;
 
 const harness = {
   version: 0,
@@ -141,6 +189,7 @@ const spine = new HostClient({
         return response;
       },
       "workspace.writeFile": async (params) => {
+        if (writeGate) await writeGate;
         const currentRevision = await fileContentRevision(
           harness.worktreeContent,
         );
@@ -226,7 +275,7 @@ function GitView({
       <FileDiffContent
         diff={DIFF}
         fileIdentity={null}
-        isEmptyFile={false}
+        isEmptyFile={FILE.sizeBytes === 0}
         mode={params.has("unified") ? "unified" : "split"}
         wordWrap
         backgrounds
@@ -348,6 +397,19 @@ export function DiffEditFocusFixture() {
           data-stale={editing.stale ? "true" : "false"}
           data-activation-error={editing.notice ?? ""}
         />
+        {params.has("recover") && (
+          <>
+            <GitDiffEditStatusContent editing={editing} appearance="pill" />
+            <button
+              id="recover"
+              onClick={(event) =>
+                void stageRecovery(event.currentTarget.dataset.draft)
+              }
+            >
+              Stage recovery
+            </button>
+          </>
+        )}
         <button
           id="rewrite"
           onClick={(event) => {
@@ -361,6 +423,9 @@ export function DiffEditFocusFixture() {
           }}
         >
           Rewrite file
+        </button>
+        <button id="keep-mine" onClick={editing.keepMine}>
+          Keep mine
         </button>
         <button id="use-disk" onClick={editing.useDisk}>
           Use disk
@@ -430,6 +495,7 @@ function FileEditorFixture() {
   const editing = session.state?.ownerSurfaceId === surfaceId;
   const content = session.state?.draftContent ?? initialText;
   const adapter = useDiffClickToEdit({
+    clickedText: null,
     surfaceId,
     active: editing,
     enabled: true,

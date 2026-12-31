@@ -75,6 +75,7 @@ function EmptyFileEditHarness({
     [],
   );
   const editAdapter = useDiffClickToEdit({
+    clickedText: null,
     surfaceId: SURFACE_ID,
     enabled: true,
     active: editing,

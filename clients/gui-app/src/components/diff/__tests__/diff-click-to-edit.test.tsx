@@ -41,6 +41,7 @@ describe("click-to-edit adapter", () => {
   it("only registers interactive line handlers when editing is available", () => {
     const { result } = renderHook(() =>
       useDiffClickToEdit({
+        clickedText: null,
         surfaceId: "read-only-surface",
         enabled: false,
         active: false,
@@ -275,6 +276,7 @@ describe("click-to-edit adapter", () => {
   it("follows a uniquely moved diff line when the file changes before attach", async () => {
     const { result } = renderHook(() =>
       useDiffClickToEdit({
+        clickedText: null,
         surfaceId: "shifted",
         enabled: true,
         active: true,
@@ -324,6 +326,7 @@ describe("click-to-edit adapter", () => {
     );
     const { result } = renderHook(() =>
       useDiffClickToEdit({
+        clickedText: null,
         surfaceId: "serial-attach-surface",
         enabled: true,
         active: true,
@@ -353,10 +356,44 @@ describe("click-to-edit adapter", () => {
     });
   });
 
+  it("waits for a second click when the editor opens with other text", async () => {
+    const { result } = renderHook(() =>
+      useDiffClickToEdit({
+        clickedText: "first\r\nclicked\r\n",
+        surfaceId: "recovered",
+        enabled: true,
+        active: true,
+        onActivate: () => Promise.resolve({ kind: "activated" }),
+        onActivationError: vi.fn(),
+        onChange: vi.fn(),
+        onBlur: vi.fn(),
+        onSaveShortcut: vi.fn(),
+      }),
+    );
+    const editor = new Editor("file-diff", {});
+    vi.spyOn(editor, "getText").mockReturnValue("added\nfirst\nclicked\n");
+    const focus = vi.spyOn(editor, "focus").mockImplementation(() => undefined);
+    act(() => {
+      result.current.fileOptions.onLineClick?.(fileLine(2));
+      result.current.editorOptions.onAttach?.(editor);
+    });
+    await act(async () => Promise.resolve());
+
+    expect(focus).not.toHaveBeenCalled();
+    expect(result.current.awaitsSecondClick).toBe(true);
+    act(() => {
+      result.current.editorOptions.onChange?.({
+        file: { name: "file.ts", contents: "typed" },
+      });
+    });
+    expect(result.current.awaitsSecondClick).toBe(false);
+  });
+
   it("does not let a late attach focus an inactive kept-alive surface", async () => {
     const { result, rerender } = renderHook(
       (active: boolean) =>
         useDiffClickToEdit({
+          clickedText: null,
           surfaceId: "late-attach-surface",
           enabled: true,
           active,
@@ -384,6 +421,7 @@ describe("click-to-edit adapter", () => {
   it("focuses automatic recovery at the first visible line without scrolling", async () => {
     const { result } = renderHook(() =>
       useDiffClickToEdit({
+        clickedText: null,
         surfaceId: "recovery-attach-surface",
         enabled: true,
         active: true,
@@ -677,6 +715,7 @@ describe("click-to-edit adapter", () => {
     );
     const { result } = renderHook(() =>
       useDiffClickToEdit({
+        clickedText: null,
         surfaceId: "surface-disabled",
         enabled: false,
         active: false,
@@ -699,6 +738,7 @@ describe("click-to-edit adapter", () => {
     const { result, rerender } = renderHook(
       (active: boolean) =>
         useDiffClickToEdit({
+          clickedText: null,
           surfaceId: "surface-attach",
           enabled: true,
           active,
@@ -729,6 +769,7 @@ describe("click-to-edit adapter", () => {
 
 function PointerHarness() {
   const adapter = useDiffClickToEdit({
+    clickedText: null,
     surfaceId: "pointer-surface",
     enabled: true,
     active: false,
@@ -748,6 +789,7 @@ function PointerHarness() {
 
 function KeyboardHarness(props: { readonly onFlush: () => void }) {
   const adapter = useDiffClickToEdit({
+    clickedText: null,
     surfaceId: "keyboard-surface",
     enabled: true,
     active: true,
@@ -775,6 +817,7 @@ function renderAdapter(
 ) {
   return renderHook(() =>
     useDiffClickToEdit({
+      clickedText: null,
       surfaceId: "surface-a",
       enabled: true,
       active: false,

@@ -44,6 +44,7 @@ function CacheKeyLifecycleHarness(): ReactNode {
   const [content, setContent] = useState("line one");
   const [editing, setEditing] = useState(false);
   const editAdapter = useDiffClickToEdit({
+    clickedText: null,
     surfaceId: SURFACE_ID,
     enabled: true,
     active: editing,

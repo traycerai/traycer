@@ -48,6 +48,7 @@ const SURFACE_ID = "readonly-reactivation-regression-surface";
 
 function ReadOnlyFileHarness(props: { readonly content: string }): ReactNode {
   const editAdapter = useDiffClickToEdit({
+    clickedText: null,
     surfaceId: SURFACE_ID,
     enabled: false,
     active: false,

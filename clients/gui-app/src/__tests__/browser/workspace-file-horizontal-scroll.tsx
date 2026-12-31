@@ -21,6 +21,7 @@ function noop(): void {}
 export function WorkspaceFileHorizontalScrollFixture() {
   const [wordWrap, setWordWrap] = useState(false);
   const editAdapter = useDiffClickToEdit({
+    clickedText: null,
     surfaceId: "workspace-file-horizontal-scroll",
     enabled: false,
     active: false,

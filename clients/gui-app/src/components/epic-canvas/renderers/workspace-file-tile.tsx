@@ -670,6 +670,7 @@ function WorkspaceFileTileLive(props: {
     surfaceId: editSurfaceId,
     enabled: editEnabled,
     active: editing,
+    clickedText: null,
     onActivate: async (request) => {
       await request.editorReady;
       return editSession.activate(request, validatedContent ?? "");

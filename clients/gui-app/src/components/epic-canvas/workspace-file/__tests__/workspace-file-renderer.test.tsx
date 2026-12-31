@@ -637,6 +637,8 @@ function createEditAdapter(
     },
     onKeyDownCapture: vi.fn(),
     onPointerDownCapture: vi.fn(),
+    onFocusCapture: vi.fn(),
+    awaitsSecondClick: false,
     cancelPendingActivation: vi.fn(),
     activateEmptyOrigin: overrides?.activateEmptyOrigin ?? vi.fn(),
     attached: overrides?.attached ?? false,

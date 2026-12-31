@@ -82,22 +82,28 @@ interface EditSeed {
  * model that crashes the Diffs renderer (a "trailing context mismatch").
  * Seed from the fresh content instead in that case - the draft itself is
  * untouched in `editRuntime.store`, so `keepMine`/`useDisk` can still act on
- * it, and re-capturing whenever `conflicted` flips (not just when
- * `hydration` changes) picks the resolved draft back up afterward instead of
- * leaving the editor stuck showing the fresh content post-resolution.
+ * it, and re-capturing once it is resolved (not just when `hydration`
+ * changes) picks the draft back up afterward instead of leaving the editor
+ * stuck showing the fresh content post-resolution. A conflict that starts
+ * later keeps the seed: the draft is on screen and the person is typing in it.
+ *
+ * Not before `active`: activation claims ownership only after journal
+ * recovery, and an earlier snapshot can still hold the disk content. An
+ * editor seeded with that replaces the recovered draft on the next key.
  */
 function computeEditSeedCapture(
   hydration: GitDiffHydration | null,
   editRuntime: FileEditRuntime | null,
   editSeed: EditSeed | null,
+  active: boolean,
 ): EditSeed | null {
-  if (hydration === null || editRuntime === null) return null;
+  if (!active || hydration === null || editRuntime === null) return null;
   const state = editRuntime.store.getState();
   const conflicted = state.status === "conflict";
   if (
     editSeed !== null &&
     editSeed.hydration === hydration &&
-    editSeed.conflicted === conflicted
+    (!editSeed.conflicted || conflicted)
   ) {
     return null;
   }
@@ -432,6 +438,7 @@ export function useGitDiffEditing(
     surfaceId: args.surfaceId,
     enabled: canOfferEdit,
     active,
+    clickedText: hydration?.newFile.contents ?? null,
     onActivate: begin,
     onActivationError: () => {
       reportableErrorToast(
@@ -474,10 +481,11 @@ export function useGitDiffEditing(
     hydration,
     editRuntime,
     editSeed,
+    active,
   );
   if (capturedEditSeed !== null) setEditSeed(capturedEditSeed);
-  // A write conflict recaptures the seed. Replacing identical files would
-  // reattach the editor and steal focus from the conflict menu in another tile.
+  // Compare the text, not the seed: replacing identical files would reattach
+  // the editor and steal focus from the conflict menu in another tile.
   const seedContent =
     editSeed?.hydration === hydration ? editSeed.content : undefined;
   const editableFiles = useMemo<EditableDiffFiles | null>(() => {

@@ -74,6 +74,7 @@ export function FileDiffContent(props: FileDiffContentProps) {
         onScroll={props.onScroll}
         onKeyDownCapture={props.editAdapter?.onKeyDownCapture}
         onPointerDownCapture={props.editAdapter?.onPointerDownCapture}
+        onFocusCapture={props.editAdapter?.onFocusCapture}
         editorBoundary={editing}
         fileIdentity={props.fileIdentity}
         banner={
