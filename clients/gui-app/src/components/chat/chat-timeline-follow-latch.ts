@@ -800,8 +800,8 @@ interface ReaderEndTracking {
 // is still settling an earlier touch.
 interface SpaceGlide {
   readonly top: number;
-  readonly width: number;
-  readonly height: number;
+  /** Only a landing in this viewport can still grant follow. */
+  viewport: { readonly width: number; readonly height: number } | null;
   reported: boolean;
 }
 
@@ -819,8 +819,7 @@ function spaceGlideFor(
     return null;
   return {
     top: geometry.scrollTop,
-    width: node.clientWidth,
-    height: geometry.clientHeight,
+    viewport: { width: node.clientWidth, height: geometry.clientHeight },
     reported: false,
   };
 }
@@ -3106,14 +3105,20 @@ export function useChatTimelineFollowLatch(
   const readerEndCandidateRef = useRef<ReaderEndCandidate | null>(null);
   const shortReaderGestureRef = useRef<number | null>(null);
   const spaceGlideRef = useRef<SpaceGlide | null>(null);
-  const retireSmoothStep = useCallback(() => {
-    if (!spaceGlideRef.current) return;
-    spaceGlideRef.current = null;
-    const candidate = readerEndCandidateRef.current;
-    if (!candidate || candidate.reached) return;
-    shortReaderGestureRef.current = candidate.readerGestureGeneration;
+  // Layout and navigation can invalidate Space's destination before
+  // anything replaces the native animation. Keep it interruptible.
+  const discardSpaceArrival = useCallback(() => {
+    const glide = spaceGlideRef.current;
+    if (!glide) return;
+    glide.viewport = null;
+    if (readerEndCandidateRef.current?.reached) return;
+    shortReaderGestureRef.current = readerGestureGenerationRef.current;
     readerEndCandidateRef.current = null;
   }, []);
+  const retireSmoothStep = useCallback(() => {
+    discardSpaceArrival();
+    spaceGlideRef.current = null;
+  }, [discardSpaceArrival]);
   // From a touch lift until the next reader input or owned navigation: the
   // momentum after the lift is the reader's own motion, with no touch event
   // to say where it is heading.
@@ -3511,6 +3516,10 @@ export function useChatTimelineFollowLatch(
         retireReaderAnchorForMove(move.source === "answer" ? "answer" : "move");
         return;
       }
+      // Once Space has lost its destination, an actual scrollTo replaces
+      // the remaining animation. A range change alone need not stop it.
+      if (move.cause === "offset" && spaceGlideRef.current?.viewport === null)
+        spaceGlideRef.current = null;
       const travel = readerAnchorTravelRef.current;
       if (travel?.kind === "gesture" && travel.accountedTop !== null) {
         if (geometry !== null && isChatTimelineGeometryMeasurable(geometry)) {
@@ -3982,19 +3991,25 @@ export function useChatTimelineFollowLatch(
 
   // Chrome can resume the animation after a wheel or a drag. A scroll
   // key replaces it with its own write, including a second Space.
-  const stopSpaceGlide = useCallback(
-    (intent: ChatTimelineReaderGestureIntent | null) => {
-      if (
-        !spaceGlideRef.current ||
-        intent?.stepPx !== undefined ||
-        intent?.freezeInFlightScroll === false
-      )
-        return;
-      const node = listRef.current?.getScrollableNode();
-      retireSmoothStep();
-      if (node) node.scrollTo({ top: node.scrollTop, behavior: "instant" });
+  const stopSpaceGlide = useCallback(() => {
+    if (!spaceGlideRef.current) return;
+    const node = listRef.current?.getScrollableNode();
+    retireSmoothStep();
+    if (node) node.scrollTo({ top: node.scrollTop, behavior: "instant" });
+  }, [listRef, retireSmoothStep]);
+
+  const updateSpaceGlide = useCallback(
+    (
+      intent: ChatTimelineReaderGestureIntent,
+      node: HTMLElement | undefined,
+      geometry: ChatTimelineScrollGeometry | null,
+    ): void => {
+      // Programmatic navigation announces its intent before it writes.
+      if (!intent.freezeInFlightScroll) return;
+      if (intent.stepPx === undefined) stopSpaceGlide();
+      else spaceGlideRef.current = spaceGlideFor(intent, node, geometry);
     },
-    [listRef, retireSmoothStep],
+    [stopSpaceGlide],
   );
 
   const noteReaderInput = useCallback(
@@ -4004,10 +4019,9 @@ export function useChatTimelineFollowLatch(
       stepPx: number | undefined,
     ): void => {
       if (intent.keyEndScrollTop !== undefined && concealedRef.current) return;
-      stopSpaceGlide(intent);
       const node = listRef.current?.getScrollableNode();
       const geometry = readerInputGeometry(node, intent.keyEndScrollTop);
-      spaceGlideRef.current = spaceGlideFor(intent, node, geometry);
+      updateSpaceGlide(intent, node, geometry);
       // Space starts at the live offset. The last scroll report can still
       // belong to an earlier gesture, including a tap waiting to settle.
       const accountedBeforeInput = intent.smooth
@@ -4114,7 +4128,7 @@ export function useChatTimelineFollowLatch(
       listRef,
       retireEndWrites,
       startReaderAnchorTravel,
-      stopSpaceGlide,
+      updateSpaceGlide,
       prepareReaderAnchorForIntent,
       supersedePendingEndCorrection,
     ],
@@ -4583,17 +4597,17 @@ export function useChatTimelineFollowLatch(
     const node = listRef.current?.getScrollableNode();
     if (!node) return;
     // Explicit go-live supersedes any pending reader/free-navigation arm.
-    retireSmoothStep();
+    discardSpaceArrival();
     readerAnchorTravelRef.current = null;
     armedReaderDepartureRef.current = null;
     readerMomentumEndRef.current = null;
     ownsFreeNavigationRef.current = false;
     ownedFreeNavigationTargetEndRef.current = null;
     if (grantFollow("owned-end-navigation")) createActiveCorrection();
-  }, [createActiveCorrection, grantFollow, listRef, retireSmoothStep]);
+  }, [createActiveCorrection, discardSpaceArrival, grantFollow, listRef]);
 
   const beginOwnedFreeNavigation = useCallback((): void => {
-    spaceGlideRef.current = null;
+    discardSpaceArrival();
     // The navigation owns the view from here: the reader's anchor goes before
     // its first write, and a new one is taken where it lands.
     readerAnchorTravelRef.current = null;
@@ -4604,7 +4618,7 @@ export function useChatTimelineFollowLatch(
     armedReaderDepartureRef.current = { source: "owned-navigation" };
     ownedFreeNavigationTargetEndRef.current = null;
     ownsFreeNavigationRef.current = true;
-  }, [cancelActiveCorrection, retireReaderAnchorForMove]);
+  }, [cancelActiveCorrection, discardSpaceArrival, retireReaderAnchorForMove]);
 
   const noteOwnedFreeNavigationTargetEnd = useCallback(
     (targetEnd: number | null): void => {
@@ -5452,15 +5466,14 @@ export function useChatTimelineFollowLatch(
       const expected = expectedScrollTopRef.current;
       const departure = readerDepartureScrollTopRef.current;
       const candidate = readerEndCandidateRef.current;
-      const glide = spaceGlideRef.current;
+      const viewport = spaceGlideRef.current?.viewport;
+      if (viewport === null) return false;
       if (
-        glide &&
-        (glide.height !== geometry.clientHeight ||
-          glide.width !== listRef.current?.getScrollableNode().clientWidth)
+        viewport &&
+        (viewport.height !== geometry.clientHeight ||
+          viewport.width !== listRef.current?.getScrollableNode().clientWidth)
       ) {
-        // Chrome can continue the old animation across a resize and
-        // override the next wheel after its record is gone.
-        stopSpaceGlide(null);
+        discardSpaceArrival();
         return false;
       }
       return (
@@ -5482,7 +5495,7 @@ export function useChatTimelineFollowLatch(
           }) === "met")
       );
     },
-    [listRef, stopSpaceGlide],
+    [discardSpaceArrival, listRef],
   );
 
   const retireShortReaderCandidate = useCallback(
@@ -6383,14 +6396,13 @@ export function useChatTimelineFollowLatch(
     // scroll report says so.
     let nestedTakesTouch: boolean | null = null;
     const handleTouchStart = (event: TouchEvent): void => {
-      stopSpaceGlide(null);
+      stopSpaceGlide();
       nestedTakesTouch = null;
       lastTouchClientYRef.current = event.touches.item(0)?.clientY ?? null;
       fingerDownRef.current = true;
       armContact();
     };
     const armContact = (): void => {
-      spaceGlideRef.current = null;
       touchAwayFloorRef.current = null;
       const liveNode = listRef.current?.getScrollableNode();
       const geometry = liveNode ? readScrollGeometry(liveNode) : null;
@@ -6607,7 +6619,7 @@ export function useChatTimelineFollowLatch(
     // The app is about to scroll an element into view for a detached reader
     // (`announceChatTimelineReveal`).
     const handleAppReveal = (): void => {
-      retireSmoothStep();
+      discardSpaceArrival();
       readerAnchorTravelRef.current = null;
       retireReaderAnchorForMove("move");
     };
@@ -6665,7 +6677,7 @@ export function useChatTimelineFollowLatch(
       // that comes anyway is the reader's, unannounced
       // (`noteUnannouncedDetachedMove`).
       if (!isInFullView(event.target, node)) {
-        retireSmoothStep();
+        discardSpaceArrival();
         retireReaderAnchorForMove("move");
       }
       onReaderContactRef.current?.();
@@ -6844,6 +6856,7 @@ export function useChatTimelineFollowLatch(
     scrollNode,
     cancelActiveCorrection,
     captureReaderAnchorIfFree,
+    discardSpaceArrival,
     finishReaderAnchorTravel,
     followEndIfPermitted,
     grantFollow,
@@ -6908,11 +6921,11 @@ export function useChatTimelineFollowLatch(
   );
 
   const noteRestoreIssued = useCallback((): void => {
-    spaceGlideRef.current = null;
+    discardSpaceArrival();
     readerEndCandidateRef.current = null;
     readerAnchorTravelRef.current = null;
     retireReaderAnchorForMove("move");
-  }, [retireReaderAnchorForMove]);
+  }, [discardSpaceArrival, retireReaderAnchorForMove]);
 
   // Taken where the restore landed even if its suppression has yet to lift:
   // the restore is done with the view.
@@ -6940,7 +6953,7 @@ export function useChatTimelineFollowLatch(
       if (concealedRef.current === concealed) return;
       concealedRef.current = concealed;
       if (concealed) {
-        spaceGlideRef.current = null;
+        discardSpaceArrival();
         forgetWheelEnds(wheelHistoryRef.current);
         readerAnchorTravelRef.current = null;
         readerEndCandidateRef.current = null;
@@ -6956,7 +6969,7 @@ export function useChatTimelineFollowLatch(
       expectedScrollTopRef.current = null;
       noteReaderAnchorActivity();
     },
-    [noteReaderAnchorActivity],
+    [discardSpaceArrival, noteReaderAnchorActivity],
   );
 
   return useMemo(

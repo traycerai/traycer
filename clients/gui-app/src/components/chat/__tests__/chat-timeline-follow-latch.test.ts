@@ -10183,9 +10183,7 @@ describe("useChatTimelineFollowLatch", () => {
           node.scrollTo = stop;
           shim.setGeometry(node, { clientHeight: 850 });
           mounted.latch().followEndIfPermitted();
-          expect(stop.mock.calls).toEqual([
-            [{ top: 650, behavior: "instant" }],
-          ]);
+          expect(stop).not.toHaveBeenCalled();
         }
         if (change === "stream") shim.setGeometry(node, { scrollHeight: 1600 });
         if (change === "page") {
@@ -10199,6 +10197,71 @@ describe("useChatTimelineFollowLatch", () => {
         fireNativeScroll(node);
         expect(mounted.onFollowIntentChange.mock.calls).toEqual(
           change === "land" || change === "page" ? [[true]] : [],
+        );
+      },
+    );
+
+    it.each([
+      "reveal",
+      "focus",
+      "navigate",
+      "go live",
+      "restore",
+      "hide",
+      "app write",
+      "owned write",
+      "settle",
+    ] as const)(
+      "a wheel can still stop Space after %s unless the scroll was replaced or settled",
+      (change) => {
+        const { node, latch } = startSpace();
+        const stop = vi.fn();
+        node.scrollTo = stop;
+        shim.setGeometry(node, { scrollTop: 650 });
+        fireNativeScroll(node);
+
+        if (change === "reveal") announceChatTimelineReveal(node);
+        if (change === "focus") {
+          const target = document.createElement("button");
+          node.append(target);
+          target.getBoundingClientRect = () => new DOMRect(0, 700, 20, 20);
+          window.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+          target.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+        }
+        if (change === "navigate" || change === "owned write") {
+          latch().noteReaderGesture({
+            direction: "indeterminate",
+            freezeInFlightScroll: false,
+            publishesReaderPosition: false,
+          });
+          latch().beginOwnedFreeNavigation();
+        }
+        if (change === "owned write")
+          fireAnnouncedListAdjust(node, { scrollTop: 700, scrollHeight: 1500 });
+        if (change === "go live") latch().beginOwnedEndNavigation();
+        if (change === "restore") latch().noteRestoreIssued();
+        if (change === "hide") {
+          latch().setConcealed(true);
+          latch().setConcealed(false);
+        }
+        if (change === "app write")
+          moveChatTimelineScroller(node, 700, () =>
+            shim.setGeometry(node, { scrollTop: 700 }),
+          );
+        if (change === "settle")
+          node.dispatchEvent(
+            new CustomEvent("legend-list-scroller-settled", {
+              detail: "scroll",
+            }),
+          );
+        expect(stop).not.toHaveBeenCalled();
+        node.dispatchEvent(new WheelEvent("wheel", { deltaY: -100 }));
+        expect(stop.mock.calls).toEqual(
+          change === "app write" ||
+            change === "owned write" ||
+            change === "settle"
+            ? []
+            : [[{ top: 650, behavior: "instant" }]],
         );
       },
     );

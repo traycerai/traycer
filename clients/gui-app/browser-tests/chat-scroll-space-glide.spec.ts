@@ -57,6 +57,22 @@ async function lift(cdp: CDPSession): Promise<void> {
   });
 }
 
+for (const [dimension, viewport, gap] of [
+  ["width", { width: 1000, height: 700 }, 0],
+  ["height", { width: 900, height: 600 }, 100],
+] as const) {
+  test(`a change in ${dimension} lets Space finish without resuming follow`, async ({
+    page,
+  }) => {
+    await startGlide(page, 510);
+    await page.setViewportSize(viewport);
+    const after = await settle(page, 12);
+    // Space keeps its original destination even when the end moves.
+    expect(after.fromEnd).toBe(gap);
+    expect(after.mode).toBe("free-scrolling");
+  });
+}
+
 for (const [delta, scenario] of [
   [-250, "ordinary"],
   [150, "ordinary"],
