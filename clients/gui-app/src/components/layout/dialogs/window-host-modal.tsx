@@ -1,4 +1,8 @@
 import { type ReactNode } from "react";
+import {
+  type ClientCompatibilityRequirement,
+  hostReleaseChannelAllowsRcRecovery,
+} from "@traycer/protocol/framework/index";
 import { isValidHostVersion } from "@traycer/protocol/host/version-order";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import {
@@ -605,11 +609,7 @@ function modalCopy(
   if (variant.kind === "update-client") {
     return {
       title: "Update Traycer to continue",
-      description: isWebApp()
-        ? "This computer needs a newer version of Traycer. Reload the page to get it."
-        : installUpdateDescription(
-            variant.requirement.observedClientAppVersion,
-          ),
+      description: clientUpdateDescription(variant.requirement),
       report: {
         title: "Traycer app update required",
         message:
@@ -678,13 +678,15 @@ function modalCopy(
   };
 }
 
-/**
- * Two bodies, split on whether the host could identify what this app is
- * running. Naming the observed version is what makes the instruction checkable
- * ("am I on 1.1.10?"); when the host could not read it, saying so is more
- * honest than a sentence with a blank in it.
- */
-function installUpdateDescription(observedVersion: string | null): string {
+function clientUpdateDescription(
+  requirement: ClientCompatibilityRequirement,
+): string {
+  if (isWebApp()) {
+    return hostReleaseChannelAllowsRcRecovery(requirement.hostReleaseChannel)
+      ? "This computer needs a newer preview of Traycer."
+      : "This computer needs a newer version of Traycer. Reload the page to get it.";
+  }
+  const observedVersion = requirement.observedClientAppVersion;
   return observedVersion === null
     ? "This Traycer installation is too old to identify a compatible generation. Install the latest Traycer app."
     : `This host needs a newer Traycer generation. You are running ${observedVersion}; install the latest version.`;

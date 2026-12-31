@@ -372,12 +372,15 @@ describe("<WindowHostModal /> update-client (epoch rejection)", () => {
   });
 
   it.each(["1.1.10", null])(
-    "tells a browser tab to reload, whatever version the host read (%s)",
+    "tells a browser tab to reload for a stable host, whatever version it read (%s)",
     (observedClientAppVersion) => {
       setWebApp(true);
       try {
         renderModalWithProviders(
-          updateClientProps({ observedClientAppVersion }),
+          updateClientProps({
+            hostReleaseChannel: "stable",
+            observedClientAppVersion,
+          }),
         );
         expect(
           screen.getByTestId("window-host-modal-description").textContent,
@@ -389,6 +392,18 @@ describe("<WindowHostModal /> update-client (epoch rejection)", () => {
       }
     },
   );
+
+  it("explains why the browser needs a preview for a candidate host", () => {
+    setWebApp(true);
+    try {
+      renderModalWithProviders(updateClientProps({}));
+      expect(
+        screen.getByTestId("window-host-modal-description").textContent,
+      ).toBe("This computer needs a newer preview of Traycer.");
+    } finally {
+      setWebApp(false);
+    }
+  });
 
   it("offers an app-update action and NEVER an Update host button", () => {
     renderModalWithProviders(updateClientProps({}));
