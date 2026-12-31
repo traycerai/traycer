@@ -197,6 +197,7 @@ async function startReturn(reportWrites: boolean) {
   };
   return {
     ...opened,
+    reconnect,
     service,
     publish,
     owner,

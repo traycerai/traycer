@@ -1333,26 +1333,28 @@ function heldForChat(hold: ReturnHold | null, chat: ChatServingKey) {
 // Only a tile that actually waited can observe the end of this hold.
 function useReturningRoute(
   chat: ChatServingKey,
-  waiting: boolean,
+  waiting: "recovery" | "directory" | null,
   peer: ChatPeerState,
   { liveOwner, continued }: { liveOwner: boolean; continued: boolean },
 ): ChatPeerState {
   const [held, setHeld] = useState<ReturnHold | null>(null);
   const current = heldForChat(held, chat);
+  if (waiting) {
+    // Keeping the editor through a directory gap does not start another
+    // recovery. Only a matching authority deadline can reset the marker.
+    if (!current || (current.continued && waiting === "recovery"))
+      setHeld({ chat, continued: false });
+    return peer === "offline" ? "connecting" : peer;
+  }
   // A refusal can take away the live owner in the very commit that
   // retires a continued reader. Its expired hold still owes the fallback.
   const ended =
-    current &&
-    !waiting &&
-    peer === "holding" &&
-    (liveOwner || current.continued);
-  if (waiting) {
-    if (!current || current.continued) setHeld({ chat, continued: false });
-  } else if (ended) {
+    current && peer === "holding" && (liveOwner || current.continued);
+  if (ended) {
     if (continued && !current.continued) setHeld({ chat, continued: true });
   } else if (held) setHeld(null);
   if (ended && !continued) return "offline";
-  return waiting && peer === "offline" ? "connecting" : peer;
+  return peer;
 }
 
 function sameChatOwner(
@@ -1425,9 +1427,10 @@ function useReturningChatOwner(
     useOwnerStreamVerdict(ownerSession, viewer, undefined) === "snapshot",
   );
   const binding = editorBinding(recovery, ownerPoolState, listed);
+  const wait = recovery.recovering ? "recovery" : "directory";
   const route = useReturningRoute(
     servingKey,
-    binding.keepOwner,
+    binding.keepOwner ? wait : null,
     recovery.fallback ? "offline" : ownerPoolState,
     { liveOwner, continued },
   );

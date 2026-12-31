@@ -2,9 +2,15 @@ import {
   installCutoff,
   openReturningChat,
   openWithoutWriteReport,
+  required,
 } from "./chat-return-cutoff-support";
 import { it, expect } from "vitest";
-import { chatHarness, CHAT_ARTIFACT, EPIC_ID } from "./chat-tile-test-support";
+import {
+  chatHarness,
+  CHAT_ARTIFACT,
+  EPIC_ID,
+  HOST_ID,
+} from "./chat-tile-test-support";
 import { act, screen, fireEvent } from "@testing-library/react";
 import { advanceLegendListTime } from "@/components/chat/__tests__/legend-list-test-environment";
 installCutoff();
@@ -32,6 +38,8 @@ it.each(["updating", "not-owner"] as const)(
         accessVerdict: { kind: "refused", code },
       }),
     );
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+    expect(chatHarness.sent).toHaveLength(0);
     await advanceLegendListTime(0);
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(chat.entry()?.demand).toBe(1);
@@ -56,7 +64,7 @@ it("cannot retain with no evidence the primary wrote to this endpoint", async ()
   chat.released();
 });
 
-it.each(["at expiry", "after retention"])(
+it.each(["at expiry", "after retention", "at the next expiry"])(
   "applies ordinary access on refusal and restoration %s",
   async (order) => {
     const chat = await openReturningChat();
@@ -79,9 +87,30 @@ it.each(["at expiry", "after retention"])(
         ...change,
         accessVerdict: { kind: "allowed" },
       });
-    if (order === "at expiry") {
+    if (order !== "after retention") {
+      let deadline = chat.deadline;
+      if (order === "at the next expiry") {
+        await chat.expire();
+        chat.check();
+        act(chat.lose);
+        await advanceLegendListTime(0);
+        deadline = required(
+          chat.authority
+            .snapshot()
+            .editorRecoveries?.find((item) => item.hostId === HOST_ID),
+        ).deadline;
+        expect(deadline).toBeGreaterThan(chat.deadline);
+        act(() => {
+          chat.time.mockReturnValue(deadline - 60000);
+          chat.authority.advance(30000);
+          chat.authority.connectComputer(HOST_ID);
+        });
+        act(chat.reconnect);
+        await chat.content("Recovered again", true);
+        chat.check();
+      }
       act(() => {
-        chat.time.mockReturnValue(chat.deadline);
+        chat.time.mockReturnValue(deadline);
         chat.authority.advance(60000);
         refuse();
       });
@@ -108,6 +137,18 @@ it.each(["at expiry", "after retention"])(
       expect(chat.entry()?.demand).toBe(1);
       expect(chatHarness.sent).toHaveLength(0);
     }
-    expect(chatHarness.streamCreations()).toBe(order === "at expiry" ? 1 : 2);
+    expect(chatHarness.streamCreations()).toBe(
+      order === "after retention" ? 2 : 1,
+    );
   },
 );
+
+it("an endpoint token without a primary write time cannot qualify", async () => {
+  const chat = await openReturningChat();
+  const send = required(chat.handle.primarySend);
+  expect(send.localEndpointToken).toBeDefined();
+  send.writtenAt = null;
+  await chat.content("Recovered", true);
+  await chat.expire();
+  chat.released();
+});

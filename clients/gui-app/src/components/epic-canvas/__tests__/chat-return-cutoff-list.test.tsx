@@ -20,7 +20,11 @@ import {
   getOpenEpicRegistry,
   handleHostIds,
 } from "@/lib/registries/epic-session-registry";
-import { installChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
+import {
+  installChatOpenExpectation,
+  discardUnplacedChatOpenExpectation,
+  readChatOpenExpectation,
+} from "@/lib/chats/chat-open-expectations";
 
 installCutoff();
 
@@ -104,5 +108,21 @@ it("rechecks the task's eviction when discovery recovers at a ready lease", asyn
     task.store.setState({ evictedChatIds: new Set([CHAT_ARTIFACT.id]) });
   });
   expect(isChatContinuingOnItsHost(key)).toBe(false);
+  chat.released();
+});
+
+it("retiring an expectation before render cannot restore the original reader", async () => {
+  const chat = await retainReader();
+  const key = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id, hostId: HOST_ID };
+  act(() => {
+    const filed = installChatOpenExpectation(
+      key,
+      { ownerUserId: "owner-1", publicId: null },
+      "chat",
+    );
+    expect(filed.kind).toBe("filed");
+    discardUnplacedChatOpenExpectation(filed, { kind: "not-placed" });
+    expect(readChatOpenExpectation(key)).toBeNull();
+  });
   chat.released();
 });

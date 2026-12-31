@@ -23,7 +23,7 @@ it.each([
     act(() => {
       switch (reason) {
         case "closed":
-          chat.owner.onConnectionStatus("closed", null, null, null);
+          store.setState({ connectionStatus: "closed" });
           break;
         case "stale":
           store.setState({ transcriptBaselineEpoch: old.connectionEpoch - 1 });
@@ -48,6 +48,7 @@ it.each([
           store.setState({
             connectionEpoch: old.connectionEpoch + 1,
             transcriptBaselineEpoch: old.connectionEpoch + 1,
+            accessVerdictEpoch: old.connectionEpoch + 1,
           });
           break;
       }

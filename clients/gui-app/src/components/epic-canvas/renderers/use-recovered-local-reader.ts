@@ -2,7 +2,10 @@ import { useLayoutEffect, useState } from "react";
 import type { ChatServingKey } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { doorStateRefusesForGood } from "@traycer-clients/shared/host-transport/host-door-state";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
-import { fleetConfirmsHostAbsent } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import {
+  fleetConfirmsHostAbsent,
+  fleetMembershipMatchesAccount,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -149,8 +152,7 @@ function observeReader(
       authority.attached &&
       authority.projectionScope === projectionScope &&
       authority.targetHostId === hostId &&
-      (membership?.accountId === undefined ||
-        membership.accountId === handle.userId) &&
+      fleetMembershipMatchesAccount(membership, handle.userId) &&
       !fleetConfirmsHostAbsent(membership, hostId) &&
       authority.leases.some(
         (l) => l.hostId === hostId && l.status === "ready",
