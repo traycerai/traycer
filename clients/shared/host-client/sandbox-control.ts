@@ -1208,28 +1208,34 @@ export async function patchSandboxViaHttp(
       kind: "network-error",
       detail: "The server did not confirm hiding the disk warning.",
     };
-  if (
-    request.accountContext !== undefined &&
-    !answersPayer(raw.body, request.accountContext)
-  )
-    return {
-      kind: "network-error",
-      detail: "The server did not confirm who pays for the sandbox.",
-    };
-  return { kind: "ok", settled: raw.status !== 202 };
+  const settled = raw.status !== 202;
+  if (request.accountContext === undefined) return { kind: "ok", settled };
+  const sandbox = rowPaidBy(raw.body, sandboxId, request.accountContext);
+  return sandbox === null
+    ? {
+        kind: "network-error",
+        detail: "The server did not confirm who pays for the sandbox.",
+      }
+    : { kind: "ok", settled, sandbox };
 }
 
 /**
- * Whether a patch's answered row names the account it asked for. A server
- * before the field ignores it, and its row says nothing about who pays.
+ * A patch's answered row, when it is the sandbox's and names the account asked
+ * to pay. A server before the field ignores it, and its row says nothing about
+ * who pays.
  */
-function answersPayer(body: unknown, account: AccountContext): boolean {
+function rowPaidBy(
+  body: unknown,
+  sandboxId: string,
+  account: AccountContext,
+): SandboxSummary | null {
   const parsed = sandboxLifecycleVerbResponseSchema.safeParse(body);
-  return (
-    parsed.success &&
-    parsed.data.sandbox.payerTeamId ===
-      (account.type === "TEAM" ? account.teamId : null)
-  );
+  if (!parsed.success) return null;
+  const { sandbox } = parsed.data;
+  const payerTeamId = account.type === "TEAM" ? account.teamId : null;
+  return sandbox.id === sandboxId && sandbox.payerTeamId === payerTeamId
+    ? sandbox
+    : null;
 }
 
 /**

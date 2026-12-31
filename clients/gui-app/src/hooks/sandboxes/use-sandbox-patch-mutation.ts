@@ -20,6 +20,7 @@ import {
   sandboxQueryKeys,
 } from "@/lib/query-keys";
 import { useRunnerHost } from "@/providers/use-runner-host";
+import { recordSandboxRowAnswer } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useAccountFencedMutation } from "@/hooks/sandboxes/use-account-fenced-mutation";
 import {
   sandboxFailureMessage,
@@ -94,8 +95,21 @@ export function useSandboxPatch(
           if (binding === null) {
             throw new Error("Sign in to change this sandbox.");
           }
-          const result = await binding.auth.patchSandbox(sandboxId, request);
-          if (result.kind === "ok") return "saved";
+          const { auth } = binding;
+          const startedBy = signedInUserId();
+          const result = await auth.patchSandbox(sandboxId, request);
+          if (result.kind === "ok") {
+            // The list read that follows can fail, and nothing else says who
+            // pays now.
+            if (result.sandbox !== undefined)
+              await recordSandboxRowAnswer(
+                queryClient,
+                sandboxQueryKeys.list(auth, startedBy),
+                result.sandbox,
+                () => signedInUserId() === startedBy,
+              );
+            return "saved";
+          }
           // A payer change is also refused this way to whoever is not the
           // owner, and the server says so.
           if (
