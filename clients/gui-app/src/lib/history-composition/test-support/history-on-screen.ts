@@ -117,6 +117,17 @@ function computerHistoryServer(initial: Reply): Promise<HistoryServer> {
   });
 }
 
+/** {@link historyServer}, for a person with no computer at all. */
+function historyServerWithoutComputer(initial: Reply): Promise<HistoryServer> {
+  return servedHistory(initial, {
+    hostId: POOL_HOST_ID,
+    localHostId: null,
+    answeringHostIds: [POOL_HOST_ID],
+    listTasksMinor: 11,
+    queryClient: unretryingQueryClient(),
+  });
+}
+
 async function servedHistory(
   initial: Reply,
   serving: Serving,
@@ -162,7 +173,9 @@ async function servedHistory(
       "epic.localHistory.read": { major: 1, minor: 1 },
     });
   await mountServingPeer(
-    { kind: "computer", hostId: serving.hostId },
+    serving.hostId === POOL_HOST_ID
+      ? { kind: "pool" }
+      : { kind: "computer", hostId: serving.hostId },
     [],
     serving.localHostId,
   );
@@ -253,6 +266,7 @@ export {
   historyServer,
   historyServerWithFacetOmission,
   historyServerWithAppRetries,
+  historyServerWithoutComputer,
   heldReply,
   onePage,
   row,
