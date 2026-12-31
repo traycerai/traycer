@@ -343,6 +343,9 @@ export function useFirstMessageDefaultProfileId(
   readonly refetchScopedProvider:
     | ((options: RefetchOptions) => Promise<unknown>)
     | null;
+  /** For the delivery's timing: which list answered, and the scoped read. */
+  readonly accountSource: "scoped" | "full";
+  readonly scopedFetching: boolean;
 } {
   // A failed handoff can stay mounted after the account deadline. Stop
   // refetching on provider invalidations once this message has timed out.
@@ -376,5 +379,7 @@ export function useFirstMessageDefaultProfileId(
     decision: disabled ? "waiting" : account.decision,
     waiting,
     refetchScopedProvider: waiting && scoped.isEnabled ? scoped.refetch : null,
+    accountSource: provider === undefined ? "full" : "scoped",
+    scopedFetching: scoped.isFetching,
   };
 }

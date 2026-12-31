@@ -16,6 +16,8 @@ import {
   ownsPendingSandboxSend,
 } from "@/lib/sandboxes/pending-sandbox-send-ownership";
 import {
+  watchSandboxReceipt,
+  type SandboxReceiptWatch,
   finishSandboxDelivery,
   markSandboxDelivery,
 } from "@/lib/sandboxes/sandbox-delivery-timing";
@@ -131,8 +133,9 @@ export async function runPendingDispatch(
       return;
     }
     let handoffFailed = false;
+    const ticks = watchSandboxReceipt(send.id);
     try {
-      execution.register();
+      ticks.register(() => execution.register());
     } catch {
       handoffFailed = true;
     }
@@ -141,6 +144,7 @@ export async function runPendingDispatch(
       const recorded = usePendingSandboxSendStore
         .getState()
         .markDelivered(send.id, dispatch.delivery);
+      ticks.end();
       if (!recorded) {
         finishSandboxDelivery(send.id, "unrecorded");
         return;
@@ -667,8 +671,9 @@ async function recordMarkedCreateReceipt(
 ): Promise<void> {
   const { send, dispatch, execution, latch } = run;
   let handoffFailed = false;
+  const ticks = watchSandboxReceipt(send.id);
   try {
-    execution.register();
+    ticks.register(() => execution.register());
   } catch {
     handoffFailed = true;
   }
@@ -678,7 +683,9 @@ async function recordMarkedCreateReceipt(
       send,
       dispatch,
       execution.recordCurrent,
+      ticks,
     );
+    ticks.end();
     if (recorded !== "recorded") {
       finishSandboxDelivery(send.id, "unrecorded");
       await recordUnsavedMarkedReceipt(run, response, recorded);
@@ -713,6 +720,7 @@ async function recordMarkedCreateReceipt(
     useStagedSandboxStore.getState().clear(pendingSendSurfaceKey(send.id));
     execution.finish(response);
   } finally {
+    ticks.end();
     if (handoffFailed)
       appLogger.errorWithFields(
         "[pending-send] chat handoff publication failed",
@@ -749,9 +757,13 @@ function recordMarkedReceiptWhenServed(
   send: PendingSandboxSend,
   dispatch: PendingSandboxSendDispatch,
   recordCurrent: () => boolean,
+  ticks: SandboxReceiptWatch,
 ): Promise<"recorded" | "held" | "uncertain"> {
   return askWhileReceiptHeld(
-    () => Promise.resolve(recordMarkedReceipt(send, dispatch, recordCurrent)),
+    () =>
+      Promise.resolve(
+        recordMarkedReceipt(send, dispatch, recordCurrent, ticks),
+      ),
     () => true,
   );
 }
@@ -760,6 +772,7 @@ function recordMarkedReceipt(
   send: PendingSandboxSend,
   dispatch: PendingSandboxSendDispatch,
   recordCurrent: () => boolean,
+  ticks: SandboxReceiptWatch,
 ): "recorded" | "held" | "uncertain" {
   const accepted = usePendingSandboxSendStore.getState().sends[send.id];
   const proof = sameDispatch(accepted, dispatch)
@@ -767,7 +780,7 @@ function recordMarkedReceipt(
     : null;
   if (proof === null) return "held";
   try {
-    return proof.receipt();
+    return ticks.ipc(() => proof.receipt());
   } finally {
     proof.release();
   }

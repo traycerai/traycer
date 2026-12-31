@@ -9,7 +9,10 @@ import {
   deliverStartPageOpening,
   markStartPageSending,
 } from "@/lib/sandboxes/start-page-opening";
-import { markSandboxCreate } from "@/lib/sandboxes/sandbox-delivery-timing";
+import {
+  markSandboxCreate,
+  watchSandboxFlush,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
 import {
   applyAccountWrite,
   accountWriteLifetimeCurrent,
@@ -3848,7 +3851,12 @@ export function useLandingComposerActions(
             )
               return;
             step = "flush";
-            await flushLandingDraftProjection();
+            const flushed = watchSandboxFlush(handed.sendId);
+            try {
+              await flushLandingDraftProjection();
+            } finally {
+              flushed();
+            }
             markSandboxCreate(handed.sendId, "draftFlushed");
             step = "remove-source";
             // Grant-time hydration may replace equivalent stage objects while

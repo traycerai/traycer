@@ -86,12 +86,16 @@ export function registerPerWindowStateIpc(bridge: RunnerIpcBridge): void {
       }
       const release = suppressEcho(windowId, source === "projection");
       try {
-        return await answerUnwritten(
+        const startedAt = performance.now();
+        const answer = await answerUnwritten(
           bridge.perWindowState.update(
             windowId,
             parsePerWindowStatePatch(patch),
           ),
         );
+        return typeof answer !== "object" || "unwritten" in answer
+          ? answer
+          : { ...answer, writeMs: Math.round(performance.now() - startedAt) };
       } finally {
         release();
       }

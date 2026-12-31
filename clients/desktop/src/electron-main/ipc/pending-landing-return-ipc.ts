@@ -1,3 +1,4 @@
+import { log } from "../app/logger";
 import {
   pendingLandingConfirmExistingSchema,
   pendingLandingReturnPrepareSchema,
@@ -193,13 +194,22 @@ export function registerPendingLandingReturnIpc(
             windowId,
             request.data,
           );
-        case "record-driver-receipt":
-          return returns.recordDriverReceipt(
+        case "record-driver-receipt": {
+          const startedAt = performance.now();
+          const recorded = returns.recordDriverReceipt(
             event.sender,
             frame,
             windowId,
             request.data,
           );
+          // The write's time on main's side of the renderer's blocking call.
+          log.info("[sandbox-delivery] receipt write", {
+            pendingId: request.data.pendingId,
+            receiptWriteMs: Math.round(performance.now() - startedAt),
+            recorded,
+          });
+          return recorded;
+        }
         case "observe-driver":
           return returns.observeDriver(
             event.sender,

@@ -100,11 +100,13 @@ import { installNewTaskHostReader } from "@/lib/composer/new-task-host-reader";
 import { installOpenSelection } from "@/lib/perf/open-selection";
 import { startMainThreadBlockProbe } from "@/lib/perf/main-thread-block-probe";
 import { markStartupFirstPaint } from "@/lib/perf/startup-marks";
+import { installRemoteDialMarks } from "@/lib/perf/remote-connect-marks";
 import { appLogger, describeLogError } from "@/lib/logger";
 
 // Surface renderer main-thread stalls (Long Tasks) so slow-feeling RPCs caused
 // by a busy main thread are visible directly. Gated to dev / opt-in.
 startMainThreadBlockProbe();
+installRemoteDialMarks();
 markStartupFirstPaint();
 installNewTaskHostReader(readNewTaskHost);
 import { QueryClientProvider } from "@tanstack/react-query";

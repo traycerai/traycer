@@ -5344,7 +5344,7 @@ exit 1
 
     windowA.sentMessages.length = 0;
     windowB.sentMessages.length = 0;
-    await updateHandler(sender(101), {
+    const acknowledged = await updateHandler(sender(101), {
       epicTabs: [{ id: "tab-a", epicId: "epic-a", name: "Alpha" }],
       activeTabId: "tab-a",
       canvasByTabId: { "tab-a": { layout: "left" } },
@@ -5358,6 +5358,9 @@ exit 1
       ],
       activeLandingDraftId: "draft-a",
     });
+
+    // Main's own time for the write rides its acknowledgement.
+    expect(acknowledged).toMatchObject({ writeMs: expect.any(Number) });
 
     const snapshot = {
       revision: 1,

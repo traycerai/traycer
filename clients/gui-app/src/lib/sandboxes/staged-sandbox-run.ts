@@ -84,6 +84,7 @@ import {
   type RowTrigger,
 } from "./new-sandbox-start";
 import { refreshDirectoryPaced } from "@/lib/host/paced-directory-refresh";
+import { askListing } from "@/lib/perf/remote-connect-marks";
 import { dialableHostEndpoint } from "@/lib/host/transport-key";
 import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
 import {
@@ -1954,10 +1955,14 @@ async function settleRow(
 
 function settleRegistration(input: SandboxSettlement) {
   const { started, deps } = input;
-  const refreshed = refreshDirectoryPaced(deps.directory, deps.now());
+  const refreshed = askListing("registration", () =>
+    refreshDirectoryPaced(deps.directory, deps.now()),
+  );
   const initialEntry = deps.directory.findById(started.hostId);
   if (dialableHostEndpoint(initialEntry) === null) {
-    started.newSend?.needsListing(deps.directory, refreshed, "registration");
+    askListing("registration", () =>
+      started.newSend?.needsListing(deps.directory, refreshed, "registration"),
+    );
     return "host" as const;
   }
   return settleSettings(input, initialEntry);
@@ -2180,8 +2185,12 @@ function driveBeforeAdmission(
   // it is admitted, and only a newer listing lifts that. Nothing else asks
   // for one before the directory's own slow poll.
   if (setup.setupFor(row.hostId)?.proof === null) {
-    const refreshed = refreshDirectoryPaced(deps.directory, deps.now());
-    newSend?.needsListing(deps.directory, refreshed, "proof");
+    const refreshed = askListing("stamp", () =>
+      refreshDirectoryPaced(deps.directory, deps.now()),
+    );
+    askListing("stamp", () =>
+      newSend?.needsListing(deps.directory, refreshed, "proof"),
+    );
     return;
   }
   // A ready answer can predate the latest outage boundary. Even a new

@@ -1774,6 +1774,8 @@ const deliveredLineSchema = z.strictObject({
   agentMs: z.number().nonnegative(),
   executableMs: z.number().nonnegative(),
   accountWaitStartMs: z.number().nonnegative().optional(),
+  accountReleasedBy: z.enum(["scoped", "full", "changed-event", "early"]),
+  accountQueryStartMs: z.number().optional(),
   agentRelease: z.enum(["expiry", "account-positive", "executable", "other"]),
   hintAttempts: z.union([z.literal(0), z.literal(1), z.literal(2)]),
   hint1Ms: z.number().nonnegative().optional(),

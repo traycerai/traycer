@@ -1,3 +1,4 @@
+import { noteProjectionWrite } from "@/lib/sandboxes/sandbox-delivery-timing";
 import type {
   LandingSiblingSave,
   DesktopPerWindowStatePatch,
@@ -77,6 +78,16 @@ type ProjectedValue =
  * main to write again instead. Recovery confirmations are idempotent and
  * release attachment custody, so a failed response keeps them owed.
  */
+/** An older shell's acknowledgement carries no write time. */
+function mainWriteMs(acknowledgement: unknown): number | null {
+  return typeof acknowledgement === "object" &&
+    acknowledgement !== null &&
+    "writeMs" in acknowledgement &&
+    typeof acknowledgement.writeMs === "number"
+    ? acknowledgement.writeMs
+    : null;
+}
+
 export function createDesktopPerWindowProjectionBridge(
   target: DesktopPerWindowProjectionTarget,
 ): DesktopPerWindowProjectionBridge & {
@@ -152,13 +163,20 @@ export function createDesktopPerWindowProjectionBridge(
     const confirmations = patch.landingDraftEdits?.filter(
       ({ kind }) => kind === "confirm-recovery",
     );
+    const enqueuedAt = performance.now();
     const update =
       target.project === undefined
         ? target.update(patch)
         : target.project(patch);
+    const issuedAt = performance.now();
     const attempt = update.then((acknowledgement) => {
       if (!acknowledgement)
         throw new Error("main did not apply the projection");
+      noteProjectionWrite({
+        enqueueMs: Math.round(issuedAt - enqueuedAt),
+        ipcMs: Math.round(performance.now() - issuedAt),
+        writeMs: mainWriteMs(acknowledgement),
+      });
       if (
         typeof acknowledgement === "object" &&
         "landingRejected" in acknowledgement &&

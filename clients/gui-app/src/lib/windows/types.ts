@@ -88,6 +88,8 @@ export interface DesktopPerWindowStateUpdateAcknowledgement {
   readonly capabilities: DesktopPerWindowStateCapabilities;
   readonly revision: number;
   readonly landingRejected?: true;
+  /** How long main took over the write, for the Send's flush timing. */
+  readonly writeMs?: number;
 }
 
 export interface DesktopPerWindowLandingDraft {

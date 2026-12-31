@@ -65,6 +65,7 @@ import {
   type RemoteSessionIdentity,
 } from "./active-remote-sessions";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../host-client/host-connection-reconnect-engine";
+import { noteRemoteDial } from "@traycer/protocol/host-transport/remote/dial-timing";
 import type { PoolHostDirectoryEntry } from "../../host-client/host-directory";
 import { poolSessionPresence } from "./pool-session-presence";
 import type { RemoteDialInterest } from "./remote-dial-demand";
@@ -446,7 +447,7 @@ export function createRemoteHostTransport<
               canProvideBearer(source)
             );
           };
-          const send = (bearer: string): Promise<RelayPassMintOutcome> =>
+          const post = (bearer: string): Promise<RelayPassMintOutcome> =>
             options.mintSignal === undefined
               ? mintRelayPassWithHostTokenViaHttp(
                   options.authnBaseUrl,
@@ -459,6 +460,13 @@ export function createRemoteHostTransport<
                   bearer,
                   options.mintSignal,
                 );
+          const send = (bearer: string): Promise<RelayPassMintOutcome> => {
+            noteRemoteDial(options.hostId, "grant-post");
+            return post(bearer).then((answer) => {
+              noteRemoteDial(options.hostId, "grant-answer");
+              return answer;
+            });
+          };
           const outcome = await (options.sendGrant === undefined
             ? send(token)
             : options.sendGrant(
@@ -500,6 +508,7 @@ export function createRemoteHostTransport<
               ) === null,
           });
           created.notifyBearerRotated();
+          noteRemoteDial(options.hostId, "adopt");
           const adoption =
             options.mintSignal === undefined
               ? options.hostTokens.adopt(
@@ -518,6 +527,7 @@ export function createRemoteHostTransport<
                   options.mintSignal,
                 );
           await adoption?.catch(() => undefined);
+          noteRemoteDial(options.hostId, "adopted");
           if (!current()) return null;
           // A save that settles with no announce for this host is pushed here,
           // as an announce is: the push at the mint may have carried a sign-in

@@ -1,3 +1,4 @@
+import { noteProvidersChangedForTiming } from "@/lib/sandboxes/sandbox-delivery-timing";
 import { useEffect, type ReactNode } from "react";
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { ProvidersChangedStreamClient } from "@traycer-clients/shared/host-transport/providers-changed-stream-client";
@@ -73,6 +74,7 @@ function ProvidersChangedSubscription(): ReactNode {
     if (wsStreamClient === null || hostId === null || unsupported) {
       return;
     }
+    const computer = hostId;
     const hostConnection = acquireHostConnection(hostId);
     const streamClient = wsStreamClient;
     let disposed = false;
@@ -114,6 +116,7 @@ function ProvidersChangedSubscription(): ReactNode {
         onChanged: (providerId) => {
           if (currentClient !== client) return;
           reopenScheduler.resetBackoff();
+          noteProvidersChangedForTiming(computer);
           refreshProviderQueries(providerId);
         },
         onConnectionStatus: (status, reason) => {

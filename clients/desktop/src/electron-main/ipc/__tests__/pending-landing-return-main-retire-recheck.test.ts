@@ -1,3 +1,4 @@
+import { log } from "../../app/logger";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -1019,7 +1020,17 @@ describe("an accepted create's receipt while another window saves", () => {
         const saving = save === "running" ? w.store.flush() : null;
         expect(w.store.durableWindowSnapshots()).toBeNull();
         const token = driverToken(w.prepareDriver());
+        const written = vi.spyOn(log, "info");
         expect(w.recordReceipt(token)).toBe("recorded");
+        expect(written).toHaveBeenCalledWith(
+          "[sandbox-delivery] receipt write",
+          {
+            pendingId: PENDING_ID,
+            receiptWriteMs: expect.any(Number),
+            recorded: "recorded",
+          },
+        );
+        written.mockRestore();
         expect(JSON.parse(w.served(pendingKey) ?? "null")).toEqual({
           ...claimed,
           dispatch: null,

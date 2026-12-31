@@ -367,6 +367,9 @@ describe("the one wait a message has", () => {
       });
       const timing = z
         .object({
+          // A list read this delivery watched start released the account.
+          accountReleasedBy: z.enum(["full", "scoped"]),
+          accountQueryStartMs: z.number(),
           executableMs: z.number().nonnegative(),
           accountWaitStartMs: z.number().nonnegative(),
           agentMs: z.number().nonnegative(),
