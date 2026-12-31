@@ -58,3 +58,21 @@ The three-row case exposes a separate regression on the branch in `patches/@lege
 The owned pass skips the clamp. The full −890 displacement reaches `requestAdjust` and advances both records past zero. The report corrects the model alone. The command is still live, but the 1 px arrival test fails. The bottom 110 px remain out of view through completion. A single synchronous shrink without the pending frame followed growth on both versions. Main also failed some different orders, including immediate growth before a native report. None of its 20 cases produced a negative command target.
 
 The first short-chat experiment allowed growth after two frames. In some runs the collapse had yet to happen. This limits what the 26 trials per revision establish. The two forced content cases on the branch did reach zero with the original target at −624. The chat wrote 460 then 476 and painted the correct end despite that record. All 26 on each revision finished aligned. The separate zero-range control checks the physical maximum before growth.
+
+## Repeat after verifying zero range
+
+In `zero.spec.ts` I repeated the frame and plain-layout cases three times each for growth following the native report and three times each for growth after one more frame. All 12 on each revision received a native zero report before growth with the original command still active. **Main reached 110 in 12/12. The branch stayed at 0 in 12/12.** The branch recorded −90 every time. In a further six content-commit trials, main reached 110 and the branch stayed at 0. The branch command had finished before those six growths, so I exclude them from the held-command result.
+
+All 26 short chats on each side reached zero physical range before regrowth. Ten send and ten stream trials per side used ordinary browser delivery with controlled heights. At zero range an instant command was observable in 5/20 on main and 3/20 on the branch. None also held the structural lock. All followed the new content on the first paint.
+
+Forcing a key change, instant command and deferred resize reached the new path in 6/6 on the branch. Four recorded −23 and two recorded −624. The original command was still active at regrowth in five of six. The chat had the final 476 px offset and its usual 16 px footer on the first paint after growth in all six. On main two of six lost the footer for one paint, returning in 4 and 6 ms. All ended aligned. The negative record is reachable with intervention in the real timeline. I did not reproduce the bare list's lasting loss in chat.
+
+## Content release and lock expiry
+
+The changed code in the four installed web builds has the same diff. In `react.mjs`, lines 2650–2653 save both positions before resolving the lock. Resolution can cancel the frame. Lines 2717–2720 still require the same command and target. Lines 2773 and 2608–2613 recheck the lock remaining after release, command, target, key, node, live offset, reader anchor and touch state before writing.
+
+I ran the 44 placed-end browser cases and 10 extra probes at the application of the adjustment. For both content and expiry, movement to 5500 with and without a report kept 5500, as did cancel followed by that movement. The replacement finished at 4000. In the content case it queued and I saw 5730 written first. Expiry wrote only 4000. The check guards active ownership. A new request can still be waiting to become active.
+
+The setup projection timer can fire in the app. It clears scroll history and requests plain layout. Canceling it isolates the cases that need a different first event. Plain layout still has explicit cases. I also cleared history and invoked layout before each release. Both cases landed at 5730.
+
+All 1,196 patch unit tests passed. The harness extracts the installed functions. The initial-scroll scheduler reports no pending work. Those tests alone cannot establish the timing of a real deferred end command. The browser cases exercise the actual scheduler.
