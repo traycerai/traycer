@@ -66,6 +66,7 @@ import {
   transcriptImageMetaDbName,
 } from "@/lib/attachments/transcript-image-bytes-store";
 import { isWebApp } from "@/lib/mobile-app";
+import { endUnsavedDrafts } from "@/lib/persist/phone-draft-commits";
 import { writeSetting } from "@/lib/persist/setting-storage";
 import { clearChatDrafts } from "@/stores/task-bots/chat-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -311,8 +312,7 @@ async function clearSharedStores(args: {
           localStorageCount: sweepStorage(window.localStorage),
           sessionStorageCount: sweepStorage(window.sessionStorage),
         };
-        if (cleared === null)
-          window.localStorage.setItem(phoneDraftLifetimeKey, token);
+        if (cleared === null) writeSetting(phoneDraftLifetimeKey, token);
         return counts;
       };
       return cleared === null ? turn("clear", sweep) : sweep();
@@ -382,5 +382,6 @@ export async function clearAllPersistedStores(args: {
 
   // 6. Reload last.
   appLogger.info("[persist] local GUI state clear complete - reloading", {});
+  if (isWebApp()) endUnsavedDrafts();
   reloadRendererWindow();
 }

@@ -1,6 +1,7 @@
 /**
- * What the notice of a full storage asks a person to do has to work then: each
- * way to delete drafts, with a Local Storage that has no room for a character.
+ * Deleting drafts and clearing the local data with a full Local Storage. The
+ * notice asks for the clear, so that works without room for one character. What
+ * cannot be deleted then says so, and stays.
  */
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -9,7 +10,7 @@ import * as coordinator from "@/lib/drafts/draft-mirror-coordinator";
 import {
   deleteComposerDraftRow,
   deleteLandingDraftRow,
-  deleteNewChatDraftRow,
+  type DraftRowDeleteOutcome,
 } from "@/lib/drafts/draft-inventory-actions";
 import { checkedLandingHost } from "@/lib/drafts/__tests__/checked-landing-host";
 import {
@@ -22,10 +23,11 @@ import {
   mirrorComputer,
   putNewChatDraft,
 } from "@/lib/drafts/__tests__/listing-draft-host";
-import { PressLegs, type WritePress } from "@/hooks/use-write-press";
 import { setWebApp } from "@/lib/mobile-app";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import { readLeavingDrafts } from "@/lib/persist/draft-owner";
 import { landingDraftKey } from "@/lib/persist/keys";
+import { phoneDraftLifetimeKey } from "@/lib/persist/phone-draft-lifetime";
 import {
   installFakeWebLocks,
   type FakeWebLocks,
@@ -70,11 +72,11 @@ afterEach(() => {
   setWebApp(false);
 });
 
-const press = (): WritePress => ({
-  signIn: null,
-  notice: { shows: () => false, hold: () => undefined },
-  legs: new PressLegs(),
-});
+function pageMayGo(): boolean {
+  const leaving = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(leaving);
+  return !leaving.defaultPrevented;
+}
 
 const everyTurnDone = () => withAccountStorageLock(() => undefined);
 
@@ -86,7 +88,7 @@ function used(): number {
   );
 }
 
-async function computerWithDrafts() {
+async function computerWithDrafts(text: string) {
   const computer = {
     ...computerDrafts(HOST, USER),
     storeId: checkedLandingHost(HOST),
@@ -101,7 +103,7 @@ async function computerWithDrafts() {
     ...document,
     ownerHostId: HOST,
     adoption: { state: "adopted", hostId: HOST },
-    portable: { ...document.portable, content: typed(LONG) },
+    portable: { ...document.portable, content: typed(text) },
   });
   putNewChatDraft(computer, {
     draftId: "new-1",
@@ -151,76 +153,110 @@ it("deletes a start-page draft and has room again", () => {
   expect(used()).toBeLessThan(before - LONG.length / 2);
 });
 
-it("deletes a chat's draft, has room again, and Undo brings it back", async () => {
-  await computerWithDrafts();
+/** Leaves `free` characters of room. */
+function fillTo(free: number): void {
   fillStorage();
-  const before = used();
+  const filler = window.localStorage.getItem(FILLER) ?? "";
+  window.localStorage.setItem(FILLER, filler.slice(free));
+}
 
-  const outcome = await deleteChat();
-  expect(outcome.deleted).toBe(true);
-
-  expect(JSON.stringify(readStoredComposerDraftContent(CHAT))).not.toContain(
-    "words",
-  );
-  expect(used()).toBeLessThan(before - LONG.length / 2);
-
-  window.localStorage.removeItem(FILLER);
-  if (!outcome.deleted || outcome.undo === null) throw new Error("no undo");
-  expect(await outcome.undo(press())).toBe(true);
+const WAITS = Symbol("waits");
+const settled = async (
+  outcome: DraftRowDeleteOutcome | Promise<DraftRowDeleteOutcome>,
+) => {
   await everyTurnDone();
-  expect(readStoredComposerDraftContent(CHAT)).toEqual(typed(LONG));
-});
-
-it("deletes a draft of the New agent box and has room again", async () => {
-  await computerWithDrafts();
-  fillStorage();
-  const before = used();
-
-  const outcome = deleteNewChatDraftRow(
-    { epicId: "epic-1", draftId: "new-1", ownerHostId: HOST },
-    null,
-    press(),
-  );
   await everyTurnDone();
+  return Promise.race([outcome, Promise.resolve(WAITS)]);
+};
 
-  expect(outcome.deleted).toBe(true);
-  expect(
-    useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
-  ).toBeUndefined();
-  expect(used()).toBeLessThan(before - LONG.length / 2);
-  expect(notice()).toBeUndefined();
-});
+it.each([0, 1_000])(
+  "says that a chat's draft was not deleted with %s characters free, and keeps it",
+  async (free) => {
+    const computer = await computerWithDrafts("fix the login bug");
+    fillTo(free);
 
-it("saves another chat's refused words with the room a delete made", async () => {
-  await computerWithDrafts();
+    expect(await settled(deleteChat())).toEqual({ deleted: false });
+
+    expect(readComposerDraftSnapshot(CHAT).content).toEqual(
+      typed("fix the login bug"),
+    );
+    expect(readStoredComposerDraftContent(CHAT)).toEqual(
+      typed("fix the login bug"),
+    );
+    expect(computer.rows.has("chat-1")).toBe(true);
+
+    window.localStorage.removeItem(FILLER);
+    expect(await settled(deleteChat())).toMatchObject({ deleted: true });
+    expect(JSON.stringify(readStoredComposerDraftContent(CHAT))).not.toContain(
+      "login",
+    );
+  },
+);
+
+it("does not wait for another chat's words that do not fit", async () => {
+  await computerWithDrafts(LONG);
   fillStorage();
   useComposerDraftStore
     .getState()
-    .setSnapshot(OTHER, typed("other words that did not fit"), null);
+    .setSnapshot(OTHER, typed(LONG.repeat(3)), null);
   await everyTurnDone();
   expect(notice()).toBeDefined();
 
-  expect((await deleteChat()).deleted).toBe(true);
-  await everyTurnDone();
+  expect(await settled(deleteChat())).toEqual({ deleted: false });
 
-  expect(readStoredComposerDraftContent(OTHER)).toEqual(
-    typed("other words that did not fit"),
+  expect(readStoredComposerDraftContent(CHAT)).toEqual(typed(LONG));
+  expect(readComposerDraftSnapshot(OTHER).content).toEqual(
+    typed(LONG.repeat(3)),
   );
-  expect(notice()).toBeUndefined();
 });
 
-it("clears the local data", async () => {
-  await computerWithDrafts();
-  drafts().createDraftWithId("one", null);
-  type("one", LONG);
+it("does not count a computer's New agent draft that does not fit as the person's words", async () => {
   fillStorage();
-
-  await clearAllPersistedStores({ hostClear: null });
-
+  await computerWithDrafts(LONG);
   expect(
-    window.localStorage.getItem(
-      landingDraftRowKey(landingDraftKey(USER), "one", false),
-    ),
-  ).toBeNull();
-  expect(JSON.stringify(window.localStorage)).not.toContain("words words");
+    useNewConversationModalStore.getState().draftPatchesByEpicId["epic-1"],
+  ).toMatchObject({ draftId: "new-1" });
+
+  signIn(null);
+
+  expect(JSON.stringify(readLeavingDrafts().boxes)).not.toContain("words");
+});
+
+it.each([
+  ["", false],
+  [" that never had a clear before", true],
+])(
+  "clears the local data of a browser%s, and asks nothing",
+  async (_name, first) => {
+    await computerWithDrafts(LONG);
+    drafts().createDraftWithId("one", null);
+    type("one", LONG);
+    if (first) window.localStorage.removeItem(phoneDraftLifetimeKey);
+    fillStorage();
+    type("one", `${LONG} and more`);
+    useComposerDraftStore.getState().setSnapshot(OTHER, typed(LONG), null);
+    await everyTurnDone();
+    expect(pageMayGo()).toBe(false);
+
+    await clearAllPersistedStores({ hostClear: null });
+
+    expect(pageMayGo()).toBe(true);
+    expect(notice()).toBeUndefined();
+    expect(
+      window.localStorage.getItem(
+        landingDraftRowKey(landingDraftKey(USER), "one", false),
+      ),
+    ).toBeNull();
+    expect(JSON.stringify({ ...window.localStorage })).not.toContain(
+      "words words",
+    );
+  },
+);
+
+it("clears when other code of the site takes all the room", async () => {
+  window.localStorage.clear();
+  fillStorage();
+  await expect(
+    clearAllPersistedStores({ hostClear: null }),
+  ).resolves.toBeUndefined();
 });

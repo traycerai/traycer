@@ -65,6 +65,13 @@ export function setRefusedKeys(store: string, keys: ReadonlySet<string>): void {
   guardUnload();
   updateNotice();
 }
+/** After a clear of the local data, whose reload must ask the person nothing. */
+export function endUnsavedDrafts(): void {
+  for (const writes of [...pending]) writes.cancel();
+  refusedKeys.clear();
+  guardUnload();
+  updateNotice();
+}
 /** Tries every edit that is not saved again. */
 export function retryUnsavedDrafts(): void {
   for (const writes of [...pending]) writes.retry(null);
@@ -110,14 +117,14 @@ function reportFailure(options: ExternalToast): void {
   );
 }
 
-/** The website's one notice for every box, with the words of the Drafts list. */
+/** The website's one notice for every box, with the words of its Settings. */
 function reportNoRoom(options: ExternalToast): void {
   reportableErrorToast(
     "This browser is out of room.",
     {
       ...options,
       description:
-        "What you typed may be lost if you close this page. Delete drafts you no longer need from Drafts.",
+        "What you typed may be lost if you close this page. Copy what you need, then use Clear local app state in Settings.",
     },
     {
       title: "This browser is out of room",

@@ -59,7 +59,10 @@ import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversatio
 import { appLogger, describeLogError } from "@/lib/logger";
 import { isWebApp } from "@/lib/mobile-app";
 import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
-import { phoneDraftRowKey } from "@/lib/persist/phone-draft-journal";
+import {
+  phoneDraftRowKey,
+  withPhoneComposerWrite,
+} from "@/lib/persist/phone-draft-journal";
 import {
   recordMapStorageKey,
   recordMapStoragePrefix,
@@ -1727,7 +1730,7 @@ function applyNewChatHostDocumentChecked(
   if (!contentLands) {
     if (!sameIdentity) {
       moveWebsiteCloudCopy(current.draftId, document.draftId, epicId);
-      useNewConversationModalStore.setState((state) => ({
+      setFromComputer((state) => ({
         draftPatchesByEpicId: {
           ...state.draftPatchesByEpicId,
           [epicId]: { ...current, ...identity },
@@ -1751,7 +1754,7 @@ function applyNewChatHostDocumentChecked(
     unchangedNewChatHostCopy(current, base, sameIdentity, document)
   )
     return true;
-  useNewConversationModalStore.setState((state) => ({
+  setFromComputer((state) => ({
     draftPatchesByEpicId: {
       ...state.draftPatchesByEpicId,
       [epicId]: {
@@ -1772,6 +1775,17 @@ function applyNewChatHostDocumentChecked(
     },
   }));
   return true;
+}
+
+/** Saved as the computer's, so it never counts as what the person typed here. */
+function setFromComputer(
+  update: (
+    state: NewConversationModalStore,
+  ) => Partial<NewConversationModalStore>,
+): void {
+  withPhoneComposerWrite("host", () =>
+    useNewConversationModalStore.setState(update),
+  );
 }
 
 /** The website's cloud copy follows its draft to the computer's id. */
