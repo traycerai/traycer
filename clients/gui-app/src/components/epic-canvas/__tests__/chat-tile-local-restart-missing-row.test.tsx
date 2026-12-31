@@ -2,9 +2,13 @@ import "./chat-tile-evicted-send-stubs";
 import { act, screen } from "@testing-library/react";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { installDeliveryFixture } from "./chat-tile-reconnect-delivery-support";
 import {
   ADMITTED_SAVED_CREATOR_ACCESS,
+  CHAT_ADDRESS,
+  draftOf,
   mountPersonalLocalChat,
   openStream,
   putInComposer,
@@ -33,7 +37,11 @@ it.each(["pool ready, no qualified copy", "pool disabled"] as const)(
     const { authority } = await mountPersonalLocalChat(PERSONAL_CHAT, pool);
     const stream = streams[0];
     const editor = screen.getByTestId("composer-editor");
-    putInComposer("Keep this draft during the restart");
+    const draftText = "Keep this draft during the restart";
+    const draftContent = () =>
+      useComposerDraftStore.getState().drafts[chatDraftKey(CHAT_ADDRESS)]
+        ?.content;
+    putInComposer(draftText);
     await settleLegendList();
     const sendDisabled = () =>
       screen.getByRole("button", { name: "Send" }).hasAttribute("disabled");
@@ -62,6 +70,7 @@ it.each(["pool ready, no qualified copy", "pool disabled"] as const)(
     await settleLegendList();
 
     expect(screen.getByTestId("composer-editor")).toBe(editor);
+    expect(draftContent()).toEqual(draftOf(draftText));
     expect(screen.getByText("An earlier message")).toBeTruthy();
     expect(screen.getByText(/is offline — sending is paused/)).toBeTruthy();
     expect(sendDisabled()).toBe(true);
@@ -101,6 +110,7 @@ it.each(["pool ready, no qualified copy", "pool disabled"] as const)(
     await settleLegendList();
 
     expect(screen.getByTestId("composer-editor")).toBe(editor);
+    expect(draftContent()).toEqual(draftOf(draftText));
     expect(screen.getByText("An earlier message")).toBeTruthy();
     expect(screen.queryByTestId("chat-composer-offline")).toBeNull();
     expect(sendDisabled()).toBe(false);
