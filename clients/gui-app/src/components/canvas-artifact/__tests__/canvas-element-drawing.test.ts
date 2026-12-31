@@ -86,7 +86,8 @@ describe("a drawing its page gives", () => {
       "OffscreenCanvas",
       class {
         getContext = () => ({
-          setTransform: () => undefined,
+          scale: () => undefined,
+          translate: () => undefined,
           getImageData: () => ({ data: new Uint8ClampedArray(4) }),
         });
       },

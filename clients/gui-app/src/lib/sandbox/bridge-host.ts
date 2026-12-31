@@ -1297,7 +1297,7 @@ export class SandboxBridgeHost {
     const awaited = this.canvasResponses.get(id);
     // A late or a second answer.
     if (awaited === undefined) return !this.pendingResponses.has(id);
-    // One string is taken from it, and nothing else in it is looked at.
+    // Its picture and its box are taken from it, and nothing else is looked at.
     return awaited.answer === "picture" && this.receiveCanvasResponse(data, id);
   }
 

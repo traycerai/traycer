@@ -10,6 +10,7 @@ import {
 } from "./canvas-geometry";
 import { isInkNote, noteDimensions, type PlacedNote } from "./canvas-model";
 import { clipCanvasBox } from "./canvas-selection-geometry";
+import { stickyBoxes, titleWords } from "./canvas-title-fit";
 
 /** How far past its box a sticky note's `shadow-sm` can show. */
 const SHADOW_REACH = 4;
@@ -17,21 +18,33 @@ const SHADOW_REACH = 4;
 /** The longest edge of the unseen picture that the marks are painted into. */
 const LONGEST_EDGE = 1000;
 
-/** Paints all that a mark can cover, where `CanvasNoteContent` has it. */
-function paintMark(
+const grown = (box: CanvasBox, by: number): CanvasBox => ({
+  x: box.x - by,
+  y: box.y - by,
+  width: box.width + 2 * by,
+  height: box.height + 2 * by,
+});
+
+/** What the marks that are no lines cover on their canvas. */
+function boxesOf(marks: readonly PlacedNote[]): readonly CanvasBox[] {
+  const notes = marks.filter(
+    ({ note }) => (note.type ?? "sticky") === "sticky",
+  );
+  const others = marks.flatMap(({ note, frame }): readonly CanvasBox[] => {
+    const { x, y, w, h } = frame;
+    if (note.type === "image") return [{ x, y, width: w, height: h }];
+    if (note.type !== "title") return [];
+    const words = titleWords(note, w, undefined);
+    return [{ ...words, x: x + words.x, y: y + words.y }];
+  });
+  return [...stickyBoxes(notes), ...others];
+}
+
+/** Paints a line where `CanvasNoteContent` has it. */
+function paintInk(
   context: OffscreenCanvasRenderingContext2D,
   { note, frame }: PlacedNote,
 ): void {
-  if (!isInkNote(note)) {
-    context.fillRect(
-      frame.x - SHADOW_REACH,
-      frame.y - SHADOW_REACH,
-      frame.w + 2 * SHADOW_REACH,
-      frame.h + 2 * SHADOW_REACH,
-    );
-    return;
-  }
-  if (!showsInk(note)) return;
   const pen =
     note.type === "pen" ? penOutline(note.points, note.size ?? 4) : null;
   // A resize stretches the drawing, and its lines with it.
@@ -72,15 +85,23 @@ function paintMark(
 }
 
 /** Whether any of these marks covers any of an area of their canvas. */
-function isCovered(marks: Iterable<PlacedNote>, area: CanvasBox): boolean {
+function isCovered(marks: readonly PlacedNote[], area: CanvasBox): boolean {
   const scale = Math.min(1, LONGEST_EDGE / Math.max(area.width, area.height));
   const width = Math.ceil(area.width * scale);
   const height = Math.ceil(area.height * scale);
   const context = new OffscreenCanvas(width, height).getContext("2d");
   if (context === null) return true;
+  context.scale(scale, scale);
+  context.translate(-area.x, -area.y);
+  for (const box of boxesOf(marks)) {
+    const covered = grown(box, SHADOW_REACH);
+    context.fillRect(covered.x, covered.y, covered.width, covered.height);
+  }
   for (const mark of marks) {
-    context.setTransform(scale, 0, 0, scale, -area.x * scale, -area.y * scale);
-    paintMark(context, mark);
+    if (!isInkNote(mark.note) || !showsInk(mark.note)) continue;
+    context.save();
+    paintInk(context, mark);
+    context.restore();
   }
   const { data } = context.getImageData(0, 0, width, height);
   return new Uint32Array(data.buffer).some((pixel) => pixel !== 0);
@@ -105,24 +126,14 @@ export function isPictureMarked(
   const { boards, notes } = view.placedOn(page);
   const frame = boards.get(boardPath)?.frame;
   if (frame === undefined) return true;
-  const { margin } = CANVAS_PICTURE;
-  const inPage = clipCanvasBox(
-    {
-      x: box.x - margin,
-      y: box.y - margin,
-      width: box.width + 2 * margin,
-      height: box.height + 2 * margin,
-    },
-    { x: 0, y: 0, width: frame.w, height: frame.h },
-  );
-  return (
-    inPage === null ||
-    // A pixel more on each side: no two painters round a mark's edge the same.
-    isCovered(notes.values(), {
-      x: frame.x + inPage.x - 1,
-      y: frame.y + inPage.y - 1,
-      width: inPage.width + 2,
-      height: inPage.height + 2,
-    })
-  );
+  const inPage = clipCanvasBox(grown(box, CANVAS_PICTURE.margin), {
+    x: 0,
+    y: 0,
+    width: frame.w,
+    height: frame.h,
+  });
+  if (inPage === null) return true;
+  const area = { ...inPage, x: frame.x + inPage.x, y: frame.y + inPage.y };
+  // A pixel more on each side: no two painters round a mark's edge the same.
+  return isCovered([...notes.values()], grown(area, 1));
 }
