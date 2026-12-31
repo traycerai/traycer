@@ -177,6 +177,16 @@ async function picture(
   }
 }
 
+async function prepareWorkerReorder(page: Page, count: number): Promise<void> {
+  await page.evaluate(() => window.__taskPanelBotReorderProbe?.reset());
+  await expect(botRow(page, BOT_B)).toBeVisible();
+  await serveDefaultOrder(page);
+  await page.evaluate((workerCount) => {
+    window.__taskPanelBotReorderProbe?.setVirtualWorkers(workerCount);
+    window.__taskPanelBotReorderProbe?.setShowWorkers(true);
+  }, count);
+}
+
 async function serveDefaultOrder(page: Page): Promise<void> {
   await page.evaluate(() =>
     window.__taskPanelBotReorderProbe?.pushServedOrder([], "1"),
@@ -286,21 +296,11 @@ test("reorders an own bot through the gap and announces its place", async () => 
 
 test("refuses a bot drop on a worker and orders it after the worker block", async () => {
   const page = getPage();
-  await serveDefaultOrder(page);
-  await page.evaluate(() => {
-    window.__taskPanelBotReorderProbe?.setVirtualWorkers(3);
-    window.__taskPanelBotReorderProbe?.setShowWorkers(false);
-    window.__taskPanelBotReorderProbe?.setShowWorkers(true);
-  });
+  await prepareWorkerReorder(page, 3);
   const hideWorkers = page.getByRole("button", {
     name: "Hide workers of Bravo builder",
   });
-  if (await hideWorkers.count()) await hideWorkers.click();
-  const showWorkers = page.getByRole("button", {
-    name: "Show workers of Bravo builder",
-  });
-  await expect(showWorkers).toBeVisible();
-  await showWorkers.click();
+  await expect(hideWorkers).toBeVisible();
   const firstWorker = workerRow(page, "bot-reorder-worker-100");
   await expect(firstWorker).toBeVisible();
   await startDrag(page, botRow(page, BOT_A), "Alpha builder");
@@ -326,9 +326,6 @@ test("refuses a bot drop on a worker and orders it after the worker block", asyn
   await expect
     .poll(() => orderRowIds(page))
     .toEqual([BOT_B, BOT_A, BOT_C, TEAM_BOT]);
-  await page
-    .getByRole("button", { name: "Hide workers of Bravo builder" })
-    .click();
 });
 
 test("drops on a depth-three thread and replays the saved bot block order", async () => {
@@ -687,19 +684,13 @@ test("an own bot dropped on the message box mentions it without saving", async (
 
 test("a worker stays pinned across virtual scrolling before its message-box drop", async () => {
   const page = getPage();
-  await serveDefaultOrder(page);
-  await page.evaluate(() => {
-    window.__taskPanelBotReorderProbe?.setVirtualWorkers(101);
-    window.__taskPanelBotReorderProbe?.setShowWorkers(false);
-    window.__taskPanelBotReorderProbe?.setShowWorkers(true);
+  await prepareWorkerReorder(page, 101);
+  const showWorkers = page.getByRole("button", {
+    name: "Show workers of Bravo builder",
   });
-  const hideWorkers = page.getByRole("button", {
-    name: "Hide workers of Bravo builder",
-  });
-  if (await hideWorkers.count()) await hideWorkers.click();
-  await page
-    .getByRole("button", { name: "Show workers of Bravo builder" })
-    .click();
+  await expect(showWorkers).toBeVisible();
+  await expect(workerRow(page, "bot-reorder-worker-100")).toHaveCount(0);
+  await showWorkers.click();
   const scrollport = botsScrollport(page);
   await scrollport.evaluate((element) => {
     element.scrollTop = element.scrollHeight;

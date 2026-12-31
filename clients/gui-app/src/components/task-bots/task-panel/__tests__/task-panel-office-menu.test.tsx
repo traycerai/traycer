@@ -242,6 +242,25 @@ describe("the buttons beside the task's title", () => {
     expect(titleButtons()).toEqual(["Dashboard", "Clean up worktrees"]);
   });
 
+  it("opens the Dashboard from its pin and menu row", async () => {
+    act(() => {
+      setTaskTitleAction("dashboard", true);
+    });
+    mountMenu(true, "with-dashboard", true);
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Dashboard" }));
+    await screen.findByTestId("task-dashboard-dialog");
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByTestId("task-dashboard-dialog")).toBeNull(),
+    );
+    await user.click(screen.getByTestId("task-panel-more"));
+    await user.click(row("Dashboard"));
+    expect(await screen.findByTestId("task-dashboard-dialog")).toBeTruthy();
+    expect(tileNavigation.openTile).not.toHaveBeenCalled();
+  });
+
   it("draws no button for a chosen action the menu does not offer", async () => {
     act(() => {
       setTaskTitleAction("dashboard", true);

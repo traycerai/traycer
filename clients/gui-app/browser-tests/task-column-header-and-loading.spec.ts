@@ -793,53 +793,102 @@ for (const width of [1280, 390]) {
 }
 
 for (const width of [1280, 390]) {
-  test(
-    "the Bots heading menu appears after discovery opens a session snapshot at " +
-      String(width) +
-      "px",
-    async ({ page }) => {
-      await page.setViewportSize({ width, height: 844 });
-      await page.goto(fixture("task-column") + "?hold&recovery");
-      await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
-      const bots = page.getByTestId("epic-left-panel-section-bots");
-      const add = bots.locator('[aria-label="Add a bot"]');
-      const filter = bots.getByTestId("task-panel-bots-filter");
-      const addBefore = await add.boundingBox();
-      const filterBefore = await filter.boundingBox();
-      if (addBefore === null || filterBefore === null)
-        throw new Error("Bots heading controls have no layout box");
-      expect(addBefore.x).toBe(width === 1280 ? 288 : 83);
-      expect(filterBefore.x).toBe(width === 1280 ? 360 : 155);
-      await page.evaluate(() => window.__taskColumnProbe?.startDiscovery());
-      const more = page.getByTestId("task-panel-bots-more");
-      await expect(more).toHaveCount(0);
-      await page.evaluate(() => window.__taskColumnProbe?.offline());
-      await expect(more).toHaveCount(0);
-      expect((await add.boundingBox())?.x).toBe(addBefore.x);
-      expect((await filter.boundingBox())?.x).toBe(filterBefore.x);
-      await page.evaluate(() => {
-        window.__taskColumnProbe?.openSession();
-        window.__taskColumnProbe?.answerSnapshot(true);
-      });
-      await expect(more).toBeVisible();
-      const addShown = await add.boundingBox();
-      const moreShown = await more.boundingBox();
-      const filterShown = await filter.boundingBox();
-      if (addShown === null || moreShown === null || filterShown === null)
-        throw new Error("shown Bots heading controls have no layout box");
-      expect(addShown.x).toBe(addBefore.x);
-      expect(filterShown.x).toBe(filterBefore.x);
-      expect(addShown.x + addShown.width).toBeLessThan(moreShown.x);
-      expect(moreShown.x + moreShown.width).toBeLessThan(filterShown.x);
-      await more.click();
-      await expect(
-        page.getByRole("menuitem", { name: "Workers in 3D" }),
-      ).toBeVisible();
-      await expect(
-        page.getByRole("menuitem", { name: "Office" }),
-      ).toBeVisible();
-    },
-  );
+  for (const rootSize of [15, 16]) {
+    test(
+      "the Bots heading menu reserves one icon and gap at " +
+        String(width) +
+        "px with a " +
+        String(rootSize) +
+        "px root",
+      async ({ page }) => {
+        await page.setViewportSize({ width, height: 844 });
+        await page.goto(fixture("task-column") + "?hold&recovery");
+        await page.waitForFunction(
+          () => window.__taskColumnProbe !== undefined,
+        );
+        await page.evaluate((size) => {
+          document.documentElement.style.fontSize = `${String(size)}px`;
+        }, rootSize);
+        const bots = page.getByTestId("epic-left-panel-section-bots");
+        const add = bots.locator('[aria-label="Add a bot"]');
+        const filter = bots.getByTestId("task-panel-bots-filter");
+        const addBefore = await add.boundingBox();
+        const filterBefore = await filter.boundingBox();
+        if (addBefore === null || filterBefore === null)
+          throw new Error("Bots heading controls have no layout box");
+        await page.evaluate(() => window.__taskColumnProbe?.startDiscovery());
+        const more = page.getByTestId("task-panel-bots-more");
+        await expect(more).toHaveCount(0);
+        await page.evaluate(() => window.__taskColumnProbe?.offline());
+        await expect(more).toHaveCount(0);
+        expect((await add.boundingBox())?.x).toBe(addBefore.x);
+        expect((await filter.boundingBox())?.x).toBe(filterBefore.x);
+        await page.evaluate(() => {
+          window.__taskColumnProbe?.openSession();
+          window.__taskColumnProbe?.answerSnapshot(true);
+        });
+        await expect(more).toBeVisible();
+        const addShown = await add.boundingBox();
+        const moreShown = await more.boundingBox();
+        const filterShown = await filter.boundingBox();
+        if (addShown === null || moreShown === null || filterShown === null)
+          throw new Error("shown Bots heading controls have no layout box");
+        if (rootSize === 16) {
+          expect(addShown.x).toBe(width === 1280 ? 288 : 83);
+          expect(filterShown.x).toBe(width === 1280 ? 360 : 155);
+        }
+        expect(addShown.x).toBe(addBefore.x);
+        expect(filterShown.x).toBe(filterBefore.x);
+        expect(addShown.x + addShown.width).toBeLessThan(moreShown.x);
+        expect(moreShown.x + moreShown.width).toBeLessThan(filterShown.x);
+        const rootFontSize = await page.evaluate(() =>
+          Number.parseFloat(
+            getComputedStyle(document.documentElement).fontSize,
+          ),
+        );
+        expect(rootFontSize).toBe(rootSize);
+        expect(moreShown.width).toBeCloseTo(rootFontSize * 1.75, 1);
+        const baseline = await page.evaluate(() => {
+          const more = document.querySelector<HTMLElement>(
+            '[data-testid="task-panel-bots-more"]',
+          );
+          const add = document.querySelector<HTMLElement>(
+            '[aria-label="Add a bot"]',
+          );
+          const filter = document.querySelector<HTMLElement>(
+            '[data-testid="task-panel-bots-filter"]',
+          );
+          if (more === null || add === null || filter === null) return null;
+          const display = more.style.display;
+          more.style.display = "none";
+          const result = {
+            addX: add.getBoundingClientRect().x,
+            filterX: filter.getBoundingClientRect().x,
+          };
+          more.style.display = display;
+          return result;
+        });
+        if (baseline === null)
+          throw new Error("Bots heading baseline is missing");
+        expect(baseline.filterX).toBe(filterShown.x);
+        expect(baseline.addX - addShown.x).toBeCloseTo(
+          moreShown.width + rootFontSize * 0.5,
+          1,
+        );
+        expect(moreShown.x - (addShown.x + addShown.width)).toBeCloseTo(
+          rootFontSize * 0.5,
+          1,
+        );
+        await more.click();
+        await expect(
+          page.getByRole("menuitem", { name: "Workers in 3D" }),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("menuitem", { name: "Office" }),
+        ).toBeVisible();
+      },
+    );
+  }
 }
 
 test("Collapse all closes stored worker rows while the bot inventory is loading", async ({

@@ -301,6 +301,38 @@ test.describe("phone drawer, 390 wide", () => {
     await picture(page, testInfo, "show-archived-390");
   });
 
+  test("pressing a new and already-front worker closes the drawer", async ({
+    page,
+  }) => {
+    await openPanel(page, "&view=bots&tree=1", true);
+    await page.getByTestId("task-panel-bots-filter").tap();
+    await page.getByRole("menuitemcheckbox", { name: "Show workers" }).tap();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toBeHidden();
+
+    const worker = page.locator(
+      '[data-testid="task-panel-worker-row"][data-chat-id="task-panel-tabs-worker"]',
+    );
+    await expect(worker).toBeVisible();
+    await worker.tap();
+    await expect(page.getByTestId("task-panel-drawer-closed")).toHaveCount(1);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__taskPanelProbe?.openedTiles() ?? []),
+      )
+      .toContain("chat:task-panel-tabs-worker");
+
+    await page.evaluate(() => window.__taskPanelProbe?.reopenDrawer());
+    await expect(worker).toBeVisible();
+    await worker.tap();
+    await expect(page.getByTestId("task-panel-drawer-closed")).toHaveCount(1);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__taskPanelProbe?.openedTiles() ?? []),
+      )
+      .toContain("chat:task-panel-tabs-worker");
+  });
+
   test("the Bots heading offers Office, and choosing it opens the office tile", async ({
     page,
   }, testInfo) => {
@@ -334,5 +366,6 @@ test.describe("phone drawer, 390 wide", () => {
         ),
       )
       .toBe(true);
+    await expect(page.getByTestId("task-panel-drawer-closed")).toHaveCount(1);
   });
 });

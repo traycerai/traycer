@@ -47,6 +47,7 @@ import {
 import { listedChatRecord } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { UNREAD_NAME_CLASS } from "@/components/layout/tabs/side-strip/side-strip-tokens";
 import { drawn, drawnByTestId } from "./bot-marks-queries";
+import * as taskPanelVirtualList from "../task-panel-virtual-list";
 import { taskPanelLayout } from "./task-panel-virtual-layout";
 import {
   archived,
@@ -1736,6 +1737,16 @@ describe("the Bots filter menu", () => {
 
   it("shows a worker rename without redrawing sibling rows or the sibling bot block", () => {
     workerBodyRenders.mockClear();
+    const observedRows: Parameters<
+      typeof taskPanelVirtualList.TaskPanelVirtualList
+    >[0]["rows"][] = [];
+    const RealList = taskPanelVirtualList.TaskPanelVirtualList;
+    vi.spyOn(taskPanelVirtualList, "TaskPanelVirtualList").mockImplementation(
+      (props) => {
+        observedRows.push(props.rows);
+        return <RealList {...props} />;
+      },
+    );
     const cloudThread = cloudRow({
       chatId: "cloud-sibling-thread",
       kind: "thread",
@@ -1776,6 +1787,14 @@ describe("the Bots filter menu", () => {
     const siblingRenders = workerBodyRenders.mock.calls.filter(
       ([chatId]) => chatId === "sibling-worker",
     ).length;
+    const initialRows = observedRows.at(-1);
+    if (!initialRows) throw new Error("virtual list rows were not observed");
+    const botBVirtualRow = initialRows.find((row) => row.nodeId === "botB");
+    const cloudVirtualRow = initialRows.find((row) =>
+      row.key.includes("cloud-sibling-thread"),
+    );
+    if (!botBVirtualRow || !cloudVirtualRow)
+      throw new Error("sibling virtual rows are missing");
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("task list is not warm");
     const current = handle.store.getState().chats.byId["renamed-worker"];
@@ -1809,11 +1828,66 @@ describe("the Bots filter menu", () => {
     expect(screen.getByTestId("task-panel-teammate-thread-row")).toBe(
       appendedCloudThread,
     );
+    const updatedRows = observedRows.at(-1);
+    if (!updatedRows) throw new Error("updated virtual rows were not observed");
+    expect(updatedRows.find((row) => row.nodeId === "botB")).toBe(
+      botBVirtualRow,
+    );
+    expect(
+      updatedRows.find((row) => row.key.includes("cloud-sibling-thread")),
+    ).toBe(cloudVirtualRow);
+    expect(updatedRows.find((row) => row.nodeId === "botB")?.content).toBe(
+      botBVirtualRow.content,
+    );
+    expect(
+      updatedRows.find((row) => row.key.includes("cloud-sibling-thread"))
+        ?.content,
+    ).toBe(cloudVirtualRow.content);
     expect(
       workerBodyRenders.mock.calls.filter(
         ([chatId]) => chatId === "sibling-worker",
       ),
     ).toHaveLength(siblingRenders);
+  });
+
+  it("keeps a mounted 50-row worker page open as a 51st archived worker arrives", async () => {
+    const chats = [
+      bot("page-bot", 900),
+      ...Array.from({ length: 50 }, (_, at) =>
+        worker(`page-${String(at).padStart(2, "0")}`, "page-bot", 800 - at),
+      ),
+    ];
+    mountBotsList(chats);
+    const tabId = botsListState.tabId;
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(50);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("task list is not warm");
+    const late = archived(worker("page-50", "page-bot", 750));
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          allIds: [...state.chats.allIds, late.id],
+          byId: { ...state.chats.byId, [late.id]: late },
+        },
+      }));
+    });
+    const workerIds = () =>
+      screen
+        .getAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id"));
+    setShowArchived(true);
+    expect(workerIds()).toHaveLength(50);
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Show 1 more" }));
+    expect(workerIds()).toContain("page-50");
+    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(51);
+    setShowArchived(false);
+    expect(workerIds()).not.toContain("page-50");
+    setShowArchived(true);
+    expect(workerIds()).toContain("page-50");
   });
 
   it("draws a new worker under a working thread without redrawing its sibling", async () => {
@@ -1833,12 +1907,10 @@ describe("the Bots filter menu", () => {
       .find((row) => row.getAttribute("data-chat-id") === "w3");
     if (!sibling) throw new Error("thread's existing worker row is missing");
     const siblingMarkup = sibling.innerHTML;
-    const siblingRenders = workerBodyRenders.mock.calls.filter(
-      ([chatId]) => chatId === "w3",
-    ).length;
     const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
     if (handle === null) throw new Error("task list is not warm");
     const added = worker("w4", "th1", 751);
+    workerBodyRenders.mockClear();
 
     act(() => {
       handle.store.setState((state) => ({
@@ -1862,8 +1934,14 @@ describe("the Bots filter menu", () => {
     ).toBe(sibling);
     expect(sibling.innerHTML).toBe(siblingMarkup);
     expect(
-      workerBodyRenders.mock.calls.filter(([chatId]) => chatId === "w3"),
-    ).toHaveLength(siblingRenders);
+      workerBodyRenders.mock.calls.some(([chatId]) => chatId === "w3"),
+    ).toBe(false);
+    setWorking(["th1", "w4"]);
+    expect(workerBodyRenders).toHaveBeenCalledWith("w4");
+    expect(
+      workerBodyRenders.mock.calls.every(([chatId]) => chatId === "w4"),
+    ).toBe(true);
+    screen.getByRole("button", { name: "Worker w4", description: /Working/ });
     const threadLine = screen.getByTestId(
       "task-panel-thread-row",
     ).parentElement;
@@ -1983,6 +2061,164 @@ describe("the Bots filter menu", () => {
         .getByRole("menuitem", { name: "Collapse all" })
         .getAttribute("aria-disabled"),
     ).toBe("true");
+  });
+
+  it("drops the held 75th extra after it returns within page 100", async () => {
+    mountBotsList([
+      bot("page-bot", 900),
+      ...Array.from({ length: 101 }, (_, at) => ({
+        ...worker(
+          `page-worker-${String(at + 1).padStart(2, "0")}`,
+          "page-bot",
+          800 - at,
+        ),
+        createdAt: 800 - at,
+      })),
+      thread("page-thread", "page-bot", 650),
+    ]);
+    const tabId = botsListState.tabId;
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+    await userEvent
+      .setup()
+      .click(
+        screen.getByRole("button", { name: "Show workers of Bot page-bot" }),
+      );
+    const store = useEpicCanvasStore.getState();
+    const heldTile = {
+      ...makeOpenableNodeRef({
+        id: "page-worker-75",
+        instanceId: "page-worker-75-tile",
+        type: "chat",
+        name: "Worker page-worker-75",
+        hostId: HOST,
+      }),
+      ownerUserId: OWNER,
+    };
+    const otherTile = {
+      ...makeOpenableNodeRef({
+        id: "page-thread",
+        instanceId: "page-thread-tile",
+        type: "chat",
+        name: "Thread page-thread",
+        hostId: HOST,
+      }),
+      ownerUserId: OWNER,
+    };
+    act(() => {
+      store.openBotsPaneTileInTab(tabId, heldTile);
+      store.openSidePaneTileInTab(tabId, otherTile);
+    });
+    const canvas = useEpicCanvasStore.getState().canvasByTabId[tabId];
+    if (!canvas) throw new Error("task canvas is missing after split");
+    const botsPane = findPaneByRole(canvas.root, "bots");
+    const threadsPane = findPaneByRole(canvas.root, "threads");
+    if (!botsPane || !threadsPane) throw new Error("task panes are missing");
+    const user = userEvent.setup();
+    act(() => store.setActiveTilePane(tabId, botsPane.id));
+    const heldRows = screen.getAllByTestId("task-panel-worker-row");
+    expect(heldRows).toHaveLength(51);
+    expect(heldRows.at(-1)?.getAttribute("data-chat-id")).toBe(
+      "page-worker-75",
+    );
+    await user.click(screen.getByRole("button", { name: "Show 50 more" }));
+    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(101);
+
+    act(() => store.setActiveTilePane(tabId, threadsPane.id));
+    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(100);
+    act(() => store.setActiveTilePane(tabId, botsPane.id));
+    expect(screen.getAllByTestId("task-panel-worker-row")).toHaveLength(100);
+    expect(screen.getByRole("button", { name: "Show 1 more" })).toBeTruthy();
+  });
+
+  it("keeps nested held paths past both first pages scoped to each duplicated view tab", () => {
+    const nestedRows = [
+      bot("nested-bot", 2000),
+      thread("nested-thread", "nested-bot", 1900),
+      ...Array.from({ length: 101 }, (_, at) => ({
+        ...worker(
+          `parent-${String(at + 1).padStart(2, "0")}`,
+          "nested-thread",
+          1800 - at,
+        ),
+        createdAt: 1800 - at,
+      })),
+      ...Array.from({ length: 101 }, (_, at) => ({
+        ...worker(
+          `child-${String(at + 1).padStart(2, "0")}`,
+          "parent-75",
+          1600 - at,
+        ),
+        createdAt: 1600 - at,
+      })),
+    ];
+    const mounted = mountBotsList(nestedRows);
+    const store = useEpicCanvasStore.getState();
+    const firstTab = botsListState.tabId;
+    act(() => useTaskPanelStore.getState().setShowWorkers(firstTab, true));
+    let secondTab = "";
+    act(() => {
+      const duplicated = store.duplicateTab(firstTab);
+      if (duplicated === null)
+        throw new Error("view tab could not be duplicated");
+      secondTab = duplicated;
+      useTaskPanelStore.getState().setShowWorkers(secondTab, true);
+    });
+    const tileFor = (id: string, instanceId: string) => ({
+      ...makeOpenableNodeRef({
+        id,
+        instanceId,
+        type: "chat",
+        name: `Worker ${id}`,
+        hostId: HOST,
+      }),
+      ownerUserId: OWNER,
+    });
+    act(() => {
+      store.openBotsPaneTileInTab(firstTab, tileFor("child-75", "child-a"));
+      store.openSidePaneTileInTab(firstTab, tileFor("parent-75", "parent-a"));
+      store.openBotsPaneTileInTab(secondTab, tileFor("child-80", "child-b"));
+      store.openSidePaneTileInTab(secondTab, tileFor("parent-80", "parent-b"));
+    });
+    const firstCanvas = useEpicCanvasStore.getState().canvasByTabId[firstTab];
+    const secondCanvas = useEpicCanvasStore.getState().canvasByTabId[secondTab];
+    if (!firstCanvas || !secondCanvas)
+      throw new Error("duplicated canvases are missing");
+    const firstBotsPane = findPaneByRole(firstCanvas.root, "bots");
+    const firstThreadsPane = findPaneByRole(firstCanvas.root, "threads");
+    const secondBotsPane = findPaneByRole(secondCanvas.root, "bots");
+    if (!firstBotsPane || !firstThreadsPane || !secondBotsPane)
+      throw new Error("duplicated panes are missing");
+    botsListState.tabId = firstTab;
+    act(() => store.setActiveTilePane(firstTab, firstBotsPane.id));
+    mounted.view.rerender(mounted.panelTree("visible"));
+    expect(
+      screen
+        .getAllByTestId("task-panel-worker-row")
+        .map((row) => row.getAttribute("data-chat-id")),
+    ).toContain("child-75");
+    botsListState.tabId = secondTab;
+    act(() => store.setActiveTilePane(secondTab, secondBotsPane.id));
+    mounted.view.rerender(mounted.panelTree("visible"));
+    const secondRows = screen
+      .getAllByTestId("task-panel-worker-row")
+      .map((row) => row.getAttribute("data-chat-id"));
+    expect(secondRows).toContain("child-80");
+    expect(secondRows).not.toContain("child-75");
+    botsListState.tabId = firstTab;
+    act(() => store.setActiveTilePane(firstTab, firstThreadsPane.id));
+    mounted.view.rerender(mounted.panelTree("visible"));
+    const threadsRows = screen
+      .getAllByTestId("task-panel-worker-row")
+      .map((row) => row.getAttribute("data-chat-id"));
+    expect(threadsRows).toContain("parent-75");
+    expect(threadsRows).not.toContain("child-75");
+    act(() => store.setActiveTilePane(firstTab, firstBotsPane.id));
+    mounted.view.rerender(mounted.panelTree("visible"));
+    const firstRows = screen
+      .getAllByTestId("task-panel-worker-row")
+      .map((row) => row.getAttribute("data-chat-id"));
+    expect(firstRows).toContain("child-75");
+    expect(firstRows).not.toContain("child-80");
   });
 
   it("Collapse all closes open worker rows and restores their first page", async () => {
@@ -2432,6 +2668,100 @@ describe("a reveal in the Bots panel", () => {
 });
 
 describe("a bot's row reads what happens under it, with Show archived off and on", () => {
+  it.each([false, true] as const)(
+    "announces an unread restricted thread and its worker disclosure with Show workers %s",
+    (showWorkers) => {
+      botsListState.unreadReplies = new Set(["th1"]);
+      mountBotsList([
+        bot("botA", 900),
+        { ...thread("th1", "botA", 800), chatKind: undefined },
+        worker("thread-worker", "th1", 700),
+      ]);
+      const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (handle === null) throw new Error("Expected a mounted task");
+      act(() => {
+        handle.store.setState({
+          chatMigration: {
+            generation: "generation-a11y",
+            seq: 1,
+            result: {
+              runId: 1,
+              quiet: false,
+              outcome: "done",
+              reason: null,
+              kindlessAreUpdating: false,
+              chatCreateReadiness: "ready",
+              uncheckedChatIds: [
+                { ownerUserId: OWNER, chatId: "th1", reason: "no-evidence" },
+              ],
+              setAsideChatIds: [],
+              counts: { labelled: 0, unchecked: 1, setAside: 0, waiting: 1 },
+            },
+            lastFinished: null,
+          },
+        });
+        useTaskPanelStore
+          .getState()
+          .setShowWorkers(botsListState.tabId, showWorkers);
+      });
+
+      screen.getByRole("button", {
+        name: "Thread th1, unread",
+        description: /Couldn't be checked/,
+      });
+      const arrow = screen.queryByRole("button", {
+        name: "Show workers of Thread th1",
+      });
+      if (showWorkers) {
+        expect(arrow).not.toBeNull();
+      } else {
+        expect(arrow).toBeNull();
+      }
+      expect(screen.queryByTestId("task-panel-worker-row")).toBeNull();
+    },
+  );
+
+  it("announces a panel worker's own status separately from its disclosure", () => {
+    mountBotsList([
+      bot("botA", 900),
+      worker("w3", "botA", 800),
+      worker("nested", "w3", 700),
+    ]);
+    setWorking(["w3"]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    screen.getByRole("button", {
+      name: "Worker w3",
+      description: /Working/,
+    });
+    const arrow = screen.queryByRole("button", {
+      name: "Show workers of Worker w3",
+    });
+    expect(arrow).not.toBeNull();
+  });
+
+  it.each([false, true] as const)(
+    "describes a full working thread with Show workers %s",
+    (showWorkers) => {
+      mountBotsList([
+        bot("botA", 900),
+        thread("th1", "botA", 800),
+        worker("thread-worker", "th1", 700),
+      ]);
+      setWorking(["th1"]);
+      act(() =>
+        useTaskPanelStore
+          .getState()
+          .setShowWorkers(botsListState.tabId, showWorkers),
+      );
+      screen.getByRole("button", {
+        name: "Thread th1",
+        description: /Working/,
+      });
+    },
+  );
+
   it("orders a closed row's worker summary and avoids a duplicate working mark", async () => {
     botsListState.unreadFailures = new Set(["failed-worker"]);
     const mounted = mountBotsList([
@@ -2461,6 +2791,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     expect(document.getElementById(descriptionId)?.textContent).toBe(
       "1 failed, 1 waiting, 1 working",
     );
+    expect(drawnByTestId(row, "bot-failed-ping")).toHaveLength(1);
     const marks = within(row).getByTestId("bot-state-marks");
     expect(marks.getAttribute("data-bot-activity")).toBe("working");
     expect(drawn(row, ".working-dots")).toHaveLength(1);
@@ -2476,6 +2807,9 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     expect(document.getElementById(updatedDescriptionId)?.textContent).toBe(
       "1 waiting, 1 working",
     );
+    expect(drawnByTestId(botRow("botA"), "bot-needs-you-label")).toHaveLength(
+      1,
+    );
     act(() => askApprovalOf([]));
     act(() => mounted.view.rerender(mounted.panelTree("visible")));
     const workingOnlyArrow = within(botRow("botA")).getByRole("button", {
@@ -2489,6 +2823,9 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       "1 working",
     );
     expect(drawn(botRow("botA"), ".working-dots")).toHaveLength(1);
+    expect(drawnByTestId(botRow("botA"), "bot-needs-you-label")).toHaveLength(
+      0,
+    );
 
     await user.click(workingOnlyArrow);
     expect(workingOnlyArrow.getAttribute("aria-describedby")).toBeNull();
@@ -2568,6 +2905,50 @@ describe("a bot's row reads what happens under it, with Show archived off and on
     ).toBeNull();
   });
 
+  it("summarizes all three priorities on a closed idle worker without copying its own mark", () => {
+    botsListState.unreadFailures = new Set(["nested-failed"]);
+    const mounted = mountBotsList([
+      bot("botA", 900),
+      worker("parent-worker", "botA", 800),
+      worker("nested-failed", "parent-worker", 700),
+      worker("nested-asking", "parent-worker", 600),
+      worker("nested-working", "parent-worker", 500),
+    ]);
+    act(() => askApprovalOf(["nested-asking"]));
+    setWorking(["nested-working"]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    const parent = screen
+      .getAllByTestId("task-panel-worker-row")
+      .find((row) => row.getAttribute("data-chat-id") === "parent-worker");
+    if (!parent) throw new Error("parent worker is not drawn");
+    const line = parent.parentElement;
+    if (!line) throw new Error("parent worker has no line container");
+    const arrow = within(line).getByRole("button", {
+      name: "Show workers of Worker parent-worker",
+    });
+    const descriptionId = arrow.getAttribute("aria-describedby");
+    if (!descriptionId) throw new Error("nested summary is missing");
+    expect(document.getElementById(descriptionId)?.textContent).toBe(
+      "1 failed, 1 waiting, 1 working",
+    );
+    expect(drawn(line, '[aria-label="Failed"]')).toHaveLength(1);
+    expect(drawn(line, '[aria-label="Needs you"]')).toHaveLength(0);
+    expect(drawn(line, ".working-dots")).toHaveLength(0);
+
+    botsListState.unreadFailures = new Set();
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    expect(drawn(line, '[aria-label="Failed"]')).toHaveLength(0);
+    expect(drawn(line, '[aria-label="Needs you"]')).toHaveLength(1);
+
+    act(() => askApprovalOf([]));
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    expect(drawn(line, '[aria-label="Failed"]')).toHaveLength(0);
+    expect(drawn(line, '[aria-label="Needs you"]')).toHaveLength(0);
+    expect(drawn(line, '[aria-label="Working"]')).toHaveLength(1);
+  });
+
   it("keeps a closed working thread's mark beside its hidden worker failure", () => {
     botsListState.unreadFailures = new Set(["w3"]);
     mountBotsList(SEED);
@@ -2590,8 +2971,10 @@ describe("a bot's row reads what happens under it, with Show archived off and on
       "1 failed",
     );
     expect(
-      within(threadLine).queryByTestId("task-panel-worker-row"),
-    ).toBeNull();
+      screen
+        .queryAllByTestId("task-panel-worker-row")
+        .some((workerRow) => workerRow.getAttribute("data-chat-id") === "w3"),
+    ).toBe(false);
   });
 
   describe.each([

@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from "react";
+import { useDndMonitor } from "@dnd-kit/core";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { SnapshotLoadingProvider } from "@/components/epic-canvas/snapshots/snapshot-loading-context";
 import { SidebarProvider } from "@/components/ui/sidebar";
@@ -72,6 +73,10 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import "@/lib/theme-applier";
 import "@/index.css";
 import { createPageQueryClient } from "./page-query-client";
+import {
+  applyChatMigrationChange,
+  EMPTY_CHAT_MIGRATION_SLICE,
+} from "@/stores/epics/open-epic/runtime/chat-migration-slice";
 
 /**
  * THE BOTS PANEL, in real Chrome: the real `EpicSidebarColumn` on its Bots
@@ -104,6 +109,8 @@ interface BotsPanelProbe {
   readonly reveal: (chatId: string) => void;
   /** The chats open as tiles on the task's canvas. */
   readonly openedChatIds: () => ReadonlyArray<string>;
+  readonly dragStarts: () => number;
+  readonly menuStarts: () => number;
   /**
    * The canvas's layout, by its tiles' names: a pane as `[a, b]`, a split as
    * `horizontal([a] [b])`.
@@ -115,6 +122,18 @@ declare global {
   interface Window {
     __botsPanelProbe?: BotsPanelProbe;
   }
+}
+
+let dragStartCount = 0;
+let menuStartCount = 0;
+
+function DragStartProbe(): null {
+  useDndMonitor({
+    onDragStart: () => {
+      dragStartCount += 1;
+    },
+  });
+  return null;
 }
 
 useSettingsStore.getState().setTheme("dark");
@@ -170,6 +189,12 @@ const MANY_WORKER_COUNT = Number(
 const LOCKED_WORKER = new URLSearchParams(window.location.search).get(
   "lockedworker",
 );
+const VIRTUAL_BOUNDARY =
+  new URLSearchParams(window.location.search).get("boundary") === "1";
+const THREAD_CROWD =
+  new URLSearchParams(window.location.search).get("threadcrowd") === "1";
+const SET_ASIDE_WORKER =
+  new URLSearchParams(window.location.search).get("setaside") === "1";
 /** Workers that join an unread archived thread, all unread. */
 const HIDDEN_WORKERS = Array.from(
   { length: PENDING === "hidden" ? 24 : 0 },
@@ -429,6 +454,17 @@ const BASE_CHATS = [
     parentId: "wp-thread",
     age: 9000,
   }),
+  ...(THREAD_CROWD
+    ? Array.from({ length: 80 }, (_, index) =>
+        chat({
+          id: `wp-crowded-thread-${String(index).padStart(2, "0")}`,
+          title: `Crowded thread ${String(index).padStart(2, "0")}`,
+          kind: "thread",
+          parentId: "wp-release-bot",
+          age: 10_000 + index,
+        }),
+      )
+    : []),
   chat({
     id: "wp-docs-bot",
     title: "Docs writer",
@@ -605,7 +641,8 @@ const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
                   age: 30_000 + index,
                   pendingMove:
                     LOCKED_WORKER === "all" ||
-                    (LOCKED_WORKER !== null && index === 50),
+                    (LOCKED_WORKER !== null && index === 50) ||
+                    (VIRTUAL_BOUNDARY && index !== 100),
                 }),
               ),
               ...(MANY_WORKER_COUNT === 101 &&
@@ -616,7 +653,9 @@ const CHATS: ReadonlyArray<(typeof BASE_CHATS)[number]> =
                       id: "wp-many-worker-child",
                       title: "Nested helper worker",
                       kind: "agent",
-                      parentId: "wp-many-worker-50",
+                      parentId: VIRTUAL_BOUNDARY
+                        ? "wp-many-worker-51"
+                        : "wp-many-worker-50",
                       age: 40_000,
                     }),
                   ]
@@ -663,6 +702,30 @@ SESSION.store.setState({
   artifacts: ARTIFACTS_SLICE,
   chats: CHATS_SLICE,
 });
+if (SET_ASIDE_WORKER) {
+  const snapshot = applyChatMigrationChange(EMPTY_CHAT_MIGRATION_SLICE, {
+    kind: "snapshot",
+    generation: "bots-panel-migration",
+  });
+  SESSION.store.setState({
+    chatMigration: applyChatMigrationChange(snapshot, {
+      kind: "result",
+      frame: {
+        generation: "bots-panel-migration",
+        seq: 1,
+        runId: 1,
+        quiet: false,
+        outcome: "done",
+        reason: null,
+        kindlessAreUpdating: false,
+        chatCreateReadiness: "ready",
+        uncheckedChatIds: [],
+        setAsideChatIds: [{ ownerUserId: VIEWER_ID, chatId: "wp-reviewer" }],
+        counts: { labelled: 1, unchecked: 0, setAside: 1, waiting: 0 },
+      },
+    }),
+  });
+}
 
 if (new URLSearchParams(window.location.search).has("handoff")) {
   registerInitialChatHandoff({
@@ -798,6 +861,22 @@ export function Column(): ReactNode {
     return canvas === undefined ? null : (collectPanes(canvas.root)[0] ?? null);
   });
   useEffect(() => {
+    dragStartCount = 0;
+    menuStartCount = 0;
+    const menuObserver = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (!(node instanceof HTMLElement)) continue;
+          if (
+            node.matches('[role="menu"]') ||
+            node.querySelector('[role="menu"]')
+          ) {
+            menuStartCount += 1;
+          }
+        }
+      }
+    });
+    menuObserver.observe(document.body, { childList: true, subtree: true });
     window.__botsPanelProbe = {
       ready: true,
       archive: (view) => {
@@ -819,6 +898,8 @@ export function Column(): ReactNode {
           published: false,
         });
       },
+      dragStarts: () => dragStartCount,
+      menuStarts: () => menuStartCount,
       openedChatIds: () =>
         Object.values(
           useEpicCanvasStore.getState().canvasByTabId[VIEW_TAB_ID]
@@ -837,6 +918,7 @@ export function Column(): ReactNode {
       },
     };
     return () => {
+      menuObserver.disconnect();
       window.__botsPanelProbe = undefined;
     };
   }, []);
@@ -844,6 +926,7 @@ export function Column(): ReactNode {
     return (
       <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
         <RootDndProvider>
+          <DragStartProbe />
           <div
             data-testid="task-panel-column"
             data-mobile-shell-touch-scope=""
@@ -871,6 +954,7 @@ export function Column(): ReactNode {
   return (
     <div className="flex h-safe-dvh w-full bg-canvas text-canvas-foreground">
       <RootDndProvider>
+        <DragStartProbe />
         <EpicSidebarColumn epicId={EPIC_ID} tabId={VIEW_TAB_ID} side="left" />
         <main data-testid="bots-panel-main" className="relative min-w-0 flex-1">
           {DEPTH ? (

@@ -1,10 +1,12 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { makeBotsDepthTileRef } from "@/stores/epics/canvas/tile-schema/bots-depth-tile";
 import { makeCommGraphTileRef } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { BotsMore } from "../task-panel-bots-more";
+import * as epicSelectors from "@/lib/epic-selectors";
+import * as mobileViewport from "@/hooks/ui/use-mobile-viewport";
 
 const mocks = vi.hoisted(() => ({
   openTile: vi.fn(),
@@ -39,7 +41,7 @@ function mount(
   size: "icon-sm" | "icon-sm-touch" | "icon-xs",
   shown: boolean,
 ) {
-  render(
+  return render(
     <TooltipProvider>
       <BotsMore
         epicId={EPIC_ID}
@@ -129,5 +131,34 @@ describe("BotsMore", () => {
     const slot = document.querySelector('[data-slot="button"].invisible');
     expect(slot?.className).toContain("size-7");
     expect(screen.queryByRole("button", { name: "More for bots" })).toBeNull();
+  });
+
+  it("does not subscribe to task visibility or viewport while workers toggle", async () => {
+    const shownSpy = vi.spyOn(epicSelectors, "useEpicShown");
+    const viewportSpy = vi.spyOn(mobileViewport, "useIsMobileViewport");
+    onTestFinished(() => {
+      shownSpy.mockRestore();
+      viewportSpy.mockRestore();
+    });
+    const result = mount(false, "icon-sm", true);
+    const renderState = (showWorkers: boolean) => (
+      <TooltipProvider>
+        <BotsMore
+          epicId={EPIC_ID}
+          tabId={TAB_ID}
+          showWorkers={showWorkers}
+          size="icon-sm"
+          shown
+        />
+      </TooltipProvider>
+    );
+    result.rerender(renderState(true));
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "More for bots" }));
+    expect(screen.getByRole("menuitem", { name: "Collapse all" })).toBeTruthy();
+    result.rerender(renderState(false));
+    expect(shownSpy).not.toHaveBeenCalled();
+    expect(viewportSpy).not.toHaveBeenCalled();
   });
 });

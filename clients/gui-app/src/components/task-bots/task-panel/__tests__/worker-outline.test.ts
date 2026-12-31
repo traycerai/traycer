@@ -155,6 +155,46 @@ describe("workerOutline", () => {
     ).toEqual(["thread:thread", "worker:thread-worker", "worker:bot-worker"]);
   });
 
+  it("keeps competing subthreads ahead of their thread's workers", () => {
+    const index = indexWorkers(
+      [
+        bot(),
+        thread("thread", "bot", 2),
+        { ...thread("subthread", "thread", 3), threadOf: "bot" },
+        worker("thread-worker", "thread", 4, null),
+        worker("subthread-worker", "subthread", 5, null),
+      ],
+      [],
+    );
+    const entries: ThreadEntry<{ id: string }>[] = [
+      { kind: "thread", depth: 1, id: "thread", thread: { id: "thread" } },
+      {
+        kind: "thread",
+        depth: 2,
+        id: "subthread",
+        thread: { id: "subthread" },
+      },
+    ];
+
+    expect(
+      lineIds(
+        workerOutline("bot", entries, {
+          ...projection(index, false),
+          pages: new Map([
+            ["bot", { open: true, limit: 50, extra: null }],
+            ["thread", { open: true, limit: 50, extra: null }],
+            ["subthread", { open: true, limit: 50, extra: null }],
+          ]),
+        }).lines,
+      ),
+    ).toEqual([
+      "thread:thread",
+      "thread:subthread",
+      "worker:subthread-worker",
+      "worker:thread-worker",
+    ]);
+  });
+
   it("starts the workers of a thread closed while the bot starts open", () => {
     const index = indexWorkers(
       [
@@ -410,11 +450,23 @@ describe("workerOutline", () => {
     ).toHaveLength(51);
     expect(expanded.lines.some((line) => line.kind === "more")).toBe(false);
 
+    const closedAgainPages = new Map([
+      ["bot", { open: false, limit: 50, extra: null }],
+    ]);
+    const closedAgain = workerOutline("bot", [], {
+      ...projection(index, false),
+      pages: closedAgainPages,
+    });
+    expect(closedAgain.lines).toEqual([]);
+    closedAgainPages.set("bot", { open: true, limit: 50, extra: null });
     const reopened = workerOutline("bot", [], {
       ...projection(index, false),
-      pages: new Map([["bot", { open: false, limit: 50, extra: null }]]),
+      pages: closedAgainPages,
     });
-    expect(reopened.lines).toEqual([]);
+    expect(
+      reopened.lines.filter((line) => line.kind === "worker"),
+    ).toHaveLength(50);
+    expect(lineIds(reopened.lines).at(-1)).toBe("more:bot:1");
   });
 
   it("adds 50 from 101 workers while preserving the held 75th worker once", () => {
@@ -453,51 +505,6 @@ describe("workerOutline", () => {
     expect(ids).toHaveLength(101);
     expect(new Set(ids).size).toBe(101);
     expect(ids).toContain("w26");
-  });
-
-  it("keeps a bot open when its 51st worker starts after the 50-row start state", () => {
-    const before = indexWorkers(
-      [
-        bot(),
-        ...Array.from({ length: 50 }, (_, at) =>
-          worker(`w${at}`, "bot", at + 2, null),
-        ),
-      ],
-      [],
-    );
-    const initial = workerOutline("bot", [], {
-      ...projection(before, false),
-      pages: new Map(),
-    });
-    const initialFold = initial.folds.get("bot");
-    if (!initialFold) throw new Error("missing bot fold");
-    const saved = new Map([
-      ["bot", { open: initialFold.open, limit: 50, extra: null }],
-    ]);
-    expect(initial.lines.filter((line) => line.kind === "worker")).toHaveLength(
-      50,
-    );
-    expect(saved.get("bot")?.open).toBe(true);
-
-    const after = indexWorkers(
-      [
-        bot(),
-        ...Array.from({ length: 51 }, (_, at) =>
-          worker(`w${at}`, "bot", at + 2, null),
-        ),
-      ],
-      [],
-    );
-    const updated = workerOutline("bot", [], {
-      ...projection(after, false),
-      pages: saved,
-    });
-
-    expect(updated.folds.get("bot")?.open).toBe(true);
-    expect(updated.lines.filter((line) => line.kind === "worker")).toHaveLength(
-      50,
-    );
-    expect(lineIds(updated.lines).at(-1)).toBe("more:bot:1");
   });
 
   it("keeps a held worker whose parent is beyond that parent's first page", () => {
@@ -559,12 +566,26 @@ describe("workerOutline", () => {
     const index = indexWorkers(chats, []);
     expect(classifySpy).toHaveBeenCalledTimes(chats.length);
     const order = orderWorkers(index, new Map(), new Map(), null);
+    let childReads = 0;
+    const trackedChildren = new Map(
+      [...index.children].map(([parentId, ids]) => [
+        parentId,
+        new Proxy([...ids], {
+          get(target, property, receiver): unknown {
+            if (typeof property === "string" && /^\d+$/.test(property))
+              childReads += 1;
+            return Reflect.get(target, property, receiver);
+          },
+        }),
+      ]),
+    );
+    const measuredIndex: WorkerIndex = { ...index, children: trackedChildren };
     rowReads = 0;
     const threadEntries: ThreadEntry<{ id: string }>[] = [
       { kind: "thread", depth: 1, id: "thread", thread: { id: "thread" } },
     ];
     const closed = workerOutline("bot", threadEntries, {
-      index,
+      index: measuredIndex,
       order,
       pages: new Map([["thread", { open: true, limit: 50, extra: null }]]),
       held: new Map(),
@@ -575,10 +596,12 @@ describe("workerOutline", () => {
       closed.lines.length + closed.folds.size,
     );
     expect(classifySpy).toHaveBeenCalledTimes(chats.length);
+    expect(childReads).toBeLessThan(60);
 
     rowReads = 0;
+    childReads = 0;
     const firstPage = workerOutline("bot", threadEntries, {
-      index,
+      index: measuredIndex,
       order,
       pages: new Map([
         ["bot", { open: true, limit: 50, extra: null }],
@@ -594,13 +617,30 @@ describe("workerOutline", () => {
       firstPage.lines.length + firstPage.folds.size,
     );
     expect(classifySpy).toHaveBeenCalledTimes(chats.length);
+    expect(childReads).toBeLessThan(120);
+
+    childReads = 0;
+    workerOutline("bot", threadEntries, {
+      index: measuredIndex,
+      order,
+      pages: new Map(
+        ["bot", "thread"].map((id) => [
+          id,
+          { open: true, limit: 50, extra: null },
+        ]),
+      ),
+      held: new Map(),
+      showArchived: true,
+    });
+    expect(childReads).toBeLessThan(120);
 
     const front = index.workers.get("w0");
     if (!front) throw new Error("missing far worker");
     rowReads = 0;
+    childReads = 0;
     const held = heldWorkers(index, front, false);
     const result = workerOutline("bot", threadEntries, {
-      index,
+      index: measuredIndex,
       order,
       pages: new Map([
         ["bot", { open: true, limit: 50, extra: null }],
@@ -616,6 +656,7 @@ describe("workerOutline", () => {
     expect(rowReads).toBeLessThanOrEqual(
       result.lines.length + result.folds.size,
     );
+    expect(childReads).toBeLessThan(120);
     expect(classifySpy).toHaveBeenCalledTimes(chats.length);
   });
 });

@@ -67,12 +67,21 @@ import {
   noteChatCreatedHere,
 } from "@/lib/bots-in-tasks/created-here";
 import { revealChatInTaskPanel } from "../task-panel-reveal";
-import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { teammateTaskBots } from "../teammate-task-chats";
 import { useOpenTaskBots } from "../use-task-bots";
 import type { TaskBotState } from "../task-bots-model";
+import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import * as workerIndexModule from "../worker-index";
+import {
+  CHAT_ARCHIVE_VISIBILITY,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
+import {
+  __resetAgentActivityStoreForTests,
+  __setHostAgentActivityStateForTests,
+} from "@/stores/agent-activity-store";
 
 afterEach(() => {
   act(() => deferredSearch.setHeldQuery(null));
@@ -909,13 +918,19 @@ describe("TaskPanelBotsTab task search", () => {
     expect(sidePaneChatIds()).toEqual([THREAD_ID]);
   });
 
-  it("finds no worker by its title, though a bot and a thread by theirs", async () => {
+  it("hides worker title hits while off, then finds them while on and hides them again", async () => {
     const user = userEvent.setup();
     render(<SearchPanel />);
     await user.type(searchInput(), "Omega");
     await screen.findByTestId("task-panel-bots-search-empty");
     expect(screen.queryByRole("button", { name: /Omega runner/ })).toBeNull();
     expect(screen.queryByRole("region", { name: "Results" })).toBeNull();
+
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, true));
+    expect(resultNamed(/Omega runner/)).toBeTruthy();
+    act(() => useTaskPanelStore.getState().setShowWorkers(tabId, false));
+    await screen.findByTestId("task-panel-bots-search-empty");
+    expect(screen.queryByRole("button", { name: /Omega runner/ })).toBeNull();
 
     await user.clear(searchInput());
     await user.type(searchInput(), "Needle");
@@ -925,6 +940,115 @@ describe("TaskPanelBotsTab task search", () => {
     expect(
       resultNamed(/^Thread of Needle helper:\s*Zeta review$/),
     ).toBeTruthy();
+  });
+
+  it("keeps nested worker headings attributed and reuses the structural index across archive and activity changes", async () => {
+    const user = userEvent.setup();
+    const indexSpy = vi.spyOn(workerIndexModule, "indexWorkers");
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
+    const { chats } = handle.store.getState();
+    onTestFinished(() => {
+      indexSpy.mockRestore();
+      useTaskPanelStore.getState().setShowWorkers(tabId, false);
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
+      __resetAgentActivityStoreForTests();
+    });
+    const nested = (
+      id: string,
+      title: string,
+      parentId: string,
+      archivedAt: number | null,
+    ) =>
+      chatProjection(id, {
+        title,
+        userId: OWNER_ID,
+        hostId: HOST_ID,
+        parentId,
+        chatKind: "agent",
+        archivedAt,
+      });
+    const secondBot = chatProjection("search-second-bot", {
+      title: "Second helper",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "bot",
+    });
+    const removedBot = chatProjection("search-removed-bot", {
+      title: "Removed helper",
+      userId: OWNER_ID,
+      hostId: HOST_ID,
+      chatKind: "bot",
+      archivedAt: 9,
+    });
+    const added = [
+      nested("worker-A", "Quasar A", BOT_ID, null),
+      nested("worker-B", "Quasar B", "worker-A", 9),
+      nested("worker-C", "Quasar C", "worker-B", null),
+      secondBot,
+      nested("second-worker", "Quasar second", secondBot.id, null),
+      removedBot,
+      nested("removed-worker", "Quasar removed", removedBot.id, null),
+    ];
+    act(() => {
+      handle.store.setState({
+        chats: {
+          byId: {
+            ...chats.byId,
+            ...Object.fromEntries(added.map((row) => [row.id, row])),
+          },
+          allIds: [...chats.allIds, ...added.map((row) => row.id)],
+        },
+      });
+      useTaskPanelStore.getState().setShowWorkers(tabId, true);
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.Unarchived);
+    });
+    render(<SearchPanel />);
+    await user.type(searchInput(), "Quasar");
+    await screen.findByRole("region", { name: "Results" });
+    expect(resultNamed(/^Worker of Needle helper:\s*Quasar A$/)).toBeTruthy();
+    expect(
+      resultNamed(/^Worker of Second helper:\s*Quasar second$/),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", {
+        name: /Quasar B|Quasar C|Quasar removed/,
+      }),
+    ).toBeNull();
+    const indexed = indexSpy.mock.calls.length;
+    expect(indexed).toBeGreaterThan(0);
+
+    act(() => {
+      useLeftPanelStore
+        .getState()
+        .setChatArchiveVisibility(EPIC_ID, CHAT_ARCHIVE_VISIBILITY.All);
+    });
+    expect(resultNamed(/^Worker of Needle helper:\s*Quasar B$/)).toBeTruthy();
+    expect(resultNamed(/^Worker of Needle helper:\s*Quasar C$/)).toBeTruthy();
+    expect(
+      resultNamed(/^Worker of Removed helper:\s*Quasar removed$/),
+    ).toBeTruthy();
+    expect(indexSpy).toHaveBeenCalledTimes(indexed);
+    act(() => {
+      __setHostAgentActivityStateForTests(
+        HOST_ID,
+        {
+          [EPIC_ID]: {
+            working: ["worker-C"],
+            turn: ["worker-C"],
+            awaitingReplies: [],
+          },
+        },
+        "local",
+        null,
+      );
+    });
+    expect(resultNamed(/^Worker of Needle helper:\s*Quasar C$/)).toBeTruthy();
+    expect(indexSpy).toHaveBeenCalledTimes(indexed);
   });
 
   it("finds no worker and no unknown chat by a message", async () => {

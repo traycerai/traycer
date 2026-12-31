@@ -107,6 +107,52 @@ describe("indexWorkers", () => {
     ]);
   });
 
+  it("reuses structural sibling order after an unrelated rename and dirties only the changed parent's urgency order", () => {
+    const original = [
+      bot("bot"),
+      bot("other-bot"),
+      worker("a", "bot", 1, null),
+      worker("b", "bot", 2, null),
+      worker("c", "other-bot", 3, null),
+      worker("d", "other-bot", 4, null),
+    ];
+    const firstIndex = workerIndexForTest(original, [], null);
+    const failures = new Map([[chatFailureKey(HOST, "a"), true]]);
+    const firstOrder = orderWorkers(firstIndex, failures, new Map(), null);
+    expect(firstOrder.changed.get("bot")).toEqual(["a", "b"]);
+    const renamed = original.map((row) =>
+      row.id === "c" ? { ...row, title: "A different title" } : row,
+    );
+    const nextIndex = workerIndexForTest(renamed, [], firstIndex);
+
+    expect(nextIndex.children.get("bot")).toBe(firstIndex.children.get("bot"));
+    expect(nextIndex.children.get("other-bot")).toBe(
+      firstIndex.children.get("other-bot"),
+    );
+    const nextOrder = orderWorkers(
+      nextIndex,
+      new Map([
+        [chatFailureKey(HOST, "a"), true],
+        [chatFailureKey(HOST, "c"), true],
+      ]),
+      new Map(),
+      firstOrder,
+    );
+
+    expect(nextOrder.changed.get("bot")).toBe(firstOrder.changed.get("bot"));
+    expect(nextOrder.changed.get("other-bot")).toEqual(["c", "d"]);
+
+    const resorted = workerIndexForTest(
+      renamed.map((row) => (row.id === "a" ? { ...row, createdAt: 99 } : row)),
+      [],
+      nextIndex,
+    );
+    expect(resorted.children.get("bot")).toEqual(["a", "b"]);
+    expect(resorted.children.get("other-bot")).toBe(
+      nextIndex.children.get("other-bot"),
+    );
+  });
+
   it("summarizes live descendants at every ancestor and excludes archived workers", () => {
     const workerIndex = workerIndexForTest(
       [

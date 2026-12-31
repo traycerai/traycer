@@ -22,6 +22,8 @@ declare global {
       readonly failed: (chatIds: ReadonlyArray<string>) => void;
       readonly reveal: (chatId: string) => void;
       readonly openedChatIds: () => ReadonlyArray<string>;
+      readonly dragStarts: () => number;
+      readonly menuStarts: () => number;
       readonly layout: () => string;
     };
   }
@@ -91,11 +93,54 @@ async function setShowWorkers(page: Page, on: boolean): Promise<void> {
   if (await page.getByRole("menu").count()) await page.keyboard.press("Escape");
 }
 
+interface TouchOutcomes {
+  readonly dragStarts: number;
+  readonly menuStarts: number;
+  readonly openedChatIds: ReadonlyArray<string>;
+}
+
+async function touchOutcomes(page: Page): Promise<TouchOutcomes> {
+  return page.evaluate(() => {
+    const probe = window.__botsPanelProbe;
+    if (probe === undefined) throw new Error("Bots touch probe is missing");
+    return {
+      dragStarts: probe.dragStarts(),
+      menuStarts: probe.menuStarts(),
+      openedChatIds: probe.openedChatIds(),
+    };
+  });
+}
+
 interface Box {
   readonly x: number;
   readonly y: number;
   readonly width: number;
   readonly height: number;
+}
+
+async function holdAndMoveTouch(page: Page, locator: Locator): Promise<void> {
+  const target = await boxOf(locator);
+  const touch = await page.context().newCDPSession(page);
+  const x = target.x + target.width / 2;
+  const y = target.y + target.height / 2;
+  try {
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x, y, id: 1 }],
+    });
+    // The row's long-press menu/drag threshold is 700ms; exceed it before moving.
+    await page.waitForTimeout(850);
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchMove",
+      touchPoints: [{ x: x + 14, y: y + 2, id: 1 }],
+    });
+    await touch.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+  } finally {
+    await touch.detach();
+  }
 }
 
 async function boxOf(locator: Locator): Promise<Box> {
@@ -394,36 +439,40 @@ test("keyboard Show 50 more focuses the first added worker", async ({
   await expect(page.getByRole("button", { name: "Show 1 more" })).toBeVisible();
 });
 
-test("Tab and Shift+Tab cross a locked worker row through its only arrow", async ({
+test("Tab and Shift+Tab cross the virtual boundary through an arrow-only worker", async ({
   page,
 }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await open(page, "?many=101&lockedworker=1");
+  await page.setViewportSize({ width: 1280, height: 390 });
+  await open(page, "?many=101&boundary=1");
   await setShowWorkers(page, true);
   await page
     .getByRole("button", { name: "Show workers of Many workers" })
     .click();
 
-  const more = page.getByRole("button", { name: "Show 50 more" });
-  await more.scrollIntoViewIfNeeded();
-  await more.focus();
-  await page.keyboard.press("Enter");
-
-  const inertWorker = workerRowOf(page, "wp-many-worker-50");
+  const enabled = workerRowOf(page, "wp-many-worker-100");
+  const arrowOnly = workerRowOf(page, "wp-many-worker-51");
   const arrow = page.getByRole("button", {
-    name: "Show workers of Many worker 50",
+    name: "Show workers of Many worker 51",
   });
-  const followingWorker = workerRowOf(page, "wp-many-worker-49");
-  const previousWorker = workerRowOf(page, "wp-many-worker-51");
-  await expect(inertWorker).toBeDisabled();
-  await expect(arrow).toBeFocused();
-
+  await expect(enabled).toBeVisible();
+  await expect(enabled).toBeEnabled();
+  await expect(arrowOnly).toHaveCount(0);
+  await enabled.focus();
   await page.keyboard.press("Tab");
-  await expect(followingWorker).toBeFocused();
+  await expect(arrowOnly).toBeVisible();
+  await expect(arrowOnly).toBeDisabled();
+  await expect(arrow).toBeFocused();
+  const more = page.getByRole("button", { name: "Show 50 more" });
+  await more.focus();
+  await expect(more).toBeFocused();
+  await more.press("Enter");
+  await nextFrames(page, 2);
+  await expect(enabled).toHaveCount(0);
   await page.keyboard.press("Shift+Tab");
   await expect(arrow).toBeFocused();
   await page.keyboard.press("Shift+Tab");
-  await expect(previousWorker).toBeFocused();
+  await expect(enabled).toBeVisible();
+  await expect(enabled).toBeFocused();
 });
 
 test("Show more skips an inert first worker for the next enabled row", async ({
@@ -546,14 +595,62 @@ test("opening a worker arrow reveals its offscreen child without opening a chat"
     .getByRole("button", { name: "Hide workers of Many worker 50" })
     .click();
   await expect(child).toHaveCount(0);
-  await expect
-    .poll(() => scroller.evaluate((element) => element.scrollTop))
-    .toBe(beforeClose);
+  await nextFrames(page, 2);
+  expect(await scroller.evaluate((element) => element.scrollTop)).toBe(
+    beforeClose,
+  );
   expect(
     await page.evaluate(() => window.__botsPanelProbe?.openedChatIds()),
   ).toEqual(openedBefore);
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(page.getByTestId("drag-overlay-marker")).toHaveCount(0);
+});
+
+test("opening the worker list after the crowded thread block reveals its first worker", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await open(page, "?threadcrowd=1");
+  await setShowWorkers(page, true);
+  const botOpen = page.getByRole("button", {
+    name: "Show workers of Release helper",
+  });
+  const botClose = page.getByRole("button", {
+    name: "Hide workers of Release helper",
+  });
+  await expect(botClose).toBeVisible();
+  const firstWorker = workerRowOf(page, "wp-deps");
+  await expect(firstWorker).toHaveCount(0);
+  await botClose.click();
+  await expect(firstWorker).toHaveCount(0);
+  const menusBefore = await page.evaluate(() =>
+    window.__botsPanelProbe?.menuStarts(),
+  );
+  const openedBefore = await page.evaluate(() =>
+    window.__botsPanelProbe?.openedChatIds(),
+  );
+  await botOpen.click();
+  await nextFrames(page, 2);
+  await expect(firstWorker).toBeInViewport();
+  const scroller = scrollerOf(page);
+  await scroller.evaluate((element) => {
+    element.scrollTop = 0;
+  });
+  await nextFrames(page, 2);
+  await expect(botClose).toBeVisible();
+  const beforeClose = await scroller.evaluate((element) => element.scrollTop);
+  await botClose.click();
+  await expect(firstWorker).toHaveCount(0);
+  await nextFrames(page, 2);
+  expect(await scroller.evaluate((element) => element.scrollTop)).toBe(
+    beforeClose,
+  );
+  expect(await page.evaluate(() => window.__botsPanelProbe?.menuStarts())).toBe(
+    menusBefore,
+  );
+  expect(
+    await page.evaluate(() => window.__botsPanelProbe?.openedChatIds()),
+  ).toEqual(openedBefore);
 });
 
 test("short and long worker arrows open only their nested rows", async ({
@@ -915,6 +1012,78 @@ test.describe("coarse pointer touch targets", () => {
     }
   });
 
+  test("touching a set-aside worker and worker arrows opens neither chat nor drag", async ({
+    page,
+  }) => {
+    await open(page, "?drawer=1&setaside=1");
+    await setShowWorkers(page, true);
+    const before = await touchOutcomes(page);
+    const restricted = workerRowOf(page, "wp-reviewer");
+    await expect(restricted).toBeDisabled();
+    const arrow = page.getByRole("button", {
+      name: "Show workers of Release reviewer",
+    });
+    await arrow.tap();
+    await expect(workerRowOf(page, "wp-changelog")).toBeVisible();
+    await holdAndMoveTouch(page, restricted);
+    await nextFrames(page, 2);
+    expect(await touchOutcomes(page)).toEqual(before);
+    await expect(page.getByRole("menu")).toHaveCount(0);
+
+    const changelogArrow = page.getByRole("button", {
+      name: "Show workers of Changelog checker",
+    });
+    await changelogArrow.tap();
+    await expect(workerRowOf(page, "wp-links")).toBeVisible();
+    await nextFrames(page, 2);
+    expect(await touchOutcomes(page)).toEqual(before);
+
+    const longArrow = page.getByRole("button", {
+      name: "Show workers of Link validator for every page the release notes mention",
+    });
+    await longArrow.tap();
+    await expect(workerRowOf(page, "wp-anchor-check")).toBeVisible();
+    await nextFrames(page, 2);
+    expect(await touchOutcomes(page)).toEqual(before);
+    const openLongArrow = page.getByRole("button", {
+      name: "Hide workers of Link validator for every page the release notes mention",
+    });
+    await holdAndMoveTouch(page, openLongArrow);
+    await nextFrames(page, 2);
+    expect(await touchOutcomes(page)).toEqual(before);
+
+    await setArchive(page, "all");
+    const archivedBefore = await touchOutcomes(page);
+    const archivedArrow = page.getByRole("button", {
+      name: "Show workers of Issue labeler",
+    });
+    await expect(archivedArrow).toBeVisible();
+    await archivedArrow.scrollIntoViewIfNeeded();
+    await expect(archivedArrow).toBeInViewport();
+    const archivedBox = await archivedArrow.boundingBox();
+    if (archivedBox === null)
+      throw new Error("archived worker arrow has no layout");
+    const archivedHit = await page.evaluate(
+      (point) =>
+        document
+          .elementFromPoint(point.x, point.y)
+          ?.closest("button")
+          ?.getAttribute("aria-label"),
+      {
+        x: archivedBox.x + archivedBox.width / 2,
+        y: archivedBox.y + archivedBox.height / 2,
+      },
+    );
+    expect(archivedHit).toBe("Show workers of Issue labeler");
+    await page.touchscreen.tap(
+      archivedBox.x + archivedBox.width / 2,
+      archivedBox.y + archivedBox.height / 2,
+    );
+    await expect(workerRowOf(page, "wp-triage-b")).toBeVisible();
+    await nextFrames(page, 2);
+    expect(await touchOutcomes(page)).toEqual(archivedBefore);
+  });
+
   test("keeps a worker row, its arrow and Show more at least 44px tall without overlap", async ({
     page,
   }) => {
@@ -941,18 +1110,43 @@ test.describe("coarse pointer touch targets", () => {
     });
     await expect(arrow).toBeVisible();
     const more = page.getByRole("button", { name: "Show 1 more" });
+    await workerWithChild.scrollIntoViewIfNeeded();
     const workerWithChildBox = await boxOf(workerWithChild);
     const arrowBox = await boxOf(arrow);
     expect(workerWithChildBox.height).toBeGreaterThanOrEqual(44);
+    expect(arrowBox.height).toBeGreaterThanOrEqual(44);
+    const hitTargets = await page.evaluate(
+      ({ row, disclosure }) => ({
+        row: document
+          .elementFromPoint(row.x, row.y)
+          ?.closest("[data-testid='task-panel-worker-row']")
+          ?.getAttribute("data-chat-id"),
+        arrow: document
+          .elementFromPoint(disclosure.x, disclosure.y)
+          ?.closest("button")
+          ?.getAttribute("aria-label"),
+      }),
+      {
+        row: {
+          x: workerWithChildBox.x + workerWithChildBox.width / 2,
+          y: workerWithChildBox.y + workerWithChildBox.height / 2,
+        },
+        disclosure: {
+          x: arrowBox.x + arrowBox.width / 2,
+          y: arrowBox.y + arrowBox.height / 2,
+        },
+      },
+    );
+    expect(hitTargets.row).toBe("wp-many-worker-50");
+    expect(hitTargets.arrow).toBe("Show workers of Many worker 50");
     await scrollerOf(page).evaluate((element) => {
       element.scrollTop = element.scrollHeight;
     });
     const lastWorker = workerRowOf(page, "wp-many-worker-01");
     await expect(lastWorker).toBeVisible();
-    expect(arrowBox.height).toBeGreaterThanOrEqual(44);
+    const workerBox = await boxOf(lastWorker);
     const moreBox = await boxOf(more);
     expect(moreBox.height).toBeGreaterThanOrEqual(44);
-    const workerBox = await boxOf(lastWorker);
     expect(moreBox.y).toBeGreaterThanOrEqual(
       workerBox.y + workerBox.height - 0.5,
     );
@@ -986,6 +1180,35 @@ test.describe("desktop nested thread origins", () => {
     const yBox = await boxOf(y);
     expect(yBox.y).toBeGreaterThanOrEqual(xBox.y + xBox.height - 0.5);
     expect(yBox.x).toBeGreaterThan(xBox.x);
+  });
+
+  test("flashes the revealed thread button while its worker arrow is present", async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await open(page, "");
+    await setShowWorkers(page, true);
+    const thread = rowOf(page, "wp-thread");
+    await expect(thread).toBeVisible();
+    await expect(
+      page.getByRole("button", {
+        name: "Show workers of Rollout timing question",
+      }),
+    ).toBeVisible();
+    await page.evaluate(() => {
+      if (!window.__botsPanelProbe)
+        throw new Error("Bots reveal probe is missing");
+      window.__botsPanelProbe.reveal("wp-thread");
+    });
+    await expect(thread).toHaveAttribute(
+      "data-sidebar-reveal-highlighted",
+      "true",
+    );
+    await expect
+      .poll(() =>
+        thread.evaluate((element) => getComputedStyle(element).animationName),
+      )
+      .toBe("pulse");
   });
 
   for (const variant of ["archived", "deleted"] as const) {
@@ -1099,8 +1322,41 @@ test.describe("desktop nested thread origins", () => {
     await expect(arrow).toBeVisible();
     const titleBox = await boxOf(title);
     const arrowBox = await boxOf(arrow);
+    const deepestTitle = workerRowOf(page, "wp-anchor-check").getByText(
+      "Anchor slug check",
+      { exact: true },
+    );
+    await expect(deepestTitle).toBeVisible();
+    const deepestTitleBox = await boxOf(deepestTitle);
     expect(titleBox.width).toBeGreaterThan(40);
+    expect(deepestTitleBox.width).toBeGreaterThan(40);
     expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(arrowBox.x);
+    const hitTargets = await page.evaluate(
+      ({ titlePoint, arrowPoint }) => {
+        const titleHit = document.elementFromPoint(titlePoint.x, titlePoint.y);
+        const arrowHit = document.elementFromPoint(arrowPoint.x, arrowPoint.y);
+        return {
+          title: titleHit
+            ?.closest("[data-testid='task-panel-worker-row']")
+            ?.getAttribute("data-chat-id"),
+          arrow: arrowHit?.closest("button")?.getAttribute("aria-label"),
+        };
+      },
+      {
+        titlePoint: {
+          x: titleBox.x + titleBox.width / 2,
+          y: titleBox.y + titleBox.height / 2,
+        },
+        arrowPoint: {
+          x: arrowBox.x + arrowBox.width / 2,
+          y: arrowBox.y + arrowBox.height / 2,
+        },
+      },
+    );
+    expect(hitTargets.title).toBe("wp-links");
+    expect(hitTargets.arrow).toBe(
+      "Hide workers of Link validator for every page the release notes mention",
+    );
   });
 
   test("the phone drawer caps nested worker indentation at two levels", async ({

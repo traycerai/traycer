@@ -67,7 +67,7 @@ import { createPageQueryClient } from "./page-query-client";
 const EPIC_ID = "bot-reorder-task";
 const HOST_ID = mockLocalHostEntry.hostId;
 const OWNER_ID = "bot-reorder-viewer";
-const VIEW_TAB_ID = "bot-reorder-view-tab";
+let viewTabId = "bot-reorder-view-tab";
 const BOT_A = "bot-reorder-a";
 const BOT_B = "bot-reorder-b";
 const BOT_C = "bot-reorder-c";
@@ -544,7 +544,7 @@ function buildProbe(
     },
     setTwoLists,
     setShowWorkers: (show) =>
-      useTaskPanelStore.getState().setShowWorkers(VIEW_TAB_ID, show),
+      useTaskPanelStore.getState().setShowWorkers(viewTabId, show),
     setVirtualWorkers: (count) =>
       seedSession([...CHATS, ...VIRTUAL_WORKERS.slice(0, count)]),
     setEditsContext: (enabled) => {
@@ -573,7 +573,8 @@ function buildProbe(
       heldSave = null;
       setTwoLists(false);
       setBots(() => OWN_BOTS);
-      useTaskPanelStore.getState().setShowWorkers(VIEW_TAB_ID, false);
+      useTaskPanelStore.getState().setShowWorkers(viewTabId, false);
+      viewTabId = crypto.randomUUID();
       seedSession(CHATS);
       setEditsContext(true);
       setUnrelated(() => 0);
@@ -607,7 +608,7 @@ function MessageBox(): ReactNode {
     <section aria-label="Task message" className="flex min-w-0 flex-col gap-1">
       <span className="text-ui-xs text-muted-foreground">Task message</span>
       <ComposerAttachmentDropZone
-        viewTabId={VIEW_TAB_ID}
+        viewTabId={viewTabId}
         hostId={HOST_ID}
         chatId={null}
         mentionRoots={[]}
@@ -655,7 +656,7 @@ function CanvasHeaderTarget(): ReactNode {
     id: "bot-order-header",
     data: {
       kind: HEADER_TAB_SLOT_DND_TYPE,
-      viewTabId: VIEW_TAB_ID,
+      viewTabId: viewTabId,
       epicId: EPIC_ID,
     },
   });
@@ -703,12 +704,12 @@ function FixtureApp(): ReactNode {
     };
   }, []);
   const panelOne = (
-    <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
+    <EpicViewTabContext.Provider value={viewTabId}>
       <TeammateTaskBotsContext value={TEAMMATES}>
         <Profiler id="list-1" onRender={() => recordListRender("list-1")}>
           <TaskPanelBotsTab
             epicId={EPIC_ID}
-            tabId={VIEW_TAB_ID}
+            tabId={viewTabId}
             sessionHostId={HOST_ID}
             bots={bots}
             frontBotId={null}
@@ -718,12 +719,12 @@ function FixtureApp(): ReactNode {
     </EpicViewTabContext.Provider>
   );
   const panelTwo = (
-    <EpicViewTabContext.Provider value={VIEW_TAB_ID}>
+    <EpicViewTabContext.Provider value={viewTabId}>
       <TeammateTaskBotsContext value={TEAMMATES}>
         <Profiler id="list-2" onRender={() => recordListRender("list-2")}>
           <TaskPanelBotsTab
             epicId={EPIC_ID}
-            tabId={VIEW_TAB_ID}
+            tabId={viewTabId}
             sessionHostId={HOST_ID}
             bots={bots}
             frontBotId={null}

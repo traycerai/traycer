@@ -322,16 +322,19 @@ describe("taskSearchResults", () => {
       [],
       null,
     );
-    const ids = (query: string, showArchived: boolean) =>
+    const matches = (query: string, showArchived: boolean) =>
       search(query, {
         ...titlesOnly(showArchived),
         showWorkers: true,
-      }).inBots.map(({ key }) => key);
+      }).inBots.map(({ key, subject }) => [
+        key,
+        subject.kind === "agent" ? subject.bot.id : null,
+      ]);
 
-    expect(ids("archived branch", false)).toEqual([]);
-    expect(ids("nested after archive", false)).toEqual([]);
-    expect(ids("archived branch", true)).toEqual(["B"]);
-    expect(ids("nested after archive", true)).toEqual(["C"]);
+    expect(matches("archived branch", false)).toEqual([]);
+    expect(matches("nested after archive", false)).toEqual([]);
+    expect(matches("archived branch", true)).toEqual([["B", "bot"]]);
+    expect(matches("nested after archive", true)).toEqual([["C", "bot"]]);
   });
 
   it("finds a worker of an archived bot only while archived chats are shown", () => {
@@ -353,9 +356,12 @@ describe("taskSearchResults", () => {
     ).toEqual([]);
     expect(
       search("retired", { ...titlesOnly(true), showWorkers: true }).inBots.map(
-        ({ key }) => key,
+        ({ key, subject }) => [
+          key,
+          subject.kind === "agent" ? subject.bot.id : null,
+        ],
       ),
-    ).toEqual(["archived-worker"]);
+    ).toEqual([["archived-worker", "archived-bot"]]);
   });
 
   it("does not title-search cloud-only workers under own or teammate bots", () => {
