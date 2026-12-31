@@ -3,6 +3,7 @@ import { PanelScrollContext, ShowWorkersContext } from "./panel-worker-context";
 import type { WorkerFold } from "./worker-outline";
 import type { TaskChatRow } from "./task-bots-model";
 import { Button } from "@/components/ui/button";
+import { isMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { AttentionContext } from "./task-attention";
 import type { AttentionItem } from "./task-attention";
 import {
@@ -278,6 +279,12 @@ export function TaskPanelVirtualList(props: {
   readonly rows: readonly PanelVirtualRow[];
   readonly testId: string;
   readonly canFocusRow: (key: string) => boolean;
+  /**
+   * Whether the list moves keyboard focus when the row or control holding it
+   * leaves or stops taking focus: to that row, else the nearest row that
+   * takes it, else the list's search.
+   */
+  readonly ownsFocus: boolean;
   readonly revealActive: boolean;
   /**
    * Puts the mounted rows, in row order, inside the caller's own elements,
@@ -295,7 +302,7 @@ export function TaskPanelVirtualList(props: {
   readonly regionRef: ((element: HTMLDivElement | null) => void) | null;
 }): ReactNode {
   "use no memo";
-  const { rows, canFocusRow, regionRef } = props;
+  const { rows, canFocusRow, ownsFocus, regionRef } = props;
   const workers = use(ShowWorkersContext);
   const [region, setRegionState] = useState<HTMLDivElement | null>(null);
   const setRegion = useCallback(
@@ -830,19 +837,21 @@ export function TaskPanelVirtualList(props: {
     virtualizer,
   ]);
 
-  // The disclosure records its target before changing the rows. Keep it
-  // across virtual windows until the requested row is actually mounted.
+  // The owner follows focus through a change of rows: a disclosure's target,
+  // recorded before the rows change and kept across virtual windows until
+  // its row is mounted, and a focused control that left or refuses input.
   useLayoutEffect(() => {
-    if (workers && region) return focus.attach(region);
-  }, [workers, focus, region]);
+    if (ownsFocus && region) return focus.attach(region);
+  }, [ownsFocus, focus, region]);
   useLayoutEffect(() => {
-    if (workers && region)
+    if (ownsFocus && region)
       focus.commit({
         rows,
         indexes: indexByKey,
         canFocusRow,
         pin: pins.pin,
         supersedeWidthAnchor,
+        phone: isMobileViewport,
       });
   });
   const edges = useAttentionEdges(rows, props.testId, virtualizer, margin);

@@ -72,6 +72,7 @@ it.each(["empty", "repeated"])(
       canFocusRow: () => true,
       pin,
       supersedeWidthAnchor: vi.fn(),
+      phone: () => false,
     });
     screen.getByRole("button", { name: /later hit/ }).focus();
     rerender(list(undefined));

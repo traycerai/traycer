@@ -857,6 +857,8 @@ export function ArtifactTreePanelBody(props: ArtifactTreePanelBodyProps) {
           rows={virtualRows}
           testId="epic-artifact-tree-list"
           canFocusRow={canFocusArtifactTreeRow}
+          // Its rows mark no title for the list to move focus to.
+          ownsFocus={false}
           revealActive
           arrange={arrangeArtifactTree}
           regionRef={null}

@@ -837,6 +837,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
           // A reveal lands on a list row: the panel clears the query for it.
           revealActive={false}
           canFocusRow={(key) => focusable.has(key)}
+          ownsFocus
           arrange={(mounted) => inGroups(mounted, places)}
           regionRef={null}
         />

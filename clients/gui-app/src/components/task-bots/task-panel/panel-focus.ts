@@ -6,6 +6,8 @@ interface Rows {
   readonly canFocusRow: (key: string) => boolean;
   readonly pin: (key: string) => () => void;
   readonly supersedeWidthAnchor: () => void;
+  /** Read when no row can take focus: a phone keeps its keyboard down. */
+  readonly phone: () => boolean;
 }
 
 interface Origin {
@@ -72,8 +74,9 @@ function reveal(scroller: HTMLElement, row: HTMLElement) {
     scroller.scrollTop += box.bottom - view.bottom;
 }
 
-/** One owner per enabled list. A request and passive recovery share an
- * origin, so losing the last page target still has a defined fallback. */
+/** One owner per list that owns its focus. A request and passive recovery
+ * share an origin, so losing the last page target still has a defined
+ * fallback. */
 export class PanelFocus {
   private origin: Origin | null = null;
   private request: PanelScroll | null = null;
@@ -297,10 +300,28 @@ export class PanelFocus {
       if (this.tryRow(key, "primary", region, view)) return;
     }
     this.clear();
-    region.parentElement
-      ?.querySelector<HTMLInputElement>(
-        '[data-testid="task-panel-bots-search-bar"] input',
-      )
-      ?.focus({ preventScroll: true });
+    const scroller = region.parentElement;
+    if (!scroller) return;
+    if (!view.phone()) {
+      scroller
+        .querySelector<HTMLInputElement>(
+          '[data-testid="task-panel-bots-search-bar"] input',
+        )
+        ?.focus({ preventScroll: true });
+      return;
+    }
+    // The filter that emptied the list, else the query's own way out.
+    for (const testId of [
+      "task-panel-bots-filter",
+      "task-panel-bots-search-clear",
+    ]) {
+      const button = scroller.querySelector<HTMLButtonElement>(
+        `button[data-testid="${testId}"]`,
+      );
+      if (button && available(button)) {
+        button.focus({ preventScroll: true });
+        return;
+      }
+    }
   }
 }

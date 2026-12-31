@@ -258,6 +258,25 @@ describe("the windowed artifact tree", () => {
     expect(document.activeElement).toBe(focused);
   });
 
+  it("moves focus to no other row when the focused row leaves the tree", () => {
+    const handle = mountTree([
+      ...rootSpecs(2),
+      seededSpec("branch", 1, "root-0"),
+    ]);
+    expect(mountedRowIds()).toEqual(["root-0", "branch", "root-1"]);
+    act(() => {
+      rowButton("root-1").focus();
+    });
+
+    // Under a closed row, an artifact has no row of its own.
+    act(() => {
+      addSeededArtifacts(handle, [seededSpec("root-1", 1, "branch")]);
+    });
+
+    expect(mountedRowIds()).toEqual(["root-0", "branch"]);
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("keeps a row being renamed mounted, with its draft, while it is scrolled out and back", async () => {
     taskPanelLayout.setViewport(ROW_PX * 3);
     mountTree(rootSpecs(100));

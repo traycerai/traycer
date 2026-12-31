@@ -1867,6 +1867,31 @@ describe("TaskPanelBotsTab task search", () => {
     },
   );
 
+  it("hands focus to the nearest result that opens when the focused one stops opening with workers off", async () => {
+    const user = userEvent.setup();
+    setMessageMatches([
+      messageMatch(BOT_ID, "user", "shared passage"),
+      messageMatch(THREAD_ID, "user", "shared passage"),
+    ]);
+    render(<SearchPanel />);
+    await enterQuery(user, "shared passage");
+    await waitFor(() => {
+      expect(
+        screen.getAllByTestId("task-panel-bots-search-message"),
+      ).toHaveLength(2);
+    });
+    const held = resultNamed(/^Bot:\s*Needle helper$/);
+    act(() => held.focus());
+    expect(document.activeElement).toBe(held);
+
+    act(() => setAsideBot());
+
+    expect(held.hasAttribute("disabled")).toBe(true);
+    expect(document.activeElement).toBe(
+      resultNamed(/^Thread of Needle helper:\s*Zeta review$/),
+    );
+  });
+
   it("keeps the newer query's answer when an older one resolves later", async () => {
     const user = userEvent.setup();
     let resolveOlder: (response: ChatSearchResponse) => void = () => undefined;

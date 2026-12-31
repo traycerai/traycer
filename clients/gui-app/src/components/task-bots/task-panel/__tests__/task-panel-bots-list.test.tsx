@@ -198,6 +198,7 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
   useIsMobileViewport: () => canvasScreen.phone,
   useIsMobileViewportWhen: () => canvasScreen.phone,
+  isMobileViewport: () => canvasScreen.phone,
 }));
 vi.mock("@/hooks/ui/use-installed-app-level2-form", async (importOriginal) => ({
   ...(await importOriginal<
@@ -1882,6 +1883,7 @@ describe("the Bots panel lists bots, threads and workers", () => {
               rows={rows}
               testId="task-panel-bots"
               canFocusRow={() => true}
+              ownsFocus
               revealActive={false}
               arrange={null}
               regionRef={null}
@@ -2758,7 +2760,7 @@ describe("the Bots filter menu", () => {
       const childLink = screen.getByRole("button", {
         name: /^Worker · Worker focus-child in /,
       });
-      expect(document.activeElement).toBe(enabled ? childLink : document.body);
+      expect(document.activeElement).toBe(childLink);
       expect(
         screen.queryByRole("button", {
           name: /^Worker · Worker focus-parent in /,
@@ -2766,6 +2768,127 @@ describe("the Bots filter menu", () => {
       ).toBeNull();
     },
   );
+
+  /** Reads the Failed filter's only row while it holds focus. */
+  async function readLastFailedRow(workers: boolean): Promise<void> {
+    const mounted = mountBotsList([
+      bot("focus-bot", 900),
+      worker("focus-worker", "focus-bot", 800),
+    ]);
+    botsListState.unreadFailures = new Set(["focus-worker"]);
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, workers),
+    );
+    const user = await openMenu();
+    await chooseStatus(user, "Failed");
+    await user.keyboard("{Escape}");
+    const link = screen.getByRole("button", {
+      name: /^Worker · Worker focus-worker in /,
+    });
+    act(() => link.focus());
+    expect(document.activeElement).toBe(link);
+    botsListState.unreadFailures = new Set();
+    act(() => mounted.view.rerender(mounted.panelTree("visible")));
+    expect(link.isConnected).toBe(false);
+  }
+
+  it("sends focus to the search field when the last failed row is read with workers off", async () => {
+    await readLastFailedRow(false);
+
+    expect(document.activeElement).toBe(
+      screen.getByTestId("task-panel-bots-search-input"),
+    );
+  });
+
+  it.each([true, false])(
+    "sends focus to the filter on a phone when the last failed row is read (workers=%s)",
+    async (workers) => {
+      canvasScreen.phone = true;
+      await readLastFailedRow(workers);
+
+      expect(document.activeElement).toBe(trigger());
+    },
+  );
+
+  it("sends focus to Clear search on a phone when the focused result leaves", async () => {
+    canvasScreen.phone = true;
+    mountBotsList([bot("saffron", 900)]);
+    act(() =>
+      useTaskPanelStore.getState().setShowWorkers(botsListState.tabId, true),
+    );
+    const user = userEvent.setup();
+    await user.type(
+      screen.getByTestId("task-panel-bots-search-input"),
+      "saffron",
+    );
+    const result = await screen.findByRole("button", {
+      name: /^Bot:\s*Bot saffron$/,
+    });
+    act(() => result.focus());
+    expect(document.activeElement).toBe(result);
+
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("task list is not warm");
+    act(() => {
+      handle.store.setState((state) => ({
+        chats: {
+          ...state.chats,
+          byId: {
+            ...state.chats.byId,
+            saffron: { ...state.chats.byId.saffron, title: "Bot renamed" },
+          },
+        },
+      }));
+    });
+
+    await screen.findByTestId("task-panel-bots-search-empty");
+    expect(document.activeElement).toBe(
+      screen.getByTestId("task-panel-bots-search-clear"),
+    );
+  });
+
+  it("leaves focus where the browser put it on a phone when neither the filter nor Clear search is drawn", () => {
+    canvasScreen.phone = true;
+    function List({ drawn }: { readonly drawn: boolean }) {
+      return (
+        <ShowWorkersContext value>
+          <div>
+            <div data-testid="task-panel-bots-search-bar">
+              <input aria-label="Search" />
+            </div>
+            <taskPanelVirtualList.TaskPanelVirtualList
+              rows={
+                drawn
+                  ? [
+                      {
+                        key: "bot:only",
+                        estimate: 48,
+                        nodeId: null,
+                        content: <button type="button">Only</button>,
+                      },
+                    ]
+                  : []
+              }
+              testId="task-panel-bots"
+              canFocusRow={() => true}
+              ownsFocus
+              revealActive={false}
+              arrange={null}
+              regionRef={null}
+            />
+          </div>
+        </ShowWorkersContext>
+      );
+    }
+    const view = render(<List drawn />);
+    act(() => screen.getByRole("button", { name: "Only" }).focus());
+
+    view.rerender(<List drawn={false} />);
+
+    expect(screen.queryByRole("button", { name: "Only" })).toBeNull();
+    expect(document.activeElement).toBe(document.body);
+  });
 
   it("shares one status selection between the filter badge and menu, leaving archive visibility alone", async () => {
     botsListState.unreadReplies = new Set(["botA"]);

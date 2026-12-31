@@ -842,6 +842,7 @@ function TaskBotsList(
             testId="task-panel-bots"
             revealActive={props.revealActive}
             canFocusRow={canFocusRow}
+            ownsFocus
             arrange={null}
             regionRef={target.setRegion}
           />
