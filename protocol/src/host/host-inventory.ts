@@ -2,10 +2,10 @@ import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
-  hostListItemSchema,
   hostListItemSchemaV10,
   hostListItemSchemaV11,
   hostListItemSchemaV12,
+  hostListItemSchemaV13,
 } from "@traycer/protocol/host/host-status";
 
 const textFrameFields = {
@@ -31,8 +31,7 @@ const textFrameFields = {
  *
  * ## The rows are the cloud's own, not a projection
  *
- * A frame carries {@link hostListItemSchema} rows - exactly what
- * `GET /api/v3/hosts` returns and what the client already projects through
+ * A frame carries the negotiated registry fields that the client projects through
  * `hostListItemToDirectoryEntry`. Deliberately NOT the client's projected
  * `HostDirectoryEntry`: two of that shape's fields are the CLIENT's to
  * decide, not the host's - where the relay attach endpoint is, and how the
@@ -75,14 +74,14 @@ const textFrameFields = {
  * ## Minors
  *
  * @1.0 is FROZEN on {@link hostListItemSchemaV10}, the row before sandbox
- * hosts. @1.1 carries the live {@link hostListItemSchema}, whose rows may hold
+ * hosts. @1.1 carries {@link hostListItemSchemaV11}, whose rows may hold
  * `sandboxState`, `sandboxFrozen`, `profile` and `owner`, and whose set may
  * include `kind: sandbox` rows. The serving host gates on the negotiated
  * minor: a 1.0 subscriber receives rows rebuilt without those fields and with
  * the sandbox rows removed, so a released client sees the fleet it always saw.
  * @1.2 carries rows of a team's own computer (`kind: machine`), which a 1.1
  * subscriber does not receive. It is FROZEN on {@link hostListItemSchemaV12},
- * the row before `pqPublicKey`. @1.3 carries the live row, `pqPublicKey` included.
+ * the row before `pqPublicKey`. @1.3 includes that key but no registration revision.
  */
 export const hostInventorySubscribeOpenRequestSchemaV10 = lazySchema(() =>
   z.object({}),
@@ -212,13 +211,13 @@ export const hostInventorySubscribeV12 = defineStreamRpcContract({
   clientFrameSchema: hostInventorySubscribeClientFrameSchemaV10,
 });
 
-/** @1.3 carries the live registry row, including its PQ key. */
+/** @1.3 is the last inventory minor. Clients obtain revisions by direct read. */
 export const hostInventorySubscribeServerFrameSchemaV13 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
       kind: z.literal("snapshot"),
       ...textFrameFields,
-      hosts: z.array(hostListItemSchema),
+      hosts: z.array(hostListItemSchemaV13),
       /** The host's clock at the read these rows came from. */
       fetchedAtMs: z.number().int().nonnegative(),
       /** These are the last good rows; the most recent read did not refresh them. */

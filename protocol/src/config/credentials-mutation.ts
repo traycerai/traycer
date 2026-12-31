@@ -194,12 +194,7 @@ export interface CredentialsMutationStore {
    */
   read(): Promise<StoredCredentials | null>;
   /** Locked adopt-or-refresh+commit. `refreshTokenOverride` lets migration spend a candidate refresh token. */
-  rotate(args: {
-    readonly expectedUserId: string;
-    readonly expectedToken: string;
-    readonly refreshTokenOverride: string | null;
-    readonly signal: AbortSignal | null;
-  }): Promise<MutationResult>;
+  rotate(args: LoginRotation): Promise<MutationResult>;
   /**
    * Interactive create/replace; clears the tombstone. Unconditional except for
    * the refresh token: when `credentials.refreshToken` is blank AND
@@ -309,7 +304,24 @@ export interface SignInFileChange {
   readonly displaced: StoredCredentials | null;
 }
 
+interface CommittedLoginRotation {
+  readonly expectedUserId: string;
+  readonly expectedToken: string;
+  readonly signal: AbortSignal | null;
+}
+
+interface LoginRotation extends CommittedLoginRotation {
+  readonly refreshTokenOverride: string | null;
+}
+
+type LoginSource = "ordinary" | "committed";
+
 export interface ObservableCredentialsMutationStore extends CredentialsMutationStore {
+  /** Locked recovery authority. Never serves a pending or uncommitted pair. */
+  readCommitted(signal: AbortSignal | null): Promise<StoredCredentials | null>;
+  rotateCommitted(
+    args: CommittedLoginRotation,
+  ): Promise<StoredCredentials | null>;
   observe(precedingToken: string | null): Promise<CredentialsStoreObservation>;
   hasCredentialUndo(token: string): Promise<boolean>;
   signOutIfTokenObserved(
@@ -479,6 +491,8 @@ export function quarantinePath(credentialsPath: string): string {
   return `${credentialsPath}.quarantine.json`;
 }
 
+const TOKEN_DIGEST = /^[a-f0-9]{64}$/;
+
 function digestToken(token: string): string {
   return createHash("sha256").update(token, "utf8").digest("hex");
 }
@@ -490,6 +504,13 @@ function digestToken(token: string): string {
  * I/O fault propagates: the caller decides its fail direction.
  */
 async function readQuarantinedDigests(qPath: string): Promise<Set<string>> {
+  return (await readQuarantineRecord(qPath, "ordinary")) ?? new Set();
+}
+
+async function readQuarantineRecord(
+  qPath: string,
+  source: LoginSource,
+): Promise<Set<string> | null> {
   let raw: string;
   try {
     raw = await readFile(qPath, "utf8");
@@ -501,14 +522,21 @@ async function readQuarantinedDigests(qPath: string): Promise<Set<string>> {
     const parsed: unknown = JSON.parse(raw);
     const digests = (parsed as { tokenDigests?: unknown }).tokenDigests;
     if (Array.isArray(digests)) {
+      if (
+        source === "committed" &&
+        digests.some(
+          (entry) => typeof entry !== "string" || !TOKEN_DIGEST.test(entry),
+        )
+      )
+        return null;
       return new Set(
         digests.filter((entry): entry is string => typeof entry === "string"),
       );
     }
   } catch {
-    // Malformed — treated as empty per the contract above.
+    return null;
   }
-  return new Set();
+  return null;
 }
 
 async function writeQuarantinedDigests(
@@ -536,6 +564,14 @@ async function writeQuarantinedDigests(
 async function readSpentBaseMarker(
   credentialsPath: string,
 ): Promise<SpentBaseMarker | null> {
+  const marker = await readSpendRecord(credentialsPath, "ordinary");
+  return marker === "malformed" ? null : marker;
+}
+
+async function readSpendRecord(
+  credentialsPath: string,
+  source: LoginSource,
+): Promise<SpentBaseMarker | null | "malformed"> {
   let raw: string;
   try {
     raw = await readFile(spentBaseMarkerPath(credentialsPath), "utf8");
@@ -550,17 +586,18 @@ async function readSpentBaseMarker(
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return null;
+    return "malformed";
   }
-  if (parsed === null || typeof parsed !== "object") return null;
+  if (parsed === null || typeof parsed !== "object") return "malformed";
   const obj = parsed as Record<string, unknown>;
   if (
     typeof obj.spentTokenDigest !== "string" ||
     obj.spentTokenDigest.length === 0 ||
+    (source === "committed" && !TOKEN_DIGEST.test(obj.spentTokenDigest)) ||
     typeof obj.at !== "string" ||
     typeof obj.ownerPid !== "number"
   ) {
-    return null;
+    return "malformed";
   }
   return {
     spentTokenDigest: obj.spentTokenDigest,
@@ -1150,7 +1187,7 @@ export function createCredentialsMutationStore(
   type Refusal = { digest: string; revocation: "user-epoch" | null };
   const unsavedRefusals = new Map<string, Refusal>();
 
-  async function readRefusals(): Promise<Refusal[]> {
+  async function readRefusals(source: LoginSource): Promise<Refusal[] | null> {
     let raw: string;
     try {
       raw = await readFile(reauthPath, "utf8");
@@ -1165,18 +1202,22 @@ export function createCredentialsMutationStore(
     try {
       rows = JSON.parse(raw);
     } catch {
-      return [];
+      return null;
     }
-    if (!Array.isArray(rows)) return [];
-    return rows.filter(
+    if (!Array.isArray(rows)) return null;
+    const valid = rows.filter(
       (row: unknown): row is Refusal =>
         typeof row === "object" &&
         row !== null &&
         "digest" in row &&
         typeof row.digest === "string" &&
+        (source === "ordinary" || TOKEN_DIGEST.test(row.digest)) &&
         "revocation" in row &&
         (row.revocation === null || row.revocation === "user-epoch"),
     );
+    return source === "committed" && valid.length !== rows.length
+      ? null
+      : valid;
   }
 
   async function refreshUnlessRefused(
@@ -1187,7 +1228,7 @@ export function createCredentialsMutationStore(
     markRefreshStarted: () => void,
   ): Promise<RefreshResult> {
     const digest = digestToken(refreshToken);
-    const prior = await readRefusals();
+    const prior = (await readRefusals("ordinary")) ?? [];
     const known =
       unsavedRefusals.get(digest) ?? prior.find((row) => row.digest === digest);
     if (known) {
@@ -1228,12 +1269,85 @@ export function createCredentialsMutationStore(
     return result;
   }
 
-  async function rotate(args: {
-    readonly expectedUserId: string;
-    readonly expectedToken: string;
-    readonly refreshTokenOverride: string | null;
-    readonly signal: AbortSignal | null;
-  }): Promise<MutationResult> {
+  // A recovery caller may act on disk authority only. In particular, a
+  // commit-failed MutationResult deliberately carries an in-memory credential.
+  async function readCommitted(
+    signal: AbortSignal | null,
+  ): Promise<StoredCredentials | null> {
+    const result = await runMutation(
+      signal,
+      false,
+      true,
+      false,
+      async ({ state, file }) => {
+        if (file === null || !(await committedLoginIsUsable(state, file))) {
+          return { outcome: "deleted", credentials: null, rejection: null };
+        }
+        const marker = await readSpendRecord(
+          paths.credentialsPath,
+          "committed",
+        );
+        if (
+          marker === "malformed" ||
+          marker?.spentTokenDigest === digestToken(file.token)
+        ) {
+          return {
+            outcome: "spend-pending",
+            credentials: null,
+            rejection: null,
+          };
+        }
+        return { outcome: "applied", credentials: file, rejection: null };
+      },
+    );
+    return result.outcome === "applied" ? result.credentials : null;
+  }
+
+  async function committedLoginIsUsable(
+    state: SidecarState,
+    file: StoredCredentials,
+  ): Promise<boolean> {
+    if (
+      state.pending !== null ||
+      hasTombstone(state) ||
+      !file.token.trim() ||
+      !file.user.id.trim()
+    )
+      return false;
+    const digest = digestToken(file.token);
+    if (state.undoTokenDigest === digest) return false;
+    const quarantine = await readQuarantineRecord(qPath, "committed");
+    if (quarantine === null || quarantine.has(digest)) return false;
+    const refreshDigest = digestToken(file.refreshToken);
+    const refusals = await readRefusals("committed");
+    return (
+      refusals !== null &&
+      !unsavedRefusals.has(refreshDigest) &&
+      !refusals.some((row) => row.digest === refreshDigest)
+    );
+  }
+
+  async function rotateCommitted(
+    args: CommittedLoginRotation,
+  ): Promise<StoredCredentials | null> {
+    const result = await rotateLocked(
+      { ...args, refreshTokenOverride: null },
+      "committed",
+    );
+    if (result.outcome !== "applied" && result.outcome !== "superseded")
+      return null;
+    const current = await readCommitted(args.signal);
+    return current !== null &&
+      current.user.id === args.expectedUserId &&
+      current.token === result.credentials?.token
+      ? current
+      : null;
+  }
+
+  async function rotateLocked(
+    args: LoginRotation,
+    source: LoginSource,
+  ): Promise<MutationResult> {
     return runMutation(
       args.signal,
       false,
@@ -1264,19 +1378,43 @@ export function createCredentialsMutationStore(
           // A sibling already rotated: adopt the file's pair, spend nothing.
           return { outcome: "superseded", credentials: file, rejection: null };
         }
+        if (
+          source === "committed" &&
+          (!file.refreshToken.trim() ||
+            !(await committedLoginIsUsable(state, file)))
+        ) {
+          return {
+            outcome: "spend-pending",
+            credentials: null,
+            rejection: null,
+          };
+        }
         // Cross-process spent-base gate (before the spend, like every other
         // guard): a live sibling armed a marker for THIS base - it spent (or
         // may have spent) the refresh token and has not landed the successor
         // yet. Spending it again would be a server-side reuse, so defer. Our
         // own residue, an orphan for a superseded base, a provably-dead
         // owner's marker, or an aged-out one is reclaimed instead.
-        const marker = await readSpentBaseMarker(paths.credentialsPath);
+        const marker =
+          source === "committed"
+            ? await readSpendRecord(paths.credentialsPath, "committed")
+            : await readSpentBaseMarker(paths.credentialsPath);
+        if (marker === "malformed") {
+          return {
+            outcome: "spend-pending",
+            credentials: null,
+            rejection: null,
+          };
+        }
         if (marker !== null) {
+          // A lost reply may be reconciled only with the original rotation code.
+          // No committed reader may serve this base while the spend is unsettled.
           const blocked =
             marker.spentTokenDigest === digestToken(file.token) &&
-            !(await isOwnSpentBaseMarker(marker)) &&
-            !(await markerOwnerProvablyDead(marker)) &&
-            markerIsFresh(marker, Date.now());
+            ((source === "committed" && marker.rotationCode === null) ||
+              (!(await isOwnSpentBaseMarker(marker)) &&
+                !(await markerOwnerProvablyDead(marker)) &&
+                markerIsFresh(marker, Date.now())));
           if (blocked) {
             return {
               outcome: "spend-pending",
@@ -1915,9 +2053,11 @@ export function createCredentialsMutationStore(
 
   return {
     read,
+    readCommitted,
+    rotateCommitted,
     observe,
     hasCredentialUndo,
-    rotate,
+    rotate: (args) => rotateLocked(args, "ordinary"),
     signIn: (credentials, preserveRefreshTokenIfBlank, signal) =>
       writeSignIn(credentials, preserveRefreshTokenIfBlank, signal, null),
     signInObserved: (credentials, onSaved) =>

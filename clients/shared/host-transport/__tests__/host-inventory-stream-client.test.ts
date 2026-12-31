@@ -185,7 +185,7 @@ describe("HostInventoryStreamClient", () => {
   });
 
   describe("D1: the ceiling is pinned against the registry - the promise the module's doc comment makes", () => {
-    it('equals hostStreamRpcRegistry["host.hostInventory.subscribe"][1].latestMinor', () => {
+    it('control: equals hostStreamRpcRegistry["host.hostInventory.subscribe"][1].latestMinor', () => {
       // THE LOUD ARM. Registering a minor is an edit in the protocol package;
       // negotiation derives `min(mine, theirs)` from the registry and never
       // consults this client. Without this assertion a new minor is
@@ -255,7 +255,7 @@ describe("HostInventoryStreamClient", () => {
       h.client.close();
     });
 
-    it("DROPS the frame when the session negotiated a minor above this build's ceiling, instead of parsing it with the newest arm", () => {
+    it("control: DROPS the frame when the session negotiated a minor above this build's ceiling, instead of parsing it with the newest arm", () => {
       const h = harness();
       h.session.negotiatedSchemaVersion = {
         major: 1,
