@@ -225,9 +225,7 @@ function trackTimers(baseline: WorkerBaseline): void {
 function trackChannels(baseline: WorkerBaseline): void {
   if (typeof BroadcastChannel !== "function") return;
   const RealBroadcastChannel = BroadcastChannel;
-  globalThis.BroadcastChannel = class TrackedBroadcastChannel extends (
-    RealBroadcastChannel
-  ) {
+  globalThis.BroadcastChannel = class TrackedBroadcastChannel extends RealBroadcastChannel {
     constructor(name: string) {
       super(name);
       baseline.channels.add(this);

@@ -94,49 +94,17 @@ export function WorkspaceFileRenderer(props: {
   const { resolvedTheme } = useResolvedTheme();
   const themeName = useDiffThemeName(resolvedTheme);
   const [container, setContainer] = useState<HTMLElement | null>(null);
-  // `cacheKey` must stay unique-and-stable for as long as `Editor`'s
-  // `persistState` (always on - see `editorOptions` in
-  // `use-diff-click-to-edit.ts`) needs to recognize "this is the same
-  // session" - but it must NOT stay stable forever, because
-  // `@pierre/diffs`' line-count cache only compares `contents` for an
-  // UNKEYED file (`FileRenderer.isLineCacheForFile`); a cacheKey that's
-  // stable across editing sessions tells it "same key, trust the cache"
-  // regardless of content, so a render whose content shrank back (e.g. a
-  // discarded draft reverting an empty file after typing, once blurred)
-  // can leave the cached line count higher than what the freshly-rendered
-  // code actually has, and `processFileResult` throws reading a line that
-  // no longer exists. Bumping a generation on every `editing` transition -
-  // the render-phase "storing information from previous renders" pattern
-  // (https://react.dev/reference/react/useState#storing-information-from-previous-renders),
-  // not an effect, so the very next render already carries the new key -
-  // keeps the key stable for the whole of one attached session (persistState
-  // still works) while guaranteeing the key differs the moment that session
-  // ends, so a post-session render can never hit the stale cache above.
-  const [wasEditing, setWasEditing] = useState(editing);
-  const [cacheKeyGeneration, setCacheKeyGeneration] = useState(0);
-  if (wasEditing !== editing) {
-    setWasEditing(editing);
-    setCacheKeyGeneration((generation) => generation + 1);
-  }
-  // Only an attached editing session needs a key at all (`persistState`'s
-  // own requirement, above) - a read-only render supplies none, so Diffs
-  // falls back to its own identity/content comparison
-  // (`lineCache.file === file && lineCache.sourceContents === file.contents`)
-  // and rebuilds the line cache on every real content change (e.g. an
-  // external disk edit picked up by a reactivation refetch, which changes
-  // `content` without ever flipping `editing`). A stable explicit key here
-  // would keep telling `isLineCacheForFile` to trust a cache the content
-  // comparison would have invalidated.
+  // Scope the renderer cache to an activation. Read-only updates from disk
+  // need a fresh line model even when the file name stays the same.
+  const cacheKey = editing ? editAdapter.editStateKey : undefined;
   const file = useMemo<FileContents>(
     () => ({
       name: fileName,
       contents: content,
       lang: language,
-      cacheKey: editing
-        ? `${fileName}:${String(cacheKeyGeneration)}`
-        : undefined,
+      cacheKey,
     }),
-    [content, fileName, language, cacheKeyGeneration, editing],
+    [content, fileName, language, cacheKey],
   );
   const highlightReady = useDiffsFileHighlightReady({
     file,
@@ -152,7 +120,7 @@ export function WorkspaceFileRenderer(props: {
     },
     [],
   );
-  const options = useMemo<FileOptions<undefined>>(
+  const options = useMemo<FileOptions<undefined, undefined>>(
     () => ({
       disableFileHeader: true,
       overflow: wordWrap ? "wrap" : "scroll",
@@ -264,6 +232,7 @@ export function WorkspaceFileRenderer(props: {
               <File
                 file={file}
                 edit={editing}
+                editStateKey={cacheKey}
                 editorOptions={editAdapter.editorOptions}
                 options={options}
               />

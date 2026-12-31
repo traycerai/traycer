@@ -6308,12 +6308,9 @@ function landingHostDocumentIsStale(
   // until the Send ends: main retires the draft only once the task has it.
   if (existing === undefined && landingDraftHeldBySend(document.draftId))
     return true;
-  if (
-    !(
-      admitted?.has(document.draftId) ??
-      landingDraftMayRestore(document.draftId)
-    )
-  )
+  if (!(
+    admitted?.has(document.draftId) ?? landingDraftMayRestore(document.draftId)
+  ))
     return true;
   // Revision zero is an unknown cloud frontier, not an older host revision.
   return (

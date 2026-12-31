@@ -61,6 +61,7 @@ interface Serving {
   readonly hostId: string;
   readonly localHostId: string | null;
   readonly answeringHostIds: ReadonlyArray<string>;
+  readonly listTasksMinor: number;
   readonly queryClient: QueryClient;
 }
 
@@ -75,23 +76,34 @@ function unretryingQueryClient(): QueryClient {
 }
 
 /** The pool, beside a team computer. */
-function poolServing(queryClient: QueryClient): Serving {
+function poolServing(
+  queryClient: QueryClient,
+  listTasksMinor: number,
+): Serving {
   return {
     hostId: TEAM_HOST_ID,
     localHostId: TEAM_HOST_ID,
     answeringHostIds: [TEAM_HOST_ID, POOL_HOST_ID],
+    listTasksMinor,
     queryClient,
   };
 }
 
 /** A pool-served History on a fake clock, whose replies the test can change. */
 function historyServer(initial: Reply): Promise<HistoryServer> {
-  return servedHistory(initial, poolServing(unretryingQueryClient()));
+  return servedHistory(initial, poolServing(unretryingQueryClient(), 11));
+}
+
+/** A 1.13 pool-served History for tests of facet-omitting ticks. */
+function historyServerWithFacetOmission(
+  initial: Reply,
+): Promise<HistoryServer> {
+  return servedHistory(initial, poolServing(unretryingQueryClient(), 13));
 }
 
 /** {@link historyServer}, retrying failed reads as the app does. */
 function historyServerWithAppRetries(initial: Reply): Promise<HistoryServer> {
-  return servedHistory(initial, poolServing(createAppQueryClient()));
+  return servedHistory(initial, poolServing(createAppQueryClient(), 11));
 }
 
 /** {@link historyServer}, with the person's own computer answering. */
@@ -100,6 +112,7 @@ function computerHistoryServer(initial: Reply): Promise<HistoryServer> {
     hostId: PERSONAL_HOST_ID,
     localHostId: null,
     answeringHostIds: [PERSONAL_HOST_ID],
+    listTasksMinor: 11,
     queryClient: unretryingQueryClient(),
   });
 }
@@ -145,7 +158,7 @@ async function servedHistory(
   );
   for (const hostId of serving.answeringHostIds)
     recordNegotiatedHostManifest(hostId, {
-      "epic.listTasks": { major: 1, minor: 11 },
+      "epic.listTasks": { major: 1, minor: serving.listTasksMinor },
       "epic.localHistory.read": { major: 1, minor: 1 },
     });
   await mountServingPeer(
@@ -238,6 +251,7 @@ export {
   committed,
   computerHistoryServer,
   historyServer,
+  historyServerWithFacetOmission,
   historyServerWithAppRetries,
   heldReply,
   onePage,

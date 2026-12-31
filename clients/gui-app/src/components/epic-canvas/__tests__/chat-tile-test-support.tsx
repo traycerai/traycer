@@ -340,7 +340,10 @@ const hoisted_remoteSessionTestState = vi.hoisted(() => ({
 }));
 export const remoteSessionTestState = hoisted_remoteSessionTestState;
 const hoisted_poolChatRoutingTestState = vi.hoisted(() => ({
-  authority: null as SelectionAuthorityFixture | null,
+  authority: null as Pick<
+    SelectionAuthorityFixture,
+    "snapshot" | "fleetComputers" | "hasLiveTransport"
+  > | null,
   sandboxSessionReady: false,
   enabled: false,
   namedHostClientsEnabled: false,
