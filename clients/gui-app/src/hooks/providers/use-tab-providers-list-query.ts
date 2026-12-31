@@ -1,9 +1,5 @@
-import type { UseQueryResult } from "@tanstack/react-query";
-import type {
-  HostRpcError,
-  ResponseOfMethod,
-} from "@traycer-clients/shared/host-transport/host-messenger";
-import { type HostRpcRegistry } from "@/lib/host";
+import type { SingleHostQueryResult } from "@/hooks/host/use-host-query";
+import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import type { QueryActivityOptions } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
@@ -18,9 +14,6 @@ import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-
  */
 export function useTabProvidersList(
   activity: QueryActivityOptions,
-): UseQueryResult<
-  ResponseOfMethod<HostRpcRegistry, "providers.list">,
-  HostRpcError
-> {
+): SingleHostQueryResult<ProvidersListResponse> {
   return useProvidersListForClient(useTabHostClient(), activity);
 }
