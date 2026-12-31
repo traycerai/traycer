@@ -141,13 +141,11 @@ export function useOnScreenListRefresh(
   }, [onScreen, pageIdentity, filtersOpen]);
 }
 
-/** The openings that have had their read. */
-const readOpenings = new WeakSet<object>();
+const lastPageByOpening = new WeakMap<object, string>();
 
 /**
- * Reads a picker's task list once per opening, when its tasks are first in
- * front of the person. It is open for a moment, so it neither ticks nor reads
- * again for another search.
+ * Pickers read once per opening and never start a timer. The split picker
+ * also checks for carried counts on page changes and when filters open.
  */
 export function usePickerListRefresh(input: {
   /** One object for as long as the picker stays open; `null` while closed. */
@@ -172,11 +170,12 @@ export function usePickerListRefresh(input: {
   });
   useEffect(() => {
     if (opening === null || !showsTasks) return;
-    const first = !readOpenings.has(opening);
-    if (!first && !filtersOpen) return;
-    readOpenings.add(opening);
-    // The popover needs another read only if a shared tick has carried
-    // counts since the picker opened, or is still doing so.
+    const previous = lastPageByOpening.get(opening);
+    const first = previous === undefined;
+    const changedPage = split && previous !== pageIdentity;
+    if (!first && !filtersOpen && !changedPage) return;
+    lastPageByOpening.set(opening, pageIdentity);
+    // After opening, age alone never warrants another read.
     read(first ? SHOWN_LIST_MAX_AGE_MS : Infinity);
-  }, [opening, showsTasks, filtersOpen, pageIdentity]);
+  }, [opening, showsTasks, filtersOpen, pageIdentity, split]);
 }
