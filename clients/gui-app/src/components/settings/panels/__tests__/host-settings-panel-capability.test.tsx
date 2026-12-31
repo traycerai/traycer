@@ -20,7 +20,7 @@ import type { HostScope } from "@/components/settings/host-scope/use-host-scope"
 /**
  * Update policy is an account write (`PATCH /api/v3/hosts/:id`) applied on
  * check-in. The local CLI console can recover a down host. Neither needs a
- * route to the host, unlike snapshots, removal and version listings.
+ * route to the host, unlike snapshots and version listings.
  */
 
 vi.mock("sonner", () => ({

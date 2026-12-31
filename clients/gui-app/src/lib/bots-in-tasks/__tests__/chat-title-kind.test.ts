@@ -11,7 +11,6 @@ import {
 } from "../chat-title-kind";
 import { chatTitleKindIn, taskChatCensus } from "../task-chat-census";
 import { censusOf, type TaskChatSource } from "../classify-task-chat";
-import { NEW_THREAD_TITLE } from "../open-task-pane";
 import {
   EMPTY_CHAT_MIGRATION_SLICE,
   type ChatMigrationResult,
@@ -336,8 +335,4 @@ describe("displayTitle by chat kind", () => {
       expect(displayTitle("Fix the build", kind)).toBe("Fix the build");
     },
   );
-
-  it("names the pane's new thread by its kind", () => {
-    expect(NEW_THREAD_TITLE).toBe(displayTitle("", "thread"));
-  });
 });

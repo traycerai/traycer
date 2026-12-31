@@ -19,7 +19,7 @@ import type {
 
 /**
  * Persisted fallback run settings (`composer-run-settings-store` or a frozen
- * landing draft) are not host-scoped and can carry a stale `profileId` while
+ * landing draft) can carry a stale `profileId` while
  * `settingsSeed` is `null` (pre-hydration tab mount or brand-new chat).
  *
  * The gate suppresses a missing fallback profile warning unless the host

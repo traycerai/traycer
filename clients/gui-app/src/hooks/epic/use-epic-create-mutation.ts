@@ -250,8 +250,8 @@ async function reuploadRefusedImages(input: {
 }
 
 /**
- * Creation fixes the epic and its folded chat to one host for life. Require
- * an explicit client so the landing composer can revalidate its pinned or
+ * Create the epic and its folded chat on the same explicitly chosen host.
+ * Require a client so the landing composer can revalidate its pinned or
  * new-bot host at submit. Refuse a mismatched chat host before dispatch.
  * useHostMutation guards against a missing client.
  */
