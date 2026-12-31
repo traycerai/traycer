@@ -23,16 +23,17 @@ import {
 } from "@/stores/notifications/host-notifications-store";
 
 /**
- * When the cloud lane stops serving and the reader reports a copy version,
- * feed.subscribe@1.9 sends what may differ for each origin.
- * Drop hiddenIds from the copy for clears, superseded siblings and rows
- * replaced by the delta. Clears use hides because entries lack clearedAt.
- * Match patches by copy entry ID and take the earliest non-null marker,
- * as the server does. Ignore patches for missing rows.
- * Add delta rows under host-local wire IDs without joining them to the copy.
- * The notification host uses its feed. Other reachable origins use separate
- * streams while the cloud lane is down. Apply hostPlaneReading to each slice
- * and merge accepted deltas. The hooks bind the merge to the stores.
+ * From feed.subscribe 1.9, each eligible origin can send a delta
+ * against the reader's copy while its cloud lane is down. The
+ * notification host uses its feed. Other eligible hosts use separate
+ * streams. Accept a delta only when its version matches both the
+ * reported and displayed copy versions.
+ * Drop hiddenIds for clears, superseded siblings and rows replaced
+ * by the delta. Clears use hides because entries lack clearedAt.
+ * Match patches by copy entry ID and take the earliest non-null marker
+ * where the entry carries it. Ignore patches for missing rows.
+ * Add delta rows under host-local wire IDs without joining them to
+ * the copy. The hooks bind the merge to the stores.
  */
 
 export type CloudCopyRows = CloudNotificationsState["rows"];

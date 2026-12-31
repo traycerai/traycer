@@ -163,10 +163,10 @@ export function createEpicSessionHandle(
   if (userId !== null) spec.adoptLegacyPersistKey(userId);
   // ── The session's ONE transport ────────────────────────────────────────────
   //
-  // The opener is unpooled. Multiplex every lane on one socket so a reconnect
-  // resumes them together. Keep it through warm reuse, but give a revived
-  // session its own transport. Adapter selection needs this connection's
-  // negotiated support, so open it before choosing clients.
+  // Open one transport per handle before selecting lanes so they share
+  // the same client and its negotiated support. Warm reuse keeps the
+  // transport. A new handle calls the opener again. The client may use
+  // a shared connection or separate sockets for its subscriptions.
   const transport = spec.openTransport(hostId);
   const wsStreamClient = transport.wsStreamClient;
   let transportClosed = false;

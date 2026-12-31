@@ -169,8 +169,8 @@ describe("spawnEpicRuntimeWorker", () => {
     );
 
     await expect(handle.ready).resolves.toBeUndefined();
-    // Without the negotiated manifest the worker stays in legacy mode. Keep
-    // credentials and addresses on main with the socket.
+    // Without a manifest the worker sees unknown method support.
+    // Keep credentials and addresses on main with the socket.
     //
     // ORDER is asserted, not just membership: the manifest follows the
     // bootstrap, because the bootstrap is the protocol handshake and a worker

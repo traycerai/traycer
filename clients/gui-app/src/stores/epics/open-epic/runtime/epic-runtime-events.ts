@@ -226,10 +226,11 @@ export type EpicControlEvent =
       readonly status: StreamConnectionStatus;
       readonly reason: StreamCloseReason | null;
       /**
-       * Capture durability support on open to avoid racing the first status
-       * frame. `epic.subscribe@1.4` and `@1.5` can report durability before
-       * the `@1.6` legs exist, so early silence gives no reassurance. The
-       * status lane supports it in snapshots and `cloudSyncStatus`.
+       * Capture support on open to avoid racing the first status frame.
+       * epic.subscribe 1.4 and 1.5 can report durability before the 1.6
+       * fields exist, so early silence gives no reassurance. The split
+       * status lane sets this flag even at 1.0. Its snapshot and
+       * cloudSyncStatus frames gain optional durability fields at 1.1.
        */
       readonly durabilityStatusNegotiated: boolean;
       /**

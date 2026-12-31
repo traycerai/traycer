@@ -544,9 +544,9 @@ function NotificationsSessionBody(
   /** The host whose lane `activityDisposerRef` holds - the slice a verdict loss clears. */
   const activityStreamHostIdRef = useRef<string | null>(null);
   /**
-   * Only the local-only subscription pins `agent.activity.subscribe@1.2`.
-   * With cloud authorization the host chooses the plane, so losing that
-   * minor need not close an unpinned subscription.
+   * Only the local-only subscription requires a minimum of 1.2 on
+   * agent.activity.subscribe major 1. With cloud authorization the host
+   * chooses the plane, so losing that minor need not close the stream.
    */
   const activityLanePinnedLocalOnlyRef = useRef(false);
   const hostDisposerRef = useRef<(() => void) | null>(null);
@@ -768,8 +768,9 @@ function NotificationsSessionBody(
       dismissResolvedRequestNotificationToasts(
         resolvedRequestTargetFromHostFeedFrame(frame, hostId),
       );
-      // The @1.3 partition snapshot narrows rows but retains both @1.2 pages.
-      // Include it or mixed mode loses local completion receipts.
+      // The 1.3 partition snapshot retains both 1.2 pages. The host sends
+      // empty pages while the cloud feed serves. Invalidate indicators
+      // for either snapshot and record completions from any entries.
       if (frame.kind === "snapshot" || frame.kind === "partitionSnapshot") {
         invalidateNotificationIndicators(
           queryClient,

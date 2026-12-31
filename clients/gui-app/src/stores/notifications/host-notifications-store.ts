@@ -58,9 +58,10 @@ export const HOST_NOTIFICATIONS_INITIAL_RECENT_LIMIT = 50;
 export const HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS = 5_000;
 
 /**
- * Use the newest union for all negotiated feed versions, including frames
- * from older hosts. Older schemas can strip per-kind counts. Rejecting a
- * new row kind can trigger repeated reconnects to the same snapshot.
+ * Use the newest feed union for negotiated versions, including frames
+ * from older hosts. Older schemas can strip counts by severity.
+ * Rejecting a new row kind can trigger repeated reconnects to the
+ * same snapshot.
  */
 export type HostNotificationFeedEntry = HostNotificationCloudEntryV217;
 
@@ -1100,11 +1101,11 @@ export function openHostNotificationsStream(
     cloudLanePresence:
       options.cloudLane === null ? null : lanePresenceV19(options.cloudLane),
   });
-  // Report on open and on changes. A serving cloud lane means an empty
-  // local partition. Otherwise @1.9 can send a delta against copyVersion,
-  // or the full projection without a copy. serving: null delegates to the
-  // host relay. Versions 1.5–1.8 accept only a boolean and older hosts
-  // rely on their relay.
+  // Report on open and on changes from 1.5. Versions 1.5–1.8 accept
+  // only a boolean. From 1.9 the host can send a delta for copyVersion
+  // when the cloud lane is down, or a full snapshot without a copy.
+  // A serving lane gets an empty partition from 1.3. If serving is null
+  // or absent, the host considers other reports and its relay.
   const emitCloudLanePresence = (force: boolean): void => {
     const lane = options.cloudLane;
     const session = currentSession;

@@ -296,9 +296,10 @@ function attachHomeCacheSync(
     // nothing about home.
     if (!state.hasFreshCloudSyncStatus) return;
     const status = state.durabilityStatus ?? null;
-    // Negotiated 1.4 and 1.5 encode cloud by omission. From 1.6 cloud is
-    // explicit, so omission gives no answer. Without status negotiation
-    // there is no answer either.
+    // Treat omission as cloud only when durability status is negotiated
+    // without the newer durability fields. This covers epic.subscribe
+    // 1.4–1.5 and epic.status.subscribe 1.0. Otherwise omission leaves
+    // the cached home unchanged.
     const omittedByPre16Peer =
       status === null &&
       state.durabilityStatusNegotiated &&

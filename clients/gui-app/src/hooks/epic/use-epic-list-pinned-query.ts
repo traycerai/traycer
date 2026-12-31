@@ -53,9 +53,10 @@ export function useEpicListPinnedPeerId(): string | null {
 }
 
 /**
- * In pool builds, use the pool if the computer did not negotiate listPinned.
- * Wait for a viewer ID to isolate accounts. Use the signed-in viewer's
- * saved replica as a placeholder and keep live results until invalidation.
+ * In pool builds the pool answers unless an eligible computer negotiated
+ * listPinned. Wait for a viewer ID to isolate accounts. Signed-in and
+ * unverified viewers can see their saved replica until live data arrives.
+ * Live data stays fresh until invalidated.
  */
 export function useEpicListPinned(): SingleHostQueryResult<ListPinnedTasksResponse> {
   const client = usePoolTierHostClient(useHostClient());

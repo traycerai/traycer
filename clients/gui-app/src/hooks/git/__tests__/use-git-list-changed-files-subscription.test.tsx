@@ -2186,7 +2186,7 @@ describe("useGitListChangedFilesSubscription", () => {
 
     it("accepts a v1.2 frame when the CLIENT-WIDE value reads 1.3", async () => {
       // Repo B negotiated 1.2. Requiring repo A's 1.3 watcher would drop
-      // B's frames and freeze its changeset until reconnect.
+      // B's snapshots and updates, leaving its changeset stale.
       mockWsStreamClient.methodSchemaVersion = { major: 1, minor: 3 };
 
       const repoA = await renderRepo("/repo-a");

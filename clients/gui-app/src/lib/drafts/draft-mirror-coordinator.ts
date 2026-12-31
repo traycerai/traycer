@@ -3763,14 +3763,12 @@ export async function ingestCloudDraftSummary(
     sessionOwner: summaryOwner,
   });
   if (!desktopReadMaySettle()) return;
-  // What the guard remembers about this head. An installed landing head is
-  // remembered WITH its mirror's id, so the record ends when that mirror
-  // leaves the store. An installed new-chat or stash document has no mirror
-  // the store can vouch for and is settled for this renderer: a patch the
-  // user discards locally comes back on the next head, not the next mount.
-  // Settle retired landing ids too, including pending deletes. Other refusals
-  // (a newer apply or dirty local row) are temporary, so release the record
-  // for the next mount to retry.
+  // Remember an installed landing head while its mirror stays in the store.
+  // New-chat and stash heads have no mirror. Remounting alone should not
+  // restore a discarded patch, but a later publication can be read again.
+  // Settle retired landing IDs too, including pending deletes. Release
+  // other refusals so a later mount can retry if a newer apply or a dirty
+  // local row blocked installation.
   if (installed) {
     settleCloudDraftHead(input.summary, installedHeadSettlement(input));
   } else if (
@@ -4406,9 +4404,9 @@ export function releaseCloudDraftHeadRead(summary: CloudChatSummary): void {
 }
 
 /**
- * Remember a terminal refusal (unpublished, corrupt, newer app required or
- * wrong owner) across mounts until a later publication, even of the same
- * digest.
+ * Remember an unpublished or corrupt head, or one requiring a newer app,
+ * across mounts. Recheck the same digest if both timestamps show a later
+ * publication. Ambiguous ownership stays retryable.
  */
 export function settleCloudDraftHeadWithoutApply(
   summary: CloudChatSummary,

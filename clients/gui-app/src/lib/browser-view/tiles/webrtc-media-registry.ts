@@ -16,13 +16,13 @@ import { compositeKey } from "./browser-view-keys";
 
 /**
  * Refcount peers by host, session and tab so a tile and its PiP can
- * share a track across remounts. Each offer owns a signaling port.
- * The peer factory handles the DOM independently of React.
+ * share a track across remounts. Each offer carries the session's
+ * signaling port. The peer factory handles the DOM independently of React.
  * The registry sees track endings and terminal peer failures. The sink
- * reports the first decoded frame via requestVideoFrameCallback and
- * its own deadline failures. The registry tags reports with negotiationId
- * so the host can ignore stale rounds. Live and failure have separate
- * latches. A same-ID ICE restart reopens the live latch.
+ * reports deadline failures and the first usable frame, using video
+ * frame callbacks or media events. The registry tags reports with
+ * negotiationId so the host can ignore stale rounds. Live and failure
+ * have separate latches. A same-ID ICE restart reopens the live latch.
  */
 
 export interface WebrtcIceCandidate {

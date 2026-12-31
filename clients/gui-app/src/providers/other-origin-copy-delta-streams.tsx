@@ -57,9 +57,10 @@ import {
  * directory host that serves personal notifications, a matching owner
  * and no dead lease. Merge full origin deltas across indicators.
  *
- * Pin `host.notifications.feed.subscribe` to 1.9. Skip known older
- * versions. Remember unsupported versions and STREAM_METHOD_NOT_FOUND
- * across outages for this owner identity until negotiation changes.
+ * Require host.notifications.feed.subscribe major 1, minor 9 or later.
+ * Skip known incompatible versions. Remember unsupported versions and
+ * STREAM_METHOD_NOT_FOUND across outages for this owner identity until
+ * the negotiated feed version changes.
  *
  * The caller keys these streams by account in cloud mode. Drop the stream
  * and slice when eligibility or the outage ends. Missing live status reads

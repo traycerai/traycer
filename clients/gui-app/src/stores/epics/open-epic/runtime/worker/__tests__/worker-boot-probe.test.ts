@@ -13,7 +13,7 @@
  */
 import "@vitest/web-worker";
 import { describe, expect, it } from "vitest";
-// Use the negotiated protocol constant so the probe follows version changes.
+// Use the shared protocol constant. The worker rejects a version mismatch.
 import { RUNTIME_BRIDGE_PROTOCOL_VERSION } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";

@@ -13,27 +13,13 @@ import { invalidateChatPublicationTargets } from "@/hooks/chats/use-chat-publica
 import { isUnservedMethodCode } from "@traycer-clients/shared/host-client/host-rpc-routing";
 
 /**
- * The client's whole remaining fork surface: an OBSERVATION, never a choice.
+ * The host submits the deterministic decision. After adopting a clone
+ * it tries to notify the user. The client observes the fork without
+ * blocking on a choice or deleting data.
  *
- * The host submits the deterministic decision and the user is notified
- * afterwards. The client never blocks on a choice or destroys data.
- *
- * What is left is the live edge of an episode. An open episode is real host
- * state - now for the seconds between detection and adoption, and for longer
- * only while the report cannot be filed. This query exists purely to notice
- * its open/close transitions, which the fork-derived caches have no push
- * channel for.
- *
- * App-wide, not tab-scoped: a fork episode is a HOST fact, not tied to any one
- * open tab (`useHostClient()`, never `useTabHostClient()`).
- *
- * ## Degradation is NOT just retry suppression
- *
- * `retry: (…) => !isUnservedMethodCode(error.code)` stops a doomed retry
- * loop, but it does not stop the FIRST request - an older host still gets
- * asked, still answers `E_HOST_UNSUPPORTED`, and the query still resolves (to
- * an error, not silence). The query below additionally gates on the NEGOTIATED
- * manifest (`useHostSupportsMethod`) so it never asks an older host at all.
+ * Poll the app-wide host for episode transitions so fork-derived caches
+ * can refresh without push updates. Check manifest support before the
+ * first request. The retry filter alone only stops subsequent attempts.
  */
 
 /**

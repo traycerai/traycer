@@ -45,10 +45,9 @@ export interface EpicTaskContexts {
   /** Individual query batches so shared History scopes can dedupe by key. */
   readonly refetchBatches: readonly EpicTaskContextRefetchBatch[];
   /**
-   * Keep @1.3's localHomedTaskIds alongside tasks so local search hits
-   * retain their home. The additivity check treats z.record values as
-   * opaque, so the marker must travel separately. Older hosts can omit it.
-   * Use homeAnsweredTaskIds to distinguish unknown from known non-local.
+   * Keep localHomedTaskIds alongside tasks so local search hits retain
+   * their home. A response such as the pool's can omit the list. Check
+   * homeAnsweredTaskIds to distinguish unknown from known non-local.
    */
   readonly localHomedTaskIds: ReadonlySet<string>;
   /**

@@ -488,8 +488,9 @@ export function projectFleetUpdateView(
   const operation = observation.operation;
 
   // Keep null separate from none. A pre-@1.3 host cannot report attempts
-  // and may remain on that version indefinitely under manual updates.
-  // Only none confirms the host looked and found no attempt.
+  // and may stay on that version indefinitely under manual updates.
+  // None means there is no attempt to show. An expired or superseded
+  // attempt can still be on disk.
   if (operation === null) {
     // The @1.1 progress marker can still report a legacy update or failure.
     const coarseView = coarseProgressView(observation, stale);

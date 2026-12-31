@@ -1466,9 +1466,9 @@ function indicatorKey(
 }
 
 /**
- * Stage serving hosts at the mixed-mode floors for host.notifications.list@2.2
- * and host.notifications.markAllRead@1.1. Unary versions come from the real
- * negotiated manifest registry. The stream mock supplies only stream minors.
+ * Stage the mixed-mode floors in the negotiated manifest registry for
+ * list 2.2 and markAllRead, clearAll and indicatorState 1.1. The stream
+ * mock supplies stream support and versions.
  */
 const NOTIFICATION_HOST_IDS_UNDER_TEST = [
   "host-a",

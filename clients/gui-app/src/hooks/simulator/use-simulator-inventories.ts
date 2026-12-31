@@ -164,26 +164,14 @@ function simulatorInventoryQuery(args: {
 }
 
 /**
- * The read that CONTACTS a machine, for the hosts whose simulator minor is not
- * known yet.
+ * Contact hosts whose simulator.open version is unknown. The inventory
+ * waits for negotiation to decide whether to fetch simulator.instances
+ * alongside simulator.list. Observing the registry cannot start a dial.
  *
- * The minor determines the inventory response shape, so inventory waits
- * for negotiation. Observing the registry alone never contacts the host.
- *
- * `simulator.list` is the read a host-parametric surface reaches a machine
- * with, so DISPATCHING it is the handshake; `useSimulatorListQuery` carries
- * that contract for the picker. Withheld only from a host whose manifest
- * PROVES the method absent - merely unknown is the state this read resolves,
- * and reading it as absence is how the deadlock is spelled. Keyed exactly as
- * `useHostQuery` keys that method, through the same error boundary and method
- * stamp, so the answer is the entry every other simulator surface reads
- * rather than a private copy.
- *
- * Returns the hosts whose contact attempt FAILED while their minor is still
- * unknown: a machine that cannot be reached reports `error` instead of a
- * palette that spins on it for ever. Only while unknown, because once the
- * minor lands the inventory read's own state is the honest one and this
- * query's last error is frozen in a disabled observer.
+ * Send simulator.list unless the host is known to lack it. Share the
+ * usual query key and error handling with other simulator surfaces.
+ * Report contact failures only while the version remains unknown.
+ * Once it is known, the inventory query reports its own errors.
  */
 function useSimulatorHostContact(args: {
   readonly resolveClient: ResolveClient;

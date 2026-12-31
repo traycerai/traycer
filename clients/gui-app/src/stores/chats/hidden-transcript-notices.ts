@@ -11,11 +11,11 @@ import type { MessageSegment } from "@/stores/composer/chat-store";
 // hears a row the timeline hides.
 
 /**
- * On chat.subscribe 1.18+ the queue pill explains the pause. Older lines
- * need this notice because individual rows can have missing or stale notes.
- * Hide while support is unknown (`null`) to avoid flashing a duplicate.
- * Use negotiated support because resume or drain clears the live reason
- * and would make past notices reappear.
+ * On chat.subscribe 1.18+ the queue pill can explain a turn error
+ * or routing pause. Older lines need this notice because individual
+ * rows can have missing or stale notes. Hide while support is unknown
+ * to avoid flashing a duplicate. Use negotiated support because
+ * resume or drain clears the live reason and would bring back old notices.
  */
 export function queuePausedNoticeHidden(
   queuePauseReasonProtocolSupported: boolean | null,

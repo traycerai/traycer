@@ -920,8 +920,9 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
           status: status.connection,
           continuity: status.continuity,
           reason: status.closeReason,
-          // Status frames carry durability. Mark it negotiated on both
-          // lanes so silence before the first answer stays pending.
+          // Both lanes set this flag, but only a new control cycle
+          // uses it to keep silence pending. The status stream can
+          // carry durability fields from 1.1.
           durabilityStatusNegotiated: true,
           // Both lanes share fatal-close handling, but only the status
           // lane carries the control snapshot and bounds its cycle.
