@@ -184,6 +184,19 @@ export class CommGraphReaderPlace extends Component<
     return { rows, index: first, edge: "top", offset };
   }
 
+  // A replay step can replace the last row without moving the scrollbar.
+  // Measure its own gap now, since there may be no scroll event.
+  private holdReplacement(list: HTMLElement): void {
+    const { edge, reading } = this.props;
+    if (
+      edge === "bottom" &&
+      list.scrollHeight - list.clientHeight - list.scrollTop <= 1 &&
+      commGraphRowsOfList(list).at(reading) === list.lastElementChild
+    ) {
+      this.holdNewest(list);
+    }
+  }
+
   override componentDidUpdate(
     previous: CommGraphReaderPlaceProps,
     _state: unknown,
@@ -210,16 +223,7 @@ export class CommGraphReaderPlace extends Component<
         if (row === undefined) return;
         list.scrollTop += edgeInList(list, row, edge) - offset;
       }
-      // A replay step can replace the last row without moving the scrollbar.
-      // Measure its own gap now, since there may be no scroll event.
-      if (
-        lostBottom &&
-        this.props.edge === "bottom" &&
-        list.scrollHeight - list.clientHeight - list.scrollTop <= 1 &&
-        commGraphRowsOfList(list).at(reading) === list.lastElementChild
-      ) {
-        this.holdNewest(list);
-      }
+      if (lostBottom) this.holdReplacement(list);
     }
     // Even if the browser held the row still, measuring a preview can move
     // it on the next render. Join that render once. Our own update keeps
