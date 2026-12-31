@@ -428,6 +428,30 @@ const NARROW_VIEWPORTS = [
   ["phone", PHONE],
 ] as const;
 
+for (const [label, size] of [
+  ["wide desktop pane", { width: 1600, height: 700 }],
+  ...NARROW_VIEWPORTS,
+] as const) {
+  test(`in a ${label} the worker's bar is as tall at rest as at work`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(size);
+    const heightOf = async (query: string): Promise<number> => {
+      await open(page, BUILD_ID, { retained: false, query });
+      await nextFrames(page, 2);
+      const bar = await boxOf(
+        page
+          .getByTestId("worker-tile")
+          .locator("[data-mobile-shell-touch-scope]"),
+      );
+      return bar.height;
+    };
+
+    const atWork = await heightOf("?roles=1&running=1");
+    expect(await heightOf("?roles=1")).toBeCloseTo(atWork, 1);
+  });
+}
+
 for (const [label, size] of NARROW_VIEWPORTS) {
   test(`in a ${label} the worker's buttons stay under the sentence, Stop last`, async ({
     page,

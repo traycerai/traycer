@@ -864,14 +864,14 @@ function TaskBotsList(
     if (workerRows) rememberBotPages(tabId, workerRows.values());
   }, [workerRows, tabId]);
   const canFocusRow = useCallback(
-    (key: string) => {
+    (key: string, menuCounts: boolean) => {
       const row = workerRows?.get(key);
       if (row?.fold) return true;
       if (row?.worker)
         return (
           !isSetAside(row.worker) &&
-          // On touch no "…" is drawn, so only its title takes the focus.
-          (!pressOpensMenu ||
+          // On touch no "…" is drawn.
+          ((menuCounts && !pressOpensMenu) ||
             (workers?.ready === true && !row.worker.pendingMove))
         );
       return canFocusBotRow(key, {

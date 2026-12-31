@@ -3,7 +3,8 @@ import type { PanelScroll } from "./panel-worker-context";
 interface Rows {
   readonly rows: readonly { readonly key: string }[];
   readonly indexes: ReadonlyMap<string, number>;
-  readonly canFocusRow: (key: string) => boolean;
+  /** Whether the row has a control to focus, its "…" among them if it counts. */
+  readonly canFocusRow: (key: string, menuCounts: boolean) => boolean;
   readonly pin: (key: string) => () => void;
   readonly supersedeWidthAnchor: () => void;
 }
@@ -211,7 +212,7 @@ export class PanelFocus {
       if (
         index === undefined ||
         this.skipped.has(key) ||
-        (request.focus && !view.canFocusRow(key))
+        (request.focus && !view.canFocusRow(key, false))
       )
         continue;
       const row = region.querySelector<HTMLElement>(`[data-index="${index}"]`);
@@ -238,7 +239,11 @@ export class PanelFocus {
 
   private tryRow(key: string, action: string, region: HTMLElement, view: Rows) {
     const index = view.indexes.get(key);
-    if (index === undefined || this.skipped.has(key) || !view.canFocusRow(key))
+    if (
+      index === undefined ||
+      this.skipped.has(key) ||
+      !view.canFocusRow(key, true)
+    )
       return false;
     const row = region.querySelector<HTMLElement>(`[data-index="${index}"]`);
     if (!row) {

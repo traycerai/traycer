@@ -2298,7 +2298,8 @@ function WorkerNotice(props: {
     <ReadOnlyComposerNotice
       notice={AGENT_CHAT_NOTICE}
       actions={
-        <div className="flex shrink-0 basis-full flex-wrap items-center justify-end gap-2 empty:hidden">
+        // The strut keeps the Stop's line as tall while there is no Stop.
+        <div className="flex shrink-0 basis-full flex-wrap items-center justify-end gap-2 after:-ms-2 after:h-8 empty:hidden">
           <WorkerRoleButtons chatId={chat.chatId} />
           <MessageBotButton epicId={chat.epicId} chatId={chat.chatId} />
           {turn === null || status === null ? null : (

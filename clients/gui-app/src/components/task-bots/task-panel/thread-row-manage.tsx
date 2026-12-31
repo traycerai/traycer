@@ -277,7 +277,6 @@ function ManagedRow(
           epicId={epicId}
           chatId={chatId}
           hostId={manage.ownerHostId}
-          canMutate={canMutate}
           agents={stopping}
           close={() => setStopping(null)}
         />
@@ -684,7 +683,6 @@ function WorkerStopChildren(props: {
   readonly epicId: string;
   readonly chatId: string;
   readonly hostId: string | null;
-  readonly canMutate: boolean;
   readonly agents: ReadonlyArray<AgentRow>;
   readonly close: () => void;
 }): ReactNode {
@@ -695,7 +693,6 @@ function WorkerStopChildren(props: {
     rootAgentId: props.chatId,
   }).descendants;
   const send = (cascade: boolean): void => {
-    if (!props.canMutate) return;
     props.close();
     stop.mutate({
       hostId: props.hostId,

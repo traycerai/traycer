@@ -847,10 +847,25 @@ test("all-inert added pages keep Show more focused until the last page falls bac
   const more = page.getByRole("button", { name: "Show 50 more" });
   await more.scrollIntoViewIfNeeded();
   await more.focus();
+  const drawn = await scroller.evaluateHandle((element) => {
+    const keys: string[] = [];
+    new MutationObserver((records) => {
+      for (const { addedNodes } of records)
+        for (const node of addedNodes)
+          if (node instanceof HTMLElement && node.dataset.rowKey !== undefined)
+            keys.push(node.dataset.rowKey);
+    }).observe(element, { childList: true, subtree: true });
+    return keys;
+  });
   await page.keyboard.press("Enter");
 
   const nextPage = page.getByRole("button", { name: "Show 1 more" });
   await expect(nextPage).toBeFocused();
+  // Rows the press may not focus are passed over undrawn, between the window
+  // it was made in and the one its button is in.
+  const drawnKeys = await drawn.evaluate((keys) => keys);
+  expect(drawnKeys).toContain("worker:wp-many-worker-50");
+  expect(drawnKeys).not.toContain("worker:wp-many-worker-38");
   await page.keyboard.press("Enter");
   await expect(
     page.getByRole("button", { name: "Hide workers of Many workers" }),
