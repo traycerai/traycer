@@ -128,6 +128,22 @@ const STATES: ReadonlyArray<NoticeState> = [
   reasonState("unconfirmed access", "access-unconfirmed", "thread"),
   reasonState("unavailable access", "access-unavailable", "bot"),
   reasonState("an older computer", { hostId: "older-host" }, "bot"),
+  reasonState("a worker in a moving task", "task-moving", "agent"),
+  reasonState(
+    "a worker on an older computer",
+    { hostId: "older-host" },
+    "agent",
+  ),
+  // The host already answers "agent" while the worker's record, and so its
+  // kind, has not arrived.
+  {
+    name: "a closed box whose chat has no kind yet",
+    reason: null,
+    kind: "chat",
+    isViewer: false,
+    messageInput: false,
+    readOnlyNotice: null,
+  },
   viewerState("a viewer's chat", null),
   viewerState(
     "a viewer's chat with its own words",
