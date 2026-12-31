@@ -570,6 +570,8 @@ export function installLegendListTestClock(): void {
   vi.useFakeTimers({
     toFake: [
       "Date",
+      // The list compares its projected range deadline with performance.now().
+      "performance",
       "setTimeout",
       "clearTimeout",
       "setInterval",

@@ -352,7 +352,7 @@ vi.mock("@legendapp/list/react", async (importOriginal) => {
         viewableItems: [],
       });
     }, [props.data]);
-    // Match LegendList 3.3.4: a changed callback prop is installed only after
+    // Match LegendList: a changed callback prop is installed only after
     // the new-data layout pass has already had a chance to publish indexes.
     useEffect(() => {
       installedViewabilityCallback.current = props.onViewableItemsChanged;
@@ -12350,6 +12350,7 @@ describe("ChatMessages scroll policy", () => {
         .mockImplementation((options) => {
           if (failLandings) {
             const node = list.getScrollableNode();
+            if (!node) throw new Error("no list scroller");
             const rowTop = list.getState().positionAtIndex(options.index);
             const requested =
               (typeof rowTop === "number" ? rowTop : 0) +
@@ -12547,7 +12548,7 @@ describe("ChatMessages scroll policy", () => {
       // duplicate `footer-inset`, not add real pane-resize coverage.
       // LegendList observes a genuine container resize only via a
       // ResizeObserver callback on the real scroll node (`useOnLayoutSync`
-      // in the installed `@legendapp/list@3.3.4`), which this harness's
+      // in the installed `@legendapp/list`), which this harness's
       // global `MockResizeObserver` never fires - faithfully triggering it
       // would require inventing a controllable-ResizeObserver shim reaching
       // into the library's own lazily-cached global observer singleton,

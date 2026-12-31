@@ -199,6 +199,7 @@ function loadApplyItemSize(source: string): {
     "updateItemSizesBatch",
     "mergeItemSizeUpdateResult",
     "measureContainersInLayoutEffect",
+    "measureContainerLayoutSize",
     "processContainerLayout",
     ...(source.includes("function readMeasuredListCross(")
       ? ["readMeasuredListCross"]
@@ -210,6 +211,7 @@ function loadApplyItemSize(source: string): {
     const isItemSizeOscillating = () => false;
     const updateOtherAxisSizeIfNeeded = () => {};
     const roundSize = (size) => size;
+    const isContainerItemCurrent = (ctx, id, key) => ctx.signals.get("containerItemKey" + id) === key;
     const setContainerLayoutBaseline = () => {};
     const updateItemSizes = (ctx, measurement) => updateItemSizesBatch(ctx, [measurement]);
     const isInMVCPActiveMode = () => true;
@@ -509,7 +511,8 @@ function loadRetakeScheduler(
   const cancelBody = source.slice(cancelStart, cancelEnd + 6);
   const factory: unknown = runInNewContext(
     `(function () {
-    const invalidateContainerFixedItemSizes = () => {};
+    const invalidateFixedItemSizes = () => {};
+    const shouldMaintainScrollAtEndOnDataChange = () => false;
     const calculateItemsInView = () => {};
     const checkThresholds = () => {};
     ${body}
@@ -629,7 +632,7 @@ function loadMoveScrollerByRangeAnnounced(
   source: string,
 ): (target: ClampingScroller, write: () => void) => void {
   const start = source.indexOf("function announcesScrollerMoves(");
-  const end = source.indexOf("function scrollAdjustBy(", start);
+  const end = source.indexOf("function liveSizeAdjustBase(", start);
   if (start === -1 || end === -1) {
     throw new Error(
       "the announced-move helpers are not in the installed build",
@@ -732,10 +735,7 @@ function loadScrollAdjustHandler(
   };
 } {
   const start = source.indexOf("function shouldAbsorbAdjustInLayout(");
-  const end = source.indexOf(
-    "\n};\n\n// src/core/updateContentInsetEndAdjustment.ts",
-    start,
-  );
+  const end = source.indexOf("\n};\n\n// src/core/scrollToEnd.ts", start);
   if (start === -1 || end === -1) {
     throw new Error("the adjust handler is not in the installed build");
   }
@@ -849,6 +849,7 @@ interface LayoutState {
   sizesKnown: Map<string, number>;
   props: {
     data: string[];
+    alwaysRenderIndicesArr: number[];
     overrideItemLayout: undefined;
     snapToIndices: undefined;
   };
@@ -875,7 +876,12 @@ function layoutList(positionsStaleFrom: number | undefined) {
     positions: data.map((_, index) => index * 100),
     idCache: [],
     sizesKnown: new Map(data.map((id) => [id, 100])),
-    props: { data, overrideItemLayout: undefined, snapToIndices: undefined },
+    props: {
+      data,
+      alwaysRenderIndicesArr: [],
+      overrideItemLayout: undefined,
+      snapToIndices: undefined,
+    },
     scrollingTo: undefined,
     scrollAdjustHandler: { getAdjust: () => 0 },
     lastScrollDelta: 0,
@@ -1197,7 +1203,7 @@ function loadReaderAnchorRecheck(source: string) {
   const control = { interruptWrite: false };
   const invoke: unknown = runInNewContext(
     `
-let imperativeScrollToken = 0;
+const scrollRequestTracker = {cancel: () => {}};
 const signals = { readyToRender: true, scrollAdjustPending: 0, totalSize: 200 };
 const ctx = { state, viewRefs: new Map() };
 function queueMicrotask(callback) { microtasks.push(callback); }
@@ -1371,6 +1377,7 @@ function twoRowList(
       ["k", 1],
     ]),
     sizesKnown: new Map<string, number>(),
+    fixedItemSizeKeys: new Set<string>(),
     averageSizes,
     itemTypeChangedInBatch,
     itemFirstMeasuredInBatch: new Set<string>(),
@@ -1427,6 +1434,7 @@ interface InitialScrollState {
   scroll: number;
   scrollPending: number;
   scheduledWork: {
+    has: () => boolean;
     cancel: (name: string) => void;
     frame: (callback: () => void, name: string) => void;
   };
@@ -1470,6 +1478,7 @@ function initialScrollInFlight(): {
     scroll: 0,
     scrollPending: 900,
     scheduledWork: {
+      has: () => false,
       cancel: () => undefined,
       frame: (callback) => {
         frames.push(callback);
@@ -1515,6 +1524,12 @@ function loadScrollRuntime(source: string): {
   updateScrollLocks: unknown[];
 } {
   const functions = [
+    "syncScrollActive",
+    "cancelBootstrapInitialScrollFrame",
+    "isEndOfContentTarget",
+    "flushInitialMountAdjusts",
+    "getMaintainedWebEndOffset",
+    "cancelNativeScrollToStart",
     "scrollTo",
     "releaseScrollSourceLock",
     "yieldInitialScrollToCommand",
@@ -1528,7 +1543,6 @@ function loadScrollRuntime(source: string): {
     "getBootstrapInitialScrollSession",
     "clearBootstrapInitialScrollSession",
     "clearPreservedInitialScrollTarget",
-    "clearPreservedInitialScrollTargetTimeout",
     "peek$",
     "set$",
     "onScroll",
@@ -1539,10 +1553,7 @@ function loadScrollRuntime(source: string): {
     "withResolvedContentOffset",
     "trackInitialScrollNativeProgress",
     "clearFinishedBootstrapInitialScrollTargetIfMovedAway",
-    // Only `react.*` finishes the initial scroll in the commit that wrote it.
-    ...(source.includes("function finishArrivedInitialScroll(")
-      ? ["finishArrivedInitialScroll"]
-      : []),
+    "finishArrivedInitialScroll",
   ].map((name) => sliceFunction(source, name));
   const objects = ["initialScrollCompletion", "initialScrollWatchdog"].map(
     (name) => sliceObject(source, name),
@@ -1557,7 +1568,7 @@ function loadScrollRuntime(source: string): {
     const clampScrollOffset = (ctx, offset) => offset;
     const getAverageSizeSnapshot = () => undefined;
     const cancelScrollCompletionChecks = () => {};
-    const pinScrollTargetRenderRange = () => {};
+    const getTargetViewportRenderRange = (ctx) => ctx.state.scrollTargetPinnedRange;
     const updateScroll = (ctx, offset) => {
       recordUpdateScrollLock(ctx.state.mvcpAnchorLock);
       ctx.state.scroll = offset;
@@ -1639,7 +1650,7 @@ const END_AT_DISPATCH = 1600;
 const END_AFTER_FINISH = 4600;
 
 /**
- * Ten rows with an initial scroll to the end, in the installed `react.*`
+ * Ten rows with an initial scroll to the end, in the installed web
  * build's own code from the scroll's write to its finish: `scrollTo`,
  * `finishArrivedInitialScroll`, `finishScrollTo`, `finishInitialScroll`, the
  * list handle's commands and the queued scroll to the end. Stubbed: the row
@@ -1649,6 +1660,12 @@ const END_AFTER_FINISH = 4600;
  */
 function loadInitialScrollToEnd(source: string): InitialScrollToEnd {
   const functions = [
+    "syncScrollActive",
+    "cancelBootstrapInitialScrollFrame",
+    "isEndOfContentTarget",
+    "flushInitialMountAdjusts",
+    "getMaintainedWebEndOffset",
+    "cancelNativeScrollToStart",
     "scrollTo",
     "scrollToIndex",
     "scrollToEnd",
@@ -1656,6 +1673,7 @@ function loadInitialScrollToEnd(source: string): InitialScrollToEnd {
     "clampScrollOffset",
     "calculateOffsetForIndex",
     "calculateOffsetWithOffsetPosition",
+    "isIndexScrollTarget",
     "getCurrentTargetOffset",
     "isEndAlignedLastItemTarget",
     "isEndScrollTarget",
@@ -1683,8 +1701,14 @@ function loadInitialScrollToEnd(source: string): InitialScrollToEnd {
     "getBootstrapInitialScrollSession",
     "clearBootstrapInitialScrollSession",
     "clearPreservedInitialScrollTarget",
-    "clearPreservedInitialScrollTargetTimeout",
     "releaseDeferredPublicOnScroll",
+    "getContentInsetTop",
+    "getScrollRangeEnd",
+    "getStylePaddingEnd",
+    "getEndAlignedViewOffset",
+    "getViewPositionOffset",
+    "getScrollRequestTracker",
+    "supersedeInitialScroll",
     "createImperativeHandle",
     "peek$",
     "set$",
@@ -1701,7 +1725,7 @@ function loadInitialScrollToEnd(source: string): InitialScrollToEnd {
     `const INITIAL_SCROLL_MIN_TARGET_OFFSET = 1;
     const INITIAL_DRAW_DISTANCE = 100;
     const EDGE_POSITION_EPSILON = 1;
-    const SCROLL_END_TARGET_EPSILON = 1;
+    const interruptMaintainScrollAtEnd = () => {};
     const PRESERVED_INITIAL_SCROLL_FALLBACK_CLEAR_DELAY_MS = 2e3;
     const Platform = { OS: "web" };
     const getStartOffsetAdjustment = () => 0;
@@ -1711,7 +1735,7 @@ function loadInitialScrollToEnd(source: string): InitialScrollToEnd {
     const getContentInsetEnd = () => 0;
     const getContentSize = (ctx) => ctx.state.totalSize;
     const getAverageSizeSnapshot = () => undefined;
-    const pinScrollTargetRenderRange = () => {};
+    const getTargetViewportRenderRange = (ctx) => ctx.state.scrollTargetPinnedRange;
     const updateScroll = (ctx, offset) => { ctx.state.scroll = offset; };
     const doScrollTo = (ctx, { offset }) => { writeScroller(offset); };
     const checkThresholds = () => {};
@@ -1931,10 +1955,11 @@ function loadDataChangeEffect(
     measurements: readonly object[],
   ) => void;
 }) => void {
-  const opening = "useLayoutEffect(() => {";
+  const opening =
+    "    previousAlwaysRenderIndices.current = alwaysRenderIndices;";
   const [start, end] = [
     `${opening}\n    const {\n      didColumnsChange,\n      didDataChange,\n      isFirst,`,
-    "  }, [dataProp, dataKey, dataVersion, numColumnsProp, nextScrollAxisGap]);",
+    '  }, [dataProp, dataKey, dataVersion, numColumnsProp, nextScrollAxisGap, alwaysRenderIndices.arr.join(",")]);',
   ].map((marker) => {
     const parts = source.split(marker);
     if (parts.length !== 2) {
@@ -1944,7 +1969,7 @@ function loadDataChangeEffect(
   });
   const body = source.slice(start + opening.length, end);
   const effect: unknown = runInNewContext(
-    `(function ({ state, ctx, doInitialAllocateContainers, checkResetContainers, updateItemSizesBatch }) {${body}})`,
+    `(function ({ state, ctx, doInitialAllocateContainers, checkResetContainers, updateItemSizesBatch }) { const prepared = undefined; const didPinsChange = false;${body}})`,
     {},
   );
   if (typeof effect !== "function") throw new Error("no effect");
@@ -1989,8 +2014,11 @@ function clearListCaches(source: string, ctx: object, mode: string): void {
   const body = source.slice(start, end + 5);
   const factory: unknown = runInNewContext(`(function (ctx) {
     const state = ctx.state;
+    const peek$ = () => true;
+    const clearItemSizeEstimates = () => {};
     const invalidateEdgeAnchorRetake = () => {};
-    const invalidateContainerFixedItemSizes = () => {};
+    const invalidateFixedItemSizes = () => {};
+    const shouldMaintainScrollAtEndOnDataChange = () => false;
     const triggerMountedContainerLayouts = () => {};
     const set$ = () => {};
     ${body}
@@ -2098,7 +2126,7 @@ const functions = [
   'readMeasuredListCross', 'releaseAnchorLockForReaderScroll', 'getDeferredSizePassBaseline',
   'getMeasuredRowInView', 'runOrScheduleMVCPRecalculate', 'flushItemSizeUpdates', 'hasActiveMVCPAnchorLock', 'isInMVCPActiveMode',
   'getStartOffsetAdjustment', 'commandHoldingScroller', 'commandPlacedAtItsTarget',
-  'resolvePendingNativeMVCPAdjust', 'clampScrollOffset', 'shouldDeferPublicOnScroll',
+  'getContentInsetTop', 'getScrollRangeEnd', 'resolvePendingNativeMVCPAdjust', 'clampScrollOffset', 'shouldDeferPublicOnScroll',
   'cloneScrollEvent', 'clearFinishedBootstrapInitialScrollTargetIfMovedAway',
   'deferredSizePassWaits', 'resolveAnchorLock', 'updateAnchorLock', 'getId',
   'claimStaleEdgeAnchorRow', 'prepareMVCP', 'updateItemPositions',
@@ -2165,6 +2193,7 @@ function loadRuntime(source) {
       scrollTo: (ctx, args) => ctx.commandWrites.push(args.offset),
       trackInitialScrollNativeProgress: () => {},
       shouldQueueNativeMVCPAdjust: () => false,
+      schedulePreservedEndAnchorCorrection: () => {},
       scheduleFullDrawDistancePrewarm: () => {},
       ReactDOM: { flushSync: (run) => run() },
       flushSync: (run) => run(),
@@ -2498,12 +2527,13 @@ describe("@legendapp/list web patch", () => {
 
   // `react.*` is the `@legendapp/list/react` entry the chat timeline imports;
   // the `react-native.web.*` pair carries the same code for the other entry.
-  for (const file of [
+  const webEntries = [
     "react.js",
     "react.mjs",
     "react-native.web.js",
     "react-native.web.mjs",
-  ]) {
+  ];
+  for (const file of webEntries) {
     it.each([
       { target: "an offset", command: { offset: 300, animated: false } },
       { target: "a row", command: { index: 3, offset: 300, animated: true } },
@@ -2572,224 +2602,219 @@ describe("@legendapp/list web patch", () => {
       expect(state.initialScrollSession?.bootstrap).toBeDefined();
     });
 
-    if (file.startsWith("react.")) {
-      describe(`${file} the finish of the initial scroll to the end`, () => {
-        const load = (): InitialScrollToEnd =>
-          loadInitialScrollToEnd(readFileSync(join(packageDir, file), "utf8"));
+    describe(`${file} the finish of the initial scroll to the end`, () => {
+      const load = (): InitialScrollToEnd =>
+        loadInitialScrollToEnd(readFileSync(join(packageDir, file), "utf8"));
 
-        it("comes with its write when the rows are measured and the scroller has arrived, and follows the end its re-layout moves", () => {
-          const list = load();
+      it("comes with its write when the rows are measured and the scroller has arrived, and follows the end its re-layout moves", () => {
+        const list = load();
 
-          list.dispatch(false);
+        list.dispatch(false);
 
-          expect(list.state.didFinishInitialScroll).toBe(true);
-          expect(list.isReadyToRender()).toBe(true);
-          list.settle();
-          expect(list.scroller.scrollTop).toBe(END_AFTER_FINISH);
-        });
+        expect(list.state.didFinishInitialScroll).toBe(true);
+        expect(list.isReadyToRender()).toBe(true);
+        list.settle();
+        expect(list.scroller.scrollTop).toBe(END_AFTER_FINISH);
+      });
 
-        it.each([
-          {
-            reason: "the scroller stops short of the target",
-            arrange: (list: InitialScrollToEnd): void => {
-              list.reach(END_AT_DISPATCH - 100);
-            },
-            animated: false,
+      it.each([
+        {
+          reason: "the scroller stops short of the target",
+          arrange: (list: InitialScrollToEnd): void => {
+            list.reach(END_AT_DISPATCH - 100);
           },
-          {
-            reason: "the rows are not measured",
-            arrange: (list: InitialScrollToEnd): void => {
-              list.state.didContainersLayout = false;
-            },
-            animated: false,
+          animated: false,
+        },
+        {
+          reason: "the rows are not measured",
+          arrange: (list: InitialScrollToEnd): void => {
+            list.state.didContainersLayout = false;
           },
-          {
-            reason: "the scroll is animated",
-            arrange: (): void => undefined,
-            animated: true,
-          },
-        ])("does not come with its write while $reason", (row) => {
-          const list = load();
-          row.arrange(list);
+          animated: false,
+        },
+        {
+          reason: "the scroll is animated",
+          arrange: (): void => undefined,
+          animated: true,
+        },
+      ])("does not come with its write while $reason", (row) => {
+        const list = load();
+        row.arrange(list);
 
-          list.dispatch(row.animated);
+        list.dispatch(row.animated);
 
-          expect(list.state.didFinishInitialScroll).toBe(false);
-          expect(list.isReadyToRender()).toBe(false);
-          expect(list.state.scrollingTo).toMatchObject({
-            isInitialScroll: true,
-          });
-        });
-
-        const takeovers = [
-          {
-            who: "a jump",
-            take: (list: InitialScrollToEnd): void => {
-              list.handle.scrollToOffset(300);
-            },
-            lands: 300,
-          },
-          {
-            who: "a jump that waits for the layout",
-            take: (list: InitialScrollToEnd): void => {
-              list.state.didDataChange = true;
-              list.handle.scrollToOffset(300);
-              list.state.didDataChange = false;
-            },
-            lands: 300,
-          },
-          {
-            who: "a jump that has settled",
-            take: (list: InitialScrollToEnd): void => {
-              list.handle.scrollToOffset(300);
-              list.finish();
-            },
-            lands: 300,
-          },
-          {
-            who: "the reader's input",
-            take: (list: InitialScrollToEnd): void => {
-              list.handle.retireReaderAnchor();
-            },
-            lands: END_AT_DISPATCH,
-          },
-        ];
-
-        it.each(takeovers)(
-          "leaves the view to $who in its re-layout",
-          (row) => {
-            const list = load();
-            list.onSettledLayout(() => {
-              row.take(list);
-            });
-
-            list.dispatch(false);
-            list.settle();
-
-            expect(list.isReadyToRender()).toBe(true);
-            expect(list.scroller.scrollTop).toBe(row.lands);
-          },
-        );
-
-        it.each([
-          {
-            view: "a scroller at the target, unreported",
-            stands: END_AT_DISPATCH,
-            inFrame: (): void => undefined,
-          },
-          {
-            view: "a scroller short of the target",
-            stands: END_AT_DISPATCH - 100,
-            inFrame: (): void => undefined,
-          },
-          {
-            view: "a scroller that arrives in that frame",
-            stands: END_AT_DISPATCH - 100,
-            inFrame: (list: InitialScrollToEnd): void => {
-              list.scroller.scrollTop = END_AT_DISPATCH;
-            },
-          },
-          {
-            view: "the app's scroll to the end in flight",
-            stands: END_AT_DISPATCH,
-            inFrame: (list: InitialScrollToEnd): void => {
-              list.handle.scrollToEnd();
-            },
-          },
-          {
-            view: "the app's settled scroll to the end",
-            stands: END_AT_DISPATCH,
-            inFrame: (list: InitialScrollToEnd): void => {
-              list.handle.scrollToEnd();
-              list.finish();
-            },
-          },
-        ])("takes $view to the end its re-layout moves", (row) => {
-          const list = load();
-          list.reach(END_AT_DISPATCH - 100);
-          list.dispatch(false);
-          list.reach(END_AT_DISPATCH);
-          list.scroller.scrollTop = row.stands;
-          list.finish();
-          expect(list.state.didFinishInitialScroll).toBe(false);
-
-          row.inFrame(list);
-          list.settle();
-
-          expect(list.isReadyToRender()).toBe(true);
-          expect(list.scroller.scrollTop).toBe(END_AFTER_FINISH);
-        });
-
-        it("leaves the end to the app's own command that waits behind a scroll to the end in flight", () => {
-          const list = load();
-          list.reach(END_AT_DISPATCH - 100);
-          list.dispatch(false);
-          list.reach(END_AT_DISPATCH);
-          list.scroller.scrollTop = END_AT_DISPATCH;
-          list.finish();
-
-          list.handle.scrollToEnd();
-          list.handle.queueScrollToEnd();
-          list.settle();
-
-          expect(list.state.scrollingTo).toMatchObject({ animated: true });
-          expect(list.scroller.scrollTop).toBe(END_AFTER_FINISH);
-        });
-
-        it("keeps the heights above the reader's view when their input ends it in the frame it waits for", () => {
-          const list = load();
-          list.reach(END_AT_DISPATCH - 100);
-          list.dispatch(false);
-          list.reach(END_AT_DISPATCH);
-          list.scroller.scrollTop = END_AT_DISPATCH;
-          list.finish();
-          const { totalSize } = list.state;
-
-          list.handle.retireReaderAnchor();
-          list.settle();
-
-          expect(list.state.totalSize).toBe(totalSize);
-        });
-
-        it.each([
-          ...takeovers,
-          {
-            who: "a jump that waits for the layout behind a scroll to the end in flight",
-            take: (list: InitialScrollToEnd): void => {
-              list.handle.scrollToEnd();
-              list.state.didDataChange = true;
-              list.handle.scrollToOffset(300);
-              list.state.didDataChange = false;
-            },
-            lands: 300,
-          },
-          {
-            who: "the reader's scroll",
-            take: (list: InitialScrollToEnd): void => {
-              list.scroller.scrollTop = 900;
-              list.state.scroll = 900;
-              list.state.scrollPending = 900;
-            },
-            lands: 900,
-          },
-        ])("leaves the view to $who in the frame it waits for", (row) => {
-          const list = load();
-          list.reach(END_AT_DISPATCH - 100);
-          list.dispatch(false);
-          // The rest of the range comes with the next layout.
-          list.reach(END_AT_DISPATCH);
-          list.scroller.scrollTop = END_AT_DISPATCH;
-          list.finish();
-          expect(list.state.didFinishInitialScroll).toBe(false);
-
-          row.take(list);
-          list.settle();
-
-          expect(list.isReadyToRender()).toBe(true);
-          expect(list.scroller.scrollTop).toBe(row.lands);
+        expect(list.state.didFinishInitialScroll).toBe(false);
+        expect(list.isReadyToRender()).toBe(false);
+        expect(list.state.scrollingTo).toMatchObject({
+          isInitialScroll: true,
         });
       });
-    }
+
+      const takeovers = [
+        {
+          who: "a jump",
+          take: (list: InitialScrollToEnd): void => {
+            list.handle.scrollToOffset(300);
+          },
+          lands: 300,
+        },
+        {
+          who: "a jump that waits for the layout",
+          take: (list: InitialScrollToEnd): void => {
+            list.state.didDataChange = true;
+            list.handle.scrollToOffset(300);
+            list.state.didDataChange = false;
+          },
+          lands: 300,
+        },
+        {
+          who: "a jump that has settled",
+          take: (list: InitialScrollToEnd): void => {
+            list.handle.scrollToOffset(300);
+            list.finish();
+          },
+          lands: 300,
+        },
+        {
+          who: "the reader's input",
+          take: (list: InitialScrollToEnd): void => {
+            list.handle.retireReaderAnchor();
+          },
+          lands: END_AT_DISPATCH,
+        },
+      ];
+
+      it.each(takeovers)("leaves the view to $who in its re-layout", (row) => {
+        const list = load();
+        list.onSettledLayout(() => {
+          row.take(list);
+        });
+
+        list.dispatch(false);
+        list.settle();
+
+        expect(list.isReadyToRender()).toBe(true);
+        expect(list.scroller.scrollTop).toBe(row.lands);
+      });
+
+      it.each([
+        {
+          view: "a scroller at the target, unreported",
+          stands: END_AT_DISPATCH,
+          inFrame: (): void => undefined,
+        },
+        {
+          view: "a scroller short of the target",
+          stands: END_AT_DISPATCH - 100,
+          inFrame: (): void => undefined,
+        },
+        {
+          view: "a scroller that arrives in that frame",
+          stands: END_AT_DISPATCH - 100,
+          inFrame: (list: InitialScrollToEnd): void => {
+            list.scroller.scrollTop = END_AT_DISPATCH;
+          },
+        },
+        {
+          view: "the app's scroll to the end in flight",
+          stands: END_AT_DISPATCH,
+          inFrame: (list: InitialScrollToEnd): void => {
+            list.handle.scrollToEnd();
+          },
+        },
+        {
+          view: "the app's settled scroll to the end",
+          stands: END_AT_DISPATCH,
+          inFrame: (list: InitialScrollToEnd): void => {
+            list.handle.scrollToEnd();
+            list.finish();
+          },
+        },
+      ])("takes $view to the end its re-layout moves", (row) => {
+        const list = load();
+        list.reach(END_AT_DISPATCH - 100);
+        list.dispatch(false);
+        list.reach(END_AT_DISPATCH);
+        list.scroller.scrollTop = row.stands;
+        list.finish();
+        expect(list.state.didFinishInitialScroll).toBe(false);
+
+        row.inFrame(list);
+        list.settle();
+
+        expect(list.isReadyToRender()).toBe(true);
+        expect(list.scroller.scrollTop).toBe(END_AFTER_FINISH);
+      });
+
+      it("leaves the end to the app's own command that waits behind a scroll to the end in flight", () => {
+        const list = load();
+        list.reach(END_AT_DISPATCH - 100);
+        list.dispatch(false);
+        list.reach(END_AT_DISPATCH);
+        list.scroller.scrollTop = END_AT_DISPATCH;
+        list.finish();
+
+        list.handle.scrollToEnd();
+        list.handle.queueScrollToEnd();
+        list.settle();
+
+        expect(list.state.scrollingTo).toMatchObject({ animated: true });
+        expect(list.scroller.scrollTop).toBe(END_AFTER_FINISH);
+      });
+
+      it("keeps the heights above the reader's view when their input ends it in the frame it waits for", () => {
+        const list = load();
+        list.reach(END_AT_DISPATCH - 100);
+        list.dispatch(false);
+        list.reach(END_AT_DISPATCH);
+        list.scroller.scrollTop = END_AT_DISPATCH;
+        list.finish();
+        const { totalSize } = list.state;
+
+        list.handle.retireReaderAnchor();
+        list.settle();
+
+        expect(list.state.totalSize).toBe(totalSize);
+      });
+
+      it.each([
+        ...takeovers,
+        {
+          who: "a jump that waits for the layout behind a scroll to the end in flight",
+          take: (list: InitialScrollToEnd): void => {
+            list.handle.scrollToEnd();
+            list.state.didDataChange = true;
+            list.handle.scrollToOffset(300);
+            list.state.didDataChange = false;
+          },
+          lands: 300,
+        },
+        {
+          who: "the reader's scroll",
+          take: (list: InitialScrollToEnd): void => {
+            list.scroller.scrollTop = 900;
+            list.state.scroll = 900;
+            list.state.scrollPending = 900;
+          },
+          lands: 900,
+        },
+      ])("leaves the view to $who in the frame it waits for", (row) => {
+        const list = load();
+        list.reach(END_AT_DISPATCH - 100);
+        list.dispatch(false);
+        // The rest of the range comes with the next layout.
+        list.reach(END_AT_DISPATCH);
+        list.scroller.scrollTop = END_AT_DISPATCH;
+        list.finish();
+        expect(list.state.didFinishInitialScroll).toBe(false);
+
+        row.take(list);
+        list.settle();
+
+        expect(list.isReadyToRender()).toBe(true);
+        expect(list.scroller.scrollTop).toBe(row.lands);
+      });
+    });
 
     it(`${file} leaves the scroller to a command issued while the initial scroll yields`, () => {
       const { scrollTo, writes } = loadScrollRuntime(
@@ -3021,6 +3046,7 @@ describe("@legendapp/list web patch", () => {
       const ctx = {
         state: {
           indexByKey,
+          containerItemMetadata: new Map(),
           props: {
             data,
             keyExtractor: ({ key }: { key: string }) => key,
@@ -3035,6 +3061,7 @@ describe("@legendapp/list web patch", () => {
         index: 7,
         item: data[7],
         renderedItem: "row-156",
+        type: "",
       });
       expect(
         Reflect.apply(getRenderedItem, undefined, [ctx, "row-150"]),
@@ -3042,6 +3069,7 @@ describe("@legendapp/list web patch", () => {
         index: 1,
         item: data[1],
         renderedItem: "row-150",
+        type: "",
       });
       expect(
         Reflect.apply(getRenderedItem, undefined, [ctx, "row-140"]),
@@ -3049,6 +3077,7 @@ describe("@legendapp/list web patch", () => {
       expect(indexByKey.get("row-156")).toBe(16);
       const indexKeyed = {
         state: {
+          containerItemMetadata: new Map(),
           indexByKey: new Map([
             [7, 7],
             [16, 16],
@@ -3062,6 +3091,7 @@ describe("@legendapp/list web patch", () => {
         index: 7,
         item: data[7],
         renderedItem: "row-156",
+        type: "",
       });
       expect(
         Reflect.apply(getRenderedItem, undefined, [indexKeyed, 16]),
@@ -3403,6 +3433,11 @@ recheckReaderAnchor(ctx);`,
           });`,
           {
             state,
+            cancelImperativeScroll: () => undefined,
+            syncScrollActive: () => undefined,
+            set$: () => undefined,
+            resetLayoutCachesForDataChange: () => undefined,
+            updateItemPositions: () => undefined,
             initialScrollWatchdog: { clear: () => undefined },
             clearBootstrapInitialScrollSession: () => undefined,
             clearPreservedInitialScrollTarget: () => undefined,
@@ -3521,6 +3556,7 @@ recheckReaderAnchor(ctx);`,
       const ctx = {
         state: {
           edgeAnchor,
+          containerItemGenerations: [],
           sizesKnown: new Map([
             ["earlier", 100],
             ["edge", 240],
@@ -4290,9 +4326,9 @@ recheckReaderAnchor(ctx);`,
           DOMRect.fromRect({ y: -35, height: 80 });
         edgeAnchor.offset = 100;
         let framePending = true;
-        const nativeWeb = file.startsWith("react-native.");
+
         Object.assign(lock, {
-          expiresAt: nativeWeb && accepted ? 1100 : 900,
+          expiresAt: 900,
           quietPasses: 0,
         });
         Object.assign(state, {
@@ -4318,23 +4354,12 @@ recheckReaderAnchor(ctx);`,
           const priorAfterInvalidation = state.remeasuredKeys?.get("r7");
           releaseConnectedReader(source, ctx, () => {
             expect(framePending).toBe(false);
-            expect(
-              Reflect.get(
-                state,
-                nativeWeb
-                  ? "readerAnchorDeferredPass"
-                  : "mvcpDeferredSizePassRunning",
-              ),
-            ).toBe(true);
+            expect(Reflect.get(state, "mvcpDeferredSizePassRunning")).toBe(
+              true,
+            );
             state.positions[7] = 600;
             if (!accepted) {
-              Reflect.set(
-                state,
-                nativeWeb
-                  ? "readerAnchorDeferredPass"
-                  : "mvcpDeferredSizePassRunning",
-                false,
-              );
+              Reflect.set(state, "mvcpDeferredSizePassRunning", false);
             }
             const pass = prepare(ctx);
             expect(pass).toBeDefined();
@@ -5783,7 +5808,7 @@ recheckReaderAnchor(ctx);`,
           | { anchor: typeof anchor; cross: number }
           | undefined,
         otherAxisSize: 300,
-        props: {},
+        props: { maintainVisibleContentPosition: { data: false } },
         sizes: new Map(),
         sizesKnown: new Map(),
         measuredItemTypeByKey: new Map(),
@@ -6065,13 +6090,13 @@ recheckReaderAnchor(ctx);`,
         readFileSync(join(packageDir, file), "utf8"),
         "running",
       );
-      const nativeWeb = file.startsWith("react-native.");
+
       expect(result).toMatchObject({
         inside: {
-          waits: !nativeWeb,
+          waits: true,
           calc: 1,
-          runningMVCP: !nativeWeb,
-          runningReader: nativeWeb,
+          runningMVCP: true,
+          runningReader: false,
           edge: "reading",
           edgeOffset: 20,
           edgeRemeasured: true,
@@ -6099,13 +6124,13 @@ recheckReaderAnchor(ctx);`,
     // added the footer's height, so each restore of a reading position on the
     // last turn landed one footer lower than saved, and every remount moved
     // it again.
-    it(`${file} adds the footer only when the last row aligns below the top`, () => {
+    it(`${file} adds the footer for scrollToEnd but not for a last-row restore`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      expect(source).toContain(
-        "if (!isOutOfBounds && index === state.props.data.length - 1 && viewPosition > 0) {",
-      );
-      expect(source).not.toContain(
-        "if (!isOutOfBounds && index === state.props.data.length - 1) {",
+      expect(
+        sliceFunction(source, "calculateOffsetWithOffsetPosition"),
+      ).not.toContain("footerSize");
+      expect(sliceFunction(source, "scrollToEnd")).toContain(
+        "getEndAlignedViewOffset(paddingBottom, footerSize)",
       );
     });
 
@@ -6116,7 +6141,7 @@ recheckReaderAnchor(ctx);`,
     it(`${file} anchors a re-measured row at the element on the top edge`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
-        "updateScroll(ctx, newScroll, insetChanged, { fromNativeScrollEvent: true, preserveDeferredEdge: keepDeferredEdge });\n  if (!keepDeferredEdge) recordEdgeAnchor(ctx);",
+        "updateScroll(ctx, newScroll, insetChanged, { fromNativeScrollEvent: true, nativeGeometryChanged, previousNativeScroll, preserveDeferredEdge: keepDeferredEdge });\n  if (!keepDeferredEdge) recordEdgeAnchor(ctx);",
       );
       expect(source).toContain("positionDiff += edgeAnchorShift;");
     });
@@ -6172,7 +6197,7 @@ recheckReaderAnchor(ctx);`,
     it(`${file} lets a held scroll command be cancelled and settled`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
-        'if (!state.scheduledWork.has("imperativeScrollReady") && state.pendingScrollToEnd === void 0 && state.scrollingTo === void 0) {\n        return false;\n      }\n      const isInitialScrollInFlight = !!(state.scrollingTo && state.scrollingTo.isInitialScroll);\n      ++imperativeScrollToken;\n      const runPendingScrollToEnd = state.runPendingScrollToEnd;\n      cancelImperativeScroll(state);\n      state.runPendingScrollToEnd = runPendingScrollToEnd;\n      state.scrollAdjustHandler.commitPendingAdjust(void 0);\n',
+        'if (!state.scheduledWork.has("imperativeScrollReady") && state.pendingScrollToEnd === void 0 && state.scrollingTo === void 0) {\n        return false;\n      }\n      const isInitialScrollInFlight = !!(state.scrollingTo && state.scrollingTo.isInitialScroll);\n      scrollRequestTracker.cancel();\n      state.imperativeScrollGeneration = (state.imperativeScrollGeneration ?? 0) + 1;\n      const runPendingScrollToEnd = state.runPendingScrollToEnd;\n      cancelImperativeScroll(state);\n      state.runPendingScrollToEnd = runPendingScrollToEnd;\n      state.scrollAdjustHandler.commitPendingAdjust(void 0);\n',
       );
       expect(source).toContain(
         "      return true;\n    },\n    setScrollProcessingEnabled:",
@@ -6185,20 +6210,18 @@ recheckReaderAnchor(ctx);`,
     // the first-paint scroll over the reader and the list withheld its scroll
     // reports until it finished: hiding then saved the restored row, not the
     // one the reader had scrolled to. The cancel finishes the initial scroll
-    // at the observed offset instead; one not yet issued is left alone. In
-    // `react.*` that finish's re-layout anchors nothing (`readerTookView`):
+    // at the observed offset instead; one not yet issued is left alone.
+    // That finish's re-layout anchors nothing (`readerTookView`):
     // the rows the list last drew are the first paint's, and holding them
     // carried a reader who had wheeled to the top back down by every
     // re-estimate above them.
     it(`${file} finishes an in-flight first-paint scroll where the reader is when it is cancelled`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
-        "const isInitialScrollInFlight = !!(state.scrollingTo && state.scrollingTo.isInitialScroll);\n      ++imperativeScrollToken;\n      const runPendingScrollToEnd = state.runPendingScrollToEnd;\n      cancelImperativeScroll(state);\n      state.runPendingScrollToEnd = runPendingScrollToEnd;",
+        "const isInitialScrollInFlight = !!(state.scrollingTo && state.scrollingTo.isInitialScroll);\n      scrollRequestTracker.cancel();\n      state.imperativeScrollGeneration = (state.imperativeScrollGeneration ?? 0) + 1;\n      const runPendingScrollToEnd = state.runPendingScrollToEnd;\n      cancelImperativeScroll(state);\n      state.runPendingScrollToEnd = runPendingScrollToEnd;",
       );
       expect(source).toContain(
-        file.startsWith("react.")
-          ? "        clearBootstrapInitialScrollSession(state);\n        finishInitialScroll(ctx, {\n          readerTookView: true,\n          recalculateItems: true,\n          resolvedOffset: getObservedBootstrapInitialScrollOffset(state)\n        });\n      }\n      return true;"
-          : "        clearBootstrapInitialScrollSession(state);\n        finishInitialScroll(ctx, {\n          recalculateItems: true,\n          resolvedOffset: getObservedBootstrapInitialScrollOffset(state)\n        });\n      }\n      return true;",
+        "        clearBootstrapInitialScrollSession(state);\n        finishInitialScroll(ctx, {\n          readerTookView: true,\n          recalculateItems: true,\n          resolvedOffset: getObservedBootstrapInitialScrollOffset(state)\n        });\n      }\n      return true;",
       );
     });
 
@@ -6352,7 +6375,10 @@ recheckReaderAnchor(ctx);`,
       const source = readFileSync(join(packageDir, file), "utf8");
       const start = source.indexOf("const pendingHold =");
       const liveStart = source.indexOf("const liveRangeAfterLayout =", start);
-      const end = source.indexOf("let startBuffered = null;", start);
+      const end = source.indexOf(
+        "const phase = hasEstimatedInitialLayout",
+        start,
+      );
       expect(start).toBeGreaterThanOrEqual(0);
       expect(liveStart).toBeGreaterThan(start);
       expect(end).toBeGreaterThan(liveStart);
@@ -6397,7 +6423,10 @@ recheckReaderAnchor(ctx);`,
     it(`${file} projects an active pending hold onto the live range only while ownership, hold identity, and reach hold`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       const start = source.indexOf("const pendingHold =");
-      const end = source.indexOf("let startBuffered = null;", start);
+      const end = source.indexOf(
+        "const phase = hasEstimatedInitialLayout",
+        start,
+      );
       expect(start).toBeGreaterThanOrEqual(0);
       expect(end).toBeGreaterThan(start);
       const hold = {
@@ -6479,7 +6508,8 @@ recheckReaderAnchor(ctx);`,
           readLiveRangeOffset: () => 32144,
           dataChanged: true,
           scrollBottomBuffered: 33532,
-          scrollAdjustPad: scenario.scrollAdjustPending,
+          scrollAdjustPending: scenario.scrollAdjustPending,
+          topPad: 0,
           scrollLength: 700,
           scrollBufferBottom: 150,
           projectedBufferAdjustment: 0,
@@ -6747,7 +6777,8 @@ recheckReaderAnchor(ctx);`,
           liveRangeAfterLayout: scenario.liveRangeAfterLayout,
           didMVCPAdjustScroll: scenario.didMVCPAdjustScroll,
           scrollBottomBuffered: 10550,
-          scrollAdjustPad: 0,
+          scrollAdjustPending: 0,
+          topPad: 0,
           scrollLength: 400,
           scrollBufferBottom: 150,
           projectedBufferAdjustment: 0,
@@ -6823,7 +6854,9 @@ recheckReaderAnchor(ctx);`,
           ${moduleVar(source, "POSITION_OUT_OF_VIEW")}
           const peek$ = (_ctx, key) => signals.get(key);
           const set$ = (_ctx, key, value) => { signals.set(key, value); };
+          const getStartOffsetAdjustment = () => 0;
           const getId = (_state, index) => _state.idCache[index];
+          const updateContainerItemMetadata = () => {};
           const getItemSize = () => 80;
           const toPhysicalHorizontalItemPosition = (_state, logical) => logical;
           ${bodies}
@@ -6908,6 +6941,7 @@ recheckReaderAnchor(ctx);`,
         `let activeIndex = 0; const peek$ = () => activeIndex; ${source.slice(start, end)} activeIndex = 1; resolveStickyState().finishCalculateItemsInView?.();`,
         {
           ctx: {},
+          didMeasureEstimatedLayout: false,
           stickyHeaderIndicesArr: [0, 1],
           findCurrentStickyIndex: () => 1,
           scroll: 500,
@@ -6926,30 +6960,28 @@ recheckReaderAnchor(ctx);`,
     // from positions the screen had not taken, and landed short.
     it(`${file} commits the adjusts a replaced scroll command deferred`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
-      expect(source).toContain(
-        "const startImperativeScroll = (resolve) => {\n    // Patched: a new command replaces the one the list holds.",
-      );
-      expect(source).toContain(
-        'if (state.scrollingTo !== void 0) {\n      state.scrollAdjustHandler.commitPendingAdjust(void 0);\n    }\n    state.scheduledWork.cancel("imperativeScrollReady");\n    const token = ++imperativeScrollToken;',
-      );
+      const handle = sliceFunction(source, "createImperativeHandle");
+      expect(
+        handle.match(
+          /if \(state\.scrollingTo !== void 0\) state\.scrollAdjustHandler\.commitPendingAdjust\(void 0\);\s+const token = scrollRequestTracker\.start\(resolve\);/g,
+        ),
+      ).toHaveLength(2);
     });
 
     // A finished scroll re-estimates every unmeasured row, which can move the
     // rows above the view by tens of thousands of pixels after a long jump.
     // Anchoring that re-layout keeps the rows the scroll left on screen there,
     // except at the end, where anchoring inflates the content for a frame.
-    // `react.*` alone holds the estimates above the view in that pass, and
+    // The list holds the estimates above the view in that pass, and
     // releases them only after the initial scroll to the end. After the reader
     // took the view from the scroll, it neither anchors nor releases them.
-    it(`${file} recalculates a settled scroll with MVCP unless it finished at the end${file.startsWith("react.") ? " or the reader took the view from it" : ""}`, () => {
+    it(`${file} recalculates a settled scroll with MVCP unless it finished at the end or the reader took the view from it`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(
         "const finishedAtEnd = contentSize < state.scrollLength || distanceFromEnd <= EDGE_POSITION_EPSILON;",
       );
       expect(source).toContain(
-        file.startsWith("react.")
-          ? "state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { doMVCP: !finishedAtEnd && !readerTookView, forceFullItemPositions: true, refreshEstimatesAtEnd: finishedAtEnd && !!initialScrollToEnd && liveAtEnd && !readerTookView });"
-          : "state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { doMVCP: !finishedAtEnd, forceFullItemPositions: true });",
+        "state.triggerCalculateItemsInView) == null ? void 0 : _b.call(state, { doMVCP: !finishedAtEnd && !readerTookView, forceFullItemPositions: true, refreshEstimatesAtEnd: finishedAtEnd && !!initialScrollToEnd && liveAtEnd && !readerTookView });",
       );
     });
 
@@ -8025,7 +8057,8 @@ recheckReaderAnchor(ctx);`,
       const source = readFileSync(join(packageDir, file), "utf8");
       const factory: unknown = runInNewContext(
         `(function () {
-          ${moduleVar(source, "SCROLL_END_TARGET_EPSILON")}
+          ${moduleVar(source, "EDGE_POSITION_EPSILON")}
+          const getNativeScrollPoint = (_ctx, offset) => ({x: 0, y: offset});
           const getContentSize = () => 5000;
           const toNativeHorizontalOffset = (_state, offset) => offset;
           ${sliceFunction(source, "isEndAlignedLastItemTarget")}
@@ -8222,11 +8255,8 @@ recheckReaderAnchor(ctx);`,
     });
   }
 
-  // Only the `react.*` entries hold the anchor lock for a size pass deferred to
-  // a frame: the cancel leaves such a lock for that pass to release once it has
-  // compensated, and drops any other. The `react-native.web.*` pair lacks the
-  // size-only data pass this relies on.
-  for (const file of ["react.js", "react.mjs"]) {
+  // Leave a deferred size pass its lock until it compensates, and drop any other.
+  for (const file of webEntries) {
     it(`${file} leaves a lock a deferred size pass waits on to that pass`, () => {
       const source = readFileSync(join(packageDir, file), "utf8");
       expect(source).toContain(

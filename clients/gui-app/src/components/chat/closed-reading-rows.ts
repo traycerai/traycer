@@ -167,6 +167,7 @@ export function closedReadingRows(
   )
     return null;
   const node = list.getScrollableNode();
+  if (!node) return null;
   const viewport = node.getBoundingClientRect();
   if (reopening && showsPlaceholder(node, viewport)) return null;
   const state = list.getState();

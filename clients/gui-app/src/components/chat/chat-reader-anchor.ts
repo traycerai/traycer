@@ -570,6 +570,17 @@ interface ClosedPlace extends ReadingBox {
 
 const closedPlaces = new WeakMap<SavedChatTabScrollState, ClosedPlace>();
 
+function savedParagraphShift(
+  row: Element,
+  rowTop: number,
+  reading: SavedChatReaderAnchorReading | undefined,
+): number | null {
+  if (reading === undefined) return 0;
+  const node = savedReadingCandidates(row, reading).at(reading.occurrence);
+  if (node === undefined) return null;
+  return node.getBoundingClientRect().top - rowTop - reading.offsetInRow;
+}
+
 function measuredReading(
   saved: SavedChatTabScrollState,
   list: LegendListRef | null,
@@ -586,8 +597,8 @@ function measuredReading(
   )
     return null;
   const row = renderedRow(list, key);
-  const viewport = list.getScrollableNode().getBoundingClientRect();
-  if (!row || !viewport.height || !viewport.width) return null;
+  const viewport = list.getScrollableNode()?.getBoundingClientRect();
+  if (!row || !viewport?.height || !viewport.width) return null;
   const box = row.getBoundingClientRect();
   if (
     box.bottom <= viewport.top ||
@@ -596,19 +607,8 @@ function measuredReading(
       Math.abs(box.top - viewport.top - saved.offset) > SAVED_READING_HELD_PX)
   )
     return null;
-  const reading = saved.readerAnchorReading;
-  if (reading) {
-    const paragraph = savedReadingCandidates(row, reading).at(
-      reading.occurrence,
-    );
-    if (
-      !paragraph ||
-      Math.abs(
-        paragraph.getBoundingClientRect().top - box.top - reading.offsetInRow,
-      ) > SAVED_READING_HELD_PX
-    )
-      return null;
-  }
+  const shift = savedParagraphShift(row, box.top, saved.readerAnchorReading);
+  if (shift === null || Math.abs(shift) > SAVED_READING_HELD_PX) return null;
   return {
     width: viewport.width,
     height: viewport.height,
@@ -731,11 +731,7 @@ export function readingViewOffset(
   if (Math.abs(rowBox.width - reading.rowWidth) < SAVED_READING_SAME_WIDTH_PX) {
     return viewOffset;
   }
-  const node = savedReadingCandidates(row, reading).at(reading.occurrence);
-  if (node === undefined) return viewOffset;
-  const shift =
-    node.getBoundingClientRect().top - rowBox.top - reading.offsetInRow;
-  return viewOffset - shift;
+  return viewOffset - (savedParagraphShift(row, rowBox.top, reading) ?? 0);
 }
 
 /** The reader's anchor, when it reads in row `key` and still describes the

@@ -102,6 +102,12 @@ function rows(count: number): Row[] {
   return Array.from({ length: count }, (_, index) => ({ id: `row-${index}` }));
 }
 
+function mountedScroller(list: LegendListRef): HTMLElement {
+  const node = list.getScrollableNode();
+  if (!node) throw new Error("LegendList scroller did not mount");
+  return node;
+}
+
 function createTestList(
   data: readonly Row[],
   listRef: React.RefObject<LegendListRef | null>,
@@ -721,7 +727,7 @@ describe("LegendList estimate recovery", () => {
       };
       const before = offsetOf();
 
-      const scrollNode = list.getScrollableNode();
+      const scrollNode = mountedScroller(list);
       act(() => {
         scrollNode.scrollTop = SCROLL_TARGET;
         scrollNode.dispatchEvent(new Event("scroll"));
@@ -801,7 +807,7 @@ describe("LegendList estimate recovery", () => {
       // Park the reader well above the end, with the unmeasured rows between
       // the top of the list and the view.
       const SCROLL_TARGET = 30 * measuredSize;
-      const scrollNode = list.getScrollableNode();
+      const scrollNode = mountedScroller(list);
       act(() => {
         scrollNode.scrollTop = SCROLL_TARGET;
         scrollNode.dispatchEvent(new Event("scroll"));
@@ -832,7 +838,7 @@ describe("LegendList estimate recovery", () => {
       const { list, measuredSize } = await mountWithStaleEstimates(listRef);
 
       // Park the reader above the end, then ask for the end.
-      const scrollNode = list.getScrollableNode();
+      const scrollNode = mountedScroller(list);
       act(() => {
         scrollNode.scrollTop = 30 * measuredSize;
         scrollNode.dispatchEvent(new Event("scroll"));
@@ -904,7 +910,7 @@ describe("LegendList estimate recovery", () => {
       rerender(endAlignedList(72));
 
       // The reader wheels up from the end.
-      const scrollNode = list.getScrollableNode();
+      const scrollNode = mountedScroller(list);
       act(() => {
         scrollNode.scrollTop = list.getState().scroll - 1_500;
         scrollNode.dispatchEvent(new Event("scroll"));
@@ -983,7 +989,7 @@ describe("LegendList estimate recovery", () => {
         .assistant.average;
       // A smooth scroll that has not moved the scroller yet: the harness's
       // `scrollTo` would land the target at once and end the command.
-      const scrollNode = list.getScrollableNode();
+      const scrollNode = mountedScroller(list);
       const smoothScrollTo = vi
         .spyOn(scrollNode, "scrollTo")
         .mockImplementation(() => undefined);
@@ -1056,7 +1062,7 @@ describe("LegendList estimate recovery", () => {
 
       const list = listRef.current;
       if (list === null) throw new Error("LegendList ref did not mount");
-      const scrollNode = list.getScrollableNode();
+      const scrollNode = mountedScroller(list);
 
       // The reader scrolls up from the end: one native scroll event.
       const readerOffset = scrollNode.scrollTop - 1_500;
@@ -1113,7 +1119,7 @@ describe("LegendList estimate recovery", () => {
         void list.scrollToIndex({ animated: false, index: 10 });
       });
       await settleLegendList();
-      const scrollNode = list.getScrollableNode();
+      const scrollNode = mountedScroller(list);
       const away = scrollNode.scrollTop;
       expect(away).toBeLessThan(
         scrollNode.scrollHeight - scrollNode.clientHeight - 1,
@@ -1169,7 +1175,7 @@ describe("LegendList estimate recovery", () => {
         void list.scrollToEnd({ animated: false });
       });
       await settleLegendList();
-      const scrollNode = list.getScrollableNode();
+      const scrollNode = mountedScroller(list);
       const endBefore = scrollNode.scrollTop;
       expect(endBefore).toBeGreaterThan(0);
 
@@ -1288,7 +1294,7 @@ describe("LegendList estimate recovery", () => {
         void list.scrollToEnd({ animated: false });
       });
       await settleLegendList();
-      const scrollNode = list.getScrollableNode();
+      const scrollNode = mountedScroller(list);
       const endBefore = scrollNode.scrollTop;
       expect(endBefore).toBeGreaterThan(0);
 
@@ -1402,7 +1408,7 @@ describe("LegendList estimate recovery", () => {
         void list.scrollToEnd({ animated: false });
       });
       await settleLegendList();
-      const scrollNode = list.getScrollableNode();
+      const scrollNode = mountedScroller(list);
       const held = vi
         .spyOn(scrollNode, "scrollTo")
         .mockImplementation(() => undefined);
@@ -1537,7 +1543,7 @@ describe("LegendList estimate recovery", () => {
     /** The list at row 50, with the command to it still held for its layout. */
     async function mountUnderRowCommand() {
       const { list, give } = await mountRows();
-      const scrollNode = list.getScrollableNode();
+      const scrollNode = mountedScroller(list);
       vi.spyOn(scrollNode, "scrollTo").mockImplementation(
         writeScrollTop(scrollNode),
       );
@@ -1559,7 +1565,7 @@ describe("LegendList estimate recovery", () => {
       give([...foldedRows, ...rows(70).slice(62)]);
 
       expect(list.getState().end).toBe(47);
-      reportEndClamp(list.getScrollableNode());
+      reportEndClamp(mountedScroller(list));
       expect(list.getState().end).toBe(47);
     });
 
@@ -1584,7 +1590,7 @@ describe("LegendList estimate recovery", () => {
       "$name, for a reader who scrolled up from the new end",
       async ({ next, moved }) => {
         const { list, give } = await mountUnderRowCommand();
-        const scrollNode = list.getScrollableNode();
+        const scrollNode = mountedScroller(list);
         give(rows(48));
         const end = 48 * ITEM_HEIGHT_PX - scrollNode.clientHeight;
         act(() => {
@@ -1609,7 +1615,7 @@ describe("LegendList estimate recovery", () => {
       "leaves a reader at the top whose scroll is not reported yet, with its row $name",
       async ({ data }) => {
         const { list, give } = await mountUnderRowCommand();
-        const scrollNode = list.getScrollableNode();
+        const scrollNode = mountedScroller(list);
         scrollNode.scrollTop = 0;
 
         give(data);
@@ -1631,7 +1637,7 @@ describe("LegendList estimate recovery", () => {
 
     it("leaves such a reader there when a row between them and the end is dropped next", async () => {
       const { list, give } = await mountUnderRowCommand();
-      const scrollNode = list.getScrollableNode();
+      const scrollNode = mountedScroller(list);
       scrollNode.scrollTop = 0;
 
       give(rows(48));
@@ -1642,7 +1648,7 @@ describe("LegendList estimate recovery", () => {
 
     it("draws the new last rows at once when an animated command is on its way", async () => {
       const { list, give } = await mountRows();
-      const scrollNode = list.getScrollableNode();
+      const scrollNode = mountedScroller(list);
       vi.spyOn(scrollNode, "scrollTo").mockImplementation(() => undefined);
       act(() => {
         void list.scrollToEnd({ animated: true });
@@ -1661,7 +1667,7 @@ describe("LegendList estimate recovery", () => {
 
     it("leaves the view on its rows while an animated command has yet to reach the end", async () => {
       const { list, give } = await mountRows();
-      vi.spyOn(list.getScrollableNode(), "scrollTo").mockImplementation(
+      vi.spyOn(mountedScroller(list), "scrollTo").mockImplementation(
         () => undefined,
       );
       act(() => {

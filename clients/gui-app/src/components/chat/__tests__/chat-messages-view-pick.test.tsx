@@ -108,6 +108,17 @@ describe("picking the chat's other view", () => {
   it("leaves the Detailed view a place at the row being read", async () => {
     await openFocusedView();
     await scrollUpTo(1_000);
+    // The estimated heights above this row change as the list measures them.
+    const scroller = screen.getByTestId("chat-messages-scroll");
+    const row = scroller.querySelector('[data-row-key="message-9"]');
+    if (row === null)
+      throw new Error("Expected message 9 in the scroll buffer");
+    await scrollUpTo(
+      scroller.scrollTop +
+        row.getBoundingClientRect().top -
+        scroller.getBoundingClientRect().top +
+        40,
+    );
     const focused = peekSavedChatTabState(FOCUSED_VIEW);
 
     await pickDetailedView(BOT);

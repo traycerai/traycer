@@ -53,8 +53,8 @@ export async function startOverlapWatch(page: Page): Promise<void> {
       readonly state: Record<string, unknown>;
     }
     const asContext = (value: unknown): ListContext | null => {
-      if (!isRecord(value)) return null;
-      const { values, viewRefs, state } = value;
+      if (!isRecord(value) || !isRecord(value.live)) return null;
+      const { values, viewRefs, state } = value.live;
       if (values instanceof Map && viewRefs instanceof Map && isRecord(state)) {
         return { values, viewRefs, state };
       }
