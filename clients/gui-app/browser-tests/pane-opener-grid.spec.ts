@@ -158,7 +158,7 @@ test.describe("wide pane", () => {
 
     const bots = await rect(option(page, "Bots"));
     const threads = await rect(option(page, "Threads"));
-    const workers = await rect(option(page, "Workers"));
+    const workers = await rect(option(page, "Workers in 3D"));
     const office = await rect(option(page, "Office"));
     const files = await rect(option(page, "Files"));
     expect(Math.abs(bots.y - threads.y)).toBeLessThan(2);
@@ -195,7 +195,7 @@ test.describe("wide pane", () => {
     await page.keyboard.press("ArrowLeft");
     await expectSelected(page, "Files");
     await page.keyboard.press("ArrowUp");
-    await expectSelected(page, "Workers");
+    await expectSelected(page, "Workers in 3D");
 
     const before = await selectedValue(page);
     await page.setViewportSize({ width: 280, height: 620 });
@@ -861,7 +861,7 @@ test.describe("narrow split pane", () => {
     await page.keyboard.press("ArrowDown");
     await expectSelected(page, "Threads");
     await page.keyboard.press("ArrowDown");
-    await expectSelected(page, "Workers");
+    await expectSelected(page, "Workers in 3D");
   });
 
   test("keeps a chat's title readable beside a long computer name", async ({

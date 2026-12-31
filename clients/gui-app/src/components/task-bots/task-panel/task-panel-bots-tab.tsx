@@ -1,3 +1,25 @@
+import { keptRoot, workerListed, workerUrgency } from "./worker-index";
+import {
+  KeptBotsContext,
+  PanelWorkersContext,
+  type PanelWorkers,
+} from "./panel-worker-context";
+import {
+  PanelWorkerProvider,
+  WorkerStatusProvider,
+  WorkerArrow,
+  HiddenWorkerMark,
+  MoreWorkers,
+  PanelWorkerRow,
+} from "./panel-workers";
+import {
+  workerOutline,
+  type WorkerProjection,
+  type ThreadEntry,
+  type WorkerFold,
+} from "./worker-outline";
+import { rememberBotPages } from "@/stores/task-bots/worker-pages";
+import type { ThreadsOfOwnBots } from "./use-teammate-task-bots";
 import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
 import { useThreadDrop } from "./use-thread-drop";
@@ -25,6 +47,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -103,7 +126,7 @@ import { OlderComputerNotice } from "@/components/epic-canvas/renderers/older-co
 import { useChatRowPowers } from "@/lib/bots-in-tasks/use-chat-powers";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { isEditableRole } from "@/lib/epic-permissions";
-import { useEpicPermissionRole, useEpicShown } from "@/lib/epic-selectors";
+import { useEpicPermissionRole } from "@/lib/epic-selectors";
 import { useSampledNow } from "@/lib/relative-time";
 import { useExistingChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { sessionDrawsOpening } from "@/components/epic-canvas/renderers/chat-tile-opening";
@@ -131,7 +154,9 @@ import {
   useTaskThreadFilter,
   type TaskThreadFilter,
 } from "@/stores/task-bots/task-panel-store";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
+import { showsTask } from "@/stores/epics/open-epic/task-reload";
+import { useShallow } from "zustand/react/shallow";
 import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { OpenChatRowsContext } from "@/providers/open-chat-rows-context";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -198,6 +223,7 @@ import {
   BotListStatusContext,
   BotsAheadContext,
   useBotListPresentation,
+  TaskRailBotsContext,
   TaskBotsSearchDraftContext,
   TaskBotsSearchingContext,
 } from "./task-rail-context";
@@ -301,6 +327,7 @@ export function WaitingBots(props: {
         <TaskBotsHeading
           epicId={props.epicId}
           tabId={props.tabId}
+          shown={false}
           count={null}
         />
       )}
@@ -311,64 +338,80 @@ export function WaitingBots(props: {
   );
 }
 
-function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
-  const [query, setQuery] = useSearchText(props.epicId);
-  useReportSearching(query.trim().length > 0);
-  // A reveal lands on a list row, so it clears any query hiding that row.
-  const tabId = useEpicViewTabId() ?? "";
-  const activePanel = useActiveLeftPanelId(tabId);
-  const pendingReveal = useSidebarNodeRevealRequest(tabId);
-  const reveal = activePanel === "bots" ? pendingReveal : null;
-  const [seenReveal, setSeenReveal] = useState(reveal);
-  if (reveal !== seenReveal) {
-    setSeenReveal(reveal);
-    if (reveal !== null) setQuery("");
-  }
-  // So does a control that opens the list itself (`clearSearch`).
-  const searchClears = useTaskPanelStore(
-    (state) => state.searchClearsByTabId[props.tabId] ?? 0,
+/** The standalone list needs its own visibility listener only while drawn. */
+function useBotsListShown(listVisible: boolean): boolean {
+  const rail = use(TaskRailBotsContext);
+  return useMaybeEpicStoreWhen(
+    showsTask,
+    rail?.shown ?? false,
+    rail === null && listVisible,
   );
-  const [seenClears, setSeenClears] = useState(searchClears);
-  if (searchClears !== seenClears) {
-    setSeenClears(searchClears);
-    setQuery("");
-  }
+}
+
+function useBotArchive(
+  epicId: string,
+  searching: boolean,
+  showWorkers: boolean,
+) {
+  const unfiltered = use(AttentionContext).filter.length === 0;
+  const showArchived =
+    useChatArchiveVisibility(epicId) !== CHAT_ARCHIVE_VISIBILITY.Unarchived &&
+    unfiltered;
+  const removed = useArchivedTaskBots(
+    !searching && unfiltered && (showArchived || showWorkers),
+  );
+  return { removed, showArchived, unfiltered };
+}
+
+function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
+  const { query, setQuery, activePanel, showWorkers } = useBotsPanelSearch(
+    props.epicId,
+    props.tabId,
+  );
   const searching = query.trim().length > 0;
+  useReportSearching(searching);
+  const ahead = use(OpenChatRowsContext);
   const bots = use(BotsAheadContext) ?? props.bots;
   const drafts = useDraftTaskBots(props.epicId, props.tabId, bots);
   const total =
     bots.length + drafts.length + use(TeammateTaskBotsContext).length;
-  const showArchived =
-    useChatArchiveVisibility(props.epicId) !==
-      CHAT_ARCHIVE_VISIBILITY.Unarchived &&
-    use(AttentionContext).filter.length === 0;
-  const archived = useArchivedTaskBots(showArchived && !searching);
-  const { count, pending, failed } = useBotListPresentation({
+  const { removed, showArchived, unfiltered } = useBotArchive(
+    props.epicId,
+    searching,
+    showWorkers,
+  );
+  const { count, pending, failed, chatPending } = useBotListPresentation({
     epicId: props.epicId,
     tabId: props.tabId,
     first: bots.at(0)?.chat.id,
     rowCount: total,
-    hasContent: searching || archived.length > 0,
+    hasContent: searching || (showArchived && removed.length > 0),
   });
+  // Discovery can still be pending while workers keep archived roots listed.
+  // Keep the virtual list through the last one's departure for focus recovery.
+  const loading = pending && (chatPending || !showWorkers || !unfiltered);
+  const taskShown = useBotsListShown(!searching && !loading);
   const rows = searching ? (
-    <OpenChatRowsContext value={null}>
-      <TaskBotsSearchList
-        epicId={props.epicId}
-        sessionHostId={props.sessionHostId}
-        query={query}
-        bots={props.bots}
-      />
-    </OpenChatRowsContext>
+    <TaskBotsSearchList
+      showWorkers={showWorkers}
+      epicId={props.epicId}
+      sessionHostId={props.sessionHostId}
+      query={query}
+      bots={props.bots}
+    />
   ) : (
-    <TaskBotsList
+    <BotsListContent
       {...props}
       bots={bots}
       drafts={drafts}
-      archived={archived}
+      removed={removed}
       showArchived={showArchived}
+      pending={pending}
+      taskShown={taskShown}
       revealActive={activePanel === "bots"}
     />
   );
+  const body = loading ? <PanelLoadingRows /> : rows;
   return (
     <>
       <TaskBotsSearchField
@@ -380,13 +423,55 @@ function BotsTabBody(props: TaskPanelBotsTabProps): ReactNode {
         <TaskBotsHeading
           epicId={props.epicId}
           tabId={props.tabId}
+          shown={taskShown}
           count={count}
         />
       )}
       {searching ? null : <TaskBotsOrderSyncNote epicId={props.epicId} />}
-      {pending ? <PanelLoadingRows /> : rows}
+      <OpenChatRowsContext value={searching ? null : ahead}>
+        <WorkerStatusProvider
+          key={props.epicId}
+          epicId={props.epicId}
+          enabled={showWorkers}
+        >
+          {body}
+        </WorkerStatusProvider>
+      </OpenChatRowsContext>
       {failed ? <PanelListFailure list="bots" /> : null}
     </>
+  );
+}
+
+function BotsListContent(
+  props: TaskPanelBotsTabProps & {
+    readonly drafts: ReadonlyArray<DraftTaskBot>;
+    readonly removed: ReadonlyArray<ArchivedTaskBot>;
+    readonly showArchived: boolean;
+    readonly pending: boolean;
+    readonly taskShown: boolean;
+    readonly revealActive: boolean;
+  },
+) {
+  const { removed, showArchived, pending, ...list } = props;
+  const kept = use(KeptBotsContext);
+  const archived = useMemo(() => {
+    if (showArchived || !kept) return removed;
+    return removed.filter((bot) => kept.has(bot.chat.id));
+  }, [removed, kept, showArchived]);
+  const rows = (
+    <TaskBotsList {...list} archived={archived} showArchived={showArchived} />
+  );
+  if (!kept) return rows;
+  return (
+    <PanelWorkerProvider
+      epicId={props.epicId}
+      tabId={props.tabId}
+      sessionHostId={props.sessionHostId}
+      showArchived={showArchived}
+    >
+      {rows}
+      {pending && !archived.length ? <PanelLoadingRows /> : null}
+    </PanelWorkerProvider>
   );
 }
 
@@ -421,6 +506,33 @@ function useSearchText(
   return [text, setText];
 }
 
+function useBotsPanelSearch(epicId: string, panelTabId: string) {
+  const [query, setQuery] = useSearchText(epicId);
+  // A reveal lands on a list row, so it clears any query hiding that row.
+  const tabId = useEpicViewTabId() ?? "";
+  const activePanel = useActiveLeftPanelId(tabId);
+  const pendingReveal = useSidebarNodeRevealRequest(tabId);
+  const reveal = activePanel === "bots" ? pendingReveal : null;
+  const [seenReveal, setSeenReveal] = useState(reveal);
+  if (reveal !== seenReveal) {
+    setSeenReveal(reveal);
+    if (reveal !== null) setQuery("");
+  }
+  // So does a control that opens the list itself (`clearSearch`).
+  const { searchClears, showWorkers } = useTaskPanelStore(
+    useShallow((state) => ({
+      searchClears: state.searchClearsByTabId[panelTabId] ?? 0,
+      showWorkers: state.showWorkersByTabId[panelTabId] ?? false,
+    })),
+  );
+  const [seenClears, setSeenClears] = useState(searchClears);
+  if (searchClears !== seenClears) {
+    setSeenClears(searchClears);
+    setQuery("");
+  }
+  return { query, setQuery, activePanel, showWorkers };
+}
+
 /** Reports whether search results replace the list in the column header. */
 function useReportSearching(searching: boolean): void {
   const setSearching = use(TaskBotsSearchingContext)?.setSearching ?? null;
@@ -435,6 +547,7 @@ function useReportSearching(searching: boolean): void {
 
 function TaskBotsList(
   props: TaskPanelBotsTabProps & {
+    readonly taskShown: boolean;
     readonly drafts: ReadonlyArray<DraftTaskBot>;
     readonly revealActive: boolean;
     readonly archived: ReadonlyArray<ArchivedTaskBot>;
@@ -456,7 +569,7 @@ function TaskBotsList(
   const open = useOpenCloudTaskChat(epicId, use(MobileTileOpenTargetContext));
   const viewerId = useThreadReadStore((state) => state.viewerId);
   const threadFilter = useTaskThreadFilter(tabId);
-  const taskShown = useEpicShown();
+  const workers = use(PanelWorkersContext);
   const complete = use(BotListStatusContext) === "complete";
   // While one of the list's bots is dragged, the list stays as the drag found
   // it: an order that arrives meanwhile is drawn once the drag ends, and a
@@ -487,26 +600,36 @@ function TaskBotsList(
     });
   }, [chats, filter, filtered, props.bots]);
   const live = liveBotSection({
+    workers,
+    cloud: filtered ? null : threadsOfOwnBots,
+    open,
     chats,
     epicId,
     tabId,
     sessionHostId: props.sessionHostId,
     bots: visibleBots,
+    filtered,
     viewerId,
     threadFilter,
     showArchived,
     levels,
   });
   const removed =
-    showArchived && (complete || archived.length > 0)
+    (showArchived && complete) || archived.length > 0
       ? archivedBotSection({
+          workers,
+          levels,
           epicId,
           tabId,
           sessionHostId: props.sessionHostId,
           archived,
         })
       : NO_SECTION;
-  const empty = complete && props.bots.length === 0 && !taskShown;
+  const empty =
+    complete &&
+    props.bots.length === 0 &&
+    !props.taskShown &&
+    !(workers && !showArchived && archived.length);
   // A teammate's threads are listed under All threads only: the person
   // started none of them. The person's own under a teammate's bot, which only
   // a team's computer has, are listed either way. Each of their bots is its
@@ -555,48 +678,6 @@ function TaskBotsList(
   // This mounted list: the reorder line is drawn in the list under the
   // pointer only, though one task's list can be drawn twice in a view tab.
   const listId = useId();
-  // The person's own among them are new ones the records do not have yet.
-  const ownBlocks = useMemo(
-    () =>
-      filtered || threadsOfOwnBots.size === 0
-        ? live.blocks
-        : live.blocks.map((block, index) => {
-            const botId = props.bots[index].chat.id;
-            const threads = threadsOfOwnBots
-              .get(botId)
-              ?.filter(
-                (thread) =>
-                  threadFilter === "all" ||
-                  cloudChatStartedByViewer(thread, viewerId),
-              );
-            return threads === undefined || threads.length === 0
-              ? block
-              : {
-                  ...block,
-                  rows: [
-                    ...block.rows,
-                    ...teammateThreadPanelRows({
-                      epicId,
-                      botKey: botId,
-                      threads,
-                      levels,
-                      open,
-                    }),
-                  ],
-                };
-          }),
-    [
-      epicId,
-      filtered,
-      levels,
-      live,
-      open,
-      props.bots,
-      threadFilter,
-      threadsOfOwnBots,
-      viewerId,
-    ],
-  );
   const draftRows = useMemo(
     () =>
       drafts.map((bot): PanelVirtualRow => ({
@@ -611,21 +692,33 @@ function TaskBotsList(
   const bots = useMemo(
     () =>
       botRowsInOrder({
-        own: ownBlocks,
+        own: live.blocks,
         drafts: filtered ? [] : draftRows,
         teammates: filtered ? [] : teammateBlocks,
         order,
         listId,
       }),
-    [draftRows, filtered, listId, order, ownBlocks, teammateBlocks],
+    [draftRows, filtered, listId, order, live.blocks, teammateBlocks],
   );
   const hidden = useMemo(() => {
     if (!filtered) return [];
     const listed = new Set(bots.rows.map((row) => row.nodeId));
+    const alreadyPlaced = (id: string) => {
+      const worker = workers?.index.workers.get(id);
+      return (
+        worker &&
+        workers &&
+        workerListed(workers.order, worker) &&
+        listed.has(worker.root.id)
+      );
+    };
     return Array.from(chats.values()).filter(
-      (item) => matchesAttention(item, filter) && !listed.has(item.id),
+      (item) =>
+        matchesAttention(item, filter) &&
+        !listed.has(item.id) &&
+        !alreadyPlaced(item.id),
     );
-  }, [bots.rows, chats, filter, filtered]);
+  }, [bots.rows, chats, filter, filtered, workers]);
   const rows = useMemo(() => {
     if (!filtered)
       return [
@@ -679,14 +772,30 @@ function TaskBotsList(
     () => ({ reorders: edit !== null, announceCancelled }),
     [announceCancelled, edit],
   );
+  const workerRows = useMemo(
+    () => (workers ? new Map(rows.map((row) => [row.key, row])) : null),
+    [workers, rows],
+  );
+  useLayoutEffect(() => {
+    if (workerRows) rememberBotPages(tabId, workerRows.values());
+  }, [workerRows, tabId]);
   const canFocusRow = useCallback(
-    (key: string) =>
-      canFocusBotRow(key, {
+    (key: string) => {
+      const row = workerRows?.get(key);
+      if (row?.fold) return true;
+      if (row?.worker)
+        return (
+          workers?.ready === true &&
+          !row.worker.pendingMove &&
+          !isSetAside(row.worker)
+        );
+      return canFocusBotRow(key, {
         sections: [live, removed],
         reportAvailable,
         isSetAside,
-      }),
-    [isSetAside, live, removed, reportAvailable],
+      });
+    },
+    [isSetAside, live, removed, reportAvailable, workerRows, workers],
   );
   return (
     <>
@@ -978,6 +1087,10 @@ const rowsWithDropLines = new WeakMap<
     readonly section: ReadonlyArray<PanelVirtualRow>;
   }
 >();
+const archivedBlocks = new WeakMap<
+  ArchivedTaskBot,
+  { readonly inputs: readonly unknown[]; readonly section: ArchivedSection }
+>();
 const archivedSections = new WeakMap<
   ReadonlyArray<ArchivedTaskBot>,
   { readonly inputs: readonly unknown[]; readonly section: ArchivedSection }
@@ -1072,6 +1185,10 @@ function withShownThreads(
 
 /** What a live bot's rows are drawn from, beside the bot itself. */
 interface LiveBotInput extends RowPlace {
+  readonly filtered: boolean;
+  readonly workers: PanelWorkers | null;
+  readonly cloud: ThreadsOfOwnBots | null;
+  readonly open: CloudOpener;
   readonly viewerId: string | null;
   readonly chats: ReadonlyMap<string, unknown>;
   readonly threadFilter: TaskThreadFilter;
@@ -1096,6 +1213,7 @@ function liveBotSection(
     input.sessionHostId,
     input.viewerId,
     input.threadFilter,
+    input.filtered,
     input.showArchived,
     input.levels,
   ];
@@ -1108,12 +1226,27 @@ function liveBotSection(
       : bot.threads
           .flatMap(({ chat }) => (chats.has(chat.id) ? [chat.id] : []))
           .join("\n");
-  const sectionInputs = [...inputs, all ? null : chats];
+  const sectionInputs = [
+    ...inputs,
+    all ? null : chats,
+    input.workers,
+    input.cloud,
+    input.cloud?.size ? input.open : null,
+  ];
   return sharedSection(liveSections, bots, sectionInputs, () => {
     const focusChats = new Map<string, TaskChatRow>();
     const blocks = bots.map((bot) =>
-      sharedSection(liveBlocks, bot, [...inputs, attention(bot)], () =>
-        liveBotBlock(bot, input),
+      sharedSection(
+        liveBlocks,
+        bot,
+        [
+          ...inputs,
+          attention(bot),
+          input.workers?.blocks.get(bot.chat.id)?.key,
+          input.cloud?.get(bot.chat.id),
+          input.cloud?.has(bot.chat.id) ? input.open : null,
+        ],
+        () => liveBotBlock(bot, input),
       ),
     );
     for (const block of blocks) {
@@ -1141,31 +1274,36 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
   );
   const displayRows = threadDisplayRows(threads);
   const hasArchived = showArchived && bot.archivedThreads.length > 0;
-  rows.push({
-    key: `bot:${bot.chat.id}`,
-    nodeId: bot.chat.id,
-    estimate: 48,
-    content: (
-      <TaskBotFlatRow
-        epicId={input.epicId}
-        tabId={input.tabId}
-        sessionHostId={input.sessionHostId}
-        bot={bot}
-        threads={shown}
-        row={null}
-        first={false}
-        last={threads.length === 0}
-        hasArchived={hasArchived}
-      />
-    ),
-  });
-  displayRows.forEach((row, index) => {
-    const { chat } = row.thread;
-    focusChats.set(`thread:${chat.id}`, chat);
+  const cloud =
+    input.cloud
+      ?.get(bot.chat.id)
+      ?.filter(
+        (thread) =>
+          threadFilter === "all" || cloudChatStartedByViewer(thread, viewerId),
+      ) ?? [];
+  const projection =
+    bot.opening || !bot.chat.ownedByViewer
+      ? undefined
+      : input.workers?.blocks.get(bot.chat.id);
+  if (projection) {
+    appendOutline({
+      ...input,
+      bot: bot.chat,
+      projection,
+      rows,
+      focusChats,
+      archivedThreads: hasArchived
+        ? bot.archivedThreads
+        : bot.archivedThreads.filter(
+            (chat) => !input.filtered && keptRoot(projection.order, chat.id),
+          ),
+      live: { bot, display: displayRows, shown, cloud, open: input.open },
+    });
+  } else {
     rows.push({
-      key: `thread:${chat.id}`,
-      nodeId: chat.id,
-      estimate: 29,
+      key: `bot:${bot.chat.id}`,
+      nodeId: bot.chat.id,
+      estimate: 48,
       content: (
         <TaskBotFlatRow
           epicId={input.epicId}
@@ -1173,30 +1311,62 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
           sessionHostId={input.sessionHostId}
           bot={bot}
           threads={shown}
-          row={drawnAt(row, levels)}
-          first={index === 0}
-          last={index === displayRows.length - 1}
+          row={null}
+          first={false}
+          last={threads.length === 0}
           hasArchived={hasArchived}
         />
       ),
     });
-  });
-  if (hasArchived) {
-    rows.push({
-      key: `archived-threads:${bot.chat.id}`,
-      nodeId: null,
-      estimate: 28,
-      content: (
-        <div className="pb-1">
-          <ArchivedThreadsRow count={bot.archivedThreads.length} />
-        </div>
-      ),
+    displayRows.forEach((row, index) => {
+      const { chat } = row.thread;
+      focusChats.set(`thread:${chat.id}`, chat);
+      rows.push({
+        key: `thread:${chat.id}`,
+        nodeId: chat.id,
+        estimate: 29,
+        content: (
+          <TaskBotFlatRow
+            epicId={input.epicId}
+            tabId={input.tabId}
+            sessionHostId={input.sessionHostId}
+            bot={bot}
+            threads={shown}
+            row={drawnAt(row, levels)}
+            first={index === 0}
+            last={index === displayRows.length - 1}
+            hasArchived={hasArchived}
+          />
+        ),
+      });
     });
-    pushArchivedThreads({ rows, focusChats }, input, {
-      bot: bot.chat,
-      threads: bot.archivedThreads,
-      afterLiveBot: true,
-    });
+    if (hasArchived) {
+      rows.push({
+        key: `archived-threads:${bot.chat.id}`,
+        nodeId: null,
+        estimate: 28,
+        content: (
+          <div className="pb-1">
+            <ArchivedThreadsRow count={bot.archivedThreads.length} />
+          </div>
+        ),
+      });
+      pushArchivedThreads({ rows, focusChats }, input, {
+        bot: bot.chat,
+        threads: bot.archivedThreads,
+        afterLiveBot: true,
+      });
+    }
+    if (cloud.length)
+      rows.push(
+        ...teammateThreadPanelRows({
+          epicId: input.epicId,
+          botKey: bot.chat.id,
+          threads: cloud,
+          levels,
+          open: input.open,
+        }),
+      );
   }
   return {
     rank:
@@ -1212,6 +1382,232 @@ function liveBotBlock(bot: TaskBotSummary, input: LiveBotInput): LiveBotBlock {
   };
 }
 
+type PanelThread =
+  | { kind: "live"; thread: TaskThreadSummary }
+  | { kind: "archived"; chat: TaskChatRow }
+  | { kind: "cloud"; chat: CloudChatSummaryV14 };
+
+type CloudOpener = (
+  chat: CloudChatSummaryV13,
+  name: string,
+  pane: CloudChatPane,
+) => void;
+
+interface OutlineBlock extends RowPlace {
+  readonly bot: TaskChatRow;
+  readonly projection: WorkerProjection;
+  readonly rows: PanelVirtualRow[];
+  readonly focusChats: Map<string, TaskChatRow>;
+  readonly levels: number;
+  readonly archivedThreads: readonly TaskChatRow[];
+  readonly live: {
+    bot: TaskBotSummary;
+    display: readonly ThreadDisplayRow<TaskThreadSummary>[];
+    shown: readonly ChatIdentity[];
+    cloud: readonly CloudChatSummaryV14[];
+    open: CloudOpener;
+  } | null;
+}
+
+function appendOutline(block: OutlineBlock) {
+  const {
+    bot,
+    live,
+    projection,
+    archivedThreads,
+    rows,
+    epicId,
+    tabId,
+    sessionHostId,
+  } = block;
+  const entries: ThreadEntry<PanelThread>[] = [];
+  for (const { depth, thread } of live?.display ?? [])
+    entries.push({
+      kind: "thread",
+      depth,
+      id: thread.chat.id,
+      thread: { kind: "live", thread },
+    });
+  if (live && archivedThreads.length)
+    entries.push({ kind: "divider", depth: 1 });
+  for (const chat of archivedThreads)
+    entries.push({
+      kind: "thread",
+      depth: 1,
+      id: chat.id,
+      thread: { kind: "archived", chat },
+    });
+  if (live)
+    for (const { depth, thread } of teammateThreadRows(live.cloud)) {
+      entries.push({
+        kind: "thread",
+        depth,
+        id: null,
+        thread: { kind: "cloud", chat: thread },
+      });
+    }
+  const { folds, lines } = workerOutline(bot.id, entries, projection);
+  const fold = folds.get(bot.id);
+  const key = live ? `bot:${bot.id}` : `archived:${bot.id}`;
+  const place = { epicId, tabId, sessionHostId };
+  rows.push({
+    key,
+    fold,
+    nodeId: live ? bot.id : null,
+    estimate: 48,
+    content: live ? (
+      <TaskBotFlatRow
+        {...place}
+        bot={live.bot}
+        threads={live.shown}
+        row={null}
+        first={false}
+        last={!lines.length}
+        hasArchived={false}
+        fold={fold}
+      />
+    ) : (
+      <ArchivedBotRow
+        epicId={epicId}
+        sessionHostId={sessionHostId}
+        bot={{ chat: bot, threads: archivedThreads }}
+        fold={fold}
+      />
+    ),
+  });
+  const parents = new Map([[bot.id, key]]);
+  lines.forEach((raw, i) => {
+    const line = drawnAt(raw, block.levels);
+    const first = i === 0;
+    const last = i === lines.length - 1;
+    const elbow = threadElbowClass(line.startsAtParent);
+    const wrap = (content: ReactNode) => (
+      <ThreadRowPlace
+        line={line}
+        className={cn(
+          "ms-5.5 me-1.5 flex flex-col",
+          !first && "pt-px",
+          last && "pb-1",
+        )}
+      >
+        {content}
+      </ThreadRowPlace>
+    );
+    if (line.kind === "divider") {
+      rows.push({
+        key: `archived-threads:${bot.id}`,
+        nodeId: null,
+        estimate: 28,
+        content: (
+          <ThreadRowPlace line={line} className="ms-5.5 pb-1">
+            <ArchivedThreadsRow count={archivedThreads.length} joined />
+          </ThreadRowPlace>
+        ),
+      });
+      return;
+    }
+    if (line.kind === "worker") {
+      const { chat } = line.worker;
+      const archived =
+        line.worker.archived &&
+        workerUrgency(line.worker, projection.order.states) === undefined;
+      const rowKey = `worker:${chat.id}`;
+      parents.set(chat.id, rowKey);
+      const arrow = folds.get(chat.id);
+      rows.push({
+        key: rowKey,
+        nodeId: null,
+        estimate: 29,
+        worker: chat,
+        fold: arrow,
+        content: wrap(
+          <div className={elbow}>
+            <PanelWorkerRow
+              epicId={epicId}
+              chat={chat}
+              archived={archived}
+              fold={arrow}
+            />
+          </div>,
+        ),
+      });
+      return;
+    }
+    if (line.kind === "more") {
+      rows.push({
+        key: `worker-more:${line.parentId}`,
+        nodeId: null,
+        estimate: 29,
+        content: wrap(
+          <div className={elbow}>
+            <MoreWorkers
+              {...line}
+              botId={bot.id}
+              parentKey={parents.get(line.parentId) ?? key}
+            />
+          </div>,
+        ),
+      });
+      return;
+    }
+    const thread = line.thread;
+    if (thread.kind === "cloud") {
+      if (live)
+        rows.push({
+          key: `teammate-thread:${bot.id}:${thread.chat.identity.chatId}`,
+          nodeId: null,
+          estimate: 29,
+          content: wrap(
+            <TeammateBotThreadRow
+              epicId={epicId}
+              chat={thread.chat}
+              elbow={elbow}
+              open={live.open}
+            />,
+          ),
+        });
+      return;
+    }
+    const chat = thread.kind === "live" ? thread.thread.chat : thread.chat;
+    const threadKey =
+      thread.kind === "live"
+        ? `thread:${chat.id}`
+        : `archived-thread:${chat.id}`;
+    parents.set(chat.id, threadKey);
+    block.focusChats.set(threadKey, chat);
+    const arrow = folds.get(chat.id);
+    const content =
+      thread.kind === "live" && live ? (
+        <TaskBotFlatRow
+          {...place}
+          bot={live.bot}
+          threads={live.shown}
+          row={{ ...line, thread: thread.thread }}
+          first={first}
+          last={last}
+          hasArchived={false}
+          fold={arrow}
+        />
+      ) : (
+        wrap(
+          <ArchivedThreadRow
+            {...place}
+            bot={bot}
+            thread={chat}
+            first={line.startsAtParent}
+            fold={arrow}
+          />,
+        )
+      );
+    rows.push({
+      key: threadKey,
+      nodeId: thread.kind === "live" ? chat.id : null,
+      estimate: 29,
+      fold: arrow,
+      content,
+    });
+  });
+}
 /**
  * How many levels of a bot's thread tree the desktop list draws, the bot's own
  * threads being the first: a deeper thread is drawn at the last one, so its
@@ -1241,15 +1637,62 @@ function drawnAt<T extends ThreadLine>(row: T, levels: number): T {
   };
 }
 
+interface ArchivedInput extends RowPlace {
+  readonly workers: PanelWorkers | null;
+  readonly levels: number;
+}
+
+function archivedBotBlock(
+  bot: ArchivedTaskBot,
+  input: ArchivedInput,
+): ArchivedSection {
+  const rows: PanelVirtualRow[] = [];
+  const focusChats = new Map<string, TaskChatRow>();
+  const projection = input.workers?.blocks.get(bot.chat.id);
+  if (projection && bot.chat.ownedByViewer) {
+    appendOutline({
+      ...input,
+      rows,
+      focusChats,
+      bot: bot.chat,
+      projection,
+      archivedThreads: projection.showArchived
+        ? bot.threads
+        : bot.threads.filter((thread) => keptRoot(projection.order, thread.id)),
+      live: null,
+    });
+  } else {
+    rows.push({
+      key: `archived:${bot.chat.id}`,
+      nodeId: null,
+      estimate: 48,
+      content: (
+        <ArchivedBotRow
+          epicId={input.epicId}
+          sessionHostId={input.sessionHostId}
+          bot={bot}
+        />
+      ),
+    });
+    pushArchivedThreads({ rows, focusChats }, input, {
+      bot: bot.chat,
+      threads: bot.threads,
+      afterLiveBot: false,
+    });
+  }
+  return { rows, focusChats };
+}
+
 /** The Archived group: its heading, and each removed bot with its threads. */
 function archivedBotSection(
-  input: RowPlace & { readonly archived: ReadonlyArray<ArchivedTaskBot> },
+  input: ArchivedInput & { readonly archived: ReadonlyArray<ArchivedTaskBot> },
 ): ArchivedSection {
   const { archived } = input;
+  const place = [input.epicId, input.tabId, input.sessionHostId, input.levels];
   return sharedSection(
     archivedSections,
     archived,
-    [input.epicId, input.tabId, input.sessionHostId],
+    [...place, input.workers],
     (): ArchivedSection => {
       const section = {
         rows: [] as PanelVirtualRow[],
@@ -1276,23 +1719,15 @@ function archivedBotSection(
           content: <PanelEmpty text="No archived bots." action={null} />,
         });
       for (const bot of archived) {
-        section.rows.push({
-          key: `archived:${bot.chat.id}`,
-          nodeId: null,
-          estimate: 48,
-          content: (
-            <ArchivedBotRow
-              epicId={input.epicId}
-              sessionHostId={input.sessionHostId}
-              bot={bot}
-            />
-          ),
-        });
-        pushArchivedThreads(section, input, {
-          bot: bot.chat,
-          threads: bot.threads,
-          afterLiveBot: false,
-        });
+        const block = sharedSection(
+          archivedBlocks,
+          bot,
+          [...place, input.workers?.blocks.get(bot.chat.id)?.key],
+          () => archivedBotBlock(bot, input),
+        );
+        section.rows.push(...block.rows);
+        for (const [key, chat] of block.focusChats)
+          section.focusChats.set(key, chat);
       }
       return section;
     },
@@ -1300,6 +1735,7 @@ function archivedBotSection(
 }
 
 function TaskBotsHeading(props: {
+  readonly shown: boolean;
   readonly epicId: string;
   readonly tabId: string;
   readonly count: number | null;
@@ -1313,7 +1749,11 @@ function TaskBotsHeading(props: {
       count={props.count}
       add={
         <>
-          <BotsListFilter epicId={props.epicId} tabId={props.tabId} />
+          <BotsListFilter
+            shown={props.shown}
+            epicId={props.epicId}
+            tabId={props.tabId}
+          />
           {addBot === null ? null : (
             <PanelIconButton
               label="Add a bot"
@@ -1364,6 +1804,7 @@ function canFocusBotRow(
  * One set aside does not open.
  */
 function ArchivedBotRow(props: {
+  readonly fold?: WorkerFold | undefined;
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly bot: ArchivedTaskBot;
@@ -1417,22 +1858,48 @@ function ArchivedBotRow(props: {
             drawn !== null && botControlsInset(true, revealed),
           )}
         >
-          {opens ? (
-            <button
-              type="button"
-              data-slot="task-panel-bot-open"
-              className="text-start text-ui-sm wrap-anywhere text-muted-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50"
-              onClick={() => {
-                openBotTab(epicId, bot.chat, sessionHostId, mobileTarget);
-              }}
-            >
-              {title}
-            </button>
-          ) : (
-            <span className="text-ui-sm wrap-anywhere text-muted-foreground">
-              {title}
-            </span>
-          )}
+          <div
+            className={cn(
+              props.fold ? "flex min-w-0 items-center gap-1" : "contents",
+            )}
+          >
+            {opens ? (
+              <button
+                type="button"
+                data-slot="task-panel-bot-open"
+                className={cn(
+                  "text-start text-ui-sm text-muted-foreground outline-none before:absolute before:inset-0 before:rounded-lg before:content-[''] focus-visible:before:ring-3 focus-visible:before:ring-ring/50",
+                  props.fold ? "min-w-0 truncate" : "wrap-anywhere",
+                )}
+                onClick={() => {
+                  openBotTab(epicId, bot.chat, sessionHostId, mobileTarget);
+                }}
+              >
+                {title}
+              </button>
+            ) : (
+              <span
+                className={cn(
+                  "text-ui-sm text-muted-foreground",
+                  props.fold ? "min-w-0 truncate" : "wrap-anywhere",
+                )}
+              >
+                {title}
+              </span>
+            )}
+            {props.fold ? (
+              <>
+                <WorkerArrow fold={props.fold} title={title} />
+                <span className="ms-auto" />
+                <HiddenWorkerMark
+                  fold={props.fold}
+                  failed={false}
+                  asking={false}
+                  working={false}
+                />
+              </>
+            ) : null}
+          </div>
           <span className="truncate text-ui-xs text-muted-foreground">
             {threads === 1 ? "1 thread" : `${String(threads)} threads`}
           </span>
@@ -1462,6 +1929,7 @@ function botControlsInset(shown: boolean, inDrawer: boolean): string {
 }
 
 function TaskBotFlatRow(props: {
+  readonly fold?: WorkerFold | undefined;
   readonly epicId: string;
   readonly tabId: string;
   readonly sessionHostId: string;
@@ -1500,6 +1968,7 @@ function TaskBotFlatRow(props: {
     return (
       <div className={cn(props.last && !props.hasArchived && "mb-px")}>
         <TaskBotRow
+          fold={props.fold}
           epicId={props.epicId}
           tabId={props.tabId}
           sessionHostId={props.sessionHostId}
@@ -1522,6 +1991,7 @@ function TaskBotFlatRow(props: {
         )}
       >
         <TaskThreadRow
+          fold={props.fold}
           epicId={props.epicId}
           tabId={props.tabId}
           sessionHostId={props.sessionHostId}
@@ -1606,6 +2076,7 @@ function threadLevelsIndent(levels: number): string {
  * menu: its name is no control, and Report stands where the "…" would be.
  */
 function TaskBotRow(props: {
+  readonly fold?: WorkerFold | undefined;
   readonly epicId: string;
   readonly tabId: string;
   readonly sessionHostId: string;
@@ -1617,12 +2088,7 @@ function TaskBotRow(props: {
   readonly revealed: boolean;
 }): ReactNode {
   const preview = use(AttentionPreviewContext);
-  const nameTone = props.unread
-    ? UNREAD_NAME_CLASS
-    : cn(
-        READ_NAME_TONE_CLASS,
-        "group-hover/bot:text-foreground group-focus-within/bot:text-foreground",
-      );
+  const nameTone = botNameToneClass(props.unread);
   const { epicId, bot, revealed } = props;
   const startsThreads = useBotStartsThreads(
     epicId,
@@ -1630,6 +2096,12 @@ function TaskBotRow(props: {
     props.sessionHostId,
   );
   const title = displayTitle(bot.chat.title, "bot");
+  const name = (
+    <>
+      {title}
+      {props.unread ? <UnreadWord /> : null}
+    </>
+  );
   const holdAnchor = use(OverlayAnchorHoldContext);
   const openSkills = use(OpenBotSkillsContext);
   const mobileTarget = use(MobileTileOpenTargetContext);
@@ -1684,6 +2156,9 @@ function TaskBotRow(props: {
     opens: movable,
   });
   useBotOrderCancelClaim(isDragging, movable);
+  const arrow = props.fold ? (
+    <WorkerArrow fold={props.fold} title={title} />
+  ) : null;
   return (
     <>
       <SidebarRowMenuHost
@@ -1740,15 +2215,17 @@ function TaskBotRow(props: {
           >
             <div className="flex min-w-0 items-center gap-1.5">
               {powers === "set-aside" ? (
-                <span
-                  className={cn(
-                    "min-w-0 truncate text-ui-sm text-foreground",
-                    nameTone,
-                  )}
-                >
-                  {title}
-                  {props.unread ? <UnreadWord /> : null}
-                </span>
+                <>
+                  <span
+                    className={cn(
+                      "min-w-0 truncate text-ui-sm text-foreground",
+                      nameTone,
+                    )}
+                  >
+                    {name}
+                  </span>
+                  {arrow}
+                </>
               ) : (
                 <>
                   <ChatRowTooltip
@@ -1779,10 +2256,10 @@ function TaskBotRow(props: {
                           );
                       }}
                     >
-                      {title}
-                      {props.unread ? <UnreadWord /> : null}
+                      {name}
                     </button>
                   </ChatRowTooltip>
+                  {arrow}
                   <NotificationWatch
                     surface="indicator"
                     epicId={epicId}
@@ -1794,6 +2271,7 @@ function TaskBotRow(props: {
               <PrivateChatMark chatId={bot.chat.id} rowKind="bot" />
             </div>
             <TaskBotRowLine
+              fold={props.fold}
               unread={props.unread}
               epicId={epicId}
               bot={bot}
@@ -1812,6 +2290,15 @@ function TaskBotRow(props: {
       {privacy.confirm}
     </>
   );
+}
+
+function botNameToneClass(unread: boolean): string {
+  return unread
+    ? UNREAD_NAME_CLASS
+    : cn(
+        READ_NAME_TONE_CLASS,
+        "group-hover/bot:text-foreground group-focus-within/bot:text-foreground",
+      );
 }
 
 /**
@@ -1922,11 +2409,17 @@ function useTaskBotRowPrivacy(
 }
 
 /** How many archived threads a live bot has, over their rows. */
-function ArchivedThreadsRow(props: { readonly count: number }): ReactNode {
+function ArchivedThreadsRow(props: {
+  readonly count: number;
+  readonly joined?: boolean;
+}): ReactNode {
   return (
     <div
       data-testid="task-panel-archived-threads-row"
-      className="ms-5.5 flex min-h-6 min-w-0 items-center ps-5"
+      className={cn(
+        "flex min-h-6 min-w-0 items-center ps-5",
+        !props.joined && "ms-5.5",
+      )}
     >
       <span className="min-w-0 truncate text-ui-xs text-muted-foreground">
         {props.count === 1
@@ -1944,7 +2437,28 @@ function threadToneClass(unread: boolean): string {
     : "text-foreground/75";
 }
 
+/** Keep the native open and drag target behind the title, separate from its disclosure. */
+function ThreadWithArrow({
+  children,
+  className,
+  ...press
+}: ComponentProps<"button">) {
+  return (
+    <div className={cn(className, "relative")}>
+      <button
+        {...press}
+        className={cn(
+          "absolute inset-0 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
+        )}
+      />
+      {children}
+    </div>
+  );
+}
+
 function TaskThreadRow(props: {
+  readonly fold?: WorkerFold | undefined;
   readonly epicId: string;
   readonly tabId: string;
   readonly sessionHostId: string;
@@ -1956,6 +2470,11 @@ function TaskThreadRow(props: {
   /** Whether another row of its bot is the selected one, so it is not lit. */
   readonly outranked: boolean;
 }): ReactNode {
+  const Press = props.fold ? ThreadWithArrow : "button";
+  const stateId = useId();
+  const reasonId = stateId + "-reason";
+  const details = stateId + "-details";
+  const providerId = stateId + "-provider";
   const mobileTarget = use(MobileTileOpenTargetContext);
   const { thread } = props;
   const preview = use(AttentionPreviewContext);
@@ -1970,18 +2489,19 @@ function TaskThreadRow(props: {
   const pressOpensMenu = useRowPressOpensMenu();
   const swapsWithMenu = !pressOpensMenu && !inDrawer;
   const menuRoom = threadRowMenuRoom(pressOpensMenu, inDrawer);
-  const external = useEpicStore((state) =>
-    thread.chat.hostId !== null &&
-    Object.hasOwn(state.chats.byId, thread.chat.id) &&
-    state.chats.byId[thread.chat.id].hostId === thread.chat.hostId &&
-    state.chats.byId[thread.chat.id].userId === thread.chat.userId
-      ? (state.chats.byId[thread.chat.id].external ?? null)
-      : null,
+  const externalMark = (
+    <ThreadProviderMark chat={thread.chat} descriptionId={providerId} />
   );
-  const listensIn = useListensIn(thread.chat.id);
-  const service = external?.provider ?? listensIn;
-  const externalMark =
-    service === null ? null : <ExternalProviderMark provider={service} />;
+  const marks = (
+    <ThreadRowStateMarks
+      fold={props.fold}
+      stateId={stateId}
+      thread={thread}
+      swapsWithMenu={swapsWithMenu}
+      movingLabel={move?.activity.word ?? null}
+      powers={powers}
+    />
+  );
   const {
     setNodeRef: dragRef,
     onPointerDown,
@@ -2019,9 +2539,14 @@ function TaskThreadRow(props: {
         <ThreadMark className="size-3.5" />
         <Lock className="size-3 shrink-0" aria-hidden />
         {externalMark}
-        <ThreadRowTitle title={title} line={reason} shown={inDrawer} />
+        <ThreadRowTitle
+          fold={props.fold}
+          title={title}
+          line={reason}
+          shown={inDrawer}
+        />
         {props.unread ? <UnreadWord /> : null}
-        {move ? <ThreadWorkingMark label={move.activity.word} /> : null}
+        {marks}
         <span
           className="contents"
           onPointerDown={stopRowDrag}
@@ -2053,7 +2578,13 @@ function TaskThreadRow(props: {
         inDrawer={inDrawer}
         needsYou={null}
       >
-        <button
+        <Press
+          aria-label={props.unread ? `${title}, unread` : title}
+          aria-describedby={
+            reason
+              ? `${providerId} ${reasonId} ${details} ${stateId}`
+              : `${providerId} ${details} ${stateId}`
+          }
           ref={dragRef}
           onPointerDown={onPointerDown}
           onTouchStart={onTouchStart}
@@ -2067,7 +2598,7 @@ function TaskThreadRow(props: {
             THREAD_ROW_BODY_CLASS,
             menuRoom,
             "hover:bg-foreground/6 focus-visible:ring-3 focus-visible:ring-ring/50",
-            SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
+            !props.fold && SIDEBAR_REVEAL_HIGHLIGHT_CLASS,
             threadToneClass(props.unread),
             inFront && !props.outranked && "bg-foreground/6",
             cursorClass,
@@ -2083,22 +2614,24 @@ function TaskThreadRow(props: {
             <Lock className="size-3 shrink-0" aria-hidden />
           )}
           {externalMark}
-          <ThreadRowTitle title={title} line={reason} shown={inDrawer} />
-          <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
-          {props.unread ? <UnreadWord /> : null}
-          <NotificationWatch
-            surface="indicator"
-            epicId={props.epicId}
-            chatId={thread.chat.id}
-            hostId={thread.chat.hostId}
+          <ThreadRowTitle
+            fold={props.fold}
+            title={title}
+            line={reason}
+            reasonId={reasonId}
+            shown={inDrawer}
           />
-          <ThreadRowStateMarks
-            thread={thread}
-            swapsWithMenu={swapsWithMenu}
-            movingLabel={move?.activity.word ?? null}
-            powers={powers}
-          />
-        </button>
+          <span className="contents" id={details}>
+            <PrivateChatMark chatId={thread.chat.id} rowKind="thread" />
+            <NotificationWatch
+              surface="indicator"
+              epicId={props.epicId}
+              chatId={thread.chat.id}
+              hostId={thread.chat.hostId}
+            />
+          </span>
+          {marks}
+        </Press>
       </ChatRowTooltip>
     </ManagedThreadRow>
   );
@@ -2124,12 +2657,42 @@ function ThreadWorkingMark({ label }: { readonly label: string }): ReactNode {
   );
 }
 
-/**
- * A thread row's own marks (including its worker subtree): working dots or
- * waiting ring, needs-you dot or failed icon. An unread reply is the row's
- * bold name, not a mark.
- */
+/** A closed branch adds only the state the thread isn't already showing. */
 function ThreadRowStateMarks(props: {
+  readonly stateId: string;
+  readonly fold: WorkerFold | undefined;
+  readonly movingLabel: string | null;
+  readonly powers: ChatPowers;
+  readonly thread: TaskThreadSummary;
+  readonly swapsWithMenu: boolean;
+}): ReactNode {
+  const { thread } = props;
+  const full = props.powers === "full" && props.movingLabel === null;
+  return (
+    <>
+      {props.fold ? (
+        <HiddenWorkerMark
+          fold={props.fold}
+          failed={full ? thread.failed : false}
+          asking={full ? thread.needsYou !== null : false}
+          working={
+            props.movingLabel !== null || (full && thread.activity !== "idle")
+          }
+        />
+      ) : null}
+      <span className="contents" id={props.stateId}>
+        <ThreadActivityMarks
+          thread={thread}
+          movingLabel={props.movingLabel}
+          powers={props.powers}
+          swapsWithMenu={props.swapsWithMenu}
+        />
+      </span>
+    </>
+  );
+}
+
+function ThreadActivityMarks(props: {
   readonly movingLabel: string | null;
   readonly powers: ChatPowers;
   readonly thread: TaskThreadSummary;
@@ -2138,6 +2701,7 @@ function ThreadRowStateMarks(props: {
   const { thread } = props;
   if (props.movingLabel !== null)
     return <ThreadWorkingMark label={props.movingLabel} />;
+  if (props.powers === "set-aside") return null;
   if (props.powers !== "full")
     return (
       <ThreadRowIdleTime
@@ -2252,6 +2816,7 @@ function TeammateBotThreadRow(props: {
  * thread's own (Unarchive and Delete among it).
  */
 function ArchivedThreadRow(props: {
+  readonly fold?: WorkerFold | undefined;
   readonly epicId: string;
   readonly tabId: string;
   readonly sessionHostId: string;
@@ -2261,6 +2826,8 @@ function ArchivedThreadRow(props: {
 }): ReactNode {
   const { thread } = props;
   const title = useThreadDisplayTitle(thread);
+  const watchId = useId();
+  const Press = props.fold ? ThreadWithArrow : "button";
   const mobileTarget = use(MobileTileOpenTargetContext);
   const inFront = useChatInFrontOnCanvas([
     taskChatIdentity(thread, props.sessionHostId),
@@ -2286,10 +2853,19 @@ function ArchivedThreadRow(props: {
         <ThreadMark className="size-3.5" />
         <Lock className="size-3 shrink-0" aria-hidden />
         <ThreadRowTitle
+          fold={props.fold}
           title={title}
           line={CHAT_POWERS_ROW_LINE[powers]}
           shown={inDrawer}
         />
+        {props.fold ? (
+          <HiddenWorkerMark
+            fold={props.fold}
+            failed={false}
+            asking={false}
+            working={false}
+          />
+        ) : null}
         <ReportIssueAction
           context={setAsideReportContext("thread")}
           presentation="icon"
@@ -2308,7 +2884,9 @@ function ArchivedThreadRow(props: {
       displayTitle={title}
       className={threadElbowClass(props.first)}
     >
-      <button
+      <Press
+        aria-label={title}
+        aria-describedby={watchId}
         type="button"
         data-testid="task-panel-archived-thread-row"
         data-chat-id={thread.id}
@@ -2323,18 +2901,37 @@ function ArchivedThreadRow(props: {
         }}
       >
         <ThreadMark className="size-3.5" />
-        <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
-        <NotificationWatch
-          surface="indicator"
-          epicId={props.epicId}
-          chatId={thread.id}
-          hostId={thread.hostId}
-        />
+        {props.fold ? (
+          <ThreadRowTitle
+            fold={props.fold}
+            title={title}
+            line={null}
+            shown={false}
+          />
+        ) : (
+          <span className="min-w-0 flex-1 wrap-anywhere">{title}</span>
+        )}
+        <span id={watchId} className="contents">
+          <NotificationWatch
+            surface="indicator"
+            epicId={props.epicId}
+            chatId={thread.id}
+            hostId={thread.hostId}
+          />
+        </span>
+        {props.fold ? (
+          <HiddenWorkerMark
+            fold={props.fold}
+            failed={false}
+            asking={false}
+            working={false}
+          />
+        ) : null}
         <ThreadRowIdleTime
           updatedAt={thread.updatedAt}
           swapsWithMenu={swapsWithMenu}
         />
-      </button>
+      </Press>
     </ManagedThreadRow>
   );
 }
@@ -2345,11 +2942,34 @@ function ArchivedThreadRow(props: {
  * the phone's drawer.
  */
 function ThreadRowTitle(props: {
+  readonly fold?: WorkerFold | undefined;
   readonly title: string;
   readonly line: string | null;
+  readonly reasonId?: string;
   readonly shown: boolean;
 }): ReactNode {
   const { line } = props;
+  if (props.fold)
+    return (
+      <span className="flex min-w-0 flex-1 items-center gap-1">
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate">{props.title}</span>
+          {line ? (
+            <span
+              id={props.reasonId}
+              className={
+                props.shown
+                  ? "truncate font-normal text-muted-foreground"
+                  : "sr-only"
+              }
+            >
+              {line}
+            </span>
+          ) : null}
+        </span>
+        <WorkerArrow fold={props.fold} title={props.title} />
+      </span>
+    );
   if (line === null) {
     return <span className="min-w-0 flex-1 truncate">{props.title}</span>;
   }
@@ -2357,14 +2977,21 @@ function ThreadRowTitle(props: {
     return (
       <>
         <span className="min-w-0 flex-1 truncate">{props.title}</span>
-        <span className="sr-only">{line}</span>
+        <span id={props.reasonId} className="sr-only">
+          {line}
+        </span>
       </>
     );
   }
   return (
     <span className="flex min-w-0 flex-1 flex-col">
       <span className="truncate">{props.title}</span>
-      <span className="truncate font-normal text-muted-foreground">{line}</span>
+      <span
+        id={props.reasonId}
+        className="truncate font-normal text-muted-foreground"
+      >
+        {line}
+      </span>
     </span>
   );
 }
@@ -2487,6 +3114,7 @@ function useBotRowState(epicId: string, bot: TaskBotSummary): TaskBotState {
  * hold. Plain text, so a press anywhere on it opens the bot as the row does.
  */
 function TaskBotRowLine(props: {
+  readonly fold: WorkerFold | undefined;
   readonly unread: boolean;
   readonly bot: TaskBotSummary;
   readonly epicId: string;
@@ -2498,16 +3126,17 @@ function TaskBotRowLine(props: {
   const pausedService = usePausedService(props.epicId, bot.chat.id);
   const now = useSampledNow();
 
-  if (
+  const locked =
     move === null &&
     powers !== "full" &&
     !(powers === "unknown" && bot.opening === true) &&
-    !omitsTeamMigrationLine(powers, bot.ordinaryTeamChat === true)
-  )
-    return <ChatPowersLine powers={powers} />;
-  return (
+    !omitsTeamMigrationLine(powers, bot.ordinaryTeamChat === true);
+  const drawn = move?.state ?? state;
+  const marks = locked ? (
+    <ChatPowersLine powers={powers} />
+  ) : (
     <BotStateMarks
-      state={move?.state ?? state}
+      state={drawn}
       activity={
         move?.activity ?? botActivityParts(state, bot.chat, props.unread, now)
       }
@@ -2517,6 +3146,18 @@ function TaskBotRowLine(props: {
       // the state opens the bot and the row's own tooltip says what it asks.
       className="pointer-events-none"
     />
+  );
+  if (!props.fold) return marks;
+  return (
+    <div className="pointer-events-none flex min-w-0 items-center justify-between gap-1">
+      {marks}
+      <HiddenWorkerMark
+        fold={props.fold}
+        failed={!locked && drawn.failed}
+        asking={!locked && drawn.needsYou !== null}
+        working={!locked && drawn.activity !== "idle"}
+      />
+    </div>
   );
 }
 
@@ -2569,5 +3210,27 @@ function ChatPowersLine(props: {
       <Lock className="size-3 shrink-0" aria-hidden />
       <span className="truncate">{CHAT_POWERS_ROW_LINE[props.powers]}</span>
     </span>
+  );
+}
+
+function ThreadProviderMark({
+  chat,
+  descriptionId,
+}: {
+  chat: TaskChatRow;
+  descriptionId: string;
+}) {
+  const external = useEpicStore((state) =>
+    chat.hostId !== null &&
+    Object.hasOwn(state.chats.byId, chat.id) &&
+    state.chats.byId[chat.id].hostId === chat.hostId &&
+    state.chats.byId[chat.id].userId === chat.userId
+      ? (state.chats.byId[chat.id].external ?? null)
+      : null,
+  );
+  const listensIn = useListensIn(chat.id);
+  const service = external?.provider ?? listensIn;
+  return service === null ? null : (
+    <ExternalProviderMark provider={service} descriptionId={descriptionId} />
   );
 }

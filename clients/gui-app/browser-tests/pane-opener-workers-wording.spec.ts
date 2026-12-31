@@ -6,7 +6,7 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 
 test.use({ viewport: { width: 900, height: 640 } });
 
-test("the pane opener lists Bots, Threads, Workers and Office", async ({
+test("the pane opener lists Bots, Threads, Workers in 3D and Office", async ({
   page,
 }, testInfo) => {
   await page.goto(fixture("pane-opener-workers-wording"));
@@ -14,7 +14,7 @@ test("the pane opener lists Bots, Threads, Workers and Office", async ({
   await expect(
     opener.getByRole("combobox", { name: "Open into pane" }),
   ).toBeVisible();
-  for (const name of ["Bots", "Threads", "Workers", "Office"]) {
+  for (const name of ["Bots", "Threads", "Workers in 3D", "Office"]) {
     await expect(
       opener.getByRole("option", { name, exact: true }),
     ).toBeVisible();

@@ -16,12 +16,19 @@ import { collapseIdenticalSnippets } from "@/lib/chat-search/chat-search-results
 import type { HostRpcRegistry } from "@/lib/host";
 import type { ChatSearchMessageHit } from "@traycer/protocol/host/chat-search/schemas";
 
+interface ExpansionPages {
+  readonly cursors: readonly string[];
+  readonly showMore: (cursor: string) => void;
+}
+
 /** One chat's fetched pages, collapsed by visible snippet with best kept first. */
 export function ChatSearchExpandedRows(
   props: ChatSearchExpansionTarget & {
     readonly client: HostClient<HostRpcRegistry> | null;
     readonly base: ChatSearchBaseRequest;
     readonly readScope?: ChatSearchReadScope;
+    /** A task result can move between sections while its pages stay open. */
+    readonly pages?: ExpansionPages;
     readonly onOpenMessage: (hit: ChatSearchMessageHit) => void;
     readonly lead: ChatSearchRowLead;
   },
@@ -41,13 +48,16 @@ export function ChatSearchExpandedRows(
   } = props;
   const navProps = useChatSearchNavProps();
   const childTabIndex = navProps.onKeyDown === undefined ? 0 : -1;
-  const { showMore, status } = usePagedRows({
-    client,
-    base,
-    epicId,
-    chatId,
-    readScope: props.readScope,
-  });
+  const { showMore, status } = usePagedRows(
+    {
+      client,
+      base,
+      epicId,
+      chatId,
+      readScope: props.readScope,
+    },
+    props.pages,
+  );
   const messages = status.kind === "ready" ? status.messages : [];
   const snippets = collapseIdenticalSnippets(
     best === null ? messages : [best, ...messages],
@@ -171,6 +181,7 @@ export function ChatSearchExpandedRows(
 /** The chat's rows, whose paging goes on by itself past an unfinished page. */
 function usePagedRows(
   request: Omit<Parameters<typeof useChatSearchMessageRows>[0], "cursors">,
+  pages: ExpansionPages | undefined,
 ) {
   // A cursor belongs to the request it came back for, and a row can stay open
   // while the query around it changes.
@@ -180,8 +191,9 @@ function usePagedRows(
     readonly key: string;
     readonly cursors: ReadonlyArray<string>;
   }>({ key, cursors: [] });
-  const cursors = paging.key === key ? paging.cursors : [];
+  const cursors = pages?.cursors ?? (paging.key === key ? paging.cursors : []);
   const status = useChatSearchMessageRows({ ...request, cursors });
+  if (pages) return { status, showMore: pages.showMore };
   // React's "adjust state during render" idiom, as `useChatSearchResults`.
   const follow = status.kind === "ready" ? status.follow : null;
   if (follow !== null) setPaging({ key, cursors: [...cursors, follow] });

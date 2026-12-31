@@ -2,6 +2,7 @@ import { useChatRowMove } from "@/hooks/chats/use-chat-row-move";
 import { BotStateMarks } from "./bot-state-marks";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
+  createContext,
   memo,
   use,
   useCallback,
@@ -191,6 +192,7 @@ export function TaskBotsSearchField(props: {
  * mounts only the rows in and near view.
  */
 export function TaskBotsSearchList(props: {
+  readonly showWorkers?: boolean;
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly query: string;
@@ -251,6 +253,7 @@ export function TaskBotsSearchList(props: {
   }, []);
   return (
     <TaskBotsSearchResults
+      showWorkers={props.showWorkers ?? false}
       epicId={props.epicId}
       sessionHostId={props.sessionHostId}
       query={query}
@@ -296,7 +299,15 @@ interface PendingSearchActivation {
   readonly messageRequestKey: string | null;
 }
 
+// The section is a presentation choice, not the owner of an expanded chat.
+type ExpandedMatches = ReadonlyMap<string, readonly string[]>;
+const ExpandedContext = createContext<{
+  pages: ExpandedMatches;
+  change: (key: string, cursors: readonly string[] | null) => void;
+} | null>(null);
+
 const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
+  readonly showWorkers: boolean;
   readonly epicId: string;
   readonly sessionHostId: string;
   readonly query: string;
@@ -322,7 +333,6 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
     committedQuery,
     queryGeneration,
     currentActivationId,
-    pendingActivation,
     queueActivation,
     clearPendingActivation,
   } = props;
@@ -334,9 +344,26 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
     query,
     bots,
     showArchived,
+    showWorkers: props.showWorkers,
     rawQuery: props.rawQuery,
   });
+  const pendingActivation = search.awaitingWorkers
+    ? null
+    : props.pendingActivation;
   const { inBots, other } = search.results;
+  const [expansion, setExpansion] = useState<{
+    query: string;
+    pages: ExpandedMatches;
+  }>(() => ({ query, pages: new Map() }));
+  if (expansion.query !== query) setExpansion({ query, pages: new Map() });
+  const change = (key: string, cursors: readonly string[] | null) => {
+    setExpansion((previous) => {
+      const pages = new Map(previous.pages);
+      if (cursors === null) pages.delete(key);
+      else pages.set(key, cursors);
+      return { query, pages };
+    });
+  };
   const { messages } = search;
   const openHit = useOpenTaskChatSearchHit(sessionHostId);
   const mobileTarget = use(MobileTileOpenTargetContext);
@@ -508,12 +535,10 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
 
   const total = inBots.length + other.length;
   const waiting = messageSearchWaiting(messages);
-  const { complete, pending } = useBotSearchListState(
-    total,
-    waiting,
-    query,
+  const { complete, pending } = useBotSearchListState(total, waiting, query, {
     showArchived,
-  );
+    showWorkers: props.showWorkers,
+  });
   const groups = [
     { label: "Results", results: inBots },
     { label: "Other bots and threads in this task", results: other },
@@ -708,15 +733,17 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
               normalizedMessageQuery(query).length < 2),
         )}
       </p>
-      <TaskPanelVirtualList
-        rows={rows}
-        testId="task-panel-bots-search-results"
-        // A reveal lands on a list row: the panel clears the query for it.
-        revealActive={false}
-        canFocusRow={(key) => focusable.has(key)}
-        arrange={(mounted) => inGroups(mounted, places)}
-        regionRef={null}
-      />
+      <ExpandedContext value={{ pages: expansion.pages, change }}>
+        <TaskPanelVirtualList
+          rows={rows}
+          testId="task-panel-bots-search-results"
+          // A reveal lands on a list row: the panel clears the query for it.
+          revealActive={false}
+          canFocusRow={(key) => focusable.has(key)}
+          arrange={(mounted) => inGroups(mounted, places)}
+          regionRef={null}
+        />
+      </ExpandedContext>
       <KeyboardSpacer />
     </>
   );
@@ -899,7 +926,10 @@ function useBotSearchListState(
   total: number,
   waiting: boolean,
   query: string,
-  showArchived: boolean,
+  {
+    showArchived,
+    showWorkers,
+  }: { showArchived: boolean; showWorkers: boolean },
 ) {
   const ahead = use(BotsAheadContext) !== null;
   const status = use(BotListStatusContext);
@@ -909,12 +939,16 @@ function useBotSearchListState(
   const [empty, setEmpty] = useState<{
     query: string;
     showArchived: boolean;
+    showWorkers: boolean;
   } | null>(null);
-  const same = empty?.query === query && empty.showArchived === showArchived;
+  const same =
+    empty?.query === query &&
+    empty.showArchived === showArchived &&
+    empty.showWorkers === showWorkers;
   const complete =
     !ahead && (status === "complete" || (refreshing && same && total === 0));
   if (showNoMatches(total, waiting, complete)) {
-    if (!same) setEmpty({ query, showArchived });
+    if (!same) setEmpty({ query, showArchived, showWorkers });
   } else if (empty !== null) setEmpty(null);
   const pending = total === 0 && !complete && status !== "failed";
   return { complete, pending };
@@ -1016,11 +1050,12 @@ function SearchResultRow(props: RowProps): ReactNode {
   switch (subject.kind) {
     case "bot":
     case "agent":
+    case "thread":
+      if (subject.kind === "thread" && subject.bot !== null)
+        return <ThreadResultRow {...props} subject={subject} />;
       return (
         <OwnResultRow {...props} subject={subject} title={titleOf(subject)} />
       );
-    case "thread":
-      return <ThreadResultRow {...props} subject={subject} />;
     case "teammate-bot":
     case "teammate-thread":
       return <TeammateResultRow {...props} subject={subject} />;
@@ -1144,7 +1179,10 @@ function ownLead(
   powers: ChatPowers,
   epicId: string,
 ): ReactNode {
-  if (subject.kind === "bot") {
+  if (
+    subject.kind === "bot" &&
+    (powers === "full" || subject.chat.archivedAt === null)
+  ) {
     return (
       <BotMascot
         chatId={subject.chat.id}
@@ -1187,6 +1225,7 @@ function ownKindLine(
     case "bot":
       return null;
     case "thread":
+      if (subject.bot === null) return null;
       return `Thread · ${displayTitle(subject.bot.title, "bot")}`;
     case "agent":
       return `${nestedKindLabel(subject.chat)} · ${displayTitle(subject.bot.title, "bot")}`;
@@ -1203,6 +1242,7 @@ function ownKindLabel(
     case "bot":
       return "Bot";
     case "thread":
+      if (subject.bot === null) return "Thread";
       return `Thread of ${displayTitle(subject.bot.title, "bot")}`;
     case "agent":
       return `${nestedKindLabel(subject.chat)} of ${displayTitle(subject.bot.title, "bot")}`;
@@ -1406,7 +1446,16 @@ function ResultMessages(props: {
   readonly onOpenMessage: ((hit: ChatSearchMessageHit) => void) | null;
 }): ReactNode {
   const { match, expansionBase, onOpenMessage } = props;
-  const [expanded, setExpanded] = useState(false);
+  const expansion = use(ExpandedContext);
+  if (!expansion) throw new Error("Missing search expansion state");
+  const key = JSON.stringify([
+    props.rowKey,
+    props.peer?.key,
+    match.ownerUserId,
+    expansionBase,
+  ]);
+  const cursors = expansion.pages.get(key);
+  const expanded = cursors !== undefined;
   // Its open matches and the pages loaded into them outlast a scroll away.
   useVirtualRowPin(props.rowKey, expanded);
   const expandable =
@@ -1418,6 +1467,10 @@ function ResultMessages(props: {
       onOpenMessage !== null &&
       props.peer !== null ? (
         <ChatSearchExpandedRows
+          pages={{
+            cursors,
+            showMore: (cursor) => expansion.change(key, [...cursors, cursor]),
+          }}
           client={props.peer.client}
           readScope={{
             key: JSON.stringify([props.peer.key, match.ownerUserId]),
@@ -1454,7 +1507,7 @@ function ResultMessages(props: {
           aria-expanded={expanded}
           className="mx-1 mb-0.5 flex min-h-6 items-center gap-1 self-start rounded-sm px-1.5 text-ui-xs text-muted-foreground tabular-nums outline-none hover:bg-foreground/8 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-h-11"
           onClick={() => {
-            setExpanded((current) => !current);
+            expansion.change(key, expanded ? null : []);
           }}
         >
           {formatMatchCount(match.matchCount)}

@@ -274,7 +274,7 @@ describe("the pinned breakdown's field order (C2)", () => {
 describe("the buttons by the task title", () => {
   const chosen = snapshotWith({
     ...DEFAULT_ARRANGEMENT,
-    taskTitleActions: ["workerOffice"],
+    taskTitleActions: ["dashboard"],
   });
 
   it("is a change while any button is chosen, and none while a list holds nothing", () => {
@@ -282,11 +282,10 @@ describe("the buttons by the task title", () => {
       {
         kind: "field",
         field: "taskTitleActions",
-        current: ["workerOffice"],
+        current: ["dashboard"],
         baseline: [],
       },
     ]);
-    // A list emptied by hand is not the shipped array, and says the same.
     const emptied = snapshotWith({
       ...DEFAULT_ARRANGEMENT,
       taskTitleActions: [],
@@ -307,7 +306,7 @@ describe("the buttons by the task title", () => {
         kind: "changes",
         changes: sessionLayoutChanges(chosen, current).arrangement,
       }).arrangement.taskTitleActions,
-    ).toEqual(["workerOffice"]);
+    ).toEqual(["dashboard"]);
 
     expect(resetLayout(chosen).arrangement.taskTitleActions).toEqual([]);
   });
