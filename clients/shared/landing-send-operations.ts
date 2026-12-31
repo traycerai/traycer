@@ -296,6 +296,7 @@ export function closingDraftContent(row: unknown) {
     retainedEdit: _retained,
     authoredDigest: _digest,
     keptSource: _source,
+    returnedMirror: _mirror,
     keepSubmittedContent: _returned,
     workspaceSeedPending: _seed,
     sendDuringEdit: _send,

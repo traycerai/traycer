@@ -947,6 +947,10 @@ export class LandingSendStore {
   }
 
   private siblings?: {
+    returns(
+      windowId: string,
+      ids: ReadonlySet<string>,
+    ): readonly import("@traycer-clients/shared/landing-send-operations").LandingReturn[];
     view(windowId: string, draftId: string | null): void;
     kept(): ReadonlyMap<string, NonNullable<SiblingCopies["keptSource"]>>;
     plan(
@@ -1540,6 +1544,13 @@ export class LandingSendStore {
     if (request.kind === "check-drafts")
       return unchanged({
         kind: "drafts-checked",
+        ...(request.includeReturns && windowId
+          ? {
+              returns:
+                this.siblings?.returns(windowId, new Set(request.draftIds)) ??
+                [],
+            }
+          : {}),
         allowedIds: request.draftIds.filter(
           (id) =>
             this.retiredState(id) === "live" &&
@@ -1561,7 +1572,19 @@ export class LandingSendStore {
       }
       return state === "unknown"
         ? unchanged({ kind: "unavailable", reason: "the ledger is unread" })
-        : unchanged({ kind: "draft-checked", delivered: state === "retired" });
+        : unchanged({
+            kind: "draft-checked",
+            delivered: state === "retired",
+            ...(request.includeReturns && windowId
+              ? {
+                  returns:
+                    this.siblings?.returns(
+                      windowId,
+                      new Set([request.draftId]),
+                    ) ?? [],
+                }
+              : {}),
+          });
     }
     if (request.kind === "check-recovery-draft") {
       const saved =
