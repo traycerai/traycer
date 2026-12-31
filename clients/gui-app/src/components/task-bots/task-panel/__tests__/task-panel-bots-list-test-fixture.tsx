@@ -67,7 +67,11 @@ import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { BotSettingsDialogMount } from "../../bot-settings-dialog";
 import { closeBotSettings } from "../../bot-settings-dialog-store";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
-import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
+import {
+  TeammateTaskBotsContext,
+  TeammateThreadsOfOwnBotsContext,
+  type ThreadsOfOwnBots,
+} from "../use-teammate-task-bots";
 import type { TeammateTaskBot } from "../teammate-task-chats";
 import { useFrontBotChatId, useOpenTaskBots } from "../use-task-bots";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
@@ -144,6 +148,7 @@ export interface BotsListState {
   skippableReplies: ReadonlySet<string>;
   closeDrawer: () => void;
   teammates: ReadonlyArray<TeammateTaskBot>;
+  threadsOfOwnBots: ThreadsOfOwnBots;
   /** What the task's records say about who started a chat, by chat id. */
   starters: Readonly<Record<string, string>>;
   /** Origins supplied at the tab boundary, where the record has no field yet. */
@@ -161,6 +166,7 @@ export const botsListState: BotsListState = {
   skippableReplies: new Set(),
   closeDrawer: vi.fn<() => void>(),
   teammates: [],
+  threadsOfOwnBots: new Map(),
   starters: {},
   origins: {},
   connectors: null,
@@ -215,19 +221,21 @@ function Panel(): ReactNode {
   const frontBotId = useFrontBotChatId(botsListState.tabId);
   return (
     <TeammateTaskBotsContext value={botsListState.teammates}>
-      <TaskPanelDrawerContext
-        value={botsListState.inDrawer ? botsListState.closeDrawer : null}
-      >
-        <TaskAttentionScope epicId={EPIC_ID} tabId={botsListState.tabId}>
-          <TaskPanelBotsTab
-            epicId={EPIC_ID}
-            tabId={botsListState.tabId}
-            sessionHostId={HOST}
-            bots={displayBots}
-            frontBotId={frontBotId}
-          />
-        </TaskAttentionScope>
-      </TaskPanelDrawerContext>
+      <TeammateThreadsOfOwnBotsContext value={botsListState.threadsOfOwnBots}>
+        <TaskPanelDrawerContext
+          value={botsListState.inDrawer ? botsListState.closeDrawer : null}
+        >
+          <TaskAttentionScope epicId={EPIC_ID} tabId={botsListState.tabId}>
+            <TaskPanelBotsTab
+              epicId={EPIC_ID}
+              tabId={botsListState.tabId}
+              sessionHostId={HOST}
+              bots={displayBots}
+              frontBotId={frontBotId}
+            />
+          </TaskAttentionScope>
+        </TaskPanelDrawerContext>
+      </TeammateThreadsOfOwnBotsContext>
     </TeammateTaskBotsContext>
   );
 }
@@ -498,6 +506,7 @@ export function resetBotsListBeforeEach(): void {
   botsListState.skippableReplies = new Set();
   botsListState.closeDrawer = vi.fn<() => void>();
   botsListState.teammates = [];
+  botsListState.threadsOfOwnBots = new Map();
 }
 
 export function cleanupBotsListAfterEach(): void {

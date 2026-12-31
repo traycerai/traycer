@@ -278,13 +278,15 @@ describe("taskSearchResults", () => {
     expect(workerResult.subject.chat.id).toBe("agent");
     expect(workerResult.subject.bot.id).toBe("bot");
     expect(workerResult.subject.listedWorker).toBe(true);
-    expect(
-      search("matching", {
-        ...titlesOnly(false),
-        showWorkers: true,
-        ownWords: messages("user", "agent"),
-      }).inBots,
-    ).toEqual([]);
+    for (const showWorkers of [false, true]) {
+      expect(
+        search("matching", {
+          ...titlesOnly(false),
+          showWorkers,
+          ownWords: messages("user", "agent"),
+        }),
+      ).toMatchObject({ inBots: [], other: [] });
+    }
     expect(
       search("new thread", titlesOnly(false)).inBots.map(({ key }) => key),
     ).toEqual(["fresh"]);
