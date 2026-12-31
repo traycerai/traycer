@@ -59,8 +59,8 @@ export function ScriptsReviewDialog(props: {
   // flashes a stale seed before the real one resolves; the caller remounts (via
   // `key`) with the resolved seed once it lands.
   readonly seedPending: boolean;
-  // A non-blocking warning rendered above the fields (e.g. the source-branch
-  // scripts read failed, so the editor starts blank). `null` when there's none.
+  // While the seed is unavailable an error replaces the spinner. A resolved
+  // seed can instead carry a warning above the editable fields.
   readonly errorNote: string | null;
   // Explanatory caption for the scripts section (e.g. where this save
   // targets) - relocated here from the old top-level `description` so that
@@ -93,6 +93,7 @@ export function ScriptsReviewDialog(props: {
   readonly onEscapeKeyDown: (event: KeyboardEvent) => void;
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
+  const seedFailed = props.seedPending && props.errorNote !== null;
   const [scripts, setScripts] = useState<RepoScriptsValue>(() =>
     repoScriptsValueFromScripts(props.scriptSeed),
   );
@@ -135,7 +136,7 @@ export function ScriptsReviewDialog(props: {
               </p>
             ) : null}
             <ScriptsErrorNote note={props.errorNote} testId={props.testId} />
-            {props.seedPending ? (
+            {props.seedPending && !seedFailed ? (
               <div
                 className="flex min-h-[8rem] items-center justify-center gap-2 text-muted-foreground"
                 data-testid={`${props.testId}-seed-loading`}
@@ -147,9 +148,10 @@ export function ScriptsReviewDialog(props: {
                   testId={`${props.testId}-seed-spinner`}
                   variant={undefined}
                 />
-                <span className="sr-only">Loading scripts…</span>
+                <span>Loading scripts…</span>
               </div>
-            ) : (
+            ) : null}
+            {props.seedPending ? null : (
               <RepoScriptsFields value={scripts} onChange={setScripts} />
             )}
             {props.inUseNote !== null ? (
@@ -178,6 +180,7 @@ export function ScriptsReviewDialog(props: {
             type="button"
             variant="default"
             size="sm"
+            hidden={seedFailed}
             disabled={!canSave}
             aria-live="polite"
             onClick={handleSave}
