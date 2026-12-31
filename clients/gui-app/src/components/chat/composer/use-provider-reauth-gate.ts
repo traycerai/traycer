@@ -88,10 +88,8 @@ export function continueOnTerminalOffered(gate: ProviderReauthGate): boolean {
  * The gate intentionally does NOT auto-force-refresh on activate: a bare
  * force-refresh bypasses the host poison and re-runs the flaky standalone
  * probe, which on a pure subscription reports `authenticated` while the run
- * 401s - flipping `signedOut` off and flickering the banner. Re-checks are
- * user-driven (the banner's Refresh button) or driven by the next failing
- * run's poison. An external `claude /logout` while the composer was unmounted
- * therefore surfaces on the next send (which re-poisons) or a manual Refresh.
+ * 401s - flipping `signedOut` off and flickering the banner. The local Claude
+ * banner asks for an ordinary list on return. Only the button forces a probe.
  */
 // `settled` distinguishes "the tab-scoped `providers.list` query hasn't
 // resolved yet" (a stray non-null `profileId` can't be judged against
@@ -280,7 +278,8 @@ export function useProviderReauthGate(
 ): ProviderReauthGate {
   const providerId = providerCliIdForHarness(harnessId);
   const enabled = active && providerId !== null;
-  const query = useTabProvidersList(useListActivity(enabled));
+  const activity = useListActivity(enabled);
+  const query = useTabProvidersList(activity);
   const presence = useSurfacePresence(active);
   const gate = resolveProviderReauthGate({
     list: query.data,
@@ -291,62 +290,77 @@ export function useProviderReauthGate(
   });
   const { state, reason } = gate;
 
-  // Bookend the reconnect loop with one-shot toasts: a notice when the provider
-  // first goes signed-out (the failure has no transcript row - it's suppressed
-  // as a connection condition - so this is the transient "why did nothing
-  // happen?" acknowledgement), and a success when it returns. Feedback, not
-  // stored state: the banner still mounts/unmounts purely from `signedOut`, so
-  // nothing here resurrects the old per-segment "resolved" memory.
-  //
-  // The latch holds the *provider* that was signed out, not a bool, so each edge
-  // fires exactly once. A token paste makes the host re-probe, emitting a
-  // transient `unknown` between paste and verdict; a bool reset on every render
-  // would clear during that gap and double-fire. Holding the provider id also
-  // means a provider the user merely *switched to* (already authenticated) never
-  // phantom-fires, and deactivating the composer (`state` -> null) can't either.
-  // Behind the screen it waits: a kept chat keeps its verdict there, and only
-  // the chat the person looks at speaks.
-  //
-  // Scoped to `provider_unauthenticated` only (the ambient case this toast copy
-  // was written for). Profile-specific reasons appear in the banner.
+  // Keep the sign-out through an inconclusive probe. A switch, even behind
+  // the screen, ends the local Claude notice. The entry names the tab's
+  // computer, including when the list is read by ChatComposerListReads.
+  const { entryHash } = query;
+  const localClaude =
+    providerId === "claude-code" &&
+    profileId === null &&
+    active &&
+    state !== null &&
+    !query.computerNeeded &&
+    (!activity.enabled || query.isEnabled);
   const providerUnauthenticated = reason === "provider_unauthenticated";
-  // Reconnect edge reads the same two-source ambient verdict the sign-out edge
-  // now does (`isProviderAmbientAuthenticated`), not a bare provider-level
-  // `auth.status`: a reconnect that lands on the ambient profile row first
-  // (summary still lagging) must still clear the latch. A transient `unknown`
-  // keeps this false, so the success toast never phantom-fires mid-reprobe.
   const providerAuthenticated =
     state !== null && isProviderAmbientAuthenticated(state);
-  const signedOutProviderRef = useRef<ProviderId | null>(null);
-  useEffect(
-    () =>
-      presence.during(() => {
-        if (providerUnauthenticated && providerId !== null) {
-          if (signedOutProviderRef.current !== providerId) {
-            signedOutProviderRef.current = providerId;
-            reportableErrorToast(
-              `${PROVIDER_DISPLAY_NAMES[providerId]} is signed out`,
-              undefined,
-              {
-                title: "Provider signed out",
-                message: null,
-                code: null,
-                source: "Agent",
-              },
-            );
-          }
-        } else if (
-          providerAuthenticated &&
-          providerId !== null &&
-          signedOutProviderRef.current === providerId
-        ) {
-          signedOutProviderRef.current = null;
-          toast.success(`${PROVIDER_DISPLAY_NAMES[providerId]} reconnected`);
-        }
-        return undefined;
-      }),
-    [presence, providerUnauthenticated, providerAuthenticated, providerId],
+  const pending = useRef<{ providerId: ProviderId; entryHash: string } | null>(
+    null,
   );
+  const canAnnounce =
+    providerId !== "claude-code" || (localClaude && !query.isError);
+  // Switching back during an old read must not re-arm from its stale data.
+  const awaitingVerdict =
+    localClaude && providerUnauthenticated && query.isFetching;
+  useEffect(() => {
+    if (
+      pending.current?.providerId === "claude-code" &&
+      (!localClaude || pending.current.entryHash !== entryHash)
+    ) {
+      pending.current = null;
+    }
+    if (!canAnnounce) return;
+    return presence.during(() => {
+      if (providerUnauthenticated && providerId !== null) {
+        if (!awaitingVerdict && pending.current?.providerId !== providerId) {
+          pending.current = { providerId, entryHash };
+          reportableErrorToast(
+            `${PROVIDER_DISPLAY_NAMES[providerId]} is signed out`,
+            undefined,
+            {
+              title: "Provider signed out",
+              message: null,
+              code: null,
+              source: "Agent",
+            },
+          );
+        }
+      } else if (
+        providerAuthenticated &&
+        providerId !== null &&
+        pending.current?.providerId === providerId
+      ) {
+        pending.current = null;
+        const message = `${PROVIDER_DISPLAY_NAMES[providerId]} reconnected`;
+        if (localClaude) {
+          // Two visible views of this computer can observe the same answer.
+          toast.success(message, { id: `claude-reconnected-${entryHash}` });
+        } else {
+          toast.success(message);
+        }
+      }
+      return undefined;
+    });
+  }, [
+    presence,
+    entryHash,
+    localClaude,
+    canAnnounce,
+    awaitingVerdict,
+    providerUnauthenticated,
+    providerAuthenticated,
+    providerId,
+  ]);
 
   return gate;
 }

@@ -1,6 +1,9 @@
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { EnvironmentTransportAnswer } from "@traycer-clients/shared/environment/environment-cloud";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
+import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
+import { AsleepSandboxContext } from "@/lib/host/asleep-sandbox-context";
+import { commitAuthoritativeProvidersList } from "@/hooks/providers/commit-authoritative-providers-list";
 import {
   act,
   cleanup,
@@ -9,7 +12,11 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { cloneElement, type ReactElement, type ReactNode } from "react";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { ReportIssueContext } from "@/lib/report-issue-context";
@@ -28,6 +35,7 @@ import {
   PROVIDERS_AWAIT_LOGIN_RESPONSE_BUDGET_MS,
   type ProvidersAwaitLoginResponse,
   type ProviderCliState,
+  type ProvidersListResponse,
   type ProviderLoginCapability,
   type ProviderLoginRefusal,
   type ProvidersSettleApiKeyChangeResponse,
@@ -241,6 +249,7 @@ const mocks = vi.hoisted(() => ({
   expectedApiKey: null as string | null,
   openSettings: vi.fn(),
   reportContexts: new Array<ReportIssueContext>(),
+  resumed: null as ((event: { readonly screenLocked: boolean }) => void) | null,
   hostKind: "local",
   realAwaitClient: null as HostClient<HostRpcRegistry> | null,
   useRealAwaitLogin: false,
@@ -435,7 +444,13 @@ vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
   useHostDirectoryList: () => ({
-    data: [{ hostId: "host-1", kind: mocks.hostKind }],
+    data: [
+      {
+        hostId: "host-1",
+        kind: mocks.hostKind,
+        transportDialability: "dialable",
+      },
+    ],
   }),
 }));
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -445,6 +460,25 @@ vi.mock("@/hooks/host/use-tab-host-client", () => ({
     return mocks.tabClient;
   },
 }));
+vi.mock("@/providers/use-runner-host", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/providers/use-runner-host")>();
+  return {
+    ...actual,
+    useRunnerHostOrNull: () => ({
+      onSystemResumed: (
+        handler: (event: { readonly screenLocked: boolean }) => void,
+      ) => {
+        mocks.resumed = handler;
+        return {
+          dispose: () => {
+            mocks.resumed = null;
+          },
+        };
+      },
+    }),
+  };
+});
 vi.mock("@/lib/host/runtime", async (importActual) => {
   const actual = await importActual<typeof import("@/lib/host/runtime")>();
   return {
@@ -675,6 +709,41 @@ function renderWithRealListObserver(ui: ReactElement) {
     );
   }
   return baseRender(ui, { wrapper: QueryWrapper });
+}
+
+function observeProviderList(
+  state: ProviderCliState,
+  read: () => Promise<ProvidersListResponse>,
+): { readonly queryClient: QueryClient; readonly unsubscribe: () => void } {
+  const queryClient = renderedClients.at(-1);
+  if (queryClient === undefined)
+    throw new Error("Banner query client was not created.");
+  queryClient.setQueryData(providersListQueryKey("host-1"), {
+    providers: [state],
+    native: null,
+  });
+  const observer = new QueryObserver<ProvidersListResponse>(queryClient, {
+    queryKey: providersListQueryKey("host-1"),
+    queryFn: read,
+    staleTime: Infinity,
+  });
+  return { queryClient, unsubscribe: observer.subscribe(() => undefined) };
+}
+
+async function focusWindow(): Promise<void> {
+  await act(async () => {
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
+function readyTabClient() {
+  return {
+    id: "tab-client",
+    getActiveHostId: () => "host-1",
+    getRequestContextUserId: () => "user-1",
+    getActiveHost: () => ({ websocketUrl: "ws://host-1" }),
+  };
 }
 
 async function makeRealKeyChangeRig(
@@ -1055,6 +1124,7 @@ describe("<ProviderReauthBanner />", () => {
     mocks.reportableErrorToast.mockClear();
     mocks.hostKind = "local";
     mocks.reportContexts.length = 0;
+    mocks.resumed = null;
   });
 
   it("offers the OAuth button on a local host", () => {
@@ -1626,6 +1696,188 @@ describe("<ProviderReauthBanner />", () => {
       screen.getByRole("button", { name: "Check sign-in status" }),
     );
     expect(mocks.refreshProviders).toHaveBeenCalled();
+  });
+
+  it("checks on focus and makes only one follow-up when the 30-second refusal expires", async () => {
+    vi.useFakeTimers();
+    const listState = claudeState(CLAUDE_CAP);
+    let reads = 0;
+    const read = vi.fn((): Promise<ProvidersListResponse> => {
+      reads += 1;
+      return Promise.resolve({
+        providers: [
+          { ...listState, checkedAt: Date.now() - (reads === 1 ? 29_000 : 0) },
+        ],
+        native: null,
+      });
+    });
+    mocks.tabClient = readyTabClient();
+    let selected = false;
+    const banner = () => (
+      <TabBodySelectedContext.Provider value={selected}>
+        <ProviderReauthBanner
+          epicId={null}
+          viewTabId={null}
+          providerId="claude-code"
+          state={listState}
+          reason="provider_unauthenticated"
+          profileId={null}
+          profileLabel={null}
+          onContinueOnAmbient={null}
+        />
+      </TabBodySelectedContext.Provider>
+    );
+    const view = render(banner());
+    const { unsubscribe } = observeProviderList(listState, read);
+
+    await focusWindow();
+    expect(read).not.toHaveBeenCalled();
+    selected = true;
+    view.rerender(banner());
+    await focusWindow();
+    expect(read).toHaveBeenCalledTimes(1);
+    act(() => mocks.resumed?.({ screenLocked: false }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(999);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
+  });
+
+  it("ignores Codex and an asleep Claude tab, then clears its timer when selection changes to Work", async () => {
+    vi.useFakeTimers();
+    const state = claudeState(CLAUDE_CAP);
+    const read = vi.fn((): Promise<ProvidersListResponse> =>
+      Promise.resolve({
+        providers: [{ ...state, checkedAt: Date.now() }],
+        native: null,
+      }),
+    );
+    mocks.tabClient = readyTabClient();
+    let mode: "codex" | "asleep" | "local" | "work" = "codex";
+    const banner = () => {
+      const local = mode !== "codex";
+      const work = mode === "work";
+      return (
+        <AsleepSandboxContext.Provider
+          value={
+            mode === "asleep"
+              ? {
+                  hostId: "host-1",
+                  name: "Studio",
+                  listsFromIt: true,
+                  start: null,
+                }
+              : null
+          }
+        >
+          <ProviderReauthBanner
+            epicId={null}
+            viewTabId={null}
+            providerId={local ? "claude-code" : "codex"}
+            state={local ? state : codexState(CLAUDE_CAP)}
+            reason={
+              work ? "profile_unauthenticated" : "provider_unauthenticated"
+            }
+            profileId={work ? "work-uuid" : null}
+            profileLabel={work ? "Work" : null}
+            onContinueOnAmbient={null}
+          />
+        </AsleepSandboxContext.Provider>
+      );
+    };
+    const view = render(banner());
+    const { unsubscribe } = observeProviderList(state, read);
+
+    await focusWindow();
+    expect(read).not.toHaveBeenCalled();
+    mode = "asleep";
+    view.rerender(banner());
+    await focusWindow();
+    expect(read).not.toHaveBeenCalled();
+
+    mode = "local";
+    view.rerender(banner());
+    await act(async () => {
+      mocks.resumed?.({ screenLocked: false });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+
+    mode = "work";
+    view.rerender(banner());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    expect(read).toHaveBeenCalledTimes(1);
+    unsubscribe();
+  });
+
+  it("lets a manual authoritative answer win over the pending return read", async () => {
+    vi.useFakeTimers();
+    const state = claudeState(CLAUDE_CAP);
+    const pending = Promise.withResolvers<ProvidersListResponse>();
+    const read = vi.fn(() => pending.promise);
+    mocks.tabClient = readyTabClient();
+    render(
+      <ProviderReauthBanner
+        epicId={null}
+        viewTabId={null}
+        providerId="claude-code"
+        state={state}
+        reason="provider_unauthenticated"
+        profileId={null}
+        profileLabel={null}
+        onContinueOnAmbient={null}
+      />,
+    );
+    const { queryClient, unsubscribe } = observeProviderList(state, read);
+    const key = providersListQueryKey("host-1");
+
+    await focusWindow();
+    expect(read).toHaveBeenCalledTimes(1);
+    await focusWindow();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    const signedInList: ProvidersListResponse = {
+      providers: [
+        {
+          ...state,
+          auth: { ...state.auth, status: "authenticated" },
+          checkedAt: Date.now(),
+        },
+      ],
+      native: null,
+    };
+    await act(async () => {
+      await commitAuthoritativeProvidersList({
+        queryClient,
+        hostId: "host-1",
+        update: () => signedInList,
+      });
+      pending.resolve({ providers: [state], native: null });
+      await pending.promise;
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    expect(queryClient.getQueryData<ProvidersListResponse>(key)).toEqual(
+      signedInList,
+    );
+    expect(read).toHaveBeenCalledTimes(1);
+    unsubscribe();
   });
 
   it("awaits the login-completion edge on Sign in (no polling)", async () => {

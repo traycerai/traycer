@@ -16,15 +16,24 @@ const mocks = vi.hoisted(() => ({
   // (the genuine "still loading" signal); an array simulates a settled
   // response, empty or not.
   providers: [] as ProviderCliState[] | undefined,
+  entryHash: "host-1:computer-1",
+  isFetching: false,
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
 }));
 
 vi.mock("@/hooks/providers/use-tab-providers-list-query", () => ({
-  useTabProvidersList: () =>
-    mocks.providers === undefined
-      ? { data: undefined }
-      : { data: { providers: mocks.providers } },
+  useTabProvidersList: () => ({
+    data:
+      mocks.providers === undefined
+        ? undefined
+        : { providers: mocks.providers },
+    entryHash: mocks.entryHash,
+    isFetching: mocks.isFetching,
+    isError: false,
+    computerNeeded: false,
+    isEnabled: true,
+  }),
 }));
 vi.mock("@/hooks/providers/use-tab-refresh-providers", () => ({
   useTabRefreshProviders: () => mocks.refresh,
@@ -137,6 +146,8 @@ describe("useProviderReauthGate", () => {
     mocks.toastSuccess.mockClear();
     mocks.toastError.mockClear();
     mocks.providers = [];
+    mocks.entryHash = "host-1:computer-1";
+    mocks.isFetching = false;
   });
 
   afterEach(() => {
@@ -231,6 +242,61 @@ describe("useProviderReauthGate", () => {
     rerender();
     expect(result.current.signedOut).toBe(false);
     expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not announce local recovery after switching to a signed-out Work profile", () => {
+    mocks.providers = [claudeState(UNAUTH)];
+    const initialProps: { profileId: string | null } = { profileId: null };
+    const { rerender } = renderHook(
+      ({ profileId }: { profileId: string | null }) =>
+        useProviderReauthGate("claude", profileId, true, "authoritative"),
+      { initialProps },
+    );
+
+    mocks.providers = [
+      claudeStateWithProfiles([
+        profile("ambient", "ambient", "Terminal account", "authenticated"),
+        profile("work-uuid", "managed", "Work", "unauthenticated"),
+      ]),
+    ];
+    rerender({ profileId: "work-uuid" });
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+
+    mocks.providers = [claudeState(AUTHED)];
+    rerender({ profileId: null });
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("does not announce recovery from an old read after switching away and back while it is fetching", () => {
+    mocks.providers = [claudeState(UNAUTH)];
+    const initialProps: { profileId: string | null } = { profileId: null };
+    const { rerender } = renderHook(
+      ({ profileId }: { profileId: string | null }) =>
+        useProviderReauthGate("claude", profileId, true, "authoritative"),
+      { initialProps },
+    );
+
+    mocks.isFetching = true;
+    rerender({ profileId: "work-uuid" });
+    rerender({ profileId: null });
+    mocks.isFetching = false;
+    mocks.providers = [claudeState(AUTHED)];
+    rerender({ profileId: null });
+
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("does not announce local recovery from another computer's list", () => {
+    mocks.providers = [claudeState(UNAUTH)];
+    const { rerender } = renderHook(() =>
+      useProviderReauthGate("claude", null, true, "authoritative"),
+    );
+
+    mocks.entryHash = "host-1:computer-2";
+    mocks.providers = [claudeState(AUTHED)];
+    rerender();
+
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
   });
 
   it("does not phantom-fire the success toast through a transient unknown", () => {

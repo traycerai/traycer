@@ -14,6 +14,7 @@ import {
   type ProviderLoginCapability,
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
+import { ClaudeSignInOnReturn } from "./claude-sign-in-on-return";
 import type { ProviderReauthReason } from "./use-provider-reauth-gate";
 import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import type { ResponseOfMethod } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -528,6 +529,14 @@ export function ProviderReauthBanner({
 
   return (
     <HostRuntimeContext.Provider value={scopedBinding}>
+      {providerId === "claude-code" &&
+      tabEntry?.transportDialability === "dialable" ? (
+        <ClaudeSignInOnReturn
+          key={tabHostId}
+          hostId={tabHostId}
+          client={scopedBinding.hostClient}
+        />
+      ) : null}
       <ReauthBannerInner
         providerId={providerId}
         state={state}
