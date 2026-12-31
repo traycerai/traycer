@@ -55,6 +55,21 @@ export interface RegistrationStore {
   ): Promise<void>;
 }
 
+type RegistrationObserver = (
+  store: RegistrationStore,
+  registry: string,
+  hostId: string,
+) => void;
+const observers = new Set<RegistrationObserver>();
+
+/** Recheck captured admissions against committed history, including a pending floor. */
+export function observeHostRegistrations(
+  observer: RegistrationObserver,
+): () => void {
+  observers.add(observer);
+  return () => observers.delete(observer);
+}
+
 const registries = new Map<string, Map<string, RegistrationHistory>>();
 
 export const memoryRegistrations: RegistrationStore = {
@@ -171,22 +186,34 @@ export function isRegistrationCurrent(
   authority: RegistryAuthority,
   row: RegistrationRow,
 ): boolean {
+  return registrationStatus(store, registry, authority, row) === "current";
+}
+
+/** A first K can preserve an attached channel but never authorizes a new NK dial. */
+export function registrationStatus(
+  store: RegistrationStore,
+  registry: string,
+  authority: RegistryAuthority,
+  row: RegistrationRow,
+): "current" | "first-k" | "stale" {
   const state = store.get(registry, row.hostId);
   if (state === null || state.pending !== null || !authorized(authority, row))
-    return false;
+    return "stale";
   const accepted = state.accepted;
-  if (
-    accepted.registrationRevision !== row.registrationRevision ||
-    accepted.pqPublicKey !== row.pqPublicKey
-  )
-    return false;
-  try {
-    return (
-      accepted.publicKey === bytesToHex(decodeHostPublicKey(row.publicKey))
-    );
-  } catch {
-    return false;
+  if (accepted.registrationRevision !== row.registrationRevision)
+    return "stale";
+  if (accepted.publicKey !== row.publicKey) {
+    try {
+      if (accepted.publicKey !== bytesToHex(decodeHostPublicKey(row.publicKey)))
+        return "stale";
+    } catch {
+      return "stale";
+    }
   }
+  if (accepted.pqPublicKey === row.pqPublicKey) return "current";
+  return row.pqPublicKey === null && accepted.pqPublicKey !== null
+    ? "first-k"
+    : "stale";
 }
 
 /** For a full authorized directory response, before any ownership partition. */
@@ -214,6 +241,7 @@ export async function admitHostRegistrations(
       }
       let committed: RegistrationHistory | null = null;
       let logChange = false;
+      let changedHistory = false;
       try {
         await store.update(registry, hostId, (stored) => {
           if (!authorized(authority, row)) return null;
@@ -236,11 +264,21 @@ export async function admitHostRegistrations(
             previous !== null &&
             decision.pending === null &&
             changed(previous.accepted, offer);
-          return decision === stored ? null : decision;
+          changedHistory = decision !== stored;
+          return changedHistory ? decision : null;
         });
       } catch {
         // A strict save failure withholds just this computer.
         return false;
+      }
+      if (changedHistory && store.get(registry, hostId) === committed) {
+        for (const observer of observers) {
+          try {
+            observer(store, registry, hostId);
+          } catch {
+            console.error("[host-key-pin] registration observer failed");
+          }
+        }
       }
       if (
         committed === null ||

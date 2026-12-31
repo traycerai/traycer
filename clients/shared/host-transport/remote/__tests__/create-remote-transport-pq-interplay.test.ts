@@ -28,6 +28,7 @@ import {
   settleNoise,
 } from "@traycer/protocol/host-transport/remote/__tests__/web-crypto-completion-fixture";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import { pqKeyWire } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 import type { OpenFrameBearerSource } from "../../../auth/bearer-source";
@@ -38,6 +39,7 @@ import {
   type HostTokenSource,
 } from "../../../auth/host-token-source";
 import {
+  applyDirectoryRegistrations,
   applyHostKeyPins,
   applyHostPqKeySignal,
   clearHostKeyPinStore,
@@ -45,7 +47,11 @@ import {
   installHostKeyPinStore,
   type HostKeyPinStore,
 } from "../../../host-client/host-key-pin";
+import { memoryRegistrations } from "../../../host-client/host-registration";
+import { hostRegistryUrl } from "../../../host-client/remote-fetcher";
 import {
+  type RemoteRegistration,
+  tryAcquireReadyRemoteSession,
   retireAllRemoteSessions,
   retireRemoteSessionsExcept,
 } from "../active-remote-sessions";
@@ -105,6 +111,7 @@ function toHex(bytes: Uint8Array): string {
 }
 
 interface TransportInput {
+  readonly registration?: RemoteRegistration;
   readonly relay: FakeRelayHost;
   readonly hostId: string;
   readonly hostPqPublicKey: string | null;
@@ -161,6 +168,7 @@ function buildTransport(input: TransportInput) {
     userId: input.bearerSource.identity.userId,
     relayAttachUrl: input.relayAttachUrl,
     authnBaseUrl: "https://authn.invalid",
+    registration: input.registration,
     hostPublicKey: toHex(relay.hostStaticPublicKey),
     hostPqPublicKey,
     bearer: () => input.bearerSource,
@@ -226,6 +234,84 @@ describe("createRemoteHostTransport old and new handshakes", () => {
   });
 
   afterEach(resetSharedState);
+
+  it(
+    "retires displaced and borrowed sessions even when a newer registration repeats both keys",
+    async () => {
+      const hostId = "host-restored";
+      const previous = new FakeRelayHost();
+      const legacy = openTransport(
+        transportInput(previous, hostId, previous.hostPqPublicKeyWire),
+      );
+      legacy.session.start();
+      await vi.waitFor(() => expect(legacy.session.isReady()).toBe(true), WAIT);
+
+      const relay = new FakeRelayHost();
+      const registry = hostRegistryUrl("https://authn.invalid");
+      const owner = {
+        kind: "user",
+        id: BEARER_SOURCE.identity.userId,
+      } as const;
+      const authority = {
+        userId: owner.id,
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      };
+      const info = vi.fn();
+      const observe = (registrationRevision: string) =>
+        applyDirectoryRegistrations(
+          registry,
+          [{ ...keyedRow(relay, hostId), owner, registrationRevision }],
+          { authority, current: () => true, info },
+        );
+      const input = (registrationRevision: string): TransportInput => ({
+        ...transportInput(relay, hostId, relay.hostPqPublicKeyWire),
+        registration: {
+          store: memoryRegistrations,
+          registry,
+          authority,
+          owner,
+          registrationRevision,
+        },
+        auth: { revalidateForReconnect: () => Promise.resolve("rejected") },
+      });
+
+      expect((await observe("7")).hosts).toHaveLength(1);
+      expect(legacy.session.isClosed()).toBe(true);
+      const first = input("7");
+      const held = openTransport(first);
+      held.session.start();
+      await vi.waitFor(() => expect(held.session.isReady()).toBe(true), WAIT);
+      const borrowed = tryAcquireReadyRemoteSession<HostRpcRegistry>(hostId);
+      if (!borrowed) throw new Error("expected a ready session");
+      const other = openTransport({ ...first, relayAttachUrl: SECOND_ROUTE });
+      const active = openTransport(first);
+      expect(held.session.isClosed()).toBe(false);
+
+      await observe("12");
+      for (const view of [held, other, active])
+        expect(view.session.isClosed()).toBe(true);
+      await expect(
+        borrowed.sendUnary("host.status", {}, null, undefined),
+      ).rejects.toThrow(/superseded/);
+      expect(buildTransport(first)).toBeNull();
+
+      const current = openTransport(input("12"));
+      current.session.start();
+      await vi.waitFor(
+        () => expect(current.session.isReady()).toBe(true),
+        WAIT,
+      );
+      await observe("7");
+      await observe("12");
+      borrowed.release();
+      held.session.close();
+      expect(current.session.isReady()).toBe(true);
+      expect(current.session.noiseSuite()).toBe(NOISE_SUITE_V2);
+      expect(info).toHaveBeenCalledTimes(1);
+    },
+    TEST_BUDGET_MS,
+  );
 
   it.each([
     {

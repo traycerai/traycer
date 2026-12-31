@@ -53,18 +53,20 @@ import { decodeHostPublicKey } from "./noise-channel";
 import { decodeHostPqPublicKey } from "@traycer/protocol/host-transport/remote/noise-channel";
 import {
   acceptHostPqKeyForDial,
-  acceptHostPqKeyForPendingDial,
   firstHostPqRead,
 } from "../../host-client/host-key-pin";
 import { RELAY_DIAL_TIMEOUT_MS } from "./config";
 import { processReleasedHosts } from "../released-sign-on";
 import {
   acquireRemoteSession,
+  canAcquireRemoteIdentity,
+  type RemoteRegistration,
   readReadyPoolSessionHandshake,
   UnusableRemoteIdentityError,
   type RemoteSessionIdentity,
 } from "./active-remote-sessions";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "../../host-client/host-connection-reconnect-engine";
+import { hostRegistryUrl } from "../../host-client/remote-fetcher";
 import type { PoolHostDirectoryEntry } from "../../host-client/host-directory";
 import { poolSessionPresence } from "./pool-session-presence";
 import type { RemoteDialInterest } from "./remote-dial-demand";
@@ -101,6 +103,7 @@ export interface CreateRemoteTransportOptions<
   /** The host's registry-published static public key (DTO string form). */
   readonly hostPublicKey: string;
   readonly hostPqPublicKey: string | null;
+  readonly registration?: RemoteRegistration;
   /** Serves the in-channel bearer AND (derived) the grant-mint user bearer. */
   readonly bearer: BearerSourceProvider;
   readonly beforeGrant?: (stillAsked: () => boolean) => Promise<boolean>;
@@ -337,12 +340,21 @@ export function createRemoteHostTransport<
   } catch {
     return null;
   }
+  const registration = options.registration && {
+    ...options.registration,
+    owner: { ...options.registration.owner },
+  };
+  const keys = {
+    hostId: options.hostId,
+    userId: options.userId,
+    hostPublicKey: options.hostPublicKey,
+    hostPqPublicKey: effectivePqKey,
+    registration,
+  };
   if (
-    !acceptHostPqKeyForPendingDial(
-      options.hostId,
-      options.hostPublicKey,
-      effectivePqKey,
-    )
+    (registration &&
+      registration.registry !== hostRegistryUrl(options.authnBaseUrl)) ||
+    !canAcquireRemoteIdentity(keys)
   )
     return null;
 
@@ -381,10 +393,7 @@ export function createRemoteHostTransport<
   }
 
   const identity: RemoteSessionIdentity = {
-    hostId: options.hostId,
-    userId: options.userId,
-    hostPublicKey: options.hostPublicKey,
-    hostPqPublicKey: effectivePqKey,
+    ...keys,
     relayAttachUrl: options.relayAttachUrl,
     // Part of the identity, not a per-consumer option: on a cache hit the
     // factory below never runs, so `auth` would otherwise be silently
@@ -425,6 +434,7 @@ export function createRemoteHostTransport<
         const family =
           original === null ? null : readAccessTokenFamilyId(original);
         const currentBearer = () => {
+          if (registration && !identityCurrent()) return null;
           const source = bearer();
           if (source === null) return null;
           const token = deriveBearerToken(source);
@@ -462,7 +472,8 @@ export function createRemoteHostTransport<
           { readonly own: Held; readonly current: () => boolean }
         >();
         const onState: HostTokenStateSink = (stateHostId, kind) => {
-          if (!sessionClosed) options.onState(stateHostId, kind);
+          if (!sessionClosed && (!registration || identityCurrent()))
+            options.onState(stateHostId, kind);
         };
         // `null` when the person's era moves before authn answers or before the
         // save settles.
@@ -475,6 +486,7 @@ export function createRemoteHostTransport<
           stillAsked: () => boolean,
           sequence: DialSequence,
         ): Promise<RelayPassMintOutcome | null> => {
+          if (!stillAsked()) return null;
           let attemptEra = era;
           const current = (): boolean =>
             options.hostTokens.era(options.userId) === attemptEra &&
@@ -611,10 +623,13 @@ export function createRemoteHostTransport<
             });
             return false;
           }
-          return acceptHostPqKeyForDial(
-            options.hostId,
-            options.hostPublicKey,
-            effectivePqKey,
+          return (
+            registration !== undefined ||
+            acceptHostPqKeyForDial(
+              identity.hostId,
+              identity.hostPublicKey,
+              effectivePqKey,
+            )
           );
         };
         // A superseded session reads no row: it would otherwise read one on
@@ -640,7 +655,9 @@ export function createRemoteHostTransport<
           if (attempt.leg === "dial" && attempt.current() && identityCurrent())
             noteDial();
           const readCompleted = await waitForFirstPqRead(
-            firstHostPqRead(options.hostId, options.hostPublicKey),
+            registration
+              ? null
+              : firstHostPqRead(identity.hostId, identity.hostPublicKey),
             options.mintSignal,
           );
           // Asked after every await and before every effect (spend, mint,
@@ -813,7 +830,8 @@ export function createRemoteHostTransport<
         const stopRenewals = options.hostTokens.subscribe((change) => {
           if (
             change.userId === options.userId &&
-            change.hostId === options.hostId
+            change.hostId === options.hostId &&
+            (!registration || identityCurrent())
           ) {
             // The era first: reading it can drop the person's tokens, and a token
             // read before that would be stamped with the era that retired it.
