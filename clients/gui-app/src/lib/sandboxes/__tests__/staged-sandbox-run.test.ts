@@ -103,6 +103,7 @@ import {
   readStagedSandbox,
   retireStagedCreatesBeforeSignOut,
   useStagedSandboxStore,
+  stagedCreateNeedsFreshKey,
   type StagedSandbox,
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
@@ -937,6 +938,40 @@ describe("runStagedSandbox creating", () => {
     },
   );
 
+  it.each([
+    ["the current default", PERSONAL_NEW, { type: "PERSONAL" }],
+    [
+      "the sandbox's own choice",
+      { ...PERSONAL_NEW, account: ACME_ACCOUNT },
+      ACME_ACCOUNT,
+    ],
+  ] as const)(
+    "retries payer_not_available with a fresh key and %s",
+    async (_label, target, next) => {
+      chooseAcme();
+      useStagedSandboxStore.getState().stage(surfaceKey, target);
+      const { auth, deps } = harness(
+        {
+          createSandbox: () => ({
+            ...refusal(400, "payer_not_available"),
+            message: "Acme cannot pay for this sandbox.",
+          }),
+        },
+        true,
+      );
+      await run(false, deps);
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+      await run(stagedCreateNeedsFreshKey(stageOf()), deps);
+      expect(auth.requests.map((request) => request.accountContext)).toEqual([
+        ACME_ACCOUNT,
+        next,
+      ]);
+      expect(auth.requests[1].clientRequestId).not.toBe(
+        auth.requests[0].clientRequestId,
+      );
+    },
+  );
+
   it("reuses the key and payer after a lost reply and takes the current choice for a fresh create", async () => {
     chooseAcme();
     useStagedSandboxStore.getState().stage(surfaceKey, PERSONAL_NEW);
@@ -1466,6 +1501,23 @@ describe("runStagedSandbox on a resting sandbox", () => {
     expect(useSurfaceHostSelectionStore.getState().selections[surfaceKey]).toBe(
       "host-resting",
     );
+  });
+
+  it("reports an unchecked balance on a staged wake without claiming a shortage", async () => {
+    useStagedSandboxStore.getState().stage(surfaceKey, RESTING);
+    const { deps } = harness({}, false);
+    await run(false, {
+      ...deps,
+      wake: () =>
+        Promise.resolve({
+          kind: "credit-gate",
+          shortfallMc: null,
+          creditSource: null,
+          burnMcPerHour: null,
+          unverified: true,
+        }),
+    });
+    expect(stageOf().failure).toMatchObject({ kind: "unverified" });
   });
 
   it("shows a staged wake refusal in the server's own words", async () => {

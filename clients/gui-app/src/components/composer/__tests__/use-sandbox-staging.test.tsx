@@ -111,11 +111,14 @@ import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memo
 import {
   readStagedSandbox,
   useStagedSandboxStore,
+  stagedCreateNeedsFreshKey,
 } from "@/stores/composer/staged-sandbox-store";
 import {
+  ACME_ACCOUNT,
   chooseAcme,
   memberWithoutPersonalCredits,
 } from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { TaskSandboxScope } from "@/lib/sandboxes/task-sandbox-scope";
 import {
@@ -971,7 +974,10 @@ describe("a staged name at create", () => {
           now: Date.now(),
         });
         if (pendingId === null) throw new Error("expected a handed stage");
-        runner(pendingSendSurfaceKey(pendingId), true, {
+        const surface = pendingSendSurfaceKey(pendingId);
+        const pending = readStagedSandbox(surface);
+        if (!pending) throw new Error("Missing pending stage");
+        runner(surface, stagedCreateNeedsFreshKey(pending), {
           taskId: "epic-1",
           resume: false,
         });
@@ -987,6 +993,131 @@ describe("a staged name at create", () => {
       create.mockRestore();
     }
   }
+
+  function editPersonal() {
+    act(() => staging().composer.onOpenShape("personal"));
+    return screen.getByRole("combobox", { name: "Paid by" });
+  }
+
+  function apply() {
+    fireEvent.click(screen.getByRole("button", { name: "Use these settings" }));
+  }
+
+  it("keeps a sandbox's own payer across a second pick and sends it without changing Settings", async () => {
+    chooseAcme();
+    mount([LAPTOP]);
+    const picker = editPersonal();
+    expect(picker.textContent).toContain("Acme");
+    fireEvent.click(picker);
+    fireEvent.click(await screen.findByRole("option", { name: "Personal" }));
+    apply();
+    act(() => {
+      staging().composer.onPickNew("personal");
+    });
+    expect(staging().composer.newRows[0].payer).toBe("Uses your credits");
+    expect((await createFromStage("send")).accountContext).toEqual({
+      type: "PERSONAL",
+    });
+    expect(useAccountContextStore.getState().accountContext).toEqual(
+      ACME_ACCOUNT,
+    );
+  });
+
+  it("follows a later change in Settings when the sheet's payer was left alone", async () => {
+    chooseAcme();
+    mount([LAPTOP]);
+    expect(editPersonal().textContent).toContain("Acme");
+    apply();
+    act(() => {
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    });
+    expect(staging().composer.newRows[0].payer).toBe("Uses your credits");
+    expect((await createFromStage("send")).accountContext).toEqual({
+      type: "PERSONAL",
+    });
+  });
+
+  it("leaves the chosen payer behind on a different sandbox", async () => {
+    chooseAcme();
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    mount([LAPTOP]);
+    fireEvent.click(editPersonal());
+    fireEvent.click(await screen.findByRole("option", { name: "Acme" }));
+    apply();
+    expect(staging().composer.newRows[0].payer).toBe("Paid by Acme");
+    act(() => {
+      staging().composer.onPickNew("team-1");
+    });
+    act(() => {
+      staging().composer.onPickNew("personal");
+    });
+    expect(staging().composer.newRows[0].payer).toBe("Uses your credits");
+    expect((await createFromStage("send")).accountContext).toEqual({
+      type: "PERSONAL",
+    });
+  });
+
+  it("returns to the default in the sheet after the chosen team is lost", async () => {
+    chooseAcme();
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    mount([LAPTOP]);
+    fireEvent.click(editPersonal());
+    fireEvent.click(await screen.findByRole("option", { name: "Acme" }));
+    apply();
+    act(() =>
+      useAuthStore.setState({
+        shareableTeams: [
+          { teamId: "another", slug: "Another", avatarUrl: null },
+        ],
+      }),
+    );
+    const payer = editPersonal();
+    expect(payer.textContent).toContain("Personal");
+    fireEvent.click(payer);
+    expect(await screen.findByRole("option", { name: "Another" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Acme" })).toBeNull();
+  });
+
+  it("shows a fixed Personal payer without teams and no payer field in a team environment", () => {
+    mount([LAPTOP]);
+    act(() => staging().composer.onOpenShape("personal"));
+    expect(screen.getByText("Paid by")).toBeTruthy();
+    expect(screen.getByText("Personal")).toBeTruthy();
+    expect(screen.queryByRole("combobox", { name: "Paid by" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    act(() => staging().composer.onOpenShape("team-1"));
+    expect(
+      screen.getByRole("button", { name: "Use these settings" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("Paid by")).toBeNull();
+  });
+
+  it("quotes a checked create's size, price and payer even after the defaults change", async () => {
+    chooseAcme();
+    mocks.defaults = { personal: TEAM_DEFAULTS };
+    mount([LAPTOP]);
+    act(() => {
+      staging().composer.onPickNew("personal");
+    });
+    const quoted = staging().composer.newRows[0].subLine;
+    expect(quoted).toContain("4 vCPU");
+    expect(quoted).toMatch(/\$[0-9.]+/);
+    act(() => {
+      useStagedSandboxStore.getState().begin(SURFACE, false, Date.now(), false);
+    });
+    mocks.defaults = {};
+    act(() => {
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    });
+    expect(staging().composer.newRows[0].subLine).toBe(quoted);
+    expect(staging().composer.newRows[0].payer).toBe("Paid by Acme");
+    const request = await createFromStage("send");
+    expect(request).toMatchObject({
+      cpus: 4,
+      memoryMb: 8192,
+      accountContext: ACME_ACCOUNT,
+    });
+  });
 
   it.each([
     { action: "terminal", reselect: false },
@@ -1206,6 +1337,23 @@ describe("useSandboxStaging New rows", () => {
     expect(composer.subLinesFor(staleLocalNowTeam)).not.toContain(
       "Local · runs its own settings, not Personal's",
     );
+  });
+
+  it("prints the current payer beside New without opening its details", () => {
+    chooseAcme();
+    mountStagingPicker([LAPTOP]);
+    fireEvent.click(screen.getByTestId("settings-host-switcher"));
+    const row = () =>
+      within(screen.getByTestId("host-switcher-new-sandbox-personal"));
+    expect(
+      row().getByText("Paid by Acme").closest(".sr-only, [hidden]"),
+    ).toBeNull();
+    act(() => {
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    });
+    expect(
+      row().getByText("Uses your credits").closest(".sr-only, [hidden]"),
+    ).toBeNull();
   });
 
   it("quotes the chosen payer on a new personal sandbox even at zero personal balance", () => {

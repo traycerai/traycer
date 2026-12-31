@@ -2110,6 +2110,8 @@ describe("<SandboxesSettingsPanel />", () => {
           environmentId: PERSONAL_ENV,
           state: "suspended",
           payerTeamId: "former",
+          frozen: true,
+          frozenAt: 1,
         }),
       ]);
       act(() => useAuthStore.setState({ status: "unverified" }));
@@ -2120,6 +2122,7 @@ describe("<SandboxesSettingsPanel />", () => {
       expect(
         within(rowOf("private")).getByText(/The team no longer pays/),
       ).toBeTruthy();
+      expect(rowOf("private").textContent).not.toMatch(/out of credits/i);
       const menu = await openRowMenu("private");
       expect(menuLines(menu)[0]).toBe("Change who pays…");
       expect(

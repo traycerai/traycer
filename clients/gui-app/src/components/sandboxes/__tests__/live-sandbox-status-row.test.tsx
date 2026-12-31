@@ -68,7 +68,7 @@ vi.mock(
     ...(await importOriginal<
       typeof import("@/hooks/sandboxes/use-sandbox-configurations")
     >()),
-    useSandboxConfigurations: () => null,
+    useSandboxConfigurations: () => ({ configurations: [] }),
     sandboxConfigurationOf: () => null,
     useSandboxWakeString: () => null,
   }),
@@ -131,6 +131,27 @@ function renderRow(
   const view = render(element(false));
   return { show: (readOnly) => view.rerender(element(readOnly)) };
 }
+
+it("shows a lost payer in the frozen status pill", () => {
+  const summary = sandboxSummaryFixture({
+    state: "suspended",
+    frozen: true,
+    frozenAt: 1,
+    payerTeamId: "former",
+  });
+  const view = render(
+    <QueryClientProvider client={new QueryClient()}>
+      <LiveSandboxStatusRow
+        summary={summary}
+        readOnly
+        className={undefined}
+        testId={undefined}
+      />
+    </QueryClientProvider>,
+  );
+  expect(view.container.textContent).toContain("The team no longer pays");
+  expect(view.container.textContent).not.toMatch(/out of credits/i);
+});
 
 describe("<LiveSandboxStatusRow /> a failure from another surface", () => {
   it.each(["destroy", "stop"] as const)(

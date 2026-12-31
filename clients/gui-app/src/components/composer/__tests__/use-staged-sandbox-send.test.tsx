@@ -1,3 +1,8 @@
+import {
+  ACME_ACCOUNT,
+  chooseAcme,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { observeSandboxSetup } from "@/lib/host/return-watch";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import {
@@ -1210,6 +1215,18 @@ describe("useStagedSandboxSend's line after a refusal", () => {
     ).not.toContain("allowance");
   });
 
+  it("says the balance could not be verified when a staged wake fails its credit check", () => {
+    stageExisting();
+    useStagedSandboxStore.getState().report(SURFACE, {
+      failure: { kind: "unverified" },
+    });
+    mount(vi.fn());
+
+    expect(screen.getByTestId("sandbox-refusal-line").textContent).toContain(
+      "Couldn't verify your balance.",
+    );
+  });
+
   it("retries a create whose answer never came under its own key", () => {
     stageRefused({ kind: "unverified" });
     mount(vi.fn());
@@ -1252,6 +1269,20 @@ describe("useStagedSandboxSend's setup line", () => {
     mount(vi.fn());
     fireEvent.click(screen.getByTestId("sandbox-setup-line-toggle"));
     expect(shownDetail()).not.toContain("an hour while awake");
+  });
+
+  it("follows the older server's answered payer after asking Acme to pay", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    chooseAcme();
+    stageCreated("delivering", null);
+    useStagedSandboxStore.getState().report(SURFACE, {
+      startedAt: Date.now() - 200_000,
+      stepAt: Date.now() - 156_500,
+    });
+    listCreatedAwake();
+    mount(vi.fn());
+    expect(shownDetail()).toContain("you pay while it is awake");
+    expect(shownDetail()).not.toContain("Acme pays");
   });
 
   it("says you pay while it is awake once the resume is ticked, in the taking-longer line", () => {
@@ -4402,6 +4433,16 @@ describe("useStagedSandboxSend's preparation", () => {
       { taskId: "epic-1", resume: false },
       expect.any(Object),
     );
+  });
+
+  it("quotes the chosen team in the start line with Settings on Personal", () => {
+    chooseAcme();
+    useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    useStagedSandboxStore
+      .getState()
+      .stage(SURFACE, { ...STAGED_NEW_TARGET, account: ACME_ACCOUNT });
+    mountPrepare();
+    expect(preparation()?.costLine).toContain("uses Acme's credits");
   });
 
   it("offers no preparation for a team's configuration", () => {

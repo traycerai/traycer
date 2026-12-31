@@ -224,6 +224,30 @@ describe("sandboxDetailsEntry", () => {
     expect(history(20)).toMatch(/ · \$0\.02$/);
   });
 
+  it("attributes the freeze to a lost seat in both Status and History", () => {
+    const entry = sandboxDetailsEntry({
+      summary: sandboxSummaryFixture({
+        state: "suspended",
+        frozen: true,
+        frozenAt: 1,
+        payerTeamId: "former",
+      }),
+      cost: null,
+      wakeString: null,
+      viewerUserId: null,
+      personal: true,
+      payerLost: true,
+      now: NOW,
+    });
+    expect(entry.export().status["The team no longer pays"]).toContain("since");
+    expect(entry.history).toContainEqual({
+      at: 1,
+      label: "The team no longer pays",
+      value: "",
+    });
+    expect(JSON.stringify(entry.export())).not.toMatch(/out of credits/i);
+  });
+
   it("dates a frozen sandbox's destroy to the minute, and says Out of credits once in Status and History", () => {
     const frozenAt = new Date(2026, 9, 9, 12, 0).getTime();
     const entry = sandboxDetailsEntry({

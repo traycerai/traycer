@@ -1430,6 +1430,44 @@ describe("useSandboxPatch", () => {
     destroyAfterRestingMinutes: 0,
   };
 
+  it("keeps the confirmed payer on the cached row when the following list read fails", async () => {
+    onTestFinished(() => signInAs(null));
+    signInAs("user-a");
+    const binding = createFakeSandboxBinding();
+    state.binding = binding;
+    const { queryClient, wrapper } = setup();
+    const key = sandboxQueryKeys.list(binding.auth, "user-a");
+    const row = sandboxSummaryFixture({
+      id: "sbx_1",
+      state: "stopped",
+      payerTeamId: null,
+    });
+    queryClient.setQueryData(key, { sandboxes: [row] });
+    const updated = { ...row, payerTeamId: "acme" };
+    binding.auth.patchSandbox.mockResolvedValue({
+      kind: "ok",
+      settled: true,
+      sandbox: updated,
+    });
+    const { result } = renderHook(() => useSandboxPatch(row.id), { wrapper });
+    await act(async () => {
+      await result.current.mutateAsync({
+        ...REQUEST,
+        idleMinutes: null,
+        destroyAfterRestingMinutes: null,
+        accountContext: { type: "TEAM", teamId: "acme" },
+      });
+    });
+    await expect(
+      queryClient.fetchQuery({
+        queryKey: key,
+        queryFn: () => Promise.reject(new Error("offline")),
+        retry: false,
+      }),
+    ).rejects.toThrow("offline");
+    expect(queryClient.getQueryData(key)).toEqual({ sandboxes: [updated] });
+  });
+
   it("saves the request for its own sandbox and refreshes the lists and the cost view", async () => {
     const { wrapper, invalidate } = setup();
     const { result } = renderHook(() => useSandboxPatch("sbx_1"), {

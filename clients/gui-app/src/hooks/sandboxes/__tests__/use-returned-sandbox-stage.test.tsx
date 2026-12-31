@@ -584,6 +584,15 @@ describe("useLandingReturnedSandbox", () => {
     );
   });
 
+  it("refuses a returned draft whose sandbox settings have a malformed payer", () => {
+    expect(
+      parseReturnedSandbox({
+        ...stored({ target: PERSONAL_NEW, clientRequestId: null }),
+        target: { ...PERSONAL_NEW, account: { type: "TEAM", teamId: "" } },
+      }),
+    ).toBeNull();
+  });
+
   it("refuses a saved create with a malformed team instead of charging the owner", () => {
     const saved = stored({
       target: PERSONAL_NEW,
@@ -684,6 +693,13 @@ describe("useLandingReturnedSandbox", () => {
 
   it.each([
     { name: "legacy record", task: {} },
+    {
+      name: "choice before the first create",
+      task: {
+        target: { ...PERSONAL_NEW, account: ACME_ACCOUNT },
+        clientRequestId: null,
+      },
+    },
     {
       name: "pre-task create",
       task: { createTaskId: null, createAccount: ACME_ACCOUNT },

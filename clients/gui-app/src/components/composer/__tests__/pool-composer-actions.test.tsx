@@ -664,6 +664,9 @@ describe("PoolComposerActions", () => {
     chooseAcme();
     harness.user = memberWithoutPersonalCredits();
     renderActions(null);
+    expect(
+      screen.getByText("Paid by Acme").closest('[aria-hidden="true"],.sr-only'),
+    ).toBeNull();
     await pressStart();
     expect(harness.createInput).toMatchObject({
       environmentId: null,
@@ -674,6 +677,11 @@ describe("PoolComposerActions", () => {
   it("creates Personal from the real split-button control without attaching a task", async () => {
     renderActions("epic-personal");
 
+    expect(
+      screen
+        .getByText("Uses your credits")
+        .closest('[aria-hidden="true"],.sr-only'),
+    ).toBeNull();
     await pressStart();
 
     expect(harness.events).toEqual(["create"]);
@@ -995,6 +1003,7 @@ describe("PoolComposerActions", () => {
 
   it("keeps an accepted Personal start pending across reopen until its listed sandbox serves", async () => {
     vi.useFakeTimers();
+    chooseAcme();
     acceptCreate(undefined);
     const first = renderActions("epic-new-chat");
 
@@ -1017,6 +1026,10 @@ describe("PoolComposerActions", () => {
     act(personalSandboxReady);
     await advanceClock(0);
     expect(start.matches(":disabled")).toBe(false);
+    expect(harness.toastWarning).toHaveBeenCalledExactlyOnceWith(
+      "Acme couldn't be confirmed as the payer. This sandbox uses your credits.",
+      { id: `sandbox-payer-unconfirmed:${SANDBOX_ID}` },
+    );
     expect(harness.toastError).not.toHaveBeenCalled();
     reopened.unmount();
   });

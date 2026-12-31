@@ -1381,6 +1381,7 @@ describe("patchSandboxViaHttp", () => {
     [team, {}, "network-error"],
     [personal, {}, "network-error"],
     [team, { payerTeamId: "other" }, "network-error"],
+    [team, { id: "sbx_other", payerTeamId: "acme" }, "network-error"],
     [team, { payerTeamId: "acme" }, "ok"],
     [personal, { payerTeamId: null }, "ok"],
     [personal, { payerTeamId: "acme" }, "network-error"],
