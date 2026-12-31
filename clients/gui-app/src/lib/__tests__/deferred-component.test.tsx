@@ -315,24 +315,6 @@ describe("deferredComponent", () => {
       return <p>Loading sign</p>;
     }
 
-    it("loads on demand after an idle preload failed with a passive reader mounted", async () => {
-      setWebApp(true);
-      const load = vi
-        .fn(() => Promise.resolve(Hello))
-        .mockRejectedValueOnce(new Error("offline"));
-      const { Component, WhenLoaded, preload } = deferredComponent(load, Sign);
-      render(<WhenLoaded name="background" />);
-      await expect(preload()).rejects.toThrow("offline");
-      render(
-        <Boundary>
-          <Component name="Ada" />
-        </Boundary>,
-      );
-      expect(await screen.findByText("Hello Ada")).toBeTruthy();
-      expect(screen.getByText("Hello background")).toBeTruthy();
-      expect(load).toHaveBeenCalledTimes(2);
-    });
-
     it.each([
       ["a part that names a sign", Sign, "Loading sign"],
       ["a part that names none", null, ""],

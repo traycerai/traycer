@@ -7,6 +7,7 @@ import {
   screen,
 } from "@testing-library/react";
 import { AppErrorScreen } from "@/components/errors/app-error-screen";
+import { WebViewLoadError } from "@/lib/deferred-component";
 import { captureReportIssueError } from "@/lib/report-issue-error-capture";
 import { setWebApp } from "@/lib/mobile-app";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
@@ -196,12 +197,12 @@ describe("<AppErrorScreen /> on the website", () => {
     }
   });
 
-  function renderScreen(onRefresh: () => void): void {
+  function renderScreen(onRefresh: () => void, error: Error): void {
     render(
       <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
         <WindowReloadProvider>
           <AppErrorScreen
-            error={new Error("render failed")}
+            error={error}
             capture={null}
             onRefresh={onRefresh}
             onReturnToStart={() => undefined}
@@ -218,12 +219,13 @@ describe("<AppErrorScreen /> on the website", () => {
   async function renderAnswered(
     answer: Promise<Response>,
     onRefresh: () => void,
+    error: Error,
   ): Promise<void> {
     const fetchSpy = vi.spyOn(window, "fetch").mockReturnValue(answer);
     const response = await answer.catch(() => null);
     const json = response === null ? null : vi.spyOn(response, "json");
     await act(async () => {
-      renderScreen(onRefresh);
+      renderScreen(onRefresh, error);
       await answer.catch(() => null);
       await Promise.allSettled([json?.mock.results[0]?.value]);
     });
@@ -238,30 +240,52 @@ describe("<AppErrorScreen /> on the website", () => {
     return Promise.resolve(new Response(body));
   }
 
-  it("says Traycer was updated, and reloads the page itself", async () => {
-    setWebApp(true);
-    vi.stubEnv("VITE_APP_VERSION", "1.0.0");
-    const reload = vi.fn();
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      writable: true,
-      value: { ...window.location, reload },
-    });
-    __getOpenEpicRegistryForTests().acquire("epic-error-updated", () =>
-      buildDirtyHandle("epic-error-updated"),
-    );
-    const onRefresh = vi.fn();
+  it.each([
+    {
+      version: "2.0.0",
+      error: new Error("render failed"),
+      title: "Traycer was updated",
+      advice: "Reload to continue.",
+    },
+    {
+      version: "1.0.0",
+      error: new WebViewLoadError(
+        new TypeError("Failed to fetch dynamically imported module"),
+      ),
+      title: "Traycer couldn't load this page",
+      advice: "Check your connection and reload.",
+    },
+  ])(
+    "shows '$title' and reloads the page itself",
+    async ({ version, error, title, advice }) => {
+      setWebApp(true);
+      vi.stubEnv("VITE_APP_VERSION", "1.0.0");
+      const reload = vi.fn();
+      Object.defineProperty(window, "location", {
+        configurable: true,
+        writable: true,
+        value: { ...window.location, reload },
+      });
+      __getOpenEpicRegistryForTests().acquire("epic-error-updated", () =>
+        buildDirtyHandle("epic-error-updated"),
+      );
+      const onRefresh = vi.fn();
 
-    await renderAnswered(live('{"open":true,"version":"2.0.0"}'), onRefresh);
+      await renderAnswered(
+        live(JSON.stringify({ open: true, version })),
+        onRefresh,
+        error,
+      );
 
-    expect(screen.getByText("Traycer was updated")).toBeTruthy();
-    expect(screen.getByText("Reload to continue.")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
-    expect(reload).toHaveBeenCalledOnce();
-    // The browser's own question covers unsaved work: no in-app one.
-    expect(onRefresh).not.toHaveBeenCalled();
-    expect(screen.queryByText("You have unsynced changes.")).toBeNull();
-  });
+      expect(screen.getByText(title)).toBeTruthy();
+      expect(screen.getByText(advice)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+      expect(reload).toHaveBeenCalledOnce();
+      // The browser's own question covers unsaved work: no in-app one.
+      expect(onRefresh).not.toHaveBeenCalled();
+      expect(screen.queryByText("You have unsynced changes.")).toBeNull();
+    },
+  );
 
   it.each([
     ["the same version", () => live('{"open":true,"version":"1.0.0"}')],
@@ -273,7 +297,7 @@ describe("<AppErrorScreen /> on the website", () => {
     vi.stubEnv("VITE_APP_VERSION", "1.0.0");
     const onRefresh = vi.fn();
 
-    await renderAnswered(answer(), onRefresh);
+    await renderAnswered(answer(), onRefresh, new Error("render failed"));
 
     expect(screen.getByText("Something went wrong")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /refresh window/i }));
@@ -288,7 +312,7 @@ describe("<AppErrorScreen /> on the website", () => {
     vi.stubEnv("VITE_APP_VERSION", version);
     const fetchSpy = vi.spyOn(window, "fetch");
 
-    renderScreen(() => undefined);
+    renderScreen(() => undefined, new Error("render failed"));
 
     expect(fetchSpy).not.toHaveBeenCalled();
   });

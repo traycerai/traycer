@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { getClientAppVersion } from "@/lib/app-version";
+import { WebViewLoadError } from "@/lib/deferred-component";
 import { isWebApp } from "@/lib/mobile-app";
 import { createReportIssueDraftContext } from "@/lib/report-issue-draft-context";
 import type { ReportIssueErrorCapture } from "@/lib/report-issue-error-capture";
@@ -42,10 +43,18 @@ export interface AppErrorScreenProps {
  * the right advice for any other crash too.
  */
 export function AppErrorScreen(props: AppErrorScreenProps): ReactNode {
-  const detail = errorDetail(props.error);
+  const loadFailed = props.error instanceof WebViewLoadError;
+  const detail = loadFailed ? null : errorDetail(props.error);
   const reloadFromWindow = useWindowReloadRequest();
   const { requestReload, reloadDialog } = useUnsyncedWindowReload();
   const updated = useOtherVersionLive();
+  const reloadPage = updated || loadFailed;
+  const title = loadFailed
+    ? "Traycer couldn't load this page"
+    : "Something went wrong";
+  const advice = loadFailed
+    ? "Check your connection and reload."
+    : "The app hit an unexpected error. Refreshing the window usually clears it; if it keeps happening, return to the Start Page and try again.";
   return (
     <div
       data-testid="app-error-screen"
@@ -59,12 +68,10 @@ export function AppErrorScreen(props: AppErrorScreenProps): ReactNode {
           </div>
           <div className="flex flex-col gap-1.5">
             <h1 className="text-title-md font-semibold text-foreground">
-              {updated ? "Traycer was updated" : "Something went wrong"}
+              {updated ? "Traycer was updated" : title}
             </h1>
             <p className="text-ui-sm text-muted-foreground">
-              {updated
-                ? "Reload to continue."
-                : "The app hit an unexpected error. Refreshing the window usually clears it; if it keeps happening, return to the Start Page and try again."}
+              {updated ? "Reload to continue." : advice}
             </p>
           </div>
           {detail === null ? null : (
@@ -82,7 +89,7 @@ export function AppErrorScreen(props: AppErrorScreenProps): ReactNode {
               size="lg"
               className="w-full"
               onClick={() => {
-                if (updated) {
+                if (reloadPage) {
                   // The page's own reload, so the browser asks about unsaved
                   // work (`protectUnsyncedBrowserUnload`). `onRefresh` skips
                   // that question.
@@ -93,7 +100,7 @@ export function AppErrorScreen(props: AppErrorScreenProps): ReactNode {
               }}
             >
               <RotateCw aria-hidden />
-              {updated ? "Reload" : "Refresh window"}
+              {reloadPage ? "Reload" : "Refresh window"}
             </Button>
             <Button
               type="button"

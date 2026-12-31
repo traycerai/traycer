@@ -17,6 +17,18 @@ import { isWebApp } from "@/lib/mobile-app";
  */
 const LOAD_TIMEOUT_MS = 10_000;
 
+/** A browser can remember a failed import at the same URL until a page reload. */
+export class WebViewLoadError extends Error {
+  constructor(cause: unknown) {
+    super(
+      cause instanceof Error
+        ? cause.message
+        : "This view's code failed to load",
+      { cause },
+    );
+  }
+}
+
 /**
  * A component whose code is not part of the app's first load.
  *
@@ -32,8 +44,8 @@ const LOAD_TIMEOUT_MS = 10_000;
  *   elsewhere, where the code is there in a blink;
  * - a load that fails, or in an installed app takes longer than
  *   `LOAD_TIMEOUT_MS`, is thrown from the render waiting for it to the nearest error boundary, as
- *   a failed `React.lazy` import is. A failed background download on the
- *   website leaves the next open free to try again.
+ *   a failed `React.lazy` import is. As with `React.lazy`, the failure stays
+ *   for the window's life, unless the slow load later succeeds.
  */
 export interface DeferredComponent<Props extends object> {
   readonly Component: (props: Props) => ReactNode;
@@ -44,7 +56,8 @@ export interface DeferredComponent<Props extends object> {
    */
   readonly WhenLoaded: (props: Props) => ReactNode;
   /**
-   * Starts or joins the current load. Its promise rejects on failure or timeout.
+   * Starts the load if it has not started. Every call returns the same
+   * promise; it rejects when the load fails or times out.
    */
   readonly preload: () => Promise<void>;
   /** Whether the code is here, for a caller with something to show until then. */
@@ -68,7 +81,6 @@ export function deferredComponent<Props extends object>(
   // a failure included.
   let state: DeferredState<Props> = { component: null, failure: null };
   let loading: Promise<void> | null = null;
-  let waiting = 0;
   const listeners = new Set<() => void>();
   const publish = (next: DeferredState<Props>): void => {
     state = next;
@@ -86,10 +98,10 @@ export function deferredComponent<Props extends object>(
     loading ??= new Promise<void>((resolve, reject) => {
       const fail = (error: unknown): void => {
         if (state.component !== null) return;
-        // An idle download can fail offline. Only an actual open should fail
-        // the view, even when WhenLoaded or useLoaded is already listening.
-        if (isWebApp() && waiting === 0) loading = null;
-        else publish({ component: null, failure: { error } });
+        publish({
+          component: null,
+          failure: { error: isWebApp() ? new WebViewLoadError(error) : error },
+        });
         reject(
           error instanceof Error
             ? error
@@ -131,20 +143,12 @@ export function deferredComponent<Props extends object>(
   const useLoaded = (): boolean =>
     useSyncExternalStore(subscribe, snapshot).component !== null;
 
-  const waitForView = (): (() => void) => {
-    waiting += 1;
-    preload().catch(() => undefined);
-    return () => {
-      waiting -= 1;
-    };
-  };
-
   const Component = (props: Props): ReactNode => {
     const current = useSyncExternalStore(subscribe, snapshot);
     useEffect(() => {
       if (current.component === null && current.failure === null) {
         // The render reports a failure; this effect only starts the load.
-        return waitForView();
+        preload().catch(() => undefined);
       }
     }, [current]);
     if (current.failure !== null) throw current.failure.error;
