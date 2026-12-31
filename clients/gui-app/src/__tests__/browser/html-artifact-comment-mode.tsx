@@ -875,8 +875,9 @@ function Placement(props: { readonly children: ReactNode }): ReactNode {
         data-message-id="card-turn"
         data-row-key="card-turn"
         className="mx-auto w-full px-6 pb-2 [contain:layout_paint_style]"
+        style={{ height: CARD_HEIGHT_PX }}
       >
-        {props.children}
+        <div className="flex h-full min-h-0 flex-col">{props.children}</div>
       </div>
       <div style={{ height: 1600 }} />
     </div>
@@ -929,9 +930,7 @@ export function CommentModeFixture(): ReactNode {
                             resolveOutsideReference: NO_OUTSIDE_REFERENCE,
                           }}
                           caption={null}
-                          height={CHAT_ROW ? CARD_HEIGHT_PX : null}
-                          className={CHAT_ROW ? "w-full" : "h-full w-full"}
-                          onSize={() => undefined}
+                          preview={CHAT_ROW ? { open: null } : undefined}
                           onStatus={() => undefined}
                           toolbarControls={null}
                           menuItems={null}

@@ -66,6 +66,7 @@ import {
 import { dragWithMouse } from "@/components/epic-canvas/dnd/__tests__/drag-gesture-test-support";
 import { DragSurface } from "@/components/epic-canvas/dnd/__tests__/drag-surface-test-support";
 import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
+import { holdFullscreenBlocker } from "@/lib/sandbox/overlay-owner";
 
 const HEAD_BYTES_BASE64 = "aGVhZCBieXRlcw=="; // "head bytes"
 const HEAD_BYTES_LENGTH = 10;
@@ -518,6 +519,51 @@ describe("<ArtifactRow />", () => {
 
     expect(screen.queryByText("Loading artifact")).toBeNull();
     expect(screen.getByTestId("sandbox-frame-mock")).toBeTruthy();
+  });
+
+  it("keeps the reserved card height through loading, crash, reload and deletion", () => {
+    const client = makeArtifactReadClient(neverRespond);
+    const { rerender } = renderRow(scopeWithClient(client), STAMP);
+    const card = screen.getByTestId("artifact-row");
+    const reservedSize = card.style.height;
+    expect(reservedSize).not.toBe("");
+
+    storeMocks.current = {
+      artifacts: { byId: { [ARTIFACT_ID]: PROJECTION }, allIds: [ARTIFACT_ID] },
+      deletedArtifacts: EMPTY_DELETED,
+    };
+    rerenderRow(rerender, scopeWithClient(client), STAMP);
+    expect(screen.getByTestId("artifact-row")).toBe(card);
+    expect(screen.getByTestId("sandbox-frame-mock")).toBeTruthy();
+    expect(card.style.height).toBe(reservedSize);
+
+    act(() => latestArtifactFrame().onStatus("crashed"));
+    expect(screen.getByText("This artifact stopped responding.")).toBeTruthy();
+    expect(screen.getByTestId("artifact-row")).toBe(card);
+    expect(card.style.height).toBe(reservedSize);
+    fireEvent.click(screen.getByRole("button", { name: "Reload" }));
+    expect(screen.getByTestId("sandbox-frame-mock")).toBeTruthy();
+    expect(card.style.height).toBe(reservedSize);
+
+    storeMocks.current = {
+      artifacts: EMPTY_ARTIFACTS,
+      deletedArtifacts: {
+        byId: {
+          [ARTIFACT_ID]: {
+            id: ARTIFACT_ID,
+            kind: "html",
+            title: "My Artifact",
+            deletedAt: "2026-01-01T00:00:00Z",
+            status: null,
+          },
+        },
+        allIds: [ARTIFACT_ID],
+      },
+    };
+    rerenderRow(rerender, scopeWithClient(client), STAMP);
+    expect(screen.getByText("This artifact was deleted.")).toBeTruthy();
+    expect(screen.getByTestId("artifact-row")).toBe(card);
+    expect(card.style.height).toBe(reservedSize);
   });
 
   it("renders the deleted placeholder once the tombstone is confirmed", () => {
@@ -1669,6 +1715,67 @@ describe("<ArtifactRow />", () => {
     });
   });
 
+  function renderLongPage(): HTMLElement {
+    storeMocks.current = {
+      artifacts: {
+        byId: { [ARTIFACT_ID]: PROJECTION_WITH_HEAD },
+        allIds: [ARTIFACT_ID],
+      },
+      deletedArtifacts: EMPTY_DELETED,
+    };
+    historyMocks.page = historyOf([V3, V2, V1]);
+    const { container } = render(
+      taskTree(
+        "tab-1",
+        scopeWithClient(makeArtifactReadClient(neverRespond)),
+        STAMP,
+      ),
+    );
+    act(() => {
+      latestArtifactFrame().onSize({
+        width: null,
+        height: 2_000,
+        overflows: true,
+      });
+    });
+    return container;
+  }
+
+  describe("on desktop", () => {
+    it("raises the same page instance when the reader presses a cut page", () => {
+      const container = renderLongPage();
+      const frame = screen.getByTestId("sandbox-frame-mock");
+      const cover = container.querySelector("button[aria-hidden]");
+      if (cover === null) throw new Error("the long page has no cover");
+
+      fireEvent.pointerDown(cover);
+      fireEvent.click(cover);
+
+      expect(screen.getByRole("dialog", { name: "My Artifact" })).toBeTruthy();
+      expect(screen.getByTestId("sandbox-frame-mock")).toBe(frame);
+      expect(sandboxFrameMocks.mounts).toBe(1);
+      expect(expandMocks.openTile).not.toHaveBeenCalled();
+    });
+
+    it("keeps a cut-page press blocked when expansion is refused", () => {
+      const container = renderLongPage();
+      const cover = container.querySelector("button[aria-hidden]");
+      if (cover === null) throw new Error("the long page has no cover");
+      const release = holdFullscreenBlocker();
+      try {
+        fireEvent.pointerDown(cover);
+        fireEvent.click(cover);
+
+        expect(
+          screen.queryByRole("dialog", { name: "My Artifact" }),
+        ).toBeNull();
+        expect(expandMocks.openTile).not.toHaveBeenCalled();
+      } finally {
+        release();
+      }
+    });
+  });
+
   describe("on a phone", () => {
     beforeEach(() => setPhoneLayoutOnly(true));
     afterEach(() => setPhoneLayoutOnly(false));
@@ -1709,26 +1816,6 @@ describe("<ArtifactRow />", () => {
     /** The press target laid over a page the preview cuts short. */
     function pageCover(container: HTMLElement): HTMLButtonElement | null {
       return container.querySelector("button[aria-hidden]");
-    }
-
-    function renderLongPage(): HTMLElement {
-      storeMocks.current = {
-        artifacts: {
-          byId: { [ARTIFACT_ID]: PROJECTION_WITH_HEAD },
-          allIds: [ARTIFACT_ID],
-        },
-        deletedArtifacts: EMPTY_DELETED,
-      };
-      historyMocks.page = historyOf([V3, V2, V1]);
-      const { container } = render(
-        taskTree(
-          "tab-1",
-          scopeWithClient(makeArtifactReadClient(neverRespond)),
-          STAMP,
-        ),
-      );
-      act(() => latestArtifactFrame().onSize({ width: null, height: 2_000 }));
-      return container;
     }
 
     it("opens the same older version from a press on a cut page as from Open", () => {

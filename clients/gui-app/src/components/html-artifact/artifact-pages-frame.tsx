@@ -1,5 +1,5 @@
 import { ChatStickyOffsetContext } from "@/components/chat/chat-sticky-offset-context";
-import { useArtifactExpanded } from "@/components/artifacts/artifact-expanded-context";
+import { useArtifactExpansion } from "@/components/artifacts/artifact-expanded-context";
 import { useTabBodySelected } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { TileFindBarPlace } from "@/components/epic-canvas/tile-find/tile-find-bar-place";
 import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
@@ -191,11 +191,9 @@ function useHtmlScrollRestore(options: {
 function useCutPageAtTop(options: {
   readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
   readonly scrollRef: RefObject<PageScroll | null>;
-  readonly onCutPress: (() => void) | undefined;
+  readonly cut: boolean;
 }): void {
-  const { bridgeRef, scrollRef, onCutPress } = options;
-  const expanded = useArtifactExpanded();
-  const cut = onCutPress !== undefined && !expanded;
+  const { bridgeRef, scrollRef, cut } = options;
   useEffect(() => {
     if (!cut) return;
     scrollRef.current = null;
@@ -586,6 +584,61 @@ function commentPageOnShow(
     : { commentPage: null, uncommentable: true };
 }
 
+export interface ArtifactPagePreview {
+  /** The phone's Open action, unavailable while the index is disconnected. */
+  readonly open: (() => void) | null;
+}
+
+/** The iframe fills the room left by the caption and toolbar. Only its
+ * document can tell us how much room the content would take. */
+function usePageDisplay(
+  preview: ArtifactPagePreview | undefined,
+  standingIn: boolean,
+) {
+  const expansion = useArtifactExpansion();
+  const expanded = expansion?.expanded === true;
+  const inline = preview !== undefined && !expanded;
+  const phone = useIsMobileViewport();
+  const press = phone ? preview?.open : expansion?.expand;
+  const room = useRef<HTMLDivElement>(null);
+  const [fit, setFit] = useState<"whole" | "cut" | HTMLIFrameElement>("whole");
+  useLayoutEffect(() => {
+    if (!inline || typeof fit === "string") return;
+    // Moving directly between iframes gives the parent no focus event.
+    // Only an overflowing page that has the keyboard needs this check.
+    let pending: number;
+    const check = (): void => {
+      if (fit.ownerDocument.activeElement === fit)
+        pending = requestAnimationFrame(check);
+      else setFit("cut");
+    };
+    pending = requestAnimationFrame(check);
+    return () => cancelAnimationFrame(pending);
+  }, [inline, fit]);
+  return {
+    room,
+    expanded,
+    fills: !inline,
+    cut: inline && !standingIn && fit === "cut",
+    onPress: press ?? null,
+    onSize: (size: SandboxSize) => {
+      if (!preview || size.overflows === undefined) return;
+      const well = room.current;
+      const active = well?.ownerDocument.activeElement;
+      // Growing a form must not take the keyboard away from its current field.
+      if (!size.overflows) setFit("whole");
+      else if (
+        inline &&
+        active instanceof HTMLIFrameElement &&
+        well?.contains(active)
+      )
+        setFit(active);
+      else setFit("cut");
+    },
+    reset: () => setFit("whole"),
+  };
+}
+
 const CUT_PAGE_FADE =
   "[&>iframe]:[-webkit-mask-image:linear-gradient(to_bottom,black_65%,transparent)] [&>iframe]:[mask-image:linear-gradient(to_bottom,black_65%,transparent)]";
 
@@ -596,13 +649,11 @@ const CUT_PAGE_FADE =
  * a stand-in has its own button.
  */
 function CutPage(props: {
-  /** `undefined` for a page shown whole. */
-  readonly onPress: (() => void) | undefined;
-  readonly standIn: boolean;
+  readonly cut: boolean;
+  readonly onPress: (() => void) | null;
   readonly children: ReactNode;
 }) {
-  const expanded = useArtifactExpanded();
-  const cut = props.onPress !== undefined && !expanded && !props.standIn;
+  const { cut } = props;
   // A short swipe on the chat's scroll bar makes iOS click the nearest button,
   // which is this one, so a click counts only after a press that began here.
   const pressBeganHere = useRef(false);
@@ -616,10 +667,10 @@ function CutPage(props: {
       <div inert={cut} className={cn("contents", cut && CUT_PAGE_FADE)}>
         {props.children}
       </div>
-      {cut ? (
+      {cut && props.onPress !== null ? (
         <button
           type="button"
-          // Beside the card's own Open, which says the same by name.
+          // The toolbar offers the same action by name.
           aria-hidden
           tabIndex={-1}
           onPointerDown={() => {
@@ -645,11 +696,7 @@ interface ArtifactPagesFrameProps {
   readonly ref?: Ref<ArtifactPagesNavigator>;
   readonly source: Extract<SandboxSource, { kind: "artifact" }>;
   readonly title: string;
-  readonly className: string;
-  /** The page's height in px, or `null` to fill what the row leaves. */
-  readonly height: number | null;
-  /** Given where `height` cuts a longer page; see `CutPage`. */
-  readonly onCutPress?: () => void;
+  readonly preview?: ArtifactPagePreview;
   /**
    * Whether a press on the page picks an element to comment on instead of
    * acting on the page. The page stays loaded either way - this is a mode the
@@ -663,8 +710,6 @@ interface ArtifactPagesFrameProps {
    * pages, and `null` while a page loads, fails or is not one of them.
    */
   readonly onCommentPage: ((page: ProvenPage | null) => void) | null;
-  readonly onPageWaiting?: () => void;
-  readonly onSize: (size: SandboxSize) => void;
   readonly onStatus: (status: SandboxStatus) => void;
   readonly onBridge: ((bridge: SandboxBridgeHost | null) => void) | null;
   readonly onTextSelection:
@@ -713,10 +758,8 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   const {
     source,
     title,
-    className,
-    height,
+    preview,
     commenting,
-    onSize,
     onStatus,
     onBridge,
     onTextSelection,
@@ -725,7 +768,6 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     sourceEquivalent,
     ref,
   } = props;
-  const expanded = useArtifactExpanded();
   // A link out of the artifact opens its target in a tile, through whatever
   // the surface around this frame provides (`HtmlArtifactLinks`).
   const openArtifactLink = useHtmlArtifactLinkOpener();
@@ -827,11 +869,10 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     </>,
     goHome,
   );
-  // An expanded surface fills its panel whatever sizing the inline row asked
-  // for - the same substitution the detached copy used to make for itself by
-  // passing `height={null}` and `h-full w-full`. It carries the zoom controls
-  // and keeps the controls on show for the same reason it did.
-  const fills = height === null || expanded;
+  const { fills, cut, expanded, room, onPress, onSize, reset } = usePageDisplay(
+    preview,
+    standIn !== null,
+  );
   const { commentPage, uncommentable } = commentPageOnShow(
     current,
     provenPage,
@@ -875,7 +916,7 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     ready,
     scrollRef,
   });
-  useCutPageAtTop({ bridgeRef, scrollRef, onCutPress: props.onCutPress });
+  useCutPageAtTop({ bridgeRef, scrollRef, cut });
   // After the restore: a hit to bring into view has the last word on where
   // the page stands.
   useSearchedPage({ bridgeRef, provenPage, ready });
@@ -885,13 +926,13 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
     onNavigate: (path) => {
       // By a link in the page: the other ways ask for the page first.
       if (path !== currentPath) countTurn();
+      reset();
       scrollRestore.onNavigate(path);
       setProvenPage({ path });
       setHistory((previous) => ({ ...pageAt(previous, path), status: "page" }));
     },
     onPageWaiting: (path) => {
       if (path !== currentPath) countTurn();
-      props.onPageWaiting?.();
       setProvenPage(null);
       const listed = resolveManifestPath(source.manifest, path) !== null;
       setHistory((previous) => ({
@@ -923,7 +964,12 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
   const pageInsetTop = useControlsInset(controlsElement, fills, coarsePointer);
   const { pageName, onHtmlTitle } = usePageName(provenPage, current, title);
   return (
-    <div className={cn("relative flex w-full flex-col", fills && "h-full")}>
+    <div
+      className={cn(
+        "relative flex min-h-0 w-full flex-col",
+        fills ? "h-full" : "flex-1",
+      )}
+    >
       <PageControls
         onElement={setControlsElement}
         controlSize={controlSize}
@@ -942,8 +988,8 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
         versionItem={props.versionItem}
         menuItems={props.menuItems}
       />
-      <div className={cn("relative w-full", pageRoom(fills, standIn !== null))}>
-        <CutPage onPress={props.onCutPress} standIn={standIn !== null}>
+      <div ref={room} className="relative min-h-0 w-full flex-1">
+        <CutPage cut={cut} onPress={onPress}>
           <SandboxFrame
             key={current.frame}
             pageInsetTop={pageInsetTop}
@@ -955,8 +1001,8 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
             appCsp={null}
             permissions={NO_PERMISSIONS}
             appRequests={null}
-            className={expanded ? "h-full w-full" : className}
-            height={fills ? null : height}
+            className="h-full w-full"
+            height={null}
             onSize={onSize}
             onStatus={(status) => {
               setReady(status === "ready");
@@ -964,7 +1010,6 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
               onStatus(status);
             }}
             onDocumentRead={(read) => {
-              if (read === "failing") props.onPageWaiting?.();
               setHistory((previous) =>
                 previous.status === read
                   ? previous
@@ -975,7 +1020,10 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
             displayMode={expanded ? "fullscreen" : "inline"}
             onBridge={(bridge) => {
               bridgeRef.current = bridge;
-              if (bridge === null) setReady(false);
+              if (bridge === null) {
+                reset();
+                setReady(false);
+              }
               onBridge?.(bridge);
             }}
             onHtmlZoom={(next) => {
@@ -1006,16 +1054,6 @@ export function ArtifactPagesFrame(props: ArtifactPagesFrameProps) {
       </div>
     </div>
   );
-}
-
-/**
- * The least room for what is on show. A stand-in takes all that a phone's card
- * keeps for its page (`--room-kept`), clear of the control in its corner. The
- * page itself doesn't: one as tall as its frame would then measure that room.
- */
-function pageRoom(fills: boolean, standingIn: boolean): string | null {
-  if (fills) return "min-h-0 flex-1";
-  return standingIn ? "min-h-(--room-kept)" : null;
 }
 
 /**

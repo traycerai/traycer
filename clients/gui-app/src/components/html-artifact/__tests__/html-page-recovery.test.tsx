@@ -101,11 +101,8 @@ function Report({
   return (
     <RunnerHostContext value={host}>
       <ArtifactPagesFrame
-        className="w-full"
-        height={null}
         commenting={false}
         onCommentPage={null}
-        onSize={vi.fn()}
         onStatus={status}
         onBridge={null}
         onTextSelection={null}
@@ -534,6 +531,7 @@ it.each(["slow picture", "hung script", "stalled picture"])(
     const dom = new JSDOM('<!doctype html><img src="large.png">', {
       url: frame.src,
       runScripts: "outside-only",
+      pretendToBeVisual: true,
       virtualConsole: new VirtualConsole(),
     });
     try {

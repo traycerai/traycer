@@ -117,6 +117,8 @@ export interface SandboxHostContext {
 export type SandboxStatus = "loading" | "ready" | "crashed" | "disposed";
 
 export interface SandboxSize {
+  /** Whether the artifact can scroll vertically at the current zoom. */
+  readonly overflows?: boolean;
   readonly width: number | null;
   readonly height: number | null;
 }
@@ -575,7 +577,8 @@ export class SandboxBridgeHost {
   private linkDeclinedAt: number | null = null;
   /** This frame's claim on {@link linkConfirmOwner}. */
   private readonly linkConfirmKey = {};
-  private loadDeadline = Date.now() + MAX_DOCUMENT_LOAD_MS;
+  private loadDeadline = 0;
+  private loadPausedAt: number | null = null;
   private loadWatchdog: number | null = null;
   private waitingOffScreen = false;
   private connectionAway = false;
@@ -1086,6 +1089,12 @@ export class SandboxBridgeHost {
     this.options = options;
     this.hostContext = options.hostContext;
     if (options.document.kind === "served") this.phase = "delivered";
+    this.startLoadWatchdog();
+  }
+
+  private startLoadWatchdog(): void {
+    this.loadPausedAt = null;
+    this.loadDeadline = Date.now() + MAX_DOCUMENT_LOAD_MS;
     this.armLoadWatchdog();
   }
 
@@ -1095,7 +1104,16 @@ export class SandboxBridgeHost {
    */
   private armLoadWatchdog(): void {
     this.clearTimer(this.loadWatchdog);
-    if (this.waitingOffScreen || this.connectionAway) return;
+    const now = Date.now();
+    if (this.waitingOffScreen || this.connectionAway) {
+      // One pause spans both blockers, even if the page keeps signalling.
+      this.loadPausedAt ??= now;
+      return;
+    }
+    if (this.loadPausedAt !== null) {
+      this.loadDeadline += now - this.loadPausedAt;
+      this.loadPausedAt = null;
+    }
     const timer = window.setTimeout(
       () => {
         this.timers.delete(timer);
@@ -1103,7 +1121,7 @@ export class SandboxBridgeHost {
         this.markCrashed();
       },
       this.options.document.kind === "served"
-        ? Math.min(LOAD_TIMEOUT_MS, this.loadDeadline - Date.now())
+        ? Math.min(LOAD_TIMEOUT_MS, this.loadDeadline - now)
         : LOAD_TIMEOUT_MS,
     );
     this.loadWatchdog = timer;
@@ -1129,7 +1147,6 @@ export class SandboxBridgeHost {
    * for it.
    */
   private beginPage(): void {
-    this.loadDeadline = Date.now() + MAX_DOCUMENT_LOAD_MS;
     this.documents += 1;
     this.phase = "delivered";
     this.cancelArtifactLinkReads();
@@ -1150,7 +1167,7 @@ export class SandboxBridgeHost {
       settle(null);
     }
     this.canvasResponses.clear();
-    this.armLoadWatchdog();
+    this.startLoadWatchdog();
     this.options.events.onStatus("loading");
   }
 
@@ -1283,21 +1300,21 @@ export class SandboxBridgeHost {
    * screen.
    */
   setWaitingOffScreen(waiting: boolean): void {
+    if (waiting === this.waitingOffScreen) return;
     this.waitingOffScreen = waiting;
-    if (waiting) this.clearTimer(this.loadWatchdog);
-    else if (this.status === "ready") this.checkHealth();
+    if (this.status === "loading") this.armLoadWatchdog();
+    else if (!waiting && this.status === "ready") this.checkHealth();
   }
 
   /**
    * A page can't get its files while the connection to their computer is away,
-   * so that time doesn't count against its load. The time starts over once the
-   * connection is back, since a file may have to be asked for again.
+   * so that time doesn't count against its load. A new check on return can
+   * use only the time left for this document.
    */
   setConnectionAway(away: boolean): void {
     if (away === this.connectionAway) return;
     this.connectionAway = away;
-    if (away) this.clearTimer(this.loadWatchdog);
-    else if (this.status === "loading") this.armLoadWatchdog();
+    if (this.status === "loading") this.armLoadWatchdog();
   }
 
   /**
@@ -1629,6 +1646,8 @@ export class SandboxBridgeHost {
       this.options.events.onSize({
         width: finiteSize(params.width),
         height: finiteSize(params.height),
+        overflows:
+          typeof params.overflows === "boolean" ? params.overflows : undefined,
       });
     }
   }
