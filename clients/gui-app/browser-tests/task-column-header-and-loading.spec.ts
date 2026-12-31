@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { expectBotsMenuLayout } from "./support/bots-menu.ts";
 import { fixture, nextFrames } from "./support/fixtures.ts";
 import {
   TASK_COLUMN_USE,
@@ -879,13 +880,7 @@ for (const width of [1280, 390]) {
           rootFontSize * 0.5,
           1,
         );
-        await more.click();
-        await expect(
-          page.getByRole("menuitem", { name: "Workers in 3D" }),
-        ).toBeVisible();
-        await expect(
-          page.getByRole("menuitem", { name: "Office" }),
-        ).toBeVisible();
+        await expectBotsMenuLayout(page, "click");
       },
     );
   }

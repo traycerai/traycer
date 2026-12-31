@@ -86,6 +86,7 @@ export function BotsMore(props: {
         </DropdownMenuTrigger>
       </TooltipWrapper>
       <DropdownMenuContent
+        className="w-max"
         side={rail ? placement.side : "bottom"}
         align={rail ? placement.align : "start"}
         avoidCollisions={!rail || placement.avoidCollisions}

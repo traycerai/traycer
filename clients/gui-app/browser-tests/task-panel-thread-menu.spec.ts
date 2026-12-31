@@ -11,6 +11,7 @@ import {
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
 import type { TileSnapshot } from "./support/task-panel-probe-globals";
+import { expectBotsMenuLayout } from "./support/bots-menu.ts";
 
 // A thread's own menu in the Bots panel: Rename, Archive, Share with task and
 // Delete, from a right-click and from the row's "..." at the desktop width
@@ -444,6 +445,19 @@ test.describe("phone drawer, 390 wide", () => {
           id: choice.id,
         }),
       ).toEqual(first);
+    });
+  }
+
+  for (const rootSize of [15, 16]) {
+    test(`keeps every Bots menu row one line in the phone drawer at ${rootSize}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: 320, height: 844 });
+      await openPanel(page, "&view=bots", true);
+      await page.evaluate((size) => {
+        document.documentElement.style.fontSize = `${String(size)}px`;
+      }, rootSize);
+      await expectBotsMenuLayout(page, "tap");
     });
   }
 });
