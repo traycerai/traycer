@@ -140,7 +140,27 @@ export const useChatDrafts = create<ReadonlyMap<string, ChatDraft>>(
   () => new Map(),
 );
 
+// A frozen request can survive several definite refusals. Only carry that
+// proof to its next attempt in this window. A missing reply breaks the chain.
+const refusedAttempts = new Map<string, string>();
+
+export function knownUnsentDraft(draft: ChatDraft): boolean {
+  return (
+    draft.submission === null || refusedAttempts.get(draft.id) === draft.token
+  );
+}
+
+export function noteDraftRefusal(draft: ChatDraft): void {
+  if (
+    draft.token &&
+    useChatDrafts.getState().get(draft.id)?.token === draft.token
+  )
+    refusedAttempts.set(draft.id, draft.token);
+}
+
 function publish(id: string, draft: ChatDraft | undefined): void {
+  if (!draft || draft.token !== refusedAttempts.get(id))
+    refusedAttempts.delete(id);
   if (
     draft === undefined ||
     boundAccountPreferences()?.accountId === draft.userId

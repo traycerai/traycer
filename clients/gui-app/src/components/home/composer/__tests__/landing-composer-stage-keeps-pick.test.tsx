@@ -140,16 +140,6 @@ vi.mock(
     }),
   }),
 );
-vi.mock(
-  "@/components/settings/hosts/tabs/host-provider-standing",
-  async (importOriginal) => ({
-    ...(await importOriginal<object>()),
-    useHostProviderExistingAuth: () => ({
-      fetchingFor: () => false,
-      hasExistingAuth: () => false,
-    }),
-  }),
-);
 
 async function keepsAccountPick(
   shell: "phone" | "desktop",

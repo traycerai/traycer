@@ -1,3 +1,4 @@
+import { ThemeProvider } from "@/providers/theme-provider";
 /**
  * The mounted-tile rig of the `chat-draft-tile*.test.tsx` suites: a real host
  * runtime, draft store, task store and canvas around `ChatDraftTile`, with the
@@ -278,6 +279,7 @@ export function claudeCatalog(
 }
 
 export interface DraftTileSetup {
+  readonly windowServices?: React.ReactNode;
   /** `null` mounts a "New bot" draft. */
   readonly thread: CreateChatThread | null;
   /** Computers beside `HOST`, which serves the task. */
@@ -463,6 +465,9 @@ async function mountWithClient(
       useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
         {},
     );
+    const tile = (
+      <CanvasDraftTile epicId={EPIC} tabId={tabId} instanceId={instanceId} />
+    );
     render(
       <QueryClientProvider client={queryClient}>
         <RunnerHostContext.Provider value={runnerHost}>
@@ -471,11 +476,14 @@ async function mountWithClient(
               <EpicSessionHostClientContext.Provider
                 value={epicSessionHostClient}
               >
-                <CanvasDraftTile
-                  epicId={EPIC}
-                  tabId={tabId}
-                  instanceId={instanceId}
-                />
+                {setup.windowServices ? (
+                  <ThemeProvider>
+                    {setup.windowServices}
+                    {tile}
+                  </ThemeProvider>
+                ) : (
+                  tile
+                )}
               </EpicSessionHostClientContext.Provider>
             </EpicSessionContext>
           </HostRuntimeContext.Provider>

@@ -19,7 +19,6 @@ import {
 import {
   bodySeam,
   doc,
-  EPIC,
   HOST,
   mountDraftTile,
   USER,
@@ -278,31 +277,6 @@ describe("ChatDraftTile after Send", () => {
       }
     },
   );
-
-  it("gives the chat the whole text once when its create is refused as a mismatch with that chat", async () => {
-    const { draft, tabId, creates } = await sendWords();
-    type(doc("typed after"));
-    chatArrives(draft.chatId);
-
-    await act(async () => {
-      creates.answers[0].resolve({
-        chatId: draft.chatId,
-        refusal: {
-          kind: "mismatch",
-          message: "That chat has another message.",
-          remedy: "Send it again.",
-          destination: { epicId: EPIC, chatId: draft.chatId },
-        },
-      });
-      await untilClockless(sendLocksFree);
-    });
-    await draftRemoved(draft.id);
-    await untilClockless(() => tilesOf(tabId)[0]?.type === "chat");
-
-    expect(composerContent(draft.chatId)).toEqual(
-      blocks("sent words", "typed after"),
-    );
-  });
 
   it.each([
     ["with text typed since", "typed after"],

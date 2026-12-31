@@ -40,7 +40,10 @@ import {
 // never interact with the folder picker before Send.
 vi.mock(
   "@/components/home/host-workspace-selector/host-workspace-selector",
-  () => ({ ActiveHostWorkspaceControls: () => null }),
+  () => ({
+    ActiveHostWorkspaceControls: () => null,
+    HostWorkspaceSelector: () => null,
+  }),
 );
 
 const toasts = vi.hoisted(() => ({ error: vi.fn() }));
@@ -59,6 +62,7 @@ export function heldCreates(): {
 } {
   const requests: CreateChatRequestV18[] = [];
   const answers = [
+    Promise.withResolvers<CreateChatResponseV18>(),
     Promise.withResolvers<CreateChatResponseV18>(),
     Promise.withResolvers<CreateChatResponseV18>(),
   ];
