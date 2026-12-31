@@ -77,7 +77,9 @@ export function useTaskBotsSearch(input: {
   const chats = useOpenTaskChatRows();
   const census = useOpenTaskCensus();
   const workerOrder = use(WorkerStatusContext)?.order ?? null;
-  const workers = workerOrder?.index ?? null;
+  const workers = workerOrder === null ? null : workerOrder.index;
+  // With workers enabled an activity change can reveal an archived title.
+  const includeArchivedTitles = workers !== null || showArchived;
   const cloudChats = use(TaskSearchCloudChatsContext);
   const teammates = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
@@ -93,6 +95,7 @@ export function useTaskBotsSearch(input: {
         cloudChats,
         threadsOfOwnBots,
         workers,
+        includeArchivedTitles,
         viewer,
         epicId,
         sessionHostId,
@@ -105,6 +108,7 @@ export function useTaskBotsSearch(input: {
       cloudChats,
       threadsOfOwnBots,
       workers,
+      includeArchivedTitles,
       viewer,
       epicId,
       sessionHostId,

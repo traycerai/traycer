@@ -5,6 +5,7 @@ import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import { EMPTY_EPIC_AGENT_ACTIVITY } from "@/lib/agent-activity";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
+import * as chatSearchFuzzy from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
 import {
   summarizeTaskBots,
   type TaskBotSummary,
@@ -214,13 +215,29 @@ function setupWithCloud(
       ownWords: ChatSearchMessageMatch[];
       showWorkers?: boolean;
     },
-  ) =>
-    taskSearchResults(
+  ) => {
+    const workers =
+      options.showWorkers === true ? workerIndexForTest(chats, [], null) : null;
+    const workerOrder =
+      workers === null
+        ? null
+        : orderWorkers(
+            workers,
+            {
+              failures: new Map(),
+              needs: new Map(),
+              activity: EMPTY_EPIC_AGENT_ACTIVITY,
+            },
+            null,
+          );
+    return taskSearchResults(
       taskSearchIndex({
         cloudChats,
         epicId: EPIC_ID,
         viewer: "user-1",
         sessionHostId: HOST,
+        includeArchivedTitles:
+          options.showWorkers === true || options.showArchived,
         chats,
         census: censusOf({
           chatIds: chats.map((chat) => chat.id),
@@ -229,14 +246,12 @@ function setupWithCloud(
         bots,
         teammates,
         threadsOfOwnBots: threadsOfOwnBots ?? new Map(),
-        workers: options.showWorkers
-          ? workerIndexForTest(chats, [], null)
-          : null,
+        workers,
       }),
       {
         query,
         showArchived: options.showArchived,
-        workerOrder: null,
+        workerOrder,
         ownWords: options.ownWords.map((match) => ({
           match,
           hostId: HOST,
@@ -244,9 +259,32 @@ function setupWithCloud(
         })),
       },
     );
+  };
 }
 
 describe("taskSearchResults", () => {
+  it("keeps hidden archived titles out of the Fuse input", () => {
+    const matcher = vi.spyOn(chatSearchFuzzy, "chatSearchMatcher");
+    const search = setup(
+      [
+        bot("live", { title: "Visible helper" }),
+        bot("archived", { title: "Hidden helper", archivedAt: 9 }),
+      ],
+      [],
+      null,
+    );
+
+    try {
+      search("visible", titlesOnly(false));
+
+      expect(matcher).toHaveBeenCalledWith([
+        { id: "live", title: "Visible helper" },
+      ]);
+    } finally {
+      matcher.mockRestore();
+    }
+  });
+
   it("finds workers by title only while Show workers is on", () => {
     const chats = [
       bot("bot", { title: "Build helper" }),
@@ -270,7 +308,7 @@ describe("taskSearchResults", () => {
     if (threadSubject.kind !== "thread")
       throw new Error("expected thread subject");
     expect(threadSubject.chat.id).toBe("thread");
-    expect(threadSubject.bot.id).toBe("bot");
+    expect(threadSubject.bot?.id).toBe("bot");
 
     expect(search("runner", titlesOnly(false))).toEqual({
       missing: new Set(),
@@ -301,7 +339,7 @@ describe("taskSearchResults", () => {
     ).toEqual(["fresh"]);
   });
 
-  it("finds a failed title below an archived starter independently of its closed list page", () => {
+  it("finds a failed worker title below an archived starter", () => {
     const chats = [
       bot("bot", { title: "Quartz helper" }),
       chat("archived-starter", {
@@ -342,6 +380,7 @@ describe("taskSearchResults", () => {
       epicId: EPIC_ID,
       viewer: "user-1",
       sessionHostId: HOST,
+      includeArchivedTitles: true,
       chats,
       census,
       bots,
@@ -605,6 +644,7 @@ describe("taskSearchResults", () => {
       epicId: EPIC_ID,
       viewer: "user-1",
       sessionHostId: HOST,
+      includeArchivedTitles: true,
       chats,
       census: censusOf({
         chatIds: chats.map((chat) => chat.id),
@@ -682,7 +722,7 @@ describe("taskSearchResults", () => {
     if (emptyThreadMessage.subject.kind !== "thread") {
       throw new Error("expected the empty-title thread message hit");
     }
-    expect(emptyThreadMessage.subject.bot.id).toBe("bot");
+    expect(emptyThreadMessage.subject.bot?.id).toBe("bot");
     expect(emptyThreadMessage.message?.match.chatId).toBe("empty");
 
     expect(search("archived", titlesOnly(false)).inBots).toEqual([]);
@@ -942,6 +982,7 @@ describe("taskSearchResults", () => {
       epicId: EPIC_ID,
       viewer: "user-1",
       sessionHostId: HOST,
+      includeArchivedTitles: false,
       chats,
       census: censusOf({
         chatIds: chats.map((chat) => chat.id),

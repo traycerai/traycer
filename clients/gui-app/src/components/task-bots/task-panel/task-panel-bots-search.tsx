@@ -1024,11 +1024,12 @@ function SearchResultRow(props: RowProps): ReactNode {
   switch (subject.kind) {
     case "bot":
     case "agent":
+    case "thread":
+      if (subject.kind === "thread" && subject.bot !== null)
+        return <ThreadResultRow {...props} subject={subject} />;
       return (
         <OwnResultRow {...props} subject={subject} title={titleOf(subject)} />
       );
-    case "thread":
-      return <ThreadResultRow {...props} subject={subject} />;
     case "teammate-bot":
     case "teammate-thread":
       return <TeammateResultRow {...props} subject={subject} />;
@@ -1152,7 +1153,10 @@ function ownLead(
   powers: ChatPowers,
   epicId: string,
 ): ReactNode {
-  if (subject.kind === "bot") {
+  if (
+    subject.kind === "bot" &&
+    (powers === "full" || subject.chat.archivedAt === null)
+  ) {
     return (
       <BotMascot
         chatId={subject.chat.id}
@@ -1195,6 +1199,7 @@ function ownKindLine(
     case "bot":
       return null;
     case "thread":
+      if (subject.bot === null) return null;
       return `Thread · ${displayTitle(subject.bot.title, "bot")}`;
     case "agent":
       return `${nestedKindLabel(subject.chat)} · ${displayTitle(subject.bot.title, "bot")}`;
@@ -1211,6 +1216,7 @@ function ownKindLabel(
     case "bot":
       return "Bot";
     case "thread":
+      if (subject.bot === null) return "Thread";
       return `Thread of ${displayTitle(subject.bot.title, "bot")}`;
     case "agent":
       return `${nestedKindLabel(subject.chat)} of ${displayTitle(subject.bot.title, "bot")}`;

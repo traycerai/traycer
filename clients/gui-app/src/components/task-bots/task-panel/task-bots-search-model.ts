@@ -31,7 +31,8 @@ export type TaskSearchSubject =
   | {
       readonly kind: "thread";
       readonly chat: TaskChatRow;
-      readonly bot: TaskChatRow;
+      /** Archived titles stand alone, even when the bot is absent. */
+      readonly bot: TaskChatRow | null;
     }
   /** Started under `bot` or under one of its threads, at any depth. */
   | {
@@ -178,6 +179,7 @@ interface SearchIndexInput {
   readonly teammates: ReadonlyArray<TeammateTaskBot>;
   readonly threadsOfOwnBots: ThreadsOfOwnBots;
   readonly workers: WorkerIndex | null;
+  readonly includeArchivedTitles: boolean;
 }
 
 interface TitleVisibility {
@@ -188,7 +190,7 @@ interface TitleVisibility {
 function searchTitles(input: SearchIndexInput) {
   const { workers } = input;
   const subjects = taskSearchSubjects(input, workers);
-  return { subjects, ...titleCandidates(input, subjects, workers) };
+  return { subjects, ...titleCandidates(input, subjects) };
 }
 
 export function taskSearchIndex(input: SearchIndexInput): TaskSearchIndex {
@@ -348,7 +350,11 @@ export function taskSearchResults(
   }
   const found = results.filter((result) => isSearchable(result.subject));
   const inOther = (result: TaskSearchResult) =>
-    result.subject.kind === "other" || index.unlisted.has(result.key);
+    result.subject.kind === "other" ||
+    index.unlisted.has(result.key) ||
+    ((result.subject.kind === "bot" || result.subject.kind === "thread") &&
+      result.subject.chat.archivedAt !== null &&
+      !input.workerOrder?.keptRoots.has(result.key));
   return {
     missing,
     inBots: found.filter((result) => !inOther(result)),
@@ -404,18 +410,26 @@ function archivedTitle(chat: TaskChatRow, workers: WorkerIndex | null) {
   return chat.archivedAt !== null || worker?.archived;
 }
 
+/** Archived titles open from the same records as the list. Message-only
+ * matches still use their source even when the archive is hidden. */
+function titleSubject(
+  chat: TaskChatRow,
+  subject: TaskSearchSubject,
+): TaskSearchSubject {
+  if (chat.archivedAt === null || subject.kind !== "other") return subject;
+  if (subject.titleKind === "bot") return { kind: "bot", chat };
+  if (subject.titleKind === "thread")
+    return { kind: "thread", chat, bot: null };
+  return subject;
+}
+
 /**
  * The rows the title search reads, by the key their result takes: the
  * person's own chats the panel lists, and their teammates' bots and threads.
  */
 function titleCandidates(
-  input: {
-    readonly chats: ReadonlyArray<TaskChatRow>;
-    readonly teammates: ReadonlyArray<TeammateTaskBot>;
-    readonly threadsOfOwnBots: ThreadsOfOwnBots;
-  },
+  input: SearchIndexInput,
   subjects: ReadonlyMap<string, TaskSearchSubject>,
-  workers: WorkerIndex | null,
 ) {
   const archived = new Set<string>();
   const candidates = new Map<string, TaskSearchSubject>();
@@ -427,8 +441,11 @@ function titleCandidates(
       (subject.kind === "thread" && !threadWritten(chat))
     )
       continue;
-    if (archivedTitle(chat, workers)) archived.add(chat.id);
-    candidates.set(chat.id, subject);
+    if (archivedTitle(chat, input.workers)) {
+      if (!input.includeArchivedTitles) continue;
+      archived.add(chat.id);
+    }
+    candidates.set(chat.id, titleSubject(chat, subject));
   }
   const recorded = new Map(input.chats.map((chat) => [chat.id, chat]));
   for (const bot of input.teammates) {
