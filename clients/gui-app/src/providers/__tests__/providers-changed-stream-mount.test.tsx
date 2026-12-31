@@ -86,7 +86,10 @@ vi.mock("@/lib/host/stream-runtime-context", () => ({
   useStreamHostId: () => providersMountStreamState.hostId,
 }));
 
-vi.mock("@/hooks/providers/use-providers-changed-host", () => ({
+vi.mock("@/hooks/providers/use-providers-changed-host", async (original) => ({
+  ...(await original<
+    typeof import("@/hooks/providers/use-providers-changed-host")
+  >()),
   useProvidersChangedHost: () => undefined,
   useProvidersChangedHostIds: () => ["host-A"],
 }));

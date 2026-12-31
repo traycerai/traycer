@@ -1,3 +1,4 @@
+import { useSetupProviders } from "./use-setup-providers";
 import { usePendingTaskStatus } from "@/hooks/host/use-pending-task-status";
 import { useSendInterest } from "@/hooks/host/use-send-interest";
 import { withListTrigger } from "@/lib/list-reads";
@@ -1542,13 +1543,14 @@ function PendingSendDelivery(
     surfaceKey,
     send,
   );
-  const { rowState, opening, confirmedStart } = sandbox;
+  const { rowState, confirmedStart } = sandbox;
   const { client, requested, model, environment } = usePendingDeliveryReadiness(
     send,
     stage,
     sandbox,
     props.chatLineReady,
   );
+  const { opening, setupCurrent } = requested;
   useEarlyImageUpload(send, stage, client);
   const delivering = stage.phase === "handoff" && stage.failure === null;
   const { agentsAnswered, providersAnswered, gate } = requested;
@@ -1649,6 +1651,7 @@ function PendingSendDelivery(
         ? (liveSettings.current?.(opening) ?? null)
         : null;
     }
+    if (setupCurrent?.() === false) return;
     executePendingReadiness({
       mountToken,
       opening,
@@ -1681,6 +1684,7 @@ function PendingSendDelivery(
     model.model,
     refetchModel,
     runner,
+    setupCurrent,
     requested.profileId,
     requested.profiles,
     requested.readiness,
@@ -1986,6 +1990,8 @@ function usePendingProbeRefresh(
 }
 
 interface PendingAgentReadiness {
+  readonly opening: PendingOpeningScope | null;
+  readonly setupCurrent: (() => boolean) | undefined;
   readonly gate: AgentGate | undefined;
   readonly readiness: RequestedAgentReadiness | null;
   readonly profileId: string | null;
@@ -2025,6 +2031,8 @@ function usePendingDeliveryReadiness(
     chatLineReady;
   const early = useAsksAgentsEarly(send, stage);
   const requested = useRequestedAgentOnHost({
+    stage,
+    settingsReady: sandbox.settingsReady,
     client: active || early ? client : null,
     hostId,
     active,
@@ -2086,10 +2094,12 @@ function accountClient(
 /**
  * The agent's setup readiness on the sandbox. Requests with an inherited
  * profile also resolve it here. A filtered lookup can start with the harness
- * check. Keep the full list and the account decision at handoff because
- * accounts can still change while settings apply.
+ * check. The ordinary full list always starts on schedule. Only a confirmed
+ * setup answer can let the handoff proceed without waiting for it.
  */
 function useRequestedAgentOnHost(input: {
+  readonly stage: StagedSandbox | null;
+  readonly settingsReady: boolean;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly active: boolean;
@@ -2117,14 +2127,18 @@ function useRequestedAgentOnHost(input: {
     ? stagedChatAgentReadiness
     : requestedAgentReadiness;
   const refetchHarnesses = harnesses.refetch;
+  const catalog = harnesses.data?.harnesses;
+  const setup = useSetupProviders({
+    ...input,
+    harnesses: catalog,
+    catalogUpdatedAt: harnesses.dataUpdatedAt,
+    hasAnswer: providers.data !== undefined,
+    failed: providers.isError,
+  });
+  const launchProviders = setup.providerRows ?? providerRows;
   const baseReadiness = useReadinessAfterEarlyCheck({
     readiness: active
-      ? launchReadiness(
-          harnessId,
-          harnesses.data?.harnesses,
-          providerRows,
-          opencodeLine,
-        )
+      ? launchReadiness(harnessId, catalog, launchProviders, opencodeLine)
       : null,
     early,
     asking: harnesses.isFetching,
@@ -2133,7 +2147,7 @@ function useRequestedAgentOnHost(input: {
   });
   const activeChat = active && isNewChat;
   const launchReady = baseReadiness?.kind === "ready";
-  const defaultAccount = useFirstMessageDefaultProfileId({
+  const ordinaryAccount = useFirstMessageDefaultProfileId({
     pendingSandbox: {
       opening: input.opening,
       fullEntryHash: providers.entryHash,
@@ -2147,11 +2161,12 @@ function useRequestedAgentOnHost(input: {
     harnessId,
     profileId: send.settings.profileId,
     accountFollowsDefault: send.accountFollowsDefault === true,
+    harnesses: catalog,
+    catalogUpdatedAt: harnesses.dataUpdatedAt,
     providers: providers.data,
     providerUpdatedAt: providers.dataUpdatedAt,
-    harnesses: harnesses.data?.harnesses,
-    catalogUpdatedAt: harnesses.dataUpdatedAt,
   });
+  const defaultAccount = setup.account ?? ordinaryAccount;
   const readiness: RequestedAgentReadiness | null = defaultAccount.waiting
     ? { kind: "waiting" }
     : baseReadiness;
@@ -2169,7 +2184,7 @@ function useRequestedAgentOnHost(input: {
     [providers.data, providerId],
   );
   const refetchProviders = providers.refetch;
-  const { refetchScopedProvider } = defaultAccount;
+  const { refetchScopedProvider } = ordinaryAccount;
   const refetch = useCallback((): void => {
     // A slow refresh must survive the next poll. The deliberate replacement
     // of a pre-handoff read in useReadinessAfterEarlyCheck stays separate.
@@ -2179,13 +2194,15 @@ function useRequestedAgentOnHost(input: {
   }, [refetchHarnesses, refetchProviders, refetchScopedProvider]);
   const gate = launchReady ? defaultAccount.decision : "pending-executable";
   return {
+    setupCurrent: setup.current,
+    opening: setup.opening,
     readiness,
     gate: isNewChat ? gate : undefined,
     profileId: defaultAccount.profileId,
     profiles,
     removedProfiles,
     agentsAnswered: harnesses.data !== undefined,
-    providersAnswered: providers.data !== undefined,
+    providersAnswered: launchProviders !== undefined,
     pendingHarness: pendingProbe(readiness, harnesses, (answer) =>
       answer.harnesses.some(
         (row) => row.id === harnessId && row.availabilityPending,

@@ -3,7 +3,7 @@ import {
   CODEX_READY,
   createChatCalls,
   mocks,
-  mountDroppableStrip,
+  mountDroppableStripWithClient,
   notifyAnswerListeners,
   PERSONAL_ENVIRONMENT_ID,
   replaceSameUserSessionFamily,
@@ -13,8 +13,12 @@ import {
   SEND_ID,
   SURFACE,
 } from "./pending-sandbox-send-fixture";
+import { createAppQueryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useSetupAfter } from "@/hooks/sandboxes/use-sandbox-setup-held";
+import {
+  observeHostRegistration,
+  useSetupAfter,
+} from "@/hooks/sandboxes/use-sandbox-setup-held";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import { act, render } from "@testing-library/react";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -23,9 +27,13 @@ import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-trans
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { ProvidersChangedStreamMount } from "@/providers/providers-changed-stream-mount";
-import { hostQueryKeys } from "@/lib/query-keys";
+import { providersMutationKeys, hostQueryKeys } from "@/lib/query-keys";
 import * as timing from "@/lib/sandboxes/sandbox-delivery-timing";
-import { providerRow } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { pinProfile } from "@/components/providers/__tests__/profile-pin-fixtures";
+import {
+  PICKED_SETTINGS,
+  providerRow,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 
 const wire = vi.hoisted(() => ({
   stream: { hostId: "sandbox" },
@@ -93,7 +101,17 @@ const tick = async (ms: number) => {
   });
 };
 
-async function start(connected: boolean) {
+function sendFor(scenario: string) {
+  if (scenario === "fixed account") return {};
+  if (scenario === "named" || scenario === "missing login")
+    return {
+      accountFollowsDefault: true as const,
+      settings: { ...PICKED_SETTINGS, profileId: "work" },
+    };
+  return { accountFollowsDefault: true as const };
+}
+
+async function start(scenario: string) {
   vi.useFakeTimers();
   onTestFinished(() => {
     vi.restoreAllMocks();
@@ -129,12 +147,25 @@ async function start(connected: boolean) {
   recordNegotiatedHostManifest(SANDBOX_HOST, {
     "epic.createChat": { major: 1, minor: 2 },
     "agent.gui.listHarnesses": { major: 1, minor: 0 },
-    "providers.list": { major: 10, minor: 20 },
+    ...(scenario === "no negotiation"
+      ? {}
+      : { "providers.list": { major: 10, minor: 20 } }),
   });
   answerHost(SANDBOX_HOST, { harnesses: CODEX_READY.harnesses });
-  seed({ ...SEEDED, phase: "creating", send: { accountFollowsDefault: true } });
+  seed({
+    ...SEEDED,
+    phase: "creating",
+    send: sendFor(scenario),
+  });
   mocks.settingsReady = false;
-  const { client } = mountDroppableStrip();
+  const { client } = mountDroppableStripWithClient(createAppQueryClient());
+  if (scenario === "already stale") {
+    const scope = hostQueryKeys.methodScope(SANDBOX_HOST, "providers.list");
+    client
+      .getQueryCache()
+      .build(client, { queryKey: [...scope, { native: null }] });
+    await client.invalidateQueries({ queryKey: scope });
+  }
   render(
     <QueryClientProvider client={client}>
       <ProvidersChangedStreamMount />
@@ -143,7 +174,7 @@ async function start(connected: boolean) {
   const report = useStagedSandboxStore.getState().report;
   await tick(100);
   act(() => report(SURFACE, { step: "applying", stepAt: Date.now() }));
-  if (connected) act(() => wire.open());
+  if (scenario !== "no stream") act(() => wire.open());
   await tick(300);
   return { prepare, dispatch, privateReads, full, result, client, report };
 }
@@ -154,7 +185,7 @@ interface EarlyResult {
 }
 
 function answerEarly(scenario: string, { result, privateReads }: EarlyResult) {
-  if (scenario === "late") return;
+  if (scenario === "late" || scenario === "overtaken") return;
   if (scenario === "failed") {
     if (privateReads.length) result.reject(new Error("early read failed"));
     return;
@@ -165,6 +196,20 @@ function answerEarly(scenario: string, { result, privateReads }: EarlyResult) {
       profileRecordsEnvironmentId: "elsewhere",
     });
   const row = { ...account };
+  if (scenario === "named")
+    row.profiles = [
+      pinProfile({
+        profileId: "work",
+        label: "Work",
+        kind: "managed",
+        enabled: true,
+        authStatus: "authenticated",
+        aliases: [],
+        personNotice: null,
+        terminalOnThisComputer: false,
+        otherNames: [],
+      }),
+    ];
   if (scenario === "install")
     row.managedInstallState = { status: "downloading", percent: 50 };
   if (scenario === "disabled") row.enabled = false;
@@ -172,6 +217,31 @@ function answerEarly(scenario: string, { result, privateReads }: EarlyResult) {
   result.resolve({ ...list, providers: [row] });
 }
 
+async function changeProvider(scenario: string, client: QueryClient) {
+  const scope = hostQueryKeys.methodScope(SANDBOX_HOST, "providers.list");
+  if (scenario === "registration")
+    act(() => {
+      const entry = mocks.findById(SANDBOX_HOST);
+      if (!entry) throw new Error("missing registration");
+      observeHostRegistration(SANDBOX_HOST, null);
+      observeHostRegistration(SANDBOX_HOST, entry);
+    });
+  if (scenario === "install mutation")
+    await act(async () => {
+      const install = client.getMutationCache().build(client, {
+        mutationKey: providersMutationKeys.installPackVersion(),
+        mutationFn: () => Promise.resolve(),
+      });
+      await install.execute(undefined);
+    });
+  if (scenario === "newer account list")
+    act(() => {
+      client.setQueryData([...scope, { native: null }], {
+        ...list,
+        providers: [],
+      });
+    });
+}
 async function changeWhileApplying(scenario: string, client: QueryClient) {
   const report = useStagedSandboxStore.getState().report;
   const scope = hostQueryKeys.methodScope(SANDBOX_HOST, "providers.list");
@@ -181,7 +251,7 @@ async function changeWhileApplying(scenario: string, client: QueryClient) {
       wire.close();
       wire.open();
     });
-  if (scenario === "invalidated")
+  if (scenario === "invalidated" || scenario === "already stale")
     await act(async () => {
       // Mirror the mounted full observer's empty entry in the fake query hook.
       client
@@ -189,6 +259,7 @@ async function changeWhileApplying(scenario: string, client: QueryClient) {
         .build(client, { queryKey: [...scope, { native: null }] });
       await client.invalidateQueries({ queryKey: scope });
     });
+  await changeProvider(scenario, client);
   if (scenario === "new setup")
     act(() => {
       const rows = new Map(useSetupAfter.getState());
@@ -229,24 +300,33 @@ async function changeWhileApplying(scenario: string, client: QueryClient) {
 // Measured on 714b70eb before the private read. A handoff at 1,000 ms
 // enables the ordinary query. Its answer at 1,600 ms releases both steps.
 function expectedTime(scenario: string) {
-  if (scenario === "ready") return 1000;
+  if (scenario === "ready" || scenario === "named") return 1000;
   if (scenario === "settings later") return 1200;
   return 1600;
 }
 
 it.each([
   "ready",
+  "named",
+  "missing login",
   "settings later",
   "install",
   "disabled",
   "unconfirmed",
   "no stream",
+  "no negotiation",
+  "fixed account",
   "new setup",
+  "registration",
+  "install mutation",
+  "newer account list",
+  "overtaken",
   "new choice",
   "new session",
   "provider event",
   "stream gap",
   "invalidated",
+  "already stale",
   "sign-out",
   "retarget",
   "Cancel",
@@ -257,7 +337,7 @@ it.each([
 ] as const)(
   "keeps the first provider answer private through %s",
   async (scenario) => {
-    const run = await start(scenario !== "no stream");
+    const run = await start(scenario);
     const { prepare, dispatch, privateReads, full, result, client, report } =
       run;
     answerEarly(scenario, run);
@@ -270,6 +350,21 @@ it.each([
     ).toBe(true);
     expect(full).toEqual([]);
     await changeWhileApplying(scenario, client);
+    if (scenario === "overtaken") {
+      // A later read can report a disabled provider before the private
+      // request finishes. This is an ordinary fetch, not a manual write.
+      await act(async () => {
+        await client.fetchQuery({
+          queryKey: [...scope, { native: null, onlyProvider: "codex" }],
+          queryFn: () =>
+            Promise.resolve({
+              ...list,
+              providers: [{ ...account, enabled: false }],
+            }),
+        });
+        result.resolve(list);
+      });
+    }
     await tick(500);
     expect(prepare).toEqual([]);
     const cancelled = scenario === "Cancel" || scenario === "sign-out";
@@ -298,8 +393,13 @@ it.each([
     expect(prepare).toEqual(expected);
     expect(dispatch).toEqual(expected);
     expect(createChatCalls()).toHaveLength(expected.length);
+    if (scenario === "named") {
+      const { input } = createChatCalls()[0];
+      expect(input.settings?.profileId).toBe("work");
+      expect(input.initialMessage?.settings.profileId).toBe("work");
+    }
     expect(full).toEqual(cancelled ? [] : [1000]);
-    if (scenario === "no stream") {
+    if (["no stream", "no negotiation", "fixed account"].includes(scenario)) {
       expect(privateReads).toEqual([]);
       return;
     }

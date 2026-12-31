@@ -378,3 +378,28 @@ export function useFirstMessageDefaultProfileId(
     refetchScopedProvider: waiting && scoped.isEnabled ? scoped.refetch : null,
   };
 }
+
+/** Evaluate the same account rule independently. An inconclusive private
+ * answer must not start, settle or expire the ordinary account wait. */
+export function useConfirmedSetupAccount(input: DeferredDefaultProfileInput) {
+  const account = useDeferredDefaultProfileId(
+    input,
+    useState<string | null>(null),
+  );
+  if (!input.active || account.decision !== "account-positive") return null;
+  // A missing login or a folded alias needs the ordinary account lookup.
+  if (input.profileId !== null && input.profileId !== account.profileId)
+    return null;
+  const providerId = providerCliIdForHarness(input.harnessId);
+  const provider = input.providers?.providers.find(
+    (row) => row.providerId === providerId,
+  );
+  if (!provider?.enabled) return null;
+  if (account.profileId !== null) {
+    const selected = provider.profiles.find(
+      (row) => row.profileId === account.profileId,
+    );
+    if (!confirmsArrival(selected ?? null, account.profileId)) return null;
+  }
+  return account;
+}

@@ -1,3 +1,4 @@
+import { noteProviderInvalidation } from "@/lib/query/provider-invalidation";
 import { trackListObservers } from "@/lib/list-reads";
 import {
   matchQuery,
@@ -95,6 +96,7 @@ class AppQueryClient extends QueryClient {
     const key = filters?.queryKey ?? [];
     if (key.length > 0 && key[0] !== "host")
       return super.invalidateQueries(filters, options);
+    noteProviderInvalidation(this, key);
     if (
       key.length > 2 &&
       !hostQueryKeys.matchesMethodOnAnyHost(key, "agent.gui.listModels")

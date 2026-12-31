@@ -9,6 +9,7 @@ import {
   PROVIDER_INVALIDATIONS,
 } from "@/hooks/providers/invalidations";
 import {
+  setProviderObservation,
   useProvidersChangedHost,
   useProvidersChangedHostIds,
 } from "@/hooks/providers/use-providers-changed-host";
@@ -76,6 +77,11 @@ function ProvidersChangedSubscription(): ReactNode {
     const hostConnection = acquireHostConnection(hostId);
     const streamClient = wsStreamClient;
     let disposed = false;
+    let connected = false;
+    function observe(open: boolean) {
+      connected = open;
+      if (hostId !== null) setProviderObservation(queryClient, hostId, open);
+    }
     let currentClient: ProvidersChangedStreamClient | null = null;
     const reopenScheduler = hostConnection.reconnect.openReopenLane(() => {
       currentClient?.close();
@@ -114,6 +120,7 @@ function ProvidersChangedSubscription(): ReactNode {
         onChanged: (providerId) => {
           if (currentClient !== client) return;
           reopenScheduler.resetBackoff();
+          observe(connected);
           refreshProviderQueries(providerId);
         },
         onConnectionStatus: (status, reason) => {
@@ -123,8 +130,10 @@ function ProvidersChangedSubscription(): ReactNode {
             // Catch up after any disconnect window even when the host emitted
             // no later provider event to wake this renderer.
             refreshProviderQueries(null);
+            observe(true);
             return;
           }
+          observe(false);
           if (status !== "closed") return;
           if (
             openedAtMs !== 0 &&
@@ -141,6 +150,7 @@ function ProvidersChangedSubscription(): ReactNode {
     openClient();
     return () => {
       disposed = true;
+      observe(false);
       reopenScheduler.dispose();
       currentClient?.close();
       currentClient = null;

@@ -9,6 +9,7 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
  * refreshes.
  */
 interface ProvidersChangedHosts {
+  readonly streams: Map<string, AbortController>;
   readonly holds: Map<string, number>;
   readonly listeners: Set<() => void>;
   snapshot: ReadonlyArray<string>;
@@ -22,6 +23,7 @@ function providersChangedHostsFor(
   const existing = hostsByQueryClient.get(queryClient);
   if (existing !== undefined) return existing;
   const created: ProvidersChangedHosts = {
+    streams: new Map(),
     holds: new Map(),
     listeners: new Set(),
     snapshot: [],
@@ -89,4 +91,37 @@ export function useProvidersChangedHostIds(): ReadonlyArray<string> {
   );
   const getSnapshot = useCallback(() => hosts.snapshot, [hosts]);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+/** Only a continuous subscription can vouch for a private read. A change
+ * or gap permanently ends the previous interval, even across a reconnect. */
+export function setProviderObservation(
+  client: QueryClient,
+  hostId: string,
+  open: boolean,
+): void {
+  const hosts = providersChangedHostsFor(client);
+  const previous = hosts.streams.get(hostId);
+  if (open) hosts.streams.set(hostId, new AbortController());
+  else hosts.streams.delete(hostId);
+  previous?.abort();
+  for (const listener of hosts.listeners) listener();
+}
+
+export function useProviderObservation(
+  hostId: string | null,
+): AbortSignal | null {
+  const hosts = providersChangedHostsFor(useQueryClient());
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      hosts.listeners.add(listener);
+      return () => {
+        hosts.listeners.delete(listener);
+      };
+    },
+    [hosts],
+  );
+  const read = () =>
+    hostId ? (hosts.streams.get(hostId)?.signal ?? null) : null;
+  return useSyncExternalStore(subscribe, read, read);
 }

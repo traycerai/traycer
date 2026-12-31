@@ -1836,14 +1836,19 @@ export function mount() {
  * Its strip can be taken out while the driver, the sign-in, the host binding
  * and the stores stay, as when the task's panel closes in a running app.
  */
-export function mountDroppableStrip(): {
+export function mountDroppableStrip() {
+  return mountDroppableStripWithClient(
+    new QueryClient({
+      // No observer holds the seeded list, which a zero gcTime would drop.
+      defaultOptions: { queries: { retry: false, gcTime: Infinity } },
+    }),
+  );
+}
+
+export function mountDroppableStripWithClient(client: QueryClient): {
   readonly client: QueryClient;
   readonly dropStrip: () => void;
 } {
-  const client = new QueryClient({
-    // No observer holds the seeded list, which a zero gcTime would drop.
-    defaultOptions: { queries: { retry: false, gcTime: Infinity } },
-  });
   client.setQueryData(
     sandboxQueryKeys.list(
       hostBinding.auth,
