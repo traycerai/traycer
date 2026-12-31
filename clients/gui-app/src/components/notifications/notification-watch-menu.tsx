@@ -41,7 +41,7 @@ export interface WatchTarget {
   readonly chatId: string | null;
   readonly hostId: string | null;
 }
-type Surface = "dropdown" | "context" | "indicator";
+type Surface = "dropdown" | "context" | "indicator" | "described-indicator";
 
 export function NotificationWatch(
   props: WatchTarget & { readonly surface: Surface },
@@ -66,6 +66,8 @@ function WatchSurface({
   surface,
 }: WatchTarget & { readonly hostId: string; readonly surface: Surface }) {
   const client = useHostClientForHostId(hostId);
+  const indicator =
+    surface === "indicator" || surface === "described-indicator";
   const current = useHostQuery<HostRpcRegistry, typeof method>({
     client,
     method,
@@ -73,7 +75,7 @@ function WatchSurface({
     cacheKeyIdentity: undefined,
     options: {
       enabled: client !== null,
-      staleTime: surface === "indicator" ? 60000 : 0,
+      staleTime: indicator ? 60000 : 0,
     },
   });
   const saving =
@@ -82,8 +84,14 @@ function WatchSurface({
       exact: true,
     }) > 0;
   if (client === null) return null;
-  if (surface === "indicator")
-    return <WatchIndicator saving={saving} mode={current.data?.mode} />;
+  if (indicator)
+    return (
+      <WatchIndicator
+        described={surface === "described-indicator"}
+        saving={saving}
+        mode={current.data?.mode}
+      />
+    );
   const dropdown = surface === "dropdown";
   const Sub = dropdown ? DropdownMenuSub : ContextMenuSub;
   const Trigger = dropdown ? DropdownMenuSubTrigger : ContextMenuSubTrigger;
@@ -202,9 +210,11 @@ function WatchChoices({
 }
 
 function WatchIndicator({
+  described,
   saving,
   mode,
 }: {
+  readonly described: boolean;
   readonly saving: boolean;
   readonly mode: NotificationWatchMode | undefined;
 }) {
@@ -218,11 +228,23 @@ function WatchIndicator({
         />
       </span>
     );
-  return mode === "mute" ? (
-    <BellOff
-      className="size-3.5 shrink-0 text-muted-foreground"
+  if (mode !== "mute") return null;
+  if (!described)
+    return (
+      <BellOff
+        className="size-3.5 shrink-0 text-muted-foreground"
+        role="img"
+        aria-label="Notifications muted"
+      />
+    );
+  return (
+    <span
       role="img"
       aria-label="Notifications muted"
-    />
-  ) : null;
+      className="shrink-0 text-muted-foreground"
+    >
+      <BellOff className="size-3.5" aria-hidden />
+      <span className="sr-only">Notifications muted</span>
+    </span>
+  );
 }
