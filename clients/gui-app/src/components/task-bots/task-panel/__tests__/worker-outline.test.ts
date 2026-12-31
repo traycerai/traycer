@@ -4,7 +4,8 @@ import {
   thread as taskThread,
   worker as taskWorker,
 } from "@/components/task-bots/task-panel/__tests__/task-chat-row-fixture";
-import { indexWorkers, orderWorkers } from "../worker-index";
+import { orderWorkers } from "../worker-index";
+import { workerIndexForTest } from "./worker-index-test-helper";
 import {
   heldWorkers,
   workerOutline,
@@ -17,6 +18,13 @@ import * as classify from "@/lib/bots-in-tasks/classify-task-chat";
 import type { TaskChatRow } from "../task-bots-model";
 
 const HOST = "host-outline";
+
+function indexWorkers(
+  chats: readonly TaskChatRow[],
+  uncheckedChatIds: readonly string[],
+) {
+  return workerIndexForTest(chats, uncheckedChatIds, null);
+}
 
 afterEach(() => vi.restoreAllMocks());
 

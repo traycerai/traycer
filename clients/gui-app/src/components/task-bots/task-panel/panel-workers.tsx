@@ -1,4 +1,5 @@
 import "./worker-touch-targets.css";
+import { useWorkerIndex } from "./use-worker-index";
 import { WorkerRowBody } from "../bots-depth/bots-depth-worker-row";
 import { displayTitle } from "@/lib/display-title";
 import {
@@ -39,13 +40,12 @@ import {
 import { useTaskPanelDrawerClose } from "./task-panel-drawer-context";
 import {
   useOpenTaskChatRows,
-  useOpenTaskHoldings,
+  useOpenTaskCensus,
   useTaskChatFailures,
   useTaskNeedsYou,
   useActivePanelTile,
 } from "./use-task-bots";
 import {
-  indexWorkers,
   orderWorkers,
   workerSummary,
   type PanelWorker,
@@ -100,12 +100,7 @@ function useOrder(
     last.needs === needs
   )
     return last.order;
-  const order = orderWorkers(
-    index,
-    failures,
-    needs,
-    last?.index === index ? last.order : null,
-  );
+  const order = orderWorkers(index, failures, needs, last?.order ?? null);
   setLast({ index, failures, needs, order });
   return order;
 }
@@ -187,11 +182,8 @@ export function PanelWorkerProvider(props: {
 }) {
   const { epicId, tabId, sessionHostId, showArchived } = props;
   const chats = useOpenTaskChatRows();
-  const { uncheckedChatIds } = useOpenTaskHoldings();
-  const index = useMemo(
-    () => indexWorkers(chats, uncheckedChatIds),
-    [chats, uncheckedChatIds],
-  );
+  const census = useOpenTaskCensus();
+  const index = useWorkerIndex(chats, census, true);
   const failures = useTaskChatFailures(epicId, chats);
   const needs = useTaskNeedsYou(epicId, chats);
   const order = useOrder(index, failures, needs);

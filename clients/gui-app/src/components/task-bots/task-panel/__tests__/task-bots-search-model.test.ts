@@ -10,6 +10,7 @@ import {
   type TaskChatRow,
 } from "../task-bots-model";
 import { taskSearchIndex, taskSearchResults } from "../task-bots-search-model";
+import { workerIndexForTest } from "./worker-index-test-helper";
 import type { TeammateTaskBot } from "../teammate-task-chats";
 import type { ThreadsOfOwnBots } from "../use-teammate-task-bots";
 
@@ -219,12 +220,17 @@ function setupWithCloud(
         viewer: "user-1",
         sessionHostId: HOST,
         chats,
-        uncheckedChatIds: [],
+        census: censusOf({
+          chatIds: chats.map((chat) => chat.id),
+          uncheckedChatIds: [],
+        }),
         bots,
         teammates,
         threadsOfOwnBots: threadsOfOwnBots ?? new Map(),
         showArchived: options.showArchived,
-        showWorkers: options.showWorkers ?? false,
+        workers: options.showWorkers
+          ? workerIndexForTest(chats, [], null)
+          : null,
       }),
       {
         query,
@@ -529,10 +535,14 @@ describe("taskSearchResults", () => {
       viewer: "user-1",
       sessionHostId: HOST,
       chats,
-      uncheckedChatIds: [],
+      census: censusOf({
+        chatIds: chats.map((chat) => chat.id),
+        uncheckedChatIds: [],
+      }),
       bots,
       teammates: [],
       threadsOfOwnBots: new Map(),
+      workers: null,
       showArchived: true,
     });
 
@@ -858,10 +868,14 @@ describe("taskSearchResults", () => {
       viewer: "user-1",
       sessionHostId: HOST,
       chats,
-      uncheckedChatIds: [],
+      census: censusOf({
+        chatIds: chats.map((chat) => chat.id),
+        uncheckedChatIds: [],
+      }),
       bots,
       teammates: [],
       threadsOfOwnBots: new Map(),
+      workers: null,
       showArchived: false,
     });
     const built = classified.count;

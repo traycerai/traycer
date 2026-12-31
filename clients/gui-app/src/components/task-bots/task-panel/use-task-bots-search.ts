@@ -14,7 +14,8 @@ import {
   taskSearchResults,
   type TaskSearchMessageHit,
 } from "./task-bots-search-model";
-import { useOpenTaskChatRows, useOpenTaskHoldings } from "./use-task-bots";
+import { useWorkerIndex } from "./use-worker-index";
+import { useOpenTaskChatRows, useOpenTaskCensus } from "./use-task-bots";
 import {
   TaskSearchCloudChatsContext,
   TeammateTaskBotsContext,
@@ -67,7 +68,8 @@ export function useTaskBotsSearch(input: {
   const cache = useQueryClient();
   const viewer = useAuthStore(signedInUserId) ?? "";
   const chats = useOpenTaskChatRows();
-  const { uncheckedChatIds } = useOpenTaskHoldings();
+  const census = useOpenTaskCensus();
+  const workers = useWorkerIndex(chats, census, showWorkers);
   const cloudChats = use(TaskSearchCloudChatsContext);
   const teammates = use(TeammateTaskBotsContext);
   const threadsOfOwnBots = use(TeammateThreadsOfOwnBotsContext);
@@ -76,26 +78,26 @@ export function useTaskBotsSearch(input: {
     () =>
       taskSearchIndex({
         chats,
-        uncheckedChatIds,
+        census,
         bots,
         teammates,
         cloudChats,
         threadsOfOwnBots,
         showArchived,
-        showWorkers,
+        workers,
         viewer,
         epicId,
         sessionHostId,
       }),
     [
       chats,
-      uncheckedChatIds,
+      census,
       bots,
       teammates,
       cloudChats,
       threadsOfOwnBots,
       showArchived,
-      showWorkers,
+      workers,
       viewer,
       epicId,
       sessionHostId,

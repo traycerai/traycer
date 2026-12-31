@@ -4,7 +4,8 @@ import {
   worker as taskWorker,
 } from "@/components/task-bots/task-panel/__tests__/task-chat-row-fixture";
 import { chatFailureKey } from "@/stores/notifications/notification-indicator-state";
-import { indexWorkers, orderWorkers, workerSummary } from "../worker-index";
+import { orderWorkers, workerSummary } from "../worker-index";
+import { workerIndexForTest } from "./worker-index-test-helper";
 
 const HOST = "host-workers";
 
@@ -30,7 +31,7 @@ function worker(
 
 describe("indexWorkers", () => {
   it("keeps direct parentage through an archived worker and inherits its archive state", () => {
-    const index = indexWorkers(
+    const workerIndex = workerIndexForTest(
       [
         bot("bot"),
         worker("A", "bot", 1, null),
@@ -38,21 +39,26 @@ describe("indexWorkers", () => {
         worker("C", "B", 3, null),
       ],
       [],
+      null,
     );
 
-    expect(index.children.get("bot")?.map((row) => row.chat.id)).toEqual(["A"]);
+    expect(workerIndex.children.get("bot")).toEqual(["A"]);
     expect(
-      index.children.get("A")?.map((row) => [row.chat.id, row.archived]),
+      workerIndex.children
+        .get("A")
+        ?.map((id) => [id, workerIndex.workers.get(id)?.archived]),
     ).toEqual([["B", true]]);
     expect(
-      index.children.get("B")?.map((row) => [row.chat.id, row.archived]),
+      workerIndex.children
+        .get("B")
+        ?.map((id) => [id, workerIndex.workers.get(id)?.archived]),
     ).toEqual([["C", true]]);
-    expect(index.liveCount.get("A")).toBeUndefined();
-    expect(index.liveCount.get("B")).toBeUndefined();
+    expect(workerIndex.liveCount.get("A")).toBeUndefined();
+    expect(workerIndex.liveCount.get("B")).toBeUndefined();
   });
 
   it("orders failures, then asks, then newest starts, and only reorders changed siblings", () => {
-    const index = indexWorkers(
+    const workerIndex = workerIndexForTest(
       [
         bot("bot"),
         worker("old", "bot", 1, null),
@@ -62,6 +68,7 @@ describe("indexWorkers", () => {
         worker("both", "bot", 5, null),
       ],
       [],
+      null,
     );
     const failKey = chatFailureKey(HOST, "fail");
     const needs = new Map([
@@ -69,7 +76,7 @@ describe("indexWorkers", () => {
       ["both", { kind: "question" }],
     ]);
     const first = orderWorkers(
-      index,
+      workerIndex,
       new Map([
         [failKey, true],
         [chatFailureKey(HOST, "both"), true],
@@ -78,14 +85,12 @@ describe("indexWorkers", () => {
       null,
     );
 
-    expect(
-      (first.changed.get("bot") ?? index.children.get("bot"))?.map(
-        (row) => row.chat.id,
-      ),
-    ).toEqual(["both", "fail", "ask", "new", "old"]);
+    expect(first.changed.get("bot") ?? workerIndex.children.get("bot")).toEqual(
+      ["both", "fail", "ask", "new", "old"],
+    );
 
     const later = orderWorkers(
-      index,
+      workerIndex,
       new Map([
         [chatFailureKey(HOST, "new"), true],
         [chatFailureKey(HOST, "both"), true],
@@ -93,7 +98,7 @@ describe("indexWorkers", () => {
       needs,
       first,
     );
-    expect(later.changed.get("bot")?.map((row) => row.chat.id)).toEqual([
+    expect(later.changed.get("bot")).toEqual([
       "both",
       "new",
       "ask",
@@ -103,7 +108,7 @@ describe("indexWorkers", () => {
   });
 
   it("summarizes live descendants at every ancestor and excludes archived workers", () => {
-    const index = indexWorkers(
+    const workerIndex = workerIndexForTest(
       [
         bot("bot"),
         worker("parent", "bot", 1, null),
@@ -111,16 +116,17 @@ describe("indexWorkers", () => {
         worker("archived", "parent", 3, 30),
       ],
       [],
+      null,
     );
     const failed = orderWorkers(
-      index,
+      workerIndex,
       new Map([[chatFailureKey(HOST, "archived"), true]]),
       new Map(),
       null,
     );
 
     const summary = workerSummary(
-      index,
+      workerIndex,
       failed,
       new Set(["active", "archived"]),
       null,

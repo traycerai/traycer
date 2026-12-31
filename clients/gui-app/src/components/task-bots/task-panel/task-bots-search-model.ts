@@ -1,11 +1,11 @@
-import { indexWorkers, type WorkerIndex } from "./worker-index";
+import type { WorkerIndex } from "./worker-index";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatSearchMessageMatch } from "@traycer/protocol/host/chat-search/schemas";
 import { chatSearchMatcher } from "@/components/epic-canvas/sidebar/chat-search-fuzzy";
 import { threadWritten } from "@/components/task-bots/chat-authority";
 import {
   awaitsParentKind,
-  censusOf,
+  type TaskChatCensus,
   classifiableChat,
   classifyTaskChat,
   type TaskChatRole,
@@ -171,18 +171,16 @@ interface SearchIndexInput {
   readonly viewer: string;
   readonly sessionHostId: string;
   readonly chats: ReadonlyArray<TaskChatRow>;
-  readonly uncheckedChatIds: ReadonlyArray<string>;
+  readonly census: TaskChatCensus;
   readonly bots: ReadonlyArray<TaskBotSummary>;
   readonly teammates: ReadonlyArray<TeammateTaskBot>;
   readonly threadsOfOwnBots: ThreadsOfOwnBots;
   readonly showArchived: boolean;
-  readonly showWorkers?: boolean;
+  readonly workers: WorkerIndex | null;
 }
 
 function searchTitles(input: SearchIndexInput) {
-  const workers = input.showWorkers
-    ? indexWorkers(input.chats, input.uncheckedChatIds)
-    : null;
+  const { workers } = input;
   const subjects = taskSearchSubjects(input, workers);
   return { subjects, candidates: titleCandidates(input, subjects, workers) };
 }
@@ -455,15 +453,12 @@ export function titleOf(subject: TaskSearchSubject): string {
 function taskSearchSubjects(
   input: {
     readonly chats: ReadonlyArray<TaskChatRow>;
-    readonly uncheckedChatIds: ReadonlyArray<string>;
+    readonly census: TaskChatCensus;
     readonly bots: ReadonlyArray<TaskBotSummary>;
   },
   workers: WorkerIndex | null,
 ): Map<string, TaskSearchSubject> {
-  const census = censusOf({
-    chatIds: input.chats.map((chat) => chat.id),
-    uncheckedChatIds: input.uncheckedChatIds,
-  });
+  const { census } = input;
   const byId = new Map(input.chats.map((chat) => [chat.id, chat]));
   const placed = input.chats.map((chat) => {
     const record = classifiableChat(chat);

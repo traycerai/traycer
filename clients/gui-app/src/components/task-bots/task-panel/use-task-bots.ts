@@ -545,6 +545,10 @@ export function useOpenTaskBotSummaries(
   });
 }
 
+export function useOpenTaskCensus() {
+  return useMaybeEpicStore(taskChatCensus, EMPTY_TASK_CENSUS);
+}
+
 function useBotSummariesFrom(
   caches: SummaryCaches,
   epicId: string,
@@ -556,7 +560,7 @@ function useBotSummariesFrom(
   },
 ): ReadonlyArray<TaskBotSummary> {
   const { activity, failures, rows, needsYou } = input;
-  const census = useMaybeEpicStore(taskChatCensus, EMPTY_TASK_CENSUS);
+  const census = useOpenTaskCensus();
   return useMemo(
     () =>
       sharedTaskDerivation(

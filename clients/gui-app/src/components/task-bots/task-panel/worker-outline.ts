@@ -74,7 +74,7 @@ function branch<T>(
     limit: WORKER_STEP,
     extra: null,
   };
-  const extra = held.get(id);
+  const extra = held.get(id)?.chat.id;
   const open = stored.open || extra !== undefined;
   folds.set(id, {
     botId,
@@ -82,15 +82,15 @@ function branch<T>(
     initial,
     held: extra !== undefined,
     open,
-    first: ordered[0].chat.id,
+    first: ordered[0],
   });
   if (!open) return [];
   const { listed, bonus } = pageOf(ordered, total, stored, extra);
-  const lines: Entry<T>[] = listed.map((worker) => ({
-    kind: "worker",
-    depth,
-    worker,
-  }));
+  const lines: Entry<T>[] = [];
+  for (const workerId of listed) {
+    const worker = index.workers.get(workerId);
+    if (worker) lines.push({ kind: "worker", depth, worker });
+  }
   const count = Math.min(total - listed.length, WORKER_STEP);
   if (count > 0) {
     const page = {
@@ -102,8 +102,7 @@ function branch<T>(
       ordered
         .slice(stored.limit, Math.min(total, page.limit + 1))
         .filter((w) => w !== extra && w !== listed[stored.limit])
-        .slice(0, count)
-        .map((w) => w.chat.id);
+        .slice(0, count);
     lines.push({ kind: "more", depth, parentId: id, count, page, added });
   }
   return lines;
@@ -170,20 +169,19 @@ export function workerOutline<T>(
 }
 
 function pageOf(
-  ordered: readonly PanelWorker[],
+  ordered: readonly string[],
   total: number,
   stored: WorkerPage,
-  extra: PanelWorker | undefined,
+  extra: string | undefined,
 ) {
   const listed = ordered.slice(0, Math.min(stored.limit, total));
   // A held worker outside the page is free. Keep that extra place if the
   // next page reaches it, for as long as it is the held worker.
   const outside = extra !== undefined && !listed.includes(extra);
-  const bonus =
-    extra !== undefined && (outside || stored.extra === extra.chat.id);
+  const bonus = extra !== undefined && (outside || stored.extra === extra);
   if (extra && bonus) {
     if (outside) listed.push(extra);
     else if (listed.length < total) listed.push(ordered[listed.length]);
   }
-  return { listed, bonus: bonus ? extra.chat.id : null };
+  return { listed, bonus: bonus ? extra : null };
 }

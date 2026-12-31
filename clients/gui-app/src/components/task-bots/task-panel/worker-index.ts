@@ -2,7 +2,7 @@ import { threadListedUnderBot, threadWritten } from "../chat-authority";
 import { compareNewestStarted } from "../chat-rows";
 import {
   awaitsParentKind,
-  censusOf,
+  type TaskChatCensus,
   classifiableChat,
   classifyTaskChat,
   isSettledBot,
@@ -20,7 +20,7 @@ export interface PanelWorker {
 
 export interface WorkerIndex {
   readonly workers: ReadonlyMap<string, PanelWorker>;
-  readonly children: ReadonlyMap<string, readonly PanelWorker[]>;
+  readonly children: ReadonlyMap<string, readonly string[]>;
   readonly liveCount: ReadonlyMap<string, number>;
   readonly byFailureKey: ReadonlyMap<string, PanelWorker>;
   readonly blocks: ReadonlyMap<string, readonly TaskChatRow[]>;
@@ -42,14 +42,7 @@ function compareWorkers(a: PanelWorker, b: PanelWorker) {
   );
 }
 
-function recordedChats(
-  chats: readonly TaskChatRow[],
-  uncheckedChatIds: readonly string[],
-) {
-  const census = censusOf({
-    chatIds: chats.map((chat) => chat.id),
-    uncheckedChatIds,
-  });
+function recordedChats(chats: readonly TaskChatRow[], census: TaskChatCensus) {
   const bots = new Map<string, TaskChatRow>();
   const threads: TaskChatRow[] = [];
   const pending = new Map<string, TaskChatRow[]>();
@@ -113,13 +106,14 @@ function eligibleRoots(
 /** Start only at recorded roots. Walking outwards preserves parentage through archives and leaves disconnected cycles out. */
 export function indexWorkers(
   chats: readonly TaskChatRow[],
-  uncheckedChatIds: readonly string[],
+  census: TaskChatCensus,
+  previous: WorkerIndex | null,
 ): WorkerIndex {
-  const { bots, threads, pending } = recordedChats(chats, uncheckedChatIds);
+  const { bots, threads, pending } = recordedChats(chats, census);
   const roots = eligibleRoots(bots, threads);
   const workers = new Map<string, PanelWorker>();
   const byFailureKey = new Map<string, PanelWorker>();
-  const children = new Map<string, PanelWorker[]>();
+  const groups = new Map<string, PanelWorker[]>();
   const liveCount = new Map<string, number>();
   const blocks = new Map<string, TaskChatRow[]>();
   const queue = [...bots.values(), ...threads];
@@ -138,7 +132,7 @@ export function indexWorkers(
         archived,
       };
       workers.set(chat.id, worker);
-      append(children, parent.id, worker);
+      append(groups, parent.id, worker);
       append(blocks, bot.id, chat);
       if (!archived) {
         liveCount.set(parent.id, (liveCount.get(parent.id) ?? 0) + 1);
@@ -148,14 +142,64 @@ export function indexWorkers(
       queue.push(chat);
     }
   }
-  for (const list of children.values()) list.sort(compareWorkers);
+  const children = siblingOrder(groups, previous);
   return { workers, children, blocks, byFailureKey, liveCount };
+}
+
+function siblingOrder(
+  groups: ReadonlyMap<string, PanelWorker[]>,
+  previous: WorkerIndex | null,
+) {
+  // A title or activity edit needs fresh records, but not a new sibling order.
+  const children = new Map<string, readonly string[]>();
+  for (const [parent, list] of groups) {
+    const prior = previous?.children.get(parent);
+    if (
+      prior?.length === list.length &&
+      list.every((worker) => {
+        const old = previous?.workers.get(worker.chat.id);
+        return old?.parentId === parent && compareWorkers(old, worker) === 0;
+      })
+    ) {
+      children.set(parent, prior);
+    } else {
+      children.set(
+        parent,
+        list.sort(compareWorkers).map((worker) => worker.chat.id),
+      );
+    }
+  }
+  return children;
 }
 
 export type WorkerPriority = "failed" | "asking";
 export interface WorkerOrder {
+  readonly base: WorkerIndex["children"];
   readonly priority: ReadonlyMap<string, WorkerPriority>;
-  readonly changed: ReadonlyMap<string, readonly PanelWorker[]>;
+  readonly changed: ReadonlyMap<string, readonly string[]>;
+}
+
+function urgentParents(
+  index: WorkerIndex,
+  priority: ReadonlyMap<string, WorkerPriority>,
+  previous: WorkerOrder | null,
+) {
+  const dirty = new Set<string>();
+  const urgent = new Set<string>();
+  for (const [id, state] of priority) {
+    const worker = index.workers.get(id);
+    if (!worker) continue;
+    urgent.add(worker.parentId);
+    if (previous?.priority.get(id) !== state) dirty.add(worker.parentId);
+  }
+  if (previous) {
+    for (const id of previous.priority.keys()) {
+      if (priority.has(id)) continue;
+      const worker = index.workers.get(id);
+      if (worker) dirty.add(worker.parentId);
+    }
+  }
+  return { dirty, urgent };
 }
 
 /** Only parents with urgent workers differ from the structural order. */
@@ -166,28 +210,30 @@ export function orderWorkers(
   previous: WorkerOrder | null,
 ): WorkerOrder {
   const priority = workerPriorities(index, failures, needs);
-  const changed = new Map(previous?.changed);
-  const dirty = new Set<string>();
-  for (const id of new Set([
-    ...priority.keys(),
-    ...(previous?.priority.keys() ?? []),
-  ])) {
-    if (priority.get(id) === previous?.priority.get(id)) continue;
-    const worker = index.workers.get(id);
-    if (worker) dirty.add(worker.parentId);
-  }
-  if (previous && !dirty.size) return previous;
+  const { dirty, urgent } = urgentParents(index, priority, previous);
+  const base = index.children;
+  const changed = new Map<string, readonly string[]>();
   const ranks = { failed: 0, asking: 1, normal: 2 };
-  const rank = (worker: PanelWorker) =>
-    ranks[priority.get(worker.chat.id) ?? "normal"];
-  for (const id of dirty) {
-    const list = index.children.get(id) ?? [];
-    changed.set(
-      id,
-      list.toSorted((a, b) => rank(a) - rank(b)),
-    );
+  const rank = (id: string) => ranks[priority.get(id) ?? "normal"];
+  for (const id of urgent) {
+    const list = base.get(id);
+    if (!list) continue;
+    const prior = previous?.changed.get(id);
+    if (prior && previous?.base.get(id) === list && !dirty.has(id))
+      changed.set(id, prior);
+    else
+      changed.set(
+        id,
+        list.toSorted((a, b) => rank(a) - rank(b)),
+      );
   }
-  return { priority, changed };
+  if (
+    previous?.base === base &&
+    !dirty.size &&
+    priority.size === previous.priority.size
+  )
+    return previous;
+  return { base, priority, changed };
 }
 
 export interface WorkerCounts {
