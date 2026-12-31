@@ -23,11 +23,6 @@ function readKnownSandboxState(hostId: string): HostSandboxState | null {
   return listed ?? readDirectorySandboxState(hostId);
 }
 
-export function isSandboxWaitingToStart(hostId: string): boolean {
-  const state = readKnownSandboxState(hostId);
-  return state === "creating" || state === "resuming" || state === "starting";
-}
-
 function isKnownSandboxHost(hostId: string): boolean {
   if (useListedSandboxStatesStore.getState().byHostId?.[hostId] !== undefined) {
     return true;

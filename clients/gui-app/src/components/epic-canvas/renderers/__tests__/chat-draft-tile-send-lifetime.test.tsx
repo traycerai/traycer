@@ -16,7 +16,7 @@ import {
   startDraftTileCase,
   USER,
 } from "./chat-draft-tile-test-support";
-import { act, cleanup, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import * as remote from "@traycer-clients/shared/host-transport/remote/index";
@@ -147,7 +147,7 @@ async function pressWithFile(holdSave: boolean) {
     );
   else await untilClockless(() => started.mock.calls.length === 1);
   await vi.dynamicImportSettled();
-  return { save, started, draft: rig.draft };
+  return { save, files, started, draft: rig.draft };
 }
 
 it.each(["Stop", "obsolete attempt"])(
@@ -173,30 +173,31 @@ it.each(["Stop", "obsolete attempt"])(
   },
 );
 
-it.each(["Stop", "freeze", "failed", "target change", "tile close"])(
-  "releases the destination during file preparation on %s",
+it.each(["Stop then omission", "target round trip"])(
+  "starts no speculative transport through %s and file settlement",
   async (reason) => {
-    const { draft } = await pressWithFile(false);
-    await untilClockless(() => transport.open.mock.calls.length > 0);
-    const moving = reason === "Stop" ? "stopping" : "resuming";
-    expect(transport.start).toHaveBeenCalledExactlyOnceWith(target);
-    expect(transport.open).toHaveBeenCalledExactlyOnceWith(target);
-    expect(transport.close).not.toHaveBeenCalled();
-    expect(transport.closeStatus).not.toHaveBeenCalled();
-    if (reason === "target change")
+    const { draft, files } = await pressWithFile(false);
+    const held = () => locks?.heldNames().includes(draft.id);
+    expect(held()).toBe(true);
+    if (reason === "Stop then omission") {
+      act(() => recordListedSandboxState({ ...waking, state: "stopping" }));
+      act(() => recordListedSandboxStates([]));
+    } else {
       await act(async () => {
         await drafts.setChatDraftHost(draft, HOST, "person");
       });
-    else if (reason === "tile close") cleanup();
-    else
-      act(() =>
-        recordListedSandboxState({
-          ...waking,
-          state: reason === "failed" ? "failed" : moving,
-          frozen: reason === "freeze",
-        }),
-      );
-    expect.soft(transport.close).toHaveBeenCalledExactlyOnceWith(target);
-    expect(transport.closeStatus).toHaveBeenCalledOnce();
+      await act(async () => {
+        await drafts.setChatDraftHost(draft, target, "person");
+      });
+    }
+    await vi.dynamicImportSettled();
+    expect(held()).toBe(true);
+    act(() => files.resolve());
+    await untilClockless(() => held() === false);
+    await vi.dynamicImportSettled();
+    expect({
+      starts: transport.start.mock.calls,
+      opens: transport.open.mock.calls,
+    }).toEqual({ starts: [], opens: [] });
   },
 );
