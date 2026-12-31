@@ -200,16 +200,23 @@ describe("a send with a window to photograph", () => {
     expect(captureRegion).toHaveBeenCalledExactlyOnceWith(PICKED_RECT);
   });
 
-  it("asks for the picker's close as it is pressed, while the drawing is still pending", () => {
+  it("asks for the picker's close as it is pressed, while the drawing is still pending", async () => {
     const mounted = zoomedOut(board());
-    mounted.draw.mockReturnValue(never());
+    const drawing = Promise.withResolvers<null>();
+    mounted.draw.mockReturnValue(drawing.promise);
     const awaitPickerClosed = vi.fn(() => Promise.resolve());
 
-    void send({ ...press(mounted), awaitPickerClosed });
+    const sending = send({ ...press(mounted), awaitPickerClosed });
 
-    // In the turn of the press: nothing has been waited for.
-    expect(awaitPickerClosed).toHaveBeenCalledOnce();
-    expect(mounted.draw).toHaveBeenCalledOnce();
+    try {
+      // In the turn of the press: nothing has been waited for.
+      expect(awaitPickerClosed).toHaveBeenCalledOnce();
+      expect(mounted.draw).toHaveBeenCalledOnce();
+    } finally {
+      // Left alone, it would take its photograph in the middle of a later case.
+      drawing.resolve(null);
+      await sending;
+    }
   });
 
   it("has its page's drawing for the card, and no photograph, once the picker has closed", async () => {
