@@ -1719,3 +1719,76 @@ test.describe("desktop nested thread origins", () => {
     expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(arrowBox.x);
   });
 });
+
+test.describe("Needs you in the worker outline", () => {
+  test.use({ hasTouch: true });
+  for (const id of ["wp-deps", "wp-thread", "wp-release-bot"]) {
+    test(`hovering the mark on ${id} shows the request and clicking it opens the chat`, async ({
+      page,
+    }) => {
+      await open(page, `?pending=all&approval=${id}`);
+      await setShowWorkers(page, true);
+      const mark = page
+        .getByTestId(
+          id === "wp-release-bot"
+            ? "bot-needs-you-label"
+            : "thread-needs-you-glyph",
+        )
+        .filter({ visible: true })
+        .first();
+      await expect(mark).toBeVisible();
+      const box = await boxOf(mark);
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await expect(
+        page.getByRole("tooltip", {
+          name: "Needs you: approve an action",
+          exact: true,
+        }),
+      ).toBeVisible();
+      await page.mouse.click(x, y);
+      await expect
+        .poll(async () => (await touchOutcomes(page)).openedChatIds)
+        .toContain(id);
+    });
+  }
+  for (const [id, title] of [
+    ["wp-release-bot", "Release helper"],
+    ["wp-thread", "Rollout timing question"],
+    ["wp-deps", "Dependency audit"],
+  ] as const) {
+    test(`the ${id} title shows the same request on hover and focus`, async ({
+      page,
+    }) => {
+      await open(page, `?pending=all&approval=${id}`);
+      await setShowWorkers(page, true);
+      const button = page.getByRole("button", {
+        name: new RegExp(`^${title}(, unread)?$`),
+      });
+      const reason = page.getByRole("tooltip", {
+        name: "Needs you: approve an action",
+        exact: true,
+      });
+      await button.hover();
+      await expect(reason).toBeVisible();
+      await park(page);
+      await expect(reason).toHaveCount(0);
+      await button.focus();
+      await expect(reason).toBeVisible();
+      if (id !== RELEASE_BOT)
+        await expect(button).toHaveAccessibleDescription(
+          /^(?!.*approve an action.*approve an action).*Needs you: approve an action/,
+        );
+    });
+  }
+  test("tapping the worker mark opens the worker", async ({ page }) => {
+    await open(page, "?pending=all&approval=wp-deps");
+    await setShowWorkers(page, true);
+    const box = await boxOf(page.getByTestId("thread-needs-you-glyph"));
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect
+      .poll(async () => (await touchOutcomes(page)).openedChatIds)
+      .toContain("wp-deps");
+  });
+});

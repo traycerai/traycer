@@ -6,6 +6,12 @@ import {
   WorkingDots,
 } from "@/components/layout/tabs/side-strip/task-list-row";
 import { StatusGlyph } from "@/components/notifications/status-glyph";
+import {
+  PanelNeedsYouDot,
+  PanelRowTooltip,
+} from "@/components/task-bots/task-panel/task-panel-parts";
+import { needsYouAsk } from "@/components/task-bots/task-panel/task-thread-state";
+import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
 import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { useThreadDisplayTitle } from "@/components/task-bots/task-panel/use-thread-display-title";
 import { WorkerMark } from "@/components/task-bots/worker-mark";
@@ -42,7 +48,7 @@ export function WorkerRow(props: {
 }
 
 function workerButtonAttributes(
-  panel: { needsYou: ReactNode } | null,
+  panel: { needsYou: NeedsYouReason | undefined } | null,
   stateId: string,
   needsId: string,
 ) {
@@ -63,7 +69,7 @@ export function WorkerRowBody(props: {
   readonly onOpen: ((event: MouseEvent<HTMLButtonElement>) => void) | null;
   readonly panel: {
     arrow: ReactNode;
-    needsYou: ReactNode;
+    needsYou: NeedsYouReason | undefined;
     renderSummary: (state: WorkerState | "archived") => ReactNode;
     key: string;
   } | null;
@@ -125,7 +131,13 @@ export function WorkerRowBody(props: {
         onOpen && "hover:bg-foreground/6",
       )}
     >
-      {button}
+      <PanelRowTooltip
+        label={
+          panel.needsYou ? `Needs you: ${needsYouAsk(panel.needsYou)}` : null
+        }
+      >
+        {button}
+      </PanelRowTooltip>
       {panel.arrow}
       <span className="ms-auto flex shrink-0 items-center gap-1">
         <span id={stateId} className="contents">
@@ -133,7 +145,7 @@ export function WorkerRowBody(props: {
         </span>
         {panel.needsYou ? (
           <span id={needsId} className="contents">
-            {panel.needsYou}
+            <PanelNeedsYouDot reason={panel.needsYou} />
           </span>
         ) : null}
         {panel.renderSummary(state)}

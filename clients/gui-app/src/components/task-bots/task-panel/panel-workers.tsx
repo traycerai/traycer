@@ -17,7 +17,6 @@ import {
 } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import { PanelNeedsYouDot } from "./task-panel-parts";
 import { ChevronRight } from "lucide-react";
 import {
   FailedIcon,
@@ -622,7 +621,7 @@ export const PanelWorkerRow = memo(
         }
         panel={{
           key: `worker:${chat.id}`,
-          needsYou: asking ? <PanelNeedsYouDot reason={asking} /> : null,
+          needsYou: asking,
           arrow: fold ? <WorkerArrow fold={fold} title={title} /> : null,
           renderSummary: (own) =>
             fold ? (

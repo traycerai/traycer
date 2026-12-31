@@ -191,6 +191,7 @@ import {
   PanelListHeading,
   PanelLoadingRows,
   PanelNeedsYouDot,
+  PanelRowTooltip,
 } from "./task-panel-parts";
 import {
   botActivityParts,
@@ -2641,7 +2642,7 @@ function TaskThreadRow(props: {
         hostId={thread.chat.hostId}
         chatKind="thread"
         inDrawer={inDrawer}
-        needsYou={null}
+        needsYou={move === null ? thread.needsYou : null}
       >
         <Press
           aria-label={props.unread ? `${title}, unread` : title}
@@ -3232,12 +3233,6 @@ function TaskBotRowLine(props: {
   );
 }
 
-/**
- * A bot's name covers its row. A thread's button is the row. Keep the
- * trigger mounted even without a label, so a change never costs it focus.
- * Drop requests made without a label and close when it clears. Otherwise
- * a later label can reopen a tooltip on a row the person has left.
- */
 function ChatRowTooltip(props: {
   readonly powers: ChatPowers;
   readonly hostId: string | null;
@@ -3247,29 +3242,19 @@ function ChatRowTooltip(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const { powers, hostId, chatKind, inDrawer, needsYou } = props;
+  const workers = use(ShowWorkersContext);
   // The task computer can make this row older only when it is the chat's host.
   let label: ReactNode = null;
   if (powers === "older" && !inDrawer && hostId !== null) {
     label = <OlderComputerNotice hostId={hostId} chatKind={chatKind} />;
-  } else if (powers === "full" && needsYou !== null) {
+  } else if (
+    powers === "full" &&
+    needsYou !== null &&
+    (chatKind === "bot" || workers)
+  ) {
     label = `Needs you: ${needsYouAsk(needsYou)}`;
   }
-  const [open, setOpen] = useState(false);
-  if (label === null && open) setOpen(false);
-  return (
-    <TooltipWrapper
-      label={<>{label}</>}
-      side="top"
-      sideOffset={undefined}
-      align="start"
-      open={label !== null && open}
-      onOpenChange={(next) => {
-        setOpen(next && label !== null);
-      }}
-    >
-      {props.children}
-    </TooltipWrapper>
-  );
+  return <PanelRowTooltip label={label}>{props.children}</PanelRowTooltip>;
 }
 
 /** Why a bot's row is read-only or set aside, in place of its state line. */

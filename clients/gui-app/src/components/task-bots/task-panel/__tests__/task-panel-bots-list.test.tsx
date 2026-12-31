@@ -4733,7 +4733,7 @@ describe("a bot's row reads what happens under it, with Show archived off and on
 
     screen.getByRole("button", {
       name: "Worker active-worker",
-      description: exactDescription("Working Needs you"),
+      description: exactDescription("Working Needs you: approve an action"),
     });
     const activeLine = workerRowContainer("active-worker");
     expect(drawnByTestId(activeLine, "thread-needs-you-glyph")).toHaveLength(1);
