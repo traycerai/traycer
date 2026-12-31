@@ -591,16 +591,10 @@ export async function runLaunchHostConvergeReconcile(
   // that apply started nothing and the arms must see the host as it is now.
   let armStatus = status;
   if (status.updateReady) {
-    // A ready stage ALWAYS reaches the CLI. The version hold - a deliberately
-    // downgraded install that the launch-time apply must not revert - is
-    // decided by `host apply --respect-hold` UNDER the CLI mutation lock, keyed
-    // on the install record as it is at that moment, not by any desktop-side
-    // snapshot: a terminal downgrade can commit between any sample this
-    // process takes and the apply, and a snapshot that suppressed the call
-    // would let that race park a withdrawn (yanked) host or revert a fresh
-    // downgrade. The CLI keeps a held, viable host and answers `applied:
-    // false`; it applies over a held host the registry has yanked; and an
-    // explicit "Update now" is not this path and always applies.
+    // The controller checks permission at dispatch. Only a permitted
+    // launch reaches host apply --respect-hold. The CLI decides the hold
+    // under its lock so a concurrent downgrade cannot be missed. Either
+    // decision can leave the installed bytes needing activation below.
     const applyStartedMs = performance.now();
     const applied = await hostController.applyStaged("launch", false);
     log.info("[host-controller] launch converge applied", {

@@ -16,6 +16,13 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DataRootResolution } from "@traycer/protocol/config/data-root";
 import type { BundledHostDescriptor } from "../bundled-descriptor";
+import {
+  ensureHost,
+  type EnsureHostOptions,
+  type HostEnsureResult,
+} from "../../host/ensure";
+import { noopLogger } from "../../logger";
+import type { RuntimeContext } from "../../runner/runtime";
 
 type Environment = "dev" | "production";
 
@@ -267,6 +274,9 @@ vi.mock("../../service", async (importOriginal) => {
     serviceManagerMayRespawn: (
       ...callArgs: Parameters<typeof actual.serviceManagerMayRespawn>
     ) => mocks.serviceManagerMayRespawnMock(...callArgs),
+    createServiceController: () => ({
+      status: async () => ({ state: "not-installed" }),
+    }),
   };
 });
 // Nothing in this file resets this - set once, module scope, and every
@@ -2852,13 +2862,13 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     rmSync(sandboxRoot, { recursive: true, force: true });
   });
 
-  function seedRecoverableAside(version: string): string {
+  function seedRecoverableAside(version: string, suffix: string): string {
     // `install/` itself does NOT exist - only a valid `install.old-*`
     // aside does. `validateInstallAsideCandidate` requires `executablePath`
     // to resolve (relative to the FINAL install dir, not the aside's own
     // path) to a file that actually exists in the aside.
     const installDir = installDirFor(ENV);
-    const asideDir = `${installDir}.old-1000`;
+    const asideDir = `${installDir}.old-${suffix}`;
     mkdirSync(asideDir, { recursive: true });
     writeFileSync(join(asideDir, "traycer-host"), `binary-${version}`);
     writeFileSync(
@@ -2879,6 +2889,66 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
       }),
     );
     return asideDir;
+  }
+
+  function snapshotInstallArtifacts(): Record<string, string> {
+    const state: Record<string, string> = {};
+    const home = hostHomeFor(ENV);
+    for (const name of readdirSync(home).filter(
+      (entry) => entry === "install" || entry.startsWith("install."),
+    )) {
+      const path = join(home, name);
+      state[`${name}/`] = "directory";
+      for (const file of readdirSync(path)) {
+        state[`${name}/${file}`] = readFileSync(join(path, file)).toString(
+          "base64",
+        );
+      }
+    }
+    return state;
+  }
+
+  function runtime(): RuntimeContext {
+    return {
+      json: false,
+      quiet: false,
+      noProgress: false,
+      noBootstrap: false,
+      nonInteractive: false,
+      environment: ENV,
+      logger: noopLogger,
+    };
+  }
+
+  function ensureOpts(fromPath: string): EnsureHostOptions {
+    return {
+      runtime: runtime(),
+      versionRequest: null,
+      fromPath,
+      enableLinger: false,
+      allowSelfInvocation: true,
+      noServiceRegister: true,
+      force: false,
+      acceptStoreFormatLoss: false,
+      yankLookup: null,
+      keepInstalled: "preserve",
+      onProgress: null,
+      adoption: undefined,
+      lifecycleOrigin: "desktop",
+      beforeMutate: null,
+      beforeLifecycleMutation: null,
+    };
+  }
+
+  async function ensureFromNewerBuild(): Promise<HostEnsureResult> {
+    const source = freshStagedSource("2.0.0");
+    const previousVersion = config.version;
+    config.version = "2.0.0";
+    try {
+      return await ensureHost(ensureOpts(source.stagingDir));
+    } finally {
+      config.version = previousVersion;
+    }
   }
 
   function freshStagedSource(version: string): StagedHostInstallSource {
@@ -2907,7 +2977,7 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
 
   // An aside whose record attests to its executable, which cannot be read.
   function seedUnreadableAside(): string {
-    const asideDir = seedRecoverableAside("1.0.0");
+    const asideDir = seedRecoverableAside("1.0.0", "1000");
     const recordPath = join(asideDir, "install.json");
     writeFileSync(
       recordPath,
@@ -2922,7 +2992,7 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
 
   // `install/` with its record and no executable.
   function seedDamagedInstall(): void {
-    const asideDir = seedRecoverableAside("2.0.0");
+    const asideDir = seedRecoverableAside("2.0.0", "1000");
     rmSync(join(asideDir, "traycer-host"));
     renameSync(asideDir, installDirFor(ENV));
   }
@@ -3011,8 +3081,87 @@ describe("commitHostInstallSource - reconcile runs BEFORE the commit (Finding 2)
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "real ensure preserves a recoverable prior install instead of replacing it with a newer source",
+    async () => {
+      const aside = seedRecoverableAside("1.0.0", "1000");
+      const result = await ensureFromNewerBuild();
+
+      expect(result.version).toBe("1.0.0");
+      expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+      expect(
+        readFileSync(join(installDirFor(ENV), "traycer-host"), "utf8"),
+      ).toBe("binary-1.0.0");
+      expect(existsSync(aside)).toBe(false);
+    },
+  );
+
+  it
+    .skipIf(process.platform === "win32")
+    .each(["damaged", "unreadable"] as const)(
+    "real ensure refuses a %s aside instead of treating it as an empty first install",
+    async (kind) => {
+      const aside =
+        kind === "damaged"
+          ? seedRecoverableAside("1.0.0", "1000")
+          : seedUnreadableAside();
+      if (kind === "damaged")
+        writeFileSync(join(aside, "install.json"), "{broken");
+      await expect(ensureFromNewerBuild()).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+      });
+      expect(existsSync(installDirFor(ENV))).toBe(false);
+      expect(existsSync(aside)).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "real ensure bootstraps a genuinely empty preserve-mode install",
+    async () => {
+      const result = await ensureFromNewerBuild();
+
+      expect(result.version).toBe("2.0.0");
+      expect((await readHostInstallRecord(ENV))?.version).toBe("2.0.0");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserve ensure refuses a newer whole aside when the known installed version has lost its executable, on consecutive attempts",
+    async () => {
+      const knownInstall = seedRecoverableAside("1.0.0", "0000");
+      const installDir = installDirFor(ENV);
+      renameSync(knownInstall, installDir);
+      rmSync(join(installDir, "traycer-host"));
+      seedRecoverableAside("2.0.0", "2000");
+      const before = snapshotInstallArtifacts();
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(ensureFromNewerBuild()).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+        });
+        expect(snapshotInstallArtifacts()).toEqual(before);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserve ensure keeps unreadable newest evidence and refuses an older whole aside on consecutive attempts",
+    async () => {
+      seedRecoverableAside("1.0.0", "0001");
+      seedUnreadableAside();
+      const before = snapshotInstallArtifacts();
+
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        await expect(ensureFromNewerBuild()).rejects.toMatchObject({
+          code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
+        });
+        expect(snapshotInstallArtifacts()).toEqual(before);
+      }
+    },
+  );
+
   it("restores a missing install/ from its .old-* aside before the swap, so a later swap failure still leaves an install", async () => {
-    seedRecoverableAside("1.0.0");
+    seedRecoverableAside("1.0.0", "1000");
     expect(existsSync(installDirFor(ENV))).toBe(false);
 
     // Let the reconcile's restore through and fail the swap-in after it.

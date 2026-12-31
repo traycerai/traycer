@@ -1,3 +1,4 @@
+import { duringHostPolicyWrite } from "../host/automatic-update-policy";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
   BASE_COUNT,
@@ -1544,11 +1545,13 @@ export function registerAuthIpc(
       assertString(hostId, "updateHostVersionPolicy.hostId");
       // Run in main so renderer-origin CORS does not block authn-v3's
       // `PATCH /api/v3/hosts/:hostId` (Remote Host Support §13, T16).
-      return updateHostVersionPolicyViaHttp(
-        bridge.options.authnBaseUrl,
-        bearerToken,
-        hostId,
-        parseUpdateHostVersionPolicyInput(input),
+      return duringHostPolicyWrite(hostId, () =>
+        updateHostVersionPolicyViaHttp(
+          bridge.options.authnBaseUrl,
+          bearerToken,
+          hostId,
+          parseUpdateHostVersionPolicyInput(input),
+        ),
       );
     },
   );
