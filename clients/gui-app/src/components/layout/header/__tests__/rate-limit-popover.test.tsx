@@ -208,6 +208,10 @@ const segmentsState = vi.hoisted<{ cluster: StatusBarRateLimitCluster }>(
     cluster: { kind: "hidden" },
   }),
 );
+vi.mock("@/hooks/auth/use-refresh-credits-at-change", () => ({
+  useRefreshCreditsAtChange: () => {},
+}));
+
 vi.mock("@/hooks/rate-limits/use-status-bar-rate-limit-segments", () => ({
   useStatusBarRateLimitSegments: () => ({
     cluster: segmentsState.cluster,

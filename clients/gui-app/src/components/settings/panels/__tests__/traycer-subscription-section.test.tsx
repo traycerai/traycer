@@ -53,6 +53,10 @@ vi.mock("@/providers/use-runner-host", () => ({
 
 // Pure side-effect hook (subscribes to turn completions to refetch credits);
 // no render output, and it needs a QueryClient this unit harness doesn't set up.
+vi.mock("@/hooks/auth/use-refresh-credits-at-change", () => ({
+  useRefreshCreditsAtChange: () => {},
+}));
+
 vi.mock("@/hooks/auth/use-refresh-credits-on-traycer-turn", () => ({
   useRefreshCreditsOnTraycerTurn: () => {},
 }));

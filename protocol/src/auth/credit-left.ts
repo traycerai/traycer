@@ -220,6 +220,30 @@ export function teamCreditLeftWarnings(
   };
 }
 
+/** When some of it next ends or starts again; null when none of it does. */
+export function creditLeftChangesAt(
+  creditLeft: AuthenticatedUserCreditLeft,
+): number | null {
+  return firstOf(
+    creditLeft.lines.flatMap((line) =>
+      line.parts.flatMap((part) => [part.endsAt, part.renewsAt]),
+    ),
+  );
+}
+
+/** The same, for a member's own share. */
+export function teamCreditLeftChangesAt({
+  seat,
+  budget,
+}: AuthenticatedUserTeamCreditLeft): number | null {
+  return firstOf([seat.renewsAt, budget.renewsAt]);
+}
+
+function firstOf(dates: readonly (string | null)[]): number | null {
+  const times = dates.flatMap((at) => (at === null ? [] : [Date.parse(at)]));
+  return times.length === 0 ? null : Math.min(...times);
+}
+
 /** A balance beside the claimed offers it counts, as the server sends the two. */
 export interface BalanceWithOffers {
   readonly creditLeft?: AuthenticatedUserCreditLeft;

@@ -7,7 +7,12 @@ import type {
   AuthenticatedUserCampaignCredit,
   TraycerTeamSubscription,
 } from "@traycer/protocol/auth";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+  queryOptions,
+} from "@tanstack/react-query";
 import {
   act,
   cleanup,
@@ -32,7 +37,9 @@ import {
 import { setMobileApp } from "@/lib/mobile-app";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { sampledMinuteNow } from "@/lib/relative-time";
 import { authQueryKeys } from "@/lib/query-keys";
+import { CreditLeftView } from "../credit-left-views";
 import { CREDITS_PAGE } from "../credits-settings.definitions";
 
 const mocks = vi.hoisted(() => ({
@@ -868,3 +875,81 @@ describe("CreditsSettingsPanel claiming offers", () => {
     expect(fallback).toBe(CREDITS_PAGE.claimFailed);
   });
 });
+
+it.each(["personal plan renewal", "team budget reset"])(
+  "reads the account once at %s",
+  async (change) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Math.max(Date.now(), sampledMinuteNow()));
+    const changesAt = new Date(Date.now() + 10000).toISOString();
+    const read = vi.fn(() => Promise.resolve(25));
+    function Balance() {
+      const { data: left } = useQuery(
+        queryOptions({
+          queryKey: authQueryKeys.user(mocks.auth),
+          initialData: 20,
+          staleTime: Infinity,
+          queryFn: read,
+        }),
+      );
+      return (
+        <CreditLeftView
+          updating={false}
+          account={
+            change === "personal plan renewal"
+              ? {
+                  kind: "personal",
+                  creditLeft: {
+                    total: left,
+                    lines: [
+                      {
+                        pays: "any",
+                        low: false,
+                        left,
+                        parts: [
+                          {
+                            source: "plan",
+                            name: null,
+                            left,
+                            renewsAt: changesAt,
+                            endsAt: null,
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                }
+              : {
+                  kind: "member",
+                  teamName: "acme",
+                  creditLeft: {
+                    ...teamCreditLeft[0],
+                    total: left,
+                    budget: {
+                      left: left - 20,
+                      of: 5,
+                      low: left === 20,
+                      renewsAt: changesAt,
+                    },
+                  },
+                }
+          }
+        />
+      );
+    }
+    render(
+      <QueryClientProvider client={queryClient}>
+        <Balance />
+      </QueryClientProvider>,
+    );
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(screen.getByText("$25.00")).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(1);
+  },
+);

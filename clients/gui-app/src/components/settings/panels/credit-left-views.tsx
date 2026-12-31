@@ -18,15 +18,18 @@ import {
   TEAM_CREDIT_TITLES,
   budgetText,
   creditLeftAt,
+  creditLeftChangesAt,
   creditLeftWarnings,
   creditPartsText,
   seatCreditText,
+  teamCreditLeftChangesAt,
   teamCreditLeftWarnings,
   type CreditLeftLine,
   type CreditLeftWarnings,
 } from "@traycer/protocol/auth/credit-left";
 import type { ReactNode } from "react";
 import { CREDITS_PAGE } from "@/components/settings/panels/credits-settings.definitions";
+import { useRefreshCreditsAtChange } from "@/hooks/auth/use-refresh-credits-at-change";
 import {
   formatCreditAmount,
   formatCredits,
@@ -53,6 +56,7 @@ export function CreditLeftView({
   /** A claimed offer is missing from the lines, so there is no total yet. */
   readonly updating: boolean;
 }): ReactNode {
+  useRefreshCreditsAtChange(accountChangesAt(account));
   return account.kind === "personal" ? (
     <AccountCreditLeftView
       creditLeft={account.creditLeft}
@@ -75,6 +79,7 @@ export function CreditLeftSummary({
   const now = useSampledNow();
   const installedApp = isMobileApp();
   const amountInText = installedApp ? formatCreditsPlain : formatCredits;
+  useRefreshCreditsAtChange(accountChangesAt(account));
   let total: number;
   let warnings: CreditLeftWarnings;
   if (account.kind === "personal") {
@@ -102,6 +107,12 @@ export function CreditLeftSummary({
       ))}
     </div>
   );
+}
+
+function accountChangesAt(account: AccountCreditLeft): number | null {
+  return account.kind === "personal"
+    ? creditLeftChangesAt(account.creditLeft)
+    : teamCreditLeftChangesAt(account.creditLeft);
 }
 
 /**

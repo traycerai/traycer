@@ -4,6 +4,8 @@ import {
   creditLeftWarnings,
   creditPartsText,
   teamCreditLeftWarnings,
+  creditLeftChangesAt,
+  teamCreditLeftChangesAt,
   missesClaimedOffer,
   readBalanceUntil,
   type CreditLeftLine,
@@ -187,6 +189,41 @@ it("uses the member's low flag and avoids repeating the total when the seat is s
       dollars,
     ),
   ).toEqual({ totalLow: true, notes: [] });
+});
+
+it("chooses the earliest expiry or renewal and leaves undated balances alone", () => {
+  expect(creditLeftChangesAt(creditLeft)).toBe(end);
+  const sooner = new Date(now + hour).toISOString();
+  expect(
+    creditLeftChangesAt({
+      ...creditLeft,
+      lines: [
+        model,
+        { ...anything, parts: [{ ...anything.parts[0], renewsAt: sooner }] },
+      ],
+    }),
+  ).toBe(now + hour);
+  expect(
+    creditLeftChangesAt({
+      total: 2,
+      lines: [{ ...model, pays: "any", parts: [bundle] }],
+    }),
+  ).toBeNull();
+  expect(teamCreditLeftChangesAt(member)).toBe(
+    Date.parse("2026-06-15T00:00:00.000Z"),
+  );
+  expect(
+    teamCreditLeftChangesAt({
+      ...member,
+      seat: { ...member.seat, renewsAt: sooner },
+    }),
+  ).toBe(now + hour);
+  expect(
+    teamCreditLeftChangesAt({
+      ...member,
+      budget: { ...member.budget, renewsAt: null },
+    }),
+  ).toBeNull();
 });
 
 it("waits only for an active, unexpired claim missing from an available balance", () => {
