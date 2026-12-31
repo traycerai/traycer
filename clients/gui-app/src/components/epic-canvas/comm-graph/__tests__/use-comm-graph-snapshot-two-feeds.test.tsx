@@ -924,20 +924,20 @@ describe("the graph's feed over the person's feed and a team's", () => {
     expect(graph.latest().lastArrival).toBeNull();
   });
 
-  it("retries only the unavailable relay after its serving computer fails", async () => {
+  async function failServingComputerAfterTeamRefresh(revision: string) {
     const rowsForRevision = (teamRevision: string) => [
       {
         ...remoteDirectoryEntry(OWN.hostId, null),
-        owner: OWN.owner,
+        owner: OWN.owner ?? null,
         registrationRevision: "7",
       },
       {
         ...remoteDirectoryEntry(TEAM.hostId, null),
-        owner: TEAM.owner,
+        owner: TEAM.owner ?? null,
         registrationRevision: teamRevision,
       },
     ];
-    const listings = [rowsForRevision("7"), rowsForRevision("12")];
+    const listings = [rowsForRevision("7"), rowsForRevision(revision)];
     const directory = registrationTestDirectory(() => {
       const entries = listings.shift();
       if (entries === undefined) throw new Error("No graph directory listing");
@@ -945,30 +945,58 @@ describe("the graph's feed over the person's feed and a team's", () => {
     });
     onTestFinished(() => directory.dispose());
     app.hasPool = false;
+    publishEnvironmentArmScope(armScope(new Map()), "ready", false);
     await directory.start();
+    expect(directory.findById(TEAM.hostId)).toMatchObject({
+      registrationRevision: "7",
+    });
     app.listed = directory.snapshot();
     team.unavailable = true;
 
     const graph = renderGraph(TEAM.hostId);
-    await waitFor(() => expect(team.relayAttempts).toHaveLength(1));
-    await waitFor(() => expect(own.relayAttempts).toHaveLength(1));
-    const incumbent = own.relayAttempts.at(0);
-    if (incumbent === undefined) throw new Error("Expected the own-feed relay");
-
-    await directory.refresh();
-    const currentDirectory = directory.snapshot();
-    expect(
-      currentDirectory.find((entry) => entry.hostId === TEAM.hostId),
-    ).toMatchObject({ registrationRevision: "12" });
-    graph.list(currentDirectory);
+    await waitFor(() => expect(graph.shown()).toEqual(all(own.rows)));
     expect(team.relayAttempts).toHaveLength(1);
     expect(own.relayAttempts).toHaveLength(1);
+    const incumbent = own.relayAttempts.at(0);
+    if (incumbent === undefined) throw new Error("Expected the own-feed relay");
+    const manager = graph.manager();
+    const before = manager.getPublishedGraph();
+    expect(before.relayHostId).toBe(OWN.hostId);
 
+    await directory.refresh();
+    expect(directory.findById(TEAM.hostId)).toMatchObject({
+      registrationRevision: revision,
+    });
+    graph.list(directory.snapshot());
+    act(() => void own.record(9_000));
+    await waitFor(() => expect(graph.shown()).toEqual(all(own.rows)));
+    expect(manager.getPublishedGraph().feedScope).toBe(before.feedScope);
+    expect(team.relayAttempts).toHaveLength(1);
     expect(own.relayAttempts).toHaveLength(1);
 
     team.unavailable = false;
     act(() => incumbent.handlers.onStatus("unreachable"));
-    await waitFor(() => expect(team.relayAttempts).toHaveLength(2));
+    return manager;
+  }
+
+  it("retries only the unavailable relay after its serving computer fails", async () => {
+    const manager = await failServingComputerAfterTeamRefresh("12");
+    await waitFor(() =>
+      expect(manager.getPublishedGraph()).toMatchObject({
+        relayHostId: TEAM.hostId,
+        relayStatus: "live",
+      }),
+    );
+    expect(team.relayAttempts).toHaveLength(2);
+    expect(own.relayAttempts).toHaveLength(1);
+  });
+
+  it("keeps the unavailable verdict after an equal registration refresh and loss of the serving computer", async () => {
+    const manager = await failServingComputerAfterTeamRefresh("7");
+    await waitFor(() =>
+      expect(manager.getPublishedGraph().exhausted).toBe(true),
+    );
+    expect(team.relayAttempts).toHaveLength(1);
     expect(own.relayAttempts).toHaveLength(1);
   });
 });
