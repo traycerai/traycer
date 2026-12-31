@@ -1,5 +1,5 @@
 export { TraycerApp, type TraycerAppProps } from "@/traycer-app";
-export { analyticsPlatform } from "@/lib/analytics";
+export { analyticsPlatform, setPhoneStagingBuild } from "@/lib/analytics";
 export {
   preloadDraftSurfaceProvider,
   preloadLandingDraftSurface,

@@ -29,6 +29,7 @@ import {
   setMobileApp,
   setMobileAppPlatform,
   setPhoneLayoutOnly,
+  setPhoneStagingBuild,
   setRetentionProfile,
   waitForAppFonts,
 } from "@traycer-clients/gui-app";
@@ -237,6 +238,7 @@ function bootstrap(): void {
   // `src/lib/mobile-app.ts` for how this differs from the viewport signal.
   setMobileApp(true);
   setArtifactSharingDogfoodEnvironment(config.environment);
+  setPhoneStagingBuild(config.environment === "staging");
   // MEMORY, not product: the app runs under iOS's 2 GB WebContent ceiling, so
   // it keeps fewer hidden tabs mounted and fewer epic / chat / terminal
   // sessions warm than the desktop does. Read lazily by every registry, so

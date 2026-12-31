@@ -8184,6 +8184,34 @@ describe("useChatTimelineFollowLatch", () => {
       return { node, listRef, onFollowIntentChange, result };
     }
 
+    it.each([
+      ["key", 999, true],
+      ["key", 998, false],
+      ["wheel", 999, false],
+    ] as const)(
+      "judges a %s landing at %i with fractional row movement",
+      (input, top, follows) => {
+        const { node, listRef, result, onFollowIntentChange } =
+          mountDetachedReader();
+        if (input === "key") {
+          result.current.noteReaderGesture({
+            direction: "toward-end",
+            stepPx: top - node.scrollTop,
+            keyEndScrollTop: 1000,
+            freezeInFlightScroll: true,
+            publishesReaderPosition: true,
+          });
+        }
+        listRef.setLastRowTop(FAKE_LAST_ROW_TOP_PX + 0.25);
+        // Growth below the tracked row makes the original end the only proof.
+        shim.setGeometry(node, { scrollTop: top, scrollHeight: 1550 });
+        fireNativeScroll(node);
+        expect(onFollowIntentChange.mock.calls).toEqual(
+          follows ? [[true]] : [],
+        );
+      },
+    );
+
     // Rows above the reader remeasure by 300px: the list moves the last row
     // and the reader down with them, so the end the wheel headed for is now
     // 300px further down than the offset it recorded.
