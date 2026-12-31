@@ -261,8 +261,12 @@ export function useProviderReauthGate(
   });
   const { state, reason } = gate;
 
-  // Show one toast on sign-out because the failure has no transcript row,
-  // and one on recovery. The banner still follows the live verdict.
+  // Bookend the reconnect loop with one-shot toasts: a notice when the provider
+  // first goes signed-out (the failure has no transcript row - it's suppressed
+  // as a connection condition - so this is the transient "why did nothing
+  // happen?" acknowledgement), and a success when it returns. Feedback, not
+  // stored state: the banner still mounts/unmounts purely from `signedOut`, so
+  // nothing here resurrects the old per-segment "resolved" memory.
   //
   // The latch holds the *provider* that was signed out, not a bool, so each edge
   // fires exactly once. A token paste makes the host re-probe, emitting a
@@ -276,8 +280,11 @@ export function useProviderReauthGate(
   // Scoped to `provider_unauthenticated` only (the ambient case this toast copy
   // was written for). Profile-specific reasons appear in the banner.
   const providerUnauthenticated = reason === "provider_unauthenticated";
-  // Use local sign-in when available. Otherwise the ambient row may
-  // recover before the summary. Keep the latch until recovery is confirmed.
+  // Reconnect edge reads the same two-source ambient verdict the sign-out edge
+  // now does (`isProviderAmbientAuthenticated`), not a bare provider-level
+  // `auth.status`: a reconnect that lands on the ambient profile row first
+  // (summary still lagging) must still clear the latch. A transient `unknown`
+  // keeps this false, so the success toast never phantom-fires mid-reprobe.
   const providerAuthenticated =
     state !== null && isProviderAmbientAuthenticated(state);
   const signedOutProviderRef = useRef<ProviderId | null>(null);

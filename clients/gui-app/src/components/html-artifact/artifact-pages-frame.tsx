@@ -166,7 +166,10 @@ function useHtmlScrollRestore(options: {
   };
 }
 
-/** Reset a raised page to the top when it returns to a cut preview. */
+/**
+ * A preview shows the top of its page, so one that was raised over the chat and
+ * read further down goes back there once it is cut short again.
+ */
 function useCutPageAtTop(options: {
   readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
   readonly scrollRef: RefObject<PageScroll | null>;
@@ -602,8 +605,12 @@ function usePageDisplay(
 const CUT_PAGE_FADE =
   "[&>iframe]:[-webkit-mask-image:linear-gradient(to_bottom,black_65%,transparent)] [&>iframe]:[mask-image:linear-gradient(to_bottom,black_65%,transparent)]";
 
-// A cut preview fades and goes inert so swipes scroll the chat and
-// presses open the page when available. Stand-ins have their own button.
+/**
+ * A page that its height cuts short: it fades out at its lower edge and
+ * answers nothing itself, so a swipe on it moves the chat around it, and a
+ * press anywhere goes to `onPress`. A raised surface shows the page whole, and
+ * a stand-in has its own button.
+ */
 function CutPage(props: {
   readonly cut: boolean;
   readonly onPress: (() => void) | null;

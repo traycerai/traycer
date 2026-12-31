@@ -760,14 +760,39 @@ export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
  * (fold state, row count and unplaced keys). Edits and range responses
  * replace the window. A pinned todo can change the row count independently.
  *
- * For windowed activity, apply `deriveCacheKey` to the source and check
- * displayed row count, target count and opened state. `sendersMoved`
- * rechecks hydrated senders on windowed hits for late member names.
+ * - a row's label, and whether it is a human turn at all, comes from the
+ *   skeleton entry for a cold row and from the model for a hydrated one - and a
+ *   user row's body changes only by an edit, which arrives as an index
+ *   `updated` and rebuilds the window;
+ * - which ordinals a renderer policy withholds is decided by the models the
+ *   spans hold, and those arrive in range responses, which rebuild the window;
+ * - rows the index has not placed are an input the window does not version, so
+ *   their keys are compared directly. They are bounded.
+ *
+ * Two inputs escape the window, not one, and the second is easy to miss
+ * because it moves a row the window DOES version: a placed row can be dropped
+ * from `rows` outright by the pinned-todo pass, which reads the live turn and
+ * therefore moves per token. `deriveCacheKey` carries both, and the fold's
+ * state. Which view projected the rows is not in the key: `cache` belongs to
+ * one mounted rail, and a view switch mounts a new one.
+ *
+ * A third escapes it in a bot's channel and threads only: the sender a label
+ * leads with is resolved from the bot's member directory as `messages` render,
+ * so a name that resolves late re-labels a row the window still holds.
+ * `sendersMoved` re-checks the hydrated items' senders on every hit.
+ *
+ * The legacy line has no window and no ordinals, so it keys on the `rows` array
+ * itself - which is exactly the memo this replaced, and bounded there because
+ * that line hydrates the whole transcript anyway.
  *
  * ## What a re-derive costs
  *
- * `ChatTurnMinimapTurnMemory` reuses unchanged labels and items. Reuse the
- * array if it contains the same item objects in the same order.
+ * Each range answer makes a new window, and so can each version of a reply
+ * while it streams, so a re-derive is frequent too. It walks the rows without
+ * allocating and rebuilds only what moved, against the rail's
+ * `ChatTurnMinimapTurnMemory`: a label when its turn's text or sender changed,
+ * an item when its label or row span did, the array when an item did. A
+ * window that changed one turn costs one label, not one per turn in the chat.
  *
  * `senderFirst` labels each item `<sender>: <preview>` (see
  * `chatTurnMinimapLabel`).

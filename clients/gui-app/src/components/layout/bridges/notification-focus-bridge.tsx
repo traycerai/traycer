@@ -53,12 +53,17 @@ import {
  * envelope (route + feed correlation + nullable origin host), a legacy raw
  * route payload (no feed identity), or unknown.
  *
- * - V1 routes requiring a host need a dialable origin. Other routes
- *   accept a missing or matching origin, and cloud routes other than
- *   hostSurface also accept a mismatch. An unavailable origin opens the
- *   center without acknowledgement. Never change the user's host selection.
- * - Activate routable V1 clicks and acknowledge on success. Legacy clicks
- *   have no feed identity and open the center if a host is required.
+ * - V1 with a non-null `originHostId` that no longer matches the EFFECTIVE
+ *   host: never routes or acknowledges - the center opens once in the
+ *   origin-unavailable state instead. It does not move the app either
+ *   (redesign P1.2): a notification click is not the user answering "which
+ *   host do you work on", and this bridge has no write path to the selection
+ *   authority at all.
+ * - V1 (origin-valid or host-less) or legacy, and the route actually goes
+ *   somewhere (`isNotificationPayloadRoutable`): activate directly through
+ *   the shared success-only path and leave the center closed. A V1 click
+ *   acknowledges its correlated row on success; a legacy click has no feed
+ *   identity to acknowledge.
  * - A chat link: `useChatLinkOpening` takes it.
  * - A connector link: `useConnectorLinkOpening` takes it.
  * - Anything left (unknown payload, or a known payload with nowhere to
