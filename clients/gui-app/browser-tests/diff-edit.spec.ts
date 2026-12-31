@@ -474,9 +474,11 @@ test("click-to-edit keeps drag, double-click and whole-line selections", async (
   await page.mouse.move(box.x + 24, middle);
   await page.mouse.down();
   await page.mouse.move(box.x + 128, middle);
-  const during = await selectionRanges(page).count();
+  await expect(
+    selectionRanges(page).first(),
+    "mouse drag never created a selection",
+  ).toBeAttached();
   await page.mouse.up();
-  expect(during, "mouse drag never created a selection").toBeGreaterThan(0);
   await expectSelectionToSurvive(page, "mouse-drag", DRAG_SELECTION_HOLD_MS);
 
   await collapseSelection(page, clickPoint);
