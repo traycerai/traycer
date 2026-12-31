@@ -103,7 +103,7 @@ function press(mounted: MountedTestBoard): CanvasAnnotationCapture {
     captureRect: () => canvasSelectionCaptureRect(mounted.frame, box),
     drawing: {
       showsWell: () => canvasSelectionShowsWell(mounted.frame, box),
-      draw: () => drawPickedElement(() => mounted, SCRIPT_MADE),
+      draw: () => drawPickedElement(mounted.registry, SCRIPT_MADE),
     },
     guard: null,
     awaitPickerClosed: () => Promise.resolve(),
@@ -202,7 +202,7 @@ describe("a send with a window to photograph", () => {
 
   it("asks for the picker's close as it is pressed, while the drawing is still pending", () => {
     const mounted = zoomedOut(board());
-    mounted.draw.mockReturnValue(new Promise<string>(() => undefined));
+    mounted.draw.mockReturnValue(never());
     const awaitPickerClosed = vi.fn(() => Promise.resolve());
 
     void send({ ...press(mounted), awaitPickerClosed });

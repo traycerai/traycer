@@ -54,6 +54,7 @@ import {
   realBridge,
   registryServing,
 } from "./canvas-edit-test-support";
+import { pageView } from "../test-support/page-view";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { pngBytesWithHeader } from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
 import type { ImageBytes } from "@/lib/attachments/image-bytes";
@@ -210,6 +211,7 @@ function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
     ),
   );
   registry = registryServing(bridge, SHA);
+  registry.setView(pageView({}));
   // The overlay measures the frame it sits over, and the action bar portals
   // into the pane around it, so the frame must live in one.
   stage = document.createElement("div");

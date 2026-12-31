@@ -21,12 +21,18 @@ export interface ElementDrawing {
   readonly signal: AbortSignal;
 }
 
+export interface DrawnElement {
+  /** A PNG as a data URL. */
+  readonly picture: string;
+  /** Where the element was in its page's view as it was drawn. */
+  readonly box: Pick<DOMRect, "x" | "y" | "width" | "height">;
+}
+
 /**
- * Draws an element, with the page around it, as the page shows them now, and
- * gives a PNG as a data URL. Where the page is on the screen does not matter:
- * what is drawn is a copy of the page made into an image. It does matter how the
- * page is scrolled: of an element, what is out of the page's own view is not in
- * the picture.
+ * Draws an element, with the page around it, as the page shows them now. Where
+ * the page is on the screen does not matter: what is drawn is a copy of the page
+ * made into an image. It does matter how the page is scrolled: of an element, what
+ * is out of the page's own view is not in the picture.
  *
  * An image runs no script, loads no file, and has nothing in it scrolled or
  * moving. Files and typed text are written into the copy. What a copy could only
@@ -39,7 +45,7 @@ export interface ElementDrawing {
 export async function drawElement(
   element: Element,
   drawing: ElementDrawing,
-): Promise<string> {
+): Promise<DrawnElement> {
   const refuse: (why: string) => never = (why) => {
     throw new Error(`Not drawn: ${why}`);
   };
@@ -151,6 +157,7 @@ export async function drawElement(
       bottom: Math.round(Math.min(view.height, bottom + margin)),
     };
   };
+  const { x, y, width, height } = element.getBoundingClientRect();
   const picture = withMargin(element, drawing.margin);
   // A part of a drawing has no box of its own to look for later.
   const placed =
@@ -1146,5 +1153,8 @@ ${shows.map((rule, id) => `[${SHOWS}~="${String(id)}"]${rule}`).join("\n")}}`;
     picture,
     Math.min(drawing.scale, drawing.longestEdge / longest),
   );
-  return canvas.toDataURL("image/png");
+  return {
+    picture: canvas.toDataURL("image/png"),
+    box: { x, y, width, height },
+  };
 }

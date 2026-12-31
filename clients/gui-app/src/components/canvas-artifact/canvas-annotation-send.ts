@@ -85,9 +85,10 @@ export interface CanvasAnnotationCapture {
  * with the selection chrome hidden, so neither ends up in the card.
  *
  * An element that would not show well is drawn meanwhile. A refused drawing
- * changes nothing for the photograph but when it is taken. A phone and a browser
- * draw none either: they can show a page as no drawing is checked for, such as
- * with larger text.
+ * changes nothing for the photograph but when it is taken. One that would show
+ * well is drawn only if no photograph comes of it, as when it has moved in its
+ * page since it was picked. A phone and a browser draw none either: they can show
+ * a page as no drawing is checked for, such as with larger text.
  */
 export async function captureCanvasAnnotationCrop(
   capture: CanvasAnnotationCapture,
@@ -112,7 +113,8 @@ export async function captureCanvasAnnotationCrop(
     capture.captureRect,
     capture.guard,
   );
-  return crop === null ? null : new Uint8Array(crop);
+  if (crop !== null) return new Uint8Array(crop);
+  return drawing === null ? capture.drawing.draw() : null;
 }
 
 /**

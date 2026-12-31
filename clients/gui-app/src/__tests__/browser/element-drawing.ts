@@ -1,4 +1,6 @@
 import { drawPickedElement } from "@/components/canvas-artifact/canvas-element-drawing";
+import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
+import { pageView } from "@/components/canvas-artifact/test-support/page-view";
 import { bytesToBase64 } from "@/lib/composer/image-base64";
 import { buildArtifactDocument } from "@/lib/sandbox/artifact-serving/artifact-document";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
@@ -169,17 +171,18 @@ const fixture: DrawingFixture = {
     const bridge = await provenApp();
     const element = parseCanvasElement(picked);
     if (element === null) throw new Error("that is no picked element");
-    const picture = await drawPickedElement(
-      () => ({ frame: framed, bridge, sha256: null }),
-      {
-        artifactId: "drawing",
-        boardPath: "boards/drawn.html",
-        page: null,
-        servedSha256: "served",
-        element,
-        textRange: null,
-      },
-    );
+    const boardPath = "boards/drawn.html";
+    const registry = new CanvasFrameRegistry();
+    registry.update(boardPath, { frame: framed, bridge });
+    registry.setView(pageView({}));
+    const picture = await drawPickedElement(registry, {
+      artifactId: "drawing",
+      boardPath,
+      page: null,
+      servedSha256: "served",
+      element,
+      textRange: null,
+    });
     return picture === null
       ? null
       : `data:image/png;base64,${bytesToBase64(picture)}`;

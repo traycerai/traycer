@@ -56,7 +56,11 @@ import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-co
 import type { AnchoredDraftSendToChatSurface } from "@/components/comments/anchored-draft-send-to-chat";
 import { CanvasSelectionAction } from "@/components/canvas-artifact/canvas-annotation-action";
 import type { PhotographGuard } from "@/components/canvas-artifact/canvas-annotation-attach";
-import { NO_DRAWING } from "@/components/canvas-artifact/canvas-element-drawing";
+import {
+  drawPickedElement,
+  NO_DRAWING,
+} from "@/components/canvas-artifact/canvas-element-drawing";
+import type { DrawnElement } from "@/lib/sandbox/draw-element";
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
@@ -176,7 +180,7 @@ const SURFACE = {
   frameFor: (path: string) => new CanvasFrameRegistry().get(path).frame,
   guardOf: () => NOTHING_IN_THE_WAY,
   authorityFor: () => null,
-  mountedBoard: (path: string) => new CanvasFrameRegistry().get(path),
+  draw: () => Promise.resolve(null),
 };
 
 /** A board's frame that shows all of its page. */
@@ -978,7 +982,7 @@ describe("the comment draft box's Send to", () => {
 interface Desktop {
   readonly captureRegion: Mock<() => Promise<ArrayBuffer>>;
   readonly draw: MockInstance<SandboxBridgeHost["drawElement"]>;
-  readonly drawing: PromiseWithResolvers<string | null>;
+  readonly drawing: PromiseWithResolvers<DrawnElement | null>;
   /** Where the board's left edge is in the window, and at what zoom. */
   readonly showAt: (x: number, scale: number) => void;
   readonly resize: (width: number) => void;
@@ -1016,7 +1020,7 @@ function desktop(): Desktop {
   );
   outside.captureBridge = { captureRegion };
   const bridge = realBridge();
-  const drawing = Promise.withResolvers<string | null>();
+  const drawing = Promise.withResolvers<DrawnElement | null>();
   const draw = vi.spyOn(bridge, "drawElement").mockReturnValue(drawing.promise);
   const registry = registryServing(bridge, "sha-served");
   registry.update(BOARD_PATH, { frame });
@@ -1036,7 +1040,7 @@ function desktop(): Desktop {
       frameFor: (path) => registry.get(path).frame,
       guardOf: () => NOTHING_IN_THE_WAY,
       authorityFor: () => null,
-      mountedBoard: (path) => registry.get(path),
+      draw: (selection) => drawPickedElement(registry, selection),
     },
   };
 }

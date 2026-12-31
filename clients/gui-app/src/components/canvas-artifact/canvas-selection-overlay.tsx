@@ -513,11 +513,7 @@ export function CanvasSelectionOverlay(props: {
         captureRect={captureRect}
         drawingOf={(selected) => ({
           showsWell,
-          draw: () =>
-            drawPickedElement(
-              () => props.registry.get(props.boardPath),
-              selected,
-            ),
+          draw: () => drawPickedElement(props.registry, selected),
         })}
         authority={authority}
       />

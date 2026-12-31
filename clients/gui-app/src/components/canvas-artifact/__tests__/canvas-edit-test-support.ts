@@ -15,6 +15,8 @@ import type {
   CanvasElement,
   CanvasElementBox,
 } from "@/lib/sandbox/canvas-bridge";
+import type { DrawnElement } from "@/lib/sandbox/draw-element";
+import { pageView } from "../test-support/page-view";
 import {
   CanvasFrameRegistry,
   type CanvasCommentView,
@@ -261,9 +263,12 @@ export const SCRIPT_MADE = quotedSelection("Hello", 0, 5, {
   tid: null,
 });
 
-/** The address a page answers with when it has drawn these bytes. */
-export function drawingOf(bytes: Uint8Array): string {
-  return `data:image/png;base64,${btoa(String.fromCharCode(...bytes))}`;
+/** What a page answers with when it has drawn these bytes. */
+export function drawingOf(bytes: Uint8Array): DrawnElement {
+  return {
+    picture: `data:image/png;base64,${btoa(String.fromCharCode(...bytes))}`,
+    box: SCRIPT_MADE.element.box,
+  };
 }
 
 const bridges: SandboxBridgeHost[] = [];
@@ -331,10 +336,9 @@ export function disposeBridges(): void {
 }
 
 export interface MountedTestBoard {
+  readonly registry: CanvasFrameRegistry;
   readonly frame: HTMLIFrameElement;
   readonly bridge: SandboxBridgeHost;
-  /** The version of the file it shows: the one the element was picked in. */
-  readonly sha256: string;
   readonly draw: MockInstance<SandboxBridgeHost["drawElement"]>;
 }
 
@@ -348,10 +352,13 @@ export function mountedTestBoard(bridge: SandboxBridgeHost): MountedTestBoard {
   Object.defineProperty(frame, "clientWidth", { value: 640 });
   Object.defineProperty(frame, "clientHeight", { value: 360 });
   frame.getBoundingClientRect = () => new DOMRect(0, 0, 640, 360);
+  const registry = registryServing(bridge, SCRIPT_MADE.servedSha256);
+  registry.update(BOARD_PATH, { frame });
+  registry.setView(pageView({}));
   return {
+    registry,
     frame,
     bridge,
-    sha256: SCRIPT_MADE.servedSha256,
     draw: vi.spyOn(bridge, "drawElement").mockResolvedValue(null),
   };
 }

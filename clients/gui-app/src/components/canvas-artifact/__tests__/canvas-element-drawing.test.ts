@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pngBytesWithHeader } from "@/lib/composer/__tests__/composer-image-preparation-fixtures";
 import { drawPickedElement } from "../canvas-element-drawing";
+import type { DrawnElement } from "@/lib/sandbox/draw-element";
 import {
+  BOARD_PATH,
   SCRIPT_MADE,
   disposeBridges,
   drawingOf,
@@ -23,7 +25,6 @@ const REPLACEMENTS = [
 interface Pane {
   readonly first: MountedTestBoard;
   readonly second: MountedTestBoard;
-  readonly mounted: () => MountedTestBoard;
   readonly replaceBy: (replacement: (typeof REPLACEMENTS)[number]) => void;
 }
 
@@ -31,15 +32,16 @@ interface Pane {
 function pane(): Pane {
   const first = mountedTestBoard(realBridge());
   const second = mountedTestBoard(realBridge());
-  let mounted = first;
   return {
     first,
     second,
-    mounted: () => mounted,
     replaceBy: (replacement) => {
       switch (replacement) {
         case "another frame and bridge":
-          mounted = second;
+          first.registry.update(BOARD_PATH, {
+            frame: second.frame,
+            bridge: second.bridge,
+          });
           break;
         case "a new document in the same frame":
           vi.spyOn(first.bridge, "servedDocumentGeneration").mockReturnValue(7);
@@ -66,7 +68,7 @@ describe("a drawing its page gives", () => {
     mounted.draw.mockResolvedValue(drawingOf(drawing));
 
     await expect(
-      drawPickedElement(() => mounted, SCRIPT_MADE),
+      drawPickedElement(mounted.registry, SCRIPT_MADE),
     ).resolves.toEqual(drawing);
   });
 
@@ -85,7 +87,7 @@ describe("a drawing its page gives", () => {
     if (decodes > 0) decode.mockRejectedValue(new Error("undecodable"));
 
     await expect(
-      drawPickedElement(() => mounted, SCRIPT_MADE),
+      drawPickedElement(mounted.registry, SCRIPT_MADE),
     ).resolves.toBeNull();
     // A small file can say that it is a huge one: its header is read first.
     expect(decode).toHaveBeenCalledTimes(decodes);
@@ -99,7 +101,7 @@ describe("a drawing its page gives", () => {
       new Promise<ImageBitmap>(() => undefined),
     );
     const done = vi.fn();
-    void drawPickedElement(() => mounted, SCRIPT_MADE).then(done);
+    void drawPickedElement(mounted.registry, SCRIPT_MADE).then(done);
 
     await vi.advanceTimersByTimeAsync(499);
     expect(done).not.toHaveBeenCalled();
@@ -113,9 +115,9 @@ describe("a page replaced after its drawing was asked for", () => {
     "drops a drawing that arrives after %s took the page's place",
     async (replacement) => {
       const shown = pane();
-      const drawing = Promise.withResolvers<string | null>();
+      const drawing = Promise.withResolvers<DrawnElement | null>();
       shown.first.draw.mockReturnValue(drawing.promise);
-      const drawn = drawPickedElement(shown.mounted, SCRIPT_MADE);
+      const drawn = drawPickedElement(shown.first.registry, SCRIPT_MADE);
 
       shown.replaceBy(replacement);
       drawing.resolve(drawingOf(pngBytesWithHeader(10, 10, 64)));
@@ -136,7 +138,7 @@ describe("a page replaced after its drawing was asked for", () => {
       asked.resolve();
       return decoded.promise;
     });
-    const drawn = drawPickedElement(shown.mounted, SCRIPT_MADE);
+    const drawn = drawPickedElement(shown.first.registry, SCRIPT_MADE);
     await asked.promise;
 
     shown.replaceBy("a new document in the same frame");

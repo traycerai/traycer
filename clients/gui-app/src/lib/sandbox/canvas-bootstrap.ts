@@ -20,7 +20,7 @@ import type {
   CanvasPageError,
   CanvasTextSnapshot,
 } from "./canvas-bridge";
-import { drawElement } from "./draw-element";
+import { drawElement, type DrawnElement } from "./draw-element";
 
 export interface CanvasBootstrapConfig {
   readonly nonce: string;
@@ -1426,7 +1426,7 @@ export function canvasBootstrap(
       if (file.length > size.mostBytes) heavyCanvases.add(canvas);
       return file;
     };
-    const drawWithin = async (around: number): Promise<string | null> => {
+    const drawWithin = async (around: number): Promise<DrawnElement | null> => {
       const attempt = new AbortController();
       try {
         return await given.drawElement(element, {
@@ -1447,10 +1447,10 @@ export function canvasBootstrap(
       }
     };
     // What cannot be drawn can be beside the element, not in it.
-    const picture = (await drawWithin(margin)) ?? (await drawWithin(0));
-    return {
-      picture: picture !== null && picture.length <= maxChars ? picture : null,
-    };
+    const drawn = (await drawWithin(margin)) ?? (await drawWithin(0));
+    return drawn === null || drawn.picture.length > maxChars
+      ? { picture: null }
+      : { ...drawn };
   };
   const handlers: Record<
     string,

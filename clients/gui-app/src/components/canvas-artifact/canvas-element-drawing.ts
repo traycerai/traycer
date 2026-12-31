@@ -6,7 +6,8 @@ import { base64ToBytes } from "@/lib/composer/image-base64";
 import { decodeBitmap } from "@/lib/images/bitmap-codec";
 import { CANVAS_PICTURE } from "@/lib/sandbox/canvas-bridge";
 import { frameLocator } from "./canvas-element-locator";
-import type { CanvasSelectionFrame } from "./canvas-frame-registry";
+import type { CanvasFrameRegistry } from "./canvas-frame-registry";
+import { isPictureMarked } from "./canvas-marks";
 import type { CanvasSelection } from "./canvas-selection-store";
 
 /** What a send tries before a photograph. */
@@ -64,12 +65,12 @@ async function drawnPicture(drawing: string): Promise<ImageBytes | null> {
  * it says that it is there.
  */
 async function drawingBy(
-  mounted: () => Pick<CanvasSelectionFrame, "frame" | "bridge" | "sha256">,
+  registry: CanvasFrameRegistry,
   selection: CanvasSelection,
 ): Promise<ImageBytes | null> {
-  const { frame, bridge, sha256 } = mounted();
+  const { boardPath, element } = selection;
+  const { frame, bridge, sha256 } = registry.get(boardPath);
   if (frame === null || bridge === null) return null;
-  const { element } = selection;
   // Without an id, only its place in the file it was picked in names it there.
   const inThisFile =
     element.tid !== null || sha256 === null
@@ -90,25 +91,31 @@ async function drawingBy(
           : "light",
     },
   );
-  const picture = drawing === null ? null : await drawnPicture(drawing);
+  if (drawing === null || isPictureMarked(registry, boardPath, drawing.box))
+    return null;
+  const picture = await drawnPicture(drawing.picture);
+  const now = registry.get(boardPath);
   const isOfShownPage =
-    mounted().frame === frame &&
-    mounted().bridge === bridge &&
+    now.frame === frame &&
+    now.bridge === bridge &&
     !bridge.isBeingReplaced() &&
     bridge.servedDocumentGeneration() === generation;
   return isOfShownPage ? picture : null;
 }
 
-/** The picture of an element by its page, within the time that a send has for it. */
+/**
+ * The picture of an element by its page, within the time that a send has for it.
+ * `null` also where a reader's mark would be missing from it.
+ */
 export function drawPickedElement(
-  mounted: () => Pick<CanvasSelectionFrame, "frame" | "bridge" | "sha256">,
+  registry: CanvasFrameRegistry,
   selection: CanvasSelection,
 ): Promise<ImageBytes | null> {
   const tooLate = new Promise<null>((resolve) => {
     window.setTimeout(() => resolve(null), CANVAS_PICTURE.timeoutMs);
   });
   return Promise.race([
-    drawingBy(mounted, selection).catch(() => null),
+    drawingBy(registry, selection).catch(() => null),
     tooLate,
   ]);
 }

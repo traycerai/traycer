@@ -739,7 +739,8 @@ export class SandboxBridgeHost {
 
   /**
    * The element as its page shows it, a PNG as a data URL, wherever the page is
-   * on the screen. `null` where a drawing cannot show all of it, or not in time.
+   * on the screen, and its box in the page as it was drawn. `null` where a drawing
+   * cannot show all of it, or not in time.
    */
   drawElement(
     { node, inFile, tagName }: CanvasPick,
@@ -747,7 +748,10 @@ export class SandboxBridgeHost {
       readonly backdrop: string;
       readonly colorScheme: "light" | "dark";
     },
-  ): Promise<string | null> {
+  ): Promise<{
+    readonly picture: string;
+    readonly box: CanvasBox;
+  } | null> {
     return this.canvasRequestWithin(
       "draw-element",
       {
@@ -760,9 +764,11 @@ export class SandboxBridgeHost {
       "picture",
     ).then((result) => {
       const picture = result?.picture;
+      const box = parseCanvasBox(result?.box);
       return typeof picture === "string" &&
-        picture.length <= CANVAS_PICTURE.maxChars
-        ? picture
+        picture.length <= CANVAS_PICTURE.maxChars &&
+        box !== null
+        ? { picture, box }
         : null;
     });
   }

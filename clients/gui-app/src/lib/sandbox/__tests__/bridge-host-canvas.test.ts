@@ -8,6 +8,7 @@ import {
   type Mock,
 } from "vitest";
 import { removeUrlCanParse } from "@/__tests__/remove-url-can-parse";
+import type { DrawnElement } from "../draw-element";
 import {
   LOAD_TIMEOUT_MS,
   MAX_INBOUND_MESSAGE_BYTES,
@@ -703,8 +704,10 @@ describe("an element's drawing", () => {
   it("takes a picture up to its own limit, which is past what a page may otherwise say", async () => {
     const picture = "A".repeat(CANVAS_PICTURE.maxChars);
     const { harness, drawing, question } = askToDraw(PICK);
-    harness.host.receive(respond(question, { picture, nonce: NONCE }));
-    await expect(drawing).resolves.toBe(picture);
+    harness.host.receive(
+      respond(question, { picture, box: BOX, nonce: NONCE }),
+    );
+    await expect(drawing).resolves.toEqual({ picture, box: BOX });
 
     const long = "A".repeat(MAX_INBOUND_MESSAGE_BYTES);
     const box = harness.host.elementBox({ marker: 7 });
@@ -723,16 +726,18 @@ describe("an element's drawing", () => {
     const picture = "A".repeat(CANVAS_PICTURE.maxChars + 1);
     const { harness, drawing, question } = askToDraw(PICK);
 
-    harness.host.receive(respond(question, { picture, nonce: NONCE }));
+    harness.host.receive(
+      respond(question, { picture, box: BOX, nonce: NONCE }),
+    );
 
     await expect(drawing).resolves.toBeNull();
   });
 
   it("never writes a picture's answer out as text, as it does every other answer", async () => {
     const { harness, drawing, question } = askToDraw(PICK);
-    const picture = counted({ picture: "AAAA", nonce: NONCE });
+    const picture = counted({ picture: "AAAA", box: BOX, nonce: NONCE });
     harness.host.receive(respond(question, picture.result));
-    await expect(drawing).resolves.toBe("AAAA");
+    await expect(drawing).resolves.toEqual({ picture: "AAAA", box: BOX });
 
     const box = harness.host.elementBox({ marker: 7 });
     const other = counted({ box: BOX, nonce: NONCE });
@@ -751,43 +756,46 @@ describe("an element's drawing", () => {
     harness.host.receive(
       respond(question, { picture: "forged", nonce: "not-the-nonce" }),
     );
-    harness.host.receive(respond(question, { picture: "AAAA", nonce: NONCE }));
+    harness.host.receive(
+      respond(question, { picture: "AAAA", box: BOX, nonce: NONCE }),
+    );
 
-    await expect(drawing).resolves.toBe("AAAA");
+    await expect(drawing).resolves.toEqual({ picture: "AAAA", box: BOX });
   });
 
   it("drops a second answer and a late one unread, and answers the next question", async () => {
     const first = askToDraw(PICK);
     const { harness } = first;
     harness.host.receive(
-      respond(first.question, { picture: "AAAA", nonce: NONCE }),
+      respond(first.question, { picture: "AAAA", box: BOX, nonce: NONCE }),
     );
-    const second = counted({ picture: "BBBB", nonce: NONCE });
+    const second = counted({ picture: "BBBB", box: BOX, nonce: NONCE });
     harness.host.receive(respond(first.question, second.result));
-    await expect(first.drawing).resolves.toBe("AAAA");
+    await expect(first.drawing).resolves.toEqual({ picture: "AAAA", box: BOX });
 
     const unanswered = harness.host.drawElement(PICK, BEHIND);
     const unansweredQuestion = harness.requestOf("traycer/canvas/draw-element");
     await vi.advanceTimersByTimeAsync(CANVAS_PICTURE.timeoutMs);
     await expect(unanswered).resolves.toBeNull();
-    const late = counted({ picture: "CCCC", nonce: NONCE });
+    const late = counted({ picture: "CCCC", box: BOX, nonce: NONCE });
     harness.host.receive(respond(unansweredQuestion, late.result));
 
     const next = harness.host.drawElement(PICK, BEHIND);
     harness.host.receive(
       respond(harness.requestOf("traycer/canvas/draw-element"), {
         picture: "DDDD",
+        box: BOX,
         nonce: NONCE,
       }),
     );
-    await expect(next).resolves.toBe("DDDD");
+    await expect(next).resolves.toEqual({ picture: "DDDD", box: BOX });
     expect(second.written).not.toHaveBeenCalled();
     expect(late.written).not.toHaveBeenCalled();
   });
 
   it("is given up on when it has not come in half a second", async () => {
     const { drawing } = askToDraw(PICK);
-    const settled = vi.fn<(picture: string | null) => void>();
+    const settled = vi.fn<(drawn: DrawnElement | null) => void>();
     void drawing.then(settled);
 
     await vi.advanceTimersByTimeAsync(499);

@@ -34,6 +34,7 @@ import {
   quotedSelection,
   textSelection,
 } from "./canvas-edit-test-support";
+import { pageView } from "../test-support/page-view";
 import { textDigest } from "@traycer/html-source";
 import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layout";
 import {
@@ -166,25 +167,13 @@ function viewOf(
   commenting: boolean,
   extra: Partial<CanvasCommentView>,
 ): CanvasCommentView {
-  return {
-    tool: "select",
-    play: false,
-    playedBoard: null,
+  return pageView({
     commenting,
-    setCommenting: () => undefined,
-    outlinesSelection: true,
     order: [BOARD],
     drawn: { pages: [""], boards: [BOARD] },
-    sourceForBoard: () => null,
     revealBoard,
-    notePages: new Map(),
-    placedBoards: new Map(),
-    placedOn: () => ({ notes: new Map(), boards: new Map() }),
-    revealCanvasPin: () => true,
-    page: null,
-    clearNodeSelection: () => undefined,
     ...extra,
-  };
+  });
 }
 
 const PLACE = {
