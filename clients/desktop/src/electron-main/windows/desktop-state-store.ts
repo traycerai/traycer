@@ -38,7 +38,8 @@ import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
   loggableError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
-import { environmentSubdir } from "../host/host-paths";
+import { devDesktopSlotForEnvironment } from "../host/dev-desktop-slot";
+import { environmentSubdir, getHostFsLayout } from "../host/host-paths";
 import { buildDraftInitialRoute } from "../ipc/ipc-parsers";
 import {
   clearClosedLandingSelection,
@@ -252,7 +253,14 @@ export function resolveDesktopStateFilePath(): string {
   // epic data under ~/.traycer/epics stays shared - only the window/tab state
   // is per-environment. production → ~/.traycer/desktop-windows.json;
   // dev/staging nest under their name.
-  const base = environmentSubdir(traycerDataRoot(), config.environment);
+  //
+  // Dev slots keep restorable windows in their own host directory so they
+  // restore only their own tabs.
+  const { environment } = config;
+  const base =
+    devDesktopSlotForEnvironment(environment, process.env) === null
+      ? environmentSubdir(traycerDataRoot(), environment)
+      : getHostFsLayout(environment).rootDir;
   return join(base, "desktop-windows.json");
 }
 

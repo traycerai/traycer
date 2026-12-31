@@ -104,9 +104,7 @@ describe("<ProviderProfileCard />", () => {
       />,
     );
 
-    expect(
-      screen.getByText(/Local sign-in already uses this color/),
-    ).toBeDefined();
+    expect(screen.getByText("Already used by Local sign-in")).toBeDefined();
   });
 
   it("disables form controls while changes are saving", () => {

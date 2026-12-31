@@ -155,7 +155,14 @@ function entryPage(above: string): string {
   );
 }
 
-const PAGE_HTML = entryPage("");
+/**
+ * `?drawing` puts a drawing in a short list above the entry page's first
+ * paragraph, with room in the list for all of the drawing to be scrolled out.
+ */
+const DRAWING = new URLSearchParams(window.location.search).has("drawing")
+  ? `<div style="height:300px"></div><div data-list style="height:60px;overflow:auto"><svg width="200" height="300" style="display:block"><rect id="shape" data-tid="shape" x="20" y="10" width="100" height="40" fill="teal"/></svg><div style="height:400px"></div></div>`
+  : "";
+const PAGE_HTML = entryPage(DRAWING);
 const DETAIL_HTML = pageDocument(
   `${PAGE_CONTROLS}<p id="marked" data-tid="marked">Marked on the detail page.</p><div id="tall"></div><p id="far" data-tid="far">Far down the detail page.</p><div style="height:900px"></div>`,
 );

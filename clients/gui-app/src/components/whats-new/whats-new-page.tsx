@@ -111,6 +111,8 @@ interface TourInput {
   readonly rides: boolean;
 }
 
+type TourDestination = "app" | "new-task";
+
 /** Where the person is in the building, and the ways on from there. */
 interface Visit {
   /** The way up. The lit building is on the way to the end, not a stop. */
@@ -142,7 +144,8 @@ interface Visit {
   readonly goTo: (step: TourStep) => void;
   readonly goOn: () => void;
   readonly goBack: () => void;
-  readonly leave: () => void;
+  readonly onBot: (bot: WhatsNewBot) => void;
+  readonly leave: (destination: TourDestination) => void;
 }
 
 function stopsOf({ setup, rides }: TourInput): readonly TourStep[] {
@@ -158,6 +161,7 @@ function useVisit(
 ): Visit {
   const { setup, rides } = input;
   const userId = useAuthStore(accountUserId);
+  const dressed = useRef(false);
   const stops = stopsOf(input);
   const [step, setStep] = useState<TourStep>(() => {
     const { progress } = useWhatsNewProgressStore.getState();
@@ -267,7 +271,14 @@ function useVisit(
     goTo,
     goOn,
     goBack: () => goTo(at < 0 ? "end" : stops[at - 1]),
-    leave: () => {
+    onBot: (next) => {
+      dressed.current = true;
+      changeWhatsNewBot(userId, next);
+    },
+    leave: (destination) => {
+      if (step === "end" && (dressed.current || destination === "new-task")) {
+        takeWhatsNewBot(userId);
+      }
       if (step === "intro" || isSetupStep(step)) setup?.onSkip(step);
       close();
       if (rides && step !== "end") {
@@ -325,7 +336,7 @@ function useVisitKeys(
     // A list or a menu that is open over the setup closes first.
     if (isSetupStep(step) && escapeOwnedElsewhere([rootRef.current])) return;
     event.preventDefault();
-    if (closeLift === null) leave();
+    if (closeLift === null) leave("app");
     else closeLift();
   });
   useEffect(() => {
@@ -516,14 +527,12 @@ function Telling(props: {
   const { step, leave } = visit;
   const navigate = useNavigate();
   const router = useRouter();
-  const userId = useAuthStore(accountUserId);
-  const dressed = useRef(false);
   const screen = step === "end" && making ? "making" : step;
   if (screen === "lighting" || isSetupStep(screen)) return null;
   const setsUp = visit.stops.some(isSetupStep);
   /** To the app itself, also when the tour was opened from Settings. */
-  const leaveForApp = (): void => {
-    leave();
+  const leaveForApp = (destination: TourDestination): void => {
+    leave(destination);
     closeSystemOverlay();
   };
   return (
@@ -542,26 +551,20 @@ function Telling(props: {
             making={making}
             bot={bot}
             own={own}
-            onBot={(next) => {
-              dressed.current = true;
-              changeWhatsNewBot(userId, next);
-            }}
+            onBot={visit.onBot}
             onMake={props.onMake}
             onChat={(chat) => {
-              leaveForApp();
+              leaveForApp("app");
               openChat(navigate, chat);
             }}
             onLeave={() => {
-              // A bot the person made is kept for their next task.
-              if (dressed.current) takeWhatsNewBot(userId);
-              leaveForApp();
+              leaveForApp("app");
               if (isSettingsPath(router.state.location.pathname)) {
                 leaveSettingsPage(navigate);
               }
             }}
             onStart={() => {
-              takeWhatsNewBot(userId);
-              leaveForApp();
+              leaveForApp("new-task");
               startNewTask({ replace: false });
             }}
           />
@@ -585,7 +588,11 @@ function Leave(props: { readonly visit: Visit }): ReactNode {
   const goLeaves = isSetupStep(step) && at === stops.length - 1;
   if (step === "end" || goLeaves) return null;
   return (
-    <button type="button" className="whats-new-leave" onClick={leave}>
+    <button
+      type="button"
+      className="whats-new-leave"
+      onClick={() => leave("app")}
+    >
       Start working <kbd>esc</kbd>
     </button>
   );

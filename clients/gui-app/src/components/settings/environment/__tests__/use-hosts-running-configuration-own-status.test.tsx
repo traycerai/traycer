@@ -1,9 +1,10 @@
+import { refreshMovedHostLists } from "@/hooks/environment/environment-host-list-key";
 import {
   QueryClient,
   QueryClientProvider,
   queryOptions,
 } from "@tanstack/react-query";
-import { cleanup, renderHook } from "@testing-library/react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
@@ -138,4 +139,106 @@ it("stops admitting a render's unreachable computer once its status has answered
 
   expect(queryClient.getQueryState(status.queryKey)?.status).toBe("error");
   expect(isUnreachableListedAtDispatch("own")).toBe(false);
+});
+
+it("rechecks a retained host list at dispatch for both listed and unreachable computers", async () => {
+  const client = personalQueryClient();
+  const status = environmentStatusQueryOptions(null, "own", false);
+  await expect(
+    client.fetchQuery({
+      ...status,
+      queryFn: () => Promise.reject(new Error("status read failed")),
+      retry: false,
+    }),
+  ).rejects.toThrow("status read failed");
+  const { result } = renderPersonalMembership(client);
+  const { isMemberAtDispatch, isUnreachableListedAtDispatch } = result.current;
+  expect(isMemberAtDispatch("other")).toBe(true);
+  expect(isUnreachableListedAtDispatch("own")).toBe(true);
+  const depart = (hostId: string) =>
+    refreshMovedHostLists(client, "", {
+      hostId,
+      sourceEnvironmentId: "personal-env",
+      targetEnvironmentId: "team-env",
+    });
+  depart("other");
+  expect(isMemberAtDispatch("other")).toBe(false);
+  expect(isUnreachableListedAtDispatch("own")).toBe(true);
+  depart("own");
+  expect(isUnreachableListedAtDispatch("own")).toBe(false);
+});
+
+it("does not readmit a moved computer when the prior list resolves just before cancellation", async () => {
+  const client = personalQueryClient();
+  const { result } = renderPersonalMembership(client);
+  const { isMemberAtDispatch } = result.current;
+  const queryKey = environmentCloudQuery(
+    "environment.host.list",
+    { environmentId: "personal-env" },
+    "",
+    [],
+  ).queryKey;
+  const response = { hosts: [listedHost("other")] };
+  const old = Promise.withResolvers<typeof response>();
+  const fetchList = vi
+    .fn<() => Promise<typeof response>>()
+    .mockReturnValueOnce(old.promise)
+    .mockResolvedValue(response);
+  const read = client.fetchQuery({ queryKey, queryFn: fetchList });
+  expect(isMemberAtDispatch("other")).toBe(true);
+  old.resolve(response);
+  await old.promise;
+  refreshMovedHostLists(client, "", {
+    hostId: "other",
+    sourceEnvironmentId: "personal-env",
+    targetEnvironmentId: "team-env",
+  });
+  await read;
+  expect(isMemberAtDispatch("other")).toBe(false);
+  // A policy edit patches the retained list but cannot confirm membership.
+  client.setQueryData(queryKey, response);
+  expect(isMemberAtDispatch("other")).toBe(false);
+  await expect(
+    client.fetchQuery({
+      queryKey,
+      queryFn: () => Promise.reject(new Error("offline")),
+    }),
+  ).rejects.toThrow("offline");
+  client.setQueryData(queryKey, response);
+  expect(isMemberAtDispatch("other")).toBe(false);
+  // An identical answer from a new request does confirm it.
+  await client.fetchQuery({ queryKey, queryFn: fetchList });
+  expect(isMemberAtDispatch("other")).toBe(true);
+});
+
+it("releases an arriving list when the host answers with identical rows", async () => {
+  facts.connectable = false;
+  const client = personalQueryClient();
+  const { result } = renderPersonalMembership(client);
+  expect(result.current.state).toBe("ready");
+  const key = environmentCloudQuery(
+    "environment.host.list",
+    { environmentId: "personal-env" },
+    "",
+    [],
+  ).queryKey;
+  const data = client.getQueryData(key);
+  if (!data) throw new Error("Expected the cached list");
+  act(() =>
+    refreshMovedHostLists(client, "", {
+      hostId: "other",
+      sourceEnvironmentId: "team-env",
+      targetEnvironmentId: "personal-env",
+    }),
+  );
+  expect(result.current.state).toBe("loading");
+  const fetchList = vi.fn().mockResolvedValue(data);
+  await act(async () => {
+    await client.fetchQuery({
+      queryKey: key,
+      queryFn: fetchList,
+    });
+  });
+  expect(result.current.state).toBe("ready");
+  expect(result.current.isMemberAtDispatch("other")).toBe(true);
 });

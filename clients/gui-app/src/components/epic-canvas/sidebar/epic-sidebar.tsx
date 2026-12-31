@@ -104,7 +104,12 @@ import { useCanvasHostId } from "@/components/epic-canvas/hooks/use-canvas-host-
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { requestArtifactEditorFocus } from "@/lib/artifacts/pending-editor-focus";
-import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
+import {
+  holdCreatedArtifact,
+  ProjectedOpenCancelRegistry,
+  openProjectedSidebarNodeInTabWhenAvailable,
+  type CreatedArtifactPublication,
+} from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
 import { type EpicNodeRef } from "@/stores/epics/canvas/types";
 import { LeftPanelSectionHeader } from "@/components/epic-canvas/sidebar/epic-sidebar-header";
 import { BotsRailFilter } from "@/components/task-bots/task-panel/task-panel-bots-filter";
@@ -800,7 +805,7 @@ function getDisplayedPanels(
   activePanelId: RailPanelId,
   context: LeftPanelAvailabilityContext,
   definitionsById: ReadonlyMap<RailPanelId, LeftPanelDefinition>,
-): DisplayedPanels {
+): DisplayedPanels | null {
   const isVisiblePanel = (panelId: RailPanelId): boolean =>
     isLeftPanelVisible(
       getLeftPanelDefinition(definitionsById, panelId),
@@ -810,6 +815,7 @@ function getDisplayedPanels(
     visibleRailPanelIds(rail, isVisiblePanel),
     activePanelId,
   );
+  if (displayed === null && context.assistantTask) return null;
   const activeId = displayed ?? DEFAULT_LEFT_PANEL_ID;
   const members = railStackMembersFor(
     rail,
@@ -883,6 +889,7 @@ export function EpicLeftPanelHost(props: EpicLeftPanelHostProps) {
       getDisplayedPanels(rail, activePanelId, availabilityContext, definitions),
     [activePanelId, availabilityContext, definitions, rail],
   );
+  if (displayed === null) return null;
 
   return (
     <Sidebar
@@ -957,6 +964,7 @@ export function EpicLeftPanelLoadingHost(props: EpicLeftPanelHostProps) {
       ),
     [activePanelId, availabilityContext, rail],
   );
+  if (displayed === null) return null;
 
   return (
     <Sidebar
@@ -1895,19 +1903,7 @@ function FileTreePanelBodyLive(props: LeftPanelBodyProps) {
   );
 }
 
-/**
- * The three states below the picker, in the order their conditions must be
- * asked - which is not the order they were written in.
- *
- * A FAILED bindings read is checked first, because it also leaves
- * `selectedWorkspacePath` null and would otherwise fall through to "No
- * folder linked." That sentence is a claim about the agent ("you have not
- * linked one"), and here the truth is a fact about the connection ("we could
- * not ask") - the same wrong-remedy conflation the git-diff panel's empty
- * state had. It is also the only branch that offers a way out: host-scoped
- * queries disable every automatic recovery route, so nothing re-reads on its
- * own.
- */
+/** A missing selection confirms an empty workspace only after a successful bindings read. */
 function fileTreePanelBody(input: {
   readonly epicId: string;
   readonly tabId: string;
@@ -1933,6 +1929,7 @@ function fileTreePanelBody(input: {
     );
   }
   if (selection.selectedWorkspacePath === null) {
+    if (!selection.rootsResolved) return FILE_TREE_PANEL_SKELETON;
     return (
       <SidebarPanelEmptyState
         icon={FolderOpen}
@@ -2035,28 +2032,6 @@ interface TreePanelActionsProps {
   readonly excludeTypes: ReadonlyArray<EpicNodeKind>;
 }
 
-class ProjectedOpenCancelRegistry {
-  private readonly cancels = new Set<() => void>();
-
-  add(cancel: () => void): void {
-    this.cancels.add(cancel);
-  }
-
-  delete(cancel: () => void): void {
-    this.cancels.delete(cancel);
-  }
-
-  /** Whether any wait was still running. */
-  cancelAll(): boolean {
-    const pending = this.cancels.size > 0;
-    for (const cancel of this.cancels) {
-      cancel();
-    }
-    this.cancels.clear();
-    return pending;
-  }
-}
-
 function useCollapseAllPanelAction(
   tabId: string,
   panelId: RootCreatePanelId,
@@ -2143,10 +2118,15 @@ export function TreePanelActions(props: TreePanelActionsProps) {
     props.panelId,
   ]);
   const openRootWhenProjected = useCallback(
-    (nodeId: string, onBeforeOpen: ((node: EpicNodeRef) => void) | null) => {
+    (
+      nodeId: string,
+      publication: CreatedArtifactPublication | null,
+      onBeforeOpen: ((node: EpicNodeRef) => void) | null,
+    ) => {
       const cancel = openProjectedSidebarNodeInTabWhenAvailable({
         epicHandle,
         nodeId,
+        ...(publication === null ? {} : { publication }),
         fallbackHostId: activeHostId,
         openNode: (nodeRef) => {
           openTile(
@@ -2165,7 +2145,8 @@ export function TreePanelActions(props: TreePanelActionsProps) {
             clearAcknowledgedRootCreatePending(props.epicId, props.panelId);
         },
         onUnavailable: () => {
-          clearAcknowledgedRootCreatePending(props.epicId, props.panelId);
+          if (publication === null)
+            clearAcknowledgedRootCreatePending(props.epicId, props.panelId);
         },
         onCleanup: (cleanup) => {
           projectedOpenCancels.delete(cleanup);
@@ -2219,6 +2200,9 @@ export function TreePanelActions(props: TreePanelActionsProps) {
       }
       const pendingName = DEFAULT_EPIC_NODE_NAMES[type];
       setLocalRootCreatePending(props.epicId, props.panelId, pendingName);
+      const mode = epicHandle.store.getState().artifactRecordMode;
+      const authority =
+        mode?.pair === "state2Read1" ? mode.authorityEpoch : null;
       // Settled on the returned promise rather than per-call callbacks, which
       // stop firing once this control unmounts (a task panel tab switch) and
       // would leave the pending flag holding Add disabled.
@@ -2232,13 +2216,24 @@ export function TreePanelActions(props: TreePanelActionsProps) {
         .then(
           (result) => {
             clearLocalRootCreatePending(props.epicId, props.panelId);
-            setAcknowledgedRootCreatePending(
-              props.epicId,
-              props.panelId,
-              result.artifactId,
-              pendingName,
+            const publication = holdCreatedArtifact(
+              epicHandle,
+              authority,
+              result.committedSeq,
+              {
+                artifactId: result.artifactId,
+                parentId: null,
+                title: pendingName,
+              },
             );
-            openRootWhenProjected(result.artifactId, (node) => {
+            if (publication === null)
+              setAcknowledgedRootCreatePending(
+                props.epicId,
+                props.panelId,
+                result.artifactId,
+                pendingName,
+              );
+            openRootWhenProjected(result.artifactId, publication, (node) => {
               // Only a markdown tile mounts the editor that consumes the mark.
               if (isMarkdownArtifactKind(type))
                 requestArtifactEditorFocus(node.id, node.instanceId);
@@ -2253,6 +2248,7 @@ export function TreePanelActions(props: TreePanelActionsProps) {
       canMutate,
       clearLocalRootCreatePending,
       createArtifact,
+      epicHandle,
       props.epicId,
       props.panelId,
       openRootWhenProjected,
@@ -2573,6 +2569,7 @@ function SidebarBulkSelectionActions(props: LeftPanelSlotProps) {
 }
 
 function IndexedBulkSelectionActions(props: LeftPanelSlotProps) {
+  const treeHidden = useArtifactTreeHidden(props.epicId, props.tabId);
   const requestDelete = use(IndexedBulkDeleteRequestContext);
   const selection = useArtifactIndexSelection();
   const index = useSidebarArtifactIndexTree();
@@ -2606,7 +2603,7 @@ function IndexedBulkSelectionActions(props: LeftPanelSlotProps) {
       <ArtifactSelectionDeleteButton
         selectedCount={selection.selectedCount}
         pending={requestDelete?.pending === true}
-        disabled={requestDelete === null || !canMutate}
+        disabled={treeHidden || requestDelete === null || !canMutate}
         onDelete={requestDelete?.remove}
       />
     </div>
@@ -2614,6 +2611,7 @@ function IndexedBulkSelectionActions(props: LeftPanelSlotProps) {
 }
 
 function LegacyBulkSelectionActions(props: LeftPanelSlotProps) {
+  const treeHidden = useArtifactTreeHidden(props.epicId, props.tabId);
   const placement = useColumnOverlayPlacement("row") ?? {
     side: undefined,
     align: "end" as const,
@@ -2714,7 +2712,7 @@ function LegacyBulkSelectionActions(props: LeftPanelSlotProps) {
         epicId={props.epicId}
         tabId={props.tabId}
         selection={selection}
-        disabled={!canMutate}
+        disabled={treeHidden || !canMutate}
       />
     </div>
   );

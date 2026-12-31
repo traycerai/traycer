@@ -1,4 +1,5 @@
 import {
+  Scope,
   breadcrumbsIntegration,
   captureException,
   close,
@@ -164,7 +165,6 @@ export function startClientWithFetchBreadcrumbs(
     environment,
     [
       breadcrumbsIntegration({
-        console: false,
         dom: false,
         fetch: true,
         history: false,
@@ -199,12 +199,17 @@ export async function capturedEvent(
  */
 export async function resetSentry(): Promise<void> {
   await close(2_000);
+  clearSentryScopes();
+}
+
+export function clearSentryScopes(): void {
   for (const scope of [
     getGlobalScope(),
     getIsolationScope(),
     getCurrentScope(),
   ]) {
-    scope.clear();
+    Object.assign(scope, new Scope());
+    scope.setSession(undefined);
     scope.setClient(undefined);
   }
 }

@@ -107,6 +107,25 @@ afterAll(() => {
 // debt and RESTART it from a unit test, and the inner CLI lock is the
 // operator's real `~/.traycer/cli/.lock`.
 
+const stageReadFault = vi.hoisted(() => ({ path: "", reads: 0 }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    readFile: async (...args: Parameters<typeof actual.readFile>) => {
+      if (
+        String(args[0]) === stageReadFault.path &&
+        ++stageReadFault.reads === 3
+      ) {
+        throw Object.assign(new Error("simulated staged record I/O error"), {
+          code: "EIO",
+        });
+      }
+      return actual.readFile(...args);
+    },
+  };
+});
+
 const currentHome = { value: "" };
 vi.mock("../../store/paths", async () => {
   const actual =
@@ -3929,6 +3948,39 @@ describe("runHostUpdate - bound intents", () => {
       kind: "claimed",
       attemptId,
     });
+  });
+
+  it("does not apply or replace a higher stage when the resumed stage record read fails", async () => {
+    await seedInstalled("1.0.0");
+    world.runningVersion = "1.0.0";
+    const attemptId = await parkUpgrade("2.0.0");
+    await seedStaged("3.0.0");
+    const stagedBefore = world.stageId;
+    const stagePath = join(hostStagedDir(ENVIRONMENT), "staged.json");
+    // Allow parkNeedsTransfer and resolveUpdatePlan, then fail resumedApplyArm.
+    stageReadFault.path = stagePath;
+    onTestFinished(() => {
+      stageReadFault.path = "";
+      stageReadFault.reads = 0;
+    });
+
+    await expect
+      .soft(
+        runUpdate({
+          intent: "continue",
+          expectAttempt: attemptId,
+          versionRequest: "2.0.0",
+          ackNonce: "nonce-abcdefgh",
+        }),
+      )
+      .rejects.toThrow("simulated staged record I/O error");
+
+    expect(mocks.downloadAndStageHostInSegment).not.toHaveBeenCalled();
+    expect(mocks.applyHostWithAttempt).not.toHaveBeenCalled();
+    expect(world.installedVersion).toBe("1.0.0");
+    expect(world.stagedVersion).toBe("3.0.0");
+    expect(world.stageId).toBe(stagedBefore);
+    expect((await readHostStagedRecord(ENVIRONMENT))?.version).toBe("3.0.0");
   });
 
   it("a resumed park whose stage was replaced AT THE SAME VERSION is refused by the claim's fingerprint", async () => {

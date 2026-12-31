@@ -45,7 +45,10 @@ export interface ChatDockLineSection {
   readonly words: ReactNode;
   /** Its chip's caption (`ChatDockCompactChipModel.caption`), or `null`. */
   readonly caption: string | null;
-  /** `attention` is the requests that wait on the person, in the warning role. */
+  /**
+   * `attention` is what waits on the person, in the warning role: the open
+   * requests, and a message queue that is held.
+   */
   readonly tone: "default" | "failure" | "attention";
   readonly working: boolean;
   readonly lineDeltas: DiffLineCounts | null;
@@ -130,7 +133,8 @@ export const ChatDockPhoneLineContext = createContext<ChatDockPhoneLine | null>(
 export interface ChatDockCompactChipModel {
   readonly section: ChatDockPanel;
   readonly glyph: ChatDockCompactChipGlyph;
-  readonly tone?: "default" | "failure";
+  /** `attention` is the Message queue's while it is held or unconfirmed. */
+  readonly tone?: "default" | "failure" | "attention";
   /**
    * Words after the short form that give up their width first: the Goal
    * pill's objective, cut to whatever room the line has left so the other

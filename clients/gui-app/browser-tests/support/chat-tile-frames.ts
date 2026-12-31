@@ -10,6 +10,7 @@ declare global {
   interface Window {
     readonly __resetTile: {
       start(): void;
+      insertAfterReaders(): void;
       holdOlderPage(): void;
       olderPageHeld(): boolean;
       releaseOlderPage(): void;

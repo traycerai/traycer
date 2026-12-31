@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
+  MODEL_KEY_ROW_PREFIX,
   moveCredentialHandoffSchema,
   moveDirectionSchema,
   moveOperationSchema,
@@ -60,6 +61,7 @@ export const onePlanMovePlanSchema = lazySchema(() =>
         Array.isArray(rows) ? rows.filter((row) => !isUnknownRow(row)) : rows,
       z.array(moveRowSchema),
     ),
+    choosableRowIds: z.array(z.string().min(1)).optional(),
     summary: movePlanSummarySchema,
     destRevision: revisionSchema.nullable(),
     overrideRevision: revisionSchema,
@@ -113,6 +115,7 @@ export interface OnePlanMoveTarget {
 export interface OnePlanMoveAcceptanceRequest {
   readonly target: OnePlanMoveTarget;
   readonly plan: OnePlanMovePlan;
+  readonly keptRowIds?: readonly string[];
   /** One per Confirm press: authn's idempotency key with the plan hash. */
   readonly attemptId: string;
   readonly hostVersion: string;
@@ -274,12 +277,25 @@ export async function recordOnePlanMoveAcceptance(
   request: OnePlanMoveAcceptanceRequest,
 ): Promise<OnePlanMoveAcceptance> {
   const { plan } = request;
+  const keys = (request.keptRowIds ?? []).map((id) => "keep:" + id);
+  for (const id of plan.choosableRowIds ?? []) {
+    if (
+      id.startsWith(MODEL_KEY_ROW_PREFIX) &&
+      !request.keptRowIds?.includes(id)
+    )
+      keys.push("keep:shared:" + id);
+  }
   const answer = await sendSettings(
     cloud,
     "POST",
     hostMovePath(hostId, "move-acceptances"),
     {
       ...targetBody(request.target),
+      ...(keys.length
+        ? {
+            keyChoices: keys.map((key) => ({ key, choice: "stays" })),
+          }
+        : {}),
       expectedPlanHash: plan.planHash,
       expectedDestRevision: plan.destRevision,
       expectedOverrideRevision: plan.overrideRevision,

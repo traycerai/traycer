@@ -30,6 +30,7 @@ import type {
 } from "@traycer/protocol/host/epic/unary-schemas";
 import { formatRepoIdentifier } from "@traycer/protocol/host/epic/unary-schemas";
 import { cloudListTasksRequestSchema } from "@traycer/protocol/host/organization/schemas";
+import { taskActivityAt } from "@/lib/history-composition/task-activity";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
@@ -615,11 +616,13 @@ function mergeTaskIntoCloudTasksResponse(
 ): ListTasksResponse {
   const incomingProjection = taskProjection(task);
   if (incomingProjection === null) return response;
-  const existingTask = response.tasks.find(
+  const index = response.tasks.findIndex(
     (existing) => taskProjection(existing)?.id === incomingProjection.id,
   );
+  const existingTask = index < 0 ? undefined : response.tasks[index];
   const taskToMerge = taskWithPreferredEpicTitle(task, existingTask);
   const listTaskToMerge: ListTaskLight = {
+    ...existingTask,
     ...taskToMerge,
     pinned: existingTask?.pinned ?? false,
   };
@@ -628,22 +631,61 @@ function mergeTaskIntoCloudTasksResponse(
   if (!taskProjectionMatchesRequest(projection, request, userId)) {
     return response;
   }
-  const tasks = response.tasks
-    .filter((existing) => taskProjection(existing)?.id !== projection.id)
-    .concat(listTaskToMerge)
-    .sort((left, right) =>
-      compareTaskLights(
-        left,
-        right,
-        request.sort ?? "recent",
-        normalizedQuery(request),
-      ),
-    );
+  const tasks = mergeOrderedTasks(response.tasks, request, {
+    index,
+    task: listTaskToMerge,
+    projection,
+  });
   const facets =
     response.facets === undefined || existingTask !== undefined
       ? response.facets
       : mergeProjectionIntoFacets(response.facets, projection, userId);
   return { ...response, tasks, facets };
+}
+
+function mergeOrderedTasks(
+  rows: readonly ListTaskLight[],
+  request: ListCloudTasksRequest,
+  incoming: {
+    readonly index: number;
+    readonly task: ListTaskLight;
+    readonly projection: TaskProjection;
+  },
+): ListTaskLight[] {
+  const { index, task, projection } = incoming;
+  const sort = request.sort ?? "recent";
+  const query = normalizedQuery(request);
+  const tasks = [...rows];
+  const recent = sort === "recent" || (sort === "relevance" && query === null);
+  if (recent || sort === "last-viewed") {
+    // Last viewed and older Recent pages have only their server order.
+    // A create reply can also arrive after its row was already listed.
+    if (index >= 0) {
+      tasks[index] = task;
+    } else {
+      const byActivity =
+        recent && tasks.every((row) => row.recentAt !== undefined);
+      const activity = taskActivityAt(projection.updatedAt, task.recentAt);
+      const before = tasks.findIndex((row) => {
+        if (row.pinned) return false;
+        if (!byActivity) return true;
+        const other = taskProjection(row);
+        if (!other) return false;
+        const at = taskActivityAt(other.updatedAt, row.recentAt);
+        return activity > at || (activity === at && projection.id > other.id);
+      });
+      tasks.splice(
+        before < 0 ? tasks.length : before,
+        0,
+        byActivity ? { ...task, recentAt: activity } : task,
+      );
+    }
+  } else {
+    if (index >= 0) tasks.splice(index, 1);
+    tasks.push(task);
+    tasks.sort((left, right) => compareTaskLights(left, right, sort, query));
+  }
+  return tasks;
 }
 
 function taskProjectionMatchesRequest(

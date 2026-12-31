@@ -1,3 +1,4 @@
+import { afterPlacement } from "@/lib/query/placement-read";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
@@ -47,7 +48,12 @@ export function useInventoryAnswer<Data>(
   key: QueryKey,
   query: UseQueryResult<Data> | null,
   subject: string | null,
-): { data: Data; version: number; isCurrent: () => boolean } | null {
+): {
+  data: Data;
+  answeredAt: number;
+  version: number;
+  isCurrent: () => boolean;
+} | null {
   const client = useQueryClient();
   const hash = client.defaultQueryOptions({ queryKey: key }).queryHash;
   const cloudRead =
@@ -114,6 +120,7 @@ function useInventoryEntry<Data>(
   const [answer, setAnswer] = useState<{
     request: typeof request;
     version: number;
+    answeredAt: number;
     valid: () => boolean;
   } | null>(null);
   const [cancelled, setCancelled] = useState<typeof request>(null);
@@ -144,6 +151,7 @@ function useInventoryEntry<Data>(
       const version = active;
       setAnswer({
         request,
+        answeredAt: Date.now(),
         version,
         valid: () => active === version && cache.get(requestHash) === entry,
       });
@@ -181,8 +189,7 @@ function useInventoryEntry<Data>(
     };
     // A request can already have resolved while its cache still says fetching.
     // Let that completion drain before accepting answers for the new subject.
-    if (retire && entry && entry.state.fetchStatus !== "idle")
-      void entry.cancel({ revert: true }).then(start);
+    if (retire) void afterPlacement(entry, start);
     else start();
     return () => {
       disposed = true;
@@ -207,7 +214,12 @@ function useInventoryEntry<Data>(
     );
   };
   return isCurrent()
-    ? { data: query.data, version: answer.version, isCurrent }
+    ? {
+        data: query.data,
+        answeredAt: answer.answeredAt,
+        version: answer.version,
+        isCurrent,
+      }
     : null;
 }
 

@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { Separator } from "radix-ui";
 import { AnimatePresence, useIsPresent, type Transition } from "motion/react";
 import * as m from "motion/react-m";
 import {
@@ -21,7 +22,7 @@ import {
   cancelActiveDockPanelResize,
   registerDockPanelResize,
 } from "@/components/chat/chat-dock-panel-resize";
-import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import { escapeCancelsDrag } from "@/components/chat/chat-dock-row-drag";
 import {
   CHAT_DOCK_SECTION_NAME,
   type ChatDockPanel,
@@ -703,7 +704,7 @@ export function ChatDockAttachedPanelSlot(props: {
         event.preventDefault();
         return;
       }
-      if (useEpicDndStore.getState().activeSource !== null) return;
+      if (escapeCancelsDrag()) return;
       event.preventDefault();
       onEscape();
     };
@@ -769,8 +770,8 @@ export function ChatDockAttachedPanelSlot(props: {
           )}
         >
           {resizable ? (
-            <div
-              role="separator"
+            <Separator.Root
+              decorative={false}
               tabIndex={0}
               aria-orientation="horizontal"
               aria-label={`Resize the ${sectionName} panel`}
@@ -808,7 +809,7 @@ export function ChatDockAttachedPanelSlot(props: {
                   "group-hover/dock-resize:bg-foreground/40 group-focus-visible/dock-resize:bg-foreground/40",
                 )}
               />
-            </div>
+            </Separator.Root>
           ) : null}
           {/* Empty, and no height, while the panel has no actions. */}
           <div

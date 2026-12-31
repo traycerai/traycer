@@ -260,8 +260,8 @@ export const SAMPLE_TODO: PinnedTodoSnapshot = {
 };
 
 /**
- * One queued prompt, so the canvas shows the queue where it always sits:
- * directly on the composer, in every preset (it is not a region, G1-G2).
+ * One queued prompt, so the canvas has the Message queue to point at in every
+ * preset.
  */
 export const SAMPLE_QUEUE: OpenChatQueueState = {
   status: "running",
@@ -823,6 +823,19 @@ export const SAMPLE_MINIMAP_ITEMS: ReadonlyArray<ChatTurnMinimapItem> =
     level: 1,
     label: turn.prompt,
   }));
+/** The Message queue's chip, which leads the others. */
+export const SAMPLE_QUEUE_CHIP = {
+  section: "queue",
+  glyph: "queue",
+  working: false,
+  text: `${SAMPLE_QUEUE.items.length}`,
+  lineDeltas: null,
+  awake: false,
+  label: "Sample: one queued message",
+  detail: "1 message",
+  pulseToken: null,
+} satisfies Omit<ChatDockCompactChipModel, "hotspotRef">;
+
 export const SAMPLE_DOCK = [
   {
     section: "filesChanged",

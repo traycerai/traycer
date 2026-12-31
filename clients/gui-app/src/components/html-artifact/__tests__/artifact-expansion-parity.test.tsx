@@ -104,6 +104,7 @@ import { HtmlArtifactCommentSurface } from "../html-artifact-comment-surface";
 import { HtmlArtifactFrame } from "../html-artifact-frame";
 import { HtmlArtifactVersionPicker } from "../html-artifact-version-picker";
 import { EpicSessionHostClientContext } from "@/lib/registries/epic-session-registry";
+import { SAVE_COMMENT_FAILED } from "@/lib/comments/pending-comment-text";
 import { STILL_COMMENT_SURFACE } from "@/components/comments/test-support/still-comment-surface";
 
 const route = vi.hoisted(() => vi.fn());
@@ -285,8 +286,9 @@ function PickerControl(props: {
 }
 
 function Providers(props: { readonly children: ReactNode }) {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <EpicSessionHostClientContext.Provider value={host.client}>
         <TooltipProvider>{props.children}</TooltipProvider>
       </EpicSessionHostClientContext.Provider>
@@ -1095,7 +1097,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
       await Promise.resolve();
     });
 
-    expect(screen.getByRole("alert").textContent).toBe("host unreachable");
+    expect(screen.getByRole("alert").textContent).toBe(SAVE_COMMENT_FAILED);
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId).toBe(
       "draft-1",
     );

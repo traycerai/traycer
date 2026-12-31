@@ -1,3 +1,9 @@
+import { CourierActionRoom } from "@/components/courier/courier-action-room";
+import { TranscriptEndInsetContext } from "@/components/chat/transcript-end-inset-context";
+import {
+  useLayoutStore,
+  DEFAULT_LAYOUT_SNAPSHOT,
+} from "@/stores/layout/layout-store";
 import { useState, type ReactNode } from "react";
 import { DeliverableResizeObserver } from "@/__tests__/deliverable-resize-observer";
 import {
@@ -75,7 +81,7 @@ const SCOPE: CourierChatScope = {
 };
 
 function copyEntry(copied: boolean): CourierBubbleMoreEntry {
-  return { kind: "copy-text", copied, onCopy: vi.fn() };
+  return { kind: "copy-text", copying: false, copied, onCopy: vi.fn() };
 }
 
 /** Two entries of one kind: the menu has two items though only Copy exists. */
@@ -97,6 +103,7 @@ let bubbleTop = 300;
 beforeEach(() => {
   // jsdom has no ResizeObserver for the message action capsule layout.
   vi.stubGlobal("ResizeObserver", DeliverableResizeObserver);
+  useLayoutStore.setState(DEFAULT_LAYOUT_SNAPSHOT);
   mobile.phone = false;
   bubbleTop = 300;
 });
@@ -158,6 +165,54 @@ describe("CourierBubbleMore", () => {
 });
 
 describe("a bot's bubble in its conversation", () => {
+  it("keeps Copy text focused as the same actions move, clearing the composer inset on leaving Below", () => {
+    renderIn(
+      <CourierActionRoom enabled marksAtRight={false}>
+        <TranscriptEndInsetContext value={72}>
+          <TappableBubble words="hello" />
+        </TranscriptEndInsetContext>
+      </CourierActionRoom>,
+    );
+    const line = screen.getByTestId("courier-bubble-line");
+    // Leave Beside after it measured a narrow pane. The pane may have
+    // widened while the measuring node was gone.
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "beside" });
+    });
+    const room = screen.getByTestId("courier-action-room");
+    const rem = room.firstElementChild?.firstElementChild;
+    if (!(rem instanceof HTMLElement)) throw new Error("missing rem probe");
+    rem.style.height = "16px";
+    Object.defineProperty(room, "clientWidth", { value: 100 });
+    Object.defineProperty(rem, "offsetWidth", { value: 100 });
+    act(() => DeliverableResizeObserver.deliver());
+    expect(
+      within(line).getByRole("button", { name: "Message actions" }),
+    ).not.toBeNull();
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "above" });
+    });
+    const copy = within(line).getByRole("button", { name: "Copy text" });
+    act(() => copy.focus());
+    expect(document.activeElement).toBe(copy);
+    for (const position of ["below", "beside", "above"] as const) {
+      act(() => {
+        useLayoutStore
+          .getState()
+          .setRegionValues("messageButtons", { position });
+      });
+      expect(document.activeElement).toBe(copy);
+      expect(line.style.bottom).toBe(position === "below" ? "72px" : "");
+      expect(screen.queryByTestId("courier-action-room") !== null).toBe(
+        position === "beside",
+      );
+    }
+  });
+
   it("copies its text from the Copy text button, and the status reads Copied once the write lands", async () => {
     const writeText = installClipboard();
     renderIn(
@@ -310,7 +365,7 @@ function TappableBubble(props: { readonly words: string }): ReactNode {
     setBubble(el);
   };
   return (
-    <div>
+    <div data-courier-bubble-group="">
       <div ref={bindBubble} data-courier-bubble-box="">
         {props.words}
       </div>

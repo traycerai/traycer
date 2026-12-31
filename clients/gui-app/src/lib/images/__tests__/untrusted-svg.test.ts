@@ -349,6 +349,25 @@ describe("sanitizeUntrustedSvg style attribute forbid + serialize/reparse", () =
     expect(imported.querySelector("linearGradient")).not.toBeNull();
   });
 
+  it("keeps functional paint colors while stripping remote paint references", () => {
+    const cleaned = sanitizeUntrustedSvg(
+      svg(
+        '<path fill="none" stroke="rgb(0, 128, 255)" d="M0 0L8 8"/>' +
+          '<rect fill="hsl(120, 100%, 50%)" width="8" height="8"/>' +
+          '<circle fill="rgb(1,2,3) url(https://example.invalid/paint.svg#x)" ' +
+          'stroke="hsl(0,0%,url(https://example.invalid/x))" r="3"/>',
+        'width="16" height="16"',
+      ),
+    );
+    const imported = reparseImport(cleaned);
+
+    expect(cleaned).not.toContain("example.invalid");
+    expect({
+      stroke: imported.querySelector("path")?.getAttribute("stroke"),
+      fill: imported.querySelector("rect")?.getAttribute("fill"),
+    }).toEqual({ stroke: "rgb(0, 128, 255)", fill: "hsl(120, 100%, 50%)" });
+  });
+
   it("keeps presentation attributes on a safe SVG after serialize/reparse", () => {
     const source = svg(
       '<rect x="1" y="2" width="10" height="12" fill="#0f0"/>',

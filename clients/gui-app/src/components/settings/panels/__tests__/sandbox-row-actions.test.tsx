@@ -1765,6 +1765,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
   /** The awake menu under the retry its host knows. */
   const UNREPAIRED = [
     "Open terminal",
+    "Suspend",
     "Stop",
     "Choose another host",
     "—",

@@ -295,9 +295,8 @@ jobs:
         include:
           - project: "@traycer/protocol"
             name: "test (@traycer/protocol)"
-            # Naming a reporter replaces vitest's defaults on CI, so the two it
-            # would have chosen stay named. The report is what the budget step
-            # below reads, and the target's `outputs` restore it on a cache hit.
+            # Keep Vitest's two default CI reporters when adding the JUnit
+            # reporter. The budget step below reads this run's JUnit file.
             test_args: "-- --reporter=default --reporter=github-actions --reporter=junit --outputFile.junit=test-results/junit.xml"
             cache_key: "@traycer/protocol"
           - project: "@traycer/html-source"
@@ -620,16 +619,14 @@ jobs:
       - name: Test file budget (gui-app)
         if: matrix.project == 'traycer-clients-gui-app' && matrix.test_args != '-- --react-compiler'
         run: bun protocol/scripts/test-budget.ts --project clients/gui-app test-junit.xml
-      # `always()`, so a red shard can be compared with a green one. vitest
-      # writes the file when the run ends: a fork's death still leaves a report,
-      # a killed vitest parent leaves an empty file. A replay from the Nx cache
-      # leaves none, so a missing file is not an upload failure. Kept for the
-      # repository's retention, the same seven days as the job log.
       - name: Restore GitHub access after acquisition proof
         if: always() && inputs.blackhole_github
         shell: bash
         run: node scripts/ci-cold.cjs restore
 
+      # Upload reports from failed shards too so they can be compared with
+      # passing ones. Vitest can still write a report after a fork dies, but
+      # the job can fail before Vitest starts or finishes writing the file.
       - name: Upload the JUnit report
         if: always() && matrix.project == 'traycer-clients-gui-app'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -909,14 +906,25 @@ jobs:
           tools: node
           cold: ${{ inputs.cold }}
           mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
-      # The standard runner starts immediately. A larger runner queued for
-      # more than three minutes, while cache restore on this runner took 3m27
-      # plus a 32s install versus 3m51 for the uncached install below.
+      # The standard runner starts immediately, while a larger runner queued
+      # for more than three minutes and a node_modules cache restore took 3m27.
+      # Install only the root, CLI, shared and protocol workspaces by default;
+      # add clients/desktop when a desktop credential or identity check runs,
+      # and unpack Electron only for the Windows Electron identity check.
       - id: ci_acquisition_1
         shell: bash
+        env:
+          NEED_DESKTOP: ${{ needs.windows-credentials-changes.result != 'success' || needs.windows-credentials-changes.outputs.run != 'false' || needs.windows-credentials-changes.outputs.identity != 'false' }}
+          NEED_ELECTRON: ${{ needs.windows-credentials-changes.result != 'success' || needs.windows-credentials-changes.outputs.identity != 'false' }}
         run: |
-          bun install --frozen-lockfile
-          bun run --cwd clients/desktop install-electron
+          if [ "$NEED_DESKTOP" = true ]; then
+            bun install --frozen-lockfile --ignore-scripts --filter ./ --filter @traycer-clients/traycer-cli --filter @traycer-clients/shared --filter @traycer/protocol --filter @traycer-clients/desktop
+          else
+            bun install --frozen-lockfile --ignore-scripts --filter ./ --filter @traycer-clients/traycer-cli --filter @traycer-clients/shared --filter @traycer/protocol
+          fi
+          if [ "$NEED_ELECTRON" = true ]; then
+            bun run --cwd clients/desktop install-electron
+          fi
           echo "executed=true" >> "$GITHUB_OUTPUT"
       - name: Build the CLI SEA
         run: bun run --filter @traycer-clients/traycer-cli build:sea
@@ -1106,8 +1114,8 @@ jobs:
             /^clients\/gui-app\/src\/stores\/(file-tree\/file-tree-expansion|host\/surface-host-key|onboarding\/setup-guides|settings\/(feature-announcements|share-on-x-nudge)-record|workspace\/workspace-folders-operations)\.ts$/ ||
             /^protocol\/src\/(auth|config|framework)\// ||
             /^protocol\/src\/common\/_internal\/schemas\.ts$/ ||
-            /^protocol\/src\/common\/(opencode-line|registry|schemas|workspace-association)\.ts$/ ||
-            /^protocol\/src\/environment\/(connector-bindings|connector-bot-settings|connector-catalogue|connector-installs|connector-provider-labels|connector-trigger-descriptors|connector-webhooks)\.ts$/ ||
+            /^protocol\/src\/common\/(list-check|list-check-reader|list-read|list-volume|opencode-line|registry|schemas|workspace-association)\.ts$/ ||
+            /^protocol\/src\/environment\/(canonical-sha256|connector-bindings|connector-bot-settings|connector-catalogue|connector-installs|connector-provider-labels|connector-trigger-descriptors|connector-webhooks)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-sync\/(json|version)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-transcript\/(compact-index-suffix|event-metadata|interview-answerability|locate-row|provider-auth-failure|row-context|row-skeleton|setup-interruption)\.ts$/ ||
             /^protocol\/src\/persistence\/chat-transcript\/skeleton-resume\.ts$/ ||

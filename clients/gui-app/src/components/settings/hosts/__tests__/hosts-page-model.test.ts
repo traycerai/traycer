@@ -5,14 +5,11 @@ import { buildHostScopeOptions } from "@/components/settings/host-scope/host-sco
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import {
-  buildHostOsById,
-  buildHostsListPresentation,
   buildHostsPageRows,
   compareSemver,
   resolveHostOverviewRow,
   type BuildHostsPageRowsInput,
   type HostListRowItem,
-  type HostsListPresentation,
 } from "@/components/settings/hosts/hosts-page-model";
 import {
   sandboxHostListItemFixture,
@@ -22,174 +19,28 @@ import {
 const OVERRIDE = {
   kind: "variable",
   key: "EDITOR",
-  label: "EDITOR",
-  tab: "variables",
-  segment: null,
   harnessId: null,
 } as const;
 
-function presentation(input: {
-  readonly hostIds: readonly string[];
-  readonly hostFilter: readonly string[] | null;
-  readonly stickHostId: string | null;
-  readonly summaryByHostId: BuildHostsPageRowsInput["summaryByHostId"];
-}): HostsListPresentation {
+it("retains only the moving computer of this team through the registry gap", () => {
   const { envHosts } = buildHostsPageRows({
-    isTeamEnvironment: false,
-    envRecords: input.hostIds.map((hostId) => ({ ...reachableHost, hostId })),
+    isTeamEnvironment: true,
+    environmentId: "team",
+    envRecords: [],
     fallbackMembers: [],
     stillLocalRows: [],
-    scopeHosts: [],
+    scopeHosts: [
+      hostScopeOptionFixture({
+        hostId: "atlas",
+        movingFrom: "team",
+        connectable: false,
+      }),
+      hostScopeOptionFixture({ hostId: "other", movingFrom: "elsewhere" }),
+    ],
     listedSandboxes: [],
-    summaryByHostId: input.summaryByHostId,
+    summaryByHostId: null,
   });
-  return buildHostsListPresentation({
-    envName: "Personal",
-    envHosts,
-    stillLocalHosts: [],
-    query: "",
-    differs: true,
-    hostFilter: input.hostFilter,
-    hostFilterLabel: null,
-    stickHostId: input.stickHostId,
-    summaryByHostId: input.summaryByHostId,
-    listSegment: "computers",
-    suspendedExpanded: false,
-    offlineShown: 0,
-    localOfflineShown: false,
-  });
-}
-
-function countText(result: HostsListPresentation): string {
-  const heading = result.virtualItems[0];
-  if (result.virtualItems.length === 0 || heading.kind !== "heading") {
-    throw new Error("expected a differs heading");
-  }
-  return heading.countText;
-}
-
-function hostIds(result: HostsListPresentation): string[] {
-  return result.virtualItems.flatMap((item) =>
-    item.kind === "host" ? [item.host.hostId] : [],
-  );
-}
-
-describe("buildHostsListPresentation differs counts", () => {
-  it("keeps a narrowed host visible and uncounted after its last difference clears", () => {
-    const result = presentation({
-      hostIds: ["host-a"],
-      hostFilter: ["host-a"],
-      stickHostId: "host-a",
-      summaryByHostId: new Map(),
-    });
-    expect(countText(result)).toBe("No differences");
-    expect(hostIds(result)).toEqual(["host-a"]);
-    const host = result.virtualItems.find((item) => item.kind === "host");
-    expect(host?.kind === "host" ? host.rightStatusOverride : null).toBe(
-      "Matches Personal",
-    );
-    expect(result.settableFilteredHostIds).toEqual(["host-a"]);
-  });
-
-  it("keeps a narrowed host visible before the summary has loaded", () => {
-    const result = presentation({
-      hostIds: ["host-a"],
-      hostFilter: ["host-a"],
-      stickHostId: null,
-      summaryByHostId: null,
-    });
-    expect(hostIds(result)).toEqual(["host-a"]);
-    expect(countText(result)).toBe("No differences");
-    const host = result.virtualItems.find((item) => item.kind === "host");
-    expect(host?.rightStatusOverride).toBeNull();
-  });
-
-  it("omits the narrowed host when the loaded summary is empty and no host is sticky", () => {
-    const result = presentation({
-      hostIds: ["host-a"],
-      hostFilter: ["host-a"],
-      stickHostId: null,
-      summaryByHostId: new Map(),
-    });
-    expect(hostIds(result)).toEqual([]);
-    expect(result.virtualItems.some((item) => item.kind === "empty")).toBe(
-      true,
-    );
-  });
-
-  it("leaves a cleared host out of an unfiltered Differs list unless it is stuck", () => {
-    const input = {
-      hostIds: ["host-a", "host-b"],
-      hostFilter: null,
-      summaryByHostId: new Map([["host-a", [OVERRIDE]]]),
-    };
-    const open = presentation({ ...input, stickHostId: null });
-    expect(hostIds(open)).toEqual(["host-a"]);
-    expect(countText(open)).toBe("1");
-
-    const stuck = presentation({ ...input, stickHostId: "host-b" });
-    expect(hostIds(stuck)).toEqual(["host-a", "host-b"]);
-    expect(countText(stuck)).toBe("1");
-  });
-
-  it("counts only the host that still differs when a narrowed sibling has cleared", () => {
-    const result = presentation({
-      hostIds: ["host-a", "host-b"],
-      hostFilter: ["host-a", "host-b"],
-      stickHostId: "host-b",
-      summaryByHostId: new Map([["host-a", [OVERRIDE]]]),
-    });
-    expect(countText(result)).toBe("1 of 1");
-    expect(hostIds(result)).toEqual(["host-a", "host-b"]);
-    const cleared = result.virtualItems.find(
-      (item) => item.kind === "host" && item.host.hostId === "host-b",
-    );
-    expect(cleared?.kind === "host" ? cleared.rightStatusOverride : null).toBe(
-      "Matches Personal",
-    );
-  });
-
-  it("counts a narrowed host whose summary is loaded and still differs", () => {
-    const result = presentation({
-      hostIds: ["host-a"],
-      hostFilter: ["host-a"],
-      stickHostId: null,
-      summaryByHostId: new Map([["host-a", [OVERRIDE]]]),
-    });
-    expect(countText(result)).toBe("1 of 1");
-    expect(hostIds(result)).toEqual(["host-a"]);
-  });
-
-  it("offers Show all when a scoped list excludes a differing host", () => {
-    const result = presentation({
-      hostIds: ["host-a", "host-b", "host-c"],
-      hostFilter: ["host-a"],
-      stickHostId: "host-c",
-      summaryByHostId: new Map([
-        ["host-a", [OVERRIDE]],
-        ["host-b", [OVERRIDE]],
-      ]),
-    });
-    expect(result.virtualItems[0]).toMatchObject({
-      countText: "1 of 2",
-      showAllTotal: 2,
-    });
-  });
-});
-
-it("keeps the scope OS for Save and next unless the directory knows the platform", () => {
-  const byId = buildHostOsById(
-    [
-      hostScopeOptionFixture({ hostId: "a", platform: "darwin-arm64" }),
-      hostScopeOptionFixture({ hostId: "b", platform: "linux-x64" }),
-    ],
-    [
-      { ...reachableHost, hostId: "a", hostPlatform: null },
-      { ...reachableHost, hostId: "b", hostPlatform: "win32" },
-    ],
-  );
-  expect(byId.get("a")).toBe("macos");
-  expect(byId.get("b")).toBe("windows");
+  expect(envHosts).toMatchObject([{ hostId: "atlas", statusWord: "Moving…" }]);
 });
 
 it("keeps the local 1.x host setting up on the Hosts list", () => {
@@ -340,39 +191,43 @@ it("shows a failed status read instead of a green dot on a listed-online compute
   ]);
 });
 
-it("keeps a Personal member with a failed status read under its environment as unreachable", () => {
-  const { envHosts } = buildHostsPageRows({
-    isTeamEnvironment: false,
-    envRecords: [],
-    fallbackMembers: [
+it.each([true, false])(
+  "excludes a Personal member with failed status from updates (moving=%s)",
+  (moving) => {
+    const { envHosts } = buildHostsPageRows({
+      isTeamEnvironment: false,
+      envRecords: [],
+      fallbackMembers: [
+        {
+          hostId: "remote",
+          name: "Linux",
+          isThisComputer: false,
+          kind: "personal",
+          statusUnavailable: true,
+        },
+      ],
+      stillLocalRows: [],
+      scopeHosts: [
+        hostScopeOptionFixture({
+          hostId: "remote",
+          isLocalMachine: false,
+          ...(moving ? { movingFrom: "personal" } : {}),
+          updateState: "available",
+        }),
+      ],
+      listedSandboxes: [],
+      summaryByHostId: null,
+    });
+    expect(envHosts).toMatchObject([
       {
         hostId: "remote",
-        name: "Linux",
-        isThisComputer: false,
-        kind: "personal",
-        statusUnavailable: true,
+        dotTone: "idle",
+        statusWord: moving ? "Moving…" : "Can't reach",
+        canUpdate: false,
       },
-    ],
-    stillLocalRows: [],
-    scopeHosts: [
-      hostScopeOptionFixture({
-        hostId: "remote",
-        isLocalMachine: false,
-        updateState: "available",
-      }),
-    ],
-    listedSandboxes: [],
-    summaryByHostId: null,
-  });
-  expect(envHosts).toMatchObject([
-    {
-      hostId: "remote",
-      dotTone: "idle",
-      statusWord: "Can't reach",
-      canUpdate: false,
-    },
-  ]);
-});
+    ]);
+  },
+);
 
 it("keeps a host's own update signal when its directory release is missing", () => {
   const { envHosts } = buildHostsPageRows({

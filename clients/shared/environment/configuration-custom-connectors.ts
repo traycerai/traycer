@@ -102,7 +102,7 @@ export async function saveCustomConnector(
       offFor: seen?.item?.offFor ?? [],
     },
     { fields: { ...save.credential }, awaitsSignIn: save.awaitsSignIn },
-    seen?.item?.revision ?? null,
+    seen?.item ?? null,
     fence,
   );
   if (!save.switchOn || saved.outcome !== "saved" || serverId === null)

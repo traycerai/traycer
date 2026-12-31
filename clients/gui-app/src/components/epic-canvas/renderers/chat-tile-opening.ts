@@ -361,9 +361,8 @@ const NO_FOLLOW_UPS: ReadonlyArray<OpeningUserRow> = [];
 
 /**
  * The follow-ups the chat's Message queue lists, as it lists a person's
- * message waiting for a running turn: the switch that draws such a message as
- * a sent bubble in a bot's conversation (`splitWaitingPersonSends`) leaves
- * them to the opening's transcript there.
+ * message waiting for a running turn, in either view
+ * (`splitWaitingPersonSends`).
  */
 export function openingQueueItems(
   followUps: ReadonlyArray<OpeningUserRow>,

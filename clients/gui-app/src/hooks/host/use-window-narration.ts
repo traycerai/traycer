@@ -1,3 +1,4 @@
+import { useWindowMove } from "./use-window-move";
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
 import { useHostDoorState } from "@/stores/host/host-door-state-store";
 import { useMemo, useState, useSyncExternalStore } from "react";
@@ -90,6 +91,7 @@ export function useWindowNarration(): WindowNarrationReading {
   // local host looks like, so the entry answers null for exactly the interval
   // this arm is about and the grace would collapse in the state it exists for.
   const localHostId = useReactiveLocalHostId();
+  const moving = useWindowMove(effectiveHostId ?? targetHostId ?? localHostId);
   const doorState = useHostDoorState(effectiveHostId ?? targetHostId);
   const previousAccount = useHostPreviousAccount(
     attached ? (effectiveHostId ?? targetHostId) : null,
@@ -146,6 +148,14 @@ export function useWindowNarration(): WindowNarrationReading {
         doorCoverHostId: updateCandidate.hostId,
       };
     }
+    if (
+      moving &&
+      hostClaim === null &&
+      !discoveryFailed &&
+      !poolRefusesThisApp
+    ) {
+      return { narration: { kind: "silent" }, doorCoverHostId: null };
+    }
     const input = {
       attached,
       discoveryFailed,
@@ -169,6 +179,7 @@ export function useWindowNarration(): WindowNarrationReading {
       doorCoverHostId: doorCoverHostOf(input),
     };
   }, [
+    moving,
     attached,
     discoveryConcluded,
     discoveryFailed,

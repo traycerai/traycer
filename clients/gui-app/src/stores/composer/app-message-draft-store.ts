@@ -1,4 +1,5 @@
 import { plainTextParagraphs } from "@/lib/composer/plain-text-paragraphs";
+import { subscribeDraftOwnerLifetime } from "@/lib/persist/draft-owner";
 import { create } from "zustand";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { appendBlocks } from "@/components/chat/quote/append-quote-to-draft";
@@ -48,6 +49,11 @@ interface AppMessageDraftStore {
 const useAppMessageDraftStore = create<AppMessageDraftStore>()(() => ({
   byDraft: {},
 }));
+
+// Revisions can repeat after the composer resets for a new owner.
+subscribeDraftOwnerLifetime(() => {
+  useAppMessageDraftStore.setState({ byDraft: {} });
+});
 
 function liveRecord(address: ChatDraftAddress): AppMessageDraft | null {
   const record =

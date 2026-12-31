@@ -62,6 +62,10 @@ import {
 } from "./chat-tile-test-support";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { subscribeTeamMemberRemovedClose } from "@traycer-clients/shared/host-transport/team-member-removed-close";
+import {
+  clearHostDoorState,
+  noteHostDoorState,
+} from "@/stores/host/host-door-state-store";
 import { appHostDoorObserver } from "@/lib/host/host-door-observer";
 import { readUnsentMessage } from "@/stores/chats/unsent-message-store";
 import {
@@ -77,7 +81,7 @@ import {
   COMPLETE_TEST_LANE_MANIFEST,
   installPoolTaskTransportSpy,
 } from "@/lib/registries/test-support/epic-session-pool-test-support";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   act,
   cleanup,
@@ -134,9 +138,11 @@ import { buildSyntheticTileSurfaceEnvironment } from "@/components/epic-canvas/s
 import { useTabsStore } from "@/stores/tabs/store";
 import { pane as canvasPane } from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 describe("<ChatTile />", () => {
   installChatTileSuiteHooks();
+  beforeEach(drawQueueAsRows);
 
   it("keeps draft input but blocks sending after the app moves a writable chat to the pool", async () => {
     poolChatRoutingTestState.enabled = true;
@@ -2506,6 +2512,72 @@ describe("<ChatTile />", () => {
         "kept words",
       );
       expect(screen.queryByTestId("chat-composer-access-denied")).toBeNull();
+    },
+  );
+
+  it.each(["computer first", "task first"] as const)(
+    "reopens the denied owner chat when task access returns (%s)",
+    async (order) => {
+      const { content } = await openChatBeforeComputerLoss(false);
+      const task = __getOpenEpicRegistryForTests().get(EPIC_ID);
+      if (!task) throw new Error("Expected the open task");
+      const instance = vi
+        .spyOn(processReleasedHosts.currentInstance(HOST_ID), "observed", "get")
+        .mockReturnValue("team");
+      onTestFinished(() => {
+        instance.mockRestore();
+        clearHostDoorState(HOST_ID);
+      });
+      act(() => {
+        closeComputerStream(chatHarness.callbacks(), "EPIC_ACCESS_DENIED");
+        task.store.setState({
+          permissionRole: null,
+          confirmedPermissionRole: null,
+          accessLost: true,
+        });
+      });
+      await advanceLegendListTime(0);
+      expect(
+        screen.getByText("You no longer have access to this task."),
+      ).toBeTruthy();
+      if (order === "computer first") {
+        instance.mockReturnValue("personal");
+        act(() => appHostDoorObserver(HOST_ID).admitted()());
+      } else {
+        act(() =>
+          noteHostDoorState({
+            hostId: HOST_ID,
+            kind: "access-check-delayed",
+            detail: null,
+          }),
+        );
+      }
+      await advanceLegendListTime(0);
+      expect(chatHarness.streamCreations()).toBe(1);
+      act(() => {
+        task.store.setState({
+          permissionRole: "editor",
+          confirmedPermissionRole: "editor",
+          accessLost: false,
+        });
+      });
+      await advanceLegendListTime(0);
+      if (order === "task first") {
+        expect(chatHarness.streamCreations()).toBe(1);
+        act(() => clearHostDoorState(HOST_ID));
+        await advanceLegendListTime(0);
+      }
+      expect(chatHarness.streamCreations()).toBe(2);
+      expectComputerWritePaused();
+      await content("Personal reply", true);
+      expect(screen.getByText("Personal reply")).toBeTruthy();
+      expect(screen.getByTestId("composer-editor").textContent).toContain(
+        "kept words",
+      );
+      expect(
+        screen.queryByText("Couldn't check your access. Sending is paused."),
+      ).toBeNull();
+      expect(chatHarness.sent).toHaveLength(0);
     },
   );
 

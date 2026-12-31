@@ -151,6 +151,8 @@ export interface WaitingSendHarness {
   accept: (messageId: string, timestamp: number) => void;
   /** The rows the bot's conversation draws now. */
   rows: () => ReadonlyArray<ChatMessage>;
+  /** The messages the queue panel lists now. */
+  queuedMessageIds: () => ReadonlyArray<string>;
   /** The row for `messageId`: its status label, or `undefined` without one. */
   statusOf: (messageId: string) => string | null | undefined;
   readonly state: () => ChatSessionState;
@@ -195,8 +197,8 @@ export function createWaitingSendHarness(): WaitingSendHarness {
       { ...state, queueTurnContinuity: false },
       turnStatus,
     );
-    // As the tile does in a bot's chat: the person's waiting messages are sent
-    // messages in the transcript, not queue rows.
+    // As the tile does in a bot's focused chat: people's waiting messages are
+    // rows of the queue panel, not of the transcript.
     const queueSplit = splitWaitingPersonSends(
       projectQueueWithPendingCancellations(
         queueWithDrainingPrompts(state),
@@ -205,7 +207,7 @@ export function createWaitingSendHarness(): WaitingSendHarness {
       ),
       true,
     );
-    return useRenderedMessages(
+    const rows = useRenderedMessages(
       {
         messages: state.messages,
         events: state.events,
@@ -246,6 +248,7 @@ export function createWaitingSendHarness(): WaitingSendHarness {
         contentBlocksPreview: () => "",
       },
     );
+    return { rows, panel: queueSplit.panel };
   });
 
   const emitQueue = (): void => {
@@ -263,7 +266,7 @@ export function createWaitingSendHarness(): WaitingSendHarness {
     });
   };
 
-  const rows = (): ReadonlyArray<ChatMessage> => view.result.current;
+  const rows = (): ReadonlyArray<ChatMessage> => view.result.current.rows;
 
   return {
     store: handle.store,
@@ -522,6 +525,10 @@ export function createWaitingSendHarness(): WaitingSendHarness {
       });
     },
     rows,
+    queuedMessageIds: () =>
+      view.result.current.panel.items.flatMap((item) =>
+        item.kind === "prompt" ? [item.messageId] : [],
+      ),
     statusOf: (messageId) =>
       rows().find((row) => row.id === messageId)?.statusLabel,
   };

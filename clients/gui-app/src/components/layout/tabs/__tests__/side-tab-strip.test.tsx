@@ -3319,7 +3319,7 @@ describe("<SideTabStrip />", () => {
     await renderStrip("/", { ...LEFT_STRIP, ownsTitleBar: true });
 
     const titleRow = screen.getByTestId("side-strip-title-row");
-    expect(titleRow.className).toContain("h-10");
+    expect(titleRow.className).toContain("min-h-10");
     expect(titleRow.className).toContain(
       "wco:pl-[var(--window-leading-inset)]",
     );
@@ -3357,34 +3357,17 @@ describe("<SideTabStrip />", () => {
     );
   });
 
-  it("keeps the expanded strip wide enough for the title row only when it owns the title bar", async () => {
-    // The traffic lights' inset while the window shows them, the row's own
-    // 0.5rem in full screen.
-    const titleRowFloors = [
-      "min-w-[calc(0.5rem_+_max(232px,_12.875rem_+_26px))]",
-      "wco:min-w-[calc(var(--window-leading-inset)_+_max(232px,_12.875rem_+_26px))]",
-    ];
+  it("sets the expanded strip no minimum of its own when it owns the title bar, and caps it at 40vw", async () => {
     const owning = await renderStrip("/", {
       ...LEFT_STRIP,
       ownsTitleBar: true,
     });
-    for (const floor of titleRowFloors) {
-      expect(owning.className).toContain(floor);
-    }
+    expect(owning.className).not.toMatch(/(^|[\s:])min-w-/);
     expect(owning.className).toContain("max-w-[40vw]");
-    cleanup();
-
-    const notOwning = await renderStrip("/", LEFT_STRIP);
-    for (const floor of titleRowFloors) {
-      expect(notOwning.className).not.toContain(floor);
-    }
     cleanup();
 
     useSideTabStripStore.setState({ collapsed: true });
     const rail = await renderStrip("/", { ...LEFT_STRIP, ownsTitleBar: true });
-    for (const floor of titleRowFloors) {
-      expect(rail.className).not.toContain(floor);
-    }
     expect(rail.className).not.toContain("max-w-[40vw]");
   });
 
@@ -5046,6 +5029,66 @@ describe("<SideTabStrip />", () => {
           ),
         ).toBeTruthy(),
       );
+    });
+
+    it("shows a worker as active through both stages of an Auto approval", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT, AGENT]);
+      __setAgentActivityStateForTests(
+        { "e-alpha": { working: ["c-agent"], turn: ["c-agent"] } },
+        "local",
+        "connected",
+      );
+      const approval = pendingApproval("approval-1");
+      const worker = holdChatSession({
+        epicId: "e-alpha",
+        chatId: "c-agent",
+        connectionStatus: "open",
+        pendingApprovals: [],
+      });
+      const row = within(await selectedRow());
+
+      for (const reviewing of ["checking", "reviewing"] as const) {
+        act(() =>
+          worker.store.setState({
+            pendingApprovals: [{ ...approval, reviewing }],
+          }),
+        );
+        expect(row.getByTestId("side-tab-meter")).toBeTruthy();
+        expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+      }
+      act(() => worker.store.setState({ pendingApprovals: [] }));
+      expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+    });
+
+    it("pings for a human approval beside a check and once when the check escalates", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT, AGENT]);
+      const approval = pendingApproval("approval-1");
+      const reviewing = { ...approval, reviewing: "reviewing" as const };
+      const worker = holdChatSession({
+        epicId: "e-alpha",
+        chatId: "c-agent",
+        connectionStatus: "open",
+        pendingApprovals: [reviewing],
+      });
+      const row = within(await selectedRow());
+      expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+
+      act(() =>
+        worker.store.setState({
+          pendingApprovals: [reviewing, pendingApproval("approval-2")],
+        }),
+      );
+      expect(row.getByText("1 needs you")).toBeTruthy();
+
+      act(() => worker.store.setState({ pendingApprovals: [reviewing] }));
+      expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+
+      act(() => worker.store.setState({ pendingApprovals: [approval] }));
+      expect(row.getByText("1 needs you")).toBeTruthy();
+      act(() => worker.store.setState({ pendingApprovals: [] }));
+      expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
     });
 
     it("shows an approval its chat's live session holds while no notification says so", async () => {

@@ -184,6 +184,7 @@ import type {
   OrdinalRange,
   TranscriptWindow,
 } from "@/stores/chats/transcript-window";
+import { useVisibleRangeReports } from "@/hooks/chats/use-visible-range-reports";
 import { ChatListHandoff } from "./chat-list-handoff";
 import { needsFreshChatList } from "./chat-pane-transition";
 import type { ChatHistoryFact } from "@traycer/protocol/host/epic/chat-records";
@@ -4090,6 +4091,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const dependentOmittedRowIds = joinedRowIds;
   const screenOwner =
     transcriptWindow?.screenScope ?? onVisibleOrdinalRangeChange;
+  const { report: reportVisibleRange, reportHeld: reportHeldRange } =
+    useVisibleRangeReports(screenOwner, onVisibleOrdinalRangeChange);
   useLayoutEffect(() => {
     if (visible) return showDrawnScreen(screenOwner, identity.tileInstanceId);
   }, [visible, screenOwner, identity.tileInstanceId]);
@@ -9877,7 +9880,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           row.ordinal === null ? [] : [row.ordinal],
         );
         if (ordinals.length > 0) {
-          onVisibleOrdinalRangeChange({
+          reportVisibleRange({
             fromOrdinal: Math.min(...ordinals),
             toOrdinal: Math.max(...ordinals) + 1,
           });
@@ -10291,7 +10294,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       rowIndex: number,
     ): void => {
       if (parkColdRow(row)) return;
-      onVisibleOrdinalRangeChange({
+      reportVisibleRange({
         fromOrdinal: row.ordinal,
         toOrdinal: row.ordinal + 1,
       });
@@ -10376,7 +10379,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     landOnFold,
     listRows,
     placeColdRestore,
-    onVisibleOrdinalRangeChange,
+    reportVisibleRange,
     rawSavedTabState,
     restoreSavedPosition,
     revealRowInSlice,
@@ -10704,7 +10707,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               : { token: picture.token, key },
           );
         }
-        onVisibleOrdinalRangeChange(picture.demand);
+        reportVisibleRange(picture.demand);
         return;
       }
       rememberScreenRef.current();
@@ -10736,7 +10739,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         published: effectiveRange,
         extended: !sameOrdinalRange(baseRange, effectiveRange),
       };
-      onVisibleOrdinalRangeChange(effectiveRange);
+      reportVisibleRange(effectiveRange);
       const top = currentRows.at(topIndex);
       onTopMessageChangeRef.current?.(
         top?.kind === "hydrated" ? top.model.id : null,
@@ -10751,7 +10754,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       checkRowSlice(false);
     },
-    [checkRowSlice, onVisibleOrdinalRangeChange, setMovedReader, visibleDemand],
+    [checkRowSlice, reportVisibleRange, setMovedReader, visibleDemand],
   );
 
   const usedDrawnScreen = useRef(false);
@@ -10779,7 +10782,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       else scheduleUnreadChipSync(undefined);
     }
     if (heldScreen) {
-      onVisibleOrdinalRangeChange(heldScreen.demand);
+      reportHeldRange(heldScreen.demand, transcriptWindow);
       return;
     }
     if (last === null) return;
@@ -10842,7 +10845,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       published: effectiveRange,
       extended,
     };
-    onVisibleOrdinalRangeChange(effectiveRange);
+    reportVisibleRange(effectiveRange);
   }, [
     mayExtendRange,
     visibleDemand,
@@ -10859,7 +10862,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     lineEnds,
     listIndex,
     listRows,
-    onVisibleOrdinalRangeChange,
+    reportHeldRange,
+    reportVisibleRange,
     resolvedRowSlice.start,
     transcriptWindow,
   ]);
@@ -11590,9 +11594,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                     <div className="contents max-md:hidden">
                       <ChatTurnMinimap
                         ref={minimapHotspotRef}
-                        rows={chatRows}
+                        rows={projectedRows}
+                        picture={heldScreen?.rows ?? null}
                         activity={
-                          activityTargets.size && !heldScreen
+                          activityTargets.size
                             ? {
                                 source: unfoldedChatRows,
                                 opened: openedActivity,

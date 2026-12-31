@@ -15,7 +15,7 @@ import type { HostRowVersionFacts } from "@/components/settings/hosts/hosts-page
  * The auto-update policy switch.
  *
  * On the Overview's Updates tab, apart from the drain gate below, which sits in
- * the notices strip above the tab bar, and the split is about urgency rather
+ * the notices strip under the tab bar, and the split is about urgency rather
  * than topic. This is a preference someone sets once and forgets, so it belongs
  * with the other settings a person opens Updates to find; "Apply now — ends N
  * sessions" appears only while an update is genuinely blocked on open

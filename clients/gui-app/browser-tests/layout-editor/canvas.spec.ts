@@ -117,6 +117,27 @@ test.describe("the canvas at the top placement", () => {
     await configureCanvas(getPage(), SESSION_AT_TOP);
   });
 
+  test("the Conversation row offers all three message button positions", async () => {
+    const page = getPage();
+    await page.getByRole("button", { name: /Conversation/ }).click();
+    const row = page.locator(
+      '[data-layout-inspector] [data-sortable-id="messageButtons"]',
+    );
+    await expect(row).toBeVisible();
+    await row.getByRole("button", { name: /Message buttons/ }).click();
+    const position = row.getByRole("radiogroup", { name: "Position" });
+    await expect(position.getByRole("radio")).toHaveCount(3);
+    for (const label of ["Above", "Beside", "Below"]) {
+      await expect(position.getByText(label, { exact: true })).toBeVisible();
+    }
+    if (process.env.PICTURES_DIR !== undefined) {
+      await row.screenshot({
+        path: `${process.env.PICTURES_DIR}/layout-row.png`,
+        animations: "disabled",
+      });
+    }
+  });
+
   // --- A3 -------------------------------------------------------------------
 
   test("nothing sits over a region where it takes input, and a real pointer over one hovers it and raises its chip", async () => {
@@ -814,6 +835,7 @@ const CANVAS_REGIONS = [
   "thinking",
   "timestamps",
   "contextUsage",
+  "messageQueue",
   "changedFiles",
   "runningAgents",
   "background",
