@@ -36,6 +36,8 @@ const writeFault = vi.hoisted(() => ({
 }));
 const strictReadControl = vi.hoisted(() => ({
   reads: 0,
+  unreadable: null as string | null,
+  rejectLoad: false,
   nextGate: null as { entered: () => void; wait: Promise<void> } | null,
 }));
 const installedStore = vi.hoisted(() => ({
@@ -48,6 +50,20 @@ const logger = vi.hoisted(() => ({
   warn: vi.fn(),
   error: vi.fn(),
 }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    readFile: (...args: Parameters<typeof fs.readFile>) => {
+      if (args[0] === strictReadControl.unreadable)
+        return Promise.reject(
+          Object.assign(new Error("read failed"), { code: "EIO" }),
+        );
+      return fs.readFile(...args);
+    },
+  };
+});
 
 vi.mock("electron", () => ({
   dialog: { showMessageBox: electronState.prompt },
@@ -72,6 +88,10 @@ vi.mock("../../app/json-file-store", async (importOriginal) => {
       const file = original.createJsonFileStore(path, fallback, parse);
       return {
         ...file,
+        load: () =>
+          strictReadControl.rejectLoad
+            ? Promise.reject(new Error("static pin unavailable"))
+            : file.load(),
         loadStrict: async () => {
           strictReadControl.reads += 1;
           const value = await file.loadStrict();
@@ -183,6 +203,8 @@ beforeEach(() => {
   writeFault.completedSyncs = 0;
   writeFault.syncGate = null;
   writeFault.onSyncEntered = null;
+  strictReadControl.unreadable = null;
+  strictReadControl.rejectLoad = false;
   strictReadControl.reads = 0;
   strictReadControl.nextGate = null;
   installDesktopHostKeyPins();
@@ -1087,5 +1109,151 @@ describe("desktop registration settlement", () => {
     reopen();
     expect(await list(seven)).toMatchObject({ reason: "stale" });
     expect(changes()).toEqual([]);
+  });
+
+  it("preserves the first registry and an unrelated legacy pin through an independent profile and registry", async () => {
+    const path = join(directoryPath, "host-key-pins.json");
+    const other = {
+      publicKey: staticKeyHex("other"),
+      pqPublicKey: pqKeyWire("other"),
+    };
+    writeFileSync(
+      path,
+      JSON.stringify({ pins: { other: other.publicKey }, pqPins: { other } }),
+    );
+    await list(seven);
+    const second = new DirectoryIssue(
+      "https://second.test",
+      {
+        authority: {
+          userId: owner.id,
+          signal: new AbortController().signal,
+          canAccess: () => true,
+        },
+        current: () => true,
+        info: logger.info,
+      },
+      false,
+    );
+    const result = await second.accept([
+      { ...fifteen, registrationRevision: "0" },
+    ]);
+    second.finish();
+    expect("lookup" in result && result.lookup(seven.hostId).kind).toBe(
+      "present",
+    );
+    expect(saved().pqPins.other).toEqual(other);
+    expect(saved().pins[seven.hostId]).toBe(seven.publicKey);
+    electronState.userDataPath = join(directoryPath, "second");
+    reopen();
+    expect(await list({ ...fifteen, registrationRevision: "0" })).toMatchObject(
+      { kind: "present" },
+    );
+    expect(saved().pins[seven.hostId]).toBe(fifteen.publicKey);
+    electronState.userDataPath = directoryPath;
+    reopen();
+    expect(await list({ ...fifteen, registrationRevision: "7" })).toMatchObject(
+      { reason: "conflict" },
+    );
+    expect(await list(seven)).toMatchObject({ kind: "present" });
+  });
+
+  it("recognizes a legacy match before zero, then rejects a return to unnumbered after restart", async () => {
+    const legacy = { ...hostRow(null), owner };
+    expect(await list(legacy)).toMatchObject({ kind: "present" });
+    expect(saved().registrations).toBeUndefined();
+    reopen();
+    expect(await list({ ...legacy, registrationRevision: "0" })).toMatchObject({
+      kind: "present",
+    });
+    reopen();
+    expect(await list(legacy)).toMatchObject({ reason: "unnumbered" });
+    expect(changes()).toEqual([]);
+  });
+
+  it("keeps a held K required across a static-key change even while the PQ section is unreadable", async () => {
+    await list(seven);
+    const path = join(directoryPath, "host-key-pins.json");
+    const original = saved();
+    const damaged = JSON.stringify({ ...original, pqPins: 17 });
+    writeFileSync(path, damaged);
+    expect(await list({ ...fifteen, pqPublicKey: null })).toMatchObject({
+      reason: "missing-key",
+    });
+    expect(await list(fifteen)).toMatchObject({ reason: "save-failed" });
+    expect(readFileSync(path, "utf8")).toBe(damaged);
+    writeFileSync(path, JSON.stringify(original));
+    expect(await list(fifteen)).toMatchObject({ kind: "present" });
+  });
+
+  it("loads a stale PQ binding as a minimum without using it for the new S", async () => {
+    const path = join(directoryPath, "host-key-pins.json");
+    writeFileSync(
+      path,
+      JSON.stringify({
+        pins: { [seven.hostId]: seven.publicKey },
+        pqPins: {
+          [seven.hostId]: {
+            publicKey: fifteen.publicKey,
+            pqPublicKey: fifteen.pqPublicKey,
+          },
+        },
+      }),
+    );
+    expect(await list({ ...seven, pqPublicKey: null })).toMatchObject({
+      reason: "missing-key",
+    });
+    expect(await list(seven)).toMatchObject({ kind: "present" });
+    expect(saved().pqPins[seven.hostId].pqPublicKey).toBe(seven.pqPublicKey);
+    expect(changes()).toEqual([]);
+  });
+
+  it.each(["EIO", "invalid JSON"])(
+    "preserves cold availability and reapplies the recovered minimum after %s",
+    async (fault) => {
+      const path = join(directoryPath, "host-key-pins.json");
+      await list(seven);
+      const good = readFileSync(path, "utf8");
+      reopen();
+      if (fault === "EIO") strictReadControl.unreadable = path;
+      else writeFileSync(path, "{");
+      const unkeyed = { ...seven, pqPublicKey: null };
+      expect(await list(unkeyed)).toMatchObject({ kind: "present" });
+      expect(readFileSync(path, "utf8")).toBe(fault === "EIO" ? good : "{");
+      strictReadControl.unreadable = null;
+      writeFileSync(path, good);
+      expect(await list(unkeyed)).toMatchObject({ kind: "withheld" });
+      expect(await list(seven)).toMatchObject({ kind: "present" });
+      expect(readFileSync(path, "utf8")).toBe(good);
+    },
+  );
+
+  it("withholds a rejected static-pin load and recovers on the next authorized read", async () => {
+    strictReadControl.rejectLoad = true;
+    expect(await list(seven)).toMatchObject({
+      kind: "withheld",
+      reason: "unavailable",
+    });
+    strictReadControl.rejectLoad = false;
+    expect(await list(fifteen)).toMatchObject({ kind: "present" });
+    expect(changes()).toEqual([]);
+  });
+
+  it("requires strict acceptance for a held K rotation on the same static key", async () => {
+    await list(seven);
+    const rotated = { ...fifteen, publicKey: seven.publicKey };
+    writeFault.failOnce = true;
+    expect(await list(rotated)).toMatchObject({ reason: "save-failed" });
+    expect(await list(rotated)).toMatchObject({ kind: "present" });
+    expect(changes()).toHaveLength(1);
+    const rebound = { ...fifteen, registrationRevision: "16" };
+    expect(await list(rebound)).toMatchObject({ kind: "present" });
+    expect(changes()).toHaveLength(2);
+    reopen();
+    expect(await list(rotated)).toMatchObject({ reason: "stale" });
+    expect(saved().pqPins[seven.hostId]).toEqual({
+      publicKey: fifteen.publicKey,
+      pqPublicKey: fifteen.pqPublicKey,
+    });
   });
 });
