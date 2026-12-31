@@ -249,9 +249,9 @@ describe("ResourceUsageChip", () => {
         className={undefined}
       />,
     );
-    const chip = screen.getByLabelText(
-      "Resource usage: 6.3% CPU (1.0 of 16 cores), 357 MB RSS, 3 processes",
-    );
+    const chip = screen.getByRole("img", {
+      name: "Resource usage: 6.3% CPU (1.0 of 16 cores), 357 MB RSS, 3 processes",
+    });
     expect(chip.textContent).toBe("6.3%");
     expect(chip.querySelector('[data-metric="memory"]')).toBeNull();
   });

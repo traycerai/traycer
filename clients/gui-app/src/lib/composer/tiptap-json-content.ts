@@ -710,7 +710,7 @@ function dedupeMentions(
 function mentionKey(mention: MentionAttachment): string {
   return [
     mention.contextType,
-    mention.path,
+    mention.contextType === "host" ? mention.hostId : mention.path,
     mention.workspacePath ?? "",
     "epicId" in mention ? mention.epicId : "",
     "artifactId" in mention ? (mention.artifactId ?? "") : "",

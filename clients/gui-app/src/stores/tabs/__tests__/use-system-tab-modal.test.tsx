@@ -2,6 +2,7 @@ import {
   openHostPage,
   useHostsPageStore,
 } from "@/stores/settings/hosts-page-store";
+import { waitForRouterIdle } from "@/__tests__/wait-for-router-idle";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { Profiler, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1037,7 +1038,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
       await act(async () => {
         navigateToLayoutRegion("contextUsage");
         navigateToSettingsSection("permissions");
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(router.state.location.search).toMatchObject({
@@ -1057,7 +1058,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
       await act(async () => {
         navigateToLayoutRegion("contextUsage");
         router.history.back();
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(router.state.location.pathname).toBe("/settings/permissions");
@@ -1080,7 +1081,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
 
       await act(async () => {
         navigateToSettingsSection("layout");
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(router.state.location.pathname).toBe("/settings/appearance");
@@ -1093,7 +1094,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
 
       await act(async () => {
         navigateToLayoutRegion("contextUsage");
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(router.state.location.pathname).toBe("/settings/appearance");
@@ -1111,7 +1112,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
 
       await act(async () => {
         navigateToLayoutRegion("contextUsage");
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(pendingPlace()).toEqual({

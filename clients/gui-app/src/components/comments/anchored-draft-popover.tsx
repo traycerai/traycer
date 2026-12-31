@@ -9,6 +9,7 @@ import {
   type CommentWriteOrigin,
 } from "@/lib/comments/comment-write-origin";
 import {
+  CONFIRM_COMMENT_FAILED,
   SAVE_COMMENT_FAILED,
   saveErrorText,
   GO_BACK_TO_ELEMENT,
@@ -179,14 +180,15 @@ function captureMarkerFrame(
 }
 
 /**
- * Whether a send that failed can have saved its comment all the same. Two
- * things prove that it did not: it never left, or the host refused the comment.
+ * Whether a send that failed can have saved its comment all the same. Three
+ * things prove that it did not: it never left, the host refused the comment, or
+ * the host says that it never began to write it.
  */
 function mayBeSaved(error: HostRpcError, hostId: string | null): boolean {
   const outcome = hostWriteFailureOutcome(error, hostId);
   const isRefused =
     outcome === "refused" &&
-    PENDING_COMMENT_REFUSALS.some((code) => code === error.code);
+    [...PENDING_COMMENT_REFUSALS, "E_WRITE_NOT_STARTED"].includes(error.code);
   return outcome !== "not-sent" && !isRefused;
 }
 
@@ -596,6 +598,15 @@ export function AnchoredDraftPopover(
     if (current?.draftId !== draft.draftId || current.submitting === true)
       return;
     setFailure(null);
+    // A send of these words that may have saved them stays on record, whatever a
+    // later one meets.
+    const orUnconfirmed = (text: string): string => {
+      const { submissions } =
+        useAnchoredDraftStore.getState().byEpicId[epicId] ?? {};
+      return submissions?.some((send) => sameJsonContent(send.content, content))
+        ? CONFIRM_COMMENT_FAILED
+        : text;
+    };
     const origin = captureCommentOrigin(
       getOpenEpicRegistry().peek(epicId),
       epicId,
@@ -603,7 +614,10 @@ export function AnchoredDraftPopover(
     if (await saveInBackground(current, content)) return;
     // Before the page is given an id that only this comment needs.
     if (!draftTargetStands(origin, epicId, draft)) {
-      setFailure({ draftId: draft.draftId, text: SAVE_COMMENT_FAILED });
+      setFailure({
+        draftId: draft.draftId,
+        text: orUnconfirmed(SAVE_COMMENT_FAILED),
+      });
       return;
     }
     const hostId = hostClient?.getActiveHostId() ?? null;
@@ -625,7 +639,7 @@ export function AnchoredDraftPopover(
         draftId: draft.draftId,
         text: allowsHostUpdateGuidance(hostId)
           ? "Update the host to comment on this artifact."
-          : SAVE_COMMENT_FAILED,
+          : orUnconfirmed(SAVE_COMMENT_FAILED),
       });
       return;
     }
@@ -700,7 +714,10 @@ export function AnchoredDraftPopover(
       })
       .catch((error: unknown) => {
         if (outcomeUnknown) return;
-        setFailure({ draftId: draft.draftId, text: saveErrorText(error) });
+        setFailure({
+          draftId: draft.draftId,
+          text: orUnconfirmed(saveErrorText(error)),
+        });
       })
       .finally(() => {
         useAnchoredDraftStore
@@ -777,6 +794,7 @@ export function AnchoredDraftPopover(
           <AnchoredDraftSendToChatSlot
             key={draft.draftId}
             surface={props.sendToChat}
+            draft={draft}
             selection={draft.selection}
             readDraft={() =>
               composer.current?.getContent() ?? { type: "doc", content: [] }

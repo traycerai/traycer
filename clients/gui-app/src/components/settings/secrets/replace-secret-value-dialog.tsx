@@ -48,10 +48,13 @@ export function ReplaceSecretValueDialog(props: {
   );
   const [value, setValue] = useState("");
   // The value a Replace sends, read at dispatch.
-  const sentValue = useRef("");
+  const sentValue = useRef<string | null>(null);
   const replacement = useEnvironmentSecretsReplaceValueMutation(
     props.client,
-    () => sentValue.current,
+    () => {
+      if (sentValue.current === null) throw new Error("Nothing to send.");
+      return sentValue.current;
+    },
   );
   const busy = replacement.isPending;
   const [note, setNote] = useState<string | null>(null);
@@ -91,6 +94,7 @@ export function ReplaceSecretValueDialog(props: {
   const close = (open: boolean): void => {
     if (open) return;
     openGeneration.current += 1;
+    sentValue.current = null;
     setValue("");
     setNote(null);
     replacement.reset();

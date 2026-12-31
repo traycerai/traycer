@@ -44,10 +44,7 @@ export function createHostCloudChatReadPort(
   signal: AbortSignal | undefined,
 ): CloudChatReadPort {
   const refuse = cloudChatReadRefusedWithoutVerdict;
-  const request: HostRequester<HostRpcRegistry>["request"] = (
-    method,
-    params,
-  ) =>
+  const request: HostRequester<HostRpcRegistry>["request"] = (method, params) =>
     signal !== undefined && client.requestWithSignal !== undefined
       ? client.requestWithSignal(method, params, signal)
       : client.request(method, params);

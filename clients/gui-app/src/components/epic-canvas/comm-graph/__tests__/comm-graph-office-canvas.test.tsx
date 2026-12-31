@@ -1097,7 +1097,7 @@ describe("CommGraphOfficeCanvas", () => {
   });
 
   it("registers a Find adapter that searches the agents on the floor", async () => {
-    renderOffice(new Set([ORCHESTRATOR.id, REVIEWER.id]));
+    const { rerender } = renderOffice(new Set([ORCHESTRATOR.id, REVIEWER.id]));
 
     await act(async () => {
       await latestFindAdapter().search({
@@ -1110,6 +1110,23 @@ describe("CommGraphOfficeCanvas", () => {
     const snapshot = latestFindAdapter().getSnapshot();
     expect(snapshot.total).toBe(1);
     expect(snapshot.activeUnitId).toBe(REVIEWER.id);
+    rerender(
+      withQueryClient(
+        officeElement(
+          new Set([ORCHESTRATOR.id, REVIEWER.id]),
+          STATIC_OFFICE,
+          {},
+        ),
+      ),
+    );
+    expect(latestFindAdapter().getSnapshot().activeUnitId).toBe(REVIEWER.id);
+    rerender(
+      withQueryClient(
+        officeElement(new Set([ORCHESTRATOR.id]), STATIC_OFFICE, {}),
+      ),
+    );
+    await act(() => latestFindAdapter().next());
+    expect(latestFindAdapter().getSnapshot().total).toBe(0);
   });
 
   it("searches only the agents the cursor has revealed", async () => {
@@ -7540,13 +7557,13 @@ describe("CommGraphOfficeCanvas fixups 1 and 2 - renderer projection, semantic z
     beforeEach(() => {
       mainCanvasContextCalls = 0;
       totalCanvasContextCalls = 0;
-      restoreMainCanvasGetContext = stubGetContext(
-        function (this: HTMLCanvasElement) {
-          if (this.isConnected) mainCanvasContextCalls += 1;
-          totalCanvasContextCalls += 1;
-          return createRecordingContext(calls);
-        },
-      );
+      restoreMainCanvasGetContext = stubGetContext(function (
+        this: HTMLCanvasElement,
+      ) {
+        if (this.isConnected) mainCanvasContextCalls += 1;
+        totalCanvasContextCalls += 1;
+        return createRecordingContext(calls);
+      });
       releaseSpy = vi.spyOn(OfficeStaticLayer.prototype, "release");
     });
 

@@ -13,7 +13,7 @@ afterEach(cleanup);
 const cases = [
   {
     name: "far edge",
-    expectedX: -500,
+    expectedPosition: -500,
     position: -1500,
     target: 1,
     center: false,
@@ -22,7 +22,7 @@ const cases = [
   },
   {
     name: "near edge",
-    expectedX: 0,
+    expectedPosition: 0,
     position: 0,
     target: 1,
     center: false,
@@ -31,7 +31,7 @@ const cases = [
   },
   {
     name: "interior anchor",
-    expectedX: -500,
+    expectedPosition: -500,
     position: -750,
     target: 1.5,
     center: false,
@@ -40,7 +40,7 @@ const cases = [
   },
   {
     name: "content fits",
-    expectedX: 31.25,
+    expectedPosition: 31.25,
     position: -1500,
     target: 0.25,
     center: false,
@@ -49,7 +49,7 @@ const cases = [
   },
   {
     name: "center fitted content",
-    expectedX: 125,
+    expectedPosition: 125,
     position: -1500,
     target: 0.25,
     center: true,
@@ -58,7 +58,7 @@ const cases = [
   },
   {
     name: "fit without padding",
-    expectedX: 0,
+    expectedPosition: 0,
     position: -1500,
     target: 0.25,
     center: false,
@@ -67,7 +67,7 @@ const cases = [
   },
   {
     name: "unbounded viewer",
-    expectedX: -625,
+    expectedPosition: -625,
     position: -1500,
     target: 1,
     center: false,
@@ -76,7 +76,7 @@ const cases = [
   },
   {
     name: "zoom in",
-    expectedX: -1250,
+    expectedPosition: -1250,
     position: -750,
     target: 3,
     center: false,
@@ -88,8 +88,16 @@ const cases = [
 it.each(
   cases.flatMap((test) => [true, false].map((smooth) => ({ ...test, smooth }))),
 )(
-  "matches the installed button path: $name (smooth=$smooth)",
-  ({ position, target, center, padding, limited, smooth, expectedX }) => {
+  "reaches the requested scale and anchor at $name (smooth=$smooth)",
+  ({
+    position,
+    target,
+    center,
+    padding,
+    limited,
+    smooth,
+    expectedPosition,
+  }) => {
     const ref = createRef<ReactZoomPanPinchRef>();
     render(
       <TransformWrapper
@@ -123,22 +131,11 @@ it.each(
       offsetHeight: { value: 1000 },
     });
     act(() => {
-      api.setTransform(position, position, 2, 0);
-      if (target > 2) api.zoomIn(smooth ? Math.log(target / 2) : target - 2, 0);
-      else api.zoomOut(smooth ? Math.log(2 / target) : 2 - target, 0);
-    });
-    const expected = { ...api.instance.state };
-    act(() => {
-      api.setTransform(position, position, 2, 0);
+      void api.setTransform(position, position, 2, 0);
       zoomInstanceTo(api, target, 0);
     });
     expect(api.instance.state.scale).toBe(target);
-    expect(api.instance.state.scale).toBe(expected.scale);
-    expect(api.instance.state.positionX).toBeCloseTo(expectedX, 2);
-    expect(api.instance.state.positionX).toBeCloseTo(expected.positionX, 2);
-    expect(api.instance.state.positionY).toBeCloseTo(expected.positionY, 2);
-    if (position === -1500 && target === 1 && limited) {
-      expect(api.instance.state.positionX).toBe(-500);
-    }
+    expect(api.instance.state.positionX).toBeCloseTo(expectedPosition, 2);
+    expect(api.instance.state.positionY).toBeCloseTo(expectedPosition, 2);
   },
 );

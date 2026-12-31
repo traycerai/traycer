@@ -91,6 +91,7 @@ export type StreamParamsProvider<
    * that uses this provider. Continuing a held subscription needs no claim.
    */
   readonly claimDeclaration?: () => boolean;
+  readonly onSubscribeWritten?: SubscribeWriteObserver | undefined;
   /** Rechecks an admitted declaration at the socket write without spending a claim. */
   readonly declarationStillAuthorized?: () => boolean;
 };
@@ -157,4 +158,17 @@ export function prepareStreamSubscribeRequest(
     onWireVersion: theirCanonical,
     onWirePayload: olderEntry.contract.openRequestSchema.parse(params),
   };
+}
+
+/** Local notification only. This callback never enters the request payload. */
+export type SubscribeWriteObserver = (lane: "mux" | "legacy") => void;
+export function notifySubscribeWritten(
+  observer: SubscribeWriteObserver | undefined,
+  lane: "mux" | "legacy",
+) {
+  try {
+    observer?.(lane);
+  } catch {
+    // A diagnostic cannot turn a successful send into a failed send.
+  }
 }

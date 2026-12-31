@@ -61,8 +61,8 @@ import {
   commGraphLocalEnds,
   commGraphPairRows,
   emptyCommGraphPair,
-  type CommGraphAgentNode,
 } from "@/lib/comm-graph/comm-graph-model";
+import { useStableValue } from "@/hooks/ui/use-stable-value";
 import { useCommGraphDetail } from "@/components/epic-canvas/comm-graph/use-comm-graph-detail";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import type {
@@ -437,9 +437,6 @@ interface OfficeRuntime {
   /** Peeks without consuming - `takePanRequest` clears what it returns. */
   readonly hasPanRequest: () => boolean;
   readonly requestPan: (next: PanRequest | null) => void;
-  /** Agents on the floor as of the cursor - what Find searches. */
-  readonly getAgents: () => ReadonlyArray<CommGraphAgentNode>;
-  readonly setAgents: (next: ReadonlyArray<CommGraphAgentNode>) => void;
   readonly getPulseKey: () => string | null;
   readonly isPlaying: () => boolean;
   readonly setPlayback: (pulseKey: string | null, playing: boolean) => void;
@@ -536,7 +533,6 @@ function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
   let invalidateListener: () => void = () => undefined;
   let searchMatchIds: ReadonlySet<string> = EMPTY_MATCH_IDS;
   let pendingPan: PanRequest | null = null;
-  let agents: ReadonlyArray<CommGraphAgentNode> = [];
   let pulseKey: string | null = null;
   let playing = false;
   let activePan: CameraPan | null = null;
@@ -630,10 +626,6 @@ function createOfficeRuntime(view: CommGraphTileViewState): OfficeRuntime {
     hasPanRequest: () => pendingPan !== null,
     requestPan: (next) => {
       pendingPan = next;
-    },
-    getAgents: () => agents,
-    setAgents: (next) => {
-      agents = next;
     },
     getPulseKey: () => pulseKey,
     isPlaying: () => playing,
@@ -3943,19 +3935,21 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
   // registers. It is registered by whichever renderer is mounted, so search is
   // never silently absent in one mode; the office answers the same four
   // renderer calls in its own coordinate space.
-  useEffect(() => {
-    runtime.setAgents(visibleAgents);
-  }, [runtime, visibleAgents]);
+  const findNodes = useStableValue(
+    visibleAgents.map(({ id, name }) => ({ id, name })),
+    (held, next) =>
+      held.length === next.length &&
+      held.every(
+        (node, index) =>
+          node.id === next[index].id && node.name === next[index].name,
+      ),
+  );
   const findAdapter = useMemo(
     () =>
       createCommGraphFindAdapter({
         tileInstanceId,
         renderer: {
-          getNodes: () =>
-            runtime.getAgents().map((agent) => ({
-              id: agent.id,
-              name: agent.name,
-            })),
+          getNodes: () => findNodes,
           showMatches: (agentIdsToShow) => {
             runtime.setSearchMatchIds(agentIdsToShow);
           },
@@ -4001,7 +3995,7 @@ export function CommGraphOfficeCanvas(props: CommGraphOfficeCanvasProps) {
           },
         },
       }),
-    [runtime, showDetail, tileInstanceId],
+    [findNodes, runtime, showDetail, tileInstanceId],
   );
   useRegisterTileFindAdapter(findAdapter);
 

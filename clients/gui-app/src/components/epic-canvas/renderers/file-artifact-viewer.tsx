@@ -189,11 +189,7 @@ export function FileArtifactViewer(props: {
   }: {
     signal: AbortSignal;
   }): Promise<Blob> => readArtifactBlob(content, props.readSpan, signal);
-  const previewQueryFn = ({
-    signal,
-  }: {
-    signal: AbortSignal;
-  }): Promise<Blob> =>
+  const previewQueryFn = ({ signal }: { signal: AbortSignal }): Promise<Blob> =>
     kind === "text"
       ? readArtifactBlobPrefix(
           content,

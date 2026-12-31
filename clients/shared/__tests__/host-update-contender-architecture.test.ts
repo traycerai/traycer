@@ -955,14 +955,12 @@ function facadeInternalVerifierViolations(
       return false;
     const owner = ownerFor(node);
     if (owner === undefined) return false;
-    if (
-      !(
-        ts.isFunctionDeclaration(owner) ||
-        ts.isMethodDeclaration(owner) ||
-        ts.isArrowFunction(owner) ||
-        ts.isFunctionExpression(owner)
-      )
-    )
+    if (!(
+      ts.isFunctionDeclaration(owner) ||
+      ts.isMethodDeclaration(owner) ||
+      ts.isArrowFunction(owner) ||
+      ts.isFunctionExpression(owner)
+    ))
       return false;
     const propertyBase = node.expression.expression;
     const parameter = owner.parameters.find(
