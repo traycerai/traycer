@@ -1,3 +1,5 @@
+import { ChatComputerMoving } from "@/hooks/epic/use-task-computer-move";
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { LocalHostUpdateRecovery } from "@/components/host/local-host-update-recovery";
 import { CalmChatWait, ChatRecovery, WaitHeadline } from "../first-chat-wait";
 import { CHAT_SET_ASIDE_CODE } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -42,6 +44,7 @@ import {
   chatPreContentElapsed,
   chatPreContentReport,
   describeChatPreContent,
+  loadingConversation,
   STALLED_CHAT_LOAD_ELAPSED_MS,
   type ChatOriginalComputerRetry,
   type ChatPreContentInput,
@@ -107,8 +110,10 @@ export function ChatTilePreContent(props: {
 }): ReactNode {
   const { frame, session } = props;
   const overTranscript = props.calmWait === "transcript";
-  const { input, tabHostId, waitBeganAt, sandboxEnded } =
+  const { input, tabHostId, servingHostId, waitBeganAt, sandboxEnded } =
     useChatPreContentInput(props.chatId, frame, session);
+  const moving = useMovingHost(servingHostId);
+  const returning = useContext(ChatComputerMoving);
   const stateLine = useContext(ChatStateLineContext);
   const sandboxWait = sandboxWaitOf(frame, overTranscript);
   const saidBySandbox = sandboxBody({
@@ -127,7 +132,10 @@ export function ChatTilePreContent(props: {
         <ChatTileSetAside chatId={props.chatId} testId={props.testId} />
       </PreContentLayer>
     );
-  const view = describeChatPreContent(input);
+  const view =
+    returning || (moving && !input.session?.fatalClose)
+      ? loadingConversation(null, null)
+      : describeChatPreContent(input);
   if (sandboxWait !== null && calmWait(input, view))
     return <SandboxWaitBody testId={props.testId} line={sandboxWait.line} />;
   const onTryAgain = view.offersTryAgain
@@ -322,6 +330,7 @@ function useChatPreContentInput(
 ): {
   readonly input: ChatPreContentInput;
   readonly tabHostId: string;
+  readonly servingHostId: string;
   readonly waitBeganAt: number | null;
   readonly sandboxEnded: boolean;
 } {
@@ -392,6 +401,7 @@ function useChatPreContentInput(
   return {
     input,
     tabHostId,
+    servingHostId,
     waitBeganAt,
     sandboxEnded: confirmed,
   };

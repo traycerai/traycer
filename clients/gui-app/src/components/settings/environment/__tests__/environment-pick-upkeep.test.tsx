@@ -1,4 +1,9 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  hashKey,
+  QueryClient,
+  QueryClientProvider,
+} from "@tanstack/react-query";
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import type { ReactElement, ReactNode } from "react";
 import { useEffect, useLayoutEffect } from "react";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
@@ -68,6 +73,7 @@ const reads = vi.hoisted(
     }>;
     environments: EnvironmentDescriptorV11[];
     invitationReads: number;
+    listHash: string | null;
     scope: HostScope | null;
   } => ({
     statuses: new Map<string, EnvironmentStatusResponseV11 | null>(),
@@ -76,6 +82,7 @@ const reads = vi.hoisted(
     invitations: [],
     environments: [],
     invitationReads: 0,
+    listHash: null,
     scope: null,
   }),
 );
@@ -95,7 +102,7 @@ vi.mock(
         }),
         isMemberAtDispatch: () => false,
       },
-      listEntryHash: null,
+      listEntryHash: reads.listHash,
       refusalIdentity: null,
       refusalCount: 0,
     }),
@@ -305,6 +312,7 @@ beforeEach(() => {
   reads.invitations = [];
   reads.environments = [];
   reads.invitationReads = 0;
+  reads.listHash = null;
   reads.scope = null;
   runningOn([], {});
   useSelectionAuthorityStore.getState().reset();
@@ -320,6 +328,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useOnePlanMoveStore.getState().close();
   useMoveProgressDialogStore.getState().closeDialog();
 });
 
@@ -731,6 +740,43 @@ describe("useEnvironmentPickerModel, EnvironmentSidebarGroupTop, and Environment
 
       expect(screen.queryByTestId("local-row-old")).toBeNull();
     });
+  });
+
+  it("keeps the covered computer when a fresh team list only names the second host", async () => {
+    const queryKey = ["hosts", "env-a"];
+    reads.listHash = hashKey(queryKey);
+    reads.environments = [teamDescriptor("env-a", "Acme")];
+    const selected = { hostId: "other", name: "Atlas" };
+    useSettingsEnvironmentPickStore.setState({
+      pick: { kind: "team", environmentId: "env-a" },
+    });
+    useSettingsHostScopeStore.setState({
+      hostByEnvironment: { "team:env-a": selected },
+    });
+    const dialog = useOnePlanMoveStore;
+    dialog.getState().open({
+      hostId: selected.hostId,
+      from: "team",
+      to: { kind: "personal" },
+    });
+    const { client } = render(<EnvironmentPickUpkeep />);
+    const readList = async () => {
+      await client.fetchQuery({
+        queryKey,
+        queryFn: () => ({ hosts: [{ hostId: "spare" }] }),
+      });
+    };
+    const shown = () =>
+      useSettingsHostScopeStore.getState().hostByEnvironment["team:env-a"];
+    await act(async () => {
+      dialog.setState({ coveredBy: dialog.getState().request });
+      await readList();
+    });
+    expect(shown()).toEqual(selected);
+    act(() => dialog.getState().close());
+    expect(shown()).toEqual(selected);
+    await act(readList);
+    expect(shown()).toBeUndefined();
   });
 
   it("asks for no invitations while the membership list names the pick", () => {

@@ -5,6 +5,8 @@
 // that team's own page: nothing on it reads the computer as removed from the
 // account or leads back to it.
 import {
+  expectRestarting,
+  finishRestart,
   MAC_NAME,
   expectNoDeadEnd,
   findSettingsElement,
@@ -23,8 +25,13 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  getSystemTabModalApi,
+  setSystemTabModalApi,
+} from "@/stores/tabs/system-tab-modal-bridge";
 import { TEST_TEAM_B_ID } from "@/components/settings/move/one-plan/__tests__/one-plan-move-test-fixtures";
 import { followMovedComputer } from "@/components/settings/move/one-plan/follow-moved-computer";
 import {
@@ -46,8 +53,57 @@ import {
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
 describe("Settings after the window's computer moved out of a team", () => {
+  it("keeps Settings closed when the move finishes after both dismissals", async () => {
+    let generation = 2;
+    const { tree, reviewMove, readPlacement } = mountShell(() => generation);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-me", username: "user-me" },
+    });
+    saveTeamPick();
+    reviewMove("team_to_personal", true);
+    render(tree());
+    await showsMac("source Overview");
+    act(() =>
+      useOnePlanMoveStore.getState().open({
+        hostId: WINDOW_HOST_ID,
+        from: "team",
+        to: { kind: "personal" },
+      }),
+    );
+    fireEvent.click(await findSettingsElement("one-plan-move-confirm"));
+    await expectRestarting();
+    fireEvent.click(
+      within(screen.getByTestId("move-progress-dialog")).getByRole("button", {
+        name: "Close",
+      }),
+    );
+    const api = getSystemTabModalApi();
+    if (!api) throw new Error("Missing modal controller");
+    const openSettings = vi.fn();
+    setSystemTabModalApi({
+      ...api,
+      isOverlayActive: () => false,
+      openSettings,
+    });
+    machine.place = { kind: "personal" };
+    members.set(TEAM_ID, []);
+    generation = 3;
+    await finishRestart();
+    await readPlacement();
+    await waitFor(() =>
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+        kind: "personal",
+      }),
+    );
+    expect(openSettings).not.toHaveBeenCalled();
+  });
+
   it("shows the committed Personal host override in Variables & shells without reopening Overview", async () => {
-    const { tree, reviewMove, harness } = mountShell(() => 2);
+    let generation = 2;
+    const { tree, reviewMove, harness, readPlacement } = mountShell(
+      () => generation,
+    );
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: "user-me", username: "user-me" },
@@ -73,9 +129,14 @@ describe("Settings after the window's computer moved out of a team", () => {
       await screen.findByRole("radio", { name: /Keep this Mac's/u }),
     );
     fireEvent.click(await findSettingsElement("one-plan-move-confirm"));
-    await waitFor(() =>
-      expect(useOnePlanMoveStore.getState().request).toBeNull(),
-    );
+    await expectRestarting();
+    expect(variables.isConnected).toBe(true);
+    machine.place = { kind: "personal" };
+    members.set(TEAM_ID, []);
+    generation = 3;
+    await finishRestart();
+    await readPlacement();
+    fireEvent.click(await screen.findByTestId("move-progress-dialog-done"));
     await waitFor(() =>
       expect(
         screen.queryByTestId("host-settings-link-variables")?.textContent,

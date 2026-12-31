@@ -520,23 +520,32 @@ export function describeChatPreContent(
         code,
       };
     case "loading":
-      return {
-        kind,
-        headline: "Loading conversation…",
-        detail:
-          axes.elapsed === "early"
-            ? null
-            : (cloudUnreachableDetail(axes, input, host) ??
+      return loadingConversation(
+        axes.elapsed === "early"
+          ? null
+          : (cloudUnreachableDetail(axes, input, host) ??
               loadingDetail(axes.evidence, host)),
-        settled: false,
-        spinner: true,
-        layout: "plain",
-        offersHostUpdate: false,
-        offersTryAgain: false,
-        offersReport: false,
         code,
-      };
+      );
   }
+}
+
+export function loadingConversation(
+  detail: string | null,
+  code: string | null,
+): ChatPreContentView {
+  return {
+    kind: "loading",
+    headline: "Loading conversation…",
+    detail,
+    settled: false,
+    spinner: true,
+    layout: "plain",
+    offersHostUpdate: false,
+    offersTryAgain: false,
+    offersReport: false,
+    code,
+  };
 }
 
 function hostGoneView(
