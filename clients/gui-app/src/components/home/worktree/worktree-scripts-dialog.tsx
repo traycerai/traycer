@@ -631,6 +631,14 @@ function useFirstWorktreeScripts(
   return seed?.scripts;
 }
 
+function rowAtPath<Row extends { readonly worktreePath: string }>(
+  path: string | null,
+  rows: readonly Row[],
+): Row | undefined {
+  if (path === null) return undefined;
+  return rowsByRequestedPath([path], rows).get(path)?.[0];
+}
+
 function useExistingScripts(
   client: WorktreeScriptsContext["hostClient"],
   resolved: ResolvedScriptsTarget,
@@ -644,24 +652,22 @@ function useExistingScripts(
   );
   // Save writes both commands. Keep an empty checkout distinct from one
   // whose scripts we have never seen.
-  const managed = useMemo(() => {
-    if (existingPath === null) return undefined;
-    const rows = rowsByRequestedPath([existingPath], hostWorktrees.worktrees);
-    return rows.get(existingPath)?.[0];
-  }, [existingPath, hostWorktrees.worktrees]);
+  const managed = useMemo(
+    () => rowAtPath(existingPath, hostWorktrees.worktrees),
+    [existingPath, hostWorktrees.worktrees],
+  );
   // Staged and already bound external checkouts can both be absent from
   // the inventory. Only query a non-main Git row of this source.
+  // A list that has answered once is enough: its last refresh may have failed.
+  const gitRow = rowAtPath(existingPath, summary.worktrees);
   const pickedPath =
     managed === undefined &&
     hostWorktrees.dataUpdatedAt > 0 &&
-    existingPath !== null &&
     summary.isGitRepo &&
-    summary.worktrees.some(
-      (row) => !row.isMain && row.worktreePath === existingPath,
-    )
-      ? existingPath
+    gitRow?.isMain === false
+      ? gitRow.worktreePath
       : null;
-  const picked = usePickedScripts(client, pickedPath, hostWorktrees.isSuccess);
+  const picked = usePickedScripts(client, pickedPath);
   const own = managed ?? picked.row;
   const loading = hostWorktrees.isPending || picked.loading;
   const scripts = useFirstWorktreeScripts(existingPath, own?.scripts);
@@ -678,9 +684,8 @@ function useExistingScripts(
 function usePickedScripts(
   client: WorktreeScriptsContext["hostClient"],
   pickedPath: string | null,
-  listed: boolean,
 ) {
-  const enabled = pickedPath !== null && listed;
+  const enabled = pickedPath !== null;
   const picked = useHostQuery({
     cacheKeyIdentity: [useId()],
     client,

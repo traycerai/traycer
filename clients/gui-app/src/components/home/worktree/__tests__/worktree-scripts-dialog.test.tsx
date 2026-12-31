@@ -136,6 +136,7 @@ vi.mock("@/hooks/host/use-host-query", () => ({
         readonly ref: string;
       }>;
     };
+    readonly options: { readonly enabled: boolean };
   }) => {
     // The source-branch preview rides `worktree.listByWorkspacePaths` v1.1 as a
     // point-read (`scriptRefs: [{ workspacePath, ref }]` -> `scriptsAtRefs`).
@@ -143,6 +144,9 @@ vi.mock("@/hooks/host/use-host-query", () => ({
     // the existing per-test fixtures keep working unchanged.
     if (opts.method === "worktree.listByWorkspacePaths") {
       if (opts.params.workspacePaths.length > 0) {
+        if (!opts.options.enabled) {
+          return { data: undefined, isPending: true, isError: false };
+        }
         return mocks.picked(opts.params);
       }
       // `.at(0)` (not `[0]`) so an empty `scriptRefs` yields `undefined` while a
@@ -930,6 +934,45 @@ describe("<WorktreeScriptsDialog />", () => {
       rerender();
       expect(mocks.picked).not.toHaveBeenCalled();
       expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    });
+
+    it("opens on the last good list when its refresh has failed", () => {
+      mocks.listAllForHost.mockReturnValue({
+        data: { worktrees: [] },
+        isSuccess: false,
+        error: new Error("offline"),
+      });
+      answerPicked(path, {
+        setup: osScript("outside"),
+        teardown: osScript(""),
+      });
+      renderDialog(PRE_CREATE_CONTEXT, pickedSummary(path));
+      expect(mocks.picked).toHaveBeenCalled();
+      expect(setupDefaultField().value).toBe("outside");
+    });
+
+    it.each([
+      [path + "/", path],
+      ["/outside//Topic", path],
+      ["C:/outside/Topic/", "C:\\outside\\Topic"],
+    ])("reads %s, typed by hand, as the checkout Git names", (typed, named) => {
+      pickWorktree(typed);
+      answerPicked(named, {
+        setup: osScript("outside"),
+        teardown: osScript(""),
+      });
+      renderDialog(PRE_CREATE_CONTEXT, pickedSummary(named));
+      expect(mocks.picked).toHaveBeenCalledWith(
+        expect.objectContaining({ workspacePaths: [named] }),
+      );
+      expect(setupDefaultField().value).toBe("outside");
+      fireEvent.change(setupDefaultField(), { target: { value: "new" } });
+      fireEvent.click(saveScriptsButton());
+      expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+        workspacePath: typed,
+        requireWorktreeRoot: true,
+        refuseOlderHost: true,
+      });
     });
 
     it("uses the listed row for a managed pick without a second lookup", () => {
