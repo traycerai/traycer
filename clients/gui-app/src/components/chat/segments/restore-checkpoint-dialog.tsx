@@ -65,18 +65,19 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
   const { hasLaterOverlappingChanges, manifest, onOpenChange, open } = props;
   const submittedCheckpointIdRef = useRef<string | null>(null);
   const restore = useChatRestoreContext();
-  // No-op entries (a path touched but left net-unchanged this turn) are not
-  // changes of this turn: the restore plan drops them, and the per-turn
-  // "Changes" group never shows them. List / count exactly the same set here so
-  // the modal can't promise to restore files the turn never actually changed.
+  // Match the turn's Changes list even when artifacts are unchecked. Only
+  // the summary and Restore button follow the selection.
   const entries = manifest.entries.filter(
     (entry) => !isNoOpCheckpointEntry(entry),
   );
-  const state = restoreCheckpointDialogState(manifest, entries, restore);
+  const [revertArtifacts, setRevertArtifacts] = useState(true);
+  const selected = revertArtifacts
+    ? entries
+    : entries.filter((entry) => !entry.artifact);
+  const state = restoreCheckpointDialogState(manifest, selected, restore);
   const artifactCount = distinctArtifactCount(
     entries.filter((entry) => entry.undoable),
   );
-  const [revertArtifacts, setRevertArtifacts] = useState(true);
 
   useEffect(() => {
     if (
@@ -214,6 +215,7 @@ function RestoreSummaryCopy(props: {
   readonly skippedCount: number;
 }) {
   const { undoableCount, skippedCount } = props;
+  if (undoableCount === 0 && skippedCount === 0) return "No files selected.";
   if (undoableCount === 0) {
     return (
       <>
@@ -277,8 +279,6 @@ function RestoreProgressBar(props: {
 
 function restoreCheckpointDialogState(
   manifest: TurnCheckpointManifest,
-  // The no-op-filtered entries (see the call site); counts must reflect exactly
-  // what is listed and restored, not the raw capture log.
   entries: ReadonlyArray<TurnCheckpointManifestEntry>,
   restore: ChatRestoreContextValue | null,
 ): RestoreCheckpointDialogState {

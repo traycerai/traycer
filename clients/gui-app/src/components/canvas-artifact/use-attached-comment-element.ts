@@ -224,7 +224,7 @@ export function useAttachedCommentElement({
       useCanvasSelectionStore.getState().select(found.selection);
       selected.current = useCanvasSelectionStore.getState().generation;
     };
-    return measureOnLayout(bridge, async (isWanted) => {
+    return measureOnLayout(bridge, ["layout"], async (isWanted) => {
       const found = await find();
       if (!isWanted() || !isPageOnShow()) return;
       if (typeof found === "string") {

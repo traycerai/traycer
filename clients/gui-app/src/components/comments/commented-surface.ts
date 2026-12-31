@@ -11,6 +11,8 @@ export interface CommentedPlace {
   readonly whole: CanvasBox;
   /** Where it was when it was pressed: its page has not said where it is now. */
   readonly asPressed?: boolean;
+  /** It is there with none of it to see, as in a list scrolled past it. */
+  readonly isCutOff?: boolean;
 }
 
 /**

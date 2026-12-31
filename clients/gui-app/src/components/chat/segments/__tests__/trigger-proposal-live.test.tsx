@@ -583,6 +583,8 @@ beforeEach(() => {
     send: (request) => {
       if (request.op === "descriptors.list") {
         state.descriptorReads += 1;
+        if (request.bot.botChatId !== BOT.botChatId)
+          return Promise.resolve({ kind: "not_found" });
       }
       const result = answer(request);
       const holds: Partial<Record<typeof request.op, Promise<void> | null>> = {
@@ -905,6 +907,21 @@ describe("TriggerProposalLive", () => {
       expect(state.descriptorReads).toBe(0);
     },
   );
+
+  it("returns to the thread and verifies the new install with its parent bot", async () => {
+    mountForBlock(PROPOSAL, { canEdit: true }, BLOCK_ID, THREAD);
+    fireEvent.click(await pressable("Connect"));
+    const visit = await screen.findByTestId("connector-settings-visit");
+    expect(visit.getAttribute("data-return-chat")).toBe(THREAD.botChatId);
+    state.installKeys = ["sentry-install-1"];
+    fireEvent.click(screen.getByRole("button", { name: "Finish connection" }));
+
+    fireEvent.click(await pressable("Allow"));
+    await screen.findByText("Trigger added");
+    expect(state.allowWrites).toMatchObject([
+      { botChatId: BOT.botChatId, installKey: "sentry-install-1" },
+    ]);
+  });
 
   it("connects to Sentry, re-reads accounts, allows once, then opens Manage triggers", async () => {
     const view = mount(PROPOSAL, { canEdit: true });

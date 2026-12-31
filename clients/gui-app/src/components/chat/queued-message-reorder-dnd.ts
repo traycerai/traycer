@@ -101,6 +101,8 @@ interface UseQueuedMessageReorderDndOptions {
 interface UseQueuedMessageReorderDndReturn {
   readonly orderKey: string;
   readonly sortableItemIds: ReadonlyArray<string>;
+  /** Whether a row is in hand. */
+  readonly dragging: boolean;
   readonly dropPreview: QueuedMessageDropPreview | null;
   readonly collisionDetection: CollisionDetection;
   readonly handleDragStart: (event: DragStartEvent) => void;
@@ -338,6 +340,7 @@ export function useQueuedMessageReorderDnd(
   return {
     orderKey,
     sortableItemIds: orderedQueueItemIds,
+    dragging: activeDrag !== null,
     dropPreview:
       activeDrag !== null && activeDrag.orderKey !== orderKey
         ? null

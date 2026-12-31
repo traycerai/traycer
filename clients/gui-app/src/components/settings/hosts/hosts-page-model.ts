@@ -140,7 +140,6 @@ export function resolveHostOverviewRow(
 }
 
 export const SUSPENDED_SANDBOXES_INITIAL_LIMIT = 4;
-export const SEARCH_FIELD_VISIBLE_ROW_THRESHOLD = 8;
 
 /**
  * An update was asked that the host does not run yet: its desired version is
@@ -298,6 +297,7 @@ export function summaryByHostIdFromAnswer<TEntry>(
 }
 
 export interface BuildHostsPageRowsInput {
+  readonly environmentId?: string | null;
   readonly isTeamEnvironment: boolean;
   readonly envRecords: readonly EnvironmentHostSummary[];
   readonly fallbackMembers: ReadonlyArray<{
@@ -341,6 +341,14 @@ function collectOrderedEnvHostIds(input: BuildHostsPageRowsInput): {
 } {
   const seenEnvIds = new Set<string>();
   const orderedEnvIds: string[] = [];
+  // Registry membership can switch before the serving restart. Keep the
+  // source row for display without granting it any new authority.
+  for (const host of input.scopeHosts) {
+    if (input.environmentId && host.movingFrom === input.environmentId) {
+      seenEnvIds.add(host.hostId);
+      orderedEnvIds.push(host.hostId);
+    }
+  }
   if (input.fallbackMembers.length > 0) {
     for (const member of input.fallbackMembers) {
       if (!seenEnvIds.has(member.hostId)) {
@@ -548,6 +556,8 @@ function resolveComputerDisplayStatus(
   readonly statusWord: string | null;
 } {
   const isOnline = isComputerOnline(scopeHost, record?.reachable ?? null);
+  if (scopeHost?.movingFrom !== undefined)
+    return { dotTone: "idle", isOnline, statusWord: "Moving…" };
   if (scopeHost?.settingUp) {
     return { dotTone: "idle", isOnline, statusWord: "Setting up" };
   }
@@ -894,7 +904,7 @@ function buildSingleHostRow(
     sandboxSummary: sbSummary,
     ...versions,
     policyRoute,
-    canUpdate,
+    canUpdate: scopeHost?.movingFrom === undefined && canUpdate,
     isQueuedForUpdate,
     versionFacts,
     hasDifferences,
@@ -960,7 +970,13 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
   for (const hostId of orderedEnvIds) {
     const row = buildSingleHostRow(ctx, hostId, false, null);
     if (row !== null)
-      envHosts.push(withFailedRead(row, unavailableMemberIds.has(hostId)));
+      envHosts.push(
+        withFailedRead(
+          row,
+          unavailableMemberIds.has(hostId) &&
+            scopeById.get(hostId)?.movingFrom === undefined,
+        ),
+      );
   }
   envHosts.sort(
     (left, right) =>
@@ -1049,7 +1065,6 @@ export interface BuildHostsListPresentationInput {
 }
 
 export interface HostsListPresentation {
-  readonly searchVisible: boolean;
   readonly totalHosts: number;
   readonly ownCount: number;
   readonly segmentToggleVisible: boolean;
@@ -1299,11 +1314,6 @@ export function buildHostsListPresentation(
   const { envHosts, stillLocalHosts, envName } = input;
   const normalizedQuery = input.query.trim().toLowerCase();
 
-  const searchVisible =
-    input.ownOnly ||
-    normalizedQuery.length > 0 ||
-    envHosts.length + stillLocalHosts.length >
-      SEARCH_FIELD_VISIBLE_ROW_THRESHOLD;
   const ownCount = envHosts.filter((h) => h.hasDifferences).length;
 
   const computers = envHosts.filter((h) => h.kind === "computer");
@@ -1320,7 +1330,6 @@ export function buildHostsListPresentation(
   if (input.ownOnly || normalizedQuery.length > 0) {
     const { hits, virtualItems } = buildSearchOnlyItems(input, normalizedQuery);
     return {
-      searchVisible,
       totalHosts: envHosts.length + stillLocalHosts.length,
       ownCount,
       segmentToggleVisible: false,
@@ -1355,7 +1364,6 @@ export function buildHostsListPresentation(
         });
 
   return {
-    searchVisible,
     totalHosts: envHosts.length + stillLocalHosts.length,
     ownCount,
     segmentToggleVisible: hasComputers && sandboxes.length > 0,

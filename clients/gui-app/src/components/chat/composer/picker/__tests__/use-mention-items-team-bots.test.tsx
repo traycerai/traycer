@@ -1,12 +1,20 @@
 import "../../../../../../__tests__/test-browser-apis";
 
 /**
- * The `@` menu's bots of a team the task's records do not hold: the real
- * cloud chat list, read through the task's session, answered by a host double.
+ * The bots of a team the task's records do not hold, in the `@` menu and in a
+ * mention's chip: the real cloud chat list, read through the task's session,
+ * answered by a host double.
  */
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -24,6 +32,8 @@ import {
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
 import { OrganizationBotOrderFixture } from "@/__tests__/organization-bot-order-fixtures";
+import { ChatUserMessageContent } from "@/components/chat/chat-user-message-content";
+import { ComposerMentionDecorator } from "@/components/chat/composer/nodes/composer-mention-decorator";
 import { createComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import { useMentionItems } from "@/components/chat/composer/picker/use-mention-items";
 import {
@@ -31,7 +41,10 @@ import {
   coolAllEpics,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { publishEnvironmentArmScope } from "@/hooks/environment/use-environment-arms";
+import { mentionAttachmentFromSuggestion } from "@/lib/composer/mentions/attachments";
+import type { MentionAttachment } from "@/lib/composer/types";
 import {
   AsleepSandboxContext,
   type AsleepSandbox,
@@ -122,9 +135,33 @@ function heldList() {
   return held;
 }
 
-function menuOf(query: string, botOrder: ReadonlyArray<string>) {
+/** The open task's session, with the host that answers the list. */
+function InTask(props: {
+  readonly botOrder: ReadonlyArray<string>;
+  readonly children: ReactNode;
+}) {
   const handle = __getOpenEpicRegistryForTests().peek(TASK);
   if (handle === null) throw new Error("the task is not warm");
+  return (
+    <QueryClientProvider client={queryClient}>
+      <OrganizationBotOrderFixture
+        botOrders={[
+          { taskId: TASK, version: "0", entries: [...props.botOrder] },
+        ]}
+      >
+        <EpicSessionContext value={handle}>
+          <EpicSessionHostClientContext value={client}>
+            <AsleepSandboxContext value={asleep}>
+              {props.children}
+            </AsleepSandboxContext>
+          </EpicSessionHostClientContext>
+        </EpicSessionContext>
+      </OrganizationBotOrderFixture>
+    </QueryClientProvider>
+  );
+}
+
+function menuOf(query: string, botOrder: ReadonlyArray<string>) {
   const store = createComposerPickerStore();
   renderHook(
     () =>
@@ -137,19 +174,7 @@ function menuOf(query: string, botOrder: ReadonlyArray<string>) {
       }),
     {
       wrapper: (props: { readonly children: ReactNode }) => (
-        <QueryClientProvider client={queryClient}>
-          <OrganizationBotOrderFixture
-            botOrders={[{ taskId: TASK, version: "0", entries: [...botOrder] }]}
-          >
-            <EpicSessionContext value={handle}>
-              <EpicSessionHostClientContext value={client}>
-                <AsleepSandboxContext value={asleep}>
-                  {props.children}
-                </AsleepSandboxContext>
-              </EpicSessionHostClientContext>
-            </EpicSessionContext>
-          </OrganizationBotOrderFixture>
-        </QueryClientProvider>
+        <InTask botOrder={botOrder}>{props.children}</InTask>
       ),
     },
   );
@@ -404,5 +429,123 @@ describe("a team's bots the task's records do not hold", () => {
     await waitFor(() =>
       expect(menu.labels()).toEqual(["Back", "Other", "New one"]),
     );
+  });
+});
+
+describe("the chip of a team's chat the task's records do not hold", () => {
+  const thread: CloudChatSummaryV17 = {
+    ...cloudBot("team-thread", "Deploy notes", TEAM),
+    chatKind: "thread",
+    threadOf: "team-bot",
+    parentChatId: "team-bot",
+  };
+
+  function chatMention(chatId: string): MentionAttachment {
+    const mention = mentionAttachmentFromSuggestion({
+      kind: "epic-chat",
+      id: `chat:${TASK}:${chatId}`,
+      token: `chat:${TASK}/${chatId}`,
+      epicId: TASK,
+      epicTitle: "Task",
+      chatId,
+      label: "Deploy",
+      description: "Task",
+      parentId: null,
+      updatedAt: 0,
+      archived: false,
+      cloudRole: null,
+    });
+    if (mention === null) throw new Error(`no mention for ${chatId}`);
+    return mention;
+  }
+
+  const inBox = (chatId: string): ReactNode => (
+    <ComposerMentionDecorator
+      density="regular"
+      clipboardTwin={null}
+      openable={false}
+      mention={chatMention(chatId)}
+    />
+  );
+  const sent = (chatId: string): ReactNode => (
+    <ChatUserMessageContent
+      openMentions={false}
+      content={`Ask @chat:${TASK}/${chatId} about it`}
+      attachments={[chatMention(chatId)]}
+    />
+  );
+  function draw(chip: ReactNode): void {
+    render(
+      <TooltipProvider>
+        <InTask botOrder={[]}>{chip}</InTask>
+      </TooltipProvider>,
+    );
+  }
+
+  it.each([
+    ["the message box", inBox],
+    ["a sent message", sent],
+  ])("wears the chat's mark in %s", async (_where, chip) => {
+    listCloudChats.mockResolvedValue({
+      chats: [cloudBot("team-bot", "Deploy", TEAM), thread],
+    });
+    draw(chip("team-bot"));
+    expect(await screen.findByTestId("bot-mascot-team-bot")).toBeTruthy();
+    cleanup();
+
+    draw(chip("team-thread"));
+    expect(await screen.findByTestId("thread-mark")).toBeTruthy();
+  });
+
+  it("keeps the chat glyph for a chat the list does not have", async () => {
+    listCloudChats.mockResolvedValue({
+      chats: [cloudBot("team-bot", "Deploy", TEAM)],
+    });
+    draw(
+      <>
+        {inBox("team-bot")}
+        {inBox("gone")}
+      </>,
+    );
+    await screen.findByTestId("bot-mascot-team-bot");
+
+    expect(document.querySelectorAll(".lucide-message-square")).toHaveLength(1);
+  });
+
+  it("takes no mark from a person's copy with the id of the team's chat", async () => {
+    const copyOf = (chatId: string): CloudChatSummaryV17 => ({
+      ...cloudBot(chatId, "Copy", "teammate"),
+      chatKind: "thread",
+      threadOf: "their-bot",
+    });
+    listCloudChats.mockResolvedValue({
+      chats: [
+        copyOf("team-bot"),
+        cloudBot("team-bot", "Deploy", TEAM),
+        copyOf("copied"),
+      ],
+    });
+    draw(
+      <>
+        {inBox("team-bot")}
+        {inBox("copied")}
+      </>,
+    );
+    await screen.findByTestId("bot-mascot-team-bot");
+
+    expect(document.querySelectorAll(".lucide-message-square")).toHaveLength(1);
+    expect(screen.queryByTestId("thread-mark")).toBeNull();
+  });
+
+  it("asks no list for a chat the task records", async () => {
+    vi.useFakeTimers();
+    try {
+      draw(inBox("own-bot"));
+      expect(screen.getByTestId("bot-mascot-own-bot")).toBeTruthy();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(listCloudChats).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

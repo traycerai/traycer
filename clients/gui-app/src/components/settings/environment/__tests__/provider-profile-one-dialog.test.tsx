@@ -536,9 +536,6 @@ describe("a Personal profile's one dialog", () => {
       expect(drawn).toEqual([
         profileTriggerName("Work", false),
         "dialog",
-        // Edit closes before the removal confirmation opens; after Remove, Work never returns.
-        profileTriggerName("Work", false),
-        "dialog",
         profileTriggerName("Home", false),
       ]);
     },

@@ -450,6 +450,7 @@ export function AnchoredDraftPopover(
     draft,
     docked: box.docked,
     focus: () => composer.current?.focusNow(),
+    rememberSelection: () => composer.current?.rememberSelection(),
   });
   // The composer below is the only copy of what the reader typed, so a
   // transcript row the draft lives in stays mounted while it is open, raised

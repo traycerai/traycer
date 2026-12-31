@@ -10,12 +10,18 @@ import {
   Box,
   Brain,
   ChevronRight,
+  Copy,
   Cpu,
   FileDiff,
   History,
+  Info,
   ListChecks,
+  ListOrdered,
+  MessageSquarePlus,
   Mic,
+  Reply,
   Shield,
+  SmilePlus,
   Target,
 } from "lucide-react";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
@@ -27,6 +33,8 @@ import {
   type ChatSnapshotDiffOpener,
   type DiffRowTarget,
 } from "@/components/chat/chat-diff-target";
+import { QueuedMessageHeader } from "@/components/chat/queued-message-surface";
+import { queueSummary } from "@/components/chat/chat-queue-utils";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
 import { PinnedTodoPanel } from "@/components/chat/chat-pinned-stack";
 import { CodexGoalRow } from "@/components/chat/chat-codex-goal-panel";
@@ -34,6 +42,7 @@ import { ChatSandboxesHeader } from "@/components/chat/chat-sandboxes-panel";
 import { contextUsageTone } from "@/components/chat/context-usage";
 import {
   SAMPLE_MESSAGE_TIME_LABEL,
+  SAMPLE_QUEUE,
   SAMPLE_RESTORE,
   SAMPLE_SANDBOXES,
   SAMPLE_TODO,
@@ -76,6 +85,7 @@ import { tightestRateLimitWindow } from "@/lib/rate-limits/tightest-window";
 import type {
   ContextUsageValues,
   LayoutValues,
+  MessageQueueValues,
   ModelValues,
   ResourceMonitorValues,
   SizedValues,
@@ -108,13 +118,9 @@ import { LayoutOverrideProvider } from "@/providers/layout-override-provider";
  * `TracyStripItemView`, `MinimapRailTick`, `LeftPanelRailIcon`, the dock's
  * two headers, its changed-files and todo panels and its compact chip
  * all take what they draw from props - and
- * for those a depiction IS the shipping component under specimen data. The
- * four that read a preference through a hook of their own rather than from a
- * prop (the resource segment, the context chip, the mic button, the harness
- * label) are drawn here from their own markup, because the alternative is a
- * translation from this build's `LayoutValues` into the pre-rework preference
- * shapes - code the switch-over deletes. The parity regression (L-53) is what
- * holds those four to the real thing; nothing in the mechanism is linted.
+ * for those a depiction IS the shipping component under specimen data.
+ * Where the live control needs its own store or interaction context, the
+ * parity test lists each static picture and why it needs its own markup.
  *
  * **A depiction never asks whether the region is shown.** The stage's job is
  * to show what a region WOULD look like, so `shown` is the one value no
@@ -193,7 +199,9 @@ const HOST_BY_REGION: Readonly<Record<RegionId, HostContextId>> = {
   toolActivity: "chat",
   thinking: "chat",
   timestamps: "chat",
+  messageButtons: "chat",
   contextUsage: "composer-foot",
+  messageQueue: "dock",
   runningAgents: "dock",
   changedFiles: "dock",
   background: "dock",
@@ -320,7 +328,7 @@ const READING_STYLE_CARD_PROFILES = 2;
  * that may put several leaves in one.
  */
 export function depictDockRows(
-  rows: ReadonlyArray<DockRegionId>,
+  rows: ReadonlyArray<DockRegionId | "messageQueue">,
   values: LayoutValues,
   arrangement: LayoutArrangement,
 ): ReactNode {
@@ -347,7 +355,7 @@ export function depictDockRows(
 }
 
 /** One dock row's leaf, without a frame of its own. Private for that reason. */
-function depictDockRow<K extends DockRegionId>(
+function depictDockRow<K extends DockRegionId | "messageQueue">(
   regionId: K,
   values: LayoutValues[K],
   arrangement: LayoutArrangement,
@@ -628,6 +636,38 @@ function depictTimestamp(): ReactNode {
   );
 }
 
+function depictMessageButtons({
+  position,
+}: LayoutValues["messageButtons"]): ReactNode {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-end self-center whitespace-nowrap",
+        position === "above" && "flex-col-reverse",
+        position === "below" && "flex-col",
+        position === "beside" && "items-center gap-1",
+      )}
+    >
+      <span className="rounded-xl bg-foreground/8 px-3 py-2 text-ui-xs">
+        All set
+      </span>
+      <span
+        className={cn(
+          "flex gap-1.5 rounded-full border bg-canvas px-2 py-1 text-foreground/80 shadow-sm [&_svg]:size-3",
+          position === "above" && "-mb-1.5",
+          position === "below" && "-mt-1.5",
+        )}
+      >
+        <Reply />
+        <SmilePlus />
+        <MessageSquarePlus />
+        <Info />
+        <Copy />
+      </span>
+    </span>
+  );
+}
+
 /** Three ticks of transcript, on the edge the arrangement puts them. */
 function depictMinimap(arrangement: LayoutArrangement): ReactNode {
   return (
@@ -716,6 +756,43 @@ function depictContextUsage(values: ContextUsageValues): ReactNode {
         </span>
       )}
     </span>
+  );
+}
+
+function depictMessageQueue(values: MessageQueueValues): ReactNode {
+  if (values.size === "chip") {
+    return (
+      <ChatDockCompactChip
+        caption={null}
+        variant="segment"
+        more={0}
+        tone="default"
+        icon={<ListOrdered className="size-3.5" />}
+        text={`${SAMPLE_QUEUE.items.length}`}
+        working={false}
+        lineDeltas={null}
+        awake={false}
+        label="Message queue"
+        tooltipLines={null}
+        pulseToken={null}
+        expanded={false}
+        controls={null}
+        testId="layout-depiction-message-queue"
+        onClick={noop}
+      />
+    );
+  }
+  return (
+    <Collapsible open={false} variant="panel">
+      <QueuedMessageHeader
+        onLegacyResume={null}
+        open={false}
+        summary={queueSummary(SAMPLE_QUEUE.items)}
+        queueStatus={SAMPLE_QUEUE.status}
+        turnRunning={false}
+        readOnly={false}
+      />
+    </Collapsible>
   );
 }
 
@@ -1040,7 +1117,9 @@ const REGION_DEPICTIONS: {
       open: values.size === "full",
     }),
   timestamps: depictTimestamp,
+  messageButtons: depictMessageButtons,
   contextUsage: depictContextUsage,
+  messageQueue: depictMessageQueue,
   runningAgents: depictRunningAgents,
   changedFiles: depictChangedFiles,
   background: depictBackground,

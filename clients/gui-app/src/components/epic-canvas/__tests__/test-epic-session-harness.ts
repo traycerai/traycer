@@ -30,6 +30,7 @@ export interface EpicHarnessSeed {
 }
 
 export interface TestEpicHarness {
+  readonly lanes: () => LaneSessionDriver;
   /**
    * `seed` is what the host serves; `null` serves an empty task named
    * `Epic <epicId>` whose record list answers with no chats. A `null` role
@@ -61,8 +62,13 @@ export interface TestEpicHarness {
  * tests start from a clean slate.
  */
 export function createEpicSessionTestHarness(epicId: string): TestEpicHarness {
+  let current: LaneSessionDriver | null = null;
   let previousWorkerFactory: (() => RuntimeWorkerLike) | null = null;
   return {
+    lanes: () => {
+      if (!current) throw new Error("Task lanes have not opened");
+      return current;
+    },
     install: (
       seed: EpicHarnessSeed | null,
       permissionRole: WirePermissionRole | null,
@@ -101,6 +107,7 @@ export function createEpicSessionTestHarness(epicId: string): TestEpicHarness {
             }, 0);
           },
         });
+        current = driver;
         return createInProcessEpicRuntimeWorker(
           driver.factories,
         ).createWorker();
@@ -114,6 +121,7 @@ export function createEpicSessionTestHarness(epicId: string): TestEpicHarness {
     },
     holdRecordList: () => holdHarnessRecordList(epicId),
     teardown: () => {
+      current = null;
       // RESTORED to whatever was installed before, which for every jsdom suite
       // is the setup file's coreless worker. `null` would mean "use the
       // production constructor" - the one form jsdom cannot execute - so a

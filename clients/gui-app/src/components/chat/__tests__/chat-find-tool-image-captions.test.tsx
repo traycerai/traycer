@@ -2,7 +2,7 @@ import { PLAIN_FIND_RENDERING } from "@/components/chat/__tests__/chat-find-rend
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { ImageGenerationResult } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
 import { makeMessage } from "@/components/chat/__tests__/chat-message-fixtures";
@@ -140,8 +140,9 @@ function captionUnit(units: ReadonlyArray<ChatFindUnit>): ChatFindUnit {
 }
 
 function Providers(props: { readonly children: ReactNode }) {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <ChatExpansionTestProviders tileInstanceId={TILE_INSTANCE_ID}>
         {props.children}
       </ChatExpansionTestProviders>

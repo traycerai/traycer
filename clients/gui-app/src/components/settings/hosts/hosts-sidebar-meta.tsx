@@ -1,9 +1,11 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useUnsettledHosts } from "@/hooks/environment/environment-host-list-key";
 import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
 import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
-import { environmentReadData } from "@/hooks/environment/environment-read-data";
-import { useMemo, type ReactNode } from "react";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useMemo, useState, type ReactNode } from "react";
 import { CircleArrowUp } from "lucide-react";
-import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
+import { useHostsRunningConfigurationRead } from "@/components/settings/environment/use-hosts-running-configuration";
 import { useListedHosts } from "@/components/settings/environment/use-listed-hosts";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 import {
@@ -12,24 +14,10 @@ import {
 } from "@/components/settings/host-scope/use-host-scope";
 import { buildHostsPageRows } from "@/components/settings/hosts/hosts-page-model";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
-import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
-import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
-import {
-  configurationOf,
-  type EnvironmentPick,
-} from "@/lib/settings-environment-pages";
+import { configurationOf } from "@/lib/settings-environment-pages";
 import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-store";
-
-function resolveSidebarEnvironmentId(
-  pick: EnvironmentPick,
-  personalEnvironmentId: string | null,
-): string | null {
-  if (pick.kind === "team") return pick.environmentId;
-  if (pick.kind === "personal") return personalEnvironmentId;
-  return null;
-}
 
 function SidebarUpdateMark(props: { readonly label: string }): ReactNode {
   return (
@@ -86,22 +74,15 @@ export function HostsSidebarMeta(): ReactNode {
   const pick = useEnvironmentPick();
   const globalScope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const configuration = configurationOf(pick);
-  const personal = usePersonalEnvironment(pick.kind === "personal");
-  const environmentId = resolveSidebarEnvironmentId(
-    pick,
-    personal.environmentId,
-  );
-  const membership = useHostsRunningConfiguration(
+  const {
+    membership,
+    listed: listedHosts,
+    listEntryHash,
+  } = useHostsRunningConfigurationRead(
     configuration ?? { kind: "personal" },
     configuration !== null,
   );
   const listedMembers = useListedHosts(membership);
-  const hostListQuery = useConfigurationHostListQuery({
-    environmentId: environmentId ?? "",
-    enabled: environmentId !== null,
-    poll: false,
-  });
-  const listedHosts = environmentReadData(hostListQuery);
   const sandboxList = useSandboxList().data ?? null;
   const listedSandboxes = useMemo(
     () => (sandboxList === null ? null : listedSandboxRows(sandboxList)),
@@ -110,8 +91,7 @@ export function HostsSidebarMeta(): ReactNode {
 
   const cloudSummary = useMemo(() => {
     if (configuration === null) return null;
-    const ready = membership.state === "ready" || listedHosts !== undefined;
-    if (!ready) return null;
+    if (membership.state !== "ready") return null;
     const { envHosts } = buildHostsPageRows({
       isTeamEnvironment: configuration.kind === "team",
       envRecords: listedHosts?.hosts ?? [],
@@ -135,15 +115,15 @@ export function HostsSidebarMeta(): ReactNode {
     membership.state,
   ]);
 
+  const count = useSidebarCount(listEntryHash, cloudSummary?.count);
   if (pick.kind === "unresolved") return null;
   if (pick.kind === "local") {
     return renderLocalHostSidebarMeta(
       globalScope.hosts.find((host) => host.hostId === pick.hostId),
     );
   }
-  if (cloudSummary === null) return null;
-
-  const { count, updateCount } = cloudSummary;
+  if (count === null) return null;
+  const updateCount = cloudSummary?.updateCount ?? 0;
   const tip = `${updateCount} ${updateCount === 1 ? "host" : "hosts"} can update`;
   return (
     <span className="inline-flex shrink-0 items-center gap-1.5">
@@ -156,4 +136,27 @@ export function HostsSidebarMeta(): ReactNode {
       {updateCount > 0 ? <SidebarUpdateMark label={tip} /> : null}
     </span>
   );
+}
+
+// A stale source can lose the arriving row just before the destination is
+// shown. Carry only the displayed number across the switch, never its actions.
+function useSidebarCount(hash: string | null, count: number | undefined) {
+  const viewer = useCloudChatViewerId();
+  const client = useQueryClient();
+  const [last, setLast] = useState<{ viewer: string; count: number } | null>(
+    null,
+  );
+  const changes = useUnsettledHosts(client, hash);
+  if (changes) {
+    // The source may already have answered zero after the move. The
+    // destination has at least its confirmed arrivals until it answers.
+    const arrivals = [...changes.values()].filter(
+      (change) => change === "arriving",
+    ).length;
+    const previous = last?.viewer === viewer ? last.count : null;
+    return arrivals ? Math.max(arrivals, previous ?? 0) : previous;
+  }
+  if (count !== undefined && (last?.viewer !== viewer || last.count !== count))
+    setLast({ viewer, count });
+  return count ?? null;
 }

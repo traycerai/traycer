@@ -49,6 +49,7 @@ import {
 } from "@/lib/settings-environment-pages";
 import {
   currentConfirmedMove,
+  hostWhileMembershipLoads,
   resolveEnvironmentDefaultHostId,
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
@@ -60,6 +61,7 @@ import {
   findHostOption,
   resolveScopedHost,
   transientClientEntry,
+  unlistedHostOption,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import { useServedByCloud } from "@/lib/host/serving-decision";
@@ -272,7 +274,34 @@ export function useHostScope(): SettingsHostScope {
   );
   const membershipState = settingsMembershipState(pick, membership.state);
   const ready = membershipState === "ready";
+  const confirmedHostId = useSettingsEnvironmentPickStore(
+    (state) => currentConfirmedMove(state)?.hostId,
+  );
+  const arrivingHostId = useSettingsEnvironmentPickStore(
+    hostWhileMembershipLoads,
+  );
+  // The serving host and its binding have already answered. Use that row
+  // while the destination list loads. Dispatch still checks live membership.
   const members = useMemo(() => {
+    if (membershipState === "loading") {
+      if (!arrivingHostId) return [];
+      const row = findHostOption(options.hosts, arrivingHostId);
+      const others = options.hosts.filter(
+        (host) =>
+          host.hostId !== arrivingHostId &&
+          membership.hosts.some((member) => member.hostId === host.hostId),
+      );
+      if (row) return [row, ...others];
+      if (savedSelection?.hostId !== arrivingHostId) return others;
+      return [
+        unlistedHostOption(arrivingHostId, savedSelection.name, {
+          listsResolved: false,
+          listsFailed: false,
+          isLoading: true,
+        }),
+        ...others,
+      ];
+    }
     if (!ready) return [];
     const memberIds = new Set(
       pick.kind === "local"
@@ -280,10 +309,15 @@ export function useHostScope(): SettingsHostScope {
         : membership.hosts.map((host) => host.hostId),
     );
     return options.hosts.filter((host) => memberIds.has(host.hostId));
-  }, [ready, pick, membership.hosts, options.hosts]);
-  const confirmedHostId = useSettingsEnvironmentPickStore(
-    (state) => currentConfirmedMove(state)?.hostId,
-  );
+  }, [
+    ready,
+    pick,
+    membershipState,
+    membership.hosts,
+    options.hosts,
+    savedSelection,
+    arrivingHostId,
+  ]);
   const { selection, waitingPersonalHost } = displayedHostSelection({
     pick,
     selection: savedSelection,

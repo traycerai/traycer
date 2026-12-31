@@ -39,6 +39,7 @@ type KeptLocalByAccount = Readonly<Record<string, readonly string[]>>;
 
 interface OnePlanMoveState {
   readonly request: MoveDialogRequest | null;
+  readonly coveredBy: MoveDialogRequest | null;
   /**
    * Hosts whose upgrade card the signed-in person has answered:
    * "Keep <host> local", or a move to Local. The slice of
@@ -134,12 +135,14 @@ export const useOnePlanMoveStore = create<OnePlanMoveState>()(
   persistRouted(
     (set) => ({
       request: null,
+      coveredBy: null,
       keptLocalHostIds: new Set(),
       keptLocalByAccount: {},
       placementReadOpening: null,
       relocatedOpening: null,
       open: (args) =>
         set((state) => ({
+          coveredBy: null,
           request: {
             ...args,
             opening: (state.request?.opening ?? 0) + 1,
@@ -157,6 +160,7 @@ export const useOnePlanMoveStore = create<OnePlanMoveState>()(
       close: () =>
         set({
           request: null,
+          coveredBy: null,
           placementReadOpening: null,
           relocatedOpening: null,
         }),
@@ -263,7 +267,7 @@ export function forgetKeptLocal(accountId: string): void {
 }
 
 /**
- * Opens the move dialog, mounted once app-wide (`EnvironmentSheetsHost`):
+ * Opens the move dialog, mounted above the host readiness gate:
  * the review of exactly what moving `hostId` to its destination does, or the
  * destination picker first when `to` is null.
  */

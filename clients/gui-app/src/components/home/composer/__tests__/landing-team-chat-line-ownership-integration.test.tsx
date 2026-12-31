@@ -1,6 +1,18 @@
+import {
+  useHostOwnership,
+  useRefreshMovedHostOwnership,
+} from "@/hooks/auth/use-host-ownership";
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { DefaultRequestContextProvider } from "@traycer-clients/shared/auth/request-context-provider";
@@ -9,7 +21,10 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
-import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
+import type {
+  HostOwnership,
+  HostOwnershipResult,
+} from "@traycer-clients/shared/host-client/host-ownership";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { AuthEra } from "@traycer-clients/shared/auth/request-context-provider";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -198,7 +213,17 @@ async function createOwnerHarness(input: {
 }
 
 function LandingOwnerLine(props: { readonly hostId: string }) {
-  return <LandingTeamChatLine owner={useLandingOwner(props.hostId)} />;
+  useRefreshMovedHostOwnership(USER_ID);
+  const local = props.hostId === LOCAL_HOST_ID;
+  const ownership = useHostOwnership(local ? props.hostId : null, local);
+  const pending = ownership.isPending && ownership.fetchStatus === "fetching";
+  return (
+    <LandingTeamChatLine
+      hostId={props.hostId}
+      pending={pending}
+      owner={useLandingOwner(props.hostId)}
+    />
+  );
 }
 
 function renderLandingOwnerLine(harness: OwnerHarness, hostId: string) {
@@ -292,6 +317,149 @@ describe("landing team line uses the resolved host owner", () => {
       await screen.findByText("Agents here are visible to everyone in acme"),
     ).toBeTruthy();
     expect(harness.ownershipReads).toEqual([]);
+  });
+
+  it("keeps the label but withholds a team answer queued just before placement until the new owner replies", async () => {
+    const harness = await createOwnerHarness({
+      owner: { current: TEAM_OWNER },
+      remoteEntries: [],
+    });
+    renderLandingOwnerLine(harness, LOCAL_HOST_ID);
+    const line = await screen.findByText(
+      "Agents here are visible to everyone in acme",
+    );
+    const key = authQueryKeys.hostOwnership(
+      harness.auth,
+      USER_ID,
+      LOCAL_HOST_ID,
+    );
+    const prior = Promise.withResolvers<HostOwnership>();
+    const fresh = Promise.withResolvers<HostOwnershipResult>();
+    const team = harness.queryClient.getQueryData<HostOwnership>(key);
+    if (!team) throw new Error("Missing previous team");
+    const finish = moveComputer(LOCAL_HOST_ID, USER_ID, "personal");
+    const read = vi
+      .spyOn(harness.auth, "readHostOwnership")
+      .mockClear()
+      .mockReturnValue(fresh.promise);
+    const queryFn = vi
+      .fn(async () => {
+        const reply = await harness.auth.readHostOwnership(
+          LOCAL_HOST_ID,
+          AUTH_ERA,
+        );
+        if (reply.kind !== "ok") throw new Error("Expected owner");
+        return reply.host;
+      })
+      .mockReturnValueOnce(prior.promise);
+    const oldRead = harness.queryClient.fetchQuery({
+      queryKey: key,
+      queryFn,
+      staleTime: 0,
+    });
+    await act(async () => {
+      prior.resolve(team);
+      // The retryer fulfilled, but Query.fetch has not yet published the answer.
+      await prior.promise;
+      finish();
+      await oldRead;
+    });
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(harness.queryClient.getQueryState(key)).toMatchObject({
+      status: "pending",
+      fetchStatus: "fetching",
+      data: undefined,
+    });
+    expect(screen.getByTestId("landing-team-first-chat-line")).toBe(line);
+    await act(async () => {
+      fresh.resolve(ownerResult(LOCAL_HOST_ID, USER_OWNER));
+      await fresh.promise;
+    });
+    await waitFor(() =>
+      expect(screen.queryByTestId("landing-team-first-chat-line")).toBeNull(),
+    );
+    expect(harness.queryClient.getQueryData<HostOwnership>(key)?.owner).toEqual(
+      USER_OWNER,
+    );
+  });
+
+  it("keeps the team line until each window gets its own answer in both directions", async () => {
+    const owner: MutableOwner = { current: USER_OWNER };
+    const first = await createOwnerHarness({ owner, remoteEntries: [] });
+    const second = {
+      ...first,
+      queryClient: new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      }),
+    };
+    const windows = [first, second].map((harness) => {
+      const view = renderLandingOwnerLine(harness, LOCAL_HOST_ID);
+      return {
+        harness,
+        view,
+        line: () =>
+          within(view.container).queryByTestId("landing-team-first-chat-line"),
+      };
+    });
+    await Promise.all(
+      windows.map(({ harness }) => waitForLocalOwnershipQuery(harness)),
+    );
+    const key = authQueryKeys.hostOwnership(first.auth, USER_ID, LOCAL_HOST_ID);
+    const finish = moveComputer(LOCAL_HOST_ID, USER_ID, "team");
+    // The pressing window already read the new owner during placement.
+    owner.current = TEAM_OWNER;
+    await first.queryClient.invalidateQueries({ queryKey: key });
+    await waitFor(() =>
+      expect(windows[0].line()?.textContent).toBe(
+        "Agents here are visible to everyone in acme",
+      ),
+    );
+    const team = windows[0].line();
+    const refresh = async (done: () => void, answer: HostOwnerPrincipal) => {
+      const replies = windows.map(() =>
+        Promise.withResolvers<HostOwnershipResult>(),
+      );
+      const read = vi.spyOn(first.auth, "readHostOwnership");
+      for (const reply of replies) read.mockReturnValueOnce(reply.promise);
+      const previous = windows.map(({ line }) => line());
+      done();
+      for (const [index, { harness, view, line }] of windows.entries()) {
+        expect(harness.queryClient.getQueryState(key)?.status).toBe("pending");
+        view.rerender(<LandingOwnerLine hostId={LOCAL_HOST_ID} />);
+        expect(line()).toBe(previous[index]);
+      }
+      await act(async () => {
+        replies[0].resolve(ownerResult(LOCAL_HOST_ID, answer));
+        await replies[0].promise;
+      });
+      await waitFor(() => {
+        expect(first.queryClient.getQueryState(key)?.status).toBe("success");
+        if (answer.kind === "team") expect(windows[0].line()).toBe(team);
+        else expect(windows[0].line()).toBeNull();
+      });
+      expect(second.queryClient.getQueryState(key)?.status).toBe("pending");
+      expect(windows[1].line()).toBe(previous[1]);
+      await act(async () => {
+        replies[1].resolve(ownerResult(LOCAL_HOST_ID, answer));
+        await replies[1].promise;
+      });
+      await waitFor(() => {
+        for (const { harness, line } of windows) {
+          expect(harness.queryClient.getQueryState(key)?.status).toBe(
+            "success",
+          );
+          if (answer.kind === "team")
+            expect(line()?.textContent).toBe(
+              "Agents here are visible to everyone in acme",
+            );
+          else expect(line()).toBeNull();
+        }
+      });
+    };
+    await refresh(finish, TEAM_OWNER);
+    expect(windows[0].line()).toBe(team);
+    await refresh(moveComputer(LOCAL_HOST_ID, USER_ID, "personal"), USER_OWNER);
+    second.queryClient.clear();
   });
 
   it("updates and removes local ownership on ownership query refresh without changing the endpoint", async () => {

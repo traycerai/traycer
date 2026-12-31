@@ -1,3 +1,11 @@
+import {
+  beginMove,
+  updateMove,
+  useMoveActivities,
+  useMovingHost,
+} from "@/stores/settings/move-activity";
+import { MoveProgressDialogBody } from "../move-progress-dialog";
+import type { MoveProgressDialogTarget } from "@/stores/settings/move-progress-dialog-store";
 import { githubKeyInPlan } from "@/components/settings/move/connector-labels";
 import { useMoveGithubLogins } from "@/components/settings/move/use-move-github-logins";
 import {
@@ -67,6 +75,7 @@ import {
   destinationLabel,
   personalMoveIntro,
   plannedMoveCount,
+  type MoveReview,
   type MoveReviewDestination,
 } from "@/components/settings/move/one-plan/move-review-model";
 import {
@@ -166,7 +175,7 @@ const EMPTY_ENV_LIST_PARAMS = {};
 
 /**
  * The unified one-plan move dialog ("Move to Personal…" / "Move to…"),
- * mounted once app-wide in `EnvironmentSheetsHost`. Every route renders the
+ * mounted once above the host readiness gate. Every route renders the
  * rows authn's `move-plan` returned and confirms that reading with the person's choices.
  */
 export function OnePlanMoveDialog(): ReactNode {
@@ -313,7 +322,10 @@ function OpenOnePlanMoveDialog(props: {
   }
 
   return (
-    <OnePlanMoveDialogFrame onClose={onClose}>
+    <OnePlanMoveDialogFrame
+      moving={confirmSlot.holder !== null}
+      onClose={onClose}
+    >
       {destination === null || direction === null ? (
         <MoveDestinationPicker
           hostName={hostName}
@@ -497,24 +509,6 @@ function usePersonalLeaveForOnePlan(
   };
 }
 
-function finishCompletedMove(input: {
-  readonly act: number;
-  readonly commitGeneration: number;
-  readonly hostId: string;
-  readonly hostName: string;
-  readonly destination: MoveDestination;
-  readonly targetEnvironmentId: string | null;
-  readonly keepLocal: (hostId: string) => void;
-  readonly onClose: () => void;
-  /** False once this opening has closed or another dialog has replaced it. */
-  readonly openingCurrent: boolean;
-}): void {
-  if (input.destination.kind === "local") input.keepLocal(input.hostId);
-  if (!input.openingCurrent) return;
-  input.onClose();
-  followMovedComputer(input);
-}
-
 /** Keep display data only. Claims belong to the host even when its reply is lost. */
 function stopNoteAfterMove(input: {
   readonly act: number;
@@ -540,12 +534,11 @@ function stopNoteAfterMove(input: {
   };
 }
 
-function settlePersonalLeaveCompletion(input: {
+function reportPersonalLeaveCompletion(input: {
   readonly hostId: string;
   readonly rows: readonly EnvironmentMovePersonalProfile[];
   readonly states: PersonalLeaveAccountStates;
   readonly profileResults: readonly EnvironmentMoveProfileResult[];
-  readonly settle: (results: readonly EnvironmentMoveProfileResult[]) => void;
   readonly onPending: (
     hostId: string,
     rows: readonly EnvironmentMovePersonalProfile[],
@@ -562,7 +555,6 @@ function settlePersonalLeaveCompletion(input: {
     );
   });
   input.onPending(input.hostId, pendingRows);
-  input.settle(input.profileResults);
   for (const line of unkeptSignInLines(
     input.profileResults,
     input.rows.filter(
@@ -586,33 +578,17 @@ interface PersonalLeaveAccountsHandle {
       readonly admissionId: string;
     }[],
   ) => void;
-  readonly settle: (results: readonly EnvironmentMoveProfileResult[]) => void;
 }
 
 interface ConfirmOutcomeInput {
-  readonly act: number;
   readonly outcome: OnePlanMoveOutcome;
-  readonly reading: OnePlanMoveReading;
   readonly hostId: string;
-  readonly hostName: string;
-  readonly destination: MoveDestination;
-  readonly destinationName: string;
-  readonly targetTeamEnvId: string | null;
   readonly dispatched: PendingMove | null;
-  readonly isPersonalToLocal: boolean;
-  readonly rows: readonly EnvironmentMovePersonalProfile[];
-  readonly states: PersonalLeaveAccountStates;
   readonly leaveAccounts: PersonalLeaveAccountsHandle;
-  readonly keepLocal: (hostId: string) => void;
   readonly setStaleNotice: (stale: boolean) => void;
   readonly onConfirmPlaced: (fence: PlacementReadFence | null) => void;
   readonly setConfirmError: (message: string | null) => void;
   readonly refetchPlan: () => void;
-  readonly onClose: () => void;
-  readonly onPending: (
-    hostId: string,
-    rows: readonly EnvironmentMovePersonalProfile[],
-  ) => void;
   /** False once this opening has closed or another dialog has replaced it. */
   readonly openingCurrent: boolean;
   /**
@@ -624,127 +600,13 @@ interface ConfirmOutcomeInput {
   readonly reviewOwned: boolean;
 }
 
-function retainUnresolvedDispatch(input: ConfirmOutcomeInput): void {
-  const { outcome, dispatched } = input;
-  if (dispatched === null) return;
-  const unknownLost = outcome.kind === "lost" && !outcome.commitKnown;
-  const unverifiedSettled =
-    !input.accountCurrent &&
-    (outcome.kind === "lost" || outcome.kind === "completed");
-  if (!unknownLost && !unverifiedSettled) return;
-  const picks = useSettingsEnvironmentPickStore.getState();
-  picks.waitForMove({ ...dispatched, executing: false });
-  if (input.openingCurrent && picks.moveActs.get(input.hostId) === input.act)
-    input.onClose();
-}
-
-function handleLostOutcome(
-  input: ConfirmOutcomeInput,
-  outcome: Extract<OnePlanMoveOutcome, { readonly kind: "lost" }>,
-): void {
-  const targetEnvironmentId =
-    input.reading.plan.targetEnvironmentId ?? input.targetTeamEnvId;
-  const current =
-    input.openingCurrent &&
-    useSettingsEnvironmentPickStore.getState().acts === input.act;
-  if (outcome.commitKnown) {
-    input.dispatched?.onLocal?.();
-    finishCompletedMove({
-      ...input,
-      targetEnvironmentId,
-      commitGeneration: outcome.commitGeneration,
-    });
-  }
-  if (!current) {
-    if (outcome.commitKnown) {
-      const progress = useMoveProgressDialogStore.getState();
-      const target = progress.target;
-      if (
-        target?.hostId === input.hostId &&
-        target.acceptanceId === outcome.acceptanceId &&
-        target.commitKnown === false
-      ) {
-        useMoveProgressDialogStore.setState({
-          target: {
-            ...target,
-            commitGeneration: outcome.commitGeneration,
-            commitKnown: true,
-          },
-        });
-        followMovedComputer({
-          hostId: input.hostId,
-          hostName: input.hostName,
-          destination: input.destination,
-          targetEnvironmentId,
-          commitGeneration: outcome.commitGeneration,
-          act: input.act,
-        });
-      }
-    }
-    return;
-  }
-  useMoveProgressDialogStore.getState().openDialog({
-    hostId: input.hostId,
-    hostName: input.hostName,
-    acceptanceId: outcome.acceptanceId,
-    commitGeneration: outcome.commitGeneration,
-    destinationKind: input.destination.kind,
-    targetEnvironmentId,
-    planId: input.reading.plan.planId,
-    movedCount: plannedMoveCount(input.reading.plan),
-    commitKnown: outcome.commitKnown,
-    destinationLabel: input.destinationName,
-  });
-}
-
-function handleCompletedOutcome(
-  input: ConfirmOutcomeInput,
-  outcome: Extract<OnePlanMoveOutcome, { readonly kind: "completed" }>,
-): void {
-  if (input.isPersonalToLocal) {
-    settlePersonalLeaveCompletion({
-      hostId: input.hostId,
-      rows: input.rows,
-      states: input.states,
-      profileResults: outcome.profileResults,
-      settle: input.leaveAccounts.settle,
-      onPending: input.onPending,
-    });
-  }
-  const targetEnvironmentId =
-    input.reading.plan.targetEnvironmentId ?? input.targetTeamEnvId;
-  const commitGeneration = input.reading.plan.sharingGeneration + 1;
-  finishCompletedMove({
-    act: input.act,
-    commitGeneration,
-    hostId: input.hostId,
-    hostName: input.hostName,
-    destination: input.destination,
-    targetEnvironmentId,
-    keepLocal: input.keepLocal,
-    onClose: input.onClose,
-    openingCurrent: input.openingCurrent,
-  });
-  if (input.openingCurrent || input.dispatched === null) return;
-  const progress = useMoveProgressDialogStore.getState();
-  const target = progress.target;
+function syncReopenedProgress(target: MoveProgressDialogTarget): void {
+  const reopened = useMoveProgressDialogStore.getState().target;
   if (
-    target?.hostId === input.hostId &&
-    target.acceptanceId === input.dispatched.move.acceptanceId &&
-    target.commitKnown === false
-  ) {
-    useMoveProgressDialogStore.setState({
-      target: { ...target, verified: true },
-    });
-    followMovedComputer({
-      hostId: input.hostId,
-      hostName: input.hostName,
-      destination: input.destination,
-      targetEnvironmentId,
-      commitGeneration,
-      act: input.act,
-    });
-  }
+    reopened?.hostId === target.hostId &&
+    reopened.acceptanceId === target.acceptanceId
+  )
+    useMoveProgressDialogStore.setState({ target });
 }
 
 function closeReopenedProgressDialog(
@@ -764,24 +626,13 @@ function closeReopenedProgressDialog(
 }
 
 function handleConfirmOutcome(input: ConfirmOutcomeInput): void {
-  // A temporary verification pause is not retirement. Keep the press's
-  // account and let the watcher resume when that account is verified.
-  // waitForMove rejects a replaced press, including across A → B → A.
-  retainUnresolvedDispatch(input);
   const { outcome } = input;
+  if (outcome.kind === "lost" || outcome.kind === "completed") return;
   if (
     !input.accountCurrent &&
     !(input.reviewOwned && outcome.kind === "sign_ins_stale")
   )
     return;
-  if (outcome.kind === "lost") {
-    handleLostOutcome(input, outcome);
-    return;
-  }
-  if (outcome.kind === "completed") {
-    handleCompletedOutcome(input, outcome);
-    return;
-  }
   closeReopenedProgressDialog(input.hostId, input.dispatched);
   if (!input.openingCurrent) return;
   switch (outcome.kind) {
@@ -889,7 +740,8 @@ function useKeptRows(reading: OnePlanMoveReading | undefined) {
   const [selection, setSelection] = useState<{
     reading: OnePlanMoveReading | undefined;
     ids: ReadonlySet<string>;
-  }>({ reading, ids: new Set() });
+    refreshed: boolean;
+  }>({ reading, ids: new Set(), refreshed: false });
   if (reading !== undefined && selection.reading !== reading) {
     const previous = selection.reading?.plan;
     const ids = new Set<string>();
@@ -910,17 +762,18 @@ function useKeptRows(reading: OnePlanMoveReading | undefined) {
           ids.add(row.id);
       }
     }
-    setSelection({ reading, ids });
+    setSelection({ reading, ids, refreshed: !!previous });
   }
   return {
     ids: selection.ids,
+    refreshed: selection.refreshed,
     change: (id: string, keep: boolean) => {
       setSelection((current) => {
         if (current.reading !== reading) return current;
         const ids = new Set(current.ids);
         if (keep) ids.add(id);
         else ids.delete(id);
-        return { reading, ids };
+        return { ...current, ids };
       });
     },
   };
@@ -943,6 +796,44 @@ function useReviewGithubLogins(
   return useMoveGithubLogins(
     enabled ? sourceId : null,
     enabled ? preview.plan.targetEnvironmentId : null,
+  );
+}
+
+function reviewWithPurpose(
+  review: MoveReview,
+  purpose: string | undefined,
+): MoveReview {
+  return purpose ? { ...review, subtitle: purpose } : review;
+}
+
+function useHostMoveBlocked(hostId: string, userId: string | null): boolean {
+  const moving = useMovingHost(hostId);
+  const pendingMoves = useSettingsEnvironmentPickStore(
+    (state) => state.pendingMoves,
+  );
+  const inFlightMoves = useSettingsEnvironmentPickStore(
+    (state) => state.inFlightMoves,
+  );
+  // A stopped attempt still blocks review until its silence deadline.
+  const active = useMoveActivities(() =>
+    hasActiveMoveForHost({ pendingMoves, inFlightMoves }, hostId, userId),
+  );
+  return moving !== null || active;
+}
+
+function reviewBlocked(input: {
+  readonly account: string | null;
+  readonly missingPersonalSource: boolean;
+  readonly previewReady: boolean;
+  readonly readingPlacement: boolean;
+  readonly hasActiveMove: boolean;
+}): boolean {
+  return (
+    input.account === null ||
+    input.missingPersonalSource ||
+    !input.previewReady ||
+    input.readingPlacement ||
+    input.hasActiveMove
   );
 }
 
@@ -979,9 +870,10 @@ function PlannedRouteSession(props: {
   } = props;
   const isThisHost = useReactiveLocalHostId() === request.hostId;
   const signedInAccount = useAuthStore(signedInUserId);
-  const hasActiveMove = useSettingsEnvironmentPickStore((state) =>
-    hasActiveMoveForHost(state, request.hostId, signedInAccount),
+  const [progress, setProgress] = useState<MoveProgressDialogTarget | null>(
+    null,
   );
+  const hasActiveMove = useHostMoveBlocked(request.hostId, signedInAccount);
   const keepLocal = useOnePlanMoveStore((state) => state.keepLocal);
   const noteComputerPlacement = useOnePlanMoveStore(
     (state) => state.noteComputerPlacement,
@@ -1000,7 +892,7 @@ function PlannedRouteSession(props: {
     reviewDestination,
   } = usePlannedRouteEnvironments(currentTeamId, destination, request.from);
 
-  const planQuery = useOnePlanMovePlanQuery({
+  const { planQuery, loading, reviewReady } = useOnePlanMovePlanQuery({
     hostId: request.hostId,
     client,
     direction,
@@ -1008,7 +900,7 @@ function PlannedRouteSession(props: {
     source,
     isThisHost,
     opening: request.opening,
-    enabled: true,
+    reviewing: progress === null && !hasActiveMove,
   });
   const choices = useKeptRows(planQuery.data);
   const confirm = useOnePlanMoveConfirmMutation({
@@ -1135,7 +1027,7 @@ function PlannedRouteSession(props: {
   const reviewed = useMemo(() => {
     // A failed refetch retains the rejected plan in data. Only a settled
     // successful read can supply the review and its Confirm handler.
-    if (!planQuery.isSuccess || planQuery.fetchStatus !== "idle") return null;
+    if (!reviewReady || !planQuery.data) return null;
     const sourceEnvironmentId =
       reportedEnvironmentId(planQuery.data, request.from) ??
       currentEnvironmentId;
@@ -1164,18 +1056,22 @@ function PlannedRouteSession(props: {
     envList.data,
     hostName,
     planQuery.data,
-    planQuery.fetchStatus,
-    planQuery.isSuccess,
+    reviewReady,
     request.from,
     reviewDestination,
   ]);
 
   const dn = destinationLabel(reviewDestination);
+  if (progress !== null) {
+    return (
+      <MoveProgressDialogBody inline target={progress} onClose={onClose} />
+    );
+  }
   if (reviewed === null) {
     return renderUnreadPlan({
       title: `Move ${hostName} to ${dn}`,
       intro: personalMoveIntro(reviewDestination.kind),
-      pending: planQuery.isPending,
+      pending: loading,
       fetching: planQuery.fetchStatus !== "idle",
       error: planQuery.error,
       asking,
@@ -1205,16 +1101,16 @@ function PlannedRouteSession(props: {
       />
     );
   }
+  const blocked = reviewBlocked({
+    account: signedInAccount,
+    missingPersonalSource,
+    previewReady: leave.previewReady,
+    readingPlacement: asking,
+    hasActiveMove,
+  });
   const handleConfirm = (): void => {
     const pressedBy = signedInUserId(useAuthStore.getState());
-    if (
-      pressedBy === null ||
-      pressedBy !== signedInAccount ||
-      missingPersonalSource ||
-      !leave.previewReady ||
-      asking
-    )
-      return;
+    if (blocked || pressedBy === null || pressedBy !== signedInAccount) return;
     const release = confirmSlot.take(source);
     if (release === null) return;
     const life = openingLife.current;
@@ -1225,6 +1121,40 @@ function PlannedRouteSession(props: {
       release();
       return;
     }
+    const attemptId = crypto.randomUUID();
+    const targetEnvironmentId =
+      reading.plan.targetEnvironmentId ?? targetTeamEnvId;
+    let commitGeneration = reading.plan.sharingGeneration + 1;
+    const target: MoveProgressDialogTarget = {
+      attemptId,
+      hostId: request.hostId,
+      hostName,
+      commitGeneration,
+      destinationKind: destination.kind,
+      targetEnvironmentId,
+      planId: reading.plan.planId,
+      movedCount: plannedMoveCount(reading.plan),
+      commitKnown: false,
+      destinationLabel: dn,
+    };
+    useOnePlanMoveStore.setState({ coveredBy: request });
+    beginMove({
+      attemptId,
+      userId: pressedBy,
+      hostId: request.hostId,
+      hostName,
+      direction,
+      sourceEnvironmentId,
+      targetEnvironmentId,
+      destinationKind: destination.kind,
+      destinationLabel: dn,
+      commitGeneration,
+      acceptanceId: null,
+      committed: false,
+      stopped: false,
+      lastAnswer: Date.now(),
+    });
+    setProgress(target);
     setConfirmError(null);
     const rows = leave.personalProfiles ?? [];
     const states = leave.leaveAccounts.states;
@@ -1247,27 +1177,53 @@ function PlannedRouteSession(props: {
       ownsPress() &&
       useAuthStore.getState().contextMetadata?.userId === pressedBy;
     let dispatched: PendingMove | null = null;
+    let tracking = false;
+    const finish = (
+      landed: boolean,
+      application: MoveProgressDialogTarget["application"],
+    ): boolean => {
+      if (!ownsReview()) return false;
+      if (!landed) {
+        useOnePlanMoveStore.setState({ coveredBy: null });
+        setProgress(null);
+        setConfirmError(SETTINGS_REFUSED_MESSAGE);
+        release();
+        return false;
+      }
+      setProgress({
+        ...target,
+        verified: true,
+        ...(application && { application }),
+      });
+      // Keep the covered Settings selection until this opening is dismissed.
+      const unsubscribe = useOnePlanMoveStore.subscribe((next) => {
+        if (next.request === request) return;
+        unsubscribe();
+        if (pressCurrent())
+          followMovedComputer({
+            act,
+            hostId: request.hostId,
+            hostName,
+            destination,
+            targetEnvironmentId,
+            commitGeneration,
+          });
+      });
+      return true;
+    };
     const onDispatch = (acceptanceId: string): boolean => {
-      if (!pressCurrent()) return false;
-      const targetEnvironmentId =
-        reading.plan.targetEnvironmentId ?? targetTeamEnvId;
-      const commitGeneration = reading.plan.sharingGeneration + 1;
+      if (!pressCurrent() || !useMoveActivities.getState().has(attemptId))
+        return false;
+      updateMove(attemptId, { acceptanceId });
+      const progressTarget = { ...target, acceptanceId };
+      if (ownsReview()) setProgress(progressTarget);
       dispatched = {
+        githubLogins,
         userId: pressedBy,
         act,
         executing: true,
-        progressTarget: {
-          hostId: request.hostId,
-          hostName,
-          acceptanceId,
-          commitGeneration,
-          destinationKind: destination.kind,
-          targetEnvironmentId,
-          planId: reading.plan.planId,
-          movedCount: plannedMoveCount(reading.plan),
-          commitKnown: false,
-          destinationLabel: dn,
-        },
+        progressTarget,
+        onResolved: finish,
         onLocal: isPersonalToLocal
           ? stopNoteAfterMove({
               act,
@@ -1278,6 +1234,7 @@ function PlannedRouteSession(props: {
             })
           : undefined,
         move: {
+          attemptId,
           acceptanceId,
           direction,
           sourceEnvironmentId,
@@ -1293,6 +1250,7 @@ function PlannedRouteSession(props: {
     };
     void confirm
       .mutateAsync({
+        attemptId,
         reading,
         keptRowIds: [...choices.ids],
         sourceEnvironmentId,
@@ -1307,25 +1265,82 @@ function PlannedRouteSession(props: {
         if (outcome.kind === "completed") {
           // The host's results, never dismissal, decide which it used.
           returnClaims(true);
-          if (!current) leave.leaveAccounts.settle(outcome.profileResults);
+          leave.leaveAccounts.settle(outcome.profileResults);
         } else if (outcome.kind !== "lost") {
           returnClaims(owned);
         }
+        if (
+          (outcome.kind === "completed" || outcome.kind === "lost") &&
+          ownsPress()
+        ) {
+          if (
+            dispatched &&
+            !useSettingsEnvironmentPickStore
+              .getState()
+              .pendingMoves.includes(dispatched)
+          )
+            return;
+          tracking = true;
+          if (outcome.kind === "lost")
+            commitGeneration = outcome.commitGeneration;
+          const committed = outcome.kind === "completed" || outcome.commitKnown;
+          if (committed)
+            updateMove(attemptId, {
+              committed,
+              commitGeneration,
+              lastAnswer: Date.now(),
+            });
+          if (dispatched === null) {
+            // A stored team return committed at acceptance, without an execute.
+            updateMove(attemptId, null);
+            if (current) {
+              keepLocal(request.hostId);
+              if (!finish(true, undefined))
+                followMovedComputer({
+                  act,
+                  hostId: request.hostId,
+                  hostName,
+                  destination,
+                  targetEnvironmentId,
+                  commitGeneration,
+                });
+            }
+            return;
+          }
+          const pending = dispatched;
+          const progressTarget = {
+            ...target,
+            acceptanceId: pending.move.acceptanceId,
+            commitGeneration,
+            commitKnown: committed,
+          };
+          syncReopenedProgress(progressTarget);
+          const onLocal =
+            isPersonalToLocal && outcome.kind === "completed"
+              ? () =>
+                  reportPersonalLeaveCompletion({
+                    hostId: request.hostId,
+                    rows,
+                    states,
+                    profileResults: outcome.profileResults,
+                    onPending,
+                  })
+              : pending.onLocal;
+          useSettingsEnvironmentPickStore.getState().waitForMove({
+            ...pending,
+            executing: false,
+            committed,
+            onLocal,
+            progressTarget,
+            move: { ...pending.move, commitGeneration },
+          });
+          return;
+        }
         handleConfirmOutcome({
-          act,
           outcome,
-          reading,
           hostId: request.hostId,
-          hostName,
-          destination,
-          destinationName: dn,
-          targetTeamEnvId,
           dispatched,
-          isPersonalToLocal,
-          rows,
-          states,
           leaveAccounts: leave.leaveAccounts,
-          keepLocal,
           setStaleNotice,
           onConfirmPlaced: (fence) => {
             if (fence !== null) {
@@ -1346,8 +1361,6 @@ function PlannedRouteSession(props: {
           refetchPlan: () => {
             void planQuery.refetch();
           },
-          onClose,
-          onPending,
           openingCurrent: openingLife.current === life,
           accountCurrent: current,
           reviewOwned: owned,
@@ -1362,28 +1375,27 @@ function PlannedRouteSession(props: {
       })
       .finally(() => {
         const picks = useSettingsEnvironmentPickStore.getState();
-        if (dispatched !== null) picks.forgetMove(dispatched);
         picks.finishMoveAttempt(request.hostId, act);
-        release();
+        if (!tracking) {
+          if (dispatched !== null) picks.forgetMove(dispatched);
+          updateMove(attemptId, null);
+          if (openingLife.current === life) {
+            useOnePlanMoveStore.setState({ coveredBy: null });
+            setProgress(null);
+          }
+          release();
+        }
       });
   };
 
   return (
     <>
       <OnePlanMoveReviewView
-        review={
-          request.purpose ? { ...review, subtitle: request.purpose } : review
-        }
+        review={reviewWithPurpose(review, request.purpose)}
         choices={choices}
-        staleNotice={staleNotice}
+        staleNotice={staleNotice || choices.refreshed}
         confirmPending={confirmPending}
-        confirmDisabled={
-          signedInAccount === null ||
-          missingPersonalSource ||
-          !leave.previewReady ||
-          asking ||
-          hasActiveMove
-        }
+        confirmDisabled={blocked}
         confirmError={confirmError}
         footerWarning={isIntoTeam(direction) ? <TeamTransferWarning /> : null}
         extraContent={

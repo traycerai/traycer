@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -251,9 +251,12 @@ function renderIcon(
       })
     : liveTab;
   function Providers(props: { children: ReactNode }): ReactNode {
-    const queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false } },
-    });
+    const [queryClient] = useState(
+      () =>
+        new QueryClient({
+          defaultOptions: { queries: { retry: false } },
+        }),
+    );
     return (
       <QueryClientProvider client={queryClient}>
         <EpicSessionContext.Provider value={handle}>

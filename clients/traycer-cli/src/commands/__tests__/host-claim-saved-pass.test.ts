@@ -611,8 +611,13 @@ async function publishHost(
 function installFetch(): void {
   vi.stubGlobal(
     "fetch",
-    async (input: RequestInfo | URL): Promise<Response> => {
+    async (
+      input: RequestInfo | URL,
+      init: RequestInit | undefined,
+    ): Promise<Response> => {
       const url = new URL(requestUrl(input));
+      if (url.pathname.endsWith("/team-release") && init?.method === "GET")
+        return new Response(null, { status: 404 });
       if (harness.state.offline) throw new TypeError("fetch failed");
       if (url.pathname === "/api/v3/user/negotiated") {
         return acceptedIdentity();

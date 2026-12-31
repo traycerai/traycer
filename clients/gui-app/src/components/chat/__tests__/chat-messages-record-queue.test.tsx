@@ -176,7 +176,11 @@ it.each(["detailed", "focused"] as const)(
         });
       async function check() {
         await refresh();
-        expect(screen.queryAllByText("Next prompt")).toHaveLength(1);
+        // A queue row until this view stores the message, then its bubble.
+        expect(screen.queryAllByText("Next prompt")).toHaveLength(
+          focused.getState().messages.filter((m) => m.messageId === "next")
+            .length,
+        );
         expect(new Set(counts)).toEqual(new Set([1]));
       }
       main.onQueueChanged({
@@ -223,6 +227,7 @@ it.each(["detailed", "focused"] as const)(
       if (!assembled) throw new Error("Incomplete transfer");
       side.onRecordFrame?.(parseRecordFixture(assembled));
       await check();
+      expect(screen.queryAllByText("Next prompt")).toHaveLength(1);
       expect(views.storeOf(second).getState().drainingQueueItems).toEqual([]);
     } finally {
       harness.handle.dispose();

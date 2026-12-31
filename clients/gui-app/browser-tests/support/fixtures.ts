@@ -20,6 +20,21 @@ export function fixture(name: string): string {
   return `/src/__tests__/browser/${name}.html`;
 }
 
+/** Fails before interaction when a fixture ignored the requested layout. */
+export async function expectFixtureMessageButtonsPosition(
+  page: Page,
+  expected: "above" | "beside" | "below",
+): Promise<void> {
+  const actual = await page
+    .locator("html")
+    .getAttribute("data-message-buttons-position");
+  if (actual !== expected) {
+    throw new Error(
+      `fixture stored message button position ${String(actual)}; expected ${expected}`,
+    );
+  }
+}
+
 /**
  * A time zone where it is between noon and 1 pm at `now`, for a
  * `test.use({ timezoneId })`. A fixture that dates its messages back from the
@@ -144,6 +159,19 @@ export async function nextFrames(page: Page, count: number): Promise<void> {
     },
     { frames: count, limitMs: FRAME_TIMEOUT_MS },
   );
+}
+
+/**
+ * Has Chrome repaint the page as it is now, by taking a picture of it. Chrome
+ * aims a press by a frame it drew, which on a loaded runner can lag animation
+ * frames by 200ms. After something moved over a board's or page's frame, a
+ * press sent at once can still land in that frame.
+ */
+export async function waitForRepaint(page: Page): Promise<void> {
+  await page.screenshot({
+    clip: { x: 0, y: 0, width: 1, height: 1 },
+    caret: "initial",
+  });
 }
 
 /**

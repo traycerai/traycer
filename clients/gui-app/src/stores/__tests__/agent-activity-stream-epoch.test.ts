@@ -27,6 +27,7 @@ import {
   agentActivityPlaneCoversHost,
   openAgentActivityStream,
   rereadAgentActivity,
+  refreshPlacedActivity,
   useAgentActivityStore,
 } from "@/stores/agent-activity-store";
 
@@ -640,6 +641,44 @@ describe("agent activity stream epoch handoff", () => {
     expect(hostSlice(HOST_ID).byEpic.get(EPIC_ID)?.working).toEqual(
       new Set([AGENT_ID]),
     );
+  });
+
+  it("requires a new activity frame from just the moved computer", async () => {
+    const session = new StubSession();
+    const other = new StubSession();
+    const open = (hostId: string, stream: StubSession) =>
+      openAgentActivityStream({
+        hostId,
+        reconnectEngine: createStubReconnectEngine(),
+        wsStreamClient: new StubHostStreamClient(stream, hostId),
+        onAuthError: null,
+        plane: null,
+      });
+    const close = open("moving", session);
+    const closeOther = open("other", other);
+    try {
+      driveToOpenAndConnected(session);
+      driveToOpenAndConnected(other);
+      const read = refreshPlacedActivity(
+        "moving",
+        new AbortController().signal,
+      );
+      expect(session.close).toHaveBeenCalledOnce();
+      expect(other.close).not.toHaveBeenCalled();
+      expect(
+        useAgentActivityStore.getState().byHost.get("moving")
+          ?.stateFrameSeenThisEpoch,
+      ).toBe(false);
+      const settled = vi.fn();
+      void read.then(settled);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      expect(settled).not.toHaveBeenCalled();
+      driveToOpenAndConnected(session);
+      expect(await read).toBe(true);
+    } finally {
+      close();
+      closeOther();
+    }
   });
 
   it("rereadAgentActivity closes each open stream's client and subscribes a fresh one, and a disposed stream is left alone", () => {

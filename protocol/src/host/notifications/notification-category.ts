@@ -29,4 +29,5 @@ export const NOTIFICATION_CATEGORY_BY_HOST_KIND: Readonly<
   "setup.proposal.sent": "collaboration",
   "connector.approved": "collaboration",
   "connector.request.ended": "collaboration",
+  "team.computer.claimed": "collaboration",
 };

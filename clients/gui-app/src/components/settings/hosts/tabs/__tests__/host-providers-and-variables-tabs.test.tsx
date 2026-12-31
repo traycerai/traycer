@@ -2093,6 +2093,7 @@ async function renderOverviewLinks(
       environmentName="Personal"
       isTeamEnvironment
       isLocalSettingsHost={isLocalSettingsHost}
+      onOpenOwnSettings={null}
       retryInventory={null}
       sandbox={sandbox}
       overrides={
