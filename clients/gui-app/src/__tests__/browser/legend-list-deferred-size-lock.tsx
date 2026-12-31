@@ -151,6 +151,7 @@ declare global {
     __zeroReportTrusted?: boolean;
     /** Scrolls the scroller up by `delta`; resolves on its next scroll event. */
     __readerScroll?: (delta: number) => Promise<void>;
+    __plainListLayout?: () => void;
     /** The lock and the deferred frame now; null when the list is gone. */
     __listView?: () => ListView | null;
     /** Non-animated `scrollToIndex` on the list. */
@@ -910,6 +911,12 @@ export function Harness() {
         node.addEventListener("scroll", () => resolve(), { once: true });
         node.scrollTop -= delta;
       });
+    window.__plainListLayout = () => {
+      const node = scrollerNode();
+      if (!node || !readListView()?.framePending)
+        throw new Error("expected a deferred size pass");
+      runPlainLayoutPass(node);
+    };
     window.__listView = readListView;
     return () => {
       afterMeasure.current = null;
