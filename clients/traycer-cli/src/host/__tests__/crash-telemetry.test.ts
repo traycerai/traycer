@@ -15,13 +15,6 @@ import type {
 } from "../crash-telemetry";
 import type { HostPidMetadata } from "../pid-metadata";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // The crash throttle keeps its state under the CLI home, which `store/paths`
 // binds from `os.homedir()` at module load. Point it at a directory of this
 // file's own so no test reads or writes a real `~/.traycer`.

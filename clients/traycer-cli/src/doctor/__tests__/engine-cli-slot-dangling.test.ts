@@ -28,13 +28,6 @@ if (SUITE_RUNS_ON_THIS_PLATFORM) await import("../engine");
 // Skipped on Windows: creating symlinks there requires elevation, and the
 // desktop stages a real file (not a symlink) into the Windows slot.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // `store/paths` binds its home root from `os.homedir()` at module load.
 // Keep the environment mutation below, but redirect `homedir()` too.
 const osHome = vi.hoisted(() => ({ current: "" }));

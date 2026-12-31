@@ -94,13 +94,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // to pin how `host-ensure.ts` THREADS the callback and the result through
 // the two auth steps.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // HOME points at a private temp dir made inside the `node:os` factory, before any
 // module asks for `homedir()`: `store/paths` binds it at module load.
 const osHome = vi.hoisted(() => ({ current: "" }));

@@ -58,13 +58,6 @@ import {
   type CasePerson,
 } from "../../internal/__tests__/case-person-test-support";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const keysDir = vi.hoisted(() => ({ current: "" }));
 const fetchMock = vi.hoisted(() => vi.fn());
 const heldTokens = vi.hoisted(() => ({ table: new Map() as HostTokenTable }));

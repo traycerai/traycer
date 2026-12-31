@@ -5,13 +5,6 @@ import { join } from "node:path";
 import { readHostStagedRecordAt as readStageHint } from "@traycer/protocol/config/installation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return { ...actual, readFile: vi.fn(actual.readFile) };

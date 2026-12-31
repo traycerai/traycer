@@ -22,13 +22,6 @@ import type { WindowsTaskOwnershipProbe } from "../../service/platforms/windows-
 // Harness: the hoisted-home + mocked-controller shape of
 // `service-uninstall-foreground.test.ts`.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

@@ -28,13 +28,6 @@ import {
 // timeout it writes NO marker, deferring to the existing
 // `pendingUpgrade` for the next `host restart`.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

@@ -66,13 +66,6 @@ import { writeInstalledHostFixture } from "./service-install-host-fixture";
 // `../../host/foreground-host-run.ts` itself is never mocked - the refusal
 // this suite is proving RED will live there.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

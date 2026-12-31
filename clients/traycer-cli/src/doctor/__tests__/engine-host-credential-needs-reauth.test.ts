@@ -10,13 +10,6 @@ import { noopLogger } from "../../logger";
 // Each test still evaluates its own copy after `vi.resetModules()`.
 import "../engine";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 vi.mock("../systemd-health", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../systemd-health")>()),
   probeLinuxSystemdHealth: async () => [],

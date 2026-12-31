@@ -27,13 +27,6 @@ import { serviceLabelFor } from "../../label";
  * must all see Windows semantics for the installed CLI and host paths.
  */
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 vi.mock("node:path", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:path")>();
   return {

@@ -4,13 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // `readWindowsTaskEnabledState` (windows.ts) reads the task's own
 // `<Settings><Enabled>` - Task Scheduler's "Disable" switch - from ONE
 // read-only `queryTaskXml` call, the same seam `WindowsDefinitionDeps` gives

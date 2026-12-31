@@ -61,13 +61,6 @@ import type { HostUpdateAttemptRecord } from "@traycer-clients/shared/host-updat
 // guard instead: `service-start-foreground-admissible-park.test.ts`. Neither
 // test mocks `@traycer-clients/shared/host-update` - the real admission runs.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

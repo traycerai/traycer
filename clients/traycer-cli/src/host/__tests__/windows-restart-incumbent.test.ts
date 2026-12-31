@@ -14,13 +14,6 @@ import { recordClaimPath } from "@traycer/protocol/config/record-claim";
 import { serializeDesktopPresence } from "@traycer/protocol/config/desktop-presence";
 import { serializeSupervisorRecord } from "@traycer/protocol/config/supervisor-record";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();

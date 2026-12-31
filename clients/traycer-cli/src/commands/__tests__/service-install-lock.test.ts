@@ -35,13 +35,6 @@ import { writeInstalledHostFixture } from "./service-install-host-fixture";
 // which would otherwise touch the operator's real home. The lock, the
 // contender layer and `pid.json` are real.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

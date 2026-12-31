@@ -40,13 +40,6 @@ import { hostDoctorLeasePath, hostHomeDir } from "../../store/paths";
 // `readHostLifecycleSnapshot` rather than re-deriving a `DoctorResult` from
 // scratch.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, so without this the suite
 // would resolve this machine's REAL `~/.traycer`.

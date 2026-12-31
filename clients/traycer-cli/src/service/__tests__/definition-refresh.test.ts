@@ -4,13 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // `createServiceDefinitionRefresher`'s `run` wrapper
 // (`definition-refresh.ts:52-56`) re-checks `verifyServiceMutationAuthority`
 // immediately before EVERY service-manager call it makes - not once, up

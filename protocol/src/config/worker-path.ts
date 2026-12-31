@@ -1,17 +1,12 @@
-// Worker setup loads this module before suite imports. Keep the probe across
-// module resets, but look up the current project's allocation on every call.
-type Probe = (root: string, candidate: string) => boolean;
-const probeKey = Symbol.for("traycer.workerPathProbe");
-const realm: typeof globalThis & { [probeKey]?: Probe } = globalThis;
-const contains = Object.hasOwn(realm, "__vitest_worker__")
-  ? (realm[probeKey] ??= createProbe())
+// Capture the native operations once. Vitest can reuse this module across files,
+// so read the current project's allocation on every lookup.
+const contains = Object.hasOwn(globalThis, "__vitest_worker__")
+  ? createProbe()
   : undefined;
-
-export class WorkerPathError extends Error {}
 
 export function checkWorkerPath(path: string): string {
   if (!contains) return path;
-  const state: unknown = Reflect.get(realm, "__vitest_worker__");
+  const state: unknown = Reflect.get(globalThis, "__vitest_worker__");
   if (state && typeof state === "object") {
     const context: unknown = Reflect.get(state, "providedContext");
     if (
@@ -23,19 +18,16 @@ export function checkWorkerPath(path: string): string {
       if (typeof root === "string" && contains(root, path)) return path;
     }
   }
-  throw new WorkerPathError("Run the tests from inside the package.");
+  throw new Error("Run the tests from inside the package.");
 }
 
-function createProbe(): Probe {
+function createProbe(): (root: string, candidate: string) => boolean {
   const {
     lstatSync,
     realpathSync: { native: realpath },
   } = process.getBuiltinModule("fs");
-  const { isAbsolute, resolve, parse, sep, dirname, relative, win32, posix } =
+  const { isAbsolute, resolve, parse, sep, dirname, relative } =
     process.getBuiltinModule("path");
-  const foreign = sep === "/" ? win32 : posix;
-  const foreignAbsolute = foreign.isAbsolute;
-  const foreignRoot = sep === "/" ? /^[a-z]:[\\/]/iu : /^\/(?![\\/])/u;
 
   return (root, candidate) => {
     try {
@@ -47,9 +39,9 @@ function createProbe(): Probe {
       )
         return false;
 
-      // Image inspection can supply an absolute profile in the other OS's
-      // syntax. Only native paths identify locations in the worker's tree.
-      if (foreignRoot.test(candidate)) return foreignAbsolute(candidate);
+      // A drive-qualified Windows image profile is foreign on POSIX.
+      // On Windows even a single leading slash resolves on the current drive.
+      if (sep === "/" && /^[a-z]:[\\/]/iu.test(candidate)) return true;
       if (!isAbsolute(candidate)) return false;
 
       // A missing leaf is safe only if its nearest existing parent resolves

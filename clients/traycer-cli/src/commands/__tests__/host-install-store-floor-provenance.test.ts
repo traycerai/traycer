@@ -27,13 +27,6 @@ import type { CommandContext } from "../../runner/runner";
 // Faked at the edges only: the sandboxed home, the manifest the gate fetches,
 // the registry client staging resolves through, and the service manager.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const sandbox = vi.hoisted(() => ({ root: "" }));
 const windowsInstall = vi.hoisted(() => ({ enabled: false }));
 const macInstall = vi.hoisted(() => ({ enabled: false }));

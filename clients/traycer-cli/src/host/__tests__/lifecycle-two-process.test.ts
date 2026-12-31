@@ -25,13 +25,6 @@ import { hostHomeDir } from "../../store/paths";
 import { readLockHolder } from "@traycer-clients/shared/host-lock/cross-process-lock";
 import { createJsonlLineFramer } from "../../util/jsonl-line-framer";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `store/paths` binds `homedir()` at module load, so without this the suite
 // would resolve this machine's REAL `~/.traycer`.

@@ -13,13 +13,6 @@ import type { DataRootAvailability } from "../../../data-migration/commands/data
 
 // The worker and move-reason writer are real; only Windows process evidence is faked.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const world = vi.hoisted(() => ({
   home: "",
   afterRename: null as ((claimed: string) => Promise<void>) | null,

@@ -36,13 +36,6 @@ function stagedDirFor(environment: Environment): string {
   return join(hostHomeFor(environment), "staged");
 }
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // Lets one test force `unlink`/`rm` to fail for a specific path (the exact
 // two operations round-1's aside-invalidation depended on entirely), while
 // every other path proxies straight through to the real implementation -

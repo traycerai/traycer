@@ -36,13 +36,6 @@ import type { CommandContext } from "../../runner/runner";
 //      a foreign holder is still caught (a pre-wait probe would have
 //      missed it).
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

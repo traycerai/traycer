@@ -88,13 +88,6 @@ import { readHostPidMetadata } from "../../host/pid-metadata";
 import { config } from "../../config";
 import type { Environment } from "../../runner/environment";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const home = vi.hoisted((): HomeRef => ({ path: null }));
 const computer = vi.hoisted(() => ({
   version: "1.5.4",

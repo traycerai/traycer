@@ -1,13 +1,6 @@
 import { describe, expect, it, beforeEach, vi } from "vitest";
 import type { ServiceController, ServiceLabel } from "../index";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // The second line of defence behind `withRunner`'s relocation
 // (host/cgroup-relocation.ts): every stop-shaped route on `withStopIntent`
 // re-reads `/proc/self/cgroup` and refuses BEFORE `announceStop`, so a

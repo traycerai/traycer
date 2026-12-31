@@ -22,13 +22,6 @@ import * as serviceInstallModule from "../commands/service-install";
 import * as serviceStartModule from "../commands/service-start";
 import { hostHomeDir } from "../store/paths";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const loggerMock = vi.hoisted(() => ({
   debug: vi.fn(),
   info: vi.fn(),

@@ -2,13 +2,6 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { ServiceController, ServiceLabel } from "../index";
 import type { ForegroundHostRun } from "../../host/foreground-host-run";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // Row under test: "host service uninstall" over a live FOREGROUND run (a
 // terminal-started `traycer host start`, which no service manager started and
 // so none can stop) must NOT refuse. It proceeds, but must leave the

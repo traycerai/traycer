@@ -5,13 +5,6 @@ import { HostRpcError } from "@traycer/protocol/host-transport/remote/rpc-types"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RetryEpisodeOutcomeUnknownError } from "../../../../shared/host-transport/retrying-messenger";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // Temp home for the config file (protocol paths derive from os.homedir); real fs
 // probes of real temp files so the executable gate runs honestly.
 const h = vi.hoisted(() => ({

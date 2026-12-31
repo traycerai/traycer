@@ -8,13 +8,6 @@ import {
   vi,
 } from "vitest";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // `refreshServiceDefinitionUnderContender` (this file's other subject
 // under test) resolves the CLI attempt lock's home via `hostHomeDir`, which
 // - unless `WithCliUpdateContenderOptions.hostHomeDir` is passed explicitly,

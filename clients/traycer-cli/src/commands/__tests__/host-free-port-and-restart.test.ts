@@ -27,13 +27,6 @@ import type { KillConflictingPortOwnerResult } from "../../host/free-port-kill";
 // `host/free-port-kill.ts` and is exercised there; this file only
 // proves the command's own wiring and ordering.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

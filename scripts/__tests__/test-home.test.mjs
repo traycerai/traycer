@@ -13,57 +13,25 @@ const helpers = new Set([
   "clients/desktop/src/electron-main/__tests__/sandbox-home.ts",
 ]);
 
-// Walk through the same transparent wrappers in both directions. TypeScript
-// preserves these nodes in the source tree but erases them before Vitest runs.
-function unwrap(node) {
-  return node && ts.skipOuterExpressions(node);
-}
-
-function parentOf(node) {
-  let parent = node.parent;
-  while (unwrap(parent) === node) parent = parent.parent;
-  return parent;
-}
-
-function methodName(expression) {
-  const access = unwrap(expression);
-  if (!ts.isPropertyAccessExpression(access)) return undefined;
-  const receiver = unwrap(access.expression);
-  if (!ts.isIdentifier(receiver)) return undefined;
-  return `${receiver.text}.${access.name.text}`;
-}
-
-function moduleName(call) {
-  const first = unwrap(call.arguments[0]);
-  const module =
-    first &&
-    ts.isCallExpression(first) &&
-    unwrap(first.expression).kind === ts.SyntaxKind.ImportKeyword
-      ? unwrap(first.arguments[0])
-      : first;
-  return module && ts.isStringLiteralLike(module) ? module.text : undefined;
-}
-
-function isOsMock(call) {
-  return (
-    /^(?:vi(?:test)?\.(?:mock|doMock)|mock\.module)$/u.test(
-      methodName(call.expression),
-    ) && /^(node:)?os$/u.test(moduleName(call))
-  );
-}
-
-function osMockFactory(node) {
+function isOsMockProperty(node) {
   const property = node.parent;
-  if (!ts.isPropertyAssignment(property) || property.name !== node) return null;
+  if (!ts.isPropertyAssignment(property) || property.name !== node)
+    return false;
   for (let parent = property.parent; parent; parent = parent.parent) {
     if (!ts.isArrowFunction(parent) && !ts.isFunctionExpression(parent))
       continue;
-    const call = parentOf(parent);
-    if (!ts.isCallExpression(call) || unwrap(call.arguments[1]) !== parent)
-      continue;
-    return isOsMock(call) ? call : null;
+    const call = parent.parent;
+    if (!ts.isCallExpression(call) || call.arguments[1] !== parent) continue;
+    const module = call.arguments[0];
+    return (
+      ts.isStringLiteralLike(module) &&
+      /^(node:)?os$/u.test(module.text) &&
+      /^(?:vi(?:test)?\.(?:mock|doMock)|mock\.module)$/u.test(
+        call.expression.getText(),
+      )
+    );
   }
-  return null;
+  return false;
 }
 
 // Only a trailing comment on the token's own line can account for it.
@@ -97,7 +65,6 @@ function violations(file, text) {
   const tokens = [];
   // File-wide API presence covers keys under casts, spreads and parentheses.
   let environment = false;
-  const problems = [];
   function visit(node) {
     if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) {
       if (node.text === "env" || node.text === "stubEnv") environment = true;
@@ -108,9 +75,10 @@ function violations(file, text) {
   visit(source);
 
   const lookup = "homedir"; // home-use homedir fixture scanner token name
+  const problems = [];
   for (const token of tokens) {
-    if (token.text === lookup && osMockFactory(token)) continue;
-    if (token.text !== lookup && !environment) continue;
+    if (token.text === lookup ? isOsMockProperty(token) : !environment)
+      continue;
     const { line, character } = source.getLineAndCharacterOfPosition(
       token.getStart(),
     );

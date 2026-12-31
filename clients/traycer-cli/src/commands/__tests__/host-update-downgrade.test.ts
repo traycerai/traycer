@@ -14,13 +14,6 @@ import type { HostInstallRecord } from "../../manifest/host-install";
 import type { Environment } from "../../runner/environment";
 import type { ServiceInstallLifecycleState } from "../../service/install-lifecycle";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const mocks = vi.hoisted(() => ({
   sandboxHome: "",
   createDefaultRegistryClientMock: vi.fn(),

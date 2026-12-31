@@ -64,13 +64,6 @@ import type {
 // This file only runs on Windows (`describe.skipIf` below) and is wired into
 // the `test-windows-cli-exit` job in `.github/workflows/test.yml`.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // `homedir()` is redirected; `tmpdir()` follows the real TEMP/TMP variables.
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {

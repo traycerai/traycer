@@ -37,13 +37,6 @@ import type { HostPlatformKey } from "../../registry/types";
 // `fetchCliVersions` and `downloadToFile` are mocked to avoid the
 // network, matching `cli-upgrade-target-version.test.ts`.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const mocks = vi.hoisted(() => ({
   versionsManifest: null as CliVersionsManifest | null,
   downloadCalls: [] as Array<{ url: string; destPath: string }>,

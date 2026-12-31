@@ -17,13 +17,6 @@ import type {
 import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-record";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // `admitSupervisorLifecycle`
 // (`lifecycle-admission.ts`) already re-consumes the adoption proof ONCE
 // more right before it parks (a later fix), so a proof published BEFORE that

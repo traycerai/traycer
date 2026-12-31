@@ -56,13 +56,6 @@ type SeenEvent =
   | { readonly kind: "command"; readonly line: string }
   | { readonly kind: "swap" };
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const osHome = vi.hoisted(() => ({ current: "" }));
 const seen = vi.hoisted(() => ({
   pid: null as number | null,

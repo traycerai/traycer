@@ -30,13 +30,6 @@ import type { HostUpdateAttemptRecord } from "@traycer-clients/shared/host-updat
 // `vi.resetModules()`, a `rmSync(hostHomeDir("production"))` sweep in
 // `beforeEach`, the real contender, and real supervisor/attempt records.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

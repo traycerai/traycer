@@ -26,13 +26,6 @@ import { SERVICE_KEPT_DISABLED_WARNING } from "../../service/registration-owner"
 // mutating branches (full install, service-only register, start) keyed
 // off the current install record + service status.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // HOME is redirected to a private temp dir BEFORE anything reads it:
 // `ensureHost` runs the REAL `provisionHost`, whose update-attempt segment
 // takes its lock and reads its attempt record under `hostHomeDir()`, and

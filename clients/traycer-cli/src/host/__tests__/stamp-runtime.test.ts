@@ -27,13 +27,6 @@ function cliLockPathFor(environment: Environment): string {
   return join(cliHome, ".lock");
 }
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // `store/paths` computes `TRAYCER_HOME` from `os.homedir()` once at module
 // load - any export this mock leaves un-overridden (falls through via
 // `...actual` below) would otherwise resolve against the REAL production

@@ -4,13 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // The FINAL hold model: set-only-on-downgrade + reset-on-uninstall, now bound
 // to the install INSTANCE (`installId`), not merely the version - a later
 // reinstall of the same version writes a fresh `installId` and so cannot

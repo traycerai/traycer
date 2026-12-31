@@ -21,13 +21,6 @@ import { readHostTeardownProcesses } from "@traycer-clients/shared/host-lifecycl
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // The supervisor's Linked-mode lifecycle teardown
 // (`createLifecycleTeardownPlatform().withLock`, `update-mutation.ts`
 // ~591-610) takes its lock under admission `lifecycle-teardown-maintenance`.

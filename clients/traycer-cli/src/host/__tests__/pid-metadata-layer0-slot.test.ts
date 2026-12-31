@@ -29,13 +29,6 @@ import { afterAll, describe, expect, it, vi } from "vitest";
  */
 const fakeHome = mkdtempSync(join(tmpdir(), "pid-layer0-"));
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => fakeHome };

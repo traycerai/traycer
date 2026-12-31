@@ -1,4 +1,3 @@
-import { withDataRootPaths } from "../data-root";
 import { useShellEnvironment } from "./shell-environment";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -84,12 +83,6 @@ beforeEach(() => {
   world.realpaths = new Map();
   world.etcShells = null;
   world.configJson = null;
-});
-
-it("surfaces a refused data root instead of hiding configured shells", async () => {
-  await expect(withDataRootPaths("relative", listShells)).rejects.toThrow(
-    "Run the tests from inside the package.",
-  );
 });
 
 function names(shells: readonly { readonly name: string }[]): string[] {

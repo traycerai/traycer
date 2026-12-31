@@ -19,13 +19,6 @@ import "../engine";
 // The kernel accepts TCP while a host's main thread may be unable to answer
 // RPC. A client timeout alone cannot establish that restarting it is safe.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();

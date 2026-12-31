@@ -29,13 +29,6 @@ import {
 // `formatCredentialProvisionNote` is left genuine (pure string formatting,
 // no I/O) so the human-line assertions exercise the real copy.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();

@@ -18,13 +18,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let sandboxRoot = "";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // Pin every environment-aware path helper at a sandbox under tmpdir so the
 // reader probes the test workspace rather than the real ~/.traycer.
 // `store/paths` computes `TRAYCER_HOME` from `os.homedir()` once at module

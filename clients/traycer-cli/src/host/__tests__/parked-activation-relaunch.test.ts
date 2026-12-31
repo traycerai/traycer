@@ -15,13 +15,6 @@ import type { HostInstallRecord } from "../../manifest/host-install";
 // stubbed reader - the claim under test includes that it reads the SAME
 // record `readHostInstallRecord` would.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // `store/paths` binds its home root from `os.homedir()` at module load -
 // mirrors `host-restart.test.ts`'s identical fixture.
 const osHome = vi.hoisted(() => ({ current: "" }));

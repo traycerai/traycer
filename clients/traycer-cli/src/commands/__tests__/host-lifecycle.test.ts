@@ -23,13 +23,6 @@ import type { ServiceDefinitionRefreshOutcome } from "../service-refresh";
 // pid-metadata read that decides `hostRunning`, the same way
 // `host-status-observational.test.ts` mocks it for `host status`.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // `store/paths` binds its home root from `os.homedir()` at module load.
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {

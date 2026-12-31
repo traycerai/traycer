@@ -31,13 +31,6 @@ import { createCliCredentialsStore } from "../../store/credentials-store";
  * in expired-host-token-gate-ending-doctor.test.ts.)
  */
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const home = vi.hoisted((): HomeRef => ({ path: null }));
 
 vi.mock("node:os", async (importOriginal) => {

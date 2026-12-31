@@ -13,13 +13,6 @@ import {
   vi,
 } from "vitest";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // HOME is redirected to a private temp dir BEFORE anything reads it: the
 // `store/paths` mock below only overrides `hostStopIntentPath` - it is NOT
 // isolation on its own, because `createCliLogger` (through

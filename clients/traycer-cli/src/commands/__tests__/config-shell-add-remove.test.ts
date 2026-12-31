@@ -3,13 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // Redirect `~/.traycer/cli/config.json` to a per-test temp home by mocking
 // `os.homedir()` (the protocol config paths derive from it). Everything else
 // (fs probes of real temp files) stays real, so the executable gate is

@@ -53,13 +53,6 @@ import {
   taskCloud,
 } from "../../internal/__tests__/task-cloud-test-support";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const keysDir = vi.hoisted(() => ({ current: "" }));
 
 vi.mock("node:os", async (importOriginal) => {

@@ -29,13 +29,6 @@ import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-recor
 // mocks: `../../store/paths`, needed here to point `findLiveServiceSupervisor`
 // at a controlled temp directory instead of the real machine's host home.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const homeRef = vi.hoisted(() => ({ current: "" }));
 vi.mock("../../store/paths", () => ({
   hostHomeDir: () => homeRef.current,

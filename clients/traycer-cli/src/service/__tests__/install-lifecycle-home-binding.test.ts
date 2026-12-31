@@ -13,13 +13,6 @@ import type {
   UninstallServiceOptions,
 } from "../index";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const mocks = vi.hoisted(() => ({
   calls: [] as string[],
   installLabels: [] as string[],

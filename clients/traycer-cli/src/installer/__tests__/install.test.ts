@@ -31,13 +31,6 @@ function stagingRootFor(environment: Environment): string {
   return join(hostHomeFor(environment), "install-staging");
 }
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // Mirrors stage-reconcile.test.ts's seam: forces `unlink`/`rm`/`rename` to
 // fail for one specific path while every other path proxies through to the
 // real implementation - the exact operations layered invalidation and the

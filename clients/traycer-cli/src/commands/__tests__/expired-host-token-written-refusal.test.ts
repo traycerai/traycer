@@ -40,13 +40,6 @@ import type { CliSignInHandle } from "../../internal/cli-host-tokens";
  * refresh that is not answered.
  */
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const home = vi.hoisted((): HomeRef => ({ path: null }));
 /** Every error the call's messenger ended a request with, in order. */
 const messengerEnded = vi.hoisted((): { errors: unknown[] } => ({

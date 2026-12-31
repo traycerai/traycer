@@ -38,13 +38,6 @@ import type { CommandContext } from "../../runner/runner";
 // host-install.test.ts) so this suite stays focused on lock-gating, not
 // re-testing installer/__tests__/install.test.ts's commit-phase coverage.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 const mocks = vi.hoisted(() => ({
   stageCalls: [] as string[],
   commitCalls: [] as string[],

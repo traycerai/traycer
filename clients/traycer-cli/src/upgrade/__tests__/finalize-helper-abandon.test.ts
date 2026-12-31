@@ -19,13 +19,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // script looks for it after its parent-exit wait. The POSIX script is
 // executed for real, as the late helper would run it.
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // `store/paths` binds its home root from `os.homedir()` at module load.
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {

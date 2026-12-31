@@ -139,13 +139,6 @@ import {
 } from "../../installer/install";
 import { writeHostInstallRecord } from "../../manifest/host-install";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // The fake service controller writes real stop intent into the test directory.
 // Give it the same outside-cgroup admission on every machine.
 vi.mock("../../host/cgroup-relocation", async (importOriginal) => ({

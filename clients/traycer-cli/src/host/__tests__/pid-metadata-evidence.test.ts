@@ -13,13 +13,6 @@ import {
   vi,
 } from "vitest";
 
-await vi.hoisted(async () => {
-  vi.resetModules();
-  const { usePrivateHome } =
-    await import("@traycer-clients/shared/test-fixtures/private-home");
-  usePrivateHome();
-});
-
 // `readHostPidMetadataEvidence` keeps an absent record apart from one that
 // exists and cannot be read. The takeover's published-host gate refuses on
 // the second and proceeds on the first, so the split is what this file pins;
