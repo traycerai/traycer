@@ -4,9 +4,7 @@ import { chatRunSettingsSchema } from "@traycer/protocol/host/agent/gui/subscrib
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
-import { useAuthStore } from "@/stores/auth/auth-store";
 import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
-import { useAccountSettingsSyncStore } from "@/stores/settings/account-settings-sync-store";
 
 /**
  * An agent and model, with how hard and how fast it runs. No sign-in and no
@@ -19,8 +17,6 @@ export const runPickSchema = chatRunSettingsSchema.pick({
   serviceTier: true,
 });
 export type RunPick = z.infer<typeof runPickSchema>;
-
-export const LAST_PICK_SETTING = "model.lastPick";
 
 interface AccountLastPickState {
   readonly pick: RunPick | null;
@@ -58,10 +54,4 @@ export function recordAccountLastPick(settings: ChatRunSettings): void {
   };
   if (jsonValuesEqual(useAccountLastPickStore.getState().pick, pick)) return;
   useAccountLastPickStore.setState({ pick });
-  const { accountId, unsent } = useAccountSettingsSyncStore.getState();
-  // Until the record is the person's own, the sync notes it as it starts.
-  if (accountId !== useAuthStore.getState().contextMetadata?.userId) return;
-  useAccountSettingsSyncStore.setState({
-    unsent: { ...unsent, [LAST_PICK_SETTING]: pick },
-  });
 }

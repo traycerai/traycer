@@ -285,7 +285,6 @@ export const PREFERENCE_FIELD_POLICIES: Readonly<
   "traycer-gui-app:account-settings-sync": [
     whole("diff", "known", "*"),
     whole("diff", "baseline", "*"),
-    whole("diff", "unsent", "*"),
   ],
   // Unsent drafts: each draft is sent whole, and a draft leaves the record
   // only by the named removal of the window that sent or discarded it, so a
