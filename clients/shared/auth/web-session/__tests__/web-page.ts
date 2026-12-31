@@ -10,17 +10,8 @@ class MemoryStorage {
   setItem(key: string, value: string): void {
     this.values.set(key, value);
   }
-  removeItem(key: string): void {
-    this.values.delete(key);
-  }
   clear(): void {
     this.values.clear();
-  }
-  key(index: number): string | null {
-    return [...this.values.keys()][index] ?? null;
-  }
-  get length(): number {
-    return this.values.size;
   }
 }
 
@@ -45,8 +36,10 @@ export const local = new MemoryStorage();
 const session = new MemoryStorage();
 
 /** Another tab's write reaching this one. */
-export function storageEvent(key: string): void {
-  window.dispatchEvent(Object.assign(new Event("storage"), { key }));
+export function storageEvent(): void {
+  window.dispatchEvent(
+    Object.assign(new Event("storage"), { key: "traycer-web-session" }),
+  );
 }
 
 /** Grants a name to one holder at a time, in request order, as a browser does. */

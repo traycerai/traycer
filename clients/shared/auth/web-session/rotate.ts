@@ -1,12 +1,7 @@
 import { requestAuthRefresh } from "../refresh-request";
 import { generateCodeVerifier } from "../pkce";
 import type { WebSession } from "./record";
-import {
-  isEndedByPerson,
-  readWebSessionRecord,
-  subscribeWebSession,
-  withWebSessionRecord,
-} from "./slot";
+import { readWebSessionRecord, withWebSessionRecord } from "./slot";
 
 export type WebSessionRotation =
   | { readonly kind: "rotated"; readonly session: WebSession }
@@ -22,8 +17,7 @@ export type WebSessionRotation =
  * two tabs never spend one refresh token. The retry code is saved before the
  * request and cleared only with the new pair, so an attempt whose answer was
  * lost, even with its whole tab, is sent again as the same attempt. Back off
- * between attempts outside this call: a sign-out must not wait for one. Another
- * tab's sign-out ends an attempt under way, so it does not wait for that either.
+ * between attempts outside this call: a sign-out must not wait for one.
  */
 export function rotateWebSessionOnce(args: {
   readonly authnBaseUrl: string;
@@ -40,26 +34,22 @@ export function rotateWebSessionOnce(args: {
       if (session.rotationCode === null) {
         publish({ ...record, session: { ...session, rotationCode } });
       }
-      const signedOut = new AbortController();
-      const stopListening = subscribeWebSession(() => {
-        if (isEndedByPerson(session)) signedOut.abort();
-      });
       const answer = await requestAuthRefresh({
         authnBaseUrl: args.authnBaseUrl,
         token: session.token,
         refreshToken: session.refreshToken,
         rotationCode,
         clientKind: "web",
-        signal: signedOut.signal,
-      }).finally(stopListening);
-      // A sign-out and clearing the site's data take no lock, and an old answer
-      // must not bring back a sign-in that is gone.
+        signal: null,
+      });
+      if (answer.kind === "network-error" || answer.kind === "unreadable") {
+        return { kind: "retry" };
+      }
+      // Clearing the site's data takes no lock, and an old answer must not
+      // bring back a sign-in that is gone.
       const held = readWebSessionRecord().session;
       if (held?.token !== session.token) {
         return { kind: "changed", session: held };
-      }
-      if (answer.kind === "network-error" || answer.kind === "unreadable") {
-        return { kind: "retry" };
       }
       if (answer.kind === "rejected") {
         // A dead pair left in the slot sends the sign-in page straight back to
