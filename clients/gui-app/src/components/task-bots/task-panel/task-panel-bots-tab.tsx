@@ -337,7 +337,6 @@ export function WaitingBots(props: {
         <TaskBotsHeading
           epicId={props.epicId}
           tabId={props.tabId}
-          shown={false}
           count={null}
         />
       )}
@@ -469,7 +468,6 @@ function BotsPresentation(
         <TaskBotsHeading
           epicId={props.epicId}
           tabId={props.tabId}
-          shown={taskShown}
           count={count}
         />
       )}
@@ -1790,7 +1788,6 @@ function archivedBotSection(
 }
 
 function TaskBotsHeading(props: {
-  readonly shown: boolean;
   readonly epicId: string;
   readonly tabId: string;
   readonly count: number | null;
@@ -1804,11 +1801,7 @@ function TaskBotsHeading(props: {
       count={props.count}
       add={
         <>
-          <BotsListFilter
-            shown={props.shown}
-            epicId={props.epicId}
-            tabId={props.tabId}
-          />
+          <BotsListFilter epicId={props.epicId} tabId={props.tabId} />
           {addBot === null ? null : (
             <PanelIconButton
               label="Add a bot"
