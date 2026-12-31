@@ -120,6 +120,7 @@ function readerInputReach(
 type ReaderAnchorTravel =
   | {
       readonly kind: "gesture";
+      readonly smooth: boolean;
       accountedTop: number | null;
       observedScrollEnd: number | null;
       credited: boolean;
@@ -3913,6 +3914,15 @@ export function useChatTimelineFollowLatch(
     ],
   );
 
+  // Chrome can resume a native smooth scroll after a wheel or drag moves
+  // the view. Stop Space at the current pixel before the input takes over.
+  const stopSpaceGlide = useCallback(() => {
+    const travel = readerAnchorTravelRef.current;
+    if (travel?.kind !== "gesture" || !travel.smooth) return;
+    const node = listRef.current?.getScrollableNode();
+    if (node) node.scrollTo({ top: node.scrollTop, behavior: "instant" });
+  }, [listRef]);
+
   const startReaderAnchorTravel = useCallback(
     (
       intent: ChatTimelineReaderGestureIntent,
@@ -3925,6 +3935,9 @@ export function useChatTimelineFollowLatch(
         readerAnchorTravelRef.current?.kind === "touch"
       )
         return;
+      // A scroll key replaces the animation with its own write. An extra
+      // instant write can swallow a second Space.
+      if (intent.stepPx === undefined) stopSpaceGlide();
       // A passive wheel can have moved the viewport before dispatch. Use
       // the preceding observation so its native report can still credit it.
       const reference =
@@ -3935,6 +3948,7 @@ export function useChatTimelineFollowLatch(
         mayMove && intent.direction !== "indeterminate"
           ? {
               kind: "gesture",
+              smooth: intent.smooth === true,
               accountedTop:
                 accountedBeforeInput ??
                 (reference === null ? null : restingScrollTop(reference)),
@@ -3944,7 +3958,7 @@ export function useChatTimelineFollowLatch(
             }
           : null;
     },
-    [],
+    [stopSpaceGlide],
   );
 
   const noteReaderInput = useCallback(
@@ -6325,6 +6339,7 @@ export function useChatTimelineFollowLatch(
     // scroll report says so.
     let nestedTakesTouch: boolean | null = null;
     const handleTouchStart = (event: TouchEvent): void => {
+      stopSpaceGlide();
       nestedTakesTouch = null;
       lastTouchClientYRef.current = event.touches.item(0)?.clientY ?? null;
       fingerDownRef.current = true;
@@ -6798,6 +6813,7 @@ export function useChatTimelineFollowLatch(
     retireEndWrites,
     retireReaderAnchorForMove,
     retireSmoothStep,
+    stopSpaceGlide,
     supersedePendingEndCorrection,
   ]);
 
