@@ -237,8 +237,8 @@ test.describe("touch", () => {
 /**
  * One contact held across `body`: `touchStart` at `from`, then whatever the
  * test does (stream content, move the finger), then `touchEnd`. `move` shifts
- * the finger by `dy` in steps with frames between them, so the list reports
- * each step as its own scroll; a negative `dy` is toward the end.
+ * the finger by `dy` in steps, waiting for each scroll before moving again.
+ * A negative `dy` is toward the end.
  */
 async function holdContact(
   page: Page,
@@ -255,12 +255,20 @@ async function holdContact(
   const move = async (dy: number): Promise<void> => {
     const steps = Math.max(1, Math.round(Math.abs(dy) / 20));
     for (let i = 0; i < steps; i += 1) {
+      const before = (await geometry(page)).scrollTop;
       y += dy / steps;
       await cdp.send("Input.dispatchTouchEvent", {
         type: "touchMove",
         touchPoints: [{ x: from.x, y }],
       });
-      await nextFrames(page, 2);
+      await page.waitForFunction(
+        ({ before, dy }) => {
+          const top = window.__geometry?.()?.scrollTop;
+          if (top === undefined) return false;
+          return dy < 0 ? top > before : top < before;
+        },
+        { before, dy },
+      );
     }
   };
   try {
@@ -269,6 +277,8 @@ async function holdContact(
     await cdp.send("Input.dispatchTouchEvent", {
       type: "touchEnd",
       touchPoints: [],
+      // Rest in event time so Chrome doesn't fling past the reversal on lift.
+      timestamp: Date.now() / 1000 + 0.2,
     });
     await cdp.detach();
   }

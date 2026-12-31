@@ -260,6 +260,7 @@ import {
   type RecordedRequest,
 } from "./segments/use-request-session";
 import { requestDayWord } from "./segments/request-answer-links";
+import { AnswerContent } from "./segments/answer-content";
 import { settledAnswerLines } from "./segments/request-question-values";
 import { useRequestJump } from "./use-open-chat-requests";
 import { useTombstonedProfileLabel } from "./use-tombstoned-profile-label";
@@ -1154,7 +1155,12 @@ function RequestAnswerWords(props: {
       return settledAnswerLines(recorded.input, settlement).map((line) => (
         <div key={line.key} className="flex min-w-0 flex-col">
           <p className="m-0 text-ui-sm text-muted-foreground">{line.asked}</p>
-          <p className="m-0">{line.answer}</p>
+          <AnswerContent
+            text={line.answer}
+            variant="message"
+            className="gap-0"
+            plain={<p className="m-0">{line.answer}</p>}
+          />
         </div>
       ));
     }

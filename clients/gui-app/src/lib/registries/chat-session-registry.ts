@@ -16,6 +16,7 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react";
+import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import { subscribeHostAdmission } from "@/lib/host/host-door-observer";
 import { TEAM_MEMBER_REMOVED_FATAL_CODE } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { useChatPeer, type ChatPeerState } from "@/lib/chats/chat-peer-state";
@@ -2412,6 +2413,11 @@ function useChatSessionBinding(
                     if (boundStreamClient !== ws || !primarySend) return;
                     primarySend.writtenAt = Date.now();
                     primarySend.lane = lane;
+                    const directory = getHostBindingSnapshot()?.directory;
+                    primarySend.localEndpointToken =
+                      directory?.getLocalHostId() === servingHostId
+                        ? directory.localEndpointToken
+                        : undefined;
                   }
                 : undefined,
             epicId: factoryEpicId,
@@ -2437,7 +2443,17 @@ function useChatSessionBinding(
                 expectation.token,
               );
             },
-            callbacks,
+            callbacks:
+              primary && primarySend
+                ? {
+                    ...callbacks,
+                    onSubscribeAttempt: () => {
+                      if (boundStreamClient === ws && primarySend)
+                        primarySend.localEndpointToken = undefined;
+                      callbacks.onSubscribeAttempt();
+                    },
+                  }
+                : callbacks,
           });
         },
       );

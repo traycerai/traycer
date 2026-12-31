@@ -610,7 +610,7 @@ function WaitingBotAdd(props: LeftPanelHeaderSlotProps) {
   return <BotsRailAdd {...props} disabled />;
 }
 
-/** The Bots header's filter: whose threads, and archived bots. */
+/** The Bots header keeps the view menu and the filter together while loading. */
 function BotsPanelActions(props: LeftPanelHeaderSlotProps) {
   return <BotsRailFilter epicId={props.epicId} tabId={props.tabId} />;
 }

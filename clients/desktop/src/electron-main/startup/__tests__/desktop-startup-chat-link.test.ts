@@ -1,5 +1,8 @@
 import { expect, it, vi } from "vitest";
-import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
+import type {
+  ChatLink,
+  TaskLink,
+} from "@traycer-clients/shared/platform/chat-link";
 import type { AddToBotLink } from "@traycer-clients/shared/platform/add-to-bot-link";
 import {
   RunnerHostEvent,
@@ -27,6 +30,8 @@ const LINK: ChatLink = {
   chatId: "7c9e6679-7425-40de-944b-e07fc1f90ae7",
 };
 
+const TASK_LINK: TaskLink = { kind: "taskLink", epicId: LINK.epicId };
+
 const CONNECTOR_LINK: AddToBotLink = {
   kind: "connectorLink",
   environmentId: "env_01M58F897MYSJ077J7VCBWSRW2",
@@ -35,6 +40,7 @@ const CONNECTOR_LINK: AddToBotLink = {
 
 const APP_LINKS = [
   { name: "a chat link", link: LINK },
+  { name: "a task link", link: TASK_LINK },
   { name: "a connector link", link: CONNECTOR_LINK },
 ];
 
@@ -135,4 +141,25 @@ it("sends a link to a live window when the one that owns its task has crashed", 
 
   expect(linksSentTo(a.window)).toEqual([]);
   expect(linksSentTo(b.window)).toEqual([LINK]);
+});
+
+it("routes a task link to the live window that owns its task", async () => {
+  const { a, b } = await bootTwoWindows([], []);
+  await listen(a.window);
+  await listen(b.window);
+  await signIn(a);
+  const claim = await invoke(
+    RunnerHostInvoke.ownershipClaim,
+    a.window,
+    "tab-task-owned",
+    TASK_LINK.epicId,
+    await writeAdmission(a.window),
+  );
+  expect(claim).toEqual({ ok: true });
+  if (shell.appLinkHandler === null) throw new Error("no app link handler");
+
+  shell.appLinkHandler(TASK_LINK);
+
+  expect(linksSentTo(a.window)).toEqual([TASK_LINK]);
+  expect(linksSentTo(b.window)).toEqual([]);
 });
