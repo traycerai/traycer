@@ -123,6 +123,12 @@ const BASELINE: Readonly<Record<string, BaselineEntry>> = {
     reason:
       "The hosts this window had a session with before its last sleep and has not heard from since the wake; the host's next session or the end of the wake settle clears it",
   },
+  "desktop/src/electron-main/selection/desktop-selection-ports.ts::deregistered":
+    {
+      class: "NOT-AN-ANSWER",
+      reason:
+        "A confirmed account removal records the fleet read sequence for that host ID. Restarting the host cannot restore registration. A newer complete registry read or an account change clears the entry.",
+    },
   "desktop/src/electron-main/app/support.ts::frozenEvidenceByKey": {
     class: "NOT-AN-ANSWER",
     reason:
