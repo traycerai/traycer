@@ -3292,7 +3292,7 @@ describe("Overview Costs and Secrets tabs", () => {
       expect(screen.queryByTestId("sandbox-balance-warning")).toBeNull();
     });
 
-    it.each(["suspended", "stopped", "released"] as const)(
+    it.each(["suspended", "stopped"] as const)(
       "offers a change on a %s row paid by its owner even when Settings names Acme",
       (state) => {
         chooseAcme();

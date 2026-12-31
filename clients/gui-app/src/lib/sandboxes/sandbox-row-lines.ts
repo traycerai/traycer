@@ -1594,7 +1594,7 @@ export function sandboxPayerChangeDue(
 
 /** Who pays changes only while the sandbox is asleep, so no run is split. */
 export function sandboxPayerChangeable(state: HostSandboxState): boolean {
-  return state === "suspended" || state === "stopped" || state === "released";
+  return state === "suspended" || state === "stopped";
 }
 
 /** A row a team pays for says whose credits ran out; any other, when it is removed. */
