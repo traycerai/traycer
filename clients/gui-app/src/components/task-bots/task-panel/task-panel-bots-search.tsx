@@ -263,28 +263,54 @@ export function TaskBotsSearchList(props: {
   );
 }
 
-/** A late answer may change the rank, but never the row that has focus. */
-function searchRowKey(result: TaskSearchResult, sessionHostId: string) {
-  const { subject, key } = result;
+interface SearchAddress {
+  readonly key: string;
+  readonly hostId: string | null;
+  readonly owner: string | null;
+  readonly ownedByViewer: boolean;
+}
+
+function searchAddress({
+  key,
+  subject,
+  message,
+}: TaskSearchResult): SearchAddress {
   if (subject.kind === "teammate-bot" || subject.kind === "teammate-thread")
-    return JSON.stringify([
+    return {
       key,
-      subject.chat.ownerHostId,
-      subject.chat.identity.ownerUserId,
-    ]);
+      hostId: subject.chat.ownerHostId,
+      owner: subject.chat.identity.ownerUserId,
+      ownedByViewer: false,
+    };
   if (subject.kind === "other")
-    return JSON.stringify([
+    return {
       key,
-      result.message?.hostId,
-      result.message?.match.ownerUserId,
-    ]);
-  // Only archived bots and threads promoted from Other need the session
-  // host used by their message match. Live rows keep their recorded key.
-  const { chat } = subject;
-  const promoted =
-    subject.kind !== "agent" && chat.archivedAt !== null && chat.ownedByViewer;
-  const host = chat.hostId ?? (promoted ? sessionHostId : null);
-  return JSON.stringify([key, host, chat.userId]);
+      hostId: message?.hostId ?? null,
+      owner: message?.match.ownerUserId ?? null,
+      ownedByViewer: false,
+    };
+  return {
+    key,
+    hostId: subject.chat.hostId,
+    owner: subject.chat.userId,
+    ownedByViewer: subject.chat.ownedByViewer,
+  };
+}
+
+// The mounted result and a queued press observe the recorded host, even
+// when it changes from absent to this session's computer.
+function searchActivationKey({ key, hostId, owner }: SearchAddress) {
+  return JSON.stringify([key, hostId, owner]);
+}
+
+// Focus follows the computer answering the search across archive changes.
+function searchFocusKey(
+  epicId: string,
+  sessionHostId: string,
+  { key, hostId, owner, ownedByViewer }: SearchAddress,
+) {
+  const host = hostId ?? (ownedByViewer ? sessionHostId : null);
+  return JSON.stringify([epicId, key, host, owner]);
 }
 
 // An archived title can change from Other to a named bot or thread while a
@@ -308,7 +334,9 @@ function matchesActivation(
 ) {
   const { record } = pending;
   if (!record || (!workers && !pending.workers))
-    return searchRowKey(candidate, pending.sessionHostId) === pending.rowKey;
+    return (
+      searchActivationKey(searchAddress(candidate)) === pending.activationKey
+    );
   if (candidate.key !== record.id) return false;
   const current = activationRecord(candidate.subject, chats);
   return current?.hostId === record.hostId && current.userId === record.userId;
@@ -325,7 +353,7 @@ interface PendingSearchActivation extends QueuedPress {
 interface QueuedPress {
   readonly record: PanelChatIdentity | undefined;
   readonly workers: boolean;
-  readonly rowKey: string;
+  readonly activationKey: string;
   readonly mode: "row" | "message";
   readonly hit: ChatSearchMessageHit | null;
   readonly messageRequestKey: string | null;
@@ -421,7 +449,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
   const showWorkers = use(ShowWorkersContext);
   const open = ({
     peer,
-    rowKey,
+    activationKey,
     subject,
     hit,
     mode,
@@ -442,7 +470,7 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
       return;
     }
     queueActivation({
-      rowKey,
+      activationKey,
       record: activationRecord(subject, search.chats),
       workers: showWorkers,
       mode,
@@ -637,7 +665,9 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
       ),
     });
     group.results.forEach((result, position) => {
-      const key = searchRowKey(result, sessionHostId);
+      const address = searchAddress(result);
+      const key = searchFocusKey(epicId, sessionHostId, address);
+      const activationKey = searchActivationKey(address);
       places.set(key, { label: group.label, heading: false });
       if (opensFromList(result.subject, isSetAside)) focusable.add(key);
       rows.push({
@@ -647,6 +677,8 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
           RESULT_ESTIMATE + (result.message === null ? 0 : MESSAGE_ESTIMATE),
         content: (
           <SearchResultRow
+            key={activationKey}
+            activationKey={activationKey}
             epicId={epicId}
             sessionHostId={sessionHostId}
             rowKey={key}
@@ -1087,7 +1119,7 @@ function AllTasksLink(props: {
 
 interface SearchActivation {
   readonly peer: SearchPeer | null;
-  readonly rowKey: string;
+  readonly activationKey: string;
   readonly subject: TaskSearchSubject;
   readonly hit: ChatSearchMessageHit | null;
   readonly mode: "row" | "message";
@@ -1099,6 +1131,7 @@ interface RowProps {
   readonly sessionHostId: string;
   /** The list row it is drawn in, kept mounted while its matches are open. */
   readonly rowKey: string;
+  readonly activationKey: string;
   readonly result: TaskSearchResult;
   readonly titleMatched: boolean;
   /** Its place in its group's results, from 1, and their number. */
@@ -1436,7 +1469,7 @@ function ResultRowView(
           onClick={() => {
             onOpen({
               peer: props.peer,
-              rowKey: props.rowKey,
+              activationKey: props.activationKey,
               subject,
               hit: match === null ? null : match.best,
               mode: "row",
@@ -1481,7 +1514,7 @@ function ResultRowView(
               ? (hit) => {
                   onOpen({
                     peer: props.peer,
-                    rowKey: props.rowKey,
+                    activationKey: props.activationKey,
                     subject,
                     hit,
                     mode: "message",

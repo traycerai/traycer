@@ -669,7 +669,7 @@ describe("TaskPanelBotsTab task search", () => {
   );
 
   it.each([null, 9] as const)(
-    "keeps pages across worker toggles and focus on enable for a null-host bot with archivedAt=%s",
+    "keeps pages across worker toggles and focus on enable and regroup for a null-host bot with archivedAt=%s",
     async (archivedAt) => {
       const user = userEvent.setup();
       const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
@@ -702,17 +702,18 @@ describe("TaskPanelBotsTab task search", () => {
       onTestFinished(() => {
         useTaskPanelStore.getState().setShowWorkers(tabId, false);
       });
-      act(() => {
+      const publishBot = (stamp: number | null) => {
         handle.store.setState((state) => ({
           chats: {
             ...state.chats,
             byId: {
               ...state.chats.byId,
-              [BOT_ID]: { ...bot, hostId: null, archivedAt },
+              [BOT_ID]: { ...bot, hostId: null, archivedAt: stamp },
             },
           },
         }));
-      });
+      };
+      act(() => publishBot(archivedAt));
       render(<SearchPanel />);
       await enterQuery(user, "marigold");
       await user.click(
@@ -731,6 +732,14 @@ describe("TaskPanelBotsTab task search", () => {
         screen.getByRole("button", { expanded: true, name: /2/ }),
       ).toBeTruthy();
       expect(document.activeElement).toBe(screen.getByRole("button", message));
+
+      act(() => publishBot(archivedAt === null ? 9 : null));
+      const regroupedSecondPage = screen.getByRole("button", message);
+      expect(document.activeElement).toBe(regroupedSecondPage);
+      expect(
+        screen.getByRole("button", { expanded: true, name: /2/ }),
+      ).toBeTruthy();
+
       act(() => useTaskPanelStore.getState().setShowWorkers(tabId, false));
       expect(
         screen.getByRole("button", { expanded: true, name: /2/ }),
