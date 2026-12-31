@@ -1427,7 +1427,7 @@ export function handOverStagedSandbox(input: {
     // its caller has fresh source authority and an exact settlement witness.
     if (restoreCurrent !== null && handover.adopted !== null)
       return { restore, isCurrent, canRestore, uncertain: true };
-    if (desktopUndeliveredSends()) restore();
+    if (desktopUndeliveredSends() || isWebApp()) restore();
     throw error;
   }
   return handover.adopted === null

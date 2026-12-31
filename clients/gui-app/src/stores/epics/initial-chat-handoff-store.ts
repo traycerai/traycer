@@ -1158,8 +1158,8 @@ export function isOpeningPendingConsume(
  * Registers a handoff and answers whether it was saved; a caller sends no
  * create for one that was not, and keeps its draft. On the desktop main may
  * refuse the write (another window changed that record) without an error,
- * so the record is read back. The web and the phone keep Local Storage's
- * behaviour: a failed write throws, as it always has.
+ * so the record is read back, as it is on the website, whose storage can be
+ * full. On the phone a failed write throws.
  */
 export function registerInitialChatHandoff(
   input: RegisterInitialChatHandoffInput,

@@ -158,7 +158,8 @@ export function createRecordMapStorage(
         const current = localStorage.getItem(name);
         // An empty map needs none: clearing one must not ask for room.
         if (current === header || (current === null && next.size === 0)) return;
-        localStorage.setItem(name, header);
+        // Reading does without it: each record is found by its own key.
+        writeSetting(name, header);
       };
       if (reusable) {
         // No fallible header write after a handoff has accepted a message.

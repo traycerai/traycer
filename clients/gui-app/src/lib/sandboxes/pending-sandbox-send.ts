@@ -722,8 +722,8 @@ function notifyHandFailure(kind: PendingSandboxSendRequest["kind"]): void {
   }
 }
 
-// On the desktop a send main did not save stays the surface's: its stage
-// goes back, nothing is created, and the caller keeps the draft. A desktop
+// On the desktop and the website a send that was not saved stays the
+// surface's: its stage goes back, nothing is created, and the caller keeps the draft. A desktop
 // landing's composer says the message was not sent once its stage is back.
 function abandonHand(context: HandContext, notify: boolean): null {
   if (context.guarded) {
@@ -852,7 +852,8 @@ function publishHandedSend(context: HandContext): HandPublication | null {
   try {
     return publishHandedSendUnchecked(context);
   } catch (error) {
-    if (!context.guarded && !desktopUndeliveredSends()) throw error;
+    if (!context.guarded && !desktopUndeliveredSends() && !isWebApp())
+      throw error;
     return abandonHand(context, true);
   }
 }

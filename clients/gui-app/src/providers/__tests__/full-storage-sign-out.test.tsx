@@ -7,11 +7,15 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { setWebApp } from "@/lib/mobile-app";
-import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import {
+  pendingSend,
+  PICKED_SETTINGS,
+} from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { EpicSessionLifecycleBridge } from "@/providers/auth-lifecycle-bridge";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  handOverStagedSandbox,
   readStagedSandbox,
   useStagedSandboxStore,
   type StagedSandboxTarget,
@@ -26,7 +30,10 @@ import {
   signIn,
   USER,
 } from "@/stores/home/__tests__/full-storage.fixture";
-import { pendingSendSurfaceKey } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 
 const TARGET: StagedSandboxTarget = {
   kind: "new",
@@ -56,6 +63,7 @@ afterEach(() => {
   reset();
   useInitialChatHandoffStore.getState().resetForTests();
   useStagedSandboxStore.setState({ bySurface: {} });
+  usePendingSandboxSendStore.setState({ sends: {} });
   useAuthStore.setState({ namedRetirementAccountId: null });
   setWebApp(false);
 });
@@ -104,32 +112,38 @@ it("tells who sends a first message that it was not saved, and keeps none", () =
   expect(useInitialChatHandoffStore.getState().handoffs).toEqual({});
 });
 
-it("creates no sandbox for a message whose request could not be saved", () => {
-  const { stage, begin } = useStagedSandboxStore.getState();
-  const surface = pendingSendSurfaceKey("send-1");
-  stage("composer:1", TARGET);
-  const clientRequestId = begin("composer:1", false, 1, false);
-  expect(clientRequestId).not.toBeNull();
-  const source = readStagedSandbox("composer:1");
-  if (source === null) throw new Error("nothing is staged");
+it("finishes the clean-up beside a message that is still to be sent", () => {
+  usePendingSandboxSendStore
+    .getState()
+    .add(pendingSend({ id: "send-1", userId: USER }));
+  const name = persistKey(STORE_KEYS.pendingSandboxSend);
+  expect(window.localStorage.getItem(name)).not.toBeNull();
+  render(
+    <EpicSessionLifecycleBridge>
+      <div />
+    </EpicSessionLifecycleBridge>,
+  );
+  // As a start with a full storage leaves it.
+  window.localStorage.removeItem(name);
   fillStorage();
+  useStagedSandboxStore.getState().stage("composer:1", TARGET);
 
-  expect(() =>
-    handOverStagedSandbox({
-      fromSurfaceKey: "composer:1",
-      toSurfaceKey: surface,
-      userId: USER,
-      stage: source,
-      current: () => true,
-      patch: {
-        clientRequestId,
-        ownerId: null,
-        sendTaken: true,
-        openTerminal: false,
-      },
-      restoreCurrent: null,
-    }),
-  ).toThrow("could not be saved");
+  act(() => signIn("somebody-else"));
+
+  expect(readStagedSandbox("composer:1")).toBeNull();
+  expect(
+    window.localStorage.getItem(recordMapStorageKey(name, "send-1")),
+  ).toContain("send-1");
+});
+
+it("starts no create whose key could not be saved", () => {
+  const surface = pendingSendSurfaceKey("send-1");
+  const { stage, begin } = useStagedSandboxStore.getState();
+  fillStorage();
+  stage(surface, TARGET);
+  const staged = readStagedSandbox(surface);
 
   expect(begin(surface, true, 2, false)).toBeNull();
+
+  expect(readStagedSandbox(surface)).toBe(staged);
 });
