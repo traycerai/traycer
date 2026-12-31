@@ -40,6 +40,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { mountWriteGateFleet } from "@/lib/host/test-support/write-gate-fleet";
 import { useInlineRename } from "@/hooks/ui/use-inline-rename";
+import { useEpicLiveArtifactTitle } from "@/lib/epic-selectors";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
@@ -122,7 +123,10 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
   }),
 }));
 
-import { useRenameCanvasTab } from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
+import {
+  useRenameCanvasTab,
+  useRenameCanvasTabCommit,
+} from "@/components/epic-canvas/canvas/use-rename-canvas-tab";
 
 const EPIC_ID = "epic-1";
 const VIEW_TAB_ID = "tab-1";
@@ -595,6 +599,92 @@ describe("useRenameCanvasTab", () => {
       { chatId, title: "New chat name", hostId: HOST_ID },
     ]);
     expect(mocks.artifactCalls).toEqual([]);
+    unmount();
+  });
+
+  async function renameUntitledBot() {
+    const handle = newSession();
+    mocks.handle.current = handle;
+    const bot = {
+      ...chatRecord({ chatKind: "bot", title: "" }),
+      ownerEpoch: 0,
+      publicId: null,
+    };
+    handle.store.getState().applyChatRecords([bot], null);
+    await handle.flush();
+    const { result, unmount } = renderHook(() => ({
+      rename: useRenameCanvasTabCommit(EPIC_ID, VIEW_TAB_ID),
+      title: useEpicLiveArtifactTitle(bot.chatId),
+    }));
+    const { written } = await act(async () => {
+      const written = result.current.rename(chatTile(bot.chatId), "Fern", null);
+      await handle.flush();
+      return { written };
+    });
+    expect(mocks.pendingSettles).toHaveLength(1);
+    expect(result.current.title).toBe("Fern");
+
+    async function push(
+      revision: number,
+      title: string,
+      isTitleEditedByUser: boolean,
+    ) {
+      await act(async () => {
+        handle.store.getState().applyChatRecordDeltas([
+          {
+            kind: "upsert",
+            epicId: EPIC_ID,
+            record: { ...bot, revision, title, isTitleEditedByUser },
+          },
+        ]);
+        await handle.flush();
+      });
+    }
+
+    async function settle() {
+      await act(async () => {
+        mocks.pendingSettles[0]();
+        await written;
+        await handle.flush();
+      });
+    }
+
+    return { push, settle, result, unmount };
+  }
+
+  it.each(["before", "after"])(
+    "keeps the chosen bot name when the automatic title arrives %s the rename acknowledgement",
+    async (order) => {
+      const { push, settle, result, unmount } = await renameUntitledBot();
+      if (order === "after") await settle();
+      await push(2, "Greeting Request", false);
+      expect(result.current.title).toBe("Fern");
+      if (order === "before") {
+        await settle();
+        expect(result.current.title).toBe("Fern");
+      }
+      await push(3, "Fern", true);
+      expect(result.current.title).toBe("Fern");
+      unmount();
+    },
+  );
+
+  it("yields to a bot name chosen on another computer during a rename", async () => {
+    const { push, settle, result, unmount } = await renameUntitledBot();
+    await push(2, "Moss", true);
+    expect(result.current.title).toBe("Moss");
+    await settle();
+    expect(result.current.title).toBe("Moss");
+    unmount();
+  });
+
+  it("reveals the automatic title when the bot rename fails", async () => {
+    const { push, settle, result, unmount } = await renameUntitledBot();
+    await push(2, "Greeting Request", false);
+    expect(result.current.title).toBe("Fern");
+    mocks.settleAs = "error";
+    await settle();
+    expect(result.current.title).toBe("Greeting Request");
     unmount();
   });
 

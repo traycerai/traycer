@@ -1284,7 +1284,7 @@ function returnUnsentOpening(
   if (result === "refused") return true;
   stop.returned = true;
   if (stop.queueCancelled) stop.finish(false);
-  else live.adoptOpeningStop?.(stop);
+  else live.adoptOpeningStop(stop);
   releaseRestoredFollowUps(handoff, items);
   useInitialChatHandoffStore.getState().markFollowUpsSettled(
     handoff,

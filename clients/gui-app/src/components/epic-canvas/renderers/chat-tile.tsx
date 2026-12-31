@@ -6608,7 +6608,7 @@ function useChatTileSessionViewModel(
       !isCopy &&
       (handle.servingHostId ?? openingChat.hostId) === openingChat.hostId
     )
-      handle.store.getState().adoptOpeningStop?.(heldOpening);
+      handle.store.getState().adoptOpeningStop(heldOpening);
   }, [handle, heldOpening, isCopy, openingChat.hostId]);
   // A new task's first message stands for its chat until that is loaded.
   const openingText = opening === null ? props.openingText : null;
@@ -7763,7 +7763,7 @@ function useChatTileSessionViewModel(
     const target = readOpeningTarget();
     if (!target) return null;
     const stop = stopOpening(target);
-    handle.store.getState().adoptOpeningStop?.(stop);
+    handle.store.getState().adoptOpeningStop(stop);
     return stop.id;
   }, [handle, readOpeningTarget]);
   const stopInert = drawsOpening && (stopUnavailable || turnStatus === null);

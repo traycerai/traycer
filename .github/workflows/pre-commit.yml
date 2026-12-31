@@ -42,8 +42,7 @@ env:
 
 jobs:
   # The hygiene hooks read the whole tree on every run, so they need no history,
-  # no dependencies and no Nx. `workspace-checks` is skipped here because its
-  # checks are their own jobs below.
+  # no dependencies and no Nx. The local checks run in their own jobs below.
   static:
     permissions:
       contents: read
@@ -101,7 +100,7 @@ jobs:
       - name: Run pinned pre-commit hooks
         id: ci_acquisition_1
         env:
-          SKIP: workspace-checks,local-definition-ratchet
+          SKIP: workspace-checks,format-staged,local-definition-ratchet
         run: |
           pre-commit run --all-files --show-diff-on-failure
           echo "executed=true" >> "$GITHUB_OUTPUT"
@@ -180,7 +179,7 @@ jobs:
           bun run --cwd clients/desktop install-electron
           echo "executed=true" >> "$GITHUB_OUTPUT"
       - name: Check formatting
-        run: bun run format:check
+        run: scripts/pre_commit_workspace_checks.sh --format
       - name: Check that git calls name the shared output buffer
         run: >-
           bun x vitest run --config scripts/vitest.config.ts
