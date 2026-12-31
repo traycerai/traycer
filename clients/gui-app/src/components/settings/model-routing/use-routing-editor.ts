@@ -91,6 +91,8 @@ function openQueue(
 function openDraft(queue: RoutingSaveQueue): RoutingDraft {
   const state = queue.snapshot();
   const held = drafts.get(queue) ?? null;
+  if (state.status.kind === "unknown" && state.status.sent === state.accepted)
+    return draftFromPolicy(state.status.sent, held);
   if (held !== null && isOpen(state)) return held;
   // A save that failed with the page closed leaves its change in the draft.
   return draftFromPolicy(state.saved.policy, held);
@@ -100,7 +102,7 @@ function openDraft(queue: RoutingSaveQueue): RoutingDraft {
 function statusAfterRead(
   state: RoutingSaveQueueState,
   incoming: RoutingSaved,
-): RoutingSaveStatus {
+): RoutingSaveStatus | null {
   const { status } = state;
   if (
     status.kind === "saved" &&
@@ -109,12 +111,15 @@ function statusAfterRead(
   )
     return { kind: "idle" };
   if (status.kind !== "unknown") return status;
-  return samePolicy(incoming.policy, status.sent)
-    ? { kind: "saved" }
-    : {
-        kind: "failed",
-        message: "That change wasn't saved, so the saved settings are back.",
-      };
+  if (samePolicy(incoming.policy, status.sent)) return { kind: "saved" };
+  // The computer has no service revision. A stale copy cannot disprove
+  // an accepted write, however many times we see it.
+  if (state.accepted !== null && !samePolicy(incoming.policy, state.accepted))
+    return null;
+  return {
+    kind: "failed",
+    message: "That change wasn't saved, so the saved settings are back.",
+  };
 }
 
 export interface RoutingEditor {
@@ -196,12 +201,18 @@ export function useRoutingEditor(
     setHandled(state.status);
     if (state.status.kind === "failed")
       setDraft(draftFromPolicy(state.saved.policy, draft));
+    else if (
+      state.status.kind === "unknown" &&
+      state.status.sent === state.accepted
+    )
+      setDraft(draftFromPolicy(state.status.sent, draft));
   }
 
   const reread = store.reread;
   const takeRead = useCallback(
     (since: RoutingSaveQueueState, saved: RoutingSaved) => {
-      if (queue.adopt(since, saved, statusAfterRead(since, saved)))
+      const status = statusAfterRead(since, saved);
+      if (status !== null && queue.adopt(since, saved, status))
         show(draftFromPolicy(saved.policy, draftRef.current));
     },
     [queue, show],
@@ -212,8 +223,13 @@ export function useRoutingEditor(
     const saved = await reread();
     if (saved !== null) takeRead(since, saved);
   }, [queue, reread, takeRead]);
+  // Retry itself counts as the read-back. A stale answer must not start a loop.
+  const checked = useRef<RoutingSaveStatus | null>(null);
   useEffect(() => {
-    if (readable && state.status.kind === "unknown") void reconcile();
+    if (state.status.kind !== "unknown" || checked.current === state.status)
+      return;
+    checked.current = state.status;
+    if (readable) void reconcile();
   }, [readable, reconcile, state.status]);
 
   const incoming = store.read.kind === "ready" ? store.read.saved : null;
@@ -241,7 +257,14 @@ export function useRoutingEditor(
       if (state.saved.revision === null) queue.rememberForRefusal(incoming);
       return;
     }
-    if (!recovered && !isNewer(incoming, state.saved)) return;
+    if (state.status.kind === "unknown" && recovered)
+      checked.current = state.status;
+    if (
+      !recovered &&
+      state.accepted === null &&
+      !isNewer(incoming, state.saved)
+    )
+      return;
     takeRead(state, incoming);
   }, [incoming, queue, readAt, state, takeRead]);
 

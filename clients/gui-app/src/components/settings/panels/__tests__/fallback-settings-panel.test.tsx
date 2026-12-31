@@ -173,6 +173,34 @@ function mount(): QueryClient {
 const master = () => screen.getByRole("switch", { name: "Model routing" });
 let viewerNumber = 0;
 
+async function queueUnrelatedEditAndSettle(): Promise<void> {
+  expect(
+    screen.queryByText(
+      "That change wasn't saved, so the saved settings are back.",
+    ),
+  ).toBeNull();
+  expect(screen.getByText("Check saved settings")).toBeTruthy();
+  expect(master().getAttribute("aria-checked")).toBe("false");
+  computer.forwardedRead = null;
+  const held = Promise.withResolvers<{ readonly policy: FallbackPolicy }>();
+  computer.set.mockReturnValueOnce(held.promise);
+  await userEvent.click(screen.getByRole("tab", { name: "When to switch" }));
+  await userEvent.click(
+    screen.getByRole("switch", { name: "Wait for the limit to reset" }),
+  );
+  await waitFor(() => expect(computer.set).toHaveBeenCalledOnce());
+  const latest = computer.set.mock.calls[0][0].policy;
+  expect(latest.enabled).toBe(false);
+  expect(latest.ladder).not.toContain("wait");
+  await act(async () => {
+    held.resolve({ policy: latest });
+    await held.promise;
+  });
+  expect(await screen.findByText("Saved")).toBeTruthy();
+  expect(screen.queryByText("Check saved settings")).toBeNull();
+  expect(master().getAttribute("aria-checked")).toBe("false");
+}
+
 beforeEach(() => {
   viewer.id = `viewer-${String(++viewerNumber)}`;
   computer.forwardedRead = null;
@@ -303,10 +331,11 @@ describe("a computer's own model routing", () => {
     });
   });
 
-  it("keeps a forwarded save unsettled when Retry reads the unchanged policy", async () => {
+  it("keeps a warned service save pending through an unrelated edit until the computer catches up", async () => {
     const original = response({});
     computer.data = original;
     computer.forwardedRead = response({ storedPolicyUnreadable: true });
+    computer.refetch.mockResolvedValueOnce(original);
     mount();
 
     await userEvent.click(master());
@@ -314,14 +343,11 @@ describe("a computer's own model routing", () => {
     expect(screen.queryByText("Saved")).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
-
-    expect(
-      await screen.findByText(
-        "That change wasn't saved, so the saved settings are back.",
-      ),
-    ).toBeTruthy();
-    expect(master().getAttribute("aria-checked")).toBe("true");
+    expect(await screen.findByText("Check saved settings")).toBeTruthy();
+    expect(master().getAttribute("aria-checked")).toBe("false");
     expect(screen.queryByText("Saved")).toBeNull();
+
+    await queueUnrelatedEditAndSettle();
   });
 
   it("settles a lost write only after Retry reads the sent policy", async () => {
@@ -497,26 +523,20 @@ describe("a computer's own model routing", () => {
       expect(screen.queryByText("Saved")).toBeNull();
       expect(master().getAttribute("aria-checked")).toBe("false");
 
-      await act(async () => {
-        fresh.resolve(
-          confirmationKind === "pre-dispatch error"
-            ? response({ policy: sent })
-            : original,
-        );
-        await fresh.promise;
-      });
-
       if (confirmationKind === "pre-dispatch error") {
+        await act(async () => {
+          fresh.resolve(response({ policy: sent }));
+          await fresh.promise;
+        });
         expect(await screen.findByText("Saved")).toBeTruthy();
         expect(master().getAttribute("aria-checked")).toBe("false");
       } else {
-        expect(
-          await screen.findByText(
-            "That change wasn't saved, so the saved settings are back.",
-          ),
-        ).toBeTruthy();
-        expect(master().getAttribute("aria-checked")).toBe("true");
-        expect(screen.queryByText("Saved")).toBeNull();
+        await act(async () => {
+          fresh.resolve(original);
+          await fresh.promise;
+        });
+        expect(await screen.findByText("Check saved settings")).toBeTruthy();
+        await queueUnrelatedEditAndSettle();
       }
     },
   );

@@ -292,8 +292,7 @@ function computerSaveFailure(
 ): RoutingWriteResult {
   if (!(error instanceof HostRpcError))
     return { kind: "failed", message: SAVE_FAILED };
-  if (error instanceof UnconfirmedRoutingSave)
-    return { kind: "unknown", message: error.message, sent };
+  if (error instanceof UnconfirmedRoutingSave) return { kind: "accepted" };
   if (error instanceof HostRequestAbortedError || mayHaveReachedHost(error))
     return {
       kind: "unknown",
