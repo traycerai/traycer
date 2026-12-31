@@ -1,4 +1,3 @@
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -667,42 +666,32 @@ describe("<WorktreeScriptsDialog />", () => {
       screen.getByRole("button", { name: "Close" }).hasAttribute("disabled"),
     ).toBe(false);
     enableCustomPrefixAndType("topic");
+    expect(screen.getByDisplayValue("topic")).toBe(
+      screen.getByLabelText("Prefix"),
+    );
     answerListing(initialWorktreeScripts);
     rerender();
     expect(setupDefaultField().value).toBe("make setup");
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it.each(["unlisted", "E_HOST_UNSUPPORTED", "DOWNGRADE_UNSUPPORTED"] as const)(
-    "keeps the checkout fallback for a worktree listing (%s)",
-    (state) => {
-      mocks.listAllForHost.mockReturnValue(
-        state === "unlisted"
-          ? { data: { worktrees: [] }, isSuccess: true, error: null }
-          : {
-              data: undefined,
-              isSuccess: false,
-              error: new HostRpcError({
-                code: state,
-                message: "unavailable",
-                method: "worktree.listAllForHost",
-                requestId: "read",
-                fatalDetails: null,
-              }),
-            },
-      );
-      renderDialog(
-        IN_EPIC_CONTEXT,
-        summaryWith({
-          setup: osScript("primary"),
-          teardown: osScript(""),
-          updatedAt: 0,
-        }),
-      );
-      expect(setupDefaultField().value).toBe("primary");
-      expect(screen.queryByRole("alert")).toBeNull();
-    },
-  );
+  it("uses the checkout scripts for a worktree missing from a successful listing", () => {
+    mocks.listAllForHost.mockReturnValue({
+      data: { worktrees: [] },
+      isSuccess: true,
+      error: null,
+    });
+    renderDialog(
+      IN_EPIC_CONTEXT,
+      summaryWith({
+        setup: osScript("primary"),
+        teardown: osScript(""),
+        updatedAt: 0,
+      }),
+    );
+    expect(setupDefaultField().value).toBe("primary");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
 
   it("opens with cached source scripts after a failed refresh", () => {
     useWorktreeIntentStagingStore

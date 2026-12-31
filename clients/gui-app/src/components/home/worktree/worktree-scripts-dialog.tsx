@@ -11,7 +11,6 @@ import type {
 } from "@traycer/protocol/host/worktree-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import {
   useWorktreeHostListingForClient,
@@ -629,15 +628,8 @@ function worktreeSeedState(
   resolved: ResolvedScriptsTarget,
   { dataUpdatedAt, error }: WorktreeHostListing,
 ) {
-  // A failed refresh still has the previous answer. Older hosts without
-  // the listing use the checkout's scripts as before.
-  if (
-    resolved.kind !== "existing-worktree" ||
-    dataUpdatedAt > 0 ||
-    (error instanceof HostRpcError &&
-      (error.code === "E_HOST_UNSUPPORTED" ||
-        error.code === "DOWNGRADE_UNSUPPORTED"))
-  ) {
+  // A failed refresh still has the previous answer.
+  if (resolved.kind !== "existing-worktree" || dataUpdatedAt > 0) {
     return { pending: false, errorNote: null };
   }
   return {
