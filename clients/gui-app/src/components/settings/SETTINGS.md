@@ -1050,10 +1050,9 @@ Account; the rest is the app itself.
   Diagnostics.
 - **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
   account on mobile. Read through the window's own host, never
-  through the picker. The list is headed **Signed-in sessions**, with "Browser,
-  desktop, CLI, extension, host, and sandbox access for this account." A row's
+  through the picker. The list is headed **Signed-in sessions**. A row's
   heading is **This session** or **Session**. The client kind is an outline
-  badge (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**,
+  badge (**Web**, **Desktop**, **CLI**, **Retired IDE extension**, **Mobile app**,
   **Host**, **Sandbox**, or **Unknown client**), and a revoked row adds
   **Signed out**. The next line
   joins the display label, platform, **App** version and location with slashes,
