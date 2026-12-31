@@ -37,6 +37,8 @@ interface SortedFocusProbe {
   readonly setShowWorkers: (show: boolean) => void;
   /** The chat is active now, so it leads its siblings by Last updated. */
   readonly touch: (chatId: string) => void;
+  /** Its last activity, in the minutes that part one bot from the next. */
+  readonly setMinutesAgo: (chatId: string, minutes: number) => void;
   readonly rename: (chatId: string, title: string) => void;
 }
 
@@ -143,6 +145,8 @@ const probe: SortedFocusProbe = {
   setShowWorkers: (show) =>
     useTaskPanelStore.getState().setShowWorkers(TAB_ID, show),
   touch: (chatId) => change(chatId, { updatedAt: Date.now() }),
+  setMinutesAgo: (chatId, minutes) =>
+    change(chatId, { updatedAt: NOW - minutes * MINUTE }),
   rename: (chatId, title) => change(chatId, { title }),
 };
 
