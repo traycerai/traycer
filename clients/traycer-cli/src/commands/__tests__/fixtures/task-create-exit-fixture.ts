@@ -214,15 +214,20 @@ const server = Bun.serve({
       if (mode === "remote-row-confirmation-lock")
         console.error(`HOST_DIRECTORY_READ ${hostDirectoryReads}`);
       if (mode === "remote-row-confirmation-lock" && hostDirectoryReads === 2) {
+        // The CLI holds this lock only for short spans of its own, so the
+        // holder waits for one to end; the bound keeps a CLI that never
+        // releases it a failure.
         heldCredentialsLock.value = await acquireCredentialsLock({
           lockPath: credentialsLockPath,
           reason: "synthetic-process-test-holder",
-          waitMs: 0,
+          waitMs: 5_000,
           pollIntervalMs: 25,
           signal: null,
         });
         if (!heldCredentialsLock.value.acquired)
-          throw new Error("could not acquire synthetic credentials lock");
+          throw new Error(
+            "synthetic credentials lock was not free within 5000 ms",
+          );
         console.error("RELEASED_ROW_CONFIRMATION_401");
         return Response.json(
           { error: "synthetic expired directory token" },
