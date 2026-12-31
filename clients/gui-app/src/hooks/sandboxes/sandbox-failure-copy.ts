@@ -185,7 +185,11 @@ export interface SandboxFailureReader {
   readonly teamName: string | null;
 }
 
-/** Someone who cannot buy the credits is never told to add them. */
+/**
+ * Someone who cannot buy the credits is never told to add them. A refusal the
+ * server words itself (a spending limit, a seat waiting on payment) names no
+ * purchase, so its sentence stays.
+ */
 export function sandboxFailureMessageFor(
   failure: SandboxControlFailure,
   message: string,
@@ -200,6 +204,7 @@ export function sandboxFailureMessageFor(
   const teamCreditRefusal =
     failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT &&
     failure.creditSource === "team" &&
+    (failure.message === null || failure.message.length === 0) &&
     failure.reason !== "unverified" &&
     failure.reason !== "unsupported-subscription";
   return teamCreditRefusal ? TEAM_CREDITS_DONT_COVER_AN_HOUR : message;
