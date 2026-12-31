@@ -24,14 +24,16 @@ export const landingReturnSchema = z
     attempt: z
       .strictObject({
         revision: z.int().positive(),
-        digest: z.string().length(64),
+        digest: z.string().regex(/^[0-9a-f]{64}$/),
       })
       .optional(),
   })
   .refine(
     (row) =>
       (row.revision > 0 || row.attempt !== undefined) &&
-      (!row.attempt || row.attempt.revision > row.revision),
+      (!row.attempt ||
+        row.revision === 0 ||
+        row.attempt.revision === row.revision + 1),
   );
 export type LandingReturn = z.infer<typeof landingReturnSchema>;
 
