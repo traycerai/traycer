@@ -123,6 +123,7 @@ import {
   STATE_STREAM_VERSION_UNAVAILABLE,
   stateStreamNeedsSelection,
   type ParamsOf,
+  notifySubscribeWritten,
   type StreamParamsProvider,
 } from "./stream-codec";
 import type { StreamMethodSupport } from "../stream-session";
@@ -3131,6 +3132,7 @@ export class RemoteSession<
       streamId,
       method,
       paramsProvider,
+      onSubscribeWritten: paramsProvider.onSubscribeWritten,
       claimDeclaration: paramsProvider.claimDeclaration,
       declarationStillAuthorized: paramsProvider.declarationStillAuthorized,
       // Recomputed against the host manifest at (re)subscribe; a provisional
@@ -9764,6 +9766,11 @@ export class RemoteSession<
       this.handleLegLost(generation, "write-failed", "host-transport-plane");
       return;
     }
+    if (subscribeStreamId !== null)
+      notifySubscribeWritten(
+        this.subscriptions.get(subscribeStreamId)?.onSubscribeWritten,
+        "mux",
+      );
     provision?.done(true);
     reportWritten?.();
   }

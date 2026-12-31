@@ -72,7 +72,7 @@ it("requests only models and chat creation on Send to an existing computer", asy
 });
 
 it.each([null, "awake", "resuming"] as const)(
-  "limits draft speculation to a cloud wait (%s)",
+  "never requests a speculative connection or task status from the tile (%s)",
   async (state) => {
     const demand = vi.spyOn(interest, "useSendInterest");
     const task = vi.spyOn(status, "usePendingTaskStatus");
@@ -109,13 +109,12 @@ it.each([null, "awake", "resuming"] as const)(
     });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await untilClockless(() => started);
-    if (state === "resuming")
-      await untilClockless(() => demand.mock.calls.length > 0);
-    expect
-      .soft(demand.mock.calls.some(([input]) => input.hostId === HOST))
-      .toBe(state === "resuming");
+    await vi.dynamicImportSettled();
+    expect(demand.mock.calls.some(([input]) => input.hostId === HOST)).toBe(
+      false,
+    );
     expect(task.mock.calls.some(([input]) => input.hostId === HOST)).toBe(
-      state === "resuming",
+      false,
     );
   },
 );

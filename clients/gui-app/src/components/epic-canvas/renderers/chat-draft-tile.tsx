@@ -1,5 +1,3 @@
-import { usePendingTaskStatus } from "@/hooks/host/use-pending-task-status";
-import { useSendInterest } from "@/hooks/host/use-send-interest";
 import { stillReadyAfterCapture } from "@/stores/composer/composer-toolbar-store";
 import { sessionObjectUrl } from "@/lib/composer/landing-image-store";
 import { toast } from "sonner";
@@ -104,14 +102,6 @@ import {
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
-import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
-import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import {
-  useConfirmedSandboxEnd,
-  useListedSandboxStatesStore,
-  blocksDraftConnection,
-} from "@/stores/sandboxes/listed-sandbox-states-store";
-import { isSandboxWaitingToStart } from "@/lib/sandboxes/sandbox-host-away";
 import { readHostOwner } from "@/lib/host/host-owner";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { readFileBytes } from "@/lib/composer/file-attachment-upload";
@@ -2303,51 +2293,6 @@ function canSendFromBox(
   return sent ? !held && contentIsSubmittable(content) : canSendOpening;
 }
 
-function draftSendInterest(
-  draft: ChatDraft,
-  hostId: string,
-  sendingTo: string | null,
-) {
-  return sendingTo === hostId ? (
-    <DraftSendInterest draft={draft} hostId={hostId} />
-  ) : null;
-}
-
-function DraftSendInterest({
-  draft,
-  hostId,
-}: {
-  readonly draft: ChatDraft;
-  readonly hostId: string;
-}) {
-  const { userId, epicId } = draft;
-  const entry = useHostDirectoryEntry(hostId);
-  const sandbox =
-    entry && isRemoteHostDirectoryEntry(entry) ? entry.sandbox : null;
-  const ended = useConfirmedSandboxEnd(hostId);
-  const blocked = useListedSandboxStatesStore((state) =>
-    state.blockedDraftConnections.has(hostId),
-  );
-  const destination =
-    ended || blocked || (sandbox && blocksDraftConnection(sandbox))
-      ? null
-      : hostId;
-  useSendInterest({
-    hostId: destination,
-    userId,
-    sendId: draft.id,
-    observation: "eligible",
-  });
-  usePendingTaskStatus({
-    epicId,
-    userId,
-    hostId: destination,
-    waiting: draft.files.length > 0 && draft.submission === null,
-    admission: null,
-  });
-  return null;
-}
-
 /**
  * What says how the draft's sandbox is doing. The computer picker names its
  * state, so the line under the box stays away while there is nothing to add:
@@ -2432,7 +2377,6 @@ function DraftEditor(props: {
   const steerFollowUps = useDraftSteering(sentTo, draft.chatId);
   const slot = useWriteSlot<"send">();
   const pending = slot.holder !== null;
-  const [sendingTo, setSendingTo] = useState<string | null>(null);
   useFollowNewBotHost({
     draft,
     content: local.content,
@@ -2678,17 +2622,6 @@ function DraftEditor(props: {
       !writePressEnded(press) &&
       hostClient?.getActiveHostId() === targetHostId &&
       sendsAsQueueOwner(hostClient, userId);
-    let following = false;
-    const followDestination = (hostId: string) => {
-      if (
-        hostId !== activeHostId ||
-        !isSandboxWaitingToStart(hostId) ||
-        !currentTarget(hostId)
-      )
-        return;
-      following = true;
-      setSendingTo(hostId);
-    };
     let preparing: ChatDraft | null = null;
     const submitDraft = async () => {
       await saving;
@@ -2749,8 +2682,6 @@ function DraftEditor(props: {
         current.content,
         pickerStore.getState().knownSlashCommands,
       );
-      // The saved attempt, workspace and any team attachment have passed validation.
-      followDestination(submitHostId);
       const files = suppliedOrTold(
         await supplyMessageFiles(
           draftFilesToSupply({ current, written, hostClient, epicId, press }),
@@ -2871,7 +2802,6 @@ function DraftEditor(props: {
     })
       .catch(sendFailed)
       .finally(() => {
-        if (following) setSendingTo(null);
         started?.close();
         if (held && preparing === null) settleSentDraft(draft, saveFailed);
         else returnSentText(draft.id);
@@ -3070,7 +3000,6 @@ function DraftEditor(props: {
     <DraftBoxScope hostId={activeHostId} newBot={rule !== null}>
       {frame}
       {sentDraftAdoption(draft, paste.isIngestingImages, sendingFollowUps)}
-      {draftSendInterest(draft, activeHostId, sendingTo)}
     </DraftBoxScope>
   );
 }

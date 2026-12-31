@@ -255,12 +255,9 @@ export async function waitForTaskHost(
       );
       if (row?.status.connectivity === "connectable") return row;
     } catch (error) {
-      if (
-        !(
-          error instanceof CliError &&
-          error.code === CLI_ERROR_CODES.AUTH_NETWORK
-        )
-      )
+      if (!(
+        error instanceof CliError && error.code === CLI_ERROR_CODES.AUTH_NETWORK
+      ))
         throw error;
     }
     await delay(HOST_POLL_MS);

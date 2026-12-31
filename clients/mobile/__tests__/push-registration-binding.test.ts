@@ -2793,15 +2793,17 @@ describe("MobilePushRegistration native registration consumer", () => {
     const cachedBeforeEdit = window.localStorage.getItem(cacheKey);
     const originalSetItem = window.Storage.prototype.setItem;
     let cacheWriteRejected = false;
-    vi.spyOn(window.Storage.prototype, "setItem").mockImplementation(
-      function (this: Storage, key, value) {
-        if (key === cacheKey) {
-          cacheWriteRejected = true;
-          throw new Error("cache write failed");
-        }
-        originalSetItem.call(this, key, value);
-      },
-    );
+    vi.spyOn(window.Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key === cacheKey) {
+        cacheWriteRejected = true;
+        throw new Error("cache write failed");
+      }
+      originalSetItem.call(this, key, value);
+    });
 
     await expect(
       input.push.setMutedSeverities("user-a", ["done"]),

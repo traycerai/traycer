@@ -549,11 +549,10 @@ describe("config write commands use the running host", () => {
       args: ["--host"],
       synthesised: false,
     };
-    h.callHostRpcAtResolvedEndpoint.mockImplementation(
-      async (method: string) =>
-        method === "config.shell.get"
-          ? hostShell
-          : { entries: [{ key: "HOST_ONLY", value: "host-value" }] },
+    h.callHostRpcAtResolvedEndpoint.mockImplementation(async (method: string) =>
+      method === "config.shell.get"
+        ? hostShell
+        : { entries: [{ key: "HOST_ONLY", value: "host-value" }] },
     );
 
     const shell = await configShellGetCommand(makeCtx());

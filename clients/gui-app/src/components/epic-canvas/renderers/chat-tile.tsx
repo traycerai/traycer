@@ -1,4 +1,9 @@
 import {
+  localAttachmentEligible,
+  primaryHistory,
+  useLocalChatAttachmentLog,
+} from "./use-local-chat-attachment-log";
+import {
   ChatComputerMoving,
   useTaskOutcome,
   TaskCanvasBlocked,
@@ -208,6 +213,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useReducer,
@@ -438,6 +444,7 @@ import {
 } from "@/hooks/composer/use-workspace-mention-roots";
 import {
   type CopyOwnerRead,
+  legacyOwnerBaseline,
   useChatTileSessionBinding,
   useOwnerStreamVerdict,
   useRecordTileSession,
@@ -1369,6 +1376,8 @@ function useReturningChatOwner(
   const holdRelay = deferRelay || (fallback && local !== null);
   return {
     keepOwner,
+    viewer,
+    servingKey,
     route,
     // The same team's local row can still look remote when the deadline
     // expires. Let the pool start, but keep the shown editor through the swap.
@@ -1459,8 +1468,13 @@ function useChatTileTranscript(
     sessionOwnerUserId,
   } = useChatTileOwnerScope(node, servingKey);
   const [previous, setPrevious] = useState<ChatSessionStoreHandle | null>(null);
-  const { keepOwner, route, canAcquire, keepShown, deferRelay } =
-    useReturningChatOwner(servingKey, previous, ownerPoolState, tile.parked);
+  const returning = useReturningChatOwner(
+    servingKey,
+    previous,
+    ownerPoolState,
+    tile.parked,
+  );
+  const { keepOwner, route, canAcquire, keepShown, deferRelay } = returning;
   const routedPoolState = useRoutingHeldWhileComposing(route, tile.composing);
   const { epicId } = servingKey;
   const enabled = useChatAcquisitionEnabled(
@@ -1469,8 +1483,13 @@ function useChatTileTranscript(
     tile.parked,
     routedPoolState,
   );
+  const ownerProbeReady = mayProbeOwner(deferRelay, ownerPoolState);
   const {
     binding: next,
+    ownerVerdict,
+    ownerEnabled,
+    ownerSessionAllowed,
+    ownerScope,
     ownerHandle,
     servingHostId,
     retryAcquisition,
@@ -1486,7 +1505,7 @@ function useChatTileTranscript(
     ownerPoolState: routedPoolState,
     // A ready owner can seat its baseline while the visible reader is held
     // for composition. Only the display switch has to wait.
-    ownerProbeReady: mayProbeOwner(deferRelay, ownerPoolState),
+    ownerProbeReady,
     holdOwnerReturn: tile.composing,
     recordedOnceShown: true,
   });
@@ -1508,8 +1527,63 @@ function useChatTileTranscript(
   const handle = shown.binding?.handle ?? null;
   if (handle !== previous) setPrevious(handle);
   const address = shown.binding?.address ?? null;
+  function attachmentInput() {
+    const attachment = localAttachmentEligible(
+      returning,
+      tile.parked,
+      hostRefuses || hostCannotOpen,
+      ownerPoolState === "dropped" || routedPoolState === "dropped",
+    );
+    if (!attachment) return null;
+    const baseline =
+      routedPoolState === "legacy"
+        ? legacyOwnerBaseline(ownerHandle, ownerRead)
+        : ownerVerdict === "snapshot";
+    if (baseline === true) return "baseline" as const;
+    function tileVerdict() {
+      if (!ownerHandle) return "unbound";
+      if (baseline === "unknown") return "unknown";
+      if (typeof ownerVerdict === "object" || ownerVerdict === "failed")
+        return "failed";
+      return "unproven";
+    }
+    return {
+      tileVerdict: tileVerdict(),
+      shown: shown.binding?.servingHostId,
+      routed: routedPoolState,
+      enabled: ownerEnabled,
+      sessionAllowed: ownerSessionAllowed,
+      scope: ownerScope,
+      ownerProbeReady,
+      ownerState: ownerPoolState,
+      deferRelay,
+    };
+  }
+  const attachment = attachmentInput();
+  const history = useLocalChatAttachmentLog(
+    returning,
+    routingOwnerUserId,
+    ownerHandle,
+    attachment,
+  );
+  // Keep only the primary write record when this committed owner is released.
+  const captureOwner = useEffectEvent(() => {
+    if (!attachment || !handle || ownerHandle !== handle) return;
+    return primaryHistory(history, returning, routingOwnerUserId, {
+      source: "shown-release",
+      session: handle,
+      bound: ownerHandle,
+    }).remember;
+  });
   // The selected live binding alone can adopt an open recovery attempt.
-  useLayoutEffect(() => handle?.retainLiveView?.(), [handle]);
+  useLayoutEffect(() => {
+    const release = handle?.retainLiveView?.();
+    const remember = captureOwner();
+    return () => {
+      remember?.();
+      release?.();
+    };
+  }, [handle]);
   useChatTileLiveSurface({
     epicId: servingKey.epicId,
     chatId,

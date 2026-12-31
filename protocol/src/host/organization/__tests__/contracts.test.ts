@@ -345,6 +345,11 @@ describe("organization contract registry minors", () => {
 
     const v13Request = organizationHistoryV13.requestSchema.parse(request);
     const v14Request = organizationHistoryV14.requestSchema.parse(request);
+    const latestWithOmitFacets = organizationHistoryV14.requestSchema.parse({
+      ...request,
+      omitFacets: "all",
+    });
+    expect(latestWithOmitFacets).not.toHaveProperty("omitFacets");
     expect(v13Request.filters).not.toHaveProperty("environmentIds");
     expect(v13Request.filters).not.toHaveProperty("taskKindsMatchSeparate");
     expect(v14Request.filters?.environmentIds).toEqual([

@@ -567,6 +567,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       )
         useHostCredentialStatusStore.getState().clear(local.hostId, null);
       if (snapshot !== null) {
+        this.localAvailability = snapshot.availability;
         const previous = processReleasedHosts.currentInstance(snapshot.hostId);
         processReleasedHosts.observeInstance(
           snapshot.hostId,
@@ -576,10 +577,12 @@ export class HostDirectoryService implements IHostDirectoryService {
           clearHostDoorStateOfKind(snapshot.hostId, "local-record-stalled");
           useHostCredentialStatusStore.getState().clear(snapshot.hostId, null);
         }
+      } else {
+        this.localAvailability = "missing";
       }
       // A shell with no local host has no local ENTRY either, whatever a
       // snapshot says: the directory answers for this launch's capability.
-      this.localEntry = this.hasLocalHost ? toLocalEntry(snapshot) : null;
+      this.recordLocalEntry(snapshot);
       if (
         this.hasLocalHost &&
         snapshot !== null &&
@@ -1007,6 +1010,56 @@ export class HostDirectoryService implements IHostDirectoryService {
       return this.poolEntry;
     }
     return this.currentSnapshot().byId.get(hostId) ?? null;
+  }
+
+  private observedPid: number | null = null;
+  private endpointSeq = 0;
+  private endpointAt: number | undefined;
+
+  private localAvailability:
+    | LocalHostSnapshot["availability"]
+    | "missing"
+    | "unknown" = "unknown";
+
+  private recordLocalEntry(snapshot: LocalHostSnapshot | null) {
+    const local = this.localEntry;
+    const next = this.hasLocalHost ? toLocalEntry(snapshot) : null;
+    const pid = next ? (snapshot?.pid ?? null) : null;
+    // Count observations before row equality can hide a PID-only change.
+    if (
+      this.endpointAt === undefined ||
+      local?.hostId !== next?.hostId ||
+      local?.websocketUrl !== next?.websocketUrl ||
+      this.observedPid !== pid
+    ) {
+      this.endpointSeq++;
+      this.endpointAt = Date.now();
+      this.observedPid = pid;
+    }
+    this.localEntry = next;
+  }
+
+  localChatFacts(hostId: string, now: number) {
+    const row = this.findById(hostId);
+    const twin = this.remoteEntries.find((entry) => entry.hostId === hostId);
+    return {
+      endpointSeq: this.endpointSeq || "unknown",
+      endpointAgeMs:
+        this.endpointAt === undefined
+          ? "unknown"
+          : Math.max(0, now - this.endpointAt),
+      row: !!row,
+      urlPresent: row?.kind === "local" && !!row.websocketUrl,
+      verdict: row?.transportDialability ?? "missing",
+      process: this.localAvailability,
+      booting: row?.kind === "local" && !row.websocketUrl,
+      twin:
+        twin && isRemoteHostDirectoryEntry(twin)
+          ? twin.remoteStatus.connectivity
+          : "missing",
+      discovered: this.hasConcludedDiscovery(),
+      discoveryFailed: this.hasFailedDiscovery(),
+    };
   }
 
   getLocalEntry(): LocalHostDirectoryEntry | null {

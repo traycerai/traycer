@@ -4089,11 +4089,10 @@ export class AuthService
       accountId === null
         ? this.tokenStore
             .delete(authnBaseUrl, expectedToken)
-            .then<AccountCredentialDeletion | { kind: "unscoped" }>(
-              (outcome) =>
-                outcome === "kept"
-                  ? { kind: "kept", credentials: null }
-                  : { kind: "unscoped" },
+            .then<AccountCredentialDeletion | { kind: "unscoped" }>((outcome) =>
+              outcome === "kept"
+                ? { kind: "kept", credentials: null }
+                : { kind: "unscoped" },
             )
         : this.tokenStore.deleteIfAccount(
             accountId,
