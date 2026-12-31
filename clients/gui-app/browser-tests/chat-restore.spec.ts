@@ -1099,13 +1099,15 @@ async function freezeBeforeLayout(page: Page) {
 test("a prewarmed interview keeps a line while the card replaces the message box", async ({
   page,
 }) => {
-  await freezeBeforeLayout(page);
+  await page.clock.install();
   await page.goto(
     fixture("chat-unlabelled-closed") + "?restore&sibling&long&interview",
   );
   await page.evaluate(() => document.fonts.ready);
-  await page.clock.runFor(160);
+  // The sibling's snapshot arrives on a timer after its session mounts.
   await expect(page.getByText("The previous conversation")).toBeVisible();
+  await page.waitForFunction(() => window.__restoreChat !== undefined);
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 5_000);
   await page.evaluate(() => window.__restoreChat?.arrive());
   await page.clock.runFor(400);
   await page
