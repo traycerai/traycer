@@ -776,6 +776,20 @@ export function browserSessionAcrossCoordinators(
   return null;
 }
 
+/** As {@link browserSessionAcrossCoordinators}, for the session holding `tabId`. */
+export function browserSessionOfTabAcrossCoordinators(
+  tabId: string,
+): BrowserSessionInfo | null {
+  for (const coordinator of browserSessionsCoordinators.values()) {
+    if (coordinator.scope.kind !== "epic") continue;
+    const session = coordinator.state.items.find((item) =>
+      item.tabs.some((tab) => tab.tabId === tabId),
+    );
+    if (session !== undefined) return session;
+  }
+  return null;
+}
+
 /**
  * Requests one snapshot preview over the named coordinator's stream. Rejects
  * when that coordinator is gone or its stream is not live.
