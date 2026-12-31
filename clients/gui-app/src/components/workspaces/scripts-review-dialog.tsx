@@ -54,10 +54,7 @@ export function ScriptsReviewDialog(props: {
    */
   readonly path: { readonly label: string; readonly value: string } | null;
   readonly scriptSeed: RepoScriptsSeed | null;
-  // `true` while the seed is still being fetched (e.g. reading a source branch's
-  // committed scripts). The fields are replaced by a spinner so the editor never
-  // flashes a stale seed before the real one resolves; the caller remounts (via
-  // `key`) with the resolved seed once it lands.
+  // Hide fields until the first seed without interrupting Branch naming.
   readonly seedPending: boolean;
   // While the seed is unavailable an error replaces the spinner. A resolved
   // seed can instead carry a warning above the editable fields.
@@ -94,9 +91,15 @@ export function ScriptsReviewDialog(props: {
   readonly onOpenChange: (open: boolean) => void;
 }): ReactNode {
   const seedFailed = props.seedPending && props.errorNote !== null;
+  const [waiting, setWaiting] = useState(props.seedPending);
   const [scripts, setScripts] = useState<RepoScriptsValue>(() =>
     repoScriptsValueFromScripts(props.scriptSeed),
   );
+  // Loading the scripts must not remount Branch naming.
+  if (waiting && !props.seedPending) {
+    setScripts(repoScriptsValueFromScripts(props.scriptSeed));
+    setWaiting(false);
+  }
   const { saveState, saveBusy, canSave, handleSave, handleOpenChange } =
     useScriptsReviewSave({
       scripts,
@@ -136,7 +139,7 @@ export function ScriptsReviewDialog(props: {
               </p>
             ) : null}
             <ScriptsErrorNote note={props.errorNote} testId={props.testId} />
-            {props.seedPending && !seedFailed ? (
+            {waiting && !seedFailed ? (
               <div
                 className="flex min-h-[8rem] items-center justify-center gap-2 text-muted-foreground"
                 data-testid={`${props.testId}-seed-loading`}
@@ -151,7 +154,7 @@ export function ScriptsReviewDialog(props: {
                 <span>Loading scripts…</span>
               </div>
             ) : null}
-            {props.seedPending ? null : (
+            {waiting ? null : (
               <RepoScriptsFields value={scripts} onChange={setScripts} />
             )}
             {props.inUseNote !== null ? (

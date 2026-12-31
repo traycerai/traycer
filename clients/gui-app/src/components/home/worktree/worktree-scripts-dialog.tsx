@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { TriangleAlert } from "lucide-react";
 import type {
   RepoBranchPrefixState,
@@ -12,10 +12,8 @@ import type {
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostRpcRegistry } from "@/lib/host";
 import { useHostQuery } from "@/hooks/host/use-host-query";
-import {
-  useWorktreeHostListingForClient,
-  type WorktreeHostListing,
-} from "@/hooks/worktree/use-worktree-host-listing";
+import { worktreeListByWorkspacePathsParams } from "@/hooks/worktree/use-worktree-list-by-workspace-paths-query";
+import { useWorktreeHostListingForClient } from "@/hooks/worktree/use-worktree-host-listing";
 import { useWorktreeSetRepoScriptsFor } from "@/hooks/worktree/use-worktree-set-repo-scripts-mutation";
 import { ScriptsReviewDialog } from "@/components/workspaces/scripts-review-dialog";
 import { type RepoScriptsSeed } from "@/components/workspaces/repo-scripts-form";
@@ -153,20 +151,7 @@ function WorktreeScriptsDialogBody(props: {
     bindingEntry,
   });
 
-  // An existing worktree prefills from ITS OWN env file - the same host-wide
-  // source Settings reads (shared query key, so this is a warm cache hit once
-  // the picker has fetched it, not a new round-trip).
-  const hostWorktrees = useWorktreeHostListingForClient(
-    context.hostClient,
-    resolved.kind === "existing-worktree",
-  );
-  const worktreeOwnScripts = useMemo<RepoScriptsSeed | null>(() => {
-    if (resolved.kind !== "existing-worktree") return null;
-    const match = hostWorktrees.worktrees.find(
-      (entry) => entry.worktreePath === resolved.worktreePath,
-    );
-    return match?.scripts ?? null;
-  }, [hostWorktrees.worktrees, resolved]);
+  const listing = useExistingScripts(context.hostClient, resolved, summary);
 
   // A new/checkout worktree forks from a SOURCE ref, so it inherits that ref's
   // committed `.traycer/environment.json` - NOT the primary checkout's on-disk
@@ -218,7 +203,6 @@ function WorktreeScriptsDialogBody(props: {
     effectiveStagedEntry !== null && effectiveStagedEntry.kind === "worktree"
       ? effectiveStagedEntry.scripts
       : null;
-  const listing = worktreeSeedState(resolved, hostWorktrees);
   const seedPending =
     listing.pending || (!branchReadSettled && stagedScripts === null);
 
@@ -245,7 +229,7 @@ function WorktreeScriptsDialogBody(props: {
     resolved,
     summary,
     stagedEntry: effectiveStagedEntry,
-    worktreeOwnScripts,
+    worktreeOwnScripts: listing.scripts,
     branchScripts,
     branchReadFailed,
   });
@@ -278,8 +262,6 @@ function WorktreeScriptsDialogBody(props: {
     resolved,
     workspacePath,
     sourceRef,
-    worktreeScriptsResolved: !listing.pending,
-    branchScriptsResolved: !seedPending,
   });
 
   return (
@@ -624,46 +606,115 @@ function sourceRefForStagedEntry(
     : stagedEntry.branch.name;
 }
 
-function worktreeSeedState(
-  resolved: ResolvedScriptsTarget,
-  { dataUpdatedAt, error }: WorktreeHostListing,
+// A refresh can briefly omit the row. Keep the first verified seed for
+// this editor only. The dialog body is keyed by host.
+function useFirstWorktreeScripts(
+  path: string | null,
+  scripts: RepoScriptsSeed | null | undefined,
 ) {
-  // A failed refresh still has the previous answer.
-  if (resolved.kind !== "existing-worktree" || dataUpdatedAt > 0) {
-    return { pending: false, errorNote: null };
-  }
+  const [held, setHeld] = useState<{
+    path: string;
+    scripts: RepoScriptsSeed | null;
+  } | null>(null);
+  if (held?.path === path) return held.scripts;
+  const seed =
+    path !== null && scripts !== undefined ? { path, scripts } : null;
+  if (seed !== held) setHeld(seed);
+  return seed?.scripts;
+}
+
+function useExistingScripts(
+  client: WorktreeScriptsContext["hostClient"],
+  resolved: ResolvedScriptsTarget,
+  summary: WorktreeWorkspaceSummaryV14,
+) {
+  const existingPath =
+    resolved.kind === "existing-worktree" ? resolved.worktreePath : null;
+  const hostWorktrees = useWorktreeHostListingForClient(
+    client,
+    existingPath !== null,
+  );
+  // Save writes both commands. Keep an empty checkout distinct from one
+  // whose scripts we have never seen.
+  const managed =
+    existingPath === null
+      ? undefined
+      : hostWorktrees.worktrees.find(
+          (entry) => entry.worktreePath === existingPath,
+        );
+  // Staged and already bound external checkouts can both be absent from
+  // the inventory. Only query a non-main Git row of this source.
+  const pickedPath =
+    managed === undefined &&
+    hostWorktrees.dataUpdatedAt > 0 &&
+    existingPath !== null &&
+    summary.isGitRepo &&
+    summary.worktrees.some(
+      (row) => !row.isMain && row.worktreePath === existingPath,
+    )
+      ? existingPath
+      : null;
+  const picked = usePickedScripts(client, pickedPath, hostWorktrees.isSuccess);
+  const own = managed ?? picked.row;
+  const loading = hostWorktrees.isPending || picked.loading;
+  const scripts = useFirstWorktreeScripts(existingPath, own?.scripts);
+  const pending = existingPath !== null && scripts === undefined;
   return {
-    pending: true,
-    errorNote: error === null ? null : "Couldn't load this worktree's scripts.",
+    scripts: scripts ?? null,
+    pending,
+    errorNote:
+      pending && !loading ? "Couldn't load this worktree's scripts." : null,
   };
 }
 
-/**
- * Remount when a cold seed arrives. A staged override is already editable,
- * so the branch read must leave those edits in place.
- */
+function usePickedScripts(
+  client: WorktreeScriptsContext["hostClient"],
+  pickedPath: string | null,
+  listed: boolean,
+) {
+  const enabled = pickedPath !== null && listed;
+  const picked = useHostQuery({
+    cacheKeyIdentity: [useId()],
+    client,
+    method: "worktree.listByWorkspacePaths",
+    params: {
+      ...worktreeListByWorkspacePathsParams(
+        pickedPath === null ? [] : [pickedPath],
+      ),
+      forceRefresh: true,
+    },
+    options: { enabled, gcTime: 0, retry: false },
+  });
+  // workspacePath echoes the request. isMain identifies the Git top level
+  // from which the host actually read these scripts.
+  const checkout = picked.data?.workspaces[0];
+  const root =
+    pickedPath !== null &&
+    checkout?.workspacePath === pickedPath &&
+    checkout.isGitRepo &&
+    checkout.resolvedAt !== null
+      ? checkout.worktrees.find((row) => row.isMain)?.worktreePath
+      : undefined;
+  return {
+    row: root === pickedPath ? checkout : undefined,
+    loading: enabled && picked.isPending,
+  };
+}
+
 function resolveSeedKey(input: {
   readonly resolved: ResolvedScriptsTarget;
   readonly workspacePath: string;
   readonly sourceRef: string | null;
-  readonly worktreeScriptsResolved: boolean;
-  readonly branchScriptsResolved: boolean;
 }): string {
-  const {
-    resolved,
-    workspacePath,
-    sourceRef,
-    worktreeScriptsResolved,
-    branchScriptsResolved,
-  } = input;
+  const { resolved, workspacePath, sourceRef } = input;
   if (resolved.kind === "existing-worktree") {
-    return `existing:${resolved.worktreePath}:${worktreeScriptsResolved ? "1" : "0"}`;
+    return `existing:${resolved.worktreePath}`;
   }
   if (
     resolved.kind === "new-branch-worktree" ||
     resolved.kind === "checkout-branch-worktree"
   ) {
-    return `${resolved.kind}:${workspacePath}:${sourceRef ?? ""}:${branchScriptsResolved ? "1" : "0"}`;
+    return `${resolved.kind}:${workspacePath}:${sourceRef ?? ""}`;
   }
   return `${resolved.kind}:${workspacePath}`;
 }
@@ -685,9 +736,7 @@ function resolveScriptSeed(input: {
     branchReadFailed,
   } = input;
   if (resolved.kind === "existing-worktree") {
-    // The worktree's own env, falling back to the repo's scripts if it isn't in
-    // the host worktrees list (e.g. an externally-created worktree).
-    return worktreeOwnScripts ?? summary.scripts;
+    return worktreeOwnScripts;
   }
   if (
     resolved.kind === "new-branch-worktree" ||
