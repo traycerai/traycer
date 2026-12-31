@@ -103,15 +103,20 @@ function formatAmount(credits: number, installedApp: boolean): string {
     : formatCredits(credits);
 }
 
-export function CreditsSettingsPanel(): ReactNode {
-  const visit = useSettingsScopeStore((state) => state.credits);
+function usePanelCredits() {
+  const destination = useSettingsScopeStore((state) => state.credits);
   const userId = useAuthStore(accountUserId);
-  const staged = visit?.userId === userId ? visit.payer : null;
+  const staged = destination?.userId === userId ? destination : null;
   const selected = useAccountContextStore((s) => s.accountContext);
-  const { roster, bundle, figure, refreshCredits, pending } = usePayerCredits(
-    staged ?? selected,
-    staged === null ? "selected" : "from-checklist",
+  return usePayerCredits(
+    staged?.payer ?? selected,
+    staged === null ? "selected" : "staged",
+    staged?.visit,
   );
+}
+
+export function CreditsSettingsPanel(): ReactNode {
+  const { roster, bundle, figure, refreshCredits, pending } = usePanelCredits();
   useRefreshCreditsOnTraycerTurn();
   const installedApp = isMobileApp();
   const personal = figure?.payer.type === "PERSONAL";

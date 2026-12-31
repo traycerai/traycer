@@ -1,5 +1,4 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { AuthenticatedUser } from "@traycer/protocol/auth";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,16 +7,19 @@ import {
   userWith,
 } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  CREDITS_INITIAL_SHAREABLE_TEAMS,
+  creditsAuth,
+  makeCreditsQueryClient,
+  useCreditsAuthFixture,
+} from "./credits-auth-fixture";
 
 // The read goes through the real query and the real auth-user hook; only the
 // service that fetches the user is faked.
-const auth = vi.hoisted(() => ({
-  fetchAuthenticatedUser: vi.fn<() => Promise<AuthenticatedUser | null>>(),
-}));
-
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
-  useAuthService: () => auth,
+  useAuthService: () => useCreditsAuthFixture(),
+  useHostBinding: () => ({ auth: useCreditsAuthFixture() }),
 }));
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => () => Promise.resolve(),
@@ -32,14 +34,16 @@ vi.mock("@/providers/use-runner-host", () => ({
 import { CreditsSettingsPanel } from "../credits-settings-panel";
 
 beforeEach(() => {
-  auth.fetchAuthenticatedUser.mockReset();
+  creditsAuth.fetchAuthenticatedUser.mockReset();
+  creditsAuth.listCreditOffers.mockReset();
+  creditsAuth.listCreditOffers.mockResolvedValue({ kind: "ok", offers: [] });
   useAuthStore.setState(useAuthStore.getInitialState(), true);
   useAuthStore
     .getState()
     .setSignedIn(
       { userId: "u1", userName: "Ada", email: "ada@example.com" },
       { userId: "u1", username: "ada" },
-      [],
+      CREDITS_INITIAL_SHAREABLE_TEAMS,
     );
 });
 
@@ -50,7 +54,7 @@ afterEach(() => {
 
 describe("CreditsSettingsPanel read failure", () => {
   it("reads the user again on Retry and shows the balance once it answers", async () => {
-    auth.fetchAuthenticatedUser
+    creditsAuth.fetchAuthenticatedUser
       .mockRejectedValueOnce(new Error("unavailable"))
       .mockResolvedValue(
         userWith(
@@ -65,11 +69,7 @@ describe("CreditsSettingsPanel read failure", () => {
         ),
       );
     render(
-      <QueryClientProvider
-        client={
-          new QueryClient({ defaultOptions: { queries: { retry: false } } })
-        }
-      >
+      <QueryClientProvider client={makeCreditsQueryClient()}>
         <CreditsSettingsPanel />
       </QueryClientProvider>,
     );
@@ -77,7 +77,7 @@ describe("CreditsSettingsPanel read failure", () => {
     expect(
       await screen.findByText(/Couldn't read your credits\./),
     ).toBeTruthy();
-    expect(auth.fetchAuthenticatedUser).toHaveBeenCalledTimes(1);
+    expect(creditsAuth.fetchAuthenticatedUser).toHaveBeenCalledTimes(1);
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
 
     await waitFor(() => {
@@ -85,6 +85,6 @@ describe("CreditsSettingsPanel read failure", () => {
         "Personal · $70.00 left",
       );
     });
-    expect(auth.fetchAuthenticatedUser).toHaveBeenCalledTimes(2);
+    expect(creditsAuth.fetchAuthenticatedUser).toHaveBeenCalledTimes(2);
   });
 });

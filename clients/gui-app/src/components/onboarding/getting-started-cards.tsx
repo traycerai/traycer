@@ -147,10 +147,10 @@ function openGettingStartedCard(
       })();
       return;
     case "credits": {
-      if (entry.creditsPayer === undefined) return;
+      if (entry.credits === undefined) return;
       const credits = {
         userId: accountUserId(useAuthStore.getState()),
-        payer: entry.creditsPayer,
+        ...entry.credits,
       };
       const api = getSystemTabModalApi();
       if (api === null) return;

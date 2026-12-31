@@ -53,6 +53,7 @@ import {
   setWindowWidth,
 } from "@/__tests__/window-width";
 import {
+  CREDITS_INITIAL_SHAREABLE_TEAMS,
   creditsAuth,
   makeCreditsQueryClient,
 } from "@/components/settings/panels/__tests__/credits-auth-fixture";
@@ -340,8 +341,6 @@ function userWithPersonalOffer(
   };
 }
 
-// The checklist reads Personal's environment through Query when no computer
-// serves, so the panel renders under a client of its own per case.
 const WINDOW_SURFACE = composerSurfaceKey("window-1");
 
 function stageSandbox(
@@ -349,21 +348,7 @@ function stageSandbox(
 ): void {
   const fullTarget: StagedSandboxTarget =
     target.kind === "new"
-      ? {
-          kind: "new",
-          configuration: target.configuration,
-          shape: {
-            os: "linux",
-            cpus: 2,
-            memoryMb: 4096,
-            diskMb: null,
-            region: "us-east",
-            idleMinutes: 30,
-            destroyAfterRestingMinutes: 10_080,
-          },
-          name: "",
-          wakeString: null,
-        }
+      ? newStage(target.configuration)
       : {
           kind: "existing",
           hostId: "host-1",
@@ -375,6 +360,28 @@ function stageSandbox(
   useStagedSandboxStore.getState().stage(WINDOW_SURFACE, fullTarget);
 }
 
+function newStage(
+  configuration: StagedSandboxTarget["configuration"],
+): StagedSandboxTarget {
+  return {
+    kind: "new",
+    configuration,
+    shape: {
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: null,
+      region: "us-east",
+      idleMinutes: 30,
+      destroyAfterRestingMinutes: 10_080,
+    },
+    name: "",
+    wakeString: null,
+  };
+}
+
+// The checklist reads Personal's environment through Query when no computer
+// serves, so each rendered panel case gets its own client.
 function renderPanel() {
   const queryClient = makeCreditsQueryClient();
   return render(
@@ -457,7 +464,7 @@ describe("GettingStartedSettingsPanel", () => {
       .setSignedIn(
         { userId: "u1", userName: "Ada", email: "ada@example.com" },
         { userId: "u1", username: "ada" },
-        [],
+        CREDITS_INITIAL_SHAREABLE_TEAMS,
       );
     useSettingsScopeStore.getState().reset();
     useSettingsSectionStore.setState({ section: "getting-started" });
@@ -616,7 +623,7 @@ describe("GettingStartedSettingsPanel", () => {
     expect(setSectionMock).toHaveBeenCalledWith("secrets");
 
     fireEvent.click(screen.getByTestId("getting-started-card-credits"));
-    expect(useSettingsScopeStore.getState().credits).toEqual({
+    expect(useSettingsScopeStore.getState().credits).toMatchObject({
       userId: "u1",
       payer: { type: "PERSONAL" },
     });
@@ -667,6 +674,22 @@ describe("GettingStartedSettingsPanel", () => {
     ).toBeTruthy();
   });
 
+  it("does not add a credits step for stages in another window or a named draft", () => {
+    useStagedSandboxStore
+      .getState()
+      .stage(composerSurfaceKey("window-2"), newStage({ kind: "personal" }));
+    useStagedSandboxStore
+      .getState()
+      .stage(
+        landingDraftOwnSurfaceKey("draft-1"),
+        newStage({ kind: "personal" }),
+      );
+    renderPanel();
+
+    expect(screen.getByRole("status").textContent).toBe("0 of 4 complete");
+    expect(screen.queryByTestId("getting-started-card-credits")).toBeNull();
+  });
+
   it.each(["new", "existing"] as const)(
     "completes the staged team credits step for %s",
     async (kind) => {
@@ -674,27 +697,15 @@ describe("GettingStartedSettingsPanel", () => {
         kind,
         configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
       });
-      const personalStage: StagedSandboxTarget = {
-        kind: "new",
-        configuration: { kind: "personal" },
-        shape: {
-          os: "linux",
-          cpus: 2,
-          memoryMb: 4096,
-          diskMb: null,
-          region: "us-east",
-          idleMinutes: 30,
-          destroyAfterRestingMinutes: 10_080,
-        },
-        name: "",
-        wakeString: null,
-      };
       useStagedSandboxStore
         .getState()
-        .stage(composerSurfaceKey("window-2"), personalStage);
+        .stage(composerSurfaceKey("window-2"), newStage({ kind: "personal" }));
       useStagedSandboxStore
         .getState()
-        .stage(landingDraftOwnSurfaceKey("draft-1"), personalStage);
+        .stage(
+          landingDraftOwnSurfaceKey("draft-1"),
+          newStage({ kind: "personal" }),
+        );
       mocks.user = { ...zeroUser(), teamSubscriptions: [teamSubscription(0)] };
       renderPanel();
 
@@ -798,6 +809,53 @@ describe("GettingStartedSettingsPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("acme · $0.00 left")).toBeTruthy();
     expect(creditsAuth.fetchAuthenticatedUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears a funded staged team step after a settled membership removal without focus", async () => {
+    stageSandbox({
+      kind: "new",
+      configuration: { kind: "team", teamId: "team-1", teamName: "acme" },
+    });
+    mocks.user = {
+      ...positiveUser(),
+      teamSubscriptions: [teamSubscription(0)],
+    };
+    creditsAuth.teamTransport.mockResolvedValue({
+      status: 200,
+      text: JSON.stringify({
+        organization: { id: "team-1" },
+        bundleSummary: { bundleRemaining: 1 },
+        isOrgAdmin: true,
+      }),
+    });
+    const { queryClient } = renderChecklistWithDestination();
+    expect(
+      await screen.findByRole("button", { name: "Add credits, Complete" }),
+    ).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe("1 of 5 complete");
+
+    mocks.user = positiveUser();
+    creditsAuth.fetchAuthenticatedUser.mockClear();
+    act(() => {
+      useAuthStore.setState({ shareableTeams: [] });
+    });
+    await waitFor(() =>
+      expect(creditsAuth.fetchAuthenticatedUser).toHaveBeenCalled(),
+    );
+    await waitFor(() => {
+      expect(queryClient.isFetching()).toBe(0);
+      expect(
+        screen.getByRole("button", { name: "Add credits, Not started" }),
+      ).toBeTruthy();
+      expect(screen.getByRole("status").textContent).toBe("0 of 5 complete");
+    });
+    expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByTestId("getting-started-card-credits"));
+    expect(await screen.findByTestId("credits-error")).toBeTruthy();
+    expect(screen.queryByText("Personal · $70.00 left")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+    expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(1);
   });
 
   it("shares a pending staged team read when Credits opens", async () => {
@@ -991,7 +1049,7 @@ describe("GettingStartedSettingsPanel", () => {
         .setSignedIn(
           { userId: "u1", userName: "Ada", email: "ada@example.com" },
           { userId: "u1", username: "ada" },
-          [],
+          CREDITS_INITIAL_SHAREABLE_TEAMS,
         );
       expect(useSettingsScopeStore.getState().credits).toBeNull();
 

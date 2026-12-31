@@ -1,81 +1,89 @@
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { createStore, useStore, type StoreApi } from "zustand";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
   queryOptions,
   useQuery,
   useQueryClient,
   type QueryClient,
-  type QueryKey,
-  type UseQueryResult,
 } from "@tanstack/react-query";
 import { readTeamCredits } from "@traycer-clients/shared/environment/team-bundle-balance";
 import { teamBundleBalanceMc } from "@/components/hosts/sandbox-create-model";
-import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
+import { useAuthUserWhen } from "@/hooks/auth/use-auth-user-query";
+import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
 import { authQueryKeys, sandboxQueryKeys } from "@/lib/query-keys";
 import { sandboxBalanceMc } from "@/lib/sandboxes/sandbox-balance";
+import type { AccountContext } from "@/stores/auth/account-context-store";
 import {
-  resolveAccountContext,
-  type AccountContext,
-} from "@/stores/auth/account-context-store";
-import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+  signedInUserId,
+  useAuthStore,
+  type AuthState,
+} from "@/stores/auth/auth-store";
 
-interface CreditsAccount {
+export interface CreditsFigure {
   readonly payer: AccountContext;
   readonly name: string;
-}
-
-export interface CreditsFigure extends CreditsAccount {
   readonly remainingMc: number;
   readonly canBuy: boolean;
 }
 
-type CreditsSource = "selected" | "checklist" | "from-checklist";
-
-/** A departed selection reverts to Personal. A staged team can never change payer. */
-function resolvePayer(
-  user: AuthenticatedUser | null,
-  requested: AccountContext | null,
-  staged: boolean,
-): CreditsAccount | null {
-  if (user === null || requested === null) return null;
-  const teams = user.teamSubscriptions;
-  const payer = staged
-    ? requested
-    : resolveAccountContext(
-        requested,
-        new Set(teams.map(({ team }) => team.id)),
-      );
-  if (payer.type === "PERSONAL") return { payer, name: "Personal" };
-  const team = teams.find(({ team }) => team.id === payer.teamId)?.team;
-  if (team === undefined || team.slug.trim().length === 0) return null;
-  return { payer, name: team.slug };
+interface Payer {
+  readonly auth: AuthService | null;
+  readonly userId: string | null;
+  readonly teamId: string | null;
+  readonly slug: string | null;
+  readonly staged: boolean;
 }
 
-function inFlight(client: QueryClient, queryKey: QueryKey) {
-  const query = client.getQueryCache().find({ queryKey, exact: true });
-  return query?.state.fetchStatus === "fetching" ? query.promise : undefined;
+interface Verification extends Payer {
+  readonly id: string;
 }
 
-/** One return can fire both events. Wait for pre-return work, then refresh
- * the active query by key so a checklist handoff keeps the same refresh. */
-function useRefreshOnReturn(
-  active: boolean,
-  key: QueryKey,
-  rosterKey: QueryKey | null,
-) {
-  const client = useQueryClient();
-  const refresh = useEffectEvent(async () => {
-    const payer = inFlight(client, key);
-    const roster = rosterKey === null ? undefined : inFlight(client, rosterKey);
-    if (payer !== undefined || roster !== undefined)
-      await Promise.allSettled([payer, roster]);
-    await client.refetchQueries(
-      { queryKey: key, exact: true, type: "active" },
-      { cancelRefetch: false },
-    );
-  });
+// Only the step and its destination (including promotion to a tab) share
+// a visit. No balances or roles live here. Those belong to Query.
+export type CreditsVisit = StoreApi<Verification>;
+
+function liveSlug(state: AuthState, teamId: string | null) {
+  return (
+    state.shareableTeams.find((team) => team.teamId === teamId)?.slug ?? null
+  );
+}
+
+function samePayer(a: Payer, b: Payer) {
+  return (
+    a.auth === b.auth &&
+    a.userId === b.userId &&
+    a.teamId === b.teamId &&
+    a.slug === b.slug &&
+    a.staged === b.staged
+  );
+}
+
+function restart(visit: CreditsVisit) {
+  visit.setState({ id: crypto.randomUUID() });
+}
+
+function useVisit(payer: Payer, handoff: CreditsVisit | undefined) {
+  const [local] = useState(() =>
+    createStore<Verification>(() => ({
+      ...payer,
+      id: crypto.randomUUID(),
+    })),
+  );
+  const visit = handoff ?? local;
+  const verification = useStore(visit);
+  const matches = samePayer(verification, payer);
+  // Do not subscribe to the previous selection's result, even for one render.
+  useLayoutEffect(() => {
+    if (!samePayer(visit.getState(), payer))
+      visit.setState({ ...payer, id: crypto.randomUUID() });
+  }, [visit, payer]);
+  return { visit, verification, matches };
+}
+
+function useRefreshOnReturn(visit: CreditsVisit, active: boolean) {
   useEffect(() => {
     if (!active) return;
     let returned = false;
@@ -89,7 +97,7 @@ function useRefreshOnReturn(
       }
       if (returned) return;
       returned = true;
-      void refresh();
+      restart(visit);
     }
     window.addEventListener("blur", leave);
     window.addEventListener("focus", resume);
@@ -99,131 +107,121 @@ function useRefreshOnReturn(
       window.removeEventListener("focus", resume);
       document.removeEventListener("visibilitychange", resume, true);
     };
-  }, [active]);
+  }, [active, visit]);
 }
 
-function useVerifiedPayer(
-  requested: AccountContext | null,
-  source: CreditsSource,
-  userId: string | null,
-  refreshUser: UseQueryResult<AuthenticatedUser | null>["refetch"],
-) {
-  const auth = useHostBinding()?.auth ?? null;
-  const active = requested !== null && userId !== null;
-  const teamId = requested?.type === "TEAM" ? requested.teamId : null;
-  const staged = source !== "selected";
-
-  // Always resolve the slug against a fresh roster before reading the team.
-  // A missing team can mean Personal only on a direct visit.
-  async function verify(): Promise<CreditsFigure | null> {
-    // A cancelled refetch otherwise resolves with the prior cached roster.
-    const result = await refreshUser({
-      cancelRefetch: false,
-      throwOnError: true,
-    }).catch(() => null);
-    const user = result?.data ?? null;
-    if (
-      user === null ||
-      user.user.id !== userId ||
-      signedInUserId(useAuthStore.getState()) !== userId
-    )
-      return null;
-    const account = resolvePayer(user, requested, staged);
-    if (account === null) return null;
-    if (account.payer.type === "PERSONAL") return personalFigure(account, user);
-    if (auth === null) return null;
-    try {
-      const summary = await readTeamCredits(auth.environmentCloud(), {
-        id: account.payer.teamId,
-        slug: account.name,
-      });
-      if (summary === null) return null;
-      return {
-        ...account,
-        remainingMc: teamBundleBalanceMc(summary.remaining),
-        canBuy: summary.isOrgAdmin,
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  // Getting started hands the entire verification to Credits, including
-  // an outstanding read or a failure. No automatic retries of the team GET.
-  const options = queryOptions({
-    queryKey: sandboxQueryKeys.payerCredits(auth, userId, teamId, staged),
-    meta: signInReadMeta(userId, null),
-    queryFn: verify,
-    enabled: active,
-    retry: false,
-    refetchOnReconnect: false,
-    refetchOnWindowFocus: false,
-    refetchOnMount: source !== "from-checklist",
-    staleTime: 0,
-  });
-  useRefreshOnReturn(
-    active,
-    options.queryKey,
-    auth === null ? null : authQueryKeys.user(auth),
+function matchesRoster(check: Verification, user: AuthenticatedUser) {
+  if (user.user.id !== check.userId) return false;
+  const team = user.teamSubscriptions.find(
+    (item) => item.team.id === check.teamId,
   );
-  return useQuery(options);
+  return (team?.team.slug ?? null) === check.slug;
 }
 
-function personalFigure(
-  account: CreditsAccount,
-  user: AuthenticatedUser,
-): CreditsFigure {
-  return { ...account, remainingMc: sandboxBalanceMc(user) ?? 0, canBuy: true };
+function personalFigure(user: AuthenticatedUser): CreditsFigure {
+  return {
+    payer: { type: "PERSONAL" },
+    name: "Personal",
+    remainingMc: sandboxBalanceMc(user) ?? 0,
+    canBuy: true,
+  };
 }
 
-// A claim or a finished turn can independently update the live user record.
-function currentFigure(
-  user: AuthenticatedUser | null,
-  requested: AccountContext | null,
-  staged: boolean,
-  verified: CreditsFigure | null,
-): CreditsFigure | null {
-  if (user === null || verified === null) return null;
-  const account = resolvePayer(user, requested, staged);
+async function verify(
+  client: QueryClient,
+  visit: CreditsVisit,
+  check: Verification,
+): Promise<CreditsFigure | null> {
+  const { auth, userId, teamId, slug, staged } = check;
+  if (auth === null || userId === null) return null;
+  // An ordinary fetch can join another caller's pre-payment read, even
+  // when the user query looks idle. Ask for a read after this visit began.
+  const result = await auth.revalidateCurrentContextAfterInvalidation();
+  const state = useAuthStore.getState();
   if (
-    account === null ||
-    verified.name !== account.name ||
-    verified.payer.type !== account.payer.type
+    result?.kind !== "valid" ||
+    visit.getState() !== check ||
+    signedInUserId(state) !== userId ||
+    liveSlug(state, teamId) !== slug ||
+    !matchesRoster(check, result.user)
   )
     return null;
-  return account.payer.type === "PERSONAL"
-    ? personalFigure(account, user)
-    : verified;
+
+  // Publish the exact verified response. Invalidating instead would start
+  // another request and lose the service's ordering guarantee.
+  client.setQueryData(authQueryKeys.user(auth), result.user);
+  if (teamId === null) return personalFigure(result.user);
+  if (slug === null) return staged ? null : personalFigure(result.user);
+  if (slug.trim().length === 0) return null;
+  const summary = await readTeamCredits(auth.environmentCloud(), {
+    id: teamId,
+    slug,
+  });
+  if (summary === null) return null;
+  return {
+    payer: { type: "TEAM", teamId },
+    name: slug,
+    remainingMc: teamBundleBalanceMc(summary.remaining),
+    canBuy: summary.isOrgAdmin,
+  };
 }
 
 export function usePayerCredits(
   requested: AccountContext | null,
-  source: CreditsSource,
+  source: "selected" | "staged",
+  handoff: CreditsVisit | undefined,
 ) {
-  const roster = useAuthUser();
+  const client = useQueryClient();
+  const auth = useHostBinding()?.auth ?? null;
   const userId = useAuthStore(signedInUserId);
-  const bundle = useVerifiedPayer(requested, source, userId, roster.refetch);
-  const active = requested !== null && userId !== null;
-  const pending = active && (bundle.isFetching || roster.isFetching);
-  const figure =
-    active &&
-    !pending &&
-    roster.isSuccess &&
-    bundle.isSuccess &&
-    roster.data?.user.id === userId
-      ? currentFigure(
-          roster.data,
-          requested,
-          source !== "selected",
-          bundle.data,
-        )
-      : null;
+  const teamId = requested?.type === "TEAM" ? requested.teamId : null;
+  const slug = useAuthStore((state) => liveSlug(state, teamId));
+  const staged = requested !== null && source === "staged";
+  const payer = useMemo(
+    () => ({ auth, userId, teamId, slug, staged }),
+    [auth, userId, teamId, slug, staged],
+  );
+  const { visit, verification, matches } = useVisit(payer, handoff);
+  const active = requested !== null && auth !== null && userId !== null;
+  useRefreshOnReturn(visit, active);
+  const read = () => verify(client, visit, verification).catch(() => null);
+  const options = queryOptions({
+    queryKey: sandboxQueryKeys.payerCredits(verification),
+    meta: signInReadMeta(userId, null),
+    queryFn: read,
+    enabled: active && matches,
+    retry: false,
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
+    refetchOnMount: false,
+    staleTime: Infinity,
+  });
+  const bundle = useQuery(options);
+  // Keep observing the shared user after verification. An incidental
+  // background refresh must not close the offer terms or reset focus.
+  const pending = active && (!matches || bundle.isFetching);
+  const verified = active && !pending ? (bundle.data ?? null) : null;
+  const roster = useAuthUserWhen(verified !== null);
+  const figure = currentFigure(
+    verification,
+    verified,
+    roster.isSuccess ? roster.data : null,
+  );
+
   async function refreshCredits() {
-    if (active) await bundle.refetch({ cancelRefetch: false });
-    // Offline Settings can ask the session to verify again. Only verification
-    // enables the payer query, so Retry here cannot read a team's billing.
+    if (active) restart(visit);
     else if (useAuthStore.getState().status === "unverified")
       await roster.refetch({ cancelRefetch: false });
   }
-  return { roster, bundle, figure, pending, refreshCredits };
+  return { roster, bundle, figure, pending, refreshCredits, visit };
+}
+
+function currentFigure(
+  check: Verification,
+  verified: CreditsFigure | null,
+  user: AuthenticatedUser | null,
+): CreditsFigure | null {
+  if (verified === null || user === null || !matchesRoster(check, user))
+    return null;
+  return verified.payer.type === "PERSONAL" ? personalFigure(user) : verified;
 }

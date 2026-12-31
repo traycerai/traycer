@@ -6,7 +6,10 @@ import {
   MonitorUp,
   SquarePen,
 } from "lucide-react";
-import { usePayerCredits } from "@/hooks/sandboxes/use-payer-credits";
+import {
+  usePayerCredits,
+  type CreditsVisit,
+} from "@/hooks/sandboxes/use-payer-credits";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { useCloudEpicTasksQuery } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useLiveSecretsQuery } from "@/hooks/environment/use-live-secrets-query";
@@ -94,7 +97,10 @@ export interface CardPresentation {
 }
 
 export interface GettingStartedEntry {
-  readonly creditsPayer?: AccountContext;
+  readonly credits?: {
+    readonly payer: AccountContext;
+    readonly visit: CreditsVisit;
+  };
   readonly card: GettingStartedCard;
   readonly presentation: CardPresentation;
 }
@@ -161,22 +167,28 @@ function cardPresentation(
   };
 }
 
+interface GettingStartedSnapshot extends GettingStartedFacts {
+  readonly creditsVisit: CreditsVisit;
+}
+
 /** One entry per visible card, everything a card prints already derived. */
 function gettingStartedEntries(
-  facts: GettingStartedFacts,
+  facts: GettingStartedSnapshot,
 ): readonly GettingStartedEntry[] {
   return gettingStartedVisibleCards(facts).map((card) => ({
     card,
     presentation: cardPresentation(card, facts),
-    creditsPayer:
-      card.id === "credits" ? (facts.creditsPayer ?? undefined) : undefined,
+    credits:
+      card.id === "credits" && facts.creditsPayer !== null
+        ? { payer: facts.creditsPayer, visit: facts.creditsVisit }
+        : undefined,
   }));
 }
 
 /**
  * Every fact the first steps are judged on.
  */
-export function useGettingStartedFacts(): GettingStartedFacts {
+export function useGettingStartedFacts(): GettingStartedSnapshot {
   const client = useOptionalHostClient();
   const providers = useProvidersListForClient(client, {
     enabled: client !== null,
@@ -217,7 +229,7 @@ export function useGettingStartedFacts(): GettingStartedFacts {
       configuration.kind === "team"
         ? { type: "TEAM", teamId: configuration.teamId }
         : { type: "PERSONAL" };
-  const { figure } = usePayerCredits(creditsPayer, "checklist");
+  const { figure, visit } = usePayerCredits(creditsPayer, "staged", undefined);
   // The move is about THIS computer, not the host this window happens to be
   // bound to: it is the computer whose settings the card offers to move, and
   // the one the sheet the card opens is for.
@@ -233,6 +245,7 @@ export function useGettingStartedFacts(): GettingStartedFacts {
       : secrets.data !== undefined && secrets.data.length > 0,
     hasSecondHost: countedHosts.length >= 2,
     creditsPayer,
+    creditsVisit: visit,
     creditsAboveZero: (figure?.remainingMc ?? 0) > 0,
     thisComputersMove,
   };

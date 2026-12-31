@@ -33,6 +33,7 @@ import { authQueryKeys } from "@/lib/query-keys";
 import { CREDITS_PAGE } from "../credits-settings.definitions";
 import {
   creditsAuth,
+  CREDITS_INITIAL_SHAREABLE_TEAMS,
   CreditsAuthFixture,
   makeCreditsQueryClient,
   selectCreditsAuthFixture,
@@ -41,7 +42,6 @@ import {
 
 const mocks = vi.hoisted(() => ({
   data: null as AuthenticatedUser | null,
-  refetch: vi.fn(() => Promise.resolve({})),
   openLink: vi.fn(() => Promise.resolve()),
   toastFromAuthError: vi.fn<(error: unknown, fallback: string) => void>(),
 }));
@@ -112,7 +112,7 @@ beforeEach(() => {
     .setSignedIn(
       { userId: "u1", userName: "Ada", email: "ada@example.com" },
       { userId: "u1", username: "ada" },
-      [],
+      CREDITS_INITIAL_SHAREABLE_TEAMS,
     );
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
 });
@@ -448,6 +448,80 @@ describe("CreditsSettingsPanel", () => {
     );
   });
 
+  it("rejects a previous user's team answer and a roster answer for the wrong signed-in user", async () => {
+    selectTeam();
+    const oldAdmin = Promise.withResolvers<{ status: number; text: string }>();
+    creditsAuth.teamTransport.mockImplementationOnce(() => oldAdmin.promise);
+    render(
+      <QueryClientProvider client={queryClient}>
+        <CreditsSettingsPanel />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(1),
+    );
+
+    creditsAuth.fetchAuthenticatedUser.mockResolvedValueOnce(mocks.data);
+    act(() => {
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "u2", userName: "Grace", email: "grace@example.com" },
+          { userId: "u2", username: "grace" },
+          CREDITS_INITIAL_SHAREABLE_TEAMS,
+        );
+    });
+    expect(await screen.findByTestId("credits-error")).toBeTruthy();
+    expect(screen.queryByText("acme · $18.25 left")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "View team billing" }),
+    ).toBeNull();
+
+    act(() => {
+      oldAdmin.resolve({
+        status: 200,
+        text: JSON.stringify({
+          organization: { id: "team-1" },
+          bundleSummary: { bundleRemaining: 90 },
+          isOrgAdmin: true,
+        }),
+      });
+    });
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+    expect(screen.getByTestId("credits-error")).toBeTruthy();
+    expect(screen.queryByText("acme · $90.00 left")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+    const returningUser = userWith(
+      userSubscription({
+        totalPlanCredits: 0,
+        consumedFromPlan: 0,
+        bonusCredits: 0,
+        consumedFromBonus: 0,
+        bundleRemaining: 0,
+      }),
+      [teamSubscription(0)],
+    );
+    creditsAuth.fetchAuthenticatedUser.mockResolvedValueOnce({
+      ...returningUser,
+      user: { ...returningUser.user, id: "u2" },
+    });
+    creditsAuth.teamTransport.mockResolvedValueOnce({
+      status: 200,
+      text: JSON.stringify({
+        organization: { id: "team-1" },
+        bundleSummary: { bundleRemaining: 40 },
+        isOrgAdmin: false,
+      }),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("acme · $40.00 left")).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "View team billing" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+  });
+
   it("uses a changed team slug for the next billing link and falls back after confirmed departure", async () => {
     const original = teamSubscription(0);
     const renamed = {
@@ -487,6 +561,12 @@ describe("CreditsSettingsPanel", () => {
     };
     fireEvent.click(screen.getByRole("button", { name: "Refresh credits" }));
     expect(await screen.findByText("renamed · $25.00 left")).toBeTruthy();
+    expect(creditsAuth.teamTransport).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "GET",
+        url: "https://traycer.test/api/organization/renamed",
+      }),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Add credits" }));
     expect(mocks.openLink).toHaveBeenCalledWith(
       "https://traycer.ai/team/renamed/billing",
@@ -600,6 +680,7 @@ describe("CreditsSettingsPanel", () => {
       screen.queryByRole("button", { name: "View team billing" }),
     ).toBeNull();
     expect(screen.queryByTestId("credits-offers")).toBeNull();
+    mocks.data = secondRoster;
     await act(async () => {
       nextRoster.resolve(secondRoster);
       await nextRoster.promise;
@@ -637,6 +718,159 @@ describe("CreditsSettingsPanel", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
     expect(screen.queryByTestId("credits-offers")).toBeNull();
+  });
+
+  it("does not reuse an outstanding admin answer when the same team is reopened on the same client", async () => {
+    selectTeam();
+    const oldAdmin = Promise.withResolvers<{ status: number; text: string }>();
+    const newMember = Promise.withResolvers<{ status: number; text: string }>();
+    creditsAuth.teamTransport.mockImplementationOnce(() => oldAdmin.promise);
+    const client = queryClient;
+    render(
+      <QueryClientProvider client={client}>
+        <CreditsSettingsPanel />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(1),
+    );
+    cleanup();
+
+    creditsAuth.teamTransport.mockImplementationOnce(() => newMember.promise);
+    render(
+      <QueryClientProvider client={client}>
+        <CreditsSettingsPanel />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(2),
+    );
+    act(() => {
+      oldAdmin.resolve({
+        status: 200,
+        text: JSON.stringify({
+          organization: { id: "team-1" },
+          bundleSummary: { bundleRemaining: 90 },
+          isOrgAdmin: true,
+        }),
+      });
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(1));
+    expect(screen.queryByText("acme · $90.00 left")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+
+    act(() => {
+      newMember.resolve({
+        status: 200,
+        text: JSON.stringify({
+          organization: { id: "team-1" },
+          bundleSummary: { bundleRemaining: 40 },
+          isOrgAdmin: false,
+        }),
+      });
+    });
+    expect(await screen.findByText("acme · $40.00 left")).toBeTruthy();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(
+      screen.getByRole("button", { name: "View team billing" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+  });
+
+  it("does not expose Personal while switching teams during the old roster read", async () => {
+    const alpha = teamSubscription(0);
+    const beta = {
+      ...teamSubscription(0),
+      teamID: "team-2",
+      team: { ...alpha.team, id: "team-2", slug: "beta" },
+    };
+    const oldRoster = Promise.withResolvers<AuthenticatedUser | null>();
+    const newRoster = Promise.withResolvers<AuthenticatedUser | null>();
+    const newTeam = Promise.withResolvers<{ status: number; text: string }>();
+    const firstUser = {
+      ...userWith(
+        userSubscription({
+          totalPlanCredits: 100,
+          consumedFromPlan: 10,
+          bonusCredits: 0,
+          consumedFromBonus: 0,
+          bundleRemaining: 0,
+        }),
+        [alpha],
+      ),
+      campaignCredits: [
+        {
+          campaignId: "personal-offer",
+          name: "Personal offer",
+          description: null,
+          grantCredits: 10,
+          remainingCredits: 10,
+          endsAt: new Date(Date.now() + 86_400_000).toISOString(),
+        },
+      ],
+    };
+    const secondUser = { ...firstUser, teamSubscriptions: [alpha, beta] };
+    mocks.data = secondUser;
+    useAccountContextStore.setState({
+      accountContext: { type: "TEAM", teamId: "team-1" },
+    });
+    creditsAuth.fetchAuthenticatedUser
+      .mockImplementationOnce(() => oldRoster.promise)
+      .mockImplementationOnce(() => newRoster.promise);
+    creditsAuth.teamTransport.mockImplementationOnce(() => newTeam.promise);
+    const client = makeCreditsQueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <CreditsSettingsPanel />
+      </QueryClientProvider>,
+    );
+    await waitFor(() =>
+      expect(creditsAuth.fetchAuthenticatedUser).toHaveBeenCalledTimes(1),
+    );
+
+    act(() => {
+      useAccountContextStore.setState({
+        accountContext: { type: "TEAM", teamId: "team-2" },
+      });
+    });
+    await waitFor(() =>
+      expect(creditsAuth.fetchAuthenticatedUser).toHaveBeenCalledTimes(2),
+    );
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+    expect(screen.queryByTestId("credits-offers")).toBeNull();
+
+    act(() => {
+      oldRoster.resolve(firstUser);
+    });
+    await waitFor(() => expect(client.isFetching()).toBe(1));
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+    expect(screen.queryByTestId("credits-offers")).toBeNull();
+    mocks.data = secondUser;
+    act(() => {
+      newRoster.resolve(secondUser);
+    });
+    await waitFor(() =>
+      expect(creditsAuth.teamTransport).toHaveBeenCalledTimes(1),
+    );
+    expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
+    expect(screen.queryByTestId("credits-offers")).toBeNull();
+
+    act(() => {
+      newTeam.resolve({
+        status: 200,
+        text: JSON.stringify({
+          organization: { id: "team-2" },
+          bundleSummary: { bundleRemaining: 25 },
+          isOrgAdmin: false,
+        }),
+      });
+    });
+    expect(await screen.findByText("beta · $25.00 left")).toBeTruthy();
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(screen.queryByText("Personal offer")).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "View team billing" }),
+    ).toBeTruthy();
   });
 
   it("ignores a late response from the previous connection", async () => {
@@ -868,7 +1102,7 @@ describe("CreditsSettingsPanel", () => {
         .setSignedIn(
           { userId: "u1", userName: "Ada", email: "ada@example.com" },
           { userId: "u1", username: "ada" },
-          [],
+          CREDITS_INITIAL_SHAREABLE_TEAMS,
         );
     });
     expect(await screen.findByText("acme · $18.25 left")).toBeTruthy();
@@ -1081,6 +1315,61 @@ describe("CreditsSettingsPanel credit offers", () => {
         "Separate from your total credits, and only for each offer's models. Unused credit expires when the offer ends.",
       ),
     ).toBeTruthy();
+  });
+
+  it("keeps open offer terms focused during a background user refresh", async () => {
+    const initial = userWithOffers([offer({})]);
+    mocks.data = initial;
+    const refreshed = {
+      ...userWith(
+        userSubscription({
+          totalPlanCredits: 100,
+          consumedFromPlan: 20,
+          bonusCredits: 0,
+          consumedFromBonus: 0,
+          bundleRemaining: 0,
+        }),
+        [],
+      ),
+      campaignCredits: initial.campaignCredits,
+    };
+    const pendingUser = Promise.withResolvers<AuthenticatedUser | null>();
+    await renderPanel();
+    const refreshButton = screen.getByRole("button", {
+      name: "Refresh credits",
+    });
+    const termsButton = screen.getByRole("button", {
+      name: "About credit offers",
+    });
+    termsButton.focus();
+    fireEvent.click(termsButton);
+    const terms =
+      "Separate from your total credits, and only for each offer's models. Unused credit expires when the offer ends.";
+    expect(screen.getByText(terms)).toBeTruthy();
+    const focusedElement = document.activeElement;
+    expect(focusedElement).not.toBe(document.body);
+
+    creditsAuth.fetchAuthenticatedUser.mockImplementationOnce(
+      () => pendingUser.promise,
+    );
+    act(() => {
+      void queryClient.invalidateQueries({
+        queryKey: authQueryKeys.user(creditsAuth),
+      });
+    });
+    await waitFor(() => {
+      expect(refreshButton).toHaveProperty("disabled", true);
+    });
+    expect(screen.getByText(terms)).toBeTruthy();
+    expect(document.activeElement).toBe(focusedElement);
+
+    act(() => {
+      pendingUser.resolve(refreshed);
+    });
+    expect(await screen.findByText("Personal · $80.00 left")).toBeTruthy();
+    expect(screen.getByText(terms)).toBeTruthy();
+    expect(document.activeElement).toBe(focusedElement);
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
   });
 });
 
