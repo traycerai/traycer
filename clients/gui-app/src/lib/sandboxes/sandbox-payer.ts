@@ -51,5 +51,10 @@ export function creditsOfAccount(
   const team = teams.find((entry) => entry.teamId === account.teamId);
   return team === undefined
     ? null
-    : { kind: "team", teamId: team.teamId, teamName: team.slug };
+    : {
+        kind: "team",
+        teamId: team.teamId,
+        teamName: team.slug,
+        paysForOwn: true,
+      };
 }

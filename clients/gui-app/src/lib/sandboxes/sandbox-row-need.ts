@@ -27,6 +27,7 @@ import {
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   TEAM_NO_LONGER_PAYS,
+  ownSandboxOutOfCreditsLine,
   sentenceCase,
   teamPossessive,
 } from "@/lib/sandboxes/sandbox-strings";
@@ -78,15 +79,23 @@ function payerLostSentence(summary: SandboxSummary, now: number): string {
 
 function frozenSentence(input: SandboxRowStatusInput): string {
   const { summary, now } = input;
-  const cause = `${creditsOf(input.credits)} ran out`;
-  // It can still be awake, or on its way to rest.
-  const [lead, subject] =
-    summary.state === "suspended"
-      ? [`${cause}, so this sandbox is suspended.`, "It"]
-      : [`${cause}.`, "This sandbox"];
+  const [lead, subject] = frozenLead(input);
   return summary.frozenAt === null
     ? lead
     : `${lead} ${subject} is removed ${sandboxRemovalDay(frozenDestroyAt(summary.frozenAt), now)} if it stays that way.`;
+}
+
+function frozenLead(
+  input: SandboxRowStatusInput,
+): readonly [lead: string, subject: string] {
+  const { credits, summary } = input;
+  if (credits?.kind === "team" && credits.paysForOwn)
+    return [ownSandboxOutOfCreditsLine(credits.teamName), "It"];
+  const cause = `${creditsOf(credits)} ran out`;
+  // It can still be awake, or on its way to rest.
+  return summary.state === "suspended"
+    ? [`${cause}, so this sandbox is suspended.`, "It"]
+    : [`${cause}.`, "This sandbox"];
 }
 
 function creditsOf(credits: SandboxPageConfiguration | null): string {

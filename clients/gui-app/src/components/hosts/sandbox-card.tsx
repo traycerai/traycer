@@ -367,15 +367,12 @@ function SandboxCreditsNotice(props: {
   }
   if (!frozen) return null;
   // A row known only from the sandbox list has no host owner; its environment names
-  // the team once the person's teams have answered. A row names the team that
-  // pays for a person's own sandbox itself.
+  // the team once the person's teams have answered.
   const listed =
     summary === null ? null : sandboxCreditsOf(summary, configurations);
   const credits = sandboxHeaderCreditsLine(
     summary,
-    summary?.payerTeamId
-      ? "team"
-      : headerOwnership(teamOwned, ownerKind, listed),
+    headerOwnership(teamOwned, ownerKind, listed),
     props.teamName ?? (listed?.kind === "team" ? listed.teamName : null),
     configurations.complete,
   );

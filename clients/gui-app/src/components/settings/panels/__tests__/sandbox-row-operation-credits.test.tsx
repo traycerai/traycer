@@ -246,7 +246,10 @@ describe("sandbox row operations", () => {
     await within(row).findByRole("alert");
     const history = await failureOnPage(main, client);
     await waitForEnvironmentList(client, "success");
-    expect(history.textContent).toContain("Acme's bundle is out.");
+    expect(history.textContent).toContain(
+      "This sandbox is out of credits. Acme pays for it.",
+    );
+    expect(history.textContent).not.toContain("bundle");
   });
 
   it("does not call an unknown sandbox's personal-source shortfall yours", async () => {

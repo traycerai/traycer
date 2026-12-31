@@ -51,6 +51,7 @@ import {
   sandboxStoppedUnexpectedly,
   sentenceCase,
   type SandboxConfigurationCopy,
+  teamPaysForIt,
 } from "@/lib/sandboxes/sandbox-strings";
 
 /**
@@ -84,6 +85,8 @@ export type SandboxPageConfiguration =
       readonly teamId: string;
       readonly teamName: string;
       readonly environmentId: string | null;
+      /** As `StageConfiguration.paysForOwn`. */
+      readonly paysForOwn?: true;
     };
 
 /** What the page keeps a configuration's own view under. */
@@ -742,6 +745,7 @@ export function sandboxFrozenCause(
   if (credits.kind === "personal") {
     return "Your credits ran out.";
   }
+  if (credits.paysForOwn) return `${teamPaysForIt(credits.teamName)}.`;
   return `${teamPossessive(credits.teamName)} credits ran out.`;
 }
 
@@ -1626,11 +1630,15 @@ export function sandboxPayerChangeable(state: HostSandboxState): boolean {
   return state === "suspended" || state === "stopped";
 }
 
-/** A row a team pays for says whose credits ran out; any other, when it is removed. */
+/** A row a team pays for says so; any other, when it is removed. */
 function frozenNextLine(input: SandboxRowStatusInput): SandboxRowLine | null {
   const { summary, credits } = input;
   if (credits?.kind === "team") {
-    return plain(`${teamPossessive(credits.teamName)} credits ran out`);
+    return plain(
+      credits.paysForOwn
+        ? teamPaysForIt(credits.teamName)
+        : `${teamPossessive(credits.teamName)} credits ran out`,
+    );
   }
   if (summary.frozenAt !== null) {
     return plain(removedLine(frozenDestroyAt(summary.frozenAt), input.now));

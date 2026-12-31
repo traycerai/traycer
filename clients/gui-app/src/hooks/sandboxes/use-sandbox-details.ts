@@ -75,7 +75,9 @@ export function useSandboxDetails(summary: SandboxSummary): SandboxDetails {
     now,
   });
   const failed = operation?.kind === "failed" ? operation : null;
-  const teamName = credits?.kind === "team" ? credits.teamName : null;
+  const team = credits?.kind === "team" ? credits : null;
+  const teamName = team?.teamName ?? null;
+  const paysForOwn = team?.paysForOwn === true;
   return {
     entry,
     failure:
@@ -85,7 +87,7 @@ export function useSandboxDetails(summary: SandboxSummary): SandboxDetails {
             sandboxVerbFailureLine(failed.verb, summary.displayName),
             operationFailureMessage(
               failed.error,
-              { buysTeamCredits, teamName },
+              { buysTeamCredits, teamName, paysForOwn },
               credits !== null,
             ),
             `Support reference: ${failed.reference}`,

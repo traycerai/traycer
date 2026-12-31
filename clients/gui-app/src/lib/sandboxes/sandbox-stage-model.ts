@@ -34,6 +34,12 @@ export type StageConfiguration =
       readonly kind: "team";
       readonly teamId: string;
       readonly teamName: string;
+      /**
+       * The team pays for a person's own sandbox. That person's part of the
+       * team's credits can run out while the team still has some, so an empty
+       * one is never told as the team's.
+       */
+      readonly paysForOwn?: true;
     };
 
 /** The id a configuration is remembered under: `personal` or the team id. */

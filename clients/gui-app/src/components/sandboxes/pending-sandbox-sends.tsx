@@ -213,6 +213,7 @@ import { startSandboxWake } from "@/lib/sandboxes/sandbox-wake";
 import {
   sandboxCapacityWait,
   type SandboxWakeOutcome,
+  SANDBOX_OUT_OF_CREDITS,
 } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
@@ -320,6 +321,7 @@ import {
   RETRY,
   STOP,
   DETAILS,
+  ownSandboxOutOfCreditsLine,
   teamCreditsRanOutLine,
   configurationLabel,
   sandboxAwakeChargeSentence,
@@ -5429,11 +5431,14 @@ function PendingDispatchCreditsLine(props: {
   // Not known whose: a team's row (only a team agent sandbox names a creator)
   // reads as the sandbox page's header does for a team it cannot name; a row
   // not in hand, or one that may be the person's own, has no line.
-  if (credits === null)
-    return props.row !== null &&
-      (props.row.createdBy !== null || props.row.payerTeamId)
+  if (credits === null) {
+    if (props.row?.payerTeamId) return SANDBOX_OUT_OF_CREDITS;
+    return props.row !== null && props.row.createdBy !== null
       ? unnamedTeamCreditsRanOut(configurations.complete)
       : null;
+  }
+  if (credits.kind === "team" && credits.paysForOwn)
+    return ownSandboxOutOfCreditsLine(credits.teamName);
   if (credits.kind === "team" && !offersAddCredits)
     return teamCreditsRanOutLine(credits.teamName);
   return pendingDispatchLineCopy(props.kind, "credits");

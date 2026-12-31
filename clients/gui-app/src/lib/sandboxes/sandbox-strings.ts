@@ -83,7 +83,11 @@ export function sandboxStoppedUnexpectedly(code: string | null): boolean {
 /** A configuration as copy reads it: Personal, or a team by its name. */
 export type SandboxConfigurationCopy =
   | { readonly kind: "personal" }
-  | { readonly kind: "team"; readonly teamName: string };
+  | {
+      readonly kind: "team";
+      readonly teamName: string;
+      readonly paysForOwn?: true;
+    };
 
 /** `Personal`, or the team's name. */
 export function configurationLabel(
@@ -733,6 +737,9 @@ function potCreditShortLine(
 }
 
 export const COULDNT_VERIFY_BALANCE = "Couldn't verify your balance.";
+/** The credit check failed, so nothing is known of anyone's balance. */
+export const COULDNT_CHECK_CREDITS =
+  "Traycer couldn't check the credits. Try again in a moment.";
 
 /** `EU Frankfurt doesn't offer 4 vCPU · 16 GB.` */
 export function shapeNotOfferedLine(region: string, shape: string): string {
@@ -954,6 +961,20 @@ export const TEAM_ACCOUNT_UNAVAILABLE = "Team account unavailable";
 /** Who pays for a person's sandbox a team pays for: `Paid by Acme`. */
 export function paidByTeamLine(teamName: string | null): string {
   return teamName === null ? TEAM_ACCOUNT_UNAVAILABLE : paidByLine(teamName);
+}
+
+/**
+ * What is said of a person's own frozen sandbox that a team pays for. The
+ * team's credits or the person's part of them can have run out, and the row
+ * does not say which, so it names only who pays.
+ */
+export function teamPaysForIt(teamName: string): string {
+  return `${teamName} pays for it`;
+}
+
+/** {@link teamPaysForIt} where nothing beside it says the sandbox is frozen. */
+export function ownSandboxOutOfCreditsLine(teamName: string): string {
+  return `${SANDBOX_OUT_OF_CREDITS} ${teamPaysForIt(teamName)}.`;
 }
 
 /** The person lost their place in the team that pays, so nothing starts it. */

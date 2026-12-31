@@ -22,6 +22,7 @@ import {
 import {
   teamFrozenRefusalCopy,
   unknownPayerFrozenRefusalCopy,
+  ownSandboxFrozenRefusalCopy,
 } from "@/components/chat/segments/sandbox-refusal-copy";
 import { useMaybeChatTranscript } from "@/components/chat/chat-transcript-context";
 import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
@@ -240,6 +241,14 @@ function FrozenErrorSegmentRow(
     );
   }
   if (payer.kind === "team" && payer.teamName.length > 0) {
+    if (payer.paysForOwn) {
+      return (
+        <ErrorSegmentRow
+          {...row}
+          refusal={ownSandboxFrozenRefusalCopy(copy, payer.teamName)}
+        />
+      );
+    }
     return (
       <TeamFrozenErrorSegmentRow
         {...row}

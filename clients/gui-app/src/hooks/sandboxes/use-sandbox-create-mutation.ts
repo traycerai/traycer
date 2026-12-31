@@ -171,7 +171,7 @@ export function useSandboxCreate(
             sandboxFailureMessageFor(
               result,
               sandboxCreateFailureMessage(result, teamName),
-              { buysTeamCredits, teamName },
+              { buysTeamCredits, teamName, paysForOwn: false },
             ),
             result.kind === "refused" ? result.code : null,
             result.kind === "refused" ? result.reason : null,

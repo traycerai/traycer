@@ -71,6 +71,8 @@ import {
   sandboxCreditShortLine,
   teamPossessive,
   type SandboxConfigurationCopy,
+  COULDNT_CHECK_CREDITS,
+  teamPaysForIt,
 } from "@/lib/sandboxes/sandbox-strings";
 
 /** How often the sandbox list is re-read while a wake is under way. */
@@ -507,7 +509,7 @@ function toastWakeOutcome(
       toast.warning(SANDBOX_OUT_OF_CREDITS, {
         description:
           configuration.kind === "team"
-            ? `${teamPossessive(configuration.teamName)} bundle is out.`
+            ? teamFrozenCause(configuration)
             : outcome.message,
       });
       return;
@@ -515,6 +517,12 @@ function toastWakeOutcome(
       if (outcome.message !== undefined) {
         toast.warning("This sandbox can't be woken", {
           description: outcome.message,
+        });
+        return;
+      }
+      if (outcome.unverified === true) {
+        toast.warning("This sandbox can't be woken", {
+          description: COULDNT_CHECK_CREDITS,
         });
         return;
       }
@@ -549,6 +557,14 @@ function toastWakeOutcome(
   }
 }
 
+function teamFrozenCause(
+  credits: Extract<SandboxConfigurationCopy, { readonly kind: "team" }>,
+): string {
+  return credits.paysForOwn
+    ? `${teamPaysForIt(credits.teamName)}.`
+    : `${teamPossessive(credits.teamName)} bundle is out.`;
+}
+
 /** The wake was refused over what pays for it. */
 function wakeNeedsPayer(outcome: SandboxWakeOutcome): boolean {
   return outcome.kind === "refused" || outcome.kind === "credit-gate";
@@ -559,19 +575,22 @@ const NOT_ENOUGH_CREDITS_TO_WAKE = "Not enough credits to wake this sandbox";
 /**
  * While ownership is unknown, nothing is told as the person's own. A refusal
  * that named a team pot says which, as a row does. The person's own balance,
- * or an older server's silence, keeps the add-credits line.
+ * or an older server's silence, keeps the add-credits line, except where a team
+ * pays for the person's own sandbox: topping up their own credits wakes nothing.
  */
 function creditGateDescription(
   outcome: Extract<SandboxWakeOutcome, { readonly kind: "credit-gate" }>,
   configuration: SandboxConfigurationCopy | null,
 ): string | null {
   if (configuration === null) return null;
-  const { creditSource } = outcome;
+  const creditSource = outcome.creditSource ?? null;
   if (
-    creditSource === undefined ||
-    creditSource === null ||
-    creditSource === "personal"
-  ) {
+    creditSource === null &&
+    configuration.kind === "team" &&
+    configuration.paysForOwn
+  )
+    return null;
+  if (creditSource === null || creditSource === "personal") {
     return addCreditsLine(outcome.shortfallMc);
   }
   return sandboxCreditShortLine(

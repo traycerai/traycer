@@ -1591,6 +1591,8 @@ export type SandboxWakeOutcome =
       readonly burnMcPerHour: number | null;
       /** The server's own sentence, for a refusal that is not about a balance. */
       readonly message?: string;
+      /** The credit check itself failed, so no balance is known to be short. */
+      readonly unverified?: true;
     }
   | { readonly kind: "wake-not-available" }
   | { readonly kind: "not-wakeable"; readonly state: HostSandboxState | null }
@@ -2108,6 +2110,7 @@ function outcomeOfWakeFailure(
       ...(failure.message === null || failure.message.length === 0
         ? {}
         : { message: failure.message }),
+      ...(failure.reason === "unverified" ? { unverified: true } : {}),
     };
   }
   return {

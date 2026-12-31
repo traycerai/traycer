@@ -23,6 +23,7 @@ import {
 import { formatCreditsRequired } from "@/lib/sandboxes/sandbox-pricing";
 import {
   TEAM_CREDITS_DONT_COVER_AN_HOUR,
+  ownSandboxOutOfCreditsLine,
   teamSandboxOutOfCreditsLine,
 } from "@/lib/sandboxes/sandbox-strings";
 import {
@@ -208,6 +209,8 @@ function serverSentence(
 export interface SandboxFailureReader {
   readonly buysTeamCredits: boolean;
   readonly teamName: string | null;
+  /** The team pays for the reader's own sandbox. */
+  readonly paysForOwn: boolean;
 }
 
 /**
@@ -220,9 +223,14 @@ export function sandboxFailureMessageFor(
   message: string,
   reader: SandboxFailureReader,
 ): string {
-  if (reader.buysTeamCredits || failure.kind !== "refused") return message;
-  if (failure.code === SANDBOX_REFUSAL_CODE_FROZEN) {
-    return reader.teamName !== null && reader.teamName.length > 0
+  if (failure.kind !== "refused") return message;
+  const frozen = failure.code === SANDBOX_REFUSAL_CODE_FROZEN;
+  const named = reader.teamName !== null && reader.teamName.length > 0;
+  if (frozen && reader.paysForOwn && named)
+    return ownSandboxOutOfCreditsLine(reader.teamName);
+  if (reader.buysTeamCredits) return message;
+  if (frozen) {
+    return named
       ? teamSandboxOutOfCreditsLine(reader.teamName)
       : SANDBOX_OUT_OF_CREDITS;
   }

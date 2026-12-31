@@ -1081,6 +1081,8 @@ function stagedWakeFailure(
       };
     if (answered.kind === "credit-gate" && answered.message !== undefined)
       return { kind: "refused", message: answered.message };
+    if (answered.kind === "credit-gate" && answered.unverified === true)
+      return { kind: "unverified" };
     if (answered.kind === "credit-gate")
       return {
         kind: "credits",

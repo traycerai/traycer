@@ -119,9 +119,11 @@ function failureReaderOf(
   configuration: StageConfiguration | null,
   offersAddCredits: boolean,
 ): SandboxFailureReader {
+  const team = configuration?.kind === "team" ? configuration : null;
   return {
     buysTeamCredits: offersAddCredits,
-    teamName: configuration?.kind === "team" ? configuration.teamName : null,
+    teamName: team?.teamName ?? null,
+    paysForOwn: team?.paysForOwn === true,
   };
 }
 

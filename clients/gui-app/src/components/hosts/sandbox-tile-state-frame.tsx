@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import {
+  HOST_FROZEN_WORD,
   hostSandboxStateWord,
   type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
@@ -53,6 +54,7 @@ import {
 import {
   sandboxKeptFilesLine,
   TEAM_NO_LONGER_PAYS,
+  teamPaysForIt,
 } from "@/lib/sandboxes/sandbox-strings";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { TeamHostDisclosure } from "@/components/hosts/team-host-disclosure";
@@ -214,7 +216,9 @@ function TileOverlay(props: {
 function frozenCauseFor(payer: StageConfiguration | null): string {
   if (payer?.kind === "personal") return sandboxFrozenLine(null);
   if (payer?.kind === "team" && payer.teamName.length > 0) {
-    return sandboxTeamFrozenLine(payer.teamName);
+    return payer.paysForOwn
+      ? `${HOST_FROZEN_WORD}. ${teamPaysForIt(payer.teamName)}.`
+      : sandboxTeamFrozenLine(payer.teamName);
   }
   return SANDBOX_OUT_OF_CREDITS;
 }

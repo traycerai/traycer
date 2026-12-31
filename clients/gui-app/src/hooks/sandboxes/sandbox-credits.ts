@@ -22,10 +22,26 @@ export function sandboxCreditsOf(
   const payerTeamId = summary.payerTeamId ?? null;
   if (payerTeamId === null)
     return sandboxConfigurationOf(summary, configurations);
-  return (
-    configurations.configurations.find(
-      (configuration) =>
-        configuration.kind === "team" && configuration.teamId === payerTeamId,
-    ) ?? null
+  const team = configurations.configurations.find(
+    (configuration) =>
+      configuration.kind === "team" && configuration.teamId === payerTeamId,
   );
+  return team === undefined ? null : payingForOwn(team);
+}
+
+const payingForOwnOf = new WeakMap<
+  SandboxPageConfiguration,
+  SandboxPageConfiguration
+>();
+
+/** One object for each configuration, so an unchanged row keeps equal props. */
+function payingForOwn(
+  team: SandboxPageConfiguration,
+): SandboxPageConfiguration {
+  const known = payingForOwnOf.get(team);
+  if (known !== undefined) return known;
+  const paying =
+    team.kind === "team" ? { ...team, paysForOwn: true as const } : team;
+  payingForOwnOf.set(team, paying);
+  return paying;
 }

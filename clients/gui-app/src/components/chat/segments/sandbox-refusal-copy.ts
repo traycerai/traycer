@@ -30,6 +30,18 @@ export function teamFrozenRefusalCopy(
   };
 }
 
+/** A team pays for the reader's own sandbox: whose credits ran out is not known. */
+export function ownSandboxFrozenRefusalCopy(
+  copy: SandboxRefusalCopy,
+  teamName: string,
+): SandboxRefusalCopy {
+  return {
+    ...copy,
+    headline: SANDBOX_OUT_OF_CREDITS,
+    description: `${FROZEN_ENDED_TURN} ${teamName} pays for this sandbox.`,
+  };
+}
+
 /** No remedy is told as the reader's. */
 export function unknownPayerFrozenRefusalCopy(
   copy: SandboxRefusalCopy,
