@@ -379,7 +379,7 @@ function OpeningChatDockOwner(
               if (offerChildren.current?.(confirmation.messageId)) return;
             }
             const stop = stopOpening(confirmation);
-            live?.adoptOpeningStop?.(stop);
+            live?.adoptOpeningStop(stop);
           }}
         />
       ) : null}

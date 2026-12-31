@@ -30,7 +30,7 @@ function session() {
   onTestFinished(() => chat.handle.dispose());
   const state = chat.handle.store.getState;
   const current = () => composerStopAction(state());
-  const adopt = () => state().adoptOpeningStop?.(stopOpening(seed));
+  const adopt = () => state().adoptOpeningStop(stopOpening(seed));
   const snapshot = (
     messageId: string | null,
     turnId: string,
