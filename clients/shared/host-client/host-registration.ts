@@ -189,80 +189,148 @@ export function isRegistrationCurrent(
   }
 }
 
+export interface WithheldRegistration {
+  readonly hostId: string;
+  readonly reason:
+    | "access"
+    | "duplicate"
+    | "invalid"
+    | "unnumbered"
+    | "stale"
+    | "conflict"
+    | "missing-key"
+    | "unconfirmed"
+    | "store-unavailable"
+    | "save-failed";
+}
+
+interface RegistrationDecision {
+  readonly hosts: HostListItem[];
+  readonly withheld: WithheldRegistration[];
+  readonly reconcile: boolean;
+}
+
+/** A retained result can outlive a neighbour's access or registration during a confirmation. */
+export function recheckRegistrations(
+  store: RegistrationStore | undefined,
+  registry: string,
+  read: RegistrationRead,
+  decision: RegistrationDecision,
+): RegistrationDecision {
+  const withheld = [...decision.withheld];
+  const hosts = decision.hosts.filter((row) => {
+    if (
+      store &&
+      read.current() &&
+      isRegistrationCurrent(store, registry, read.authority, row)
+    )
+      return true;
+    const reason = authorized(read.authority, row) ? "stale" : "access";
+    withheld.push({ hostId: row.hostId, reason });
+    return false;
+  });
+  return { hosts, withheld, reconcile: decision.reconcile };
+}
+
+// An overtaken reply can ask the current reader to confirm a higher
+// number. It cannot supply a row, a key or an admission.
+function needsConfirmation(
+  observations: readonly HostListItem[] | undefined,
+  authority: RegistryAuthority,
+  offer: Registration,
+  previous: RegistrationHistory | null,
+): boolean {
+  const floor = previous?.pending ?? previous?.accepted;
+  return (
+    observations?.some((row) => {
+      if (!authorized(authority, row)) return false;
+      const hint = registration(row);
+      return (
+        hint !== null &&
+        newer(hint.registrationRevision, offer.registrationRevision) &&
+        !newer(floor?.registrationRevision, hint.registrationRevision)
+      );
+    }) ?? false
+  );
+}
+
 /** For a full authorized directory response, before any ownership partition. */
 export async function admitHostRegistrations(
-  store: RegistrationStore,
+  store: RegistrationStore | undefined,
   registry: string,
   rows: readonly HostListItem[],
   read: RegistrationRead,
   legacy: (hostId: string) => RegistrationHistory | null,
-): Promise<{ hosts: HostListItem[]; reconcile: boolean }> {
+  superseded: readonly HostListItem[] | void,
+): Promise<RegistrationDecision> {
   const { authority } = read;
   const groups = Map.groupBy(rows, (row) => row.hostId);
-  const offers = rows.map((row) =>
-    groups.get(row.hostId)?.length === 1 ? registration(row) : null,
-  );
-  let reconcile = false;
-  const admitted = await Promise.all(
-    rows.map(async (row, index) => {
-      const offer = offers[index];
-      if (!authorized(authority, row)) return false;
-      const { hostId } = row;
-      if (offer === null) {
-        reconcile = true;
-        return false;
-      }
-      let committed: RegistrationHistory | null = null;
-      let logChange = false;
-      try {
-        await store.update(registry, hostId, (stored) => {
-          if (!authorized(authority, row)) return null;
-          const previous = stored ?? legacy(hostId);
-          const decision = decideRegistration(previous, offer);
-          if (
-            decision === "conflict" &&
-            offer.registrationRevision !== undefined
-          )
-            reconcile = true;
-          if (!read.current()) {
-            const floor = previous?.pending ?? previous?.accepted;
-            if (newer(offer.registrationRevision, floor?.registrationRevision))
-              reconcile = true;
-            return null;
-          }
-          if (typeof decision === "string") return null;
-          committed = decision;
-          logChange =
-            previous !== null &&
-            decision.pending === null &&
-            changed(previous.accepted, offer);
-          return decision === stored ? null : decision;
-        });
-      } catch {
-        // A strict save failure withholds just this computer.
-        return false;
-      }
-      if (
-        committed === null ||
-        !read.current() ||
-        !authorized(authority, row) ||
-        store.get(registry, hostId) !== committed
-      )
-        return false;
-      if (logChange) {
-        const safeId = hostId.replace(/[^a-zA-Z0-9_.-]/g, "_");
-        read.info(`[host-key-pin] accepted changed key host=${safeId}`);
-      }
-      return true;
-    }),
-  );
-  return {
-    hosts: rows.filter(
-      (row, index) =>
-        admitted[index] &&
-        read.current() &&
-        isRegistrationCurrent(store, registry, authority, row),
-    ),
-    reconcile: reconcile && !authority.signal.aborted,
-  };
+  const earlier = Map.groupBy(superseded ?? [], (row) => row.hostId);
+  async function decide(
+    group: HostListItem[],
+  ): Promise<WithheldRegistration["reason"] | null> {
+    const row = group[0];
+    const { hostId } = row;
+    if (!read.current() || !authorized(authority, row)) return "access";
+    if (group.length !== 1) return "duplicate";
+    if (row.registrationRevision === undefined) return "unnumbered";
+    const offer = registration(row);
+    if (!offer) return "invalid";
+    if (!store) return "store-unavailable";
+    let reason: WithheldRegistration["reason"] | null = "stale";
+    let committed: RegistrationHistory | null = null;
+    let logChange = false;
+    try {
+      await store.update(registry, hostId, (stored) => {
+        if (!read.current() || !authorized(authority, row)) return null;
+        const previous = stored ?? legacy(hostId);
+        if (
+          needsConfirmation(earlier.get(hostId), authority, offer, previous)
+        ) {
+          reason = "unconfirmed";
+          return null;
+        }
+        const decision = decideRegistration(previous, offer);
+        if (typeof decision === "string") {
+          reason = decision;
+          return null;
+        }
+        committed = decision;
+        reason = decision.pending === null ? null : "missing-key";
+        logChange =
+          previous !== null &&
+          decision.pending === null &&
+          changed(previous.accepted, offer);
+        return decision === stored ? null : decision;
+      });
+    } catch {
+      return "save-failed";
+    }
+    // A completed save owns the log even if a newer request now owns delivery.
+    if (logChange) {
+      const safeId = hostId.replace(/[^a-zA-Z0-9_.-]/g, "_");
+      read.info(`[host-key-pin] accepted changed key host=${safeId}`);
+    }
+    if (committed !== null && store.get(registry, hostId) !== committed)
+      return "stale";
+    return reason;
+  }
+  const decisions = await Promise.all(Array.from(groups.values(), decide));
+  const hosts: HostListItem[] = [];
+  const withheld: WithheldRegistration[] = [];
+  let index = 0;
+  for (const [hostId, group] of groups) {
+    const reason = decisions[index++];
+    if (reason === null) hosts.push(group[0]);
+    else withheld.push({ hostId, reason });
+  }
+  return recheckRegistrations(store, registry, read, {
+    hosts,
+    withheld,
+    reconcile:
+      !authority.signal.aborted &&
+      withheld.some(
+        ({ reason }) => reason === "unconfirmed" || reason === "conflict",
+      ),
+  });
 }

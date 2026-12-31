@@ -8,6 +8,7 @@ import type { HostListItem } from "@traycer/protocol/host/host-status";
 import type { TimerHandle } from "../host-transport/timer-handle";
 import {
   admitHostRegistrations,
+  recheckRegistrations,
   clearRegistrations,
   memoryRegistrations,
   type RegistrationRead,
@@ -667,28 +668,34 @@ export async function applyDirectoryRegistrations(
   registry: string,
   rows: readonly HostListItem[],
   read: RegistrationRead,
-): Promise<{ hosts: HostListItem[]; reconcile: boolean }> {
+  superseded: readonly HostListItem[] | void,
+) {
   const pinning = installed;
+  // Never let process memory bypass an installed store's strict write.
   const store =
     pinning === null ? memoryRegistrations : pinning.store.registrations;
-  // Never let process memory bypass an installed store's strict write.
-  if (!store) return { hosts: [], reconcile: false };
-  if (pqReadsInFlight.size > 0) {
+  const active: RegistrationRead = {
+    authority: read.authority,
+    current: () => installed === pinning && read.current(),
+    info: read.info,
+  };
+  if (store && pqReadsInFlight.size > 0) {
     await Promise.all(
       rows.map((row) => firstHostPqRead(row.hostId, row.publicKey)),
     );
   }
-  return admitHostRegistrations(
+  const decision = await admitHostRegistrations(
     store,
     registry,
     rows,
-    {
-      authority: read.authority,
-      current: () => installed === pinning && read.current(),
-      info: read.info,
-    },
+    active,
     legacyHistory,
+    superseded,
   );
+  return {
+    ...decision,
+    publish: () => recheckRegistrations(store, registry, active, decision),
+  };
 }
 
 /**
