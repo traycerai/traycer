@@ -25,10 +25,12 @@ import {
 import { PressLegs, type WritePress } from "@/hooks/use-write-press";
 import { setWebApp } from "@/lib/mobile-app";
 import { withAccountStorageLock } from "@/lib/persist/account-storage-lock";
+import { landingDraftKey } from "@/lib/persist/keys";
 import {
   installFakeWebLocks,
   type FakeWebLocks,
 } from "@/lib/persist/test-support/fake-web-locks";
+import { clearAllPersistedStores } from "@/lib/persist/wipe";
 import {
   readComposerDraftSnapshot,
   readStoredComposerDraftContent,
@@ -46,6 +48,7 @@ import {
   type,
   USER,
 } from "@/stores/home/__tests__/full-storage.fixture";
+import { landingDraftRowKey } from "@/stores/home/landing-draft-rows";
 
 const HOST = "delete-computer";
 const CHAT = { epicId: "epic-1", chatId: "chat-1" };
@@ -204,4 +207,20 @@ it("saves another chat's refused words with the room a delete made", async () =>
     typed("other words that did not fit"),
   );
   expect(notice()).toBeUndefined();
+});
+
+it("clears the local data", async () => {
+  await computerWithDrafts();
+  drafts().createDraftWithId("one", null);
+  type("one", LONG);
+  fillStorage();
+
+  await clearAllPersistedStores({ hostClear: null });
+
+  expect(
+    window.localStorage.getItem(
+      landingDraftRowKey(landingDraftKey(USER), "one", false),
+    ),
+  ).toBeNull();
+  expect(JSON.stringify(window.localStorage)).not.toContain("words words");
 });

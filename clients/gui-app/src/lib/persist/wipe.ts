@@ -66,6 +66,7 @@ import {
   transcriptImageMetaDbName,
 } from "@/lib/attachments/transcript-image-bytes-store";
 import { isWebApp } from "@/lib/mobile-app";
+import { writeSetting } from "@/lib/persist/setting-storage";
 import { clearChatDrafts } from "@/stores/task-bots/chat-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { SKELETON_RESUME_DB_NAME } from "@/stores/chats/skeleton-resume-durable-cache";
@@ -302,11 +303,10 @@ async function clearSharedStores(args: {
       // 4. Sweep before writers under the new clear revision take the lock.
       const sweep = () => {
         const token = uuid();
+        // A full storage has no room for this until the sweep made some. Other
+        // tabs hear of the sweep only after it, when the new lifetime stands.
         if (cleared === null)
-          window.localStorage.setItem(
-            phoneDraftLifetimeKey,
-            "clearing:" + token,
-          );
+          writeSetting(phoneDraftLifetimeKey, "clearing:" + token);
         const counts = {
           localStorageCount: sweepStorage(window.localStorage),
           sessionStorageCount: sweepStorage(window.sessionStorage),
