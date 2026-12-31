@@ -40,6 +40,7 @@ import {
   runBundledTraycerCliJson,
   spawnDetachedBundledTraycerCliJson,
   streamTraycerCliJson,
+  streamBundledTraycerCliJson,
 } from "../traycer-cli";
 
 // Stands in for `traycer host download --json`: emits NDJSON progress on a
@@ -106,6 +107,47 @@ beforeAll(() => {
 
 afterAll(() => {
   rmSync(scriptDir, { recursive: true, force: true });
+});
+
+describe("streamed Desktop park replacement permission exchange", () => {
+  it("answers two child questions in order without passing account material", async () => {
+    const script = String.raw`#!/usr/bin/env node
+const enabled = process.argv.includes("--desktop-check-replacement");
+if (!enabled) {
+  process.stdout.write(JSON.stringify({ type: "result", status: "ok", data: { answers: "missing-flag" } }) + "\n");
+} else {
+  let answers = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", chunk => {
+    answers += chunk;
+    if (answers.length === 1) {
+      process.stdout.write(JSON.stringify({ type: "progress", stage: "desktop-check-replacement", percent: null, bytes: null, totalBytes: null, message: "generation-B" }) + "\n");
+    } else {
+      process.stdout.write(JSON.stringify({ type: "result", status: "ok", data: { answers } }) + "\n");
+      process.exit(0);
+    }
+  });
+  process.stdout.write(JSON.stringify({ type: "progress", stage: "desktop-check-replacement", percent: null, bytes: null, totalBytes: null, message: "generation-A" }) + "\n");
+}
+`;
+    const path = join(scriptDir, "fake-cli.mjs");
+    writeFileSync(path, script, "utf8");
+    chmodSync(path, 0o755);
+    const checked: string[] = [];
+    const result = await streamBundledTraycerCliJson<{ answers: string }>({
+      args: ["host", "download", "--automatic"],
+      authorizeParkReplacement: async (generation) => {
+        checked.push(generation);
+        return generation === "generation-A";
+      },
+      onEvent: () => undefined,
+      env: null,
+      idleTimeoutMs: 5_000,
+      signal: null,
+    });
+    expect(checked).toEqual(["generation-A", "generation-B"]);
+    expect(result.data.answers).toBe("10");
+  }, 30_000);
 });
 
 describe("streamTraycerCliJson idle budget against a real subprocess", () => {

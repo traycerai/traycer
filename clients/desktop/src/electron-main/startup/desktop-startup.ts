@@ -1,3 +1,4 @@
+import { automaticUpdatePermission } from "../host/automatic-update-policy";
 import { listVolume } from "@traycer/protocol/common/list-volume";
 import { bindDesktopAccountRetirement } from "../desktop-state/desktop-account-retirement";
 import { observeHostPqKeySignals } from "@traycer-clients/shared/host-client/host-key-pin";
@@ -1244,6 +1245,11 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
   // reachability, the renderer-facing snapshot - `hostController` owns every
   // write.
   const hostController = new HostController({
+    mayUpdateAutomatically: automaticUpdatePermission(
+      authSession,
+      config.authnBaseUrl,
+      hostLayout,
+    ),
     environment: config.environment,
     hostLifecycle: host,
     supervisorRun: lifecycleStore,

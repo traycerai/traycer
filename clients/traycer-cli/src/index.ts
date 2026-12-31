@@ -1506,6 +1506,7 @@ function registerHostCommands(program: Command): void {
         "--keep-installed",
         "Liveness only: keep whatever non-yanked host is installed, whatever its version, instead of converging to this build's default. Ignored when --release names a version. The default when nothing is installed still installs the packaged/pinned host.",
       )
+      .addOption(new Option("--desktop-preserve-installed").hideHelp())
       .addOption(attemptAdoptionOption())
       .addOption(lifecycleOriginOption()),
     (opts) => {
@@ -1546,7 +1547,12 @@ function registerHostCommands(program: Command): void {
           noServiceRegister: opts.serviceRegister === false,
           force: opts.force === true,
           acceptStoreFormatLoss: opts.acceptStoreFormatLoss === true,
-          keepInstalled: opts.keepInstalled === true,
+          keepInstalled:
+            opts.keepInstalled === true &&
+            opts.desktopPreserveInstalled === true &&
+            explicitVersion === null
+              ? "preserve"
+              : opts.keepInstalled === true,
         })(ctx);
       };
     },
@@ -2008,6 +2014,7 @@ function registerHostCommands(program: Command): void {
       .description(
         "Stage a host version without touching the running host (defaults to latest); promotes only when strictly newer, or replaces any stage for an explicit version",
       )
+      .addOption(new Option("--desktop-check-replacement").hideHelp())
       .argument("[version]", "Registry version to stage (defaults to 'latest')")
       // Hidden: this is the controller's contract (desktop main's
       // `stageLatest`), not a user-facing switch - see
@@ -2028,6 +2035,9 @@ function registerHostCommands(program: Command): void {
       return buildHostDownloadCommand({
         versionRequest: requestedLatest ? null : versionArg,
         automatic: opts.automatic === true,
+        ...(opts.desktopCheckReplacement === true
+          ? { checkReplacement: true }
+          : {}),
       });
     },
   );

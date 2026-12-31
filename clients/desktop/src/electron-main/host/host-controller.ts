@@ -1,3 +1,4 @@
+import type { AutomaticUpdatePermission } from "./automatic-update-policy";
 import {
   HOST_LOGIN_ITEM_APPROVAL_REQUIRED,
   type HostStartStatus,
@@ -1205,6 +1206,7 @@ export interface HostControllerSupervisorRun {
 }
 
 export interface HostControllerOptions {
+  readonly mayUpdateAutomatically?: AutomaticUpdatePermission;
   readonly environment: Environment;
   readonly hostLifecycle: HostControllerHostLifecycle;
   readonly supervisorRun: HostControllerSupervisorRun;
@@ -1449,6 +1451,7 @@ type StagedApplyCommandOutcome =
     };
 
 export class HostController {
+  private readonly mayUpdateAutomatically: AutomaticUpdatePermission;
   private readonly environment: Environment;
   private readonly layout: HostFsLayout;
   private readonly lockPath: string;
@@ -1582,6 +1585,8 @@ export class HostController {
   private automaticIntentHolds = 0;
 
   constructor(opts: HostControllerOptions) {
+    this.mayUpdateAutomatically =
+      opts.mayUpdateAutomatically ?? (async () => false);
     this.environment = opts.environment;
     this.layout = getHostFsLayout(opts.environment);
     this.lockPath = cliLockPath(opts.environment);
@@ -4767,29 +4772,17 @@ export class HostController {
           this.recordEnsureOutcome(outcome);
           return outcome;
         }
-        // `keep-installed` (`host ensure --keep-installed`, the `viability`
-        // policy) is every implicit converge - background AND Doctor's
-        // `converge-ready` alike. That is the liveness path: it brings a down
-        // host back up on WHATEVER non-yanked version is installed and never
-        // moves the version as a matter of client preference (version
-        // movement is the channel's / an explicit update's job). This is also
-        // what makes it race-free against a deliberate downgrade: `viability`
-        // re-reads the installed version UNDER the CLI mutation lock, so
-        // there is no stale desktop-side "is it held?" sample a terminal
-        // downgrade could slip past between the sample and the CLI acquiring
-        // its lock (finding 3, Doctor path). A genuinely absent/yanked install
-        // still gets the pinned host (first-install bootstrap), since
-        // viability is only satisfied by an existing usable install.
-        //
-        // `pinned-minimum` is the one EXPLICIT, version-seeking converge:
-        // Doctor's `converge-latest`, behind "Install host" on a host that is
-        // too old to serve this client. Liveness would keep exactly that host
-        // and call the repair applied - see `ConvergeReadyVersionPolicy`.
-        const keepInstalled = versionPolicy === "keep-installed";
+        // Background starts can bootstrap an absent host but only a fresh
+        // opt-in permits even a withdrawn install to be replaced. Explicit
+        // Doctor repairs retain their own version selection.
+        const policy =
+          intent.kind === "background" && versionPolicy === "keep-installed"
+            ? "background"
+            : versionPolicy;
         this.ensureFailureCode = null;
         const outcome = (await this.isPackagedMacOwned())
-          ? await this.convergeReadyPackagedMac(force, keepInstalled)
-          : await this.convergeReadyCliOwned(force, keepInstalled, null);
+          ? await this.convergeReadyPackagedMac(force, policy)
+          : await this.convergeReadyCliOwned(force, policy, null);
         this.recordEnsureOutcome(outcome);
         return outcome;
       },
@@ -4964,9 +4957,19 @@ export class HostController {
     );
   }
 
+  private async ensureVersionArgs(
+    policy: ConvergeReadyVersionPolicy | "background",
+  ): Promise<string[]> {
+    if (policy === "pinned-minimum") return [];
+    if (policy === "background" && !(await this.mayUpdateAutomatically(null))) {
+      return ["--keep-installed", "--desktop-preserve-installed"];
+    }
+    return ["--keep-installed"];
+  }
+
   private async convergeReadyCliOwned(
     force: boolean,
-    keepInstalled: boolean,
+    policy: ConvergeReadyVersionPolicy | "background",
     carriedTarget: string | null,
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
     const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
@@ -4978,7 +4981,7 @@ export class HostController {
       "host",
       "ensure",
       ...(force ? ["--force"] : []),
-      ...(keepInstalled ? ["--keep-installed"] : []),
+      ...(await this.ensureVersionArgs(policy)),
       ...(bundledHostArchive !== null ? ["--bundled", bundledHostArchive] : []),
     ];
     let raw: unknown;
@@ -5031,7 +5034,7 @@ export class HostController {
 
   private async convergeReadyPackagedMac(
     force: boolean,
-    keepInstalled: boolean,
+    policy: ConvergeReadyVersionPolicy | "background",
   ): Promise<MutationOutcome<ConvergeReadyOk>> {
     // START FIRST: an installed host that is down is started on the bytes it
     // has, and the CLI checks those bytes once it is up and published. The
@@ -5042,10 +5045,14 @@ export class HostController {
     // bytes an ensure installs, so a withdrawn version serves until the check
     // answers. A forced or version-seeking converge, and a host with nothing
     // installed, keep the check first.
-    if (!force && keepInstalled && (await this.isInstalledHostDown())) {
-      return this.startInstalledHostThenEnsure();
+    if (
+      !force &&
+      policy !== "pinned-minimum" &&
+      (await this.isInstalledHostDown())
+    ) {
+      return this.startInstalledHostThenEnsure(policy);
     }
-    const ensure = await this.runPackagedMacBytesEnsure(force, keepInstalled);
+    const ensure = await this.runPackagedMacBytesEnsure(force, policy);
     if (ensure.kind === "refused") return ensure.outcome;
     const result = ensure.result;
     // A no-op can leave only startup or a pending LaunchAgent revision to
@@ -5094,9 +5101,9 @@ export class HostController {
    *   meanwhile is started again, as the check-first order starts a host it
    *   finds down.
    */
-  private async startInstalledHostThenEnsure(): Promise<
-    MutationOutcome<ConvergeReadyOk>
-  > {
+  private async startInstalledHostThenEnsure(
+    policy: "keep-installed" | "background",
+  ): Promise<MutationOutcome<ConvergeReadyOk>> {
     log.info(
       "[host-controller] starting the installed host before its bytes check",
     );
@@ -5114,7 +5121,7 @@ export class HostController {
     ]);
     // Awaited before the start, so a start that throws still leaves no check
     // running once this job has ended.
-    const ensure = await this.runPackagedMacBytesEnsure(false, true);
+    const ensure = await this.runPackagedMacBytesEnsure(false, policy);
     const started = await start;
     if (ensure.kind === "refused") return ensure.outcome;
     if (ensure.result.action !== "noop") {
@@ -5250,7 +5257,7 @@ export class HostController {
   /** `host ensure --no-service-register`: the CLI installs bytes, starts nothing. */
   private async runPackagedMacBytesEnsure(
     force: boolean,
-    keepInstalled: boolean,
+    policy: ConvergeReadyVersionPolicy | "background",
   ): Promise<
     | { readonly kind: "ran"; readonly result: EnsureResultShape }
     | {
@@ -5265,7 +5272,7 @@ export class HostController {
         "host",
         "ensure",
         ...(force ? ["--force"] : []),
-        ...(keepInstalled ? ["--keep-installed"] : []),
+        ...(await this.ensureVersionArgs(policy)),
         "--no-service-register",
       ]);
     } catch (err) {
@@ -5770,6 +5777,7 @@ export class HostController {
             : ["host", "download", "--automatic"];
         await streamBundledTraycerCliJson<unknown>({
           args,
+          authorizeParkReplacement: this.mayUpdateAutomatically,
           env: null,
           idleTimeoutMs: CLI_STREAM_IDLE_TIMEOUT_MS,
           // Fixup C4: this download's own `AbortController` - `abortInFlightDownload`
@@ -6018,10 +6026,10 @@ export class HostController {
               async () => {
                 // Explicit update: no --keep-installed or --respect-hold.
                 const outcome = (await this.isPackagedMacOwned())
-                  ? await this.convergeReadyPackagedMac(force, false)
+                  ? await this.convergeReadyPackagedMac(force, "pinned-minimum")
                   : await this.convergeReadyCliOwned(
                       force,
-                      false,
+                      "pinned-minimum",
                       carriedVersion,
                     );
                 if (outcome.kind !== "ok") return outcome;
@@ -6109,8 +6117,11 @@ export class HostController {
             // (the desktop preflight in `runLaunchHostConvergeReconcile` can be
             // stale against a terminal downgrade that raced the staging
             // window). A `manual` "Update now" is explicit and always applies.
-            const respectHold = trigger === "launch";
-            return this.applyEligibleStage(force, eligibleStage, respectHold);
+            return this.applyEligibleStage(
+              force,
+              eligibleStage,
+              trigger === "launch" ? { installed } : null,
+            );
           });
           if (outcome.kind !== "stage-fingerprint-mismatch") return outcome;
         }
@@ -6126,13 +6137,31 @@ export class HostController {
   private async applyEligibleStage(
     force: boolean,
     stage: { readonly version: string; readonly fingerprint: string },
-    respectHold: boolean,
+    launch: { readonly installed: DesktopHostInstallRecord | null } | null,
   ): Promise<ApplyStagedOutcome> {
+    const respectHold = launch !== null;
     let outcome: StagedApplyCommandOutcome;
     try {
-      outcome = (await this.isPackagedMacOwned())
+      const mac = await this.isPackagedMacOwned();
+      const prePid = mac
+        ? null
+        : ((await readRunningHostIdentity(this.layout))?.pid ?? null);
+      // Inside the queue, after preflight, on every fingerprint attempt.
+      // Use the existing no-op path so a stopped host can still start and
+      // already committed Mac bytes can finish activating.
+      if (
+        launch !== null &&
+        !(await this.mayUpdateAutomatically(
+          launch.installed === null
+            ? null
+            : attestedInstallGenerationFromDisk(launch.installed),
+        ))
+      ) {
+        return this.noOpApplyOutcome(launch.installed?.version ?? "");
+      }
+      outcome = mac
         ? await this.applyStagedPackagedMac(force, stage, respectHold)
-        : await this.applyStagedCliOwned(force, stage, respectHold);
+        : await this.applyStagedCliOwned(force, stage, respectHold, prePid);
     } catch (err) {
       // The lane turns this into `failed` only after it has left here.
       await this.concludeLastAttempt(
@@ -6245,9 +6274,9 @@ export class HostController {
     force: boolean,
     stage: { readonly version: string; readonly fingerprint: string },
     respectHold: boolean,
+    prePid: number | null,
   ): Promise<StagedApplyCommandOutcome> {
     const expectedStageFingerprint = stage.fingerprint;
-    const prePid = (await readRunningHostIdentity(this.layout))?.pid ?? null;
     let raw: unknown;
     try {
       raw = await this.streamBundledWithPrivateOption(
@@ -7171,7 +7200,7 @@ export class HostController {
                 const applied = await this.applyEligibleStage(
                   force,
                   eligibleStage,
-                  false,
+                  null,
                 );
                 if (applied.kind === "stage-fingerprint-mismatch") {
                   return applied;

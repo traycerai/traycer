@@ -547,6 +547,8 @@ async function runTraycerCliJsonWithInvocation<T>(
 }
 
 export interface StreamTraycerCliOptions {
+  /** Only host download can ask to change an already accepted update. */
+  readonly authorizeParkReplacement?: (generation: string) => Promise<boolean>;
   readonly args: readonly string[];
   readonly onEvent: (event: NdjsonEvent) => void;
   readonly env: Readonly<Record<string, string>> | null;
@@ -816,12 +818,26 @@ async function streamTraycerCliJsonWithInvocation<T>(
   opts: StreamTraycerCliOptions,
 ): Promise<StreamTraycerCliResult<T>> {
   const augmentedArgs = ensureJsonFlag(opts.args);
+  const authorize = opts.authorizeParkReplacement;
   const allArgs = [...inv.args, ...augmentedArgs];
+  if (authorize) allArgs.push("--desktop-check-replacement");
   return new Promise<StreamTraycerCliResult<T>>((resolve, reject) => {
-    const child = spawn(inv.command, allArgs, {
+    const options = {
       env: withDesktopInitiator({ ...process.env, ...opts.env }),
-      stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+    };
+    const child = authorize
+      ? spawn(inv.command, allArgs, {
+          ...options,
+          stdio: ["pipe", "pipe", "pipe"],
+        })
+      : spawn(inv.command, allArgs, {
+          ...options,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+    // The child can exit while the account read is in flight.
+    child.stdin?.on("error", () => {
+      /* A closed pipe grants nothing. */
     });
     let stdoutBuffer = "";
     let stderrTail = "";
@@ -956,6 +972,19 @@ async function streamTraycerCliJsonWithInvocation<T>(
         // throttled link run to completion.
         armIdleTimer();
         if (event.type === "progress") {
+          if (authorize && event.stage === "desktop-check-replacement") {
+            // One byte per question, before transfer and again before
+            // promotion. No account credentials enter the child process.
+            const answer = (allowed: boolean) => {
+              if (!settled && !killedHere && child.stdin?.writable) {
+                child.stdin.write(allowed ? "1" : "0");
+              }
+            };
+            if (event.message === null) answer(false);
+            else
+              void authorize(event.message).then(answer, () => answer(false));
+            continue;
+          }
           opts.onEvent(event);
           continue;
         }

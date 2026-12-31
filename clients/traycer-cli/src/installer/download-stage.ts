@@ -89,6 +89,7 @@ import {
 // eligibility-check-and-promote sections take the lock.
 
 export interface DownloadAndStageHostOptions {
+  readonly authorizeParkReplacement?: (generation: string) => Promise<boolean>;
   readonly environment: Environment;
   // `null` requests the manifest's `latest` pointer. A concrete string is
   // an explicit version request - `host download <v>` without
@@ -385,6 +386,7 @@ export async function downloadAndStageHost(
       park,
       targetVersion,
     );
+    await requireReplacementPermission(opts, replacement);
     // Force, Continue and Defer must remain available during the transfer.
     return transferHostStage(opts, client, targetVersion, replacement);
   }
@@ -583,6 +585,27 @@ async function resolveDownload(opts: DownloadAndStageHostOptions): Promise<{
   return { client, manifest, targetVersion };
 }
 
+// The snapshot and the final locked check in promoteOverPark bind both
+// answers to this exact install, waiting attempt and stage. Ordinary stage
+// maintenance never gets to replace a waiting attempt.
+async function requireReplacementPermission(
+  opts: DownloadAndStageHostOptions,
+  replacement: ParkReplacement,
+): Promise<void> {
+  if (
+    opts.authorizeParkReplacement &&
+    !(await opts.authorizeParkReplacement(
+      encodeInstallGeneration(replacement.snapshot.installed),
+    ))
+  ) {
+    throw nonterminalCliAttemptError(
+      replacement.options.reason,
+      "yield",
+      replacement.park,
+    );
+  }
+}
+
 async function transferHostStage(
   opts: DownloadAndStageHostOptions,
   client: RegistryClient,
@@ -747,6 +770,7 @@ async function transferHostStage(
         "promote",
         `staging host ${stagedRecord.version}`,
       );
+      await requireReplacementPermission(opts, owner);
       const result = await promoteOverPark(owner, stagedRecord, tempPath);
       ownedConsumed = true;
       archiveConsumed = true;

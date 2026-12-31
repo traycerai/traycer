@@ -546,6 +546,9 @@ function downloadAutomatic(
     readonly downloadGate?: Promise<void> | null;
     readonly onDownloadStart?: (() => void) | null;
     readonly beforeExtract?: () => Promise<void>;
+    readonly authorizeParkReplacement?: (
+      generation: string,
+    ) => Promise<boolean>;
   },
 ): Promise<HostDownloadOutcome> {
   return downloadAndStageHost({
@@ -562,6 +565,7 @@ function downloadAutomatic(
     onWillDownload: null,
     beforeExtract: options.beforeExtract ?? (async () => {}),
     ownAttempt: null,
+    authorizeParkReplacement: options.authorizeParkReplacement,
   });
 }
 
@@ -2545,6 +2549,70 @@ describe("downloadAndStageHost", () => {
       const park = await seedParkedAttempt({ installed, stage });
       return { installed, stage, park };
     }
+
+    it("does not transfer a pinned Desktop replacement when the local permission is denied", async () => {
+      const { stage, park } = await setupParkedStage("6.5.7", {});
+      updateOriginMock.byDesktop = true;
+      const waitingPath = join(stagedDirFor(ENV), executableBasename());
+      const waitingBytes = readFileSync(waitingPath);
+      let transfers = 0;
+      const client = fakeRegistryClient({
+        latest: "6.7.0",
+        versions,
+        downloadGate: null,
+        onDownloadStart: () => {
+          transfers++;
+        },
+      });
+      await expect(
+        downloadAndStageHost({
+          environment: ENV,
+          versionRequest: "6.6.9",
+          automatic: false,
+          onProgress: noopProgress,
+          registryClient: client,
+          onWillDownload: null,
+          beforeExtract: async () => {},
+          ownAttempt: null,
+          authorizeParkReplacement: async () => false,
+        }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+      expect(transfers).toBe(0);
+      expect(readFileSync(waitingPath)).toEqual(waitingBytes);
+      expect(await readHostStagedRecord(ENV)).toEqual(stage);
+      expect(await readUpdateAttemptRecord(hostHomeFor(ENV))).toMatchObject({
+        kind: "valid",
+        value: { attemptId: park.attemptId, targetVersion: stage.version },
+      });
+    });
+
+    it("keeps parked A when automatic permission turns off during B's transfer", async () => {
+      const { stage, park } = await setupParkedStage("6.5.7", {});
+      let permission = true;
+      let transfers = 0;
+      const waitingPath = join(stagedDirFor(ENV), executableBasename());
+      const waitingBytes = readFileSync(waitingPath);
+      await expect(
+        downloadAutomatic("6.6.9", versions, {
+          authorizeParkReplacement: async () => permission,
+          onDownloadStart: () => {
+            transfers++;
+            permission = false;
+          },
+        }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
+      });
+      expect(transfers).toBe(1);
+      expect(readFileSync(waitingPath)).toEqual(waitingBytes);
+      expect(await readHostStagedRecord(ENV)).toEqual(stage);
+      expect(await readUpdateAttemptRecord(hostHomeFor(ENV))).toMatchObject({
+        kind: "valid",
+        value: { attemptId: park.attemptId, targetVersion: stage.version },
+      });
+    });
 
     it("promotes a newer automatic stage over a waiting-for-work target without touching the installed host", async () => {
       const {
