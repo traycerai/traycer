@@ -15,6 +15,7 @@ import {
   type HistoryRowRights,
 } from "@/components/epics/use-history-row";
 import { TaskOrganizationMenu } from "@/components/organization/task-organization-menu";
+import { TaskSpendLimitMenuItem } from "@/components/task-bots/task-spend-limit-menu-item";
 import { TaskTypeMenu } from "@/components/task-bots/task-type-menu";
 import { TaskMoveSubmenu } from "@/components/task-move/task-move-submenu";
 import {
@@ -148,6 +149,7 @@ function OrganizeItems(props: {
       />
       <DropdownMenuSeparator />
       <TaskTypeMenu taskId={item.epicId} canEdit={canEdit} dropdown />
+      <TaskSpendLimitMenuItem taskId={item.epicId} canEdit={canEdit} dropdown />
       {/* Nothing may follow it, and a menu does not end on a divider. */}
       <DropdownMenuSeparator className="last:hidden" />
       <TaskMoveSubmenu
