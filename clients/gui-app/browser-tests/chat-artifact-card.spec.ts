@@ -575,6 +575,36 @@ test("a page read further down while raised keeps its place in the card", async 
   expect((await pageState(page)).scrolled).toBe(600);
 });
 
+test("a growing form keeps the keyboard when the window narrows to phone width", async ({
+  page,
+}) => {
+  await openAt(page, `${fixture("chat-artifact-card")}?controls`);
+  await bringIntoView(page, CARD_A);
+  await pageFrame(page, CARD_A)
+    .locator("body")
+    .evaluate((body) => {
+      const input = document.createElement("input");
+      input.id = "growing-form";
+      body.append(input);
+    });
+  const input = pageFrame(page, CARD_A).locator("#growing-form");
+  await input.click();
+  await input.evaluate((element) => {
+    element.ownerDocument.body.style.minHeight = `${String(
+      window.innerHeight + 600,
+    )}px`;
+  });
+  await expectLongPageLive(page);
+
+  await page.setViewportSize({ width: 390, height: 700 });
+  await expectCardTotalHeight(page, 240);
+  await nextFrames(page, 5);
+
+  await expect(input).toBeFocused();
+  await input.pressSequentially("kept");
+  await expect(input).toHaveValue("kept");
+});
+
 async function openMoreAfterUncut(page: Page): Promise<void> {
   const { frame } = previewA(page);
   await expect

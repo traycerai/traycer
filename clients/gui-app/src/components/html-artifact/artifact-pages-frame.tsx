@@ -630,7 +630,7 @@ function usePageDisplay(
       // Growing a form must not take the keyboard away from its current field.
       if (!size.overflows) setFit("whole");
       else if (
-        cuts &&
+        inline &&
         active instanceof HTMLIFrameElement &&
         well?.contains(active)
       )
