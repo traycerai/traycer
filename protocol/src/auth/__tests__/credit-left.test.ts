@@ -1,12 +1,13 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   creditLeftAt,
   creditLeftWarnings,
   creditPartsText,
   teamCreditLeftWarnings,
-  creditLeftChangesAt,
-  teamCreditLeftChangesAt,
-  missesClaimedOffer,
+  creditLeftChangedAt,
+  teamCreditLeftChangedAt,
+  disagreesWithOffers,
+  nextChangeRead,
   readBalanceUntil,
   type CreditLeftLine,
 } from "../credit-left";
@@ -191,49 +192,69 @@ it("uses the member's low flag and avoids repeating the total when the seat is s
   ).toEqual({ totalLow: true, notes: [] });
 });
 
-it("chooses the earliest expiry or renewal and leaves undated balances alone", () => {
-  expect(creditLeftChangesAt(creditLeft)).toBe(end);
-  const sooner = new Date(now + hour).toISOString();
+it("waits five seconds after each expiry or renewal before reporting the latest change", () => {
+  const renewal = Date.parse("2026-07-01T00:00:00Z");
+  expect(creditLeftChangedAt(creditLeft, end + 4999)).toBeNull();
+  expect(creditLeftChangedAt(creditLeft, end + 5000)).toBe(end);
+  expect(creditLeftChangedAt(creditLeft, renewal + 4999)).toBe(end);
+  expect(creditLeftChangedAt(creditLeft, renewal + 5000)).toBe(renewal);
   expect(
-    creditLeftChangesAt({
-      ...creditLeft,
-      lines: [
-        model,
-        { ...anything, parts: [{ ...anything.parts[0], renewsAt: sooner }] },
-      ],
-    }),
-  ).toBe(now + hour);
-  expect(
-    creditLeftChangesAt({
-      total: 2,
-      lines: [{ ...model, pays: "any", parts: [bundle] }],
-    }),
-  ).toBeNull();
-  const offer = { ...trial, source: "offer" as const, name: "Launch" };
-  expect(
-    teamCreditLeftChangesAt({
-      ...member,
-      account: { total: 2, lines: [{ ...model, parts: [offer] }] },
-    }),
-  ).toBe(end);
-  expect(teamCreditLeftChangesAt(member)).toBe(
-    Date.parse("2026-06-15T00:00:00.000Z"),
-  );
-  expect(
-    teamCreditLeftChangesAt({
-      ...member,
-      seat: { ...member.seat, renewsAt: sooner },
-    }),
-  ).toBe(now + hour);
-  expect(
-    teamCreditLeftChangesAt({
-      ...member,
-      budget: { ...member.budget, renewsAt: null },
-    }),
+    creditLeftChangedAt(
+      { total: 2, lines: [{ ...model, pays: "any", parts: [bundle] }] },
+      renewal,
+    ),
   ).toBeNull();
 });
 
-it("waits only for an active, unexpired claim missing from an available balance", () => {
+it("considers shared offers, seat renewal and budget reset for a member", () => {
+  const seat = end + day;
+  const budget = Date.parse("2026-06-15T00:00:00Z");
+  const entry = {
+    ...member,
+    seat: { ...member.seat, renewsAt: new Date(seat).toISOString() },
+    account: {
+      total: 2,
+      lines: [
+        {
+          ...model,
+          parts: [{ ...trial, source: "offer" as const, name: "Launch" }],
+        },
+      ],
+    },
+  };
+  expect(teamCreditLeftChangedAt(entry, end + 4999)).toBeNull();
+  expect(teamCreditLeftChangedAt(entry, end + 5000)).toBe(end);
+  expect(teamCreditLeftChangedAt(entry, seat + 5000)).toBe(seat);
+  expect(teamCreditLeftChangedAt(entry, budget + 5000)).toBe(budget);
+});
+
+it("retries an unchanged date once on a later tick and starts over for a new date or account", () => {
+  const tick = end + 5000;
+  const at = (time: number) => creditLeftChangedAt(creditLeft, time);
+  expect(nextChangeRead(null, "a", at(end), end)).toBeNull();
+  const first = nextChangeRead(null, "a", at(tick), tick);
+  expect(first).toEqual({
+    account: "a",
+    changedAt: end,
+    readAt: tick,
+    retried: false,
+  });
+  expect(nextChangeRead(first, "a", at(tick), tick)).toBeNull();
+  const retry = nextChangeRead(first, "a", at(tick + hour), tick + hour);
+  expect(retry).toMatchObject({ retried: true, readAt: tick + hour });
+  expect(
+    nextChangeRead(retry, "a", at(tick + 2 * hour), tick + 2 * hour),
+  ).toBeNull();
+  expect(
+    nextChangeRead(retry, "b", at(tick + 2 * hour), tick + 2 * hour),
+  ).toMatchObject({ account: "b", retried: false });
+  const later = Date.parse("2026-07-01T00:00:00Z");
+  expect(
+    nextChangeRead(retry, "a", at(later + 5000), later + 5000),
+  ).toMatchObject({ changedAt: later, retried: false });
+});
+
+it("checks both active and revoked offers against an available balance until they end", () => {
   const offer = { id: "c1", claim: "active" as const, endsAt: trial.endsAt };
   const balance = {
     creditLeft,
@@ -248,43 +269,96 @@ it("waits only for an active, unexpired claim missing from an available balance"
       },
     ],
   };
-  expect(missesClaimedOffer(balance, [offer], now)).toBe(true);
-  expect(missesClaimedOffer(balance, [{ ...offer, id: "c2" }], now)).toBe(
+  const revoked = { ...offer, id: "c2", claim: "revoked" as const };
+  expect(disagreesWithOffers(balance, [offer], now)).toBe(true);
+  expect(disagreesWithOffers(balance, [{ ...offer, id: "c2" }], now)).toBe(
     false,
   );
-  expect(missesClaimedOffer(balance, [offer], end)).toBe(false);
+  expect(disagreesWithOffers(balance, [revoked], now)).toBe(true);
+  expect(disagreesWithOffers(balance, [{ ...revoked, id: "c1" }], now)).toBe(
+    false,
+  );
+  expect(disagreesWithOffers(balance, [offer, revoked], end)).toBe(false);
   expect(
-    missesClaimedOffer(balance, [{ ...offer, claim: "revoked" }], now),
+    disagreesWithOffers(
+      { campaignCredits: balance.campaignCredits },
+      [offer, revoked],
+      now,
+    ),
   ).toBe(false);
-  expect(missesClaimedOffer({}, [offer], now)).toBe(false);
 });
 
 describe("readBalanceUntil", () => {
-  it("stops on the first settled read", async ({ onTestFinished }) => {
+  beforeEach(() => {
     vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
-    const read = vi.fn(async () => 75).mockResolvedValueOnce(25);
-    const done = readBalanceUntil(read, (total) => total === 75);
-    await vi.runAllTimersAsync();
-    await done;
-    expect(read).toHaveBeenCalledTimes(2);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
-  it("gives up after five attempts over ten seconds", async ({
-    onTestFinished,
-  }) => {
-    vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
-    const read = vi.fn(async () => 25);
+  it.each(["stale", "rejected"])(
+    "stops at the first settled read after a %s answer",
+    async (initial) => {
+      const read = vi.fn(() => Promise.resolve(75));
+      if (initial === "stale") read.mockResolvedValueOnce(25);
+      else read.mockRejectedValueOnce(new Error("unavailable"));
+      const done = readBalanceUntil(
+        read,
+        (total) => total === 75,
+        new AbortController().signal,
+      );
+      await vi.runAllTimersAsync();
+      await done;
+      expect(read).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("spaces five unsuccessful reads one second further apart each time", async () => {
     const start = Date.now();
-    const done = readBalanceUntil(read, (total) => total === 75);
+    const times: number[] = [];
+    const done = readBalanceUntil(
+      () => {
+        times.push(Date.now() - start);
+        return Promise.resolve(25);
+      },
+      () => false,
+      new AbortController().signal,
+    );
     await vi.runAllTimersAsync();
     await done;
-    expect(read).toHaveBeenCalledTimes(5);
-    expect(Date.now() - start).toBe(10000);
+    expect(times).toEqual([0, 1000, 3000, 6000, 10000]);
+  });
+
+  it("aborts a stalled first read at the 15 second deadline", async () => {
+    const read = vi.fn((_signal: AbortSignal) => new Promise<number>(() => {}));
+    const done = readBalanceUntil(
+      read,
+      () => false,
+      new AbortController().signal,
+    );
+    const [signal] = read.mock.calls[0];
+    await vi.advanceTimersByTimeAsync(14999);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(signal.aborted).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("finishes during the first wait when cancelled without starting another read", async () => {
+    const controller = new AbortController();
+    const read = vi.fn(() => Promise.resolve(25));
+    const done = readBalanceUntil(read, () => false, controller.signal);
+    await vi.advanceTimersByTimeAsync(500);
+    controller.abort();
+    await done;
+    await vi.runAllTimersAsync();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not read after cancellation", async () => {
+    const read = vi.fn(() => Promise.resolve(25));
+    await readBalanceUntil(read, () => false, AbortSignal.abort());
+    expect(read).not.toHaveBeenCalled();
   });
 });

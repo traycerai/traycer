@@ -225,24 +225,30 @@ export function teamCreditLeftWarnings(
   };
 }
 
-/** When some of it next ends or starts again; null when none of it does. */
-export function creditLeftChangesAt(
+/** The server's clock and the reader's can differ by a little. */
+const AFTER_CHANGE_MS = 5_000;
+
+/** When some of it last ended or started again by `now`; null when none has. */
+export function creditLeftChangedAt(
   creditLeft: AuthenticatedUserCreditLeft,
+  now: number,
 ): number | null {
-  return firstOf(creditDates(creditLeft));
+  return lastBy(creditDates(creditLeft), now);
 }
 
 /** The same, for a member's own share and what the team's account has. */
-export function teamCreditLeftChangesAt({
-  seat,
-  budget,
-  account,
-}: AuthenticatedUserTeamCreditLeft): number | null {
-  return firstOf([
-    seat.renewsAt,
-    budget.renewsAt,
-    ...(account === undefined ? [] : creditDates(account)),
-  ]);
+export function teamCreditLeftChangedAt(
+  { seat, budget, account }: AuthenticatedUserTeamCreditLeft,
+  now: number,
+): number | null {
+  return lastBy(
+    [
+      seat.renewsAt,
+      budget.renewsAt,
+      ...(account === undefined ? [] : creditDates(account)),
+    ],
+    now,
+  );
 }
 
 function creditDates({
@@ -253,9 +259,39 @@ function creditDates({
   );
 }
 
-function firstOf(dates: readonly (string | null)[]): number | null {
-  const times = dates.flatMap((at) => (at === null ? [] : [Date.parse(at)]));
-  return times.length === 0 ? null : Math.min(...times);
+function lastBy(dates: readonly (string | null)[], now: number): number | null {
+  const past = dates
+    .flatMap((at) => (at === null ? [] : [Date.parse(at)]))
+    .filter((at) => at + AFTER_CHANGE_MS <= now);
+  return past.length === 0 ? null : Math.max(...past);
+}
+
+/** The reads one view has made for the last change in an account's balance. */
+export interface ChangeReads {
+  readonly account: string | null;
+  readonly changedAt: number;
+  readonly readAt: number;
+  readonly retried: boolean;
+}
+
+/**
+ * Whether to read a balance again at `now` because some of it has changed: once
+ * for each change, and once more on a later tick while the balance still holds
+ * it, as after a failed read. Answers what to remember, or null for no read.
+ */
+export function nextChangeRead(
+  last: ChangeReads | null,
+  account: string | null,
+  changedAt: number | null,
+  now: number,
+): ChangeReads | null {
+  if (changedAt === null) return null;
+  if (last?.account !== account || last.changedAt !== changedAt) {
+    return { account, changedAt, readAt: now, retried: false };
+  }
+  return last.retried || now <= last.readAt
+    ? null
+    : { ...last, readAt: now, retried: true };
 }
 
 /** A balance beside the claimed offers it counts, as the server sends the two. */
@@ -278,10 +314,11 @@ export function countsOffer(
 }
 
 /**
- * Whether the balance does not count an offer listed as claimed yet: the list
- * shows a claim at once, and its credit exists a moment later.
+ * Whether the balance and the listed offers disagree: it does not count a
+ * claimed one yet, whose credit exists a moment after the list shows the
+ * claim, or it still counts a revoked one.
  */
-export function missesClaimedOffer(
+export function disagreesWithOffers(
   balance: BalanceWithOffers | undefined,
   offers: readonly Pick<CreditOffer, "id" | "claim" | "endsAt">[],
   now: number,
@@ -289,27 +326,56 @@ export function missesClaimedOffer(
   return (
     balance?.creditLeft !== undefined &&
     offers.some(
-      (offer) =>
-        offer.claim === "active" &&
-        Date.parse(offer.endsAt) > now &&
-        !countsOffer(balance, offer.id),
+      ({ id, claim, endsAt }) =>
+        Date.parse(endsAt) > now &&
+        (claim === "active"
+          ? !countsOffer(balance, id)
+          : claim === "revoked" && countsOffer(balance, id)),
     )
   );
 }
 
-/** The waits before each read of `readBalanceUntil`: about 10 seconds together. */
+/** The waits before each read of a run. */
 const BALANCE_READ_WAITS_MS = [0, 1_000, 2_000, 3_000, 4_000];
+/** A run ends by now, whatever its reads are doing. */
+const BALANCE_RUN_MS = 15_000;
 
 /**
- * Reads the balance again until `settled` accepts it, a few times at most: a
- * claim or a payment is in it only once the server has added it.
+ * Reads the balance again until `settled` accepts it: a claim or a payment is
+ * in it only once the server has added it. The run ends after a few reads, a
+ * failed one included, after 15 seconds or once `signal` aborts, and `read` is
+ * given a signal that aborts with it.
  */
 export async function readBalanceUntil<T>(
-  read: () => Promise<T>,
+  read: (signal: AbortSignal) => Promise<T>,
   settled: (balance: T) => boolean,
+  signal: AbortSignal,
 ): Promise<void> {
-  for (const wait of BALANCE_READ_WAITS_MS) {
-    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-    if (settled(await read())) return;
+  if (signal.aborted) return;
+  const run = new AbortController();
+  const end = () => run.abort();
+  const ended = new Promise<true>((resolve) => {
+    run.signal.addEventListener("abort", () => resolve(true), { once: true });
+  });
+  signal.addEventListener("abort", end, { once: true });
+  const deadline = setTimeout(end, BALANCE_RUN_MS);
+  try {
+    for (const wait of BALANCE_READ_WAITS_MS) {
+      if (wait > 0) {
+        await Promise.race([
+          ended,
+          new Promise((resolve) => setTimeout(resolve, wait)),
+        ]);
+      }
+      if (run.signal.aborted) return;
+      const done = await Promise.race([
+        ended,
+        read(run.signal).then(settled, () => false),
+      ]);
+      if (done) return;
+    }
+  } finally {
+    clearTimeout(deadline);
+    signal.removeEventListener("abort", end);
   }
 }

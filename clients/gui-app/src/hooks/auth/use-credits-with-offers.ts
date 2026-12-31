@@ -1,6 +1,6 @@
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
-  missesClaimedOffer,
+  disagreesWithOffers,
   readBalanceUntil,
 } from "@traycer/protocol/auth/credit-left";
 import type { CreditOffer } from "@traycer/protocol/auth/credit-offers";
@@ -9,8 +9,8 @@ import { useSampledNow } from "@/lib/relative-time";
 
 /**
  * Reads the user record again each time the offers were read, and a few times
- * more while its credit left does not count a claimed offer yet. Answers
- * whether it is still waiting for that.
+ * more while its credit left disagrees with them. Answers whether it is still
+ * waiting for that. A new run, or leaving the view, ends the one before.
  */
 export function useCreditsWithOffers(args: {
   readonly user: AuthenticatedUser | null;
@@ -27,20 +27,18 @@ export function useCreditsWithOffers(args: {
   const [doneFor, setDoneFor] = useState(0);
   useEffect(() => {
     if (offersReadAt === 0) return;
-    let current = true;
+    const run = new AbortController();
     void readBalanceUntil(
       refetchUser,
-      ({ data }) =>
-        !current || !missesClaimedOffer(data ?? undefined, offers, Date.now()),
+      ({ data }) => !disagreesWithOffers(data ?? undefined, offers, Date.now()),
+      run.signal,
     ).then(() => {
-      if (current) setDoneFor(offersReadAt);
+      if (!run.signal.aborted) setDoneFor(offersReadAt);
     });
-    return () => {
-      current = false;
-    };
+    return () => run.abort();
   }, [offers, offersReadAt, refetchUser]);
   return (
     doneFor !== offersReadAt &&
-    missesClaimedOffer(user ?? undefined, offers, now)
+    disagreesWithOffers(user ?? undefined, offers, now)
   );
 }

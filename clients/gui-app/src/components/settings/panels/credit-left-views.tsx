@@ -20,11 +20,11 @@ import {
   TEAM_SHARED_CREDIT_TITLE,
   budgetText,
   creditLeftAt,
-  creditLeftChangesAt,
+  creditLeftChangedAt,
   creditLeftWarnings,
   creditPartsText,
   seatCreditText,
-  teamCreditLeftChangesAt,
+  teamCreditLeftChangedAt,
   teamCreditLeftWarnings,
   type CreditLeftLine,
   type CreditLeftWarnings,
@@ -56,10 +56,10 @@ export function CreditLeftView({
   updating,
 }: {
   readonly account: AccountCreditLeft;
-  /** A claimed offer is missing from the lines, so there is no total yet. */
+  /** The amounts disagree with the offers, so none is shown yet. */
   readonly updating: boolean;
 }): ReactNode {
-  useRefreshCreditsAtChange(accountChangesAt(account));
+  useRefreshCreditsAtChange((now) => accountChangedAt(account, now));
   return account.kind === "personal" ? (
     <AccountCreditLeftView
       title="Credit left"
@@ -85,7 +85,7 @@ export function CreditLeftSummary({
   const now = useSampledNow();
   const installedApp = isMobileApp();
   const amountInText = installedApp ? formatCreditsPlain : formatCredits;
-  useRefreshCreditsAtChange(accountChangesAt(account));
+  useRefreshCreditsAtChange((at) => accountChangedAt(account, at));
   let total: number;
   let warnings: CreditLeftWarnings;
   if (account.kind === "personal") {
@@ -115,10 +115,13 @@ export function CreditLeftSummary({
   );
 }
 
-function accountChangesAt(account: AccountCreditLeft): number | null {
+function accountChangedAt(
+  account: AccountCreditLeft,
+  now: number,
+): number | null {
   return account.kind === "personal"
-    ? creditLeftChangesAt(account.creditLeft)
-    : teamCreditLeftChangesAt(account.creditLeft);
+    ? creditLeftChangedAt(account.creditLeft, now)
+    : teamCreditLeftChangedAt(account.creditLeft, now);
 }
 
 /**
@@ -142,7 +145,7 @@ function AccountCreditLeftView({
   const now = useSampledNow();
   const installedApp = isMobileApp();
   const { total, lines } = creditLeftAt(creditLeft, now);
-  const shown = lines.filter((line) => line.left > 0);
+  const shown = updating ? [] : lines.filter((line) => line.left > 0);
   const split = shown.length > 1;
   return (
     <div
@@ -181,7 +184,7 @@ function AccountCreditLeftView({
               key={line.pays}
               title={CREDIT_LEFT_LINE_TITLES[line.pays]}
               color={split ? LINE_COLORS[line.pays] : null}
-              credits={split || updating ? line.left : null}
+              credits={split ? line.left : null}
             >
               {line.pays === "any" ? <p>{CREDIT_FOR_ANYTHING_USES}</p> : null}
               <p>

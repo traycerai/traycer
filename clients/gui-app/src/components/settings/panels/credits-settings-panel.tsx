@@ -78,13 +78,22 @@ type OfferRow =
  * The user record's claimed offers, then each listed offer the record does
  * not already carry. A listed `active` offer is one the record has not caught
  * up with yet (a claim just made, or one credit-service has not applied), so
- * it shows as claimed rather than back as "Claim". A revoked one never shows.
+ * it shows as claimed rather than back as "Claim". A revoked one never shows,
+ * whatever the record still says.
  */
 function offerRows(
   user: AuthenticatedUser,
   listed: ReadonlyArray<CreditOffer>,
+  claimable: boolean,
 ): ReadonlyArray<OfferRow> {
-  const claimed = user.campaignCredits ?? NO_OFFERS;
+  const revokedIds = new Set(
+    listed
+      .filter((offer) => offer.claim === "revoked")
+      .map((offer) => offer.id),
+  );
+  const claimed = (user.campaignCredits ?? NO_OFFERS).filter(
+    (offer) => !revokedIds.has(offer.campaignId),
+  );
   const claimedIds = new Set(claimed.map((offer) => offer.campaignId));
   const rows: OfferRow[] = claimed.map((offer) => ({
     kind: "claimed",
@@ -106,7 +115,10 @@ function offerRows(
           endsAt: offer.endsAt,
         },
       });
-    } else if (offer.claim === "none" || offer.claim === "sold_out") {
+    } else if (
+      claimable &&
+      (offer.claim === "none" || offer.claim === "sold_out")
+    ) {
       rows.push({ kind: "claimable", offer });
     }
   }
@@ -139,11 +151,10 @@ export function CreditsSettingsPanel(): ReactNode {
   const personal = user !== null && accountContext.type === "PERSONAL";
   const offersQuery = useAuthListCreditOffers(personal);
   const claim = useAuthClaimCreditOffer();
-  // A failed read keeps the last list cached; the claimable rows hide instead.
-  const listed =
-    personal && !offersQuery.isError
-      ? (offersQuery.data ?? NO_LISTED_OFFERS)
-      : NO_LISTED_OFFERS;
+  // A failed read keeps the last list, for what it says of the claimed offers.
+  const listed = personal
+    ? (offersQuery.data ?? NO_LISTED_OFFERS)
+    : NO_LISTED_OFFERS;
   const updating = useCreditsWithOffers({
     user,
     offers: listed,
@@ -181,7 +192,11 @@ export function CreditsSettingsPanel(): ReactNode {
             installedApp={installedApp}
           />
         }
-        offers={personal ? offerRows(user, listed) : NO_OFFER_ROWS}
+        offers={
+          personal
+            ? offerRows(user, listed, !offersQuery.isError)
+            : NO_OFFER_ROWS
+        }
         claimingId={claim.isPending ? claim.variables : null}
         onClaim={(campaignId) => claim.mutate(campaignId)}
         installedApp={installedApp}

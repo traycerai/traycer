@@ -100,8 +100,8 @@ import { CreditsSettingsPanel } from "../credits-settings-panel";
 
 let queryClient: QueryClient;
 
-function renderPanel(): void {
-  render(
+function renderPanel() {
+  return render(
     <QueryClientProvider client={queryClient}>
       <CreditsSettingsPanel />
     </QueryClientProvider>,
@@ -706,6 +706,100 @@ describe("CreditsSettingsPanel claiming offers", () => {
     };
   }
 
+  function renderWithList(offers: CreditOffer[]) {
+    queryClient.setDefaultOptions({
+      queries: { staleTime: Infinity, retry: false },
+    });
+    queryClient.setQueryData(
+      authQueryKeys.creditOffers(mocks.auth, "u1"),
+      offers,
+    );
+    return renderPanel();
+  }
+
+  it.each(["slow", "failed", "stalled"])(
+    "hides a revoked claim during a %s user read",
+    async (mode) => {
+      vi.useFakeTimers();
+      const launch = claimed(listed({}));
+      mocks.data = balanceWith([launch]);
+      const pending = Promise.withResolvers<{
+        data: AuthenticatedUser | null;
+      }>();
+      if (mode === "failed") {
+        mocks.refetch
+          .mockRejectedValueOnce(new Error("offline"))
+          .mockImplementationOnce(() => {
+            mocks.data = balanceWith([]);
+            return Promise.resolve({ data: mocks.data });
+          });
+      } else mocks.refetch.mockReturnValueOnce(pending.promise);
+      renderWithList([{ ...launch, claim: "revoked", remainingCredits: 0 }]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(mode === "stalled" ? 14999 : 999);
+      });
+      expect(screen.getByTestId("credit-left").textContent).toBe(
+        "Credit leftUpdating…",
+      );
+      expect(screen.queryByTestId("credits-offer-row")).toBeNull();
+      if (mode === "slow") {
+        mocks.data = balanceWith([]);
+        pending.resolve({ data: mocks.data });
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(
+        screen.getByText(mode === "stalled" ? "$95.00" : "$70.00"),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("credits-offer-row")).toBeNull();
+    },
+  );
+
+  it("cancels the next user read on leaving the panel", async () => {
+    vi.useFakeTimers();
+    mocks.data = balanceWith([]);
+    const view = renderWithList([claimed(listed({}))]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    view.unmount();
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(mocks.refetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("reaches the funded total after the post-claim list refresh fails", async () => {
+    vi.useFakeTimers();
+    const open = listed({});
+    const active = claimed(open);
+    mocks.data = balanceWith([]);
+    mocks.auth.claimCreditOffer.mockResolvedValue({
+      kind: "ok",
+      offer: active,
+    });
+    mocks.auth.listCreditOffers.mockRejectedValue(new Error("offline"));
+    mocks.refetch
+      .mockResolvedValueOnce({ data: mocks.data })
+      .mockImplementation(() => {
+        mocks.data = balanceWith([active]);
+        return Promise.resolve({ data: mocks.data });
+      });
+    renderWithList([open]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Claim" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1100);
+    });
+    expect(mocks.auth.listCreditOffers).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("$95.00")).toBeTruthy();
+    expect(rowNamed(active.name).textContent).toContain("Claimed");
+  });
+
   it.each([true, false])(
     "withholds the total until the claimed offer arrives or reads run out (arrives: %s)",
     async (arrives) => {
@@ -713,24 +807,19 @@ describe("CreditsSettingsPanel claiming offers", () => {
       const launch = listed({ claim: "active", remainingCredits: 12.5 });
       const second = claimed(listed({ id: "c2", name: "Second offer" }));
       mocks.data = balanceWith([launch]);
-      queryClient.setDefaultOptions({ queries: { staleTime: Infinity } });
-      queryClient.setQueryData(authQueryKeys.creditOffers(mocks.auth, "u1"), [
-        launch,
-        second,
-      ]);
       mocks.refetch
         .mockResolvedValueOnce({ data: mocks.data })
         .mockImplementation(() => {
           if (arrives) mocks.data = balanceWith([launch, second]);
           return Promise.resolve({ data: mocks.data });
         });
-      renderPanel();
+      renderWithList([launch, second]);
       expect(screen.getByText("Updating…")).toBeTruthy();
       expect(screen.queryByText("$82.50")).toBeNull();
       const recorded = rowNamed(launch.name);
       expect(within(recorded).getByText("Claimed")).toBeTruthy();
       expect(recorded.textContent).not.toContain("$");
-      expect(screen.getByTestId("credit-left").textContent).toContain("$12.50");
+      expect(screen.queryByText("Only for model use")).toBeNull();
       expect(
         within(rowNamed(second.name)).getByTestId("credits-offer-remaining")
           .textContent,
@@ -765,13 +854,7 @@ describe("CreditsSettingsPanel claiming offers", () => {
       });
       const plain = claimed(listed({ id: "ordinary", name: "Weekend" }));
       mocks.data = balanceWith([priced, plain]);
-      queryClient.setDefaultOptions({ queries: { staleTime: Infinity } });
-      queryClient.setQueryData(authQueryKeys.creditOffers(mocks.auth, "u1"), [
-        priced,
-        open,
-        plain,
-      ]);
-      renderPanel();
+      renderWithList([priced, open, plain]);
       const detail = screen.getByTestId("credit-left").textContent;
       expect(detail).toContain("Weekend");
       expect(rowNamed("Weekend").textContent).toContain("Claimed");
@@ -943,28 +1026,16 @@ describe("CreditsSettingsPanel claiming offers", () => {
   });
 });
 
-it.each(["personal plan renewal", "team budget reset", "shared offer expiry"])(
-  "reads the account once at %s",
-  async (change) => {
+it.each(
+  ["personal plan renewal", "team budget reset", "shared offer expiry"].flatMap(
+    (change) => [true, false].map((moved) => ({ change, moved })),
+  ),
+)(
+  "reads at $change and retries only a stale date (advanced: $moved)",
+  async ({ change, moved }) => {
     vi.useFakeTimers();
     vi.setSystemTime(Math.max(Date.now(), sampledMinuteNow()));
     const changesAt = new Date(Date.now() + 10000).toISOString();
-    const shared: AuthenticatedUserCreditLeft = {
-      total: trialLine.left,
-      lines: [
-        {
-          ...trialLine,
-          parts: [
-            {
-              ...trialLine.parts[0],
-              source: "offer",
-              name: "Launch",
-              endsAt: changesAt,
-            },
-          ],
-        },
-      ],
-    };
     const read = vi.fn(() => Promise.resolve(25));
     function Balance() {
       const { data: left } = useQuery(
@@ -975,6 +1046,26 @@ it.each(["personal plan renewal", "team budget reset", "shared offer expiry"])(
           queryFn: read,
         }),
       );
+      const at =
+        moved && left === 25
+          ? new Date(Date.parse(changesAt) + 86400000).toISOString()
+          : changesAt;
+      const shared: AuthenticatedUserCreditLeft = {
+        total: trialLine.left,
+        lines: [
+          {
+            ...trialLine,
+            parts: [
+              {
+                ...trialLine.parts[0],
+                source: "offer",
+                name: "Launch",
+                endsAt: at,
+              },
+            ],
+          },
+        ],
+      };
       return (
         <CreditLeftView
           updating={false}
@@ -994,7 +1085,7 @@ it.each(["personal plan renewal", "team budget reset", "shared offer expiry"])(
                             source: "plan",
                             name: null,
                             left,
-                            renewsAt: changesAt,
+                            renewsAt: at,
                             endsAt: null,
                           },
                         ],
@@ -1016,7 +1107,7 @@ it.each(["personal plan renewal", "team budget reset", "shared offer expiry"])(
                       low: left === 20,
                       renewsAt:
                         change === "team budget reset"
-                          ? changesAt
+                          ? at
                           : teamCreditLeft[0].budget.renewsAt,
                     },
                   },
@@ -1038,6 +1129,9 @@ it.each(["personal plan renewal", "team budget reset", "shared offer expiry"])(
       await vi.advanceTimersByTimeAsync(60000);
     });
     expect(screen.getByText("$25.00")).toBeTruthy();
-    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(read).toHaveBeenCalledTimes(moved ? 1 : 2);
   },
 );
