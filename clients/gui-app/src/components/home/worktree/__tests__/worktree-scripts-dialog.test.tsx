@@ -903,6 +903,68 @@ describe("<WorktreeScriptsDialog />", () => {
       },
     );
 
+    it.each([
+      ["Local", initialWorktreeScripts],
+      ["Local", null],
+      ["a listed worktree", initialWorktreeScripts],
+      ["a listed worktree", null],
+      ["an outside worktree", initialWorktreeScripts],
+      ["an outside worktree", null],
+    ])(
+      "sends what the form of %s opened with, on every try",
+      async (kind, opened) => {
+        const { arrive } = openTarget(kind, opened);
+        fireEvent.change(setupDefaultField(), { target: { value: "mine" } });
+        arrive(newScripts);
+        mocks.scriptsUpdated.current = false;
+        const user = userEvent.setup();
+        await user.click(saveScriptsButton());
+        await user.click(saveScriptsButton());
+        const { calls } = mocks.setRepoScriptsMutate.mock;
+        expect(calls).toHaveLength(2);
+        for (const [variables] of calls) {
+          expect(variables).toMatchObject({
+            openedWith: opened && {
+              setup: opened.setup,
+              teardown: opened.teardown,
+            },
+          });
+        }
+        expect(setupDefaultField().value).toBe("mine");
+      },
+    );
+
+    it("tells the host that it opened blank when the list is older than the file", async () => {
+      const { arrive } = openTarget("a listed worktree", null);
+      // The file gets its commands now. No newer list has arrived.
+      fireEvent.change(setupDefaultField(), { target: { value: "one word" } });
+      mocks.scriptsUpdated.current = false;
+      await userEvent.setup().click(saveScriptsButton());
+      expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+        workspacePath: "/wt/a",
+        openedWith: null,
+      });
+      expect(setupDefaultField().value).toBe("one word");
+      // The refusal reads the list again. Opened again, the window shows them.
+      arrive(newScripts);
+      cleanup();
+      renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+      expect(setupDefaultField().value).toBe("new setup");
+    });
+
+    it("fills an untouched Local form that opened before its folder was read", () => {
+      useWorktreeIntentStagingStore
+        .getState()
+        .setIntent(STAGING_KEY, stagedLocalIntent());
+      const { refreshTo } = renderDialog(PRE_CREATE_CONTEXT, {
+        ...summaryWith(null),
+        resolvedAt: null,
+      });
+      refreshTo(summaryWith(newScripts));
+      expect(setupDefaultField().value).toBe("new setup");
+      expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+    });
+
     it("asks before discarding typed text while a failed branch read runs again", () => {
       useWorktreeIntentStagingStore
         .getState()

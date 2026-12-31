@@ -1813,7 +1813,7 @@ export const worktreeSetRepoScriptsRequestSchemaV10 = lazySchema(() =>
   }),
 );
 
-export const worktreeSetRepoScriptsRequestSchema = lazySchema(() =>
+export const worktreeSetRepoScriptsRequestSchemaV11 = lazySchema(() =>
   worktreeSetRepoScriptsRequestSchemaV10.extend({
     /**
      * `workspacePath` is an existing worktree. The host writes only when that
@@ -1823,13 +1823,30 @@ export const worktreeSetRepoScriptsRequestSchema = lazySchema(() =>
     requireWorktreeRoot: z.boolean().optional(),
   }),
 );
+
+export const worktreeSetRepoScriptsRequestSchema = lazySchema(() =>
+  worktreeSetRepoScriptsRequestSchemaV11.extend({
+    /**
+     * The scripts the person's form started from, null when it had none. The
+     * host writes only when the file still has them or already has what is
+     * saved, and otherwise answers `reason: "changed"`.
+     */
+    openedWith: worktreeEntryScriptsSchema.nullable().optional(),
+  }),
+);
 export type WorktreeSetRepoScriptsRequest = z.infer<
   typeof worktreeSetRepoScriptsRequestSchema
 >;
 
-export const worktreeSetRepoScriptsResponseSchema = lazySchema(() =>
+export const worktreeSetRepoScriptsResponseSchemaV10 = lazySchema(() =>
   z.object({
     updated: z.boolean(),
+  }),
+);
+
+export const worktreeSetRepoScriptsResponseSchema = lazySchema(() =>
+  worktreeSetRepoScriptsResponseSchemaV10.extend({
+    reason: z.literal("changed").optional(),
   }),
 );
 export type WorktreeSetRepoScriptsResponse = z.infer<

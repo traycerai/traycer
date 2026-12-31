@@ -284,6 +284,10 @@ function WorktreeScriptsDialogBody(props: {
       epicId: context.epicId,
       setup: scripts.setup,
       teardown: scripts.teardown,
+      openedWith: openedWith && {
+        setup: openedWith.setup,
+        teardown: openedWith.teardown,
+      },
       ...target,
     });
     // A vanished checkout can resolve without writing. Only a completed

@@ -1874,7 +1874,9 @@ import {
   worktreeSetEntryModeResponseSchema,
   worktreeSetRepoScriptsRequestSchema,
   worktreeSetRepoScriptsRequestSchemaV10,
+  worktreeSetRepoScriptsRequestSchemaV11,
   worktreeSetRepoScriptsResponseSchema,
+  worktreeSetRepoScriptsResponseSchemaV10,
   worktreeSetRepoBranchPrefixRequestSchema,
   worktreeSetRepoBranchPrefixResponseSchema,
   worktreeGetBindingRequestSchema,
@@ -2880,7 +2882,7 @@ export const worktreeSetRepoScriptsV10 = defineRpcContract({
   method: "worktree.setRepoScripts",
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: worktreeSetRepoScriptsRequestSchemaV10,
-  responseSchema: worktreeSetRepoScriptsResponseSchema,
+  responseSchema: worktreeSetRepoScriptsResponseSchemaV10,
 });
 
 // `@1.1` adds the optional `requireWorktreeRoot`. A host must not advertise it
@@ -2888,8 +2890,8 @@ export const worktreeSetRepoScriptsV10 = defineRpcContract({
 export const worktreeSetRepoScriptsV11 = defineRpcContract({
   method: "worktree.setRepoScripts",
   schemaVersion: { major: 1, minor: 1 } as const,
-  requestSchema: worktreeSetRepoScriptsRequestSchema,
-  responseSchema: worktreeSetRepoScriptsResponseSchema,
+  requestSchema: worktreeSetRepoScriptsRequestSchemaV11,
+  responseSchema: worktreeSetRepoScriptsResponseSchemaV10,
 });
 export const worktreeSetRepoScriptsUpgradeV10ToV11 = defineUpgradePath<
   typeof worktreeSetRepoScriptsV10,
@@ -2897,6 +2899,23 @@ export const worktreeSetRepoScriptsUpgradeV10ToV11 = defineUpgradePath<
 >({
   from: worktreeSetRepoScriptsV10.schemaVersion,
   to: worktreeSetRepoScriptsV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
+});
+
+// `@1.2` adds the optional `openedWith` and the answer's `reason`.
+export const worktreeSetRepoScriptsV12 = defineRpcContract({
+  method: "worktree.setRepoScripts",
+  schemaVersion: { major: 1, minor: 2 } as const,
+  requestSchema: worktreeSetRepoScriptsRequestSchema,
+  responseSchema: worktreeSetRepoScriptsResponseSchema,
+});
+export const worktreeSetRepoScriptsUpgradeV11ToV12 = defineUpgradePath<
+  typeof worktreeSetRepoScriptsV11,
+  typeof worktreeSetRepoScriptsV12
+>({
+  from: worktreeSetRepoScriptsV11.schemaVersion,
+  to: worktreeSetRepoScriptsV12.schemaVersion,
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -13907,7 +13926,7 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
   "worktree.setRepoScripts": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: worktreeSetRepoScriptsV10,
@@ -13916,6 +13935,10 @@ const HOST_RPC_REGISTRY_BASE_REMAINDER_DEFINITION = {
         1: {
           contract: worktreeSetRepoScriptsV11,
           upgradeFromPreviousVersion: worktreeSetRepoScriptsUpgradeV10ToV11,
+        },
+        2: {
+          contract: worktreeSetRepoScriptsV12,
+          upgradeFromPreviousVersion: worktreeSetRepoScriptsUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},

@@ -38,7 +38,7 @@ const WORKTREE_ROOT_CHECK: RequiredHostMethodVersion = {
 // Scripts ride pre-epic workspace summaries and the host worktrees list
 // (`WorktreeHostEntry.scripts`, which the Environment footer prefills an
 // existing worktree from), so a save must refresh both so the next read
-// reflects the edit.
+// reflects the edit. So must a save refused because they changed.
 const SET_REPO_SCRIPTS_INVALIDATIONS: ReadonlyArray<
   keyof HostRpcRegistry & string
 > = ["worktree.listByWorkspacePaths", "worktree.listAllForHost"];
@@ -81,18 +81,21 @@ export function useWorktreeSetRepoScriptsFor(
         hostId: client === null ? null : client.getActiveHostId(),
       }),
       onSuccess: (data, _variables, mutationContext) => {
-        if (!data.updated) {
+        if (data.reason === "changed") {
+          toast.error(SCRIPTS_CHANGED);
+        } else if (!data.updated) {
           toast.error("Couldn't save the scripts.");
           return;
+        } else {
+          Analytics.getInstance().track(AnalyticsEvent.SetupScriptsSaved, {
+            script_count: [_variables.setup, _variables.teardown].filter(
+              (script) =>
+                Object.values(script).some(
+                  (command) => command !== null && command.trim().length > 0,
+                ),
+            ).length,
+          });
         }
-        Analytics.getInstance().track(AnalyticsEvent.SetupScriptsSaved, {
-          script_count: [_variables.setup, _variables.teardown].filter(
-            (script) =>
-              Object.values(script).some(
-                (command) => command !== null && command.trim().length > 0,
-              ),
-          ).length,
-        });
         if (mutationContext.hostId === null) return;
         for (const method of SET_REPO_SCRIPTS_INVALIDATIONS) {
           void queryClient.invalidateQueries({
