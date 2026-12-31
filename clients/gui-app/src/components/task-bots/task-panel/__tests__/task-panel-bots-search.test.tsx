@@ -523,6 +523,66 @@ describe("TaskPanelBotsTab task search", () => {
     expect(requests[0].tiers).not.toBeNull();
   });
 
+  it.each([false, true])(
+    "keeps message-only page expansion for an appended space and resets it for normalized query changes (workers=%s)",
+    async (showWorkers) => {
+      const user = userEvent.setup();
+      const match = messageMatch(BOT_ID, "user", "first orchid passage");
+      const second = {
+        ...match.best,
+        messageId: "second-page",
+        snippet: { text: "second orchid passage", highlights: [] },
+      };
+      panel.searchHandler = (params) => {
+        const chat = params.scope.kind === "chat";
+        const next = params.messageCursor !== null;
+        return {
+          ...answer([
+            {
+              ...match,
+              matchCount: 2,
+              messages: chat ? [next ? second : match.best] : [],
+            },
+          ]),
+          messageNextCursor: chat && !next ? "second-page" : null,
+        };
+      };
+      onTestFinished(() => {
+        useTaskPanelStore.getState().setShowWorkers(tabId, false);
+      });
+      act(() =>
+        useTaskPanelStore.getState().setShowWorkers(tabId, showWorkers),
+      );
+      render(<SearchPanel />);
+      const input = searchInput();
+      await user.type(input, "orchid");
+      await user.click(
+        await screen.findByRole("button", { expanded: false, name: /2/ }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "Show more matches" }),
+      );
+      await screen.findByText("second orchid passage");
+      expect(
+        screen.getByRole("button", { expanded: true, name: /2/ }),
+      ).toBeTruthy();
+
+      await user.type(input, " ");
+      expect(
+        await screen.findByRole("button", { expanded: true, name: /2/ }),
+      ).toBeTruthy();
+      expect(screen.getByText("second orchid passage")).toBeTruthy();
+
+      await user.type(input, "passage");
+      await answeredQuery("orchid passage");
+      await screen.findByRole("button", { expanded: false, name: /2/ });
+      expect(screen.queryByText("second orchid passage")).toBeNull();
+      fireEvent.change(input, { target: { value: "orchid" } });
+      await screen.findByRole("button", { expanded: false, name: /2/ });
+      expect(screen.queryByText("second orchid passage")).toBeNull();
+    },
+  );
+
   it("shows the error of a failed own-words request, with no all-text request", async () => {
     const user = userEvent.setup();
     panel.searchHandler = () => {

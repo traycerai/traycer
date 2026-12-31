@@ -351,17 +351,19 @@ const TaskBotsSearchResults = memo(function TaskBotsSearchResults(props: {
     ? null
     : props.pendingActivation;
   const { inBots, other } = search.results;
+  const request = normalizedMessageQuery(props.rawQuery);
   const [expansion, setExpansion] = useState<{
-    query: string;
+    request: string;
     pages: ExpandedMatches;
-  }>(() => ({ query, pages: new Map() }));
-  if (expansion.query !== query) setExpansion({ query, pages: new Map() });
+  }>(() => ({ request, pages: new Map() }));
+  if (expansion.request !== request)
+    setExpansion({ request, pages: new Map() });
   const change = (key: string, cursors: readonly string[] | null) => {
     setExpansion((previous) => {
       const pages = new Map(previous.pages);
       if (cursors === null) pages.delete(key);
       else pages.set(key, cursors);
-      return { query, pages };
+      return { request, pages };
     });
   };
   const { messages } = search;
