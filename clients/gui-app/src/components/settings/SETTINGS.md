@@ -5437,8 +5437,18 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     wait steps here, from the answering computer's `providers.list`; the tier
     step is that computer's walk, with full access.
   - **Read-only:** a team Viewer, and a team-owned computer
-    (`source === "team"`). An unreadable saved policy
-    (`storedPolicyUnreadable`) keeps its repair notice.
+    (`source === "team"`). A team computer keeps its unreadable-policy notice.
+  - **Unreadable own policy** (`storedPolicyUnreadable`): show "Couldn't read
+    these settings." and Retry in place of the editor. Defaults for running
+    chats cannot start a draft or confirm a save. Retry reads this computer
+    again. A read during a save supplies the tiers to restore on refusal.
+    A confirmed save supersedes that read. When the service accepts an edit,
+    keep the sent draft until the computer confirms it. A different answer
+    may still be behind. If a later edit is refused, restore the accepted
+    draft and keep the refusal visible even when the computer confirms the
+    earlier edit. Only a lost reply without a known acceptance can
+    be disproved by a different policy. Unfinished tiers stay local.
+    There is no reset here while reads fail.
 - `Storage` (Environment, section id `storage`, route `/settings/storage`,
   `environment/storage-settings-panel.tsx`): what the picked configuration's
   hosts keep on disk. Its policy is offered for Personal and teams. On a
