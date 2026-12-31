@@ -755,10 +755,11 @@ export function createChatTurnMinimapItemsCache(): ChatTurnMinimapItemsCache {
  *
  * ## What the answer actually depends on
  *
- * Each mounted view owns its cache, split by `senderFirst`. Legacy views
- * key on `rows`. Windowed views key on the window and `deriveCacheKey`
- * (fold state, row count and unplaced keys). Edits and range responses
- * replace the window. A pinned todo can change the row count independently.
+ * The `TranscriptWindow` object, and the ordinal-less tail. A block delta - the
+ * per-token event - folds into `messages` alone and never touches the window
+ * (`applyBufferedDeltas`), so the window's identity is stable across exactly
+ * the churn this is avoiding, while every input that CAN change a rail entry
+ * moves it:
  *
  * - a row's label, and whether it is a human turn at all, comes from the
  *   skeleton entry for a cold row and from the model for a hydrated one - and a
