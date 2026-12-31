@@ -31,6 +31,7 @@ import {
 } from "@/stores/sandboxes/listed-sandbox-states-store";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { AuthService } from "@/lib/auth/auth-service";
 import * as upload from "@/lib/composer/file-attachment-upload";
 
 const hash = "a".repeat(64);
@@ -72,6 +73,14 @@ async function pressWithFile(holdSave: boolean) {
     await files.promise;
     throw new Error("file read ended");
   });
+  // The test supplies the ordinary list and lifecycle updates below. Keep the
+  // rig's profile-only fetch from clearing them during the async save.
+  vi.spyOn(AuthService.prototype, "listSandboxes").mockImplementation(
+    async () => {
+      await files.promise;
+      return { kind: "ok" as const, response: { sandboxes: [] } };
+    },
+  );
   const rig = await mountDraftTileRig({
     thread: null,
     rows: [],
@@ -168,6 +177,7 @@ it.each(["Stop", "freeze", "failed", "target change", "tile close"])(
   "releases the destination during file preparation on %s",
   async (reason) => {
     const { draft } = await pressWithFile(false);
+    await untilClockless(() => transport.open.mock.calls.length > 0);
     const moving = reason === "Stop" ? "stopping" : "resuming";
     expect(transport.start).toHaveBeenCalledExactlyOnceWith(target);
     expect(transport.open).toHaveBeenCalledExactlyOnceWith(target);

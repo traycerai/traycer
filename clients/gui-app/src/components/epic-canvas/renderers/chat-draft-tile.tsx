@@ -97,6 +97,13 @@ import {
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
 import { base64ToBytes } from "@/lib/composer/image-base64";
 import type { ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  useConfirmedSandboxEnd,
+  useListedSandboxStatesStore,
+  blocksDraftConnection,
+} from "@/stores/sandboxes/listed-sandbox-states-store";
 import { isSandboxWaitingToStart } from "@/lib/sandboxes/sandbox-host-away";
 import { readHostOwner } from "@/lib/host/host-owner";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
@@ -2307,8 +2314,19 @@ function DraftSendInterest({
   readonly hostId: string;
 }) {
   const { userId, epicId } = draft;
+  const entry = useHostDirectoryEntry(hostId);
+  const sandbox =
+    entry && isRemoteHostDirectoryEntry(entry) ? entry.sandbox : null;
+  const ended = useConfirmedSandboxEnd(hostId);
+  const blocked = useListedSandboxStatesStore((state) =>
+    state.blockedDraftConnections.has(hostId),
+  );
+  const destination =
+    ended || blocked || (sandbox && blocksDraftConnection(sandbox))
+      ? null
+      : hostId;
   useSendInterest({
-    hostId,
+    hostId: destination,
     userId,
     sendId: draft.id,
     observation: "eligible",
@@ -2316,7 +2334,7 @@ function DraftSendInterest({
   usePendingTaskStatus({
     epicId,
     userId,
-    hostId,
+    hostId: destination,
     waiting: draft.files.length > 0 && draft.submission === null,
     admission: null,
   });
@@ -2601,6 +2619,17 @@ function DraftEditor(props: {
       !writePressEnded(press) &&
       hostClient?.getActiveHostId() === targetHostId &&
       sendsAsQueueOwner(hostClient, userId);
+    let following = false;
+    const followDestination = (hostId: string) => {
+      if (
+        hostId !== activeHostId ||
+        !isSandboxWaitingToStart(hostId) ||
+        !currentTarget(hostId)
+      )
+        return;
+      following = true;
+      setSendingTo(hostId);
+    };
     let preparing: ChatDraft | null = null;
     const submitDraft = async () => {
       await saving;
@@ -2661,6 +2690,8 @@ function DraftEditor(props: {
         current.content,
         pickerStore.getState().knownSlashCommands,
       );
+      // The saved attempt, workspace and any team attachment have passed validation.
+      followDestination(submitHostId);
       const files = suppliedOrTold(
         await supplyMessageFiles(
           draftFilesToSupply({ current, written, hostClient, epicId, press }),
@@ -2769,19 +2800,11 @@ function DraftEditor(props: {
           : "Couldn't confirm the send. Try again.",
       );
     let held = false;
-    let following = false;
     void withChatLock(draft.id, { ifAvailable: true }, async (granted) => {
       held = granted;
       if (!held) {
         setProblem("This draft is already being sent.");
         return;
-      }
-      if (
-        isSandboxWaitingToStart(activeHostId) &&
-        currentTarget(activeHostId)
-      ) {
-        following = true;
-        setSendingTo(activeHostId);
       }
       await submitDraft().catch(sendFailed);
       if (preparing !== null)

@@ -85,6 +85,14 @@ it.each([null, "awake", "resuming"] as const)(
     let started = false;
     const release = Promise.withResolvers<void>();
     onTestFinished(() => release.resolve());
+    // Keep the listed state below until the held dispatch finishes.
+    const list = vi
+      .spyOn(AuthService.prototype, "listSandboxes")
+      .mockImplementation(async () => {
+        await release.promise;
+        return { kind: "ok" as const, response: { sandboxes: [] } };
+      });
+    onTestFinished(() => list.mockRestore());
     await mountDraftTile(
       (created) => editChatDraft(created, { content: doc("hello") }),
       [],
@@ -101,6 +109,8 @@ it.each([null, "awake", "resuming"] as const)(
     });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
     await untilClockless(() => started);
+    if (state === "resuming")
+      await untilClockless(() => demand.mock.calls.length > 0);
     expect
       .soft(demand.mock.calls.some(([input]) => input.hostId === HOST))
       .toBe(state === "resuming");

@@ -8,7 +8,23 @@ import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 
 type SandboxState = SandboxSummary["state"];
 
+export function blocksDraftConnection(row: {
+  readonly state: SandboxState | null;
+  readonly frozen: boolean;
+}): boolean {
+  return (
+    row.frozen ||
+    (row.state !== null &&
+      row.state !== "creating" &&
+      row.state !== "starting" &&
+      row.state !== "resuming" &&
+      row.state !== "awake")
+  );
+}
+
 interface ListedSandboxStates {
+  /** A single lifecycle answer can rule out a speculative start even before the first full list. */
+  readonly blockedDraftConnections: ReadonlySet<string>;
   /** Lookup hints only. A destroyed sandbox disappears from the next list. */
   readonly sandboxIds: ReadonlyMap<string, string>;
   /**
@@ -21,6 +37,7 @@ interface ListedSandboxStates {
 /** For routing that runs outside a component, where no query can be read. */
 export const useListedSandboxStatesStore = create<ListedSandboxStates>(() => ({
   byHostId: null,
+  blockedDraftConnections: new Set(),
   sandboxIds: new Map(),
 }));
 
@@ -39,6 +56,9 @@ export function recordListedSandboxStates(
   for (const row of rows) recordListedEnd(row);
   rememberSandboxIds(rows);
   useListedSandboxStatesStore.setState({
+    blockedDraftConnections: new Set(
+      rows.filter(blocksDraftConnection).map((row) => row.hostId),
+    ),
     byHostId: Object.fromEntries(rows.map((row) => [row.hostId, row.state])),
   });
 }
@@ -47,10 +67,20 @@ export function recordListedSandboxStates(
 export function recordListedSandboxState(row: SandboxSummary): void {
   rememberSandboxIds([row]);
   recordListedEnd(row);
-  const { byHostId } = useListedSandboxStatesStore.getState();
-  if (byHostId === null) return;
+  const { byHostId, blockedDraftConnections } =
+    useListedSandboxStatesStore.getState();
+  const blocked = blocksDraftConnection(row);
+  let next = blockedDraftConnections;
+  if (blocked !== blockedDraftConnections.has(row.hostId)) {
+    const updated = new Set(blockedDraftConnections);
+    if (blocked) updated.add(row.hostId);
+    else updated.delete(row.hostId);
+    next = updated;
+  } else if (byHostId === null) return;
   useListedSandboxStatesStore.setState({
-    byHostId: { ...byHostId, [row.hostId]: row.state },
+    blockedDraftConnections: next,
+    byHostId:
+      byHostId === null ? null : { ...byHostId, [row.hostId]: row.state },
   });
 }
 
@@ -60,10 +90,10 @@ export function forgetListedSandboxStates(): void {
 }
 
 clearOnAccountChange(() =>
-  useListedSandboxStatesStore.setState({
-    byHostId: null,
-    sandboxIds: new Map(),
-  }),
+  useListedSandboxStatesStore.setState(
+    useListedSandboxStatesStore.getInitialState(),
+    true,
+  ),
 );
 
 interface Attribution {

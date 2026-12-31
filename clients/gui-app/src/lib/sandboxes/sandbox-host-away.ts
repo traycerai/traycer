@@ -25,12 +25,7 @@ function readKnownSandboxState(hostId: string): HostSandboxState | null {
 
 export function isSandboxWaitingToStart(hostId: string): boolean {
   const state = readKnownSandboxState(hostId);
-  return (
-    state === "creating" ||
-    state === "resuming" ||
-    state === "starting" ||
-    isSandboxAsleep(state)
-  );
+  return state === "creating" || state === "resuming" || state === "starting";
 }
 
 function isKnownSandboxHost(hostId: string): boolean {
