@@ -109,6 +109,10 @@ export default defineConfig({
         import.meta.dirname,
         "../scripts/test-poll-lasts-its-test.ts",
       ),
+      path.resolve(
+        __dirname,
+        "./src/config/__tests__/skip-disk-flush.setup.ts",
+      ),
     ],
     // Vitest 5 flipped clearMocks to true; keep the v4 behavior (mock call history persists across tests).
     clearMocks: false,

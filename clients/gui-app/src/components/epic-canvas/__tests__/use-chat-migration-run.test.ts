@@ -40,11 +40,13 @@ function slice(
 
 describe("chatMigrationRunKey", () => {
   it("is a key for a run under way", () => {
-    expect(chatMigrationRunKey("host-a", slice({}))).not.toBeNull();
+    expect(chatMigrationRunKey("task", "host-a", slice({}))).not.toBeNull();
   });
 
   it("is null when no run is under way", () => {
-    expect(chatMigrationRunKey("host-a", slice({ running: null }))).toBeNull();
+    expect(
+      chatMigrationRunKey("task", "host-a", slice({ running: null })),
+    ).toBeNull();
     // A slice built without the field, as a test slice or an older one is.
     const bare: ChatMigrationSlice = {
       generation: "generation-1",
@@ -52,12 +54,13 @@ describe("chatMigrationRunKey", () => {
       result: null,
       lastFinished: null,
     };
-    expect(chatMigrationRunKey("host-a", bare)).toBeNull();
+    expect(chatMigrationRunKey("task", "host-a", bare)).toBeNull();
   });
 
   it("is null for a quiet recheck", () => {
     expect(
       chatMigrationRunKey(
+        "task",
         "host-a",
         slice({ running: { ...RUNNING, quiet: true } }),
       ),
@@ -65,36 +68,46 @@ describe("chatMigrationRunKey", () => {
   });
 
   it("is null without a lane host or without a generation", () => {
-    expect(chatMigrationRunKey(null, slice({}))).toBeNull();
+    expect(chatMigrationRunKey("task", null, slice({}))).toBeNull();
     expect(
-      chatMigrationRunKey("host-a", slice({ generation: null })),
+      chatMigrationRunKey("task", "host-a", slice({ generation: null })),
     ).toBeNull();
   });
 
   it("is the same for the same run, and differs per run, per generation and per host", () => {
-    const key = chatMigrationRunKey("host-a", slice({}));
+    const key = chatMigrationRunKey("task", "host-a", slice({}));
 
-    expect(chatMigrationRunKey("host-a", slice({}))).toBe(key);
+    expect(chatMigrationRunKey("task", "host-a", slice({}))).toBe(key);
     expect(
       chatMigrationRunKey(
+        "task",
         "host-a",
         slice({ running: { ...RUNNING, runId: 5 } }),
       ),
     ).not.toBe(key);
     expect(
-      chatMigrationRunKey("host-a", slice({ generation: "generation-2" })),
+      chatMigrationRunKey(
+        "task",
+        "host-a",
+        slice({ generation: "generation-2" }),
+      ),
     ).not.toBe(key);
-    expect(chatMigrationRunKey("host-b", slice({}))).not.toBe(key);
+    expect(chatMigrationRunKey("task", "host-b", slice({}))).not.toBe(key);
+    expect(chatMigrationRunKey("other-task", "host-a", slice({}))).not.toBe(
+      key,
+    );
   });
 
   it("does not run two different triples into one key", () => {
     expect(
       chatMigrationRunKey(
+        "task",
         "host-a",
         slice({ generation: "g", running: { ...RUNNING, runId: 11 } }),
       ),
     ).not.toBe(
       chatMigrationRunKey(
+        "task",
         "host-a",
         slice({ generation: "g1", running: { ...RUNNING, runId: 1 } }),
       ),
@@ -131,33 +144,46 @@ describe("chatMigrationResultKey", () => {
   }
 
   it("is a key for a run this binding saw under way that ended done with chats updated", () => {
-    const key = chatMigrationResultKey("host-a", finishedSlice({}));
+    const key = chatMigrationResultKey("task", "host-a", finishedSlice({}));
 
     expect(key).not.toBeNull();
     // One key per run, across host processes.
-    expect(chatMigrationResultKey("host-a", finishedSlice({}))).toBe(key);
+    expect(chatMigrationResultKey("task", "host-a", finishedSlice({}))).toBe(
+      key,
+    );
     expect(
-      chatMigrationResultKey("host-a", finishedSlice({ generation: "g-2" })),
+      chatMigrationResultKey(
+        "task",
+        "host-a",
+        finishedSlice({ generation: "g-2" }),
+      ),
     ).not.toBe(key);
-    expect(chatMigrationResultKey("host-b", finishedSlice({}))).not.toBe(key);
+    expect(
+      chatMigrationResultKey("task", "host-b", finishedSlice({})),
+    ).not.toBe(key);
+    expect(
+      chatMigrationResultKey("other-task", "host-a", finishedSlice({})),
+    ).not.toBe(key);
   });
 
   it("is null for a result restated on a later binding: the run was not seen under way", () => {
     expect(
       chatMigrationResultKey(
+        "task",
         "host-a",
         finishedSlice({ seenRunning: new Set() }),
       ),
     ).toBeNull();
     expect(
       chatMigrationResultKey(
+        "task",
         "host-a",
         finishedSlice({ seenRunning: new Set([3]) }),
       ),
     ).toBeNull();
     // A slice built without the field reads as none seen.
     const { seenRunning: _seen, ...bare } = finishedSlice({});
-    expect(chatMigrationResultKey("host-a", bare)).toBeNull();
+    expect(chatMigrationResultKey("task", "host-a", bare)).toBeNull();
   });
 
   it.each([
@@ -170,19 +196,25 @@ describe("chatMigrationResultKey", () => {
     ["a host that sent no count", { ...FINISHED, progress: undefined }],
   ])("is null for a run that ended %s", (_name, ended) => {
     expect(
-      chatMigrationResultKey("host-a", finishedSlice({ lastFinished: ended })),
+      chatMigrationResultKey(
+        "task",
+        "host-a",
+        finishedSlice({ lastFinished: ended }),
+      ),
     ).toBeNull();
   });
 
   it("is null for a run that updated no chat itself: the task's count did not grow from when the run was first seen", () => {
     expect(
       chatMigrationResultKey(
+        "task",
         "host-a",
         finishedSlice({ doneWhenSeen: new Map([[4, 12]]) }),
       ),
     ).toBeNull();
     expect(
       chatMigrationResultKey(
+        "task",
         "host-a",
         finishedSlice({ doneWhenSeen: new Map([[4, 14]]) }),
       ),
@@ -192,6 +224,7 @@ describe("chatMigrationResultKey", () => {
   it("is a key for a run that updated a chat itself, though the task's count was above none when it was first seen", () => {
     expect(
       chatMigrationResultKey(
+        "task",
         "host-a",
         finishedSlice({
           lastFinished: { ...FINISHED, progress: { done: 15, total: 15 } },
@@ -201,6 +234,7 @@ describe("chatMigrationResultKey", () => {
     ).not.toBeNull();
     expect(
       chatMigrationResultKey(
+        "task",
         "host-a",
         finishedSlice({ doneWhenSeen: new Map([[4, 11]]) }),
       ),
@@ -210,6 +244,7 @@ describe("chatMigrationResultKey", () => {
   it("reads another run's count as none for this one", () => {
     expect(
       chatMigrationResultKey(
+        "task",
         "host-a",
         finishedSlice({ doneWhenSeen: new Map([[3, 12]]) }),
       ),
@@ -217,12 +252,20 @@ describe("chatMigrationResultKey", () => {
   });
 
   it("is null without a lane host, a generation or a finished run", () => {
-    expect(chatMigrationResultKey(null, finishedSlice({}))).toBeNull();
+    expect(chatMigrationResultKey("task", null, finishedSlice({}))).toBeNull();
     expect(
-      chatMigrationResultKey("host-a", finishedSlice({ generation: null })),
+      chatMigrationResultKey(
+        "task",
+        "host-a",
+        finishedSlice({ generation: null }),
+      ),
     ).toBeNull();
     expect(
-      chatMigrationResultKey("host-a", finishedSlice({ lastFinished: null })),
+      chatMigrationResultKey(
+        "task",
+        "host-a",
+        finishedSlice({ lastFinished: null }),
+      ),
     ).toBeNull();
   });
 });

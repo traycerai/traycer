@@ -611,6 +611,21 @@ const REPRESENTATIVE_ENTRIES: Readonly<
       outcome: "approved",
     },
   },
+  "team.computer.claimed": {
+    ...ENTRY_BASE,
+    kind: "team.computer.claimed",
+    epicId: null,
+    chatId: null,
+    severity: "info",
+    outcome: "completed",
+    payload: {
+      kind: "team_computer_claimed",
+      environmentId: "environment-1",
+      teamName: "Acme",
+      claimantName: "Robin Lee",
+      computerName: "Studio Mac",
+    },
+  },
 };
 
 // ---- per-method wire embedding ------------------------------------------ //

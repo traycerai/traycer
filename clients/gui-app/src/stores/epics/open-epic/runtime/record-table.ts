@@ -557,6 +557,13 @@ export interface RecordTable<TRow, TSlice> {
    * that: the row is the list's again.
    */
   holdUnlisted(rowKey: string): void;
+  /**
+   * Holds a row through the next snapshot, since a delta named it after that
+   * snapshot was asked. Only a write stamps a row here, so the table can't
+   * tell for a delta that changed nothing. An omission nothing else holds
+   * makes the snapshot incomplete.
+   */
+  holdStreamed(rowKey: string): void;
   /** A confirmed point write that leaves the content and recency revisions alone. */
   applyPointReadOverlay(
     row: TRow,
@@ -791,6 +798,8 @@ export function createRecordTable<TRow, TSlice>(
   const rowSeq = new Map<string, number>();
   /** See {@link RecordTable.holdUnlisted}. */
   const unlisted = new Set<string>();
+  /** See {@link RecordTable.holdStreamed}. */
+  const streamed = new Set<string>();
   /** A row write moved {@link retractionsInForce} since the last publication. */
   let retractionsInForceMoved = false;
   let ingestSeq = 0;
@@ -843,6 +852,7 @@ export function createRecordTable<TRow, TSlice>(
     rowSeq.delete(key);
     recencyRevision.delete(key);
     unlisted.delete(key);
+    streamed.delete(key);
   }
 
   /** The newest revision anything has told this table about `key`'s recency. */
@@ -941,7 +951,7 @@ export function createRecordTable<TRow, TSlice>(
       const fence = issuedAtSeq ?? snapshotFence;
       for (const key of [...rows.keys()]) {
         if (admitted.has(key) || unlisted.has(key)) continue;
-        if ((rowSeq.get(key) ?? 0) > fence) {
+        if ((rowSeq.get(key) ?? 0) > fence || streamed.has(key)) {
           fenceHeldBack = true;
           continue;
         }
@@ -979,6 +989,7 @@ export function createRecordTable<TRow, TSlice>(
         setRow(key, plane.landedRow(row, held, rule), rule);
       }
       unlisted.clear();
+      streamed.clear();
       snapshotFence = ingestSeq;
       if (fenceHeldBack || heldBack) snapshotIncompleteSeq += 1;
       return recompute(false);
@@ -1073,6 +1084,9 @@ export function createRecordTable<TRow, TSlice>(
     },
     holdUnlisted(key) {
       if (rows.has(key)) unlisted.add(key);
+    },
+    holdStreamed(key) {
+      if (rows.has(key)) streamed.add(key);
     },
     applyPointReadOverlay(row, overlay) {
       if (isAbsorbed(row)) return null;

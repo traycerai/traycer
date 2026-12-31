@@ -523,7 +523,7 @@ export function historyWorktreeSearchEpicIds(
         return true;
       }
       const path = worktree.worktreePath.toLowerCase();
-      if (normalized.includes("/")) return path.includes(normalized);
+      if (/[/\\]/u.test(normalized)) return path.includes(normalized);
       return worktreePathBasename(path).includes(normalized);
     }),
   );

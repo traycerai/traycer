@@ -234,7 +234,8 @@ export interface StartProviderLoginInput {
     progress: ProviderLoginStartProgress,
     answer: ProviderStartLoginAnswer,
   ) => void;
-  /** True once nobody wants the answer: cancelled, superseded, unmounted. */
+  /** True once the host must not be asked again: nobody wants the answer
+   *  (cancelled, superseded, unmounted), or the start is held back. */
   readonly shouldStop: () => boolean;
   readonly wait: (ms: number) => Promise<void>;
 }
@@ -250,17 +251,19 @@ export interface StartProviderLoginInput {
  * answer showed "Sign-in did not start" for a sign-in that was starting.
  *
  * Resolves with the first answer that carries no `pending`, or with the
- * latest answer once `shouldStop` reports nobody is waiting or the host has
- * said "still starting" too many times. The caller reads that answer exactly
+ * latest answer once `shouldStop` ends the asking or the host has said
+ * "still starting" too many times. The caller reads that answer exactly
  * as it read a single call's: a non-null `pending` on it means this side gave
  * up, and is rendered as not started. A `starting` one also leaves a login
  * child for the caller to release (`providerLoginAnswerStillStarting`).
+ * Null when `shouldStop` turned true during `ensurePack`, before any question.
  */
 export async function startProviderLoginUntilSettled(
   input: StartProviderLoginInput,
-): Promise<ProviderStartLoginAnswer> {
+): Promise<ProviderStartLoginAnswer | null> {
   if (input.retryPackFirst) {
     await input.ensurePack().catch(() => undefined);
+    if (input.shouldStop()) return null;
   }
   let stillStarting = 0;
   for (;;) {

@@ -205,6 +205,27 @@ test.describe("fullscreen keeps the same running board", () => {
   });
 });
 
+// A narrow desktop uses the phone's menu backdrop, but a mouse press on
+// it must leave the keyboard where Tab can continue through the header.
+test("Tab follows Choose board after a mouse press outside its menu", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page);
+  await page.getByRole("button", { name: "Play A fullscreen" }).press("Enter");
+  const chooser = fullscreenBoardChoice(page);
+  await chooser.press("Enter");
+  const menu = page.getByRole("menu");
+  await expect(menu).toBeVisible();
+
+  await page.mouse.click(8, 690);
+  await expect(menu).toHaveCount(0);
+  await expect(chooser).toBeFocused();
+
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Next board" })).toBeFocused();
+});
+
 test.describe("fullscreen steps through the reading order", () => {
   // Real input is the claim: a button that becomes disabled while focused
   // drops focus in Chrome, so the handoff to the other stepper is what keeps
@@ -916,7 +937,8 @@ test.describe("board full view expanded over the window", () => {
   }) => {
     await openFullView(page);
     await raiseAndClose(page);
-    // The premise: focus coming back to the button has opened its label.
+    await expect(expandButton(page)).toBeFocused();
+    await expandButton(page).hover();
     await expect(tooltip(page)).toContainText("Expand");
 
     await page.keyboard.press("Escape");
@@ -2472,7 +2494,12 @@ async function cursorAt(
   await page.mouse.move(point.x, point.y);
   return page.evaluate(({ x, y }) => {
     const top = document.elementFromPoint(x, y);
-    return top === null ? null : getComputedStyle(top).cursor;
+    if (top === null) return null;
+    // The pane uses a full-size overlay so dragging does not restyle every node.
+    return getComputedStyle(
+      top,
+      top.matches(".react-flow__pane") ? "::before" : null,
+    ).cursor;
   }, point);
 }
 

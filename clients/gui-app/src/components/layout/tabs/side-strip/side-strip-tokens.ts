@@ -15,25 +15,37 @@ import type { SideTabRowVariant } from "./side-tab-row";
 
 /** Expanded strip width: default, drag minimum and drag maximum. */
 export const SIDE_STRIP_DEFAULT_WIDTH_PX = 240;
-export const SIDE_STRIP_MIN_WIDTH_PX = 192;
+export const SIDE_STRIP_MIN_WIDTH_PX = 168;
 export const SIDE_STRIP_MAX_WIDTH_PX = 400;
-/** The expanded strip never takes more than 40% of the window. */
-export const SIDE_STRIP_MAX_WIDTH_CLASS = "max-w-[40vw]";
 /**
- * When the strip owns the title bar (macOS, left) the expanded strip is never
- * narrower than its leading inset plus 12.875rem and 26px, and never under
- * 232px past the inset at any interface size: room for the title row's five
- * 1.75rem buttons (back, forward, the bell, History, the collapse toggle),
- * their gaps and the 0.5rem trailing inset, with the rest left to drag the
- * window by. The controls are in rem and the drag room in px, so the floor
- * holds at every type size. The inset is the traffic lights' while the window
- * shows them (it shrinks when the inspector docks left and takes them), and
- * the row's own 0.5rem in full screen, where they are hidden.
+ * The width a strip under the traffic lights (macOS, left) opens at until the
+ * person resizes it: its five title row buttons in one row, with room to drag
+ * the window by.
  */
-export const SIDE_STRIP_TITLE_ROW_MIN_WIDTH_CLASS = cn(
-  "min-w-[calc(0.5rem_+_max(232px,_12.875rem_+_26px))]",
-  "wco:min-w-[calc(var(--window-leading-inset)_+_max(232px,_12.875rem_+_26px))]",
-);
+export const SIDE_STRIP_TITLE_ROW_DEFAULT_WIDTH_PX = 314;
+/** The phone shell's sidebar, whose controls are finger-sized, stops wider. */
+export const PHONE_STRIP_MIN_WIDTH_PX = 192;
+/** The expanded strip never takes more than 40% of the window: the class, and its number. */
+export const SIDE_STRIP_MAX_WIDTH_CLASS = "max-w-[40vw]";
+export const SIDE_STRIP_MAX_WINDOW_SHARE = 0.4;
+/**
+ * The title row (macOS, strip at the left) where it has no room beside the
+ * traffic lights for its five 1.75rem buttons, their gaps and 24px to drag the
+ * window by: the collapse toggle stays at the row's end, and back and forward,
+ * then the bell and History, take a line under it. That line starts at the
+ * list's own inset, not after the lights, so the arrows reach back over the
+ * row's leading padding.
+ */
+export const SIDE_STRIP_NARROW_TITLE_ROW_CLASS = {
+  row: "@max-[calc(9.625rem_+_24px)]/title-band:grid @max-[calc(9.625rem_+_24px)]/title-band:grid-cols-[auto_1fr_auto]",
+  arrows: cn(
+    "@max-[calc(9.625rem_+_24px)]/title-band:row-start-2 @max-[calc(9.625rem_+_24px)]/title-band:h-7",
+    "wco:@max-[calc(9.625rem_+_24px)]/title-band:ms-[calc(0.5rem_-_var(--window-leading-inset))]",
+  ),
+  gap: "@max-[calc(9.625rem_+_24px)]/title-band:col-span-2",
+  bellAndHistory:
+    "@max-[calc(9.625rem_+_24px)]/title-band:col-span-2 @max-[calc(9.625rem_+_24px)]/title-band:col-start-2 @max-[calc(9.625rem_+_24px)]/title-band:row-start-2 @max-[calc(9.625rem_+_24px)]/title-band:h-7 @max-[calc(9.625rem_+_24px)]/title-band:justify-self-end",
+};
 /**
  * The collapsed, icon-only rail. On macOS with the strip at the left it
  * widens to the traffic-light inset, and the tiles stay centred.
@@ -42,6 +54,8 @@ export const SIDE_STRIP_RAIL_WIDTH_PX = 60;
 /** A handle drag below this width snaps to the rail: the midpoint of the minimum and the rail. */
 export const SIDE_STRIP_SNAP_TO_RAIL_BELOW_PX =
   (SIDE_STRIP_MIN_WIDTH_PX + SIDE_STRIP_RAIL_WIDTH_PX) / 2;
+/** A drag of the phone shell's sidebar released below this width puts it away. */
+export const PHONE_STRIP_PUT_AWAY_BELOW_PX = 126;
 
 /**
  * The row list: an 8px inset all round, so nothing a row draws past its box is
@@ -109,7 +123,7 @@ export const SIDE_STRIP_SECTIONED_SCROLL_PADDING_CLASS =
 export const SIDE_STRIP_NEEDS_YOU_CHIP_ROW_CLASS =
   "pointer-events-none absolute inset-0 flex items-center justify-end gap-1 px-2 pt-2 pb-1 text-overline font-medium tracking-wide";
 /**
- * The chip's words, which go first where the header is narrow (192px): wider
+ * The chip's words, which go first where the header is narrow: wider
  * than this, the longest section name, the words and the count all fit on the
  * row, so the chip never sits over the name.
  */

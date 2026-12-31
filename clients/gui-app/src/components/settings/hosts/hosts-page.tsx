@@ -1,5 +1,7 @@
+import { MoveBackdrop } from "@/components/settings/move/move-backdrop";
+import { ClaimJoining } from "@/components/settings/team/claim-placement-row";
+import { useClaimPlacementRead } from "@/hooks/auth/use-team-computers";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
-import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import {
   useCallback,
   useEffect,
@@ -20,7 +22,7 @@ import { OwnSandboxConfigurationSource } from "../environment/own-sandbox-config
 import { buildShortHostIds } from "@/components/settings/environments/environments-page-model";
 import { useConfigurationName } from "@/components/settings/environment/team-pick-label";
 import { useEnvironmentPickerModel } from "@/components/settings/environment/use-environment-picker-model";
-import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
+import { useHostsRunningConfigurationRead } from "@/components/settings/environment/use-hosts-running-configuration";
 import { useListedHosts } from "@/components/settings/environment/use-listed-hosts";
 import { SandboxRemoveOfflineDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { HostScopeGate } from "@/components/settings/host-scope/host-scope-gate";
@@ -29,6 +31,7 @@ import {
   useHostScopeFor,
   useStillLocalHostScope,
   WINDOW_HOST_SELECTION,
+  type HostScope,
   type HostScopeSelection,
   type SettingsHostScope,
 } from "@/components/settings/host-scope/use-host-scope";
@@ -69,7 +72,6 @@ import {
 import { HostSettingsDetailPane } from "@/components/settings/panels/host-settings-panel";
 import { Button } from "@/components/ui/button";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
-import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import {
   useHostOverridesSummaryQuery,
   type HostOverrideSummaryEntry,
@@ -91,6 +93,8 @@ import {
   type HostPageReturn,
 } from "@/stores/settings/hosts-page-store";
 import {
+  currentConfirmedMove,
+  hostWhileMembershipLoads,
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
@@ -134,6 +138,7 @@ function resolvePageEnvironmentName(input: {
 }
 
 function resolveHostsSubtitleText(input: {
+  readonly membershipAnswered: boolean;
   readonly isLocalPick: boolean;
   readonly isPersonalPick: boolean;
   readonly isTeamPick: boolean;
@@ -143,6 +148,8 @@ function resolveHostsSubtitleText(input: {
   readonly canEdit: boolean;
   readonly detailHostName: string | null;
 }): string {
+  if (!input.isLocalPick && !input.membershipAnswered && !input.envHosts.length)
+    return `in ${input.envName}`;
   if (
     input.isLocalPick ||
     input.totalRows > 0 ||
@@ -212,6 +219,8 @@ function revealRowInBuckets(input: {
 }
 
 interface HostsPageInventoryData {
+  readonly membershipAnswered: boolean;
+  readonly arrivingHostId: string | null;
   readonly pick: EnvironmentPick;
   readonly isPersonalPick: boolean;
   readonly isTeamPick: boolean;
@@ -224,12 +233,17 @@ interface HostsPageInventoryData {
   readonly stillLocalHosts: readonly HostListRowItem[];
   readonly latestVersion: string | null;
   readonly knownHostIds: readonly string[];
+  readonly accountAnswered: boolean;
   readonly knownNames: ReadonlyMap<string, string>;
   readonly localHost: SettingsHostScope["host"];
   readonly summaryByHostId: ReadonlyMap<
     string,
     readonly HostOverrideSummaryEntry[]
   > | null;
+}
+
+function hostListsAnswered(scope: HostScope): boolean {
+  return !scope.isLoading && !scope.listsFailed;
 }
 
 function isPersonalEmptyAnswered(input: {
@@ -242,8 +256,7 @@ function isPersonalEmptyAnswered(input: {
     input.isPersonalPick &&
     input.membershipState === "ready" &&
     !input.membershipReadFailed &&
-    !input.scope.isLoading &&
-    !input.scope.listsFailed &&
+    hostListsAnswered(input.scope) &&
     input.scope.vanishedSelection === null
   );
 }
@@ -299,16 +312,10 @@ function useHostsPageInventory(
     personalEnv.environmentId,
   );
 
-  const membership = useHostsRunningConfiguration(
+  const { membership, listed: listedHosts } = useHostsRunningConfigurationRead(
     configuration ?? { kind: "personal" },
     configuration !== null,
   );
-  const hostListQuery = useConfigurationHostListQuery({
-    environmentId: resolvedEnvironmentId ?? "",
-    enabled: resolvedEnvironmentId !== null,
-    poll: true,
-  });
-  const listedHosts = environmentReadData(hostListQuery);
   const overridesSummaryQuery = useHostOverridesSummaryQuery({
     environmentId: resolvedEnvironmentId,
     enabled: resolvedEnvironmentId !== null,
@@ -335,16 +342,37 @@ function useHostsPageInventory(
     [isPersonalPick, pickerModel.picker.localRows],
   );
 
-  const personalMembers = useListedHosts(membership);
+  const listedMembers = useListedHosts(membership);
+  const personalMembers = isPersonalPick ? listedMembers : null;
+  const arrivingHostId = useSettingsEnvironmentPickStore(
+    hostWhileMembershipLoads,
+  );
+  const arriving =
+    membership.state === "loading" && scope.host?.hostId === arrivingHostId
+      ? scope.host
+      : null;
 
   const { envHosts, stillLocalHosts, latestVersion } = useMemo(
     () =>
       isLocalPick
         ? { envHosts: [], stillLocalHosts: [], latestVersion: null }
         : buildHostsPageRows({
+            environmentId: resolvedEnvironmentId,
             isTeamEnvironment: isTeamPick,
             envRecords: listedHosts?.hosts ?? [],
-            fallbackMembers: isPersonalPick ? personalMembers : [],
+            fallbackMembers: arriving
+              ? [
+                  {
+                    hostId: arriving.hostId,
+                    name: arriving.name,
+                    isThisComputer: arriving.isLocalMachine,
+                    kind: "personal",
+                  },
+                  ...listedMembers.filter(
+                    (member) => member.hostId !== arriving.hostId,
+                  ),
+                ]
+              : (personalMembers ?? []),
             stillLocalRows,
             scopeHosts: globalScope.hosts,
             listedSandboxes,
@@ -352,12 +380,14 @@ function useHostsPageInventory(
           }),
     [
       globalScope.hosts,
+      resolvedEnvironmentId,
       listedHosts?.hosts,
       isLocalPick,
-      isPersonalPick,
       isTeamPick,
       listedSandboxes,
+      arriving,
       personalMembers,
+      listedMembers,
       stillLocalRows,
       summaryByHostId,
     ],
@@ -389,12 +419,18 @@ function useHostsPageInventory(
   });
   return {
     pick,
+    arrivingHostId: arriving?.hostId ?? null,
+    accountAnswered: hostListsAnswered(globalScope),
     knownNames,
     localHost,
     isPersonalPick,
     isTeamPick,
     isLocalPick,
     personalEmptyAnswered,
+    membershipAnswered:
+      listedHosts === undefined
+        ? personalEmptyAnswered
+        : !membership.thisComputerUnread,
     canEdit,
     resolvedEnvironmentId,
     envName,
@@ -773,6 +809,7 @@ function buildOverviewPageContext(input: {
   }
 
   return {
+    arrivingHostId: inventory.arrivingHostId,
     environmentId: isLocalSettingsHost ? null : inventory.resolvedEnvironmentId,
     isLocalSettingsHost,
     environmentName: inventory.envName,
@@ -922,6 +959,32 @@ function shouldHideHostsDetail(input: {
   );
 }
 
+// The release answers before either the Local row or Personal membership
+// has to exist. The claim can describe the restart, never supply a live host.
+function useJoiningClaim(
+  inventory: HostsPageInventoryData,
+  selectedId: string | null,
+): string | null {
+  const move = useSettingsEnvironmentPickStore(currentConfirmedMove);
+  const joining = move?.joiningClaimName !== undefined;
+  const placement = useClaimPlacementRead(move?.hostId ?? "", joining).data;
+  if (
+    !joining ||
+    !inventory.isPersonalPick ||
+    (selectedId !== null && selectedId !== move.hostId) ||
+    placement?.state !== "wanted" ||
+    placement.generation !== move.commitGeneration ||
+    (inventory.accountAnswered &&
+      !inventory.knownHostIds.includes(move.hostId)) ||
+    inventory.envHosts.some((row) => row.hostId === move.hostId) ||
+    inventory.stillLocalHosts.some(
+      (row) => row.hostId === move.hostId && !row.isOnline,
+    )
+  )
+    return null;
+  return move.joiningClaimName ?? null;
+}
+
 function HostsPageDetailContent(props: {
   readonly hideDetail: boolean;
   readonly showListPane: boolean;
@@ -987,11 +1050,13 @@ export function HostsPage(): ReactNode {
   useOpenedFromSandboxRow();
 
   return (
-    <HostOverviewOpening>
-      {scopePending ? null : (
-        <HostsPageBody scope={scope} tab={tab} onSelectTab={selectTab} />
-      )}
-    </HostOverviewOpening>
+    <MoveBackdrop>
+      <HostOverviewOpening>
+        {scopePending ? null : (
+          <HostsPageBody scope={scope} tab={tab} onSelectTab={selectTab} />
+        )}
+      </HostOverviewOpening>
+    </MoveBackdrop>
   );
 }
 
@@ -1137,16 +1202,21 @@ function HostsPageBody(props: {
   );
 
   const title = inventory.isLocalPick ? "Host" : "Hosts";
-  const subtitleText = resolveHostsSubtitleText({
-    isLocalPick: inventory.isLocalPick,
-    isPersonalPick: inventory.isPersonalPick,
-    isTeamPick: inventory.isTeamPick,
-    totalRows,
-    envName: inventory.envName,
-    envHosts: inventory.envHosts,
-    canEdit: inventory.canEdit,
-    detailHostName: detailScope.host?.name ?? null,
-  });
+  const joiningName = useJoiningClaim(inventory, selectedHostId);
+  const subtitleText =
+    joiningName !== null
+      ? "in Personal"
+      : resolveHostsSubtitleText({
+          membershipAnswered: inventory.membershipAnswered,
+          isLocalPick: inventory.isLocalPick,
+          isPersonalPick: inventory.isPersonalPick,
+          isTeamPick: inventory.isTeamPick,
+          totalRows,
+          envName: inventory.envName,
+          envHosts: inventory.envHosts,
+          canEdit: inventory.canEdit,
+          detailHostName: detailScope.host?.name ?? null,
+        });
 
   const descriptionNode = (
     <HostsPageDescription
@@ -1170,7 +1240,16 @@ function HostsPageBody(props: {
     />
   );
 
-  const detailPane = (
+  const progress =
+    joiningName === null ? null : (
+      <div className="flex min-w-0 flex-col gap-4 p-4">
+        <h2 className="text-base font-semibold wrap-anywhere">{joiningName}</h2>
+        <div role="status" className="rounded-lg border p-3">
+          <ClaimJoining />
+        </div>
+      </div>
+    );
+  const detailPane = progress ?? (
     <HostsPageDetailContent
       hideDetail={hideDetail}
       showListPane={showListPane}
@@ -1231,23 +1310,27 @@ function HostsPageBody(props: {
 
   return (
     <>
-      <HostsPageLayout
-        notices={<HostKeyAlerts team={inventory.isTeamPick} />}
-        showListPane={showListPane}
-        isLocalPick={inventory.isLocalPick}
-        isMobile={isMobile}
-        mobileDetailOpen={mobileDetailOpen}
-        unresolved={
-          detailScope.host === null || detailScope.status === "vanished"
-        }
-        title={title}
-        description={descriptionNode}
-        headerAction={headerAction}
-        mobileListNotice={buildMobileListRecoveryNotice(props.scope)}
-        listPane={listPane}
-        detailPane={detailPane}
-        onCloseMobileDetail={closeMobileDetail}
-      />
+      <MoveBackdrop>
+        <HostsPageLayout
+          notices={<HostKeyAlerts team={inventory.isTeamPick} />}
+          showListPane={showListPane}
+          isLocalPick={inventory.isLocalPick}
+          isMobile={isMobile}
+          mobileDetailOpen={mobileDetailOpen}
+          unresolved={
+            detailScope.host === null || detailScope.status === "vanished"
+          }
+          title={title}
+          description={descriptionNode}
+          headerAction={headerAction}
+          mobileListNotice={
+            progress ?? buildMobileListRecoveryNotice(props.scope)
+          }
+          listPane={listPane}
+          detailPane={detailPane}
+          onCloseMobileDetail={closeMobileDetail}
+        />
+      </MoveBackdrop>
       {dialogs}
     </>
   );

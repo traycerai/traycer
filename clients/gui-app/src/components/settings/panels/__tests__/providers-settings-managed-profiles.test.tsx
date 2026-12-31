@@ -4185,11 +4185,7 @@ describe("<ProvidersSettingsPanel />", () => {
     expect(ambientColorButton.className).toContain("size-6");
     fireEvent.click(ambientColorButton);
 
-    expect(
-      screen.getByText(
-        "Local sign-in already uses this color. You can keep it, but matching colors may be harder to scan.",
-      ),
-    ).toBeDefined();
+    expect(screen.getByText("Already used by Local sign-in")).toBeDefined();
   });
 
   it("renders the plan-tier badge once even when the host's auth badge text repeats it", () => {

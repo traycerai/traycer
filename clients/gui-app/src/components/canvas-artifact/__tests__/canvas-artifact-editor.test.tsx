@@ -147,10 +147,13 @@ const flow: FlowCapture = vi.hoisted(() => ({
 vi.mock("@/hooks/agent/use-image-waits-for-computer", () => ({
   useImageWaitsForComputer: () => null,
 }));
-vi.mock("@xyflow/react", async () => {
+vi.mock("@xyflow/react", async (importOriginal) => {
+  const { getViewportForBounds } =
+    await importOriginal<typeof import("@xyflow/react")>();
   const { createContext, useContext, useEffect } = await import("react");
   const NodeIdContext = createContext<string | null>(null);
   return {
+    getViewportForBounds,
     ReactFlow: (props: MockFlowProps) => {
       const { onInit } = props;
       useEffect(
@@ -212,7 +215,9 @@ vi.mock("@xyflow/react", async () => {
     Background: () => null,
     // The store's transform is the viewport React Flow has drawn: the one
     // the editor last rendered, unless a test pins an older one.
-    useStore: <T,>(selector: (state: { transform: number[] }) => T): T => {
+    useViewportStore: <T,>(
+      selector: (state: { transform: number[] }) => T,
+    ): T => {
       const shown = flow.reportedViewport ??
         flow.viewport ?? { x: 0, y: 0, zoom: 1 };
       return selector({ transform: [shown.x, shown.y, shown.zoom] });
@@ -274,7 +279,10 @@ function editorElement(
   store: FixtureCanvasStore,
   sourceForBoard: (path: string) => SandboxSource | null,
   frameEvents: CanvasFrameEvents | null,
-  liveSlotBudget: number,
+  options: {
+    readonly liveSlotBudget: number;
+    readonly boardFiles?: ReadonlySet<string>;
+  },
 ): ReactNode {
   return (
     <CanvasArtifactEditor
@@ -282,9 +290,9 @@ function editorElement(
       store={store}
       user={{ name: "Ada", color: "#112233" }}
       sourceForBoard={sourceForBoard}
-      boardFiles={null}
+      boardFiles={options.boardFiles ?? null}
       frameEvents={frameEvents}
-      liveSlotBudget={liveSlotBudget}
+      liveSlotBudget={options.liveSlotBudget}
       boardByteLengths={null}
     />
   );
@@ -300,7 +308,11 @@ function mountEditorWrapped(
   );
   render(
     <TooltipProvider>
-      {wrap(editorElement(store, sourceForBoard, frameEvents, 0))}
+      {wrap(
+        editorElement(store, sourceForBoard, frameEvents, {
+          liveSlotBudget: 0,
+        }),
+      )}
     </TooltipProvider>,
   );
   return { store, sourceForBoard };
@@ -518,6 +530,46 @@ it("commits a sticky note on Escape without closing the expanded canvas", async 
 });
 
 describe("CanvasArtifactEditor opening a board in full view", () => {
+  it("skips missing board files in the picker and exits when the selected file disappears", async () => {
+    const user = userEvent.setup();
+    const store = storeFromFixture(file);
+    const view = render(
+      <TooltipProvider>
+        {editorElement(store, () => null, null, {
+          liveSlotBudget: 0,
+          boardFiles: new Set([HOME, DETAILS]),
+        })}
+      </TooltipProvider>,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Play Home fullscreen" }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Next board" }));
+
+    expect(
+      screen.getByRole("button", { name: "Choose board" }).textContent,
+    ).toBe("Specs");
+    await user.click(screen.getByRole("button", { name: "Choose board" }));
+    expect(
+      screen.getAllByRole("menuitem").map((item) => item.textContent),
+    ).toEqual(["Home", "Specs"]);
+    await user.click(screen.getByRole("menuitem", { name: "Home" }));
+    fireEvent.keyDown(document.body, { code: "ArrowRight" });
+    expect(
+      screen.getByRole("button", { name: "Choose board" }).textContent,
+    ).toBe("Specs");
+
+    view.rerender(
+      <TooltipProvider>
+        {editorElement(store, () => null, null, {
+          liveSlotBudget: 0,
+          boardFiles: new Set([HOME]),
+        })}
+      </TooltipProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "Back to canvas" })).toBeNull();
+  });
+
   it("names the button for the board and shows Open board with the Focus icon rather than Expand's", async () => {
     mountEditor();
     const open = screen.getByRole("button", { name: "Play Home fullscreen" });
@@ -586,7 +638,9 @@ describe("CanvasArtifactEditor boards of another page, still loaded", () => {
   it("keeps a note above the shown page's board", () => {
     render(
       <TooltipProvider>
-        {editorElement(storeFromFixture(threeThenOne), () => null, null, 8)}
+        {editorElement(storeFromFixture(threeThenOne), () => null, null, {
+          liveSlotBudget: 8,
+        })}
       </TooltipProvider>,
     );
     fireEvent.click(
@@ -1575,13 +1629,13 @@ describe("CanvasArtifactEditor late resize commits", () => {
     );
     const { rerender } = render(
       <TooltipProvider>
-        {editorElement(first, sourceForBoard, null, 0)}
+        {editorElement(first, sourceForBoard, null, { liveSlotBudget: 0 })}
       </TooltipProvider>,
     );
     const gestureStart = resizeEndAtGestureStart(`board:${HOME}`);
     rerender(
       <TooltipProvider>
-        {editorElement(second, sourceForBoard, null, 0)}
+        {editorElement(second, sourceForBoard, null, { liveSlotBudget: 0 })}
       </TooltipProvider>,
     );
 
@@ -1629,7 +1683,7 @@ describe("CanvasArtifactEditor clicking a board", () => {
           store,
           sourceForBoard,
           canvasFrameEvents({ onBoardSelect }),
-          0,
+          { liveSlotBudget: 0 },
         )}
       </TooltipProvider>
     );
@@ -1763,6 +1817,51 @@ describe("CanvasArtifactEditor placing items", () => {
     expect(pressed("Pen (P)")).toBe("true");
     expect(screen.getByLabelText("Draw pen")).toBeDefined();
     expect(onBoardSelect).not.toHaveBeenCalled();
+  });
+
+  it("keeps a pen stroke owned by its initiating pointer", () => {
+    const { store } = mountEditorWithEvents(canvasFrameEvents({}));
+    fireEvent.keyDown(screen.getByLabelText("Canvas"), { code: "KeyP" });
+    const layer = screen.getByLabelText("Draw pen");
+    fireEvent.pointerDown(layer, {
+      button: 0,
+      pointerId: 1,
+      clientX: 10,
+      clientY: 10,
+    });
+    fireEvent.pointerDown(layer, {
+      button: 0,
+      pointerId: 2,
+      clientX: 500,
+      clientY: 500,
+    });
+    fireEvent.pointerMove(layer, {
+      pointerId: 2,
+      clientX: 700,
+      clientY: 700,
+    });
+    fireEvent.pointerUp(layer, {
+      pointerId: 2,
+      clientX: 700,
+      clientY: 700,
+    });
+    fireEvent.pointerMove(layer, {
+      pointerId: 1,
+      clientX: 110,
+      clientY: 90,
+    });
+    fireEvent.pointerUp(layer, {
+      pointerId: 1,
+      clientX: 110,
+      clientY: 90,
+    });
+
+    const pens = Object.values(store.getSnapshot().layout.notes).filter(
+      (note) => note.type === "pen",
+    );
+    expect(pens).toMatchObject([
+      { ...FROM, w: TO.x - FROM.x, h: TO.y - FROM.y },
+    ]);
   });
 
   it("opens a placed sticky note for typing", () => {
@@ -2059,7 +2158,7 @@ describe("CanvasArtifactEditor where a page's view lands", () => {
           store,
           vi.fn<(path: string) => SandboxSource | null>(() => null),
           null,
-          0,
+          { liveSlotBudget: 0 },
         )}
       </TooltipProvider>,
     );

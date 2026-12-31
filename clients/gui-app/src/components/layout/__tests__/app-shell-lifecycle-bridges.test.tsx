@@ -387,7 +387,12 @@ describe("<AppShell /> across a form change", () => {
     function startCall(): void {
       act(() => {
         useVoiceSessionStore.setState({
-          driver: { start: vi.fn(), end, setMuted: vi.fn() },
+          driver: {
+            start: vi.fn(),
+            startLanding: vi.fn(),
+            end,
+            setMuted: vi.fn(),
+          },
         });
         useVoiceSessionStore
           .getState()

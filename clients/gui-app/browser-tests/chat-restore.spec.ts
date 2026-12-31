@@ -913,6 +913,7 @@ test("the task wait keeps a single still glyph with reduced motion", async ({
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
   await page.clock.pauseAt(new Date("2026-01-01T00:00:01Z"));
   await page.goto(fixture("task-column") + "?hold&recovery");
+  await page.waitForFunction(() => window.__taskColumnProbe !== undefined);
   await page.evaluate(() => window.__taskColumnProbe?.startDiscovery());
   const task = page.getByText("Loading task…");
   await expect(task).toBeVisible();

@@ -18,8 +18,8 @@ import {
 
 /*
  * A person's send into a bot's chat through the real session store and the
- * rows the bot's conversation draws for it: what each row reads from the send
- * to the host's answer to the stored message.
+ * rows the bot's conversation and queue panel draw for it, from the send to the
+ * host's answer to the stored message.
  */
 
 function idsOf(
@@ -39,12 +39,16 @@ describe("this device's queue echo of a send made while a turn runs", () => {
     harness.open(true);
   });
 
-  it("reads Sending while its action is pending, Sent after the accepted ack, and Sent still once the accepted record is consumed", () => {
+  it("is one row of the queue panel, and none of the transcript, from the press until its accepted record is consumed", () => {
     const sent = harness.send("while it works");
-    expect(harness.statusOf(sent.messageId)).toBe("Sending");
+    const expectQueuedOnce = (step: string): void => {
+      expect(harness.queuedMessageIds(), step).toEqual([sent.messageId]);
+      expect(idsOf(harness, sent.messageId), step).toHaveLength(0);
+    };
+    expectQueuedOnce("pressed");
 
     harness.ack(sent.clientActionId, "accepted");
-    expect(harness.statusOf(sent.messageId)).toBe("Sent");
+    expectQueuedOnce("accepted");
 
     // The accepted record is consumed inside `act`, so the rows read next are
     // the ones drawn after the store's update, not the last ones rendered.
@@ -54,15 +58,15 @@ describe("this device's queue echo of a send made while a turn runs", () => {
     expect(
       Object.hasOwn(harness.state().acceptedActions, sent.clientActionId),
     ).toBe(false);
-    expect(harness.statusOf(sent.messageId)).toBe("Sent");
-    expect(idsOf(harness, sent.messageId)).toHaveLength(1);
+    expectQueuedOnce("consumed");
   });
 
   it("is gone when the host rejects the send", () => {
     const sent = harness.send("while it works");
-    expect(harness.statusOf(sent.messageId)).toBe("Sending");
+    expect(harness.queuedMessageIds()).toEqual([sent.messageId]);
 
     harness.ack(sent.clientActionId, "rejected");
+    expect(harness.queuedMessageIds()).toEqual([]);
     expect(idsOf(harness, sent.messageId)).toHaveLength(0);
   });
 });

@@ -59,6 +59,7 @@ import {
   canvasCommentView,
   canvasElement,
   disposeBridges,
+  placeInView,
   realBridge,
 } from "./canvas-edit-test-support";
 
@@ -114,7 +115,7 @@ function element(marker: number): CanvasElement {
 
 interface LoadedPage {
   readonly bridge: SandboxBridgeHost;
-  readonly elementPlace: MockInstance<SandboxBridgeHost["elementPlace"]>;
+  readonly elementPlace: MockInstance<SandboxBridgeHost["watchElementPlace"]>;
 }
 
 /** A real bridge whose page answers what these cases ask of it. */
@@ -126,8 +127,8 @@ function page(picked: CanvasElement): LoadedPage {
   vi.spyOn(bridge, "stampTid").mockResolvedValue(false);
   vi.spyOn(bridge, "status", "get").mockReturnValue("ready");
   const elementPlace = vi
-    .spyOn(bridge, "elementPlace")
-    .mockResolvedValue(picked.box);
+    .spyOn(bridge, "watchElementPlace")
+    .mockResolvedValue(placeInView(picked.box));
   return { bridge, elementPlace };
 }
 
@@ -236,6 +237,7 @@ async function writingOnElement(
   typeIntoEditor(composerEditorAt(0), "Needs attention");
 
   return {
+    events,
     frame,
     loaded: first,
     pick,
@@ -393,7 +395,11 @@ describe("a pick on a page that someone else has written anew", () => {
   // The host saved the comment and the answer was lost. Saved again on what now
   // stands at that place, it would be there twice.
   it.each([
-    { id: "kept the written id", place: element(1).box, fact: undefined },
+    {
+      id: "kept the written id",
+      place: placeInView(element(1).box),
+      fact: undefined,
+    },
     { id: "lost the written id", place: "not-there" as const, fact: "page" },
   ])(
     "asks about another element at its place after a lost answer, and saves once, the page having $id",
@@ -432,7 +438,7 @@ describe("a pick on a page that someone else has written anew", () => {
       tid: "own",
     });
     const moved = { ...element(3), tid: "own" };
-    await rewritePage(view.reportPage, moved, moved.box);
+    await rewritePage(view.reportPage, moved, placeInView(moved.box));
 
     await view.pick();
 
@@ -471,4 +477,90 @@ describe("an answer from a frame that has begun its next document", () => {
       expect(box().dataset.subject).toBe(subject);
     },
   );
+});
+
+// The page watches the sight of the element the line asks after until it is told
+// to stop, and goes on from its last answer when asked again.
+describe("the page a comment's line asks", () => {
+  /** An element with an id of its own, which every page of it can be asked by. */
+  const kept = () => canvasElement({ tid: "kept", box: element(1).box });
+
+  async function writing(picked: CanvasElement) {
+    cloudHost();
+    const view = await writingOnElement("canvas", picked);
+    const stop = vi.spyOn(view.loaded.bridge, "stopWatchingSight");
+    return { view, stop };
+  }
+
+  it("is told to stop as the comment is cancelled", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { stop } = await writing(kept());
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(draft()).toBeUndefined());
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("is told to stop once the line says its page changed", async () => {
+    const { view, stop } = await writing(element(1));
+
+    act(() => {
+      view.events().onServedSource?.(BOARD_PATH, "f".repeat(64));
+    });
+
+    await waitFor(() => expect(box().dataset.subject).toBe("page-changed"));
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("is told to stop as the view shows another page document in its place", async () => {
+    const { view, stop } = await writing(kept());
+
+    act(() => {
+      view.reportPage(kept());
+    });
+
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes on watching as the comment starts being saved", async () => {
+    const { view, stop } = await writing(kept());
+    const asked = view.loaded.elementPlace.mock.calls.length;
+    let asSaving = { stops: -1, asks: -1 };
+    asSavingStarts(() => {
+      asSaving = {
+        stops: stop.mock.calls.length,
+        asks: view.loaded.elementPlace.mock.calls.length,
+      };
+    });
+
+    pressComment();
+    await waitFor(() => expect(draft()).toBeUndefined());
+
+    expect(asSaving.stops).toBe(0);
+    expect(asSaving.asks).toBeGreaterThan(asked);
+  });
+
+  it("goes on watching as its board goes off show and back", async () => {
+    const { view, stop } = await writing(kept());
+    const asks = () => view.loaded.elementPlace.mock.calls.length;
+    const onShow = canvasCommentView(true, () => undefined, [BOARD_PATH]);
+    const before = asks();
+
+    act(() => {
+      view.events().onCanvasView?.({
+        ...onShow,
+        play: true,
+        playedBoard: "boards/other.html",
+      });
+    });
+    const offShow = asks();
+    act(() => {
+      view.events().onCanvasView?.(onShow);
+    });
+
+    expect(offShow).toBeGreaterThan(before);
+    expect(asks()).toBeGreaterThan(offShow);
+    expect(stop).not.toHaveBeenCalled();
+  });
 });

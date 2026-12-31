@@ -275,6 +275,31 @@ describe('the provider row\'s "Choose..." checklist (L-96, I-14)', () => {
     ).toEqual(["5h", "Weekly"]);
     expect(selection()).toEqual({ limitKeys: ["5h", "week"] });
   });
+
+  it("counts only visible stored limits when deciding whether Choose is active", () => {
+    useLayoutStore.getState().setArrangement({
+      ...useLayoutStore.getState().arrangement,
+      providerLimits: { [PROVIDER]: { limitKeys: ["5h", "7d"] } },
+    });
+    live.windows = [limitWindow("5h", "5h"), limitWindow("week", "Weekly")];
+    live.drawnKeys = ["5h"];
+    const { rerender } = render(
+      <ProviderLimitsControl providerId={PROVIDER} />,
+    );
+
+    expect(limitsMode()).toBe("Choose...");
+    expect(
+      screen.getByRole("checkbox", { name: "5h" }).hasAttribute("disabled"),
+    ).toBe(true);
+    live.windows = [limitWindow("week", "Weekly")];
+    live.drawnKeys = [];
+    rerender(<ProviderLimitsControl providerId={PROVIDER} />);
+
+    expect(limitsMode()).toBe("Automatic (recommended)");
+    expect(selection()).toEqual({ limitKeys: ["5h", "7d"] });
+    fireEvent.click(screen.getByRole("radio", { name: "Choose..." }));
+    expect(selection().limitKeys).toEqual(["week", "5h", "7d"]);
+  });
 });
 
 describe("credit-only providers (isWindowedRateLimitProvider: false) never get a Limits pick", () => {

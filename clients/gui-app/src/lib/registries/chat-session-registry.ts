@@ -24,7 +24,11 @@ import { useRecordHostOlderThanDataRefusal } from "@/hooks/chats/use-host-refuse
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { chatRetractionReason } from "@/stores/epics/open-epic/chat-retraction";
 import { isEditableRole } from "@/lib/epic-permissions";
-import { hostDoorStateFor } from "@/stores/host/host-door-state-store";
+import { useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
+import {
+  hostDoorStateFor,
+  useHostDoorState,
+} from "@/stores/host/host-door-state-store";
 import {
   isDocumentVisible,
   subscribeDocumentVisibility,
@@ -1113,6 +1117,14 @@ function useChatSessionHandleInContainer(
   }, [hostId, ownerHandle, expectedOwner, reacquireOwner, retryRefusedOwner]);
   return {
     ...selected,
+    retryComputer: () => {
+      if (ownerHandle) {
+        ownerHandle.store.getState().retryFromUser();
+        return;
+      }
+      redialHostForRetry(hostId);
+      reacquireOwner();
+    },
     ownerHandle,
     hostRefuses,
     hostCannotOpen,
@@ -1303,22 +1315,61 @@ function useReturningOwnerRead(input: {
   // The pool can release the owner binding for the entire outage. Remember
   // which chat lost its lease until its owner handle is reacquired.
   const { epicId, chatId, userId } = input;
-  const waitingForLease = useRef<string | null>(null);
+  const close = useChatSessionValue(
+    current,
+    (state) => {
+      if (state.connectionStatus !== "closed") return null;
+      return state.fatalClose?.code === "EPIC_ACCESS_DENIED"
+        ? "denied"
+        : "other";
+    },
+    null,
+  );
+  const denied = close === "denied";
+  const editable = useMaybeEpicStoreWhen(
+    (task) => (task.epicId === epicId ? taskAllowsChatCheck(task) : null),
+    null,
+    denied,
+  );
+  const door = useHostDoorState(denied ? hostId : null);
+  const waiting = useRef<{ scope: string; signal: "return" | "check" } | null>(
+    null,
+  );
   useEffect(() => {
     const scope = JSON.stringify([epicId, chatId, hostId, userId, ownerUserId]);
     if (!ready) {
-      waitingForLease.current = scope;
+      waiting.current = { scope, signal: "return" };
       return;
     }
-    if (waitingForLease.current !== scope) {
-      waitingForLease.current = null;
-      return;
-    }
+    if (waiting.current?.scope !== scope) waiting.current = null;
     if (current === null) return;
-    waitingForLease.current = null;
-    if (current.store.getState().fatalClose?.code === "EPIC_ACCESS_DENIED")
-      reopenClosedOwnerRead(current, "return");
-  }, [current, ready, epicId, chatId, hostId, userId, ownerUserId]);
+    if (!denied) {
+      waiting.current = null;
+      return;
+    }
+    // The replacement computer can admit us before the task restores its
+    // editable role. Keep that check until both answers permit a new read.
+    if (editable === false) {
+      waiting.current ??= { scope, signal: "check" };
+      return;
+    }
+    if (waiting.current === null || door !== null) return;
+    if (waiting.current.signal === "check" && editable !== true) return;
+    const { signal } = waiting.current;
+    waiting.current = null;
+    reopenClosedOwnerRead(current, signal);
+  }, [
+    current,
+    ready,
+    epicId,
+    chatId,
+    hostId,
+    userId,
+    ownerUserId,
+    denied,
+    editable,
+    door,
+  ]);
   const returningBaseline = useRef<number | null>(null);
   useEffect(() => {
     const state = current?.store.getState();
@@ -1330,10 +1381,7 @@ function useReturningOwnerRead(input: {
         ? state.transcriptBaselineEpoch
         : null;
   }, [current, pool]);
-  const closed = useChatSessionFact(
-    current,
-    (state) => state.connectionStatus === "closed",
-  );
+  const closed = close !== null;
   useEffect(() => {
     if (current !== null) return watchOwnerRefusal(current, hostId);
   }, [current, hostId]);
@@ -1369,13 +1417,16 @@ export function useHeldComputerRead(handle: ChatSessionStoreHandle): boolean {
   );
 }
 
+function taskAllowsChatCheck(task: OpenEpicState): boolean {
+  return !taskRefusesAccess(task) && isEditableRole(actingPermissionRole(task));
+}
+
 function mayCheckChatAccess(handle: ChatSessionStoreHandle): boolean {
   const task = getOpenEpicRegistry().peek(handle.epicId)?.store.getState();
   const hostId = handle.servingHostId;
   return (
     task !== undefined &&
-    !taskRefusesAccess(task) &&
-    isEditableRole(actingPermissionRole(task)) &&
+    taskAllowsChatCheck(task) &&
     hostId !== undefined &&
     hostId !== POOL_HOST_ID &&
     hostDoorStateFor(hostId) === null
@@ -1959,6 +2010,7 @@ interface ChatSessionPeerBinding {
 }
 
 interface SelectedChatSessionBinding extends ChatSessionPeerBinding {
+  readonly retryComputer: () => void;
   /** Only this session can decide access for messages waiting behind a cloud copy. */
   readonly ownerHandle: ChatSessionStoreHandle | null;
   /**

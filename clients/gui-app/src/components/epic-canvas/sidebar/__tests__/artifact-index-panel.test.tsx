@@ -1185,8 +1185,9 @@ function PublishedSidebar(props: {
   readonly handle: OpenedStoreForTest;
   readonly session: ArtifactIndexSession;
 }): ReactNode {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={props.handle}>
         <ArtifactIndexSelectionProvider session={props.session} tabId={TAB}>
           <ArtifactIndexTreePanelBody epicId={EPIC} tabId={TAB} />

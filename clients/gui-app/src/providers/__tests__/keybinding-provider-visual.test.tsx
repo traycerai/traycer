@@ -767,6 +767,35 @@ describe("<KeybindingProvider /> visual leader hints", () => {
     expectModHintVisible(true);
   });
 
+  it("clears macOS Option hints and leaves Control-Option digits alone", () => {
+    platformMock.mac = true;
+    const tabs = seedEpicTabs();
+    renderProbe("/epics/e1");
+    act(() => {
+      keyDown({ code: "AltLeft", key: "Alt", altKey: true });
+    });
+    advance(LEADER_HINT_DELAY_MS);
+    expectAltHintVisible(true);
+    act(() => {
+      keyDown({
+        code: "ControlLeft",
+        key: "Control",
+        ctrlKey: true,
+        altKey: true,
+      });
+    });
+    expectAltHintVisible(false);
+    act(() => {
+      keyDown({ code: "Digit2", key: "2", altKey: true, ctrlKey: true });
+    });
+    expect(useEpicCanvasStore.getState().activeTabId).toBe(tabs.firstTabId);
+    act(() => {
+      keyUp({ code: "ControlLeft", key: "Control", altKey: true });
+      keyDown({ code: "Digit2", key: "2", altKey: true });
+    });
+    expect(useEpicCanvasStore.getState().activeTabId).toBe(tabs.secondTabId);
+  });
+
   it("dispatches header digit navigation instantly without revealing pending hints", () => {
     const tabs = seedEpicTabs();
     renderProbe("/epics/e1");

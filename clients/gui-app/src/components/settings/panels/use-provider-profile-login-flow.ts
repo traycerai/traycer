@@ -495,6 +495,13 @@ function classifyAwaitResultForAttempt(
       );
 }
 
+function targetRefusalOf(
+  target: ProviderLoginTarget | null,
+  answer: ProviderStartLoginAnswer,
+): ProviderLoginTargetRefusal | null {
+  return target === null ? null : (answer.targetRefusal ?? null);
+}
+
 /**
  * Why a final `providers.startLogin` answer is not a started sign-in, or null
  * when it is one.
@@ -626,6 +633,11 @@ interface UseProviderProfileLoginFlowInput {
   readonly existingProfileId: string | null;
   readonly listedEnvironmentId?: string | null;
   readonly retainAwaitOnUnmount?: boolean;
+  /** The caller holds the start back: what the computer supports or the team
+   *  allows is unanswered, or says no. The target is then judged at the press,
+   *  and nothing asks the host for a start: not a rejected code, and not an
+   *  attempt still waiting for the provider to download or come up. */
+  readonly startHeld?: boolean;
   readonly onAmbientAuthenticated?: () => void;
   /** Source of the `codePaste` capability gate - see
    *  `ProviderProfileLoginFlowCodePaste.enabled`. */
@@ -766,7 +778,9 @@ export function useProviderDestinationLoginFlow(
     onFailed,
   } = input;
   const [state, setState] = useState<ProviderProfileLoginFlowState>(() =>
-    target !== null && !providerLoginDestinationSupported(targetClient)
+    target !== null &&
+    input.startHeld !== true &&
+    !providerLoginDestinationSupported(targetClient)
       ? { kind: "target-refused", targetRefusal: "unsupported-computer" }
       : { kind: "start" },
   );
@@ -877,6 +891,7 @@ export function useProviderDestinationLoginFlow(
     readonly shareSkillsAndPlugins: boolean;
     readonly antigravityMethod?: AntigravityLoginMethod | null;
   }>({ label: null, shareSkillsAndPlugins: false });
+  const startHeldRef = useRef(false);
   // Forwarding ref breaks the `restart` <-> `beginLogin` cycle: `restart`
   // must be declared before `beginLogin` (which depends on it), so it can't
   // reference `beginLogin` directly.
@@ -1144,6 +1159,10 @@ export function useProviderDestinationLoginFlow(
         finishCancellation(null);
         return;
       }
+      if (startHeldRef.current) {
+        fail(failureMessages.notFinished, "authentication", null, false);
+        return;
+      }
       if (restartCountRef.current >= CODE_PASTE_RESTART_CAP) {
         fail(CODE_PASTE_RESTART_LIMIT_MESSAGES[cause], "timeout", null, false);
         return;
@@ -1155,7 +1174,7 @@ export function useProviderDestinationLoginFlow(
         false,
       );
     },
-    [fail, finishCancellation],
+    [fail, failureMessages, finishCancellation],
   );
 
   /**
@@ -1360,6 +1379,12 @@ export function useProviderDestinationLoginFlow(
       // both of those, so an answer nobody is waiting for still stops here.
       const startAbandoned = (): boolean =>
         attemptIdRef.current !== thisAttemptId || unmountedRef.current;
+      // Stopped before the host was asked, so it holds nothing to release.
+      const endUnaskedStart = (): void => {
+        if (cancelRequestedRef.current) reportCancellation();
+        else if (!unmountedRef.current)
+          fail(failureMessages.notStarted, "authentication", null, false);
+      };
       // One question is not always the whole start: the host answers
       // `pending` while the provider's pack downloads or its login child is
       // still coming up, and the same question asked again attaches to that
@@ -1415,13 +1440,20 @@ export function useProviderDestinationLoginFlow(
             progress,
           });
         },
-        shouldStop: () => startAbandoned() || cancelRequestedRef.current,
+        shouldStop: () =>
+          startAbandoned() ||
+          cancelRequestedRef.current ||
+          startHeldRef.current,
         wait: waitForProviderLoginStart,
       }).then(
         (data) => {
           // A newer attempt asks the same question and attaches to the same
           // login, so whatever this answer holds is that attempt's now.
           if (attemptIdRef.current !== thisAttemptId) return;
+          if (data === null) {
+            endUnaskedStart();
+            return;
+          }
           // Address a validated destination by the handle the host opened.
           const nextProfileId = loginHandle(
             mode,
@@ -1463,8 +1495,7 @@ export function useProviderDestinationLoginFlow(
               "providers.startLogin",
             ),
           });
-          const targetRefusal =
-            target === null ? null : (data.targetRefusal ?? null);
+          const targetRefusal = targetRefusalOf(target, data);
           if (targetRefusal !== null) {
             setState({ kind: "target-refused", targetRefusal });
             return;
@@ -1772,6 +1803,7 @@ export function useProviderDestinationLoginFlow(
   // from inside async mutation callbacks, well after the first commit.
   useEffect(() => {
     beginLoginRef.current = beginLogin;
+    startHeldRef.current = input.startHeld === true;
     settleOwedReleasesRef.current = settleOwedReleases;
     releaseLeaveOnUnmountRef.current = () => {
       if (

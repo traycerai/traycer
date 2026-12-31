@@ -58,7 +58,10 @@ import {
   type SandboxPageConfiguration,
   sandboxTodayCost,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import { sandboxIdleTag } from "@/lib/sandboxes/sandbox-status-row";
+import {
+  sandboxCardOffer,
+  sandboxIdleTag,
+} from "@/lib/sandboxes/sandbox-status-row";
 
 const NOW = 1_791_100_000_000;
 
@@ -193,7 +196,7 @@ const MATRIX: readonly MatrixCase[] = [
     frozenOffersAddCredits: false,
     settingsFailed: false,
     primary: "retry-applying",
-    menu: ["open-terminal", "rename", "stop", "destroy"],
+    menu: ["open-terminal", "rename", "suspend", "stop", "destroy"],
   },
   {
     // The guest is fine; the environment's settings are what did not apply.
@@ -203,7 +206,48 @@ const MATRIX: readonly MatrixCase[] = [
     frozenOffersAddCredits: false,
     settingsFailed: true,
     primary: "retry-applying",
+    menu: ["open-terminal", "rename", "suspend", "stop", "destroy"],
+  },
+  {
+    name: "awake agent, settings did not apply",
+    summary: { state: "awake", burst: true, setupBuild: false },
+    unreachable: false,
+    frozenOffersAddCredits: false,
+    settingsFailed: true,
+    primary: "retry-applying",
     menu: ["open-terminal", "rename", "stop", "destroy"],
+  },
+  {
+    name: "awake setup build, settings did not apply",
+    summary: {
+      state: "awake",
+      burst: true,
+      setupBuild: true,
+      guestConfigured: false,
+    },
+    unreachable: false,
+    frozenOffersAddCredits: false,
+    settingsFailed: false,
+    primary: "retry-applying",
+    menu: ["open-terminal", "rename", "stop", "destroy"],
+  },
+  {
+    name: "kept setup build, settings did not apply",
+    summary: { state: "awake", burst: false, setupBuild: true },
+    unreachable: false,
+    frozenOffersAddCredits: false,
+    settingsFailed: true,
+    primary: "retry-applying",
+    menu: ["open-terminal", "rename", "stop", "destroy"],
+  },
+  {
+    name: "awake but unreachable, settings did not apply",
+    summary: { state: "awake", guestConfigured: false },
+    unreachable: true,
+    frozenOffersAddCredits: false,
+    settingsFailed: true,
+    primary: "stop",
+    menu: ["rename", "destroy"],
   },
   {
     name: "automations",
@@ -244,6 +288,14 @@ const MATRIX: readonly MatrixCase[] = [
 ];
 
 describe("sandboxRowActions (Flow 6 matrix)", () => {
+  it("keeps Stop on the live status card when the guest is not configured", () => {
+    const summary = sandboxSummaryFixture({
+      state: "awake",
+      guestConfigured: false,
+    });
+    expect(sandboxCardOffer(summary, false).rest).toBe("stop");
+  });
+
   it.each(MATRIX)("$name", (row) => {
     expect(
       sandboxRowActions({
@@ -1231,7 +1283,7 @@ const MENUS: readonly MenuCase[] = [
     settings: "retry-applying",
     menu: [
       ["Retry applying"],
-      ["Open terminal", "Stop", "Choose another host"],
+      ["Open terminal", "Suspend", "Stop", "Choose another host"],
       ["Rename"],
       ["Destroy"],
     ],
@@ -1244,7 +1296,7 @@ const MENUS: readonly MenuCase[] = [
     settings: "repair-setup",
     menu: [
       ["Repair setup"],
-      ["Open terminal", "Stop", "Choose another host"],
+      ["Open terminal", "Suspend", "Stop", "Choose another host"],
       ["Rename"],
       ["Destroy"],
     ],
@@ -1255,7 +1307,7 @@ const MENUS: readonly MenuCase[] = [
     summary: { guestConfigured: false },
     setupFailed: true,
     menu: [
-      ["Open terminal", "Stop", "Choose another host"],
+      ["Open terminal", "Suspend", "Stop", "Choose another host"],
       ["Rename"],
       ["Destroy"],
     ],
@@ -1923,26 +1975,33 @@ describe("sandboxTodayCost", () => {
     expect(sandboxTodayCost(awake, null, 60_000)).toBe("under $0.01 so far");
   });
 
+  const cost = (todayMillicredits: number): SandboxCost => ({
+    sandboxId: "sbx-1",
+    currentRateMillicreditsPerHour: 120,
+    state: "awake",
+    frozen: false,
+    charged: {
+      computeMillicredits: 0,
+      storageMillicredits: 0,
+      sinceCreatedAt: NOW,
+    },
+    pendingMillicredits: 0,
+    segments: [],
+    todayMillicredits,
+    todayAwakeMs: null,
+    history: [],
+    keptFilesMillicredits: null,
+  });
+
   it("reads a ledger's day below a cent as under $0.01 so far and a cent or more in dollars", () => {
-    const cost = (todayMillicredits: number): SandboxCost => ({
-      sandboxId: "sbx-1",
-      currentRateMillicreditsPerHour: 120,
-      state: "awake",
-      frozen: false,
-      charged: {
-        computeMillicredits: 0,
-        storageMillicredits: 0,
-        sinceCreatedAt: NOW,
-      },
-      pendingMillicredits: 0,
-      segments: [],
-      todayMillicredits,
-      todayAwakeMs: null,
-      history: [],
-      keptFilesMillicredits: null,
-    });
     expect(sandboxTodayCost(awake, cost(3), 0)).toBe("under $0.01 so far");
     expect(sandboxTodayCost(awake, cost(20), 0)).toBe("$0.02 today");
+  });
+
+  it("shows posted cost but no estimate while waiting for capacity", () => {
+    const waiting = sandboxSummaryFixture(waitingIn("starting"));
+    expect(sandboxTodayCost(waiting, cost(20), 0)).toBe("$0.02 today");
+    expect(sandboxTodayCost(waiting, null, 30 * 60_000)).toBeNull();
   });
 
   it("says the accrual once it reaches a cent", () => {

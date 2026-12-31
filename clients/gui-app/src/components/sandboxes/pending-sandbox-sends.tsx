@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import { useSignInLifetimeWhile } from "@/hooks/auth/use-verified-session";
 import { signInLifetimeKey } from "@/lib/auth/sign-in-lifetime";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
@@ -221,7 +222,10 @@ import {
 } from "@/lib/chat/opencode-line";
 import { tileIntent } from "@/lib/canvas/tile-open/intent";
 import { openChatClone } from "@/lib/chats/chat-clone-registry";
-import { openActiveModelPickerForHarness } from "@/lib/commands/active-model-picker-registry";
+import {
+  chatModelPickerSurfaceKey,
+  openActiveModelPickerForHarness,
+} from "@/lib/commands/active-model-picker-registry";
 import { openCreatedChatWhenProjectedWithNavigation } from "@/lib/commands/actions/new-chat";
 import {
   confirmAttachmentsByHash,
@@ -6315,10 +6319,20 @@ function pendingMessageRemedies(
   if (request.kind !== "message") return otherwise;
   return {
     onChooseModel: () => {
-      void returnPendingSandboxMessage(send.id, false, true).catch(
+      void returnPendingSandboxMessage(send.id, false, true).then(
+        (returned) => {
+          if (returned.kind === "chat" && returned.chatId === request.chatId) {
+            openActiveModelPickerForHarness(
+              "traycer",
+              chatModelPickerSurfaceKey({
+                epicId: send.epicId,
+                chatId: returned.chatId,
+              }),
+            );
+          }
+        },
         () => undefined,
       );
-      openActiveModelPickerForHarness("traycer", null);
     },
     onChooseAnotherHost: () => {
       // Another host is the person's choice: a draft keeps no sandbox.
@@ -6430,6 +6444,7 @@ function PendingStagedSendItem(props: {
   const activeVerbs = useIsMutatingOf({
     mutationKey: sandboxMutationKeys.verb(sandboxId),
   });
+  const queryClient = useQueryClient();
   const sandboxList = useSandboxList();
   const { openTileReportingPlacement } = useEpicTileNavigation();
   const epicId = send.epicId;
@@ -6530,7 +6545,10 @@ function PendingStagedSendItem(props: {
         stopAttention.set(send.id, attention.current);
         noteOpeningPressed(send, props.tabId, null);
       },
-      () => sandboxList.refetch({ cancelRefetch: false }),
+      () =>
+        withListTrigger(queryClient, "sandbox-query:mutation", () =>
+          sandboxList.refetch({ cancelRefetch: false }),
+        ),
     );
   };
   const name =

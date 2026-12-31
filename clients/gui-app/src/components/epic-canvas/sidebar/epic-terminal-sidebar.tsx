@@ -298,6 +298,7 @@ function TerminalSidebarBody(props: TerminalSidebarBodyProps) {
   return (
     <ul
       ref={listRef}
+      inert={panel.moving}
       aria-label="Task terminals"
       className="space-y-0.5"
       data-testid="epic-terminal-sidebar-list"

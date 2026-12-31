@@ -650,14 +650,15 @@ export function useGuiHarnessCatalogForClientLine(
   // them.
   const attached = activity.subscribed;
 
+  const catalogHarnesses = harnessesQuery.data?.harnesses;
   const harnessIds = useMemo(() => {
     if (!attached) return EMPTY_GUI_HARNESS_IDS;
     return (
-      harnessesQuery.data?.harnesses.flatMap((harness) =>
+      catalogHarnesses?.flatMap((harness) =>
         harness.available ? [harness.id] : [],
       ) ?? EMPTY_GUI_HARNESS_IDS
     );
-  }, [attached, harnessesQuery.data?.harnesses]);
+  }, [attached, catalogHarnesses]);
 
   const requests = useMemo(() => {
     if (harnessIds.length === 0) return EMPTY_GUI_MODEL_REQUESTS;
@@ -703,7 +704,7 @@ export function useGuiHarnessCatalogForClientLine(
   const pendingRequests = useMemo(
     () =>
       attached
-        ? (harnessesQuery.data?.harnesses.flatMap((harness) =>
+        ? (catalogHarnesses?.flatMap((harness) =>
             harness.enabled &&
             harness.availabilityPending &&
             harness.lastSettledAvailable !== false &&
@@ -727,7 +728,7 @@ export function useGuiHarnessCatalogForClientLine(
         : EMPTY_GUI_MODEL_REQUESTS,
     [
       attached,
-      harnessesQuery.data?.harnesses,
+      catalogHarnesses,
       workingDirectory,
       opencodeLine,
       activity.modelProfile,

@@ -289,6 +289,17 @@ describe("the Send to button in the annotate layer", () => {
     expect(focusedChatId(overlay)).toBe("bot-beta");
   });
 
+  it("starts at the last row on Up when the open menu's trigger has focus", () => {
+    const overlay = bootOverlayWithMark();
+    overlay.setTargets(TARGETS, "bot-alpha");
+    arrowButton(overlay).focus();
+    query(overlay, ".target-menu", overlay.window.HTMLElement).showPopover();
+
+    pressKeyInFocus(overlay, { key: "ArrowUp" });
+
+    expect(focusedChatId(overlay)).toBe("bot-beta");
+  });
+
   it("moves focus down and up the open list's rows with the arrow keys", () => {
     const overlay = bootOverlayWithMark();
     overlay.setTargets(TARGETS, "bot-alpha");

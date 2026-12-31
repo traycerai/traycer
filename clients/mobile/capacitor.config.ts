@@ -26,7 +26,7 @@ import platformFloor from "./platform-floor.json";
  * guard here - it accepts loopback `http:` and `https:` identically, so it is
  * neutral between them.
  *
- * Note how little this setting actually reaches. Under `--live-reload`
+ * Note how little this setting actually reaches. Under `--url`
  * Capacitor sets `server.url`, so the document origin is the dev server's
  * regardless of this value; `androidScheme` governs only the packaged build,
  * which nobody has run yet. It is nevertheless settled NOW rather than later,
@@ -112,6 +112,8 @@ const config: CapacitorConfig = {
     errorPath: "start-failure.html",
   },
   plugins: {
+    // Keep v8 CSS insets for installed and live-reload pages on Android.
+    SystemBars: { insetsHandling: "css" },
     CapacitorHttp: {
       enabled: true,
     },

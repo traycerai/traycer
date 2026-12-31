@@ -1,5 +1,8 @@
 import type { ReactNode } from "react";
-import { useClaimRunningChats } from "./claim-running-chats";
+import {
+  useClaimRunningChats,
+  type ClaimRunningChats,
+} from "./claim-running-chats";
 
 function claimRunningChatsLine(chats: number): string {
   return chats === 1
@@ -15,6 +18,13 @@ export function ClaimRunningWork(props: {
   readonly environmentId: string | null;
 }): ReactNode {
   const running = useClaimRunningChats(props.hostId, props.environmentId);
+  return <ClaimRunningLine running={running} />;
+}
+export function ClaimRunningLine({
+  running,
+}: {
+  readonly running: ClaimRunningChats;
+}): ReactNode {
   if (running.kind === "counted" && running.chats === 0) return null;
   return (
     <p className="text-ui-sm text-muted-foreground">

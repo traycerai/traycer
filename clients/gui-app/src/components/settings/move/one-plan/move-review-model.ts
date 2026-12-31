@@ -4,6 +4,7 @@ import {
 } from "@/components/settings/move/connector-labels";
 import { classifyCredential } from "@traycer/protocol/environment/credential-rule";
 import {
+  MODEL_KEY_ROW_PREFIX,
   MOVE_UNSET_TEXT,
   moveNotInDestinationText,
   type MoveRow,
@@ -75,6 +76,7 @@ export type MoveReviewSection =
     }
   | {
       readonly kind: "choices";
+      readonly destination: string;
       readonly computer: string;
       readonly rows: readonly MoveReviewReplacedRow[];
     }
@@ -110,14 +112,16 @@ function isVariable(row: MoveRow): boolean {
 
 // Only authn can distinguish a missing value from a literal "Unset".
 export function choosableRows(plan: OnePlanMovePlan): MoveRow[] {
-  if (
-    plan.direction !== "local_to_personal" &&
-    plan.direction !== "team_to_personal"
-  )
-    return [];
+  const personal =
+    plan.direction === "local_to_personal" ||
+    plan.direction === "team_to_personal";
   const ids = new Set(plan.choosableRowIds);
   return plan.rows.filter(
-    (row) => row.category === "replaced" && isVariable(row) && ids.has(row.id),
+    (row) =>
+      row.category === "replaced" &&
+      (row.id.startsWith(MODEL_KEY_ROW_PREFIX) ||
+        (personal && isVariable(row))) &&
+      ids.has(row.id),
   );
 }
 
@@ -561,6 +565,7 @@ export function buildMoveReview(input: {
   if (choices.length)
     sections.push({
       kind: "choices",
+      destination: dn,
       computer,
       rows: choices.map((row) => comparison(row, snapshot)),
     });

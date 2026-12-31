@@ -463,6 +463,9 @@ describe("settings search", () => {
       // A region result carries the region rather than an element's anchor:
       // the landing finds that region's row.
       expect(regionsFor("minimap", DESKTOP)).toContain("minimap");
+      expect(regionsFor("message buttons", DESKTOP)).toContain(
+        "messageButtons",
+      );
       expect(regionsFor("context usage", DESKTOP)).toContain("contextUsage");
       expect(regionsFor("microphone", DESKTOP)).toContain("mic");
       for (const query of ["call", "phone", "voice", "talk"]) {
@@ -488,13 +491,7 @@ describe("settings search", () => {
       ).toEqual([]);
     });
 
-    it("withholds only the microphone, the minimap and Access in the installed mobile app", () => {
-      // A region the strip does not host is hosted by the header instead, so
-      // no shell withholds one for that reason - the switch that used to gate
-      // the whole page is gone with the page. Three regions follow their own
-      // row's availability, which the mobile app lacks: the mic (it refuses
-      // dictation), the minimap (its edge rail is never drawn there) and
-      // Access (a desktop-layout row).
+    it("omits regions the installed mobile app cannot configure", () => {
       const cases: ReadonlyArray<readonly [string, string]> = [
         ["usage limits", "usageLimits"],
         ["resource monitor", "resourceMonitor"],
@@ -505,6 +502,9 @@ describe("settings search", () => {
       expect(regionsFor("call", MOBILE)).toContain("call");
       expect(regionsFor("microphone", MOBILE)).not.toContain("mic");
       expect(regionsFor("minimap", MOBILE)).not.toContain("minimap");
+      expect(regionsFor("message buttons", MOBILE)).not.toContain(
+        "messageButtons",
+      );
       expect(regionsFor("access", MOBILE)).not.toContain("access");
     });
 
@@ -577,6 +577,9 @@ describe("settings search", () => {
         phoneLayout: true,
       };
 
+      expect(regionsFor("message buttons", NARROW_BROWSER)).toContain(
+        "messageButtons",
+      );
       expect(regionsFor("minimap", NARROW_BROWSER)).toContain("minimap");
       for (const label of [
         "Tab overflow",

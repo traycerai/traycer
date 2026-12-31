@@ -59,6 +59,8 @@ describe("the dashboard's label filter", () => {
     );
     await expectFigure("headlineDeliveries", "0");
     expect(lists.at(-1)?.labels).toEqual([{ key: "area", value: "web" }]);
+    const recent = await widgetCard("recentWork");
+    await within(recent).findByText("No work matches these filters.");
   });
 
   it("goes back to the open field once a label is removed", async () => {

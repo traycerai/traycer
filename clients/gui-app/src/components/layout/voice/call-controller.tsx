@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from "react";
 import { type Query, useQueryClient } from "@tanstack/react-query";
+import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { MicrophoneAccessStatus } from "@traycer-clients/shared/platform/runner-host";
 import type {
   VoiceAnswerOutcome,
@@ -18,6 +19,7 @@ import {
   autoModeOfferableHere,
   normalizePermissionMode,
 } from "@/components/home/data/landing-options";
+import { authUserQueryOptions } from "@/hooks/auth/use-auth-user-query";
 import { dictationCaptureConstraints } from "@/hooks/composer/dictation-capture-constraints";
 import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { useGuiHarnessesQueryForClient } from "@/hooks/harnesses/use-gui-harness-catalog";
@@ -38,10 +40,12 @@ import type {
   VoiceCallAuthority,
   VoiceCallPrincipalChanged,
 } from "@/lib/auth/auth-service";
+import { creditBreakdown } from "@/lib/auth/traycer-subscription-content";
 import { useAuthService } from "@/lib/host";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { useFollowedChatSessionHandle } from "@/lib/registries/chat-session-registry";
 import { watchAudioLevel, type AudioLevelWatch } from "@/lib/voice/audio-level";
+import { createCallAnalytics } from "@/lib/voice/call-analytics";
 import {
   CALL_AWAY_LIMIT_MS,
   CALL_HELD_CARDS_LINE,
@@ -93,13 +97,17 @@ import {
 } from "@/lib/voice/utterance-boundary";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { restoreDefaultAudioSession } from "@/lib/audio-session";
 import {
+  DEFAULT_CALLED_BOT,
   hasOpenWordsTo,
   ownsLastCall,
   useVoiceSessionStore,
   type CallTarget,
+  type LandingCallChat,
+  type LandingCallSubmission,
   type VoiceEndReason,
   type VoiceRefusal,
 } from "@/stores/voice/voice-session-store";
@@ -269,6 +277,9 @@ export function CallController(): ReactNode {
   // One scheduler per window, built at the first call and reset at each
   // call's end.
   const attemptRef = useRef<Attempt | null>(null);
+  const [analytics] = useState(createCallAnalytics);
+  const landingChatRef = useRef<LandingCallChat | null>(null);
+  const landingReadyTimerRef = useRef<number | null>(null);
   const speechRef = useRef<SpeechScheduler | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const boundaryRef = useRef<UtteranceBoundary | null>(null);
@@ -853,6 +864,11 @@ export function CallController(): ReactNode {
    * releases the microphone before it is gone.
    */
   const releaseLocal = useCallback(() => {
+    landingChatRef.current = null;
+    if (landingReadyTimerRef.current !== null) {
+      window.clearTimeout(landingReadyTimerRef.current);
+      landingReadyTimerRef.current = null;
+    }
     releaseAudio();
     clearTimers();
     followWait("reply", false);
@@ -882,16 +898,18 @@ export function CallController(): ReactNode {
       sendLastWords();
       releaseLocal();
       useVoiceSessionStore.getState().sessionEnded(reason);
+      analytics.ended(reason ?? "ended");
     },
-    [releaseAudio, releaseLocal, sendLastWords],
+    [analytics, releaseAudio, releaseLocal, sendLastWords],
   );
   /** The same, for a dial that never became a call. */
   const refuseLocal = useCallback(
     (refusal: VoiceRefusal) => {
       releaseLocal();
       useVoiceSessionStore.getState().sessionRefused(refusal);
+      analytics.failed(refusal);
     },
-    [releaseLocal],
+    [analytics, releaseLocal],
   );
 
   /**
@@ -1285,6 +1303,7 @@ export function CallController(): ReactNode {
         expiresAt: attempt.expiresAt,
         engine: attempt.engine,
       });
+      analytics.live();
       ensureSpeech().setReady(true);
       conversationRef.current?.begin();
       cardsRef.current?.begin();
@@ -1308,6 +1327,7 @@ export function CallController(): ReactNode {
       return true;
     },
     [
+      analytics,
       auth,
       clearTimers,
       endRoute,
@@ -1499,40 +1519,8 @@ export function CallController(): ReactNode {
     [callVoiceRefusal, refuseLocal],
   );
 
-  /**
-   * The dial: the microphone, then the voices offered now, then the mint. A
-   * call already running ends first: one call per window.
-   */
-  const start = useCallback(
-    async (target: CallTarget, title: string): Promise<void> => {
-      if (useVoiceSessionStore.getState().availability !== "live") return;
-      end("ended");
-      useVoiceSessionStore.getState().sessionConnecting(target, title);
-      // The call's account, settled once for the whole call: every mint and
-      // end of it goes under this account.
-      const authority = auth.captureVoiceCallAuthority();
-      if (authority === null) {
-        refuseLocal("unavailable");
-        return;
-      }
-      // Read once for this call, beside the microphone, and waited for before
-      // the first mint.
-      const callVoices = readCallVoices(authority);
-      callAccountRef.current = signedInAccount();
-      callAuthorityRef.current = authority;
-      firstOpeningRef.current = true;
-      shortSessionsRef.current = 0;
-      openConversation();
-      const { sessionToken: token, engineGeneration: generation } =
-        useVoiceSessionStore.getState();
-      const stillStarting = (): boolean => {
-        const now = useVoiceSessionStore.getState();
-        return (
-          now.phase === "connecting" &&
-          now.sessionToken === token &&
-          now.engineGeneration === generation
-        );
-      };
+  const prepareMicrophone = useCallback(
+    async (stillStarting: () => boolean): Promise<boolean> => {
       let access: MicrophoneAccessStatus;
       try {
         access = await microphoneAccessAsync();
@@ -1541,12 +1529,12 @@ export function CallController(): ReactNode {
           error: describeLogError(error),
         });
         if (stillStarting()) refuseLocal("microphone");
-        return;
+        return false;
       }
-      if (!stillStarting()) return;
+      if (!stillStarting()) return false;
       if (access === "denied") {
         refuseLocal("microphone-denied");
-        return;
+        return false;
       }
       let stream: MediaStream;
       try {
@@ -1563,34 +1551,198 @@ export function CallController(): ReactNode {
             isPermissionRefusal(error) ? "microphone-denied" : "microphone",
           );
         }
-        return;
+        return false;
       }
       // Ended while the permission prompt was up: the microphone just opened
       // is closed again before anything hears it.
       if (!stillStarting()) {
         for (const track of stream.getTracks()) track.stop();
-        return;
+        return false;
       }
       micStreamRef.current = stream;
       watchCapture(stream, () => {
         if (micStreamRef.current === stream) end("interrupted");
       });
       applyCapture();
-      const answer = await callVoices;
-      if (!beginCallVoice(answer, authority, stillStarting)) return;
-      await connectEngine(authority);
+      return true;
+    },
+    [applyCapture, end, microphoneAccessAsync, refuseLocal],
+  );
+
+  const dial = useCallback(
+    (origin: CallTarget | string, title: string) => {
+      end("ended");
+      const store = useVoiceSessionStore.getState();
+      store.sessionConnecting(origin, title);
+      analytics.started(typeof origin === "string" ? "start_page" : "chat");
+      const { sessionToken, signIn } = useVoiceSessionStore.getState();
+      const current = (): boolean => {
+        const now = useVoiceSessionStore.getState();
+        return now.phase === "connecting" && now.sessionToken === sessionToken;
+      };
+      const authority = auth.captureVoiceCallAuthority();
+      if (authority === null) {
+        refuseLocal("unavailable");
+        return { current, authority, signIn };
+      }
+      callAccountRef.current = signedInAccount();
+      callAuthorityRef.current = authority;
+      firstOpeningRef.current = true;
+      shortSessionsRef.current = 0;
+      return { current, authority, signIn };
+    },
+    [analytics, auth, end, refuseLocal],
+  );
+
+  const prepareCall = useCallback(
+    async (
+      authority: VoiceCallAuthority,
+      current: () => boolean,
+      beforeCreate: boolean,
+    ): Promise<boolean> => {
+      const voices = readCallVoices(authority);
+      if (beforeCreate) {
+        if (!beginCallVoice(await voices, authority, current)) return false;
+        const userId = callAccountRef.current;
+        const options = queryClient.defaultQueryOptions(
+          authUserQueryOptions(auth, false, userId),
+        );
+        const cached = queryClient
+          .getQueryCache()
+          .find<AuthenticatedUser | null>({
+            queryKey: options.queryKey,
+            exact: true,
+          });
+        const user = cached?.state.data;
+        const subscription = user?.userSubscription;
+        const staleTime = options.staleTime;
+        if (
+          cached !== undefined &&
+          user?.user.id === userId &&
+          subscription?.totalPlanCredits !== undefined &&
+          !cached.isStaleByTime(
+            typeof staleTime === "function" ? staleTime(cached) : staleTime,
+          )
+        ) {
+          const { totalAvailable, totalConsumed } =
+            creditBreakdown(subscription);
+          if (totalAvailable <= totalConsumed) {
+            refuseLocal("credits");
+            return false;
+          }
+        }
+        return prepareMicrophone(current);
+      }
+      if (!(await prepareMicrophone(current))) return false;
+      return beginCallVoice(await voices, authority, current);
     },
     [
-      applyCapture,
       auth,
       beginCallVoice,
-      connectEngine,
-      end,
-      microphoneAccessAsync,
-      openConversation,
+      prepareMicrophone,
+      queryClient,
       readCallVoices,
       refuseLocal,
     ],
+  );
+
+  const start = useCallback(
+    async (target: CallTarget, title: string): Promise<void> => {
+      if (useVoiceSessionStore.getState().availability !== "live") return;
+      const call = dial(target, title);
+      if (call.authority === null) return;
+      openConversation();
+      if (await prepareCall(call.authority, call.current, false))
+        await connectEngine(call.authority);
+    },
+    [connectEngine, dial, openConversation, prepareCall],
+  );
+
+  const startLanding = useCallback(
+    (
+      draftId: string,
+      empty: boolean,
+      submit: (submission: LandingCallSubmission) => void,
+    ) => {
+      if (useVoiceSessionStore.getState().availability !== "live") {
+        if (!empty)
+          submit({ empty, current: () => false, opened: () => undefined });
+        return;
+      }
+      const call = dial(draftId, DEFAULT_CALLED_BOT);
+      if (call.authority !== null) setShellVoiceLive(true);
+      let chat: LandingCallChat | null = null;
+      let prepared = false;
+      const replay = (): void => {
+        if (!prepared || chat === null || !call.current()) return;
+        landingChatRef.current = chat;
+        useVoiceSessionStore.getState().focusLandingChat(chat.target);
+        landingReadyTimerRef.current = window.setTimeout(() => {
+          if (call.current()) refuseLocal("unavailable");
+        }, CALL_AWAY_LIMIT_MS);
+        openConversation();
+      };
+      const submission = {
+        empty,
+        current: call.current,
+        opened: (destination: LandingCallChat | null) => {
+          if (chat !== null) return;
+          const state = useVoiceSessionStore.getState();
+          const current = call.current();
+          const refused =
+            state.refusal !== null && state.signIn === call.signIn;
+          if (state.landingDraftId !== draftId || (!current && !refused))
+            return;
+          if (destination === null) {
+            if (current) refuseLocal("unavailable");
+            return;
+          }
+          chat = destination;
+          state.placeLandingChat(destination.target);
+          replay();
+        },
+      };
+      const preparing =
+        call.authority === null
+          ? null
+          : prepareCall(call.authority, call.current, empty);
+      if (!empty) submit(submission);
+      void preparing?.then((allowed) => {
+        if (!allowed || !call.current()) return;
+        prepared = true;
+        if (empty) submit(submission);
+        else replay();
+      });
+    },
+    [dial, openConversation, prepareCall, refuseLocal, setShellVoiceLive],
+  );
+
+  const replayLandingCall = useCallback(
+    (state: ChatSessionState) => {
+      const chat = landingChatRef.current;
+      const authority = callAuthorityRef.current;
+      if (chat === null || authority === null) return;
+      const readiness = landingChatReadiness(state);
+      if (readiness === "refused") {
+        refuseLocal("unavailable");
+        return;
+      }
+      if (readiness !== "ready") return;
+      const settings =
+        chat.emptySettings ??
+        state.currentComposerSettings ??
+        state.chat?.settings;
+      if (!settings?.model) return;
+      landingChatRef.current = null;
+      if (landingReadyTimerRef.current !== null) {
+        window.clearTimeout(landingReadyTimerRef.current);
+        landingReadyTimerRef.current = null;
+      }
+      if (chat.emptySettings !== null)
+        state.setCurrentComposerSettings(settings);
+      void connectEngine(authority);
+    },
+    [connectEngine, refuseLocal],
   );
 
   const setMuted = useCallback(
@@ -1607,13 +1759,14 @@ export function CallController(): ReactNode {
       start: (target, title) => {
         void start(target, title);
       },
+      startLanding,
       end,
       setMuted,
     });
     return () => {
       useVoiceSessionStore.getState().setDriver(null);
     };
-  }, [end, setMuted, start]);
+  }, [end, setMuted, start, startLanding]);
 
   // The shell's voice item, shown while this window is away: its Mute or
   // Unmute and its End act on this window's call as the call bar's do.
@@ -1687,6 +1840,7 @@ export function CallController(): ReactNode {
       conversation={conversation}
       cards={cards}
       clampSettingsRef={clampSettingsRef}
+      replayLandingCall={replayLandingCall}
     />
   );
 }
@@ -1699,9 +1853,29 @@ const WINDOW_TIMERS = {
   },
 };
 
+function landingChatReadiness(
+  state: ChatSessionState,
+): "pending" | "ready" | "refused" {
+  const spoken = state.takesSpokenMessages();
+  if (
+    state.fatalClose !== null ||
+    state.accessVerdict.kind === "refused" ||
+    state.access?.canAct === false ||
+    (state.snapshotLoaded && state.connectionStatus === "open" && !spoken)
+  ) {
+    return "refused";
+  }
+  return state.snapshotLoaded &&
+    state.chatRole.kind === "bot" &&
+    state.access?.canAct === true &&
+    spoken
+    ? "ready"
+    : "pending";
+}
+
 /** The called bot's name, as the call's own lines say it. */
 function calledName(): string {
-  return useVoiceSessionStore.getState().callTitle ?? "the bot";
+  return useVoiceSessionStore.getState().callTitle ?? DEFAULT_CALLED_BOT;
 }
 
 /**
@@ -1733,8 +1907,9 @@ function CallSession(props: {
   readonly conversation: CallConversation;
   readonly cards: CallCards;
   readonly clampSettingsRef: RefObject<CallSpeaker["clampSettings"]>;
+  readonly replayLandingCall: (state: ChatSessionState) => void;
 }): null {
-  const { cards, conversation, clampSettingsRef } = props;
+  const { cards, conversation, clampSettingsRef, replayLandingCall } = props;
   const { epicId, chatId, hostId } = props.focus;
   const session = useFollowedChatSessionHandle(epicId, chatId, hostId);
   const harnesses = useGuiHarnessesQueryForClient(
@@ -1767,6 +1942,9 @@ function CallSession(props: {
     }
     conversation.attach(session.store);
     cards.attach(session.store);
-  }, [cards, conversation, session]);
+    const stop = session.store.subscribe(replayLandingCall);
+    replayLandingCall(session.store.getState());
+    return stop;
+  }, [cards, conversation, replayLandingCall, session]);
   return null;
 }

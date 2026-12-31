@@ -1564,8 +1564,18 @@ function registerHostCommands(program: Command): void {
     host
       .command("claim")
       .description("Claim this team computer as your own.")
+      .addOption(
+        new Option(
+          "--to <destination>",
+          "Choose Personal or Local. Defaults to Personal when supported.",
+        ).choices(["personal", "local"]),
+      )
       .option("--yes", "Skips the question, for scripts."),
-    (opts) => buildHostClaimCommand({ yes: opts.yes === true }),
+    (opts) =>
+      buildHostClaimCommand({
+        yes: opts.yes === true,
+        to: opts.to === "personal" || opts.to === "local" ? opts.to : undefined,
+      }),
   );
 
   withRunner(
