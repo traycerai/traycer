@@ -164,4 +164,19 @@ describe("host registration revision wire contract", () => {
       ).toBe(false);
     }
   });
+
+  it("bounds the takeover host id at the registration limit", () => {
+    const binding = {
+      hostId: "h".repeat(128),
+      registrationRevision: LARGE_REVISION,
+      intentId: "intent-1",
+    };
+    expect(hostTakeoverBindingSchema.parse(binding)).toEqual(binding);
+    expect(
+      hostTakeoverBindingSchema.safeParse({
+        ...binding,
+        hostId: binding.hostId + "h",
+      }).success,
+    ).toBe(false);
+  });
 });

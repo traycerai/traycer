@@ -187,4 +187,47 @@ describe("committed login authority", () => {
       continued,
     );
   });
+
+  it.each(["spent", "refused"])(
+    "withholds committed authority for a truncated %s digest",
+    async (kind) => {
+      const refresh = refreshStub(rotateOk);
+      const store = makeStore(refresh.fn);
+      await fixture.seedSignedIn(store);
+      const spent = kind === "spent";
+      const digest = createHash("sha256")
+        .update(spent ? CREDS.token : CREDS.refreshToken)
+        .digest("hex")
+        .slice(0, -1);
+      const path = spent
+        ? spentBaseMarkerPath(fixture.credentialsPath)
+        : `${fixture.credentialsPath}.reauth.json`;
+      const record = spent
+        ? {
+            spentTokenDigest: digest,
+            at: new Date().toISOString(),
+            ownerPid: process.pid,
+          }
+        : [{ digest, revocation: null }];
+      writeFileSync(path, JSON.stringify(record), { mode: 0o600 });
+
+      const args = {
+        expectedUserId: CREDS.user.id,
+        expectedToken: CREDS.token,
+        signal: null,
+      };
+      const read = await store.readCommitted(null);
+      const rotated = await store.rotateCommitted(args);
+      expect({ read, rotated, calls: refresh.calls() }).toEqual({
+        read: null,
+        rotated: null,
+        calls: 0,
+      });
+
+      expect(await store.read()).toEqual(CREDS);
+      expect(
+        (await store.rotate({ ...args, refreshTokenOverride: null })).outcome,
+      ).toBe("applied");
+    },
+  );
 });

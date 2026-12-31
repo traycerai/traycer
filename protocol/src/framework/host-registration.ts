@@ -27,7 +27,7 @@ export const signedHostRegistrationSchema = lazySchema(() =>
 export const hostTakeoverBindingSchema = lazySchema(() =>
   z
     .object({
-      hostId: z.string().min(1),
+      hostId: z.string().min(1).max(128),
       registrationRevision: registrationRevisionSchema,
       intentId: z.string().min(1).max(256),
     })
