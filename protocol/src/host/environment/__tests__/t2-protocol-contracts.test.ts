@@ -62,6 +62,7 @@ import {
   providersListV1021,
   providersListV1023,
   providersListV1024,
+  providersListV1025,
 } from "@traycer/protocol/host/registry";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 
@@ -738,7 +739,7 @@ describe("environment.move.execute@1.0 and legacy move RPCs", () => {
 describe("providers.list@10.21 provenance", () => {
   it("parses scalar and per-option provenance on @10.21 while preserving enabled, autoJudge, and hiddenModelProviders types", () => {
     const line = hostRpcRegistry["providers.list"][10];
-    expect(line.latestMinor).toBe(25);
+    expect(line.latestMinor).toBe(26);
     expect(line.versions[21].contract).toBe(providersListV1021);
     expect(line.versions[21].upgradeFromPreviousVersion?.from).toEqual({
       major: 10,
@@ -888,15 +889,15 @@ it("adds only the optional discovery ID to the frozen MCP server rows", () => {
       };
     },
   });
-  expect(toCanonicalJsonSchema(providersListResponseSchema, options)).toEqual(
-    expected,
-  );
+  expect(
+    toCanonicalJsonSchema(providersListV1025.responseSchema, options),
+  ).toEqual(expected);
 });
 
 describe("providers.list@10.24 waiting profile request", () => {
   it("accepts a nonempty waitingProfileId beside onlyProvider from 10.24", () => {
     const line = hostRpcRegistry["providers.list"][10];
-    expect(line.latestMinor).toBe(25);
+    expect(line.latestMinor).toBe(26);
     expect(line.versions[23].contract).toBe(providersListV1023);
     expect(line.versions[24].contract).toBe(providersListV1024);
     expect(providersListV1024.requestSchema).toBe(

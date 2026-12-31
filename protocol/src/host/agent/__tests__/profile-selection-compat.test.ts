@@ -611,7 +611,7 @@ describe("optional-method capability negotiation", () => {
     // rate-limit union).
     expect(split.optionalManifest["agent.listProviderProfiles"]).toEqual({
       major: 7,
-      minor: 1,
+      minor: 2,
       supportedMajors: [1, 2, 3, 4, 5, 6, 7],
     });
     expect(

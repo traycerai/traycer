@@ -33,6 +33,7 @@ import {
   providersListResponseSchemaV1022Preimage,
   providersListResponseSchemaV1023Preimage,
   providersListResponseSchemaV1024Preimage,
+  providersListResponseSchemaV1025Preimage,
   providersUsePackVersionResponseSchema,
 } from "@traycer/protocol/host/provider-schemas";
 
@@ -82,9 +83,9 @@ const MACOS_INELIGIBLE = {
 } as const;
 
 describe("providers.list@10.2 carries macosRequirement", () => {
-  it("keeps list@10.2 registered below the 10.25 head", () => {
+  it("keeps list@10.2 registered below the 10.26 head", () => {
     const entry = hostRpcRegistry["providers.list"][10];
-    expect(entry.latestMinor).toBe(25);
+    expect(entry.latestMinor).toBe(26);
     expect(entry.versions[2].contract.schemaVersion).toEqual({
       major: 10,
       minor: 2,
@@ -169,7 +170,7 @@ describe("providers.list@10.2 carries macosRequirement", () => {
     expect(echo).not.toHaveProperty("macosRequirement");
   });
 
-  it("only 10.25 carries an optional discovery ID on MCP responses", () => {
+  it("10.25 first carries an optional discovery ID on MCP responses", () => {
     const { versions } = hostRpcRegistry["providers.list"][10];
     const server = {
       name: "docs",
@@ -202,7 +203,7 @@ describe("providers.list@10.2 carries macosRequirement", () => {
     }
   });
 
-  it("binds 10.1 through 10.24 to their own preimages and 10.25 to the live response", () => {
+  it("binds 10.1 through 10.25 to their own preimages and 10.26 to the live response", () => {
     const line = hostRpcRegistry["providers.list"][10];
     const frozen = [
       [1, providersListResponseSchemaV101Preimage],
@@ -229,13 +230,14 @@ describe("providers.list@10.2 carries macosRequirement", () => {
       [22, providersListResponseSchemaV1022Preimage],
       [23, providersListResponseSchemaV1023Preimage],
       [24, providersListResponseSchemaV1024Preimage],
+      [25, providersListResponseSchemaV1025Preimage],
     ] as const;
     for (const [minor, schema] of frozen) {
       expect(line.versions[minor].contract.responseSchema, `10.${minor}`).toBe(
         schema,
       );
     }
-    expect(line.versions[25].contract.responseSchema).toBe(
+    expect(line.versions[26].contract.responseSchema).toBe(
       providersListResponseSchema,
     );
   });
