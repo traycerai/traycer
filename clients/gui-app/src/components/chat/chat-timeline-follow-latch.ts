@@ -584,9 +584,9 @@ export interface ChatTimelineFollowLatch {
    *  `closeStructuralHold`. */
   readonly openStructuralHold: () => void;
   /** A commit in a voided window kept the old last row while the rows around
-   *  it changed: the void's hold is lifted until `closeStructuralHold`, so the
-   *  view can follow before the commit paints. A structural hold still
-   *  holds. */
+   *  it changed: the void's hold is lifted until the window is valid again or
+   *  `closeStructuralHold`, whichever comes first, so the view can follow
+   *  before the commit paints. A structural hold still holds. */
   readonly openRetainedTailPass: () => void;
   /** The frame after that commit's: once the window is not voided either,
    *  the correction the hold kept back is issued once. */
@@ -3161,8 +3161,8 @@ export function useChatTimelineFollowLatch(
   // (`setWindowInvalidated`, `openStructuralHold`, `closeStructuralHold`).
   const windowInvalidatedRef = useRef(false);
   const structuralHoldRef = useRef(false);
-  // Lifts the void's bit for a commit that kept the old last row, from that
-  // commit until `closeStructuralHold`.
+  // Lifts the void's bit for a commit that kept the old last row, until the
+  // window is valid again or `closeStructuralHold`.
   const retainedTailPassRef = useRef(false);
   // A correction the hold kept from being issued, issued once when both bits
   // clear (`flushOwedCorrection`).
@@ -5835,6 +5835,8 @@ export function useChatTimelineFollowLatch(
       if (isInvalidated) {
         holdOpened();
       } else {
+        // The pass lifted this void's hold; a later void holds from its start.
+        retainedTailPassRef.current = false;
         flushOwedCorrection();
         schedulePassiveRecheckRef.current?.();
       }

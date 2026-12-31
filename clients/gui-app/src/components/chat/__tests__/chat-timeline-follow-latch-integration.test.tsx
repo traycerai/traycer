@@ -2055,6 +2055,34 @@ describe("ChatTimeline follow-latch real-LegendList integration", () => {
       expect(node.scrollTop).toBe(parked);
     });
 
+    it("holds a new void that begins right after the index returned for a followed replacement", async () => {
+      const messages = makeMessages(ROW_COUNT);
+      const { node, commit, commitRows } = await mountFollowing(messages);
+      const last = messages[messages.length - 1];
+      // The replacement has as many rows as before, so the end stays put.
+      const replacement = [
+        ...appendAssistantRows(messages.slice(0, -2), 1, "earlier"),
+        last,
+      ];
+      commit(messages, true);
+      commit(replacement, true);
+      await advanceLegendListFrames(1);
+      commit(replacement, false);
+      await advanceLegendListFrames(1);
+      const parked = node.scrollTop;
+
+      commitRows(
+        rowsOf([
+          ...replacement.slice(0, -1),
+          { ...last, content: `${last.content} more` },
+        ]),
+        true,
+        contentHeightForRowCount(replacement.length) + 120,
+      );
+      await advanceLegendListFrames(1);
+      expect(node.scrollTop).toBe(parked);
+    });
+
     it("a snapshot that lands in a commit which also reshapes the rows is corrected once, in the frame after", async () => {
       const messages = makeMessages(ROW_COUNT);
       const { node, scrollToEnd, commit, onFollowIntentChange } =
