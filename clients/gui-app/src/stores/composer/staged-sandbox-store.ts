@@ -9,6 +9,7 @@ import {
   newBotTaskOfStage,
   landingDraftIdOfOwnSurfaceKey,
 } from "@/stores/host/surface-host-selection-store";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import { PENDING_SEND_SURFACE_PREFIX } from "@traycer-clients/shared/sandboxes/pending-sandbox-recovery-id";
 import type {
   SandboxRateLimit,
@@ -282,6 +283,20 @@ export function stagedCreateNeedsFreshKey(stage: StagedSandbox): boolean {
     return stage.target.kind === "new" && stage.failure.code !== "wake";
   }
   return stage.createdSandboxId === null && refusedBeforeCreate(stage.failure);
+}
+
+/** The account the stage's create named; `null` before it has a key. */
+export function stagedCreateAccount(
+  stage: StagedSandbox,
+): AccountContext | null {
+  return stage.clientRequestId === null
+    ? null
+    : (stage.createAccount ?? { type: "PERSONAL" });
+}
+
+/** The account its next create names; `null` when that takes a fresh key. */
+export function nextCreateAccount(stage: StagedSandbox): AccountContext | null {
+  return stagedCreateNeedsFreshKey(stage) ? null : stagedCreateAccount(stage);
 }
 
 /**

@@ -279,14 +279,25 @@ export function usesCreditsClause(
 
 /**
  * The cost line: `$0.12 an hour while awake · uses Acme's credits`, or with
- * a size that grows, `$0.14–$1.44 an hour while awake · …`.
+ * a size that grows, `$0.14–$1.44 an hour while awake · …`. `credits` is
+ * whose pay; `null` where the app does not know, and the line then says none.
  */
 export function costLine(
   priceMcPerHour: number,
   offer: SandboxPriceOffer | null,
-  configuration: SandboxConfigurationCopy,
+  credits: SandboxConfigurationCopy | null,
 ): string {
-  return `${awakePriceDollars(priceMcPerHour, offer)} an hour while awake · ${usesCreditsClause(configuration)}`;
+  return withCreditsClause(
+    `${awakePriceDollars(priceMcPerHour, offer)} an hour while awake`,
+    credits,
+  );
+}
+
+function withCreditsClause(
+  price: string,
+  credits: SandboxConfigurationCopy | null,
+): string {
+  return credits === null ? price : `${price} · ${usesCreditsClause(credits)}`;
 }
 
 export const UNPRICED_AWAKE_RATE = "Billed by the hour while awake";
@@ -296,9 +307,9 @@ export const UNPRICED_AWAKE_RATE = "Billed by the hour while awake";
  * on the created sandbox's own row.
  */
 export function unpricedCostLine(
-  configuration: SandboxConfigurationCopy,
+  credits: SandboxConfigurationCopy | null,
 ): string {
-  return `${UNPRICED_AWAKE_RATE} · ${usesCreditsClause(configuration)}`;
+  return withCreditsClause(UNPRICED_AWAKE_RATE, credits);
 }
 
 /** Under this, a rate or a cost reads `under $0.01`, never a rounded zero. */
@@ -568,10 +579,13 @@ export function diskOutOfRangeLine(minGb: number, maxGb: number): string {
 }
 
 /** Whose credits pay, as a value: `Your credits`, `Acme's credits`. */
-export function paidFromLabel(configuration: SandboxConfigurationCopy): string {
-  return configuration.kind === "personal"
+export function paidFromLabel(
+  credits: SandboxConfigurationCopy | null,
+): string {
+  if (credits === null) return TEAM_ACCOUNT_UNAVAILABLE;
+  return credits.kind === "personal"
     ? "Your credits"
-    : `${teamPossessive(configuration.teamName)} credits`;
+    : `${teamPossessive(credits.teamName)} credits`;
 }
 
 /** `$0.03`, or `under $0.01` where that would read `$0.00`. */
@@ -840,13 +854,16 @@ export function takingLongerDetail(input: {
   readonly age: string;
   readonly awake: boolean;
   readonly messageWaits: boolean;
-  readonly configuration: SandboxConfigurationCopy;
+  /** Whose credits pay; `null` where the app does not know. */
+  readonly credits: SandboxConfigurationCopy | null;
 }): string {
-  const { step, age, awake, messageWaits, configuration } = input;
+  const { step, age, awake, messageWaits, credits } = input;
   const waits = messageWaits ? " · your message waits" : "";
-  const billing = awake
-    ? awakeChargeClause(configuration, "you")
-    : "nothing is billed until it is awake";
+  const charges =
+    credits === null
+      ? "charges apply while it is awake"
+      : awakeChargeClause(credits, "you");
+  const billing = awake ? charges : "nothing is billed until it is awake";
   return `Last step: ${step}, reported ${age} ago${waits} · ${billing}`;
 }
 
@@ -910,6 +927,20 @@ export function keptByLine(name: string): string {
 }
 export function paidByLine(name: string): string {
   return `Paid by ${name}`;
+}
+/** A team pays for the sandbox, and the app cannot name it. */
+export const TEAM_ACCOUNT_UNAVAILABLE = "Team account unavailable";
+
+/** Who pays for a person's sandbox a team pays for: `Paid by Acme`. */
+export function paidByTeamLine(teamName: string | null): string {
+  return teamName === null ? TEAM_ACCOUNT_UNAVAILABLE : paidByLine(teamName);
+}
+
+/** The team and what it pays, as a value: `Acme, for running time and storage`. */
+export function teamPaysValue(teamName: string | null): string {
+  return teamName === null
+    ? TEAM_ACCOUNT_UNAVAILABLE
+    : `${teamName}, for running time and storage`;
 }
 
 // ── Agent sandboxes and Keep ──────────────────────────────────────────────

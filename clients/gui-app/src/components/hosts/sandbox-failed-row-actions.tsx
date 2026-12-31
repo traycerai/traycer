@@ -20,6 +20,7 @@ import {
   SandboxCreateError,
   useSandboxCreate,
 } from "@/hooks/sandboxes/use-sandbox-create-mutation";
+import { useCreateCredits } from "@/hooks/sandboxes/use-create-credits";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
 import {
   sandboxOperationShown,
@@ -276,9 +277,13 @@ export function SandboxFailedRow(
     readonly children: (row: SandboxFailedRowState) => ReactNode;
   },
 ): ReactNode {
-  const { summary, configuration, credits } = props;
-  // Not known whose sandbox it is: worded as for someone who cannot buy.
-  const buysTeamCredits = useOffersAddCredits(credits);
+  const { summary, configuration } = props;
+  const createCredits = useCreateCredits();
+  // Whose credits a Retry draws on, which the failed row's need not be. Not
+  // known: worded as for someone who cannot buy.
+  const buysTeamCredits = useOffersAddCredits(
+    configuration === null ? null : createCredits(configuration, null),
+  );
   const create = useSandboxCreate("toast", buysTeamCredits);
   const operation = useSandboxOperation(summary.id);
   const operationInFlight = useSandboxOperationInFlight(summary.id);
@@ -315,6 +320,7 @@ export function SandboxFailedRow(
     const claim = useSandboxFailedRowRetryStore.getState().claim(accountAndRow);
     if (claim === null) return;
     const { key: requestKey, account } = claim;
+    const retryCredits = createCredits(configuration, account);
     await sendClaimedRetry(
       () =>
         create.mutateAsync({
@@ -339,7 +345,7 @@ export function SandboxFailedRow(
               : {}),
           },
           teamName:
-            configuration.kind === "team" ? configuration.teamName : null,
+            retryCredits?.kind === "team" ? retryCredits.teamName : null,
         }),
       accountAndRow,
       requestKey,

@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import {
+  nextCreateAccount,
   readStagedSandbox,
   stagedSandboxMoveInFlight,
   useStagedSandbox,
@@ -24,10 +25,9 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 
 import type { StagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
-import {
-  usesCreditsClause,
-  paidFromLabel,
-} from "@/lib/sandboxes/sandbox-strings";
+import { useCreateCredits } from "@/hooks/sandboxes/use-create-credits";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
+import { teamPossessive } from "@/lib/sandboxes/sandbox-strings";
 
 export function canPrepareDraftSandbox(input: {
   readonly active: boolean;
@@ -130,6 +130,14 @@ function autoStartEnabled(
   return key !== null && choices[key] === true;
 }
 
+/** `your credits` / `Acme's credits`; `null` is a team the app cannot name. */
+function creditsInSentence(payer: StageConfiguration | null): string {
+  if (payer === null) return "a team's credits";
+  return payer.kind === "personal"
+    ? "your credits"
+    : `${teamPossessive(payer.teamName)} credits`;
+}
+
 /**
  * A first edit can move the window suggestion to the draft's own surface.
  * Only the same target and account may carry that edit across the move.
@@ -142,6 +150,7 @@ export function useDraftSandboxStart(input: DraftInput): {
 } {
   const { surfaceKey, ownerId, hasDraft } = input;
   const stage = useStagedSandbox(surfaceKey ?? "");
+  const createCredits = useCreateCredits();
   const userId = useAuthStore((state) => {
     const verified = signedInUserId(state);
     return state.profile === null || state.profile.userId === verified
@@ -289,10 +298,8 @@ export function useDraftSandboxStart(input: DraftInput): {
   function controls(): ReactNode {
     if (offer === null) return null;
     const { configuration } = offer;
-    const credits =
-      configuration.kind === "personal"
-        ? "your credits"
-        : paidFromLabel(configuration);
+    const payer = createCredits(configuration, nextCreateAccount(offer.stage));
+    const credits = creditsInSentence(payer);
     if (offer.waiting)
       return (
         <>
@@ -308,8 +315,8 @@ export function useDraftSandboxStart(input: DraftInput): {
       return (
         <span>
           {configuration.kind === "team"
-            ? `Typing starts a sandbox and ${usesCreditsClause(configuration)}.`
-            : "Typing starts a personal sandbox and uses your credits."}
+            ? `Typing starts a sandbox and uses ${credits}.`
+            : `Typing starts a personal sandbox and uses ${credits}.`}
         </span>
       );
     if (mode !== "ask" || !hasDraft) return null;

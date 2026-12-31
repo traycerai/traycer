@@ -45,6 +45,7 @@ import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
+import { useCreateCredits } from "@/hooks/sandboxes/use-create-credits";
 import { sandboxListReadBoundary } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
@@ -321,12 +322,14 @@ function StartSandbox(props: {
   const openTransport = useDurableStreamTransportFactory();
   const pending = useSandboxStartRunning(auth, surfaceKey, epicId);
   const scope = useTaskSandboxScope(epicId);
+  const createCredits = useCreateCredits();
   const rows = newRowFacts({
     user,
     teamBalanceMc,
     catalogue,
     defaults,
     scope,
+    createCredits,
   });
   // Personal, or the team's own in a team's task.
   const primary = rows.at(0);
@@ -405,7 +408,13 @@ function StartSandbox(props: {
       refreshSandboxCreateLists(queryClient, directory, result);
       if (!current()) return;
       if (result.kind !== "ok") {
-        toast.error(createFailureLine(result, { configuration, shape }, offer));
+        toast.error(
+          createFailureLine(
+            result,
+            { credits: createCredits(configuration, guard.account), shape },
+            offer,
+          ),
+        );
         return;
       }
 
@@ -470,6 +479,7 @@ function StartSandbox(props: {
       catalogue: read.data,
       defaults,
       scope,
+      createCredits,
     }).find(
       (candidate) => stageConfigurationKey(candidate.configuration) === key,
     );
@@ -573,21 +583,21 @@ function refreshSandboxCreateLists(
 function createFailureLine(
   result: Exclude<SandboxCreateFetchResult, { readonly kind: "ok" }>,
   row: {
-    readonly configuration: StageConfiguration;
+    /** Whose credits the create named; `null` for a team the app cannot name. */
+    readonly credits: StageConfiguration | null;
     readonly shape: StageShape;
   },
   catalogue: SandboxCatalogue,
 ): string {
-  const { configuration, shape } = row;
-  const teamName =
-    configuration.kind === "team" ? configuration.teamName : null;
+  const { credits, shape } = row;
+  const teamName = credits?.kind === "team" ? credits.teamName : null;
   const failure = createFailure(result, teamName);
   switch (failure.kind) {
     case "unverified":
       return COULDNT_VERIFY_BALANCE;
     case "credits":
       return sandboxCreditShortLine(
-        stageConfigurationCopy(configuration),
+        credits === null ? null : stageConfigurationCopy(credits),
         failure.creditSource ?? null,
         failure.shortfallMc,
         { waking: false, context: "sentence" },

@@ -69,6 +69,7 @@ import {
   restingTargetFor,
   restingVerb,
 } from "@/hooks/sandboxes/use-task-sandbox-placement";
+import { useCreateCredits } from "@/hooks/sandboxes/use-create-credits";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useSampledNowForDisplay } from "@/lib/relative-time";
@@ -360,6 +361,7 @@ export function useSandboxStaging(input: {
     [surfaceKey],
   );
 
+  const createCredits = useCreateCredits();
   const rows = useMemo(
     () =>
       newRowFacts({
@@ -368,8 +370,9 @@ export function useSandboxStaging(input: {
         catalogue,
         defaults: defaultsFor,
         scope,
+        createCredits,
       }),
-    [catalogue, defaultsFor, scope, teamBalanceMc, user],
+    [catalogue, createCredits, defaultsFor, scope, teamBalanceMc, user],
   );
   const audienceFor = useCallback(
     (configuration: StageConfiguration): StageAudience =>

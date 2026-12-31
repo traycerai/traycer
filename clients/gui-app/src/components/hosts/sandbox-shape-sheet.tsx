@@ -35,6 +35,7 @@ import { TYPED_PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useRefreshPickerBalances } from "@/hooks/sandboxes/use-refresh-picker-balances";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
+import { useCreateCredits } from "@/hooks/sandboxes/use-create-credits";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxGetReadiness } from "@/hooks/sandboxes/use-sandbox-get-readiness-query";
 import {
@@ -539,6 +540,7 @@ function ShapeSheetForm(props: {
   const user = useAuthUser().data ?? null;
   useRefreshPickerBalances();
   const teamBalanceMc = useTeamBundleBalances();
+  const createCredits = useCreateCredits();
   const [{ form, offeredShape }, setState] = useState<SheetState>(() => {
     const opening =
       shapeSheetProvider(catalogue, initialShape, initialShape.os) ??
@@ -581,10 +583,11 @@ function ShapeSheetForm(props: {
   const { shape, problems } = readForm(form, provider);
   const wake = wakeString(provider.suspendFidelity);
   const price = stagePrice(catalogue, shape ?? offeredShape);
-  const balance = stageBalanceMc(user, configuration, teamBalanceMc);
+  const credits = createCredits(configuration, null);
+  const balance = stageBalanceMc(user, configuration, credits, teamBalanceMc);
   const needsCredits = stageNeedsCredits(balance, price);
   const cost = priceClause({
-    configuration,
+    credits,
     price,
     needsCredits,
     shortfallMc: stageCreditShortfallMc(balance, price),
@@ -718,7 +721,7 @@ function ShapeSheetForm(props: {
           <CostStrip
             price={price}
             stale={shape === null}
-            paidFrom={paidFromLabel(stageConfigurationCopy(configuration))}
+            paidFrom={paidFromLabel(credits)}
           />
           {needsCredits || price === null ? (
             <p

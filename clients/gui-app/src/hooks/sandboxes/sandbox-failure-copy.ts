@@ -174,9 +174,18 @@ export function sandboxFailureReason(
       return failure.message !== null && failure.message.length > 0
         ? failure.message
         : "Every team sandbox is full; ask an admin to add one.";
+    // A code this build has no sentence for can come with the server's own.
     default:
-      return REFUSAL_COPY.get(failure.code) ?? null;
+      return REFUSAL_COPY.get(failure.code) ?? serverSentence(failure);
   }
+}
+
+function serverSentence(
+  failure: Extract<SandboxControlFailure, { readonly kind: "refused" }>,
+): string | null {
+  return failure.message === null || failure.message.length === 0
+    ? null
+    : failure.message;
 }
 
 /** Where ownership is unknown, nobody can buy and there is no name. */

@@ -21,6 +21,7 @@ import {
 } from "react";
 import { queryOptions, useQueryClient } from "@tanstack/react-query";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type {
   SandboxSummary,
   SandboxVerbGesture,
@@ -60,7 +61,13 @@ import {
   stagePrice,
   stageProviderForShape,
   stageSmallestShape,
+  type StageConfiguration,
 } from "@/lib/sandboxes/sandbox-stage-model";
+import { sandboxPayerAccount } from "@/lib/sandboxes/sandbox-payer";
+import {
+  useCreateCredits,
+  type CreateCredits,
+} from "@/hooks/sandboxes/use-create-credits";
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import {
   useSandboxOperation,
@@ -103,6 +110,7 @@ import {
   handoffOwnerLive,
   holdHandoffOwner,
   isTerminalRequestRetiring,
+  nextCreateAccount,
   wakeHandoffOwner,
   markStagedSandboxInUse,
   preparingDraft,
@@ -111,6 +119,7 @@ import {
   readStagedSandbox,
   stagedSandboxLineage,
   type StagedSandboxLineage,
+  stagedCreateAccount,
   stagedCreateNeedsFreshKey,
   stagedSandboxRested,
   stagedWaitWithdrawal,
@@ -745,6 +754,20 @@ function stagedTerminalOnly(
   return stage.openTerminal && !stage.sendTaken;
 }
 
+/** Whose credits pay for the stage's sandbox: its listed row's account, else its create's. */
+function stageCredits(
+  stage: StagedSandbox,
+  listedAccount: AccountContext | null,
+  createCredits: CreateCredits,
+): StageConfiguration | null {
+  const { configuration } = stage.target;
+  if (listedAccount !== null)
+    return createCredits(configuration, listedAccount);
+  return stage.target.kind === "existing"
+    ? configuration
+    : createCredits(configuration, stagedCreateAccount(stage));
+}
+
 /**
  * The cost for an eligible early start and the facts the setup line needs. For the
  * shape refusal the region, the shape and whether a smaller one is affordable.
@@ -786,8 +809,16 @@ export function useSetupLineFacts(
     sandboxList.dataUpdatedAt,
     operation,
   );
+  const createCredits = useCreateCredits();
+  const listed = stageRow !== undefined;
+  const payerTeamId = stageRow?.payerTeamId;
   return useMemo(() => {
     if (stage === null) return null;
+    const credits = stageCredits(
+      stage,
+      listed ? sandboxPayerAccount({ payerTeamId }) : null,
+      createCredits,
+    );
     if (stage.target.kind === "existing" || catalogue === null) {
       return {
         costLine: null,
@@ -801,9 +832,17 @@ export function useSetupLineFacts(
         sandboxWakeRefusalMessage,
         capacityWaitSummary,
         terminalOnly,
+        credits,
       };
     }
     const { shape, configuration } = stage.target;
+    const nextCredits = createCredits(configuration, nextCreateAccount(stage));
+    const balance = stageBalanceMc(
+      user,
+      configuration,
+      nextCredits,
+      teamBalanceMc,
+    );
     const price = stagePrice(catalogue, shape);
     const smallest = stageSmallestShape(catalogue, shape);
     const region =
@@ -816,14 +855,11 @@ export function useSetupLineFacts(
           ({ team }) => team.id === configuration.teamId,
         ) === true) &&
       price !== null &&
-      !stageNeedsCredits(
-        stageBalanceMc(user, configuration, teamBalanceMc),
-        price,
-      );
+      !stageNeedsCredits(balance, price);
     return {
       costLine: canPrepare
         ? priceClause({
-            configuration,
+            credits: nextCredits,
             price,
             needsCredits: false,
             shortfallMc: null,
@@ -838,10 +874,7 @@ export function useSetupLineFacts(
       smallerShapeAffordable:
         smallest !== null &&
         !smallest.isStaged &&
-        !teamCannotCoverAnHour(
-          stageBalanceMc(user, configuration, teamBalanceMc),
-          smallest.awakeMcPerHour,
-        ),
+        !teamCannotCoverAnHour(balance, smallest.awakeMcPerHour),
       sandboxAwake,
       setupHeld,
       sandboxStoppable,
@@ -849,9 +882,13 @@ export function useSetupLineFacts(
       sandboxWakeRefusalMessage,
       capacityWaitSummary,
       terminalOnly,
+      credits,
     };
   }, [
     catalogue,
+    createCredits,
+    listed,
+    payerTeamId,
     readinessLine,
     sandboxAwake,
     setupHeld,

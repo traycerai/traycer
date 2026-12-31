@@ -6,6 +6,7 @@ import type {
 } from "@traycer/protocol/host/sandbox-control";
 import type { HostSwitcherNewRow } from "@/components/settings/host-scope/host-switcher-new-rows";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
+import type { CreateCredits } from "@/hooks/sandboxes/use-create-credits";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
 import {
@@ -34,11 +35,13 @@ import {
   NEEDS_CREDITS,
   needsCreditsRow,
   newSandboxRowLabel,
+  paidByTeamLine,
+  paidFromLabel,
   SANDBOXES_CANT_BE_CREATED,
   SANDBOX_SIZES_NOT_LOADED,
   sandboxOsLabel,
   sandboxSizeLabel,
-  teamPossessive,
+  teamPaysValue,
   usesCreditsClause,
 } from "@/lib/sandboxes/sandbox-strings";
 import { useHostBinding } from "@/lib/host";
@@ -47,6 +50,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 
 export interface NewRowFacts {
   readonly configuration: StageConfiguration;
+  /** Whose credits pay; `null` for a team the app cannot name. */
+  readonly credits: StageConfiguration | null;
   /** `null` before the catalogue answers, or when it offers no shape. */
   readonly shape: StageShape | null;
   /** What the shape grows to; `null` for a fixed shape. */
@@ -128,6 +133,7 @@ export function newRowFacts(
   input: NewSandboxRowInputs & {
     readonly teamBalanceMc: TeamBalanceMc;
     readonly scope: TaskSandboxScope;
+    readonly createCredits: CreateCredits;
   },
 ): readonly NewRowFacts[] {
   const configurations = stageConfigurations(input.user).filter(
@@ -139,8 +145,10 @@ export function newRowFacts(
       input.catalogue === null || shape === null
         ? null
         : stagePrice(input.catalogue, shape);
+    const credits = input.createCredits(configuration, null);
     return {
       configuration,
+      credits,
       shape,
       grows:
         input.catalogue === null || shape === null
@@ -149,7 +157,7 @@ export function newRowFacts(
       uncreatable: input.catalogue !== null && shape === null,
       price,
       needsCredits: stageNeedsCredits(
-        stageBalanceMc(input.user, configuration, input.teamBalanceMc),
+        stageBalanceMc(input.user, configuration, credits, input.teamBalanceMc),
         price,
       ),
     };
@@ -160,7 +168,7 @@ export function newRowFacts(
  * `New Acme sandbox` over `Linux · 2 vCPU · 4 GB · $0.12 an hour while awake ·
  * uses Acme's credits`; at a short balance `New Acme sandbox · needs
  * credits` over `Linux · 2 vCPU · 4 GB · from $0.12 an hour · uses Acme's
- * credits`.
+ * credits`. A personal sandbox a team pays for ends in `Paid by Acme`.
  */
 export function newRowPresentation(
   facts: NewRowFacts,
@@ -207,13 +215,9 @@ export function newRowPresentation(
     parts.push(newRowPrice(facts.price, facts.needsCredits));
     terms.push(["While awake", newRowRate(facts.price, facts.needsCredits)]);
   }
-  parts.push(usesCreditsClause(copy));
-  terms.push([
-    "Paid from",
-    copy.kind === "personal"
-      ? "Your credits"
-      : `${teamPossessive(copy.teamName)} credits`,
-  ]);
+  const payer = newRowPayer(facts);
+  parts.push(payer.clause);
+  terms.push(payer.term);
   return {
     configurationKey: stageConfigurationKey(facts.configuration),
     label: facts.needsCredits ? `${head} · ${NEEDS_CREDITS}` : head,
@@ -221,6 +225,25 @@ export function newRowPresentation(
     terms,
     configuration: copy,
     disabled: false,
+  };
+}
+
+function newRowPayer(facts: NewRowFacts): {
+  readonly clause: string;
+  readonly term: readonly [string, string];
+} {
+  const { configuration, credits } = facts;
+  if (configuration.kind === "personal" && credits?.kind !== "personal") {
+    const teamName = credits === null ? null : credits.teamName;
+    return {
+      clause: paidByTeamLine(teamName),
+      term: ["Paid by", teamPaysValue(teamName)],
+    };
+  }
+  const copy = stageConfigurationCopy(configuration);
+  return {
+    clause: usesCreditsClause(copy),
+    term: ["Paid from", paidFromLabel(copy)],
   };
 }
 
