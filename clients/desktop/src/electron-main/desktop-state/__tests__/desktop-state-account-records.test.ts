@@ -1,3 +1,4 @@
+import { landingSiblingFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -3177,6 +3178,239 @@ async function clockAdvance(clock: FakeClock, fs: TrackedFs): Promise<void> {
   clock.advance(30_000);
   await fs.settled();
 }
+
+async function openLandingPair(dir: string) {
+  const { service, clock } = startWithRoutes(
+    dir,
+    new FsControl(),
+    DESKTOP_STATE_ROUTES,
+  );
+  await service.load();
+  for (const account of [ACCOUNT_A, ACCOUNT_B])
+    await load(service, "load-" + account, account, scan({}));
+  const { store, windows, admissions, session, stopAccounts } =
+    await bindAccountLandingWindow(dir, service, ACCOUNT_A);
+  const sends = new LandingSendStore({
+    directory: dir,
+    fs: nodeUndeliveredSendsFs,
+    clock,
+    logger: new RecordingLogger(),
+    ledger: service,
+  });
+  windows.bindDeliveredLandingDrafts(sends);
+  sends.bindDraftAccountSession(session);
+  sends.load();
+  const { admissionId } = admissions.current();
+  expect(admissions.bind("peer", admissionId, ACCOUNT_A, 0)).toBe(true);
+  expect(await windows.bindLandingAccount("peer", ACCOUNT_A, admissionId)).toBe(
+    true,
+  );
+  const stopLineage = windows.onDurableLandingLineage(() =>
+    service.pruneRetiredLandingPicks((owner) =>
+      windows.retiredLandingPickKeysForOwner(owner),
+    ),
+  );
+  return {
+    windows,
+    sends,
+    admissionId,
+    async flush() {
+      await store.flush();
+      await service.flush();
+    },
+    async close() {
+      stopLineage();
+      sends.dispose();
+      stopAccounts();
+      admissions.dispose();
+      await store.flush();
+      await service.flush();
+    },
+  };
+}
+
+describe("landing settings while a second window still owns an edit", () => {
+  it.each([
+    { lane: "ordinary", key: "draft", peer: "delayed" },
+    { lane: "sandbox", key: "original", peer: "delayed" },
+    { lane: "ordinary", key: "original", peer: "projected" },
+    { lane: "sandbox", key: "draft", peer: "released" },
+  ])(
+    "$lane Send protects the $key model for a $peer peer",
+    async ({ lane, key, peer }) => {
+      const dir = requireDirectory();
+      const id = "draft";
+      await seedLandingRunSettings(dir, key);
+      const pair = await openLandingPair(dir);
+      const { windows, sends, admissionId } = pair;
+      const writer = "landing-window";
+      const draft = {
+        id,
+        content: { type: "doc", content: [] },
+        selection: null,
+        lastTouchedAt: START_MS,
+        settings: null,
+        workspace: null,
+        closed: false,
+        mirrorHostId: "host",
+        ...(key === id ? {} : { runSettingsKey: key }),
+      };
+      const edit = {
+        ...draft,
+        content: {
+          type: "doc",
+          content: [
+            {
+              type: "paragraph",
+              content: [{ type: "text", text: "peer edit" }],
+            },
+          ],
+        },
+        localContentEdit: true as const,
+        localContentEditId: "edit-b",
+      };
+      const model = `state.landingRunSettingsByDraftId.${key}.settings.model`;
+      const read = (account: string) =>
+        readBody(accountPath(dir, RUN_FILE, account));
+      try {
+        await windows.update(writer, {
+          landingAdmissionId: admissionId,
+          landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
+          landingLineageEdits:
+            key === id ? [] : [{ kind: "link", draftId: id, predecessor: key }],
+        });
+        if (peer === "projected")
+          await windows.update("peer", {
+            landingAdmissionId: admissionId,
+            landingDraftEdits: [{ kind: "create", draft, clearRevision: 0 }],
+          });
+        const source = windows.get(writer).landingDrafts[0];
+        if (!source) throw new Error("Missing writer draft");
+        if (lane === "ordinary") {
+          const result = sends.call(
+            {
+              kind: "retire-draft",
+              draftId: id,
+              clearRevision: 0,
+              hostDeleted: false,
+              hostDelivered: true,
+              deleteTarget: { hostId: "host", accountId: ACCOUNT_A },
+              confirmedAccountId: ACCOUNT_A,
+              confirmedSource: {
+                kind: "row",
+                submittedFingerprint: landingSiblingFingerprint(source),
+                clearRevision: 0,
+                writeAdmissionId: admissionId,
+                ownershipEpoch: null,
+              },
+            },
+            writer,
+            {
+              canRetireConfirmed: (draftId, account, confirmed) =>
+                windows.canRetireConfirmedLandingDraft(
+                  writer,
+                  draftId,
+                  account,
+                  confirmed,
+                ),
+            },
+          );
+          expect(result.response.kind).toBe("draft-retired");
+          await windows.removeDeliveredLandingDraft(id, writer);
+          await windows.update(writer, {
+            landingAdmissionId: admissionId,
+            landingLineageEdits: [
+              { kind: "retire", draftId: id, ownershipEpoch: null },
+            ],
+          });
+        } else {
+          expect(
+            await windows.removeStagedLandingDraft(
+              "pending",
+              writer,
+              ACCOUNT_A,
+              admissionId,
+              0,
+              source,
+              () => true,
+            ),
+          ).toBe(true);
+          expect(
+            await windows.retireStagedLandingSource(
+              writer,
+              ACCOUNT_A,
+              admissionId,
+              "pending",
+              {
+                windowId: writer,
+                draftId: id,
+                clearRevision: 0,
+                ownershipEpoch: null,
+              },
+              "host",
+              () => true,
+            ),
+          ).toBe(true);
+        }
+        await pair.flush();
+        if (peer === "released") {
+          expect(await read(ACCOUNT_A)).toHaveProperty(model, "a-retired");
+          windows.clear("peer");
+          await pair.flush();
+          expect(await read(ACCOUNT_A)).not.toHaveProperty(model);
+          expect(await read(ACCOUNT_B)).toHaveProperty(model, "b-retired");
+          return;
+        }
+        await windows.update("peer", {
+          landingAdmissionId: admissionId,
+          landingDraftEdits:
+            peer === "projected"
+              ? [
+                  {
+                    kind: "set",
+                    draftId: id,
+                    ownershipEpoch: null,
+                    clearRevision: 0,
+                    siblingSequence: 2,
+                    siblingDraft: edit,
+                    fields: {
+                      content: edit.content,
+                      localContentEdit: true,
+                      localContentEditId: edit.localContentEditId,
+                    },
+                  },
+                ]
+              : [{ kind: "create", draft: edit, clearRevision: 0 }],
+        });
+        await pair.flush();
+      } finally {
+        await pair.close();
+      }
+
+      const reopened = await openLandingPair(dir);
+      try {
+        const copy = reopened.windows.get("peer").landingDrafts[0];
+        if (!copy) throw new Error("Missing saved peer edit");
+        expect(copy.id).not.toBe(id);
+        expect(copy.content).toEqual(edit.content);
+        expect(copy.runSettingsKey).toBe(key);
+        expect(await read(ACCOUNT_A)).toHaveProperty(model, "a-retired");
+        await reopened.windows.update("peer", {
+          landingAdmissionId: reopened.admissionId,
+          landingDraftEdits: [
+            { kind: "remove", draftId: copy.id, ownershipEpoch: null },
+          ],
+          landingLineageEdits: [{ kind: "retire", draftId: copy.id }],
+        });
+        await reopened.flush();
+        expect(await read(ACCOUNT_A)).not.toHaveProperty(model);
+        expect(await read(ACCOUNT_B)).toHaveProperty(model, "b-retired");
+      } finally {
+        await reopened.close();
+      }
+    },
+  );
+});
 
 describe("retired landing picks across a held account settings read", () => {
   it.each(["before", "during"] as const)(
