@@ -9,6 +9,7 @@ import type { TimerHandle } from "../host-transport/timer-handle";
 import {
   clearRegistrations,
   memoryRegistrations,
+  settleRegistrations,
   type RegistrationOffer,
   type Settlement,
   type RegistrationHistory,
@@ -671,7 +672,8 @@ export async function applyDirectoryRegistrations(
       ),
     );
   }
-  return store.settle(
+  return settleRegistrations(
+    store,
     registry,
     offers.map((offer) => ({
       ...offer,

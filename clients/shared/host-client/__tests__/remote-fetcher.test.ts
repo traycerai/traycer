@@ -35,7 +35,11 @@ import {
   type HostListFetchResult,
 } from "../remote-fetcher";
 import { LIST_READ_HEADER } from "@traycer/protocol/common/list-read";
-import { clearRegistrations, memoryRegistrations } from "../host-registration";
+import {
+  clearRegistrations,
+  memoryRegistrations,
+  observeHostRegistrations,
+} from "../host-registration";
 
 import {
   DirectoryIssue,
@@ -126,6 +130,99 @@ describe("ordered directory delivery", () => {
     return { list, access, current, info, authority };
   }
   const reply = (...hosts: HostListItem[]) => jsonResponse(200, { hosts });
+
+  it("preserves original access through replacement and retires it permanently on Give", async () => {
+    const { list } = reader();
+    const given = {
+      ...row("15"),
+      owner: { kind: "team", id: "team", name: "Team" } as const,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(reply(row("7")))
+        .mockResolvedValueOnce(reply(row("15")))
+        .mockResolvedValueOnce(reply(given))
+        .mockResolvedValueOnce(reply(row("15"))),
+    );
+    const original = decision(await list(), "host-1");
+    if (original.kind !== "present") throw new Error("expected admission");
+    await list();
+    expect(original.status()).toBe("stale");
+    expect(original.access()).toBe(true);
+    const team = decision(await list(), "host-1");
+    if (team.kind !== "present") throw new Error("expected team admission");
+    expect(original.access()).toBe(false);
+    expect(team.access()).toBe(true);
+    expect(decision(await list(), "host-1").kind).toBe("present");
+    expect(team.access()).toBe(false);
+    expect(original.access()).toBe(false);
+  });
+
+  it("invalidates old admissions once per settled batch without a live directory", async () => {
+    const { authority, info } = reader();
+    const list = () =>
+      fetchRegisteredHostsViaHttp(AUTHN, "jwt", {
+        authority,
+        current: () => true,
+        info,
+      });
+    const neighbour = { ...row("7"), hostId: "neighbour" };
+    const advanced = { ...neighbour, registrationRevision: "12" };
+    const filled = { ...row("7"), hostId: "fill" };
+    const pending = { ...row("15"), pqPublicKey: null };
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          reply(row("7"), neighbour, { ...filled, pqPublicKey: null }),
+        )
+        .mockResolvedValueOnce(reply(pending, advanced, filled))
+        .mockResolvedValueOnce(reply(pending, advanced, filled))
+        .mockResolvedValueOnce(reply(row("15"), advanced, filled))
+        .mockResolvedValueOnce(reply(row("19"), advanced, filled)),
+    );
+    const initial = await list();
+    const x = decision(initial, "host-1");
+    const y = decision(initial, "neighbour");
+    const z = decision(initial, "fill");
+    if (x.kind !== "present" || y.kind !== "present" || z.kind !== "present")
+      throw new Error("expected initial admissions");
+    const observed = vi.fn();
+    const stop = observeHostRegistrations((store, source, ids) => {
+      observed(
+        store === memoryRegistrations,
+        source,
+        [...ids],
+        x.status(),
+        y.status(),
+        z.status(),
+        info.mock.calls.length,
+      );
+    });
+    try {
+      await list();
+      await list();
+      await list();
+    } finally {
+      stop();
+    }
+    await list();
+    expect(observed.mock.calls).toEqual([
+      [
+        true,
+        registry,
+        ["host-1", "neighbour", "fill"],
+        "stale",
+        "stale",
+        "first-k",
+        0,
+      ],
+      [true, registry, ["host-1"], "stale", "stale", "first-k", 1],
+    ]);
+  });
 
   it("distinguishes regression from unknown combined coverage", async () => {
     const { list } = reader();
