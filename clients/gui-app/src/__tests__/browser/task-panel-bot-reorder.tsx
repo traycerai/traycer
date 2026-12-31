@@ -42,6 +42,7 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
@@ -376,6 +377,10 @@ let currentView = makeView(
   false,
 );
 edits.shown([EPIC_ID]);
+// As the organization provider does when a drop on a sorted list is kept.
+edits.onSortedDropKept((save) => {
+  useLeftPanelStore.getState().setBotsOrdering(save.taskId, null);
+});
 let outcome: "saved" | "hold" = "saved";
 let heldSave: BotOrderSave | null = null;
 let nextCommand = 0;
@@ -433,6 +438,7 @@ function finishSave(save: BotOrderSave): void {
     botOrders: [{ taskId: save.taskId, version, entries: [...save.entries] }],
   };
   publishView(next);
+  edits.kept(save);
   edits.release(save);
   heldSave = null;
 }
@@ -446,12 +452,14 @@ const botOrderEdits = {
       readonly entries: ReadonlyArray<string>;
     },
     entries: ReadonlyArray<string>,
+    sorted: boolean,
   ) => {
     const save: BotOrderSave = {
       taskId,
       version: shown.version,
       entries: [...entries],
       shownBefore: [...shown.entries],
+      sorted,
       commandId: `fixture-command-${String(++nextCommand)}`,
     };
     if (!edits.begin(save)) return null;

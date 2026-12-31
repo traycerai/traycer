@@ -60,6 +60,7 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { rememberBotOrders } from "@/stores/task-bots/bot-order-memory-store";
 import {
@@ -518,14 +519,28 @@ export function OrganizationProvider({
       sendCommand({ commandId: crypto.randomUUID(), action }),
     [sendCommand],
   );
+  // A drop on a sorted list leaves the task in Custom once its save is kept.
+  useLayoutEffect(
+    () =>
+      edits.onSortedDropKept((save) => {
+        useLeftPanelStore.getState().setBotsOrdering(save.taskId, null);
+      }),
+    [edits],
+  );
   const saveBotOrder = useCallback(
-    (taskId: string, shown: BotOrderShown, entries: ReadonlyArray<string>) => {
+    (
+      taskId: string,
+      shown: BotOrderShown,
+      entries: ReadonlyArray<string>,
+      sorted: boolean,
+    ) => {
       const save: BotOrderSave = {
         taskId,
         commandId: crypto.randomUUID(),
         version: shown.version,
         entries,
         shownBefore: shown.entries,
+        sorted,
       };
       if (!edits.begin(save)) return null;
       void sendBotOrder({
@@ -765,6 +780,7 @@ async function sendBotOrder(input: {
   }
   if (sentToPool || input.viaPool()) {
     await edits.read(save.taskId).catch(() => undefined);
+    if (taken) edits.kept(save);
   } else if (taken) {
     edits.acknowledged(save);
   }

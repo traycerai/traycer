@@ -28,7 +28,7 @@ import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useStoreWhen } from "@/hooks/use-store-when";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
-import { useBotsOrdering } from "@/stores/epics/left-panel-store";
+import { useTaskBotsOrdering } from "@/hooks/organization/organization-bot-orders";
 import { EMPTY_CHATS_SLICE } from "@/stores/epics/open-epic/types";
 import {
   TaskSearchCloudChatsContext,
@@ -378,7 +378,7 @@ export function PanelWorkerProvider(props: {
   useLayoutEffect(() => {
     releaseWorkerExtras(tabId, path, source);
   }, [tabId, path, source]);
-  const ordering = useBotsOrdering(epicId);
+  const ordering = useTaskBotsOrdering(epicId);
   const input = useMemo(
     () => ({ index, order, held: heldPath, showArchived, ordering }),
     [index, order, heldPath, showArchived, ordering],

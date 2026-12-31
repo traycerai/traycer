@@ -407,6 +407,7 @@ function Probe() {
             edit?.save(
               { version: edit.version, entries: edit.entries },
               NEW_ENTRIES,
+              false,
             ) ?? null;
         }}
       >
@@ -419,6 +420,7 @@ function Probe() {
             usable?.save(
               { version: usable.version, entries: usable.entries },
               NEW_ENTRIES,
+              false,
             ) ?? null;
         }}
       >

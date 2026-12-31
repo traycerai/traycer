@@ -258,6 +258,7 @@ export function workerChildren(
   return { ids, total: showArchived ? ids.length : listed };
 }
 
+/** A worker as a sort reads it: its time label shows when it was archived. */
 function workerOrderingKeys(
   id: string,
   worker: PanelWorker | undefined,
@@ -268,7 +269,7 @@ function workerOrderingKeys(
     id,
     title: displayTitle(chat.title, "agent"),
     createdAt: chat.createdAt,
-    updatedAt: chat.updatedAt,
+    updatedAt: chat.archivedAt ?? chat.updatedAt,
   };
 }
 

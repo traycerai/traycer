@@ -13,6 +13,7 @@ function save(taskId: string, commandId: string): BotOrderSave {
     version: "3",
     entries: ["me:b", "me:a"],
     shownBefore: ["me:a", "me:b"],
+    sorted: false,
   };
 }
 

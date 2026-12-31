@@ -116,6 +116,7 @@ import {
   useTaskBotOrder,
   useTaskBotOrderEdit,
   useTaskBotOrderPending,
+  useTaskBotsOrdering,
 } from "@/hooks/organization/organization-bot-orders";
 import { useTaskBotRowDragActive } from "@/components/epic-canvas/dnd/dnd-store";
 import { BotOrderSyncNote } from "@/components/organization/organization-metadata";
@@ -149,7 +150,6 @@ import { cn } from "@/lib/utils";
 import {
   CHAT_ARCHIVE_VISIBILITY,
   useActiveLeftPanelId,
-  useBotsOrdering,
   useChatArchiveVisibility,
 } from "@/stores/epics/left-panel-store";
 import {
@@ -623,7 +623,7 @@ function TaskBotsList(
   const { order, edit, ordering } = useHeldWhile(dragging, {
     order: useTaskBotOrder(epicId),
     edit: liveEdit,
-    ordering: useBotsOrdering(epicId),
+    ordering: useTaskBotsOrdering(epicId),
   });
   const levels =
     useTaskPanelDrawerClose() === null
@@ -746,17 +746,33 @@ function TaskBotsList(
       })),
     [drafts, epicId],
   );
+  const shownTeammates = filtered ? NO_BLOCKS : teammateBlocks;
+  // Under a sort the bots stay in the sequence the drag found them in, as
+  // the saved order does: no bot moves under the pointer.
+  const sequence = useHeldWhile(
+    dragging,
+    useMemo(
+      () =>
+        sortedBotSequence({
+          own: live.blocks,
+          teammates: shownTeammates,
+          order,
+          ordering,
+        }),
+      [live.blocks, order, ordering, shownTeammates],
+    ),
+  );
   const bots = useMemo(
     () =>
       botRowsInOrder({
         own: live.blocks,
         drafts: filtered ? [] : draftRows,
-        teammates: filtered ? [] : teammateBlocks,
+        teammates: shownTeammates,
         order,
-        ordering,
+        sequence,
         listId,
       }),
-    [draftRows, filtered, listId, order, ordering, live.blocks, teammateBlocks],
+    [draftRows, filtered, listId, order, sequence, live.blocks, shownTeammates],
   );
   const hidden = useMemo(() => {
     if (!filtered) return [];
@@ -824,6 +840,7 @@ function TaskBotsList(
     rowKeys,
     edit,
     liveEdit,
+    ordering,
   });
   const { announceCancelled } = target;
   const listValue = useMemo(
@@ -1028,8 +1045,9 @@ const NO_SECTION: ArchivedSection = {
  * order served, the person's own bots and then their teammates', as the list
  * was before orders. A bot still opening stays at the top, and a New bot tab's
  * row stands where its bot will join: after the person's own bots, or after
- * every bot of a served order. A sort (`ordering`) orders the bots on each
- * side of the New bot rows among themselves, and moves none across them.
+ * every bot of a served order. Under a sort the bots on each side of the
+ * New bot rows follow `sequence` (`sortedBotSequence`), and none crosses
+ * them.
  *
  * `placed` is the bots an order places, in list order, which a dragged bot
  * can be put before or after. Their rows can carry the reorder line.
@@ -1039,32 +1057,30 @@ function botRowsInOrder(input: {
   readonly drafts: ReadonlyArray<PanelVirtualRow>;
   readonly teammates: ReadonlyArray<BotRowBlock>;
   readonly order: ReadonlyArray<string> | null;
-  readonly ordering: BotsOrdering;
+  /** The bots' rank keys as a sort draws them, `null` in Custom. */
+  readonly sequence: ReadonlyArray<string> | null;
   readonly listId: string;
 }): {
   readonly rows: ReadonlyArray<PanelVirtualRow>;
   readonly placed: ReadonlyArray<Omit<BotOrderTargetBlock, "movable">>;
 } {
-  const { own, drafts, teammates, order, ordering, listId } = input;
-  const ranked = [...own, ...teammates].flatMap((block) =>
-    block.rank === null ? [] : [{ ...block, rank: block.rank }],
-  );
-  const custom = inBotOrder(ranked, (block) => block.rank, order);
-  const beforeDrafts =
-    order === null ? ranked.length - teammates.length : custom.length;
-  const sorted = (blocks: typeof custom) =>
-    inBotsOrdering(
-      blocks,
-      (block) => ({
-        title: block.name,
-        createdAt: block.rank.createdAt,
-        updatedAt: block.updatedAt,
-      }),
-      ordering,
-    );
+  const { own, drafts, teammates, order, sequence, listId } = input;
+  const { custom, beforeDrafts } = botRuns(own, teammates, order);
+  const place =
+    sequence === null
+      ? null
+      : new Map(sequence.map((key, index) => [key, index]));
+  // A bot the sequence does not hold joined after it was taken: it goes last
+  // in its run.
+  const placeOf = (block: RankedBlock) =>
+    place?.get(block.rank.rankKey) ?? place?.size ?? 0;
+  const drawn = (blocks: ReadonlyArray<RankedBlock>) =>
+    place === null
+      ? blocks
+      : [...blocks].sort((left, right) => placeOf(left) - placeOf(right));
   const ordered = [
-    ...sorted(custom.slice(0, beforeDrafts)),
-    ...sorted(custom.slice(beforeDrafts)),
+    ...drawn(custom.slice(0, beforeDrafts)),
+    ...drawn(custom.slice(beforeDrafts)),
   ].map((block) => ({
     ...block,
     rows: sharedSection(rowsWithDropLines, block.rows, [listId], () =>
@@ -1086,6 +1102,66 @@ function botRowsInOrder(input: {
       rowKeys: block.rows.map((row) => row.key),
     })),
   };
+}
+
+const NO_BLOCKS: ReadonlyArray<BotRowBlock> = [];
+
+type RankedBlock = BotRowBlock & { readonly rank: BotRank };
+
+/**
+ * The bots an order places, in Custom's order, and how many of them stand
+ * before the New bot rows: the two runs a sort orders inside.
+ */
+function botRuns(
+  own: ReadonlyArray<BotRowBlock>,
+  teammates: ReadonlyArray<BotRowBlock>,
+  order: ReadonlyArray<string> | null,
+): {
+  readonly custom: ReadonlyArray<RankedBlock>;
+  readonly beforeDrafts: number;
+} {
+  const ranked = [...own, ...teammates].flatMap((block) =>
+    block.rank === null ? [] : [{ ...block, rank: block.rank }],
+  );
+  const custom = inBotOrder(ranked, (block) => block.rank, order);
+  return {
+    custom,
+    beforeDrafts:
+      order === null ? ranked.length - teammates.length : custom.length,
+  };
+}
+
+/**
+ * The bots' rank keys in the order a sort draws them, `null` in Custom: each
+ * run sorted by what its rows show, bots that tie keeping Custom's order.
+ */
+function sortedBotSequence(input: {
+  readonly own: ReadonlyArray<BotRowBlock>;
+  readonly teammates: ReadonlyArray<BotRowBlock>;
+  readonly order: ReadonlyArray<string> | null;
+  readonly ordering: BotsOrdering;
+}): ReadonlyArray<string> | null {
+  const { ordering } = input;
+  if (ordering === null) return null;
+  const { custom, beforeDrafts } = botRuns(
+    input.own,
+    input.teammates,
+    input.order,
+  );
+  const sorted = (blocks: ReadonlyArray<RankedBlock>) =>
+    inBotsOrdering(
+      blocks,
+      (block) => ({
+        title: block.name,
+        createdAt: block.rank.createdAt,
+        updatedAt: block.updatedAt,
+      }),
+      ordering,
+    );
+  return [
+    ...sorted(custom.slice(0, beforeDrafts)),
+    ...sorted(custom.slice(beforeDrafts)),
+  ].map((block) => block.rank.rankKey);
 }
 
 /**
