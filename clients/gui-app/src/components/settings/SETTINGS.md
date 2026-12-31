@@ -3916,7 +3916,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       state lines say "usage" rather than "subscription". The account picker,
       the credit left, the Plan/Bonus/Bundle bars and the legacy rate-limit
       view are all unchanged except for denomination: `formatCreditAmount`
-      names the unit there instead of the `$`, and `creditMeterDetail`
+      names the unit there instead of the `$`, an offer whose name or
+      description names a price goes without it (`offerWords`), and
+      `creditMeterDetail`
       (`traycer-subscription-views.tsx`) states a bar's reading as
       `C / T credits` (no spelled-out percent - the bar
       directly below is already the ratio). Artifact rows are untouched -

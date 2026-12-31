@@ -34,6 +34,7 @@ import {
   formatCreditAmount,
   formatCredits,
   formatCreditsPlain,
+  offerWords,
   type AccountCreditLeft,
 } from "@/lib/auth/traycer-subscription-content";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -169,7 +170,10 @@ function AccountCreditLeftView({
               {line.pays === "any" ? <p>{CREDIT_FOR_ANYTHING_USES}</p> : null}
               <p>
                 {creditPartsText(
-                  line.parts,
+                  line.parts.map((part) => ({
+                    ...part,
+                    name: offerWords(part.name, installedApp),
+                  })),
                   now,
                   installedApp ? formatCreditsPlain : formatCredits,
                 )}

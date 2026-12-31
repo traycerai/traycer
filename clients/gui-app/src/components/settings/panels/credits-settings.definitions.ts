@@ -16,6 +16,8 @@ export const CREDITS_PAGE = {
   offersTitle: "Credit offers",
   offersAbout: "About credit offers",
   offersTerms: "Unused credit expires.",
+  /** In place of an offer's own name, where that names a price. */
+  offerUnnamed: "Credit offer",
   /** Under an offer's figure: what it started at. */
   offerGrant: (grant: string): string => `of ${grant}`,
   offerTimeLeft: (distance: string): string => `${distance} left`,

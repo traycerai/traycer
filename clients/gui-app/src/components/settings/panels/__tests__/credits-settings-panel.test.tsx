@@ -726,6 +726,53 @@ describe("CreditsSettingsPanel claiming offers", () => {
     },
   );
 
+  it.each([true, false])(
+    "handles prices in offer details and both kinds of offer row (installed mobile: %s)",
+    (mobile) => {
+      setMobileApp(mobile);
+      const priced = claimed(
+        listed({
+          name: "$10 launch credit",
+          description: "Get $10 today",
+          grantCredits: 10,
+        }),
+      );
+      const open = listed({
+        id: "open",
+        name: priced.name,
+        description: priced.description,
+        grantCredits: 10,
+      });
+      const plain = claimed(listed({ id: "ordinary", name: "Weekend" }));
+      mocks.data = balanceWith([priced, plain]);
+      queryClient.setDefaultOptions({ queries: { staleTime: Infinity } });
+      queryClient.setQueryData(authQueryKeys.creditOffers(mocks.auth, "u1"), [
+        priced,
+        open,
+        plain,
+      ]);
+      renderPanel();
+      const detail = screen.getByTestId("credit-left").textContent;
+      expect(detail).toContain("Weekend");
+      expect(rowNamed("Weekend").textContent).toContain("Claimed");
+      const name = mobile ? "Credit offer" : priced.name;
+      const rows = screen
+        .getAllByTestId("credits-offer-row")
+        .filter((row) => within(row).queryByText(name));
+      expect(
+        rows
+          .map((row) => within(row).getByText(/^Claim(ed)?$/).textContent)
+          .sort(),
+      ).toEqual(["Claim", "Claimed"]);
+      expect(detail).toContain(mobile ? "offer, ends in" : priced.name);
+      if (mobile) {
+        expect(document.body.textContent).not.toMatch(/\$|10 launch/);
+      } else {
+        expect(screen.getAllByText("Get $10 today")).toHaveLength(2);
+      }
+    },
+  );
+
   it("claims an offer: the button waits while pending, then the row reads as claimed and the list is refetched", async () => {
     const offer = listed({});
     let current = offer;

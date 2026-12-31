@@ -40,6 +40,7 @@ import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
 import { useRefreshCreditsOnTraycerTurn } from "@/hooks/auth/use-refresh-credits-on-traycer-turn";
 import {
   formatCreditAmount,
+  offerWords,
   selectCreditLeft,
 } from "@/lib/auth/traycer-subscription-content";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
@@ -417,14 +418,7 @@ function ClaimableOfferRow(props: {
           {formatCreditAmount(offer.grantCredits, installedApp)}
         </p>
       </div>
-      <div className="min-w-0 space-y-0.5">
-        <p className="text-ui-sm font-medium text-foreground">{offer.name}</p>
-        {offer.description === null ? null : (
-          <p className="text-ui-xs text-muted-foreground">
-            {offer.description}
-          </p>
-        )}
-      </div>
+      <OfferText offer={offer} installedApp={installedApp} />
       <div className="col-start-2 flex flex-wrap items-center gap-3 @md:col-start-3 @md:justify-self-end">
         <CreditOfferTimeLeft endsAt={offer.endsAt} />
         <Button
@@ -440,6 +434,25 @@ function ClaimableOfferRow(props: {
         </Button>
       </div>
     </li>
+  );
+}
+
+/** What the offer is, in its own words, which name no price in the installed app. */
+function OfferText(props: {
+  readonly offer: Pick<CreditOffer, "name" | "description">;
+  readonly installedApp: boolean;
+}): ReactNode {
+  const { offer, installedApp } = props;
+  const description = offerWords(offer.description, installedApp);
+  return (
+    <div className="min-w-0 space-y-0.5">
+      <p className="text-ui-sm font-medium text-foreground">
+        {offerWords(offer.name, installedApp) ?? CREDITS_PAGE.offerUnnamed}
+      </p>
+      {description === null ? null : (
+        <p className="text-ui-xs text-muted-foreground">{description}</p>
+      )}
+    </div>
   );
 }
 
@@ -483,14 +496,7 @@ function CreditOfferRow(props: {
           </>
         )}
       </div>
-      <div className="min-w-0 space-y-0.5">
-        <p className="text-ui-sm font-medium text-foreground">{offer.name}</p>
-        {offer.description === null ? null : (
-          <p className="text-ui-xs text-muted-foreground">
-            {offer.description}
-          </p>
-        )}
-      </div>
+      <OfferText offer={offer} installedApp={installedApp} />
       <div className="col-start-2 @md:col-start-3 @md:justify-self-end">
         <CreditOfferTimeLeft endsAt={offer.endsAt} />
       </div>

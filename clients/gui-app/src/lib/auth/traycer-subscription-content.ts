@@ -229,6 +229,22 @@ export function formatCreditAmount(
     : formatCredits(credits);
 }
 
+const PRICE_PATTERN =
+  /\p{Sc}\s*\d|\d\s*(?:\p{Sc}|(?:usd|eur|gbp|inr|dollars?|euros?)\b)|\b(?:usd|eur|gbp|inr)\s*\d/iu;
+
+/**
+ * An offer's name or description as this app may show it: null for one that
+ * names a price in the installed app, which shows none (`formatCreditsPlain`).
+ */
+export function offerWords(
+  words: string | null,
+  installedApp: boolean,
+): string | null {
+  return words !== null && installedApp && PRICE_PATTERN.test(words)
+    ? null
+    : words;
+}
+
 // Local mirror of the extension's `getCreditBreakdown` (the helper lives in
 // an internal shared package, which clients can't import). Three buckets -
 // Plan, Bonus, Bundle - tracked as consumed/total, matching the extension's
