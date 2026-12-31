@@ -7,7 +7,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
+import { homedir } from "node:os"; // home-use homedir read mocked temporary service directory
 import { dirname, join } from "node:path";
 import {
   afterAll,
@@ -226,7 +226,7 @@ describe.skipIf(process.platform === "win32")(
   "host service install --takeover bound to one host process, through the macOS controller",
   () => {
     beforeEach(async () => {
-      const home = homedir();
+      const home = homedir(); // home-use homedir read mocked temporary service directory
       for (const entry of readdirSync(home)) {
         rmSync(join(home, entry), { recursive: true, force: true });
       }
@@ -322,7 +322,7 @@ describe.skipIf(process.platform === "win32")(
         if (!platform) throw new Error("missing platform");
         vi.stubEnv(
           DESKTOP_HOST_REMOVAL_STATE_PATH_ENV,
-          join(homedir(), "removal.json"),
+          join(homedir(), "removal.json"), // home-use homedir fixture mocked removal record
         );
         Object.defineProperty(process, "platform", { value: "darwin" });
         try {
@@ -412,7 +412,7 @@ describe.skipIf(process.platform === "win32")(
               };
             if (scenario === "removed" && written)
               writeFileSync(
-                join(homedir(), "removal.json"),
+                join(homedir(), "removal.json"), // home-use homedir fixture mocked removal record
                 '{"removedByUser":true}',
               );
             if (scenario === "republished" && written)
@@ -579,7 +579,7 @@ describe.skipIf(process.platform === "win32")(
         "preserves a %s plist",
         async (kind) => {
           const path = join(
-            homedir(),
+            homedir(), // home-use homedir fixture mocked launch agent path
             "Library",
             "LaunchAgents",
             `${label}.plist`,
@@ -596,7 +596,7 @@ describe.skipIf(process.platform === "win32")(
                 })
               : "foreign";
           if (kind === "symlinked") {
-            const target = join(homedir(), "other.plist");
+            const target = join(homedir(), "other.plist"); // home-use homedir fixture mocked launch agent path
             writeFileSync(target, content);
             symlinkSync(target, path);
           } else {

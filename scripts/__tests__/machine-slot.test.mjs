@@ -23,7 +23,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { usePrivateHome } from "../vitest-private-home";
 
+const home = usePrivateHome();
 const HERE = fileURLToPath(new URL(".", import.meta.url));
 const SCRIPT = join(HERE, "..", "machine-slot.sh");
 
@@ -137,7 +139,7 @@ function realMachineSlotDir() {
   ) {
     return process.env.XDG_RUNTIME_DIR;
   }
-  return join(process.env.HOME ?? "", ".cache");
+  return join(home, ".cache");
 }
 
 let dirsToClean;

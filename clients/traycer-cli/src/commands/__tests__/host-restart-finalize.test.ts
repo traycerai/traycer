@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import {
   existsSync,
   mkdirSync,
@@ -417,8 +418,7 @@ vi.mock("../../registry/cli-versions", async (importOriginal) => {
   };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 const finalization = commandTest.fixture(() => ({
   signingKey: createFeedSigningKey(),
@@ -433,8 +433,7 @@ aroundEach(commandTest.run);
 beforeEach(async () => {
   osHome.current = mkdtempSync(join(tmpdir(), "traycer-host-restart-test-"));
 
-  process.env.HOME = osHome.current;
-  process.env.USERPROFILE = osHome.current;
+  restoreHome = useHome(osHome.current);
   // The `store/paths` module captures `homedir()` once at module
   // load - drop the module cache so each test sees its own tmp HOME.
   vi.resetModules();
@@ -495,16 +494,7 @@ afterEach(async () => {
     if (originalPlatform !== undefined) {
       Object.defineProperty(process, "platform", originalPlatform);
     }
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(osHome.current, { recursive: true, force: true });
   }
 });

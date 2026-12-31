@@ -11,6 +11,12 @@ import { z } from "zod";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import type { CommandContext } from "../../runner/runner";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const mocks = vi.hoisted(() => ({
   resolveHostAuthMock: vi.fn(),
   resolveEndpointMock: vi.fn(),

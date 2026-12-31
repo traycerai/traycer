@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../../scripts/test-home";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -201,8 +202,7 @@ describe("posixServiceRelocationPort.stopRunningHosts slot handling", () => {
   let base = "";
   let root = "";
   let destinationRoot = "";
-  let priorHome: string | undefined;
-  let priorUserProfile: string | undefined;
+  let restoreHome: (() => void) | undefined;
   let priorSlot: string | undefined;
 
   let hostDevDir = "";
@@ -211,13 +211,10 @@ describe("posixServiceRelocationPort.stopRunningHosts slot handling", () => {
   let cliOtherLock = "";
 
   beforeEach(async () => {
-    priorHome = process.env.HOME;
-    priorUserProfile = process.env.USERPROFILE;
     priorSlot = process.env[DEV_DESKTOP_SLOT_ENV];
 
     base = await realpath(await mkdtemp(join(tmpdir(), "traycer-stop-slot-")));
-    process.env.HOME = base;
-    process.env.USERPROFILE = base;
+    restoreHome = useHome(base);
     setSlotEnv(undefined);
 
     root = traycerDataRoot();
@@ -234,11 +231,7 @@ describe("posixServiceRelocationPort.stopRunningHosts slot handling", () => {
   });
 
   afterEach(async () => {
-    if (priorHome === undefined) Reflect.deleteProperty(process.env, "HOME");
-    else process.env.HOME = priorHome;
-    if (priorUserProfile === undefined)
-      Reflect.deleteProperty(process.env, "USERPROFILE");
-    else process.env.USERPROFILE = priorUserProfile;
+    restoreHome?.();
     setSlotEnv(priorSlot);
     await rm(base, { recursive: true, force: true });
   });

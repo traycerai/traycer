@@ -12,6 +12,12 @@ import {
   type WindowsTaskVerbRunner,
 } from "../windows-task-gate";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // R3 §B: the `create` executor's TOCTOU fix - read -> stage -> confirm-read ->
 // verb. `gateWindowsTaskVerb`'s own read decides `permitted`/`not-owned` as
 // before; the NEW work is entirely inside `create.exec(run, stage, options)`,

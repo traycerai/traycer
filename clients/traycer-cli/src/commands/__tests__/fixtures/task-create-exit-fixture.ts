@@ -578,8 +578,8 @@ await writeFile(
 
 const baseUrl = `http://127.0.0.1:${server.port}`;
 const environment = {
-  HOME: root,
-  USERPROFILE: root,
+  HOME: root, // home-use HOME child task creation CLI
+  USERPROFILE: root, // home-use USERPROFILE child task creation CLI
   PATH: process.env.PATH ?? "/usr/bin:/bin",
   SystemRoot: process.env.SystemRoot,
   TRAYCER_DEV_AUTHN_BASE_URL: baseUrl,

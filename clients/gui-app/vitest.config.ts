@@ -198,6 +198,7 @@ export function compiledAsShipped(files: RegExp[]) {
 }
 
 export default defineConfig({
+  root: import.meta.dirname,
   // Run the affected composer boundary through the packaged desktop
   // renderer's compiler preset. The regression that motivated it was
   // invisible when tests skipped this pass because the compiler may replace a

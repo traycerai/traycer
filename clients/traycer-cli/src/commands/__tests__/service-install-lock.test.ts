@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import {
   existsSync,
@@ -117,8 +118,7 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 function waitForFile(path: string): Promise<void> {
   const deadline = Date.now() + 15_000;
@@ -215,8 +215,7 @@ describe.skipIf(process.platform === "win32")(
         join(tmpdir(), "traycer-service-install-lock-test-"),
       );
 
-      process.env.HOME = osHome.current;
-      process.env.USERPROFILE = osHome.current;
+      restoreHome = useHome(osHome.current);
       vi.resetModules();
       // The registration starts the installed host, so the command refuses
       // without a real install record and executable (`service-install-missing-host.test.ts`).
@@ -234,16 +233,7 @@ describe.skipIf(process.platform === "win32")(
     });
 
     afterEach(() => {
-      if (ORIGINAL_HOME === undefined) {
-        delete process.env.HOME;
-      } else {
-        process.env.HOME = ORIGINAL_HOME;
-      }
-      if (ORIGINAL_USERPROFILE === undefined) {
-        delete process.env.USERPROFILE;
-      } else {
-        process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-      }
+      restoreHome?.();
       rmSync(osHome.current, { recursive: true, force: true });
     });
 
